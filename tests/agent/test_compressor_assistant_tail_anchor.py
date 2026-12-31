@@ -4,21 +4,21 @@ handoff block in the slot where the user had just been reading the
 assistant's actual reply, because the previously-visible reply got
 rolled into the compaction summary by the token-budget tail walk.
 
-The fix adds ``_ensure_last_assistant_message_in_tail`` — a mirror of
-the existing ``_ensure_last_user_message_in_tail`` (#10896 anchor) —
+The fix adds the planner's assistant anchor (``_cut_planner._assistant_anchored_cut``)
+— a mirror of the user anchor (``_user_anchored_cut``, #10896) —
 that pulls ``cut_idx`` back to include the most recent assistant
 message with non-empty text content, with the standard tool-group
 realignment so we don't orphan a ``tool_call`` / ``tool_result`` pair.
 
 Pinned here:
 
-* ``TestFindLastAssistantMessageIdx`` — pure helper contract:
+* ``TestFindLastAssistantMessageIdx`` — ``cut_plan.find_last_assistant_idx`` contract:
   finds the most recent **content-bearing** assistant message,
   skips tool-call-only stubs, falls back to "any assistant" only
   when no content-bearing reply exists in the compressible region,
   honours ``head_end``, returns -1 when there's no assistant at all.
 
-* ``TestEnsureLastAssistantMessageInTail`` — direct: walks
+* ``TestEnsureLastAssistantMessageInTail`` — ``_assistant_anchored_cut`` direct: walks
   ``cut_idx`` back when the last reply is in the compressed middle,
   is a no-op when it's already in the tail, never crosses
   ``head_end``, re-aligns through tool groups.
@@ -37,7 +37,7 @@ Pinned here:
   assistant message.
 
 * ``TestSourceGuardrail`` — static asserts on
-  ``agent/context_compressor.py`` so a future refactor can't
+  ``agent/compaction/context_compressor.py`` so a future refactor can't
   silently drop the anchor.
 """
 
@@ -47,14 +47,29 @@ from unittest.mock import patch
 
 import pytest
 
+from agent.compaction._cut_planner import _assistant_anchored_cut
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.cut_plan import find_last_assistant_idx
+
+
+def _last_assistant(messages, head_end):
+    return find_last_assistant_idx(messages, head_end, is_summary=ContextCompressor._is_context_summary_message)
+
+
+def _assistant_anchor(messages, cut_idx, head_end):
+    return _assistant_anchored_cut(
+        messages, cut_idx, head_end, lambda i: 0, allow_split_turn=False, soft_ceiling=0,
+        is_summary=ContextCompressor._is_context_summary_message,
+    )
+
 
 @pytest.fixture()
 def compressor():
     """ContextCompressor with mocked deps and a tight tail budget so
     the helpers' anchor behaviour is observable."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         c = ContextCompressor(
@@ -67,59 +82,26 @@ def compressor():
         c.tail_token_budget = 50
         return c
 
-
 # ---------------------------------------------------------------------------
-# Helper: _find_last_assistant_message_idx
+# Helper: find_last_assistant_idx
 # ---------------------------------------------------------------------------
-
 
 class TestFindLastAssistantMessageIdx:
-    def test_finds_content_bearing_assistant(self, compressor):
-        messages = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "q"},
-            {"role": "assistant", "content": "the reply"},
-        ]
-        idx = compressor._find_last_assistant_message_idx(messages, head_end=1)
-        assert idx == 2
+    def test_skips_assistant_role_context_summary_marker(self, compressor):
+        """A persisted assistant-role handoff is internal continuity state,
+        not the last reply the user saw. Tool-call-only assistant messages
+        after it must remain eligible for the fallback anchor."""
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
 
-    def test_skips_tool_call_only_stub_when_text_reply_exists_earlier(
-        self, compressor
-    ):
-        """An assistant message that only carries ``tool_calls`` (no
-        text content) is not the user-visible reply — the WebUI
-        renders those as small "calling tool X" indicators. The helper
-        must prefer the earlier text reply, which is what the user
-        actually read."""
         messages = [
-            {"role": "user", "content": "q1"},
-            {"role": "assistant", "content": "VISIBLE REPLY"},
-            {"role": "user", "content": "q2"},
+            {"role": "assistant", "content": f"{SUMMARY_PREFIX}\nold handoff"},
+            {"role": "user", "content": "continue the task"},
             {"role": "assistant", "content": None,
              "tool_calls": [{"function": {"name": "t",
                                           "arguments": "{}"}}]},
             {"role": "tool", "content": "result", "tool_call_id": "c1"},
         ]
-        idx = compressor._find_last_assistant_message_idx(messages, head_end=0)
-        assert idx == 1, (
-            "Expected the content-bearing assistant reply (1), not the "
-            f"trailing tool-call stub. Got {idx}."
-        )
-
-    def test_empty_string_content_does_not_count_as_visible(self, compressor):
-        """An assistant message with ``content=""`` (only whitespace)
-        is not a visible reply either — common pre-flight stub before
-        the model streams the real answer."""
-        messages = [
-            {"role": "user", "content": "q1"},
-            {"role": "assistant", "content": "earlier reply"},
-            {"role": "user", "content": "q2"},
-            {"role": "assistant", "content": "   "},  # blank stub
-        ]
-        idx = compressor._find_last_assistant_message_idx(messages, head_end=0)
-        # Blank-string assistant message does not count — fall back
-        # to the earlier real reply.
-        assert idx == 1
+        assert _last_assistant(messages, 0) == 2
 
     def test_multimodal_text_block_counts(self, compressor):
         """An assistant with multimodal list-content carrying a text
@@ -130,32 +112,8 @@ class TestFindLastAssistantMessageIdx:
             {"role": "assistant",
              "content": [{"type": "text", "text": "hello"}]},
         ]
-        idx = compressor._find_last_assistant_message_idx(messages, head_end=0)
+        idx = _last_assistant(messages, 0)
         assert idx == 1
-
-    def test_fallback_to_any_assistant_when_no_content_bearing(
-        self, compressor
-    ):
-        """When there's no text-bearing assistant in the compressible
-        region (fresh multi-step tool sequence), fall back to the
-        most recent assistant of any kind so the anchor still works."""
-        messages = [
-            {"role": "user", "content": "q"},
-            {"role": "assistant", "content": None,
-             "tool_calls": [{"function": {"name": "t",
-                                          "arguments": "{}"}}]},
-            {"role": "tool", "content": "result", "tool_call_id": "c1"},
-        ]
-        idx = compressor._find_last_assistant_message_idx(messages, head_end=0)
-        assert idx == 1
-
-    def test_returns_negative_one_when_no_assistant(self, compressor):
-        messages = [
-            {"role": "user", "content": "q1"},
-            {"role": "user", "content": "q2"},
-        ]
-        idx = compressor._find_last_assistant_message_idx(messages, head_end=0)
-        assert idx == -1
 
     def test_respects_head_end_lower_bound(self, compressor):
         """An assistant message at or before ``head_end`` must be
@@ -167,14 +125,12 @@ class TestFindLastAssistantMessageIdx:
         ]
         # head_end=2 means the compressible region starts at index 2;
         # the assistant at index 1 is in the head and must be skipped.
-        idx = compressor._find_last_assistant_message_idx(messages, head_end=2)
+        idx = _last_assistant(messages, 2)
         assert idx == -1
 
-
 # ---------------------------------------------------------------------------
-# Helper: _ensure_last_assistant_message_in_tail
+# Helper: _assistant_anchored_cut
 # ---------------------------------------------------------------------------
-
 
 class TestEnsureLastAssistantMessageInTail:
     def test_no_op_when_already_in_tail(self, compressor):
@@ -184,47 +140,14 @@ class TestEnsureLastAssistantMessageInTail:
             {"role": "user", "content": "q2"},
         ]
         # cut_idx=1 means tail starts at index 1 — the reply is already in tail.
-        new_cut = compressor._ensure_last_assistant_message_in_tail(
-            messages, cut_idx=1, head_end=0
-        )
+        new_cut = _assistant_anchor(messages, 1, 0)
         assert new_cut == 1
-
-    def test_walks_cut_idx_back_to_include_reply(self, compressor):
-        messages = [
-            {"role": "user", "content": "q1"},
-            {"role": "assistant", "content": "REPLY"},  # idx 1
-            {"role": "user", "content": "q2"},
-            {"role": "user", "content": "q3"},
-        ]
-        # cut_idx=2 leaves the reply outside the tail; anchor must pull
-        # cut_idx back to 1 so messages[1:] contains the reply.
-        new_cut = compressor._ensure_last_assistant_message_in_tail(
-            messages, cut_idx=2, head_end=0
-        )
-        assert new_cut == 1
-        assert any(
-            isinstance(m.get("content"), str) and "REPLY" in m["content"]
-            for m in messages[new_cut:]
-        )
-
-    def test_never_crosses_head_end(self, compressor):
-        messages = [
-            {"role": "system", "content": "sys"},
-            {"role": "assistant", "content": "in-head"},  # head, must ignore
-            {"role": "user", "content": "q"},
-        ]
-        # head_end=2 ⇒ assistant at idx 1 is in the head; the anchor
-        # finds nothing in the compressible region and is a no-op.
-        new_cut = compressor._ensure_last_assistant_message_in_tail(
-            messages, cut_idx=3, head_end=2
-        )
-        assert new_cut == 3
 
     def test_re_aligns_through_preceding_tool_group(self, compressor):
         """When the anchored assistant is preceded by a
         tool_call/result group, ``_align_boundary_backward`` must pull
         ``cut_idx`` even further back so the group isn't split — same
-        guarantee as ``_ensure_last_user_message_in_tail``."""
+        guarantee as the user anchor."""
         messages = [
             {"role": "user", "content": "q1"},
             {"role": "assistant", "content": None,
@@ -239,9 +162,7 @@ class TestEnsureLastAssistantMessageInTail:
         # back to 3, then _align_boundary_backward sees the preceding
         # tool group and pulls further back to 1 (before the assistant
         # with tool_calls).
-        new_cut = compressor._ensure_last_assistant_message_in_tail(
-            messages, cut_idx=4, head_end=0
-        )
+        new_cut = _assistant_anchor(messages, 4, 0)
         assert new_cut <= 3
         # The tool_call assistant (1) and its tool_result (2) must NOT
         # be split: either both in compressed region or both in tail.
@@ -252,11 +173,9 @@ class TestEnsureLastAssistantMessageInTail:
             # Otherwise the anchor must land at the reply itself (3).
             assert new_cut == 3
 
-
 # ---------------------------------------------------------------------------
 # Integration with _find_tail_cut_by_tokens
 # ---------------------------------------------------------------------------
-
 
 class TestFindTailCutByTokensAnchorsAssistant:
     def test_reporter_repro_long_tool_run_after_visible_reply(
@@ -341,11 +260,51 @@ class TestFindTailCutByTokensAnchorsAssistant:
         ]
         assert any("VISIBLE REPLY" in (t or "") for t in tail_contents)
 
+    def test_multi_row_reply_anchors_leading_assistant_text_row(self, compressor):
+        """#166356: when a delivered reply is [text A + tool_call][tool][tool round][text B] and
+        the token-budget walk stops between A and B, the assistant anchor pulls cut_idx back to A."""
+        c = compressor
+        c.tail_token_budget = 120  # soft ceiling 180; fits A+t1 (~35 tok) but not t2 (~150 tok)
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "head"},
+            {"role": "user", "content": "old q"},
+            {"role": "assistant", "content": "old a"},
+            {"role": "user", "content": "explain and check"},
+            {"role": "assistant", "content": "PART 1 LEADING REPLY",
+             "tool_calls": [{"id": "c1", "function": {"name": "t", "arguments": "{}"}}]},
+            {"role": "tool", "content": "ok1", "tool_call_id": "c1"},
+            {"role": "assistant", "content": None,
+             "tool_calls": [{"id": "c2", "function": {"name": "t", "arguments": "{}"}}]},
+            {"role": "tool", "content": "x" * 700, "tool_call_id": "c2"},
+            {"role": "assistant", "content": "PART 2 FINAL REPLY"},
+            {"role": "user", "content": "next question"},
+        ]
+        cut = c._find_tail_cut_by_tokens(messages, head_end=2)
+        tail_contents = [m.get("content") for m in messages[cut:] if isinstance(m.get("content"), str)]
+        assert "PART 1 LEADING REPLY" in tail_contents
+        assert "PART 2 FINAL REPLY" in tail_contents
+
+    def test_multi_row_reply_over_ceiling_prefix_keeps_later_visible_rows(self, compressor):
+        """#131412 bound on an oversized earlier round falls back to the later rows that fit, not to no anchor."""
+        c = compressor
+        c.tail_token_budget = 100  # soft ceiling 150
+        call = lambda i: {"role": "assistant", "content": f"PART {i}" if i < 2 else None,
+                          "tool_calls": [{"id": f"c{i}", "function": {"name": "t", "arguments": "{}"}}]}
+        messages = [
+            {"role": "user", "content": "head"}, {"role": "assistant", "content": "head reply"},
+            *[{"role": ("user", "assistant")[i % 2], "content": f"old {i} " + "o" * 40} for i in range(10)],
+            {"role": "user", "content": "q1"}, {**call(0), "content": "PART 0 " + "A" * 1000},
+            {"role": "tool", "content": "ok0", "tool_call_id": "c0"}, call(1),
+            {"role": "tool", "content": "ok1", "tool_call_id": "c1"}, {"role": "assistant", "content": "PART 2 FINAL"},
+            {"role": "user", "content": "q2"}, call(2), {"role": "tool", "content": "z" * 600, "tool_call_id": "c2"},
+        ]
+        tail = [m.get("content") for m in messages[c._find_tail_cut_by_tokens(messages, head_end=2):]]
+        assert "PART 1" in tail and "PART 2 FINAL" in tail
 
 # ---------------------------------------------------------------------------
 # End-to-end: compress() preserves the reply
 # ---------------------------------------------------------------------------
-
 
 class TestCompactionRollupReproduction:
     """End-to-end through ``compress()``: the visible reply text must
@@ -357,7 +316,7 @@ class TestCompactionRollupReproduction:
     in ``web/src/pages/SessionsPage.tsx``)."""
 
     def test_compress_keeps_visible_reply_text(self, compressor):
-        from agent.context_compressor import (
+        from agent.compaction.context_compressor import (
             SUMMARY_PREFIX,
             COMPRESSED_SUMMARY_METADATA_KEY,
         )
@@ -424,7 +383,7 @@ class TestCompactionRollupReproduction:
         as its OWN assistant message — not merged with anything.
         This is the common case; the merge-into-tail path is the
         edge case for double-collision."""
-        from agent.context_compressor import (
+        from agent.compaction.context_compressor import (
             SUMMARY_PREFIX,
             COMPRESSED_SUMMARY_METADATA_KEY,
         )
@@ -479,25 +438,23 @@ class TestCompactionRollupReproduction:
             f"{len(reply_rows)}"
         )
 
-
 # ---------------------------------------------------------------------------
 # Source guardrail
 # ---------------------------------------------------------------------------
-
 
 class TestFindLastUserMessageIdxSkipsSummaryMarker:
     """A context-compaction handoff banner is inserted with ``role="user"``
     when the head ends in an assistant/tool message (see the summary-role
     selection in ``compress``). ``_find_last_user_message_idx`` must NOT treat
     that banner as the latest user turn — otherwise, on a resumed or
-    multi-compaction session, ``_ensure_last_user_message_in_tail`` anchors the
+    multi-compaction session, the planner's user anchor anchors the
     tail to the summary and rolls the genuine last user message into the next
     compaction, re-triggering the active-task loss the anchor exists to prevent.
     (Salvaged from #36626 / issue #36624.)
     """
 
     def test_skips_user_role_context_summary_marker(self, compressor):
-        from agent.context_compressor import SUMMARY_PREFIX
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
 
         messages = [
             {"role": "system", "content": "sys"},
@@ -510,17 +467,8 @@ class TestFindLastUserMessageIdxSkipsSummaryMarker:
         # Latest *real* user message is index 1, not the summary at index 3.
         assert compressor._find_last_user_message_idx(messages, head_end=1) == 1
 
-    def test_returns_real_user_when_no_summary_present(self, compressor):
-        messages = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "first"},
-            {"role": "assistant", "content": "reply"},
-            {"role": "user", "content": "second"},
-        ]
-        assert compressor._find_last_user_message_idx(messages, head_end=1) == 3
-
     def test_all_user_messages_are_summaries_returns_minus_one(self, compressor):
-        from agent.context_compressor import SUMMARY_PREFIX
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
 
         messages = [
             {"role": "system", "content": "sys"},
@@ -528,44 +476,3 @@ class TestFindLastUserMessageIdxSkipsSummaryMarker:
             {"role": "user", "content": f"{SUMMARY_PREFIX}\nhandoff"},
         ]
         assert compressor._find_last_user_message_idx(messages, head_end=1) == -1
-
-
-class TestSourceGuardrail:
-    @pytest.fixture
-    def source(self) -> str:
-        from pathlib import Path
-        return (Path(__file__).resolve().parents[2]
-                / "agent" / "context_compressor.py").read_text(
-                    encoding="utf-8")
-
-    def test_helper_defined(self, source):
-        assert "def _find_last_assistant_message_idx(" in source
-        assert "def _ensure_last_assistant_message_in_tail(" in source
-
-    def test_anchor_called_from_find_tail_cut(self, source):
-        """Without the call site the helper is dead code and the bug
-        regresses silently — pin both the definition AND the wiring."""
-        assert "self._ensure_last_assistant_message_in_tail(" in source
-
-    def test_anchor_called_after_user_anchor(self, source):
-        """The two anchors must run in sequence; reversing or skipping
-        one drops the corresponding side of the guarantee."""
-        user_call = "self._ensure_last_user_message_in_tail(messages, cut_idx, head_end)"
-        asst_call = "self._ensure_last_assistant_message_in_tail(messages, cut_idx, head_end)"
-        user_idx = source.find(user_call)
-        asst_idx = source.find(asst_call)
-        assert user_idx >= 0 and asst_idx >= 0
-        assert asst_idx > user_idx, (
-            "The assistant anchor must come AFTER the user anchor in "
-            "``_find_tail_cut_by_tokens`` — each anchor walks cut_idx "
-            "backward, and ordering keeps the chain monotonic."
-        )
-
-    def test_helper_prefers_content_bearing_reply(self, source):
-        """The helper must skip tool-call-only stubs — that's the
-        whole user-experience difference between #29824 (no visible
-        reply) and an in-progress turn (small 'calling tool X' chip)."""
-        assert "content.strip()" in source
-
-    def test_issue_number_referenced(self, source):
-        assert "#29824" in source

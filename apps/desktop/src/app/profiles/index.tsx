@@ -1,39 +1,27 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { CodeEditor } from '@/components/chat/code-editor'
+import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
+import { useDiscardQuestion } from '@/components/chat/discard-changes'
+import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog'
-import { SanitizedInput } from '@/components/ui/sanitized-input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import {
-  createProfile,
-  deleteProfile,
-  getProfileSoul,
-  type ProfileInfo,
-  renameProfile,
-  updateProfileSoul
-} from '@/hermes'
+import { ProfileGlyph } from '@/components/ui/profile-glyph'
+import { getProfileSoul, type ProfileInfo, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { displayPath } from '@/lib/display-path'
 import { AlertTriangle, Save } from '@/lib/icons'
-import { profileColorSoft, resolveProfileColor } from '@/lib/profile-color'
-import { slug } from '@/lib/sanitize'
+import { lazyView } from '@/lib/lazy-view'
+import { resolveProfileColor } from '@/lib/profile-color'
+import { saveProfileSoul } from '@/lib/save-profile-soul'
 import { normalize } from '@/lib/text'
-import { cn } from '@/lib/utils'
-import { notify, notifyError } from '@/store/notifications'
-import { $profileColors, refreshProfiles } from '@/store/profile'
+import { notify, notifyError, readableError } from '@/store/notifications'
+import { $profileColors, profileLabel, refreshProfiles } from '@/store/profile'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
+import { AgentsFrameFallback } from '../overlays/page-frame-fallback'
 import {
   Panel,
   PanelAddButton,
@@ -43,23 +31,37 @@ import {
   PanelHeader,
   PanelList,
   PanelListRow,
+  type PanelMenuItem,
   PanelMeta,
   PanelPill,
-  PanelRowMenu,
   PanelSectionLabel
 } from '../overlays/panel'
 
-const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
-
-function isValidProfileName(name: string): boolean {
-  return PROFILE_NAME_RE.test(name.trim())
-}
+import { CreateProfileDialog } from './create-profile-dialog'
+import { DeleteProfileDialog } from './delete-profile-dialog'
+import { RenameProfileDialog } from './rename-profile-dialog'
+import { UnfinishedDeletesNotice } from './unfinished-deletes'
 
 interface ProfilesViewProps {
   onClose: () => void
 }
 
+const AgentDirectory = lazyView(async () => (await import('../agent-settings/directory')).AgentDirectory)
+
+/** The rail warms this chunk too, so Agents paints without a second Suspense wait. */
+export const preloadAgentDirectory = AgentDirectory.preload
+
 export function ProfilesView({ onClose }: ProfilesViewProps) {
+  return usePortalShell() ? (
+    <Suspense fallback={<AgentsFrameFallback onClose={onClose} />}>
+      <AgentDirectory onClose={onClose} />
+    </Suspense>
+  ) : (
+    <ProfileManager onClose={onClose} />
+  )
+}
+
+function ProfileManager({ onClose }: ProfilesViewProps) {
   const { t } = useI18n()
   const p = t.profiles
   const [profiles, setProfiles] = useState<null | ProfileInfo[]>(null)
@@ -68,7 +70,6 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
   const [createOpen, setCreateOpen] = useState(false)
   const [pendingRename, setPendingRename] = useState<null | ProfileInfo>(null)
   const [pendingDelete, setPendingDelete] = useState<null | ProfileInfo>(null)
-  const [deleting, setDeleting] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -112,72 +113,52 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
     )
   }, [profiles, query])
 
-  const handleCreate = useCallback(
-    async (name: string, cloneFrom: null | string) => {
-      const trimmed = name.trim()
+  const editorApi = useRef<CodeEditorApi | null>(null)
+  const soulDirty = useRef(false)
+  const [discards, setDiscards] = useState(0)
 
-      if (!isValidProfileName(trimmed)) {
-        throw new Error(p.nameHint)
-      }
+  const { askFirst, question, requestClose } = useDiscardQuestion({
+    active: selected !== null,
+    editorApi,
+    isDirty: () => soulDirty.current,
+    label: 'SOUL.md',
+    onDiscard: onClose
+  })
 
-      await createProfile({ name: trimmed, clone_from: cloneFrom })
-      notify({ kind: 'success', title: p.created, message: trimmed })
-      setSelectedName(trimmed)
-      await refresh()
-    },
-    [p, refresh]
-  )
-
-  const handleRename = useCallback(
-    async (from: string, to: string): Promise<void> => {
-      const target = to.trim()
-
-      if (target === from) {
-        return
-      }
-
-      if (!isValidProfileName(target)) {
-        throw new Error(p.nameHint)
-      }
-
-      await renameProfile(from, target)
-      notify({ kind: 'success', title: p.renamed, message: `${from} → ${target}` })
-      setSelectedName(target)
-      await refresh()
-    },
-    [p, refresh]
-  )
-
-  const handleConfirmDelete = useCallback(async () => {
-    if (!pendingDelete) {
-      return
+  // A rename gives the open profile a new name, and with it a new editor.
+  const startRename = (profile: ProfileInfo) => {
+    if (profile.is_default || profile.name !== selected?.name) {
+      setPendingRename(profile)
+    } else {
+      askFirst(() => {
+        setDiscards(count => count + 1)
+        setPendingRename(profile)
+      })
     }
+  }
 
-    setDeleting(true)
-
-    try {
-      await deleteProfile(pendingDelete.name)
-      notify({ kind: 'success', title: p.deleted, message: pendingDelete.name })
-      setPendingDelete(null)
-      setSelectedName(null)
-      await refresh()
-    } catch (err) {
-      notifyError(err, p.failedDelete)
-    } finally {
-      setDeleting(false)
-    }
-  }, [p, pendingDelete, refresh])
+  // The shared Create/Rename dialogs own the createProfile / renameProfile /
+  // updateProfileSoul calls; the panel just selects the resulting profile and
+  // re-pulls the list.
+  const selectAndRefresh = async (name: string) => {
+    askFirst(() => setSelectedName(name))
+    await refresh()
+  }
 
   return (
-    <Panel closeLabel={p.close} onClose={onClose}>
+    <Panel closeLabel={p.close} hideClose onClose={requestClose}>
       {!profiles ? (
         <PageLoader label={p.loading} />
       ) : profiles.length === 0 ? (
         <PanelEmpty
           action={
-            <Button onClick={() => setCreateOpen(true)} size="sm">
-              {p.newProfile}
-            </Button>
+            // An isolated backend can list no profiles yet still hold an unfinished delete.
+            <div className="grid justify-items-center gap-3">
+              <UnfinishedDeletesNotice className="max-w-sm text-left" />
+              <Button onClick={() => setCreateOpen(true)} size="sm">
+                {p.newProfile}
+              </Button>
+            </div>
           }
           description={p.createDesc}
           icon="organization"
@@ -197,32 +178,40 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
                 <ProfileRow
                   active={selected?.name === profile.name}
                   key={profile.name}
-                  menu={
-                    <PanelRowMenu
-                      items={
-                        profile.is_default
-                          ? []
-                          : [
-                              { icon: 'edit', label: p.renameMenu, onSelect: () => setPendingRename(profile) },
-                              {
-                                icon: 'trash',
-                                label: t.common.delete,
-                                onSelect: () => setPendingDelete(profile),
-                                tone: 'danger'
-                              }
-                            ]
-                      }
-                    />
+                  menuItems={
+                    profile.is_default
+                      ? // Renaming the default profile sets a presentation-only
+                        // display name (the canonical id stays "default").
+                        [{ icon: 'edit', label: p.renameMenu, onSelect: () => startRename(profile) }]
+                      : [
+                          { icon: 'edit', label: p.renameMenu, onSelect: () => startRename(profile) },
+                          {
+                            icon: 'trash',
+                            label: t.common.delete,
+                            onSelect: () => setPendingDelete(profile),
+                            tone: 'danger'
+                          }
+                        ]
                   }
-                  onSelect={() => setSelectedName(profile.name)}
+                  onSelect={() => {
+                    if (profile.name !== selected?.name) {
+                      askFirst(() => setSelectedName(profile.name))
+                    }
+                  }}
                   profile={profile}
                 />
               ))}
+              <UnfinishedDeletesNotice className="my-1" />
               <PanelAddButton label={p.newProfile} onClick={() => setCreateOpen(true)} />
             </PanelList>
 
             {selected ? (
-              <ProfileDetail key={selected.name} profile={selected} />
+              <ProfileDetail
+                dirtyRef={soulDirty}
+                editorApi={editorApi}
+                key={`${selected.name}:${discards}`}
+                profile={selected}
+              />
             ) : (
               <PanelEmpty description={p.selectPrompt} icon="account" />
             )}
@@ -232,61 +221,43 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
 
       <RenameProfileDialog
         currentName={pendingRename?.name ?? ''}
+        isDefault={pendingRename?.is_default ?? false}
         onClose={() => setPendingRename(null)}
-        onRename={async newName => {
-          if (pendingRename) {
-            await handleRename(pendingRename.name, newName)
-            setPendingRename(null)
-          }
-        }}
+        // The default agent only gets a display name: the open editor stays as it is.
+        onRenamed={name => (pendingRename?.is_default ? refresh() : selectAndRefresh(name))}
         open={pendingRename !== null}
       />
 
       <CreateProfileDialog
         onClose={() => setCreateOpen(false)}
-        onCreate={async (name, cloneFrom) => handleCreate(name, cloneFrom)}
+        onCreated={selectAndRefresh}
         open={createOpen}
         profiles={profiles ?? []}
       />
 
-      <Dialog onOpenChange={open => !open && !deleting && setPendingDelete(null)} open={pendingDelete !== null}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>{p.deleteTitle}</DialogTitle>
-            <DialogDescription>
-              {pendingDelete ? (
-                <>
-                  {p.deleteDescPrefix}
-                  <span className="font-medium text-foreground">{pendingDelete.name}</span>
-                  {p.deleteDescMid}
-                  <span className="font-mono text-xs">{pendingDelete.path}</span>
-                  {p.deleteDescSuffix}
-                </>
-              ) : null}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button disabled={deleting} onClick={() => setPendingDelete(null)} variant="outline">
-              {t.common.cancel}
-            </Button>
-            <Button disabled={deleting} onClick={() => void handleConfirmDelete()} variant="destructive">
-              {deleting ? p.deleting : t.common.delete}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <DeleteProfileDialog
+        onClose={() => setPendingDelete(null)}
+        onDeleted={async () => {
+          // Deleting another agent leaves the open one, and its unsaved text, alone.
+          setSelectedName(current => (current === pendingDelete?.name ? null : current))
+          await refresh()
+        }}
+        open={pendingDelete !== null}
+        profile={pendingDelete}
+      />
+      {question}
     </Panel>
   )
 }
 
 function ProfileRow({
   active,
-  menu,
+  menuItems,
   onSelect,
   profile
 }: {
   active: boolean
-  menu?: React.ReactNode
+  menuItems: PanelMenuItem[]
   onSelect: () => void
   profile: ProfileInfo
 }) {
@@ -297,47 +268,28 @@ function ProfileRow({
       active={active}
       lead={
         <ProfileGlyph
+          aria-hidden="true"
           color={resolveProfileColor(profile.name, colors)}
           isDefault={profile.is_default}
           name={profile.name}
         />
       }
-      menu={menu}
+      menuItems={menuItems}
+      menuLabel={profileLabel(profile)}
       onSelect={onSelect}
       rowKey={profile.name}
-      title={profile.name}
+      title={profileLabel(profile)}
     />
   )
 }
 
-// Leading glyph for a profile row, mirroring the sidebar rail: the default
-// profile gets the `home` icon; named profiles get a soft color-tinted square
-// with their initial in the profile's color.
-function ProfileGlyph({ color, isDefault, name }: { color: null | string; isDefault: boolean; name: string }) {
-  if (isDefault) {
-    return <Codicon className="shrink-0 text-muted-foreground/70" name="home" size="0.9rem" />
-  }
-
-  const hue = color ?? 'var(--ui-text-quaternary)'
-
-  const initial =
-    name
-      .replace(/[^a-z0-9]/gi, '')
-      .charAt(0)
-      .toUpperCase() || '?'
-
-  return (
-    <span
-      aria-hidden="true"
-      className="grid size-4 shrink-0 place-items-center rounded-[3px] text-[0.5rem] font-semibold uppercase leading-none"
-      style={{ backgroundColor: profileColorSoft(hue, 22), color: color ?? undefined }}
-    >
-      {initial}
-    </span>
-  )
+interface SoulEditorRefs {
+  /** Whether SOUL.md holds unsaved text, for the page around it to ask before leaving. */
+  dirtyRef: RefObject<boolean>
+  editorApi: RefObject<CodeEditorApi | null>
 }
 
-function ProfileDetail({ profile }: { profile: ProfileInfo }) {
+function ProfileDetail({ profile, ...refs }: SoulEditorRefs & { profile: ProfileInfo }) {
   const { t } = useI18n()
   const p = t.profiles
 
@@ -346,12 +298,15 @@ function ProfileDetail({ profile }: { profile: ProfileInfo }) {
       <header className="space-y-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{profile.name}</h3>
+            <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{profileLabel(profile)}</h3>
             {profile.is_default && <PanelPill tone="good">{p.defaultBadge}</PanelPill>}
             {profile.has_env && <PanelPill tone="muted">.env</PanelPill>}
           </div>
-          <p className="mt-1 truncate font-mono text-[0.66rem] text-muted-foreground/55" title={profile.path}>
-            {profile.path}
+          <p
+            className="mt-1 truncate font-mono text-[0.66rem] text-muted-foreground/55"
+            title={displayPath(profile.path)}
+          >
+            {displayPath(profile.path)}
           </p>
         </div>
 
@@ -373,57 +328,82 @@ function ProfileDetail({ profile }: { profile: ProfileInfo }) {
         />
       </header>
 
-      <SoulEditor profileName={profile.name} />
+      <SoulEditor profileName={profile.name} {...refs} />
     </PanelDetail>
   )
 }
 
-function SoulEditor({ profileName }: { profileName: string }) {
+function SoulEditor({ dirtyRef, editorApi, profileName }: SoulEditorRefs & { profileName: string }) {
   const { t } = useI18n()
   const p = t.profiles
   const [content, setContent] = useState('')
   const [original, setOriginal] = useState('')
+  const [missing, setMissing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<null | string>(null)
-  const requestRef = useRef<string>(profileName)
+  const [conflict, setConflict] = useState(false)
+  const [reload, setReload] = useState(0)
+  // A failed read leaves no editor: an empty one could be saved over the
+  // SOUL.md we could not read. Retry re-runs the read.
+  const [loadFailed, setLoadFailed] = useState(false)
 
   useEffect(() => {
-    requestRef.current = profileName
+    // Set when a newer read starts: a late answer must not replace what is on screen.
+    let cancelled = false
     setLoading(true)
     setError(null)
+    setLoadFailed(false)
     setContent('')
     setOriginal('')
+    setMissing(false)
+    setConflict(false)
 
     void (async () => {
       try {
         const soul = await getProfileSoul(profileName)
 
-        if (requestRef.current === profileName) {
+        if (!cancelled) {
           setContent(soul.content)
           setOriginal(soul.content)
+          setMissing(soul.exists === false)
         }
       } catch (err) {
-        if (requestRef.current === profileName) {
-          setError(err instanceof Error ? err.message : p.failedLoadSoul)
+        if (!cancelled) {
+          setLoadFailed(true)
+          setError(readableError(err, p.failedLoadSoul).message)
         }
       } finally {
-        if (requestRef.current === profileName) {
+        if (!cancelled) {
           setLoading(false)
         }
       }
     })()
-  }, [p, profileName])
+
+    return () => {
+      cancelled = true
+    }
+  }, [p, profileName, reload])
 
   const dirty = content !== original
+  dirtyRef.current = dirty
 
-  async function handleSave() {
+  async function handleSave(overwrite = false) {
     setSaving(true)
     setError(null)
+    setConflict(false)
 
     try {
-      await updateProfileSoul(profileName, content)
+      if (overwrite) {
+        await updateProfileSoul(profileName, content)
+      } else if ((await saveProfileSoul(profileName, content, original)) === 'conflict') {
+        setConflict(true)
+
+        return
+      }
+
       setOriginal(content)
+      setMissing(false)
       notify({ kind: 'success', title: p.soulSaved, message: profileName })
     } catch (err) {
       setError(err instanceof Error ? err.message : p.failedSaveSoul)
@@ -437,16 +417,25 @@ function SoulEditor({ profileName }: { profileName: string }) {
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <PanelSectionLabel className="text-[0.7rem] tracking-[0.14em]">SOUL.md</PanelSectionLabel>
-          <p className="text-xs text-muted-foreground">{p.soulDesc}</p>
+          <p className="text-xs text-muted-foreground">{missing ? p.soulMissing : p.soulDesc}</p>
         </div>
         {dirty && <span className="text-[0.65rem] text-muted-foreground">{p.unsavedChanges}</span>}
       </div>
 
+      {conflict && (
+        <DiskChangedNotice
+          className="rounded"
+          onDiscard={() => setReload(value => value + 1)}
+          onOverwrite={() => void handleSave(true)}
+        />
+      )}
+
       {loading ? (
         <PageLoader className="min-h-44" label={p.loadingSoul} />
-      ) : (
+      ) : loadFailed ? null : (
         <div className="min-h-48">
           <CodeEditor
+            apiRef={editorApi}
             filePath="SOUL.md"
             framed
             initialValue={content}
@@ -460,250 +449,21 @@ function SoulEditor({ profileName }: { profileName: string }) {
       {error && (
         <div className="flex items-start gap-2 rounded bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>{error}</span>
+          <span className="flex-1">{error}</span>
+          {loadFailed && (
+            <Button onClick={() => setReload(value => value + 1)} size="xs" variant="ghost">
+              {t.common.retry}
+            </Button>
+          )}
         </div>
       )}
 
       <div className="flex justify-end">
-        <Button disabled={!dirty || saving || loading} onClick={() => void handleSave()} size="sm">
+        <Button disabled={!dirty || saving || loading || loadFailed} onClick={() => void handleSave()} size="sm">
           <Save />
           {saving ? p.saving : p.saveSoul}
         </Button>
       </div>
     </section>
-  )
-}
-
-function CreateProfileDialog({
-  onClose,
-  onCreate,
-  open,
-  profiles
-}: {
-  onClose: () => void
-  onCreate: (name: string, cloneFrom: null | string) => Promise<void>
-  open: boolean
-  profiles: ProfileInfo[]
-}) {
-  const { t } = useI18n()
-  const p = t.profiles
-  const [name, setName] = useState('')
-  const [cloneFrom, setCloneFrom] = useState<null | string>('default')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<null | string>(null)
-
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    setName('')
-    setCloneFrom('default')
-    setError(null)
-    setSaving(false)
-  }, [open])
-
-  const trimmed = name.trim()
-  const invalid = trimmed !== '' && !isValidProfileName(trimmed)
-
-  async function handleSubmit(event: React.FormEvent) {
-    event.preventDefault()
-
-    if (!trimmed || invalid) {
-      setError(invalid ? p.invalidName(p.nameHint) : p.nameRequired)
-
-      return
-    }
-
-    setSaving(true)
-    setError(null)
-
-    try {
-      await onCreate(trimmed, cloneFrom)
-      onClose()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : p.failedCreate)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Dialog onOpenChange={value => !value && !saving && onClose()} open={open}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>{p.newProfile}</DialogTitle>
-          <DialogDescription>{p.createDesc}</DialogDescription>
-        </DialogHeader>
-
-        <form className="grid gap-4" onSubmit={handleSubmit}>
-          <div className="grid gap-1.5">
-            <label className="text-xs font-medium" htmlFor="new-profile-name">
-              {p.nameLabel}
-            </label>
-            <SanitizedInput
-              aria-invalid={invalid}
-              autoFocus
-              id="new-profile-name"
-              onValueChange={setName}
-              placeholder="my-profile"
-              sanitize={slug}
-              value={name}
-            />
-            <p className={cn('text-[0.66rem] leading-4', invalid ? 'text-destructive' : 'text-muted-foreground')}>
-              {p.nameHint}
-            </p>
-          </div>
-
-          <div className="grid gap-1.5">
-            <label className="text-xs font-medium" htmlFor="new-profile-clone-from">
-              {p.cloneFrom}
-            </label>
-            <Select
-              onValueChange={value => setCloneFrom(value === '__none__' ? null : value)}
-              value={cloneFrom ?? '__none__'}
-            >
-              <SelectTrigger className="h-9 rounded-md" id="new-profile-clone-from">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__none__">{p.cloneFromNone}</SelectItem>
-                {profiles.map(profile => (
-                  <SelectItem key={profile.name} value={profile.name}>
-                    {profile.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">{p.cloneFromDesc}</p>
-          </div>
-
-          {error && (
-            <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <DialogFooter>
-            <Button disabled={saving} onClick={onClose} type="button" variant="outline">
-              {t.common.cancel}
-            </Button>
-            <Button disabled={saving || !trimmed || invalid} type="submit">
-              {saving ? p.creating : p.createAction}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function RenameProfileDialog({
-  currentName,
-  onClose,
-  onRename,
-  open
-}: {
-  currentName: string
-  onClose: () => void
-  onRename: (newName: string) => Promise<void>
-  open: boolean
-}) {
-  const { t } = useI18n()
-  const p = t.profiles
-  const [name, setName] = useState(currentName)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<null | string>(null)
-
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    setName(currentName)
-    setError(null)
-    setSaving(false)
-  }, [currentName, open])
-
-  const trimmed = name.trim()
-  const unchanged = trimmed === currentName
-  const invalid = trimmed !== '' && !unchanged && !isValidProfileName(trimmed)
-
-  async function handleSubmit(event: React.FormEvent) {
-    event.preventDefault()
-
-    if (unchanged) {
-      onClose()
-
-      return
-    }
-
-    if (!trimmed || invalid) {
-      setError(invalid ? p.invalidName(p.nameHint) : p.nameRequired)
-
-      return
-    }
-
-    setSaving(true)
-    setError(null)
-
-    try {
-      await onRename(trimmed)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : p.failedRename)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Dialog onOpenChange={value => !value && !saving && onClose()} open={open}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>{p.renameTitle}</DialogTitle>
-          <DialogDescription>
-            {p.renameDescPrefix}
-            <span className="font-mono">~/.local/bin</span>
-            {p.renameDescSuffix}
-          </DialogDescription>
-        </DialogHeader>
-
-        <form className="grid gap-3" onSubmit={handleSubmit}>
-          <div className="grid gap-1.5">
-            <label className="text-xs font-medium" htmlFor="rename-profile-name">
-              {p.newNameLabel}
-            </label>
-            <SanitizedInput
-              aria-invalid={invalid}
-              autoFocus
-              id="rename-profile-name"
-              onValueChange={setName}
-              sanitize={slug}
-              value={name}
-            />
-            <p className={cn('text-[0.66rem] leading-4', invalid ? 'text-destructive' : 'text-muted-foreground')}>
-              {p.nameHint}
-            </p>
-          </div>
-
-          {error && (
-            <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <DialogFooter>
-            <Button disabled={saving} onClick={onClose} type="button" variant="outline">
-              {t.common.cancel}
-            </Button>
-            <Button disabled={saving || invalid || unchanged} type="submit">
-              {saving ? p.renaming : p.rename}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   )
 }

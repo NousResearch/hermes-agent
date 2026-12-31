@@ -1,7 +1,7 @@
 /**
  * Window text size (zoom).
  *
- * The main process owns the zoom level and persists it (see electron/zoom.cjs
+ * The main process owns the zoom level and persists it (see electron/zoom.ts
  * for the scale). The renderer only mirrors the current percent for the
  * settings UI: preset clicks go to the main process over IPC, and every
  * change comes back through onChanged, including ones made with the
@@ -17,6 +17,17 @@ export function setZoomPercent(percent: number): void {
 }
 
 if (typeof window !== 'undefined' && window.hermesDesktop?.zoom) {
-  void window.hermesDesktop.zoom.get().then(({ percent }) => $zoomPercent.set(percent))
-  window.hermesDesktop.zoom.onChanged(({ percent }) => $zoomPercent.set(percent))
+  const zoom = window.hermesDesktop.zoom
+  let receivedZoomChange = false
+
+  zoom.onChanged(({ percent }) => {
+    receivedZoomChange = true
+    $zoomPercent.set(percent)
+  })
+
+  void zoom.get().then(({ percent }) => {
+    if (!receivedZoomChange) {
+      $zoomPercent.set(percent)
+    }
+  })
 }

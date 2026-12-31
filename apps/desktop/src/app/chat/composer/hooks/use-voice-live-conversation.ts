@@ -372,7 +372,7 @@ export function useVoiceLiveConversation({
             (fragment, index) => index > from && fragment.speaker === 'user' && fragment.endMs <= endMs
           )
 
-          if (filed && answeredByVoice(window, filed)) {
+          if (filed && answeredByVoice(window, filed, delegatedThroughRef.current)) {
             captionTakenFromRef.current = { from: delegatedThroughRef.current }
             delegatedThroughRef.current = filed
           }

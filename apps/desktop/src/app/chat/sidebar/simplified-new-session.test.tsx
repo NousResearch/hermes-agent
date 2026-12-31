@@ -3,17 +3,21 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import * as openSessionDoor from '@/app/open-session'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { registry } from '@/contrib/registry'
 import { $pendingBotOpen, getBotOpenGeneration } from '@/plugins/hermes-bots/shared'
+import { host } from '@/sdk'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $desktopBoot, completeDesktopBoot } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
+import * as gateway from '@/store/gateway'
 import * as metrics from '@/store/ia-metrics'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentAvatars, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
@@ -375,6 +379,36 @@ it('starts with the agent whose card was just clicked while its chat is still on
   expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith({ connectionId: 'alpha', profile: 'default' })
   // The clicked chat must not land on top of the new one.
   expect(getBotOpenGeneration()).toBeGreaterThan(generation)
+})
+
+it('a new tab is not covered by the clicked agent\'s chat still connecting behind it (#179294)', async () => {
+  previewInterfaceMode('advanced')
+  onTestFinished(() => {
+    $pendingBotOpen.set(null)
+    previewInterfaceMode(null)
+    setWorkspaceScope('sessions')
+  })
+  $selectedStoredSessionId.set('open-chat')
+  const connected = Promise.withResolvers<void>()
+  vi.spyOn(gateway, 'openGatewayForAgent').mockReturnValue(connected.promise)
+  const front = vi.spyOn(openSessionDoor, 'openSession').mockImplementation(() => {})
+  const onSplit = vi.fn()
+  const view = render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+  act(() => $pendingBotOpen.set({ generation: getBotOpenGeneration(), key: 'alpha::default' }))
+
+  const opening = host.openSession('ongoing-chat', {
+    route: { connectionId: 'alpha', mode: 'remote', profile: 'default', targetProfile: 'default' },
+    workspaceMode: 'bots',
+    workspaceOwnerKey: 'alpha::default'
+  })
+
+  const settled = opening.catch(() => undefined)
+  act(() => void fireEvent.click(view.container.querySelector('.portal-new-session-main')!))
+  connected.resolve()
+  await settled
+
+  expect(onSplit).toHaveBeenCalledOnce()
+  expect(front).not.toHaveBeenCalled()
 })
 
 it('starts blank with the saved default agent on this machine and keeps remote defaults separate', () => {

@@ -28,6 +28,7 @@ import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { $activeGatewayProfile, $newChatRoute, $profiles, defaultAgentDisplayName } from '@/store/profile'
 import { knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { supersedeSessionOpens } from '@/store/session-open-turn'
 import { $sessionTiles } from '@/store/session-states'
 import { $newSessionAgent, claimSimplifiedNewSession } from '@/store/simplified-new-session'
 
@@ -237,6 +238,7 @@ export function SimplifiedNewSession({
   function supersedePendingOpen() {
     if ($pendingBotOpen.get()) {
       bumpBotOpenGeneration()
+      supersedeSessionOpens()
     }
   }
 

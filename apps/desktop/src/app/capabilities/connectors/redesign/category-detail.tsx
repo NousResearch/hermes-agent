@@ -3,7 +3,7 @@ import './connections.css'
 import { PageBreadcrumb } from '../../../redesign/page-breadcrumb'
 import { PageCard, PageSection } from '../../../redesign/page-section'
 import { cardKey } from '../derive'
-import type { ConnectorCardModel } from '../types'
+import type { ConnectorCardModel, HostedPhase } from '../types'
 
 import { useConnectionsCopy } from './connections-copy'
 import { ConnectorAppRow, DirectoryEmpty } from './connections-directory'
@@ -22,6 +22,7 @@ export interface ConnectionsCategoryDetailProps {
   onFilterChange: (next: ConnectionsFilterState) => void
   onOpenCard: (card: ConnectorCardModel) => void
   onPrefetch?: (card: ConnectorCardModel) => void
+  phase: HostedPhase
 }
 
 /**
@@ -39,7 +40,8 @@ export function ConnectionsCategoryDetail({
   onCtaClick,
   onFilterChange,
   onOpenCard,
-  onPrefetch
+  onPrefetch,
+  phase
 }: ConnectionsCategoryDetailProps) {
   const copy = useConnectionsCopy()
   const scopedFilter: ConnectionsFilterState = { ...filter, categories: [] }
@@ -79,7 +81,7 @@ export function ConnectionsCategoryDetail({
       />
 
       {groups.length === 0 ? (
-        <DirectoryEmpty filter={scopedFilter} onFilterChange={onFilterChange} />
+        <DirectoryEmpty filter={scopedFilter} onFilterChange={onFilterChange} phase={phase} />
       ) : (
         <div className="conn-sections">
           {groups.map(group => (

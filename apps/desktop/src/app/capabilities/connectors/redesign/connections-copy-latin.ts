@@ -80,6 +80,14 @@ export const fr: ConnectionsCopy = {
       `La déconnexion ne supprime rien dans Hermes : les conversations et fichiers qui ont déjà utilisé ${name} restent jusqu’à ce que vous les supprimiez. Pour vérifier que ${name} ne liste plus Hermes, consultez les paramètres de sécurité de votre compte ${name}.`,
     title: name => `Déconnecter ${name} ?`
   },
+  empty: {
+    addBody: 'Vous pouvez quand même ajouter votre propre serveur MCP.',
+    offlineBody: 'Vos applis n’ont pas pu être vérifiées. Réessayez une fois la connexion rétablie.',
+    offlineTitle: 'Hermes est hors ligne',
+    signIn: 'Se connecter',
+    signedOutBody: 'Les applis gérées sont fournies avec votre compte Nous. Vous pouvez ajouter un serveur MCP sans vous connecter.',
+    signedOutTitle: 'Connectez-vous pour voir vos applis'
+  },
   errors: {
     connectBody: 'Vérifiez que vous avez terminé la connexion, puis réessayez.',
     connectTitle: name => `Impossible de connecter ${name}`,
@@ -350,6 +358,14 @@ export const de: ConnectionsCopy = {
     keeps: name =>
       `Trennen löscht nichts in Hermes: Chats und Dateien, die ${name} bereits genutzt haben, bleiben, bis du sie löschst. Ob ${name} Hermes nicht mehr auflistet, siehst du in den Sicherheitseinstellungen deines ${name}-Kontos.`,
     title: name => `${name} trennen?`
+  },
+  empty: {
+    addBody: 'Du kannst trotzdem einen eigenen MCP-Server hinzufügen.',
+    offlineBody: 'Deine Apps konnten nicht geprüft werden. Versuche es erneut, sobald die Verbindung wieder steht.',
+    offlineTitle: 'Hermes ist offline',
+    signIn: 'Anmelden',
+    signedOutBody: 'Verwaltete Apps gehören zu deinem Nous-Konto. Einen MCP-Server kannst du auch ohne Anmeldung hinzufügen.',
+    signedOutTitle: 'Melde dich an, um deine Apps zu sehen'
   },
   errors: {
     connectBody: 'Prüfe, ob du die Anmeldung abgeschlossen hast, und versuche es erneut.',
@@ -623,6 +639,14 @@ export const es: ConnectionsCopy = {
     keeps: name =>
       `Desconectar no borra nada en Hermes: los chats y archivos que ya usaron ${name} se quedan hasta que los borres. Para comprobar que ${name} ya no muestra Hermes, revisa la configuración de seguridad de tu cuenta de ${name}.`,
     title: name => `¿Desconectar ${name}?`
+  },
+  empty: {
+    addBody: 'Aun así puedes añadir tu propio servidor MCP.',
+    offlineBody: 'No se pudieron comprobar tus apps. Vuelve a intentarlo cuando recuperes la conexión.',
+    offlineTitle: 'Hermes está sin conexión',
+    signIn: 'Iniciar sesión',
+    signedOutBody: 'Las apps administradas vienen con tu cuenta de Nous. Puedes añadir un servidor MCP sin iniciar sesión.',
+    signedOutTitle: 'Inicia sesión para ver tus apps'
   },
   errors: {
     connectBody: 'Comprueba que terminaste de iniciar sesión y vuelve a intentarlo.',

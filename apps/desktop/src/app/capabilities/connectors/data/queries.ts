@@ -55,6 +55,9 @@ const retryWhileConnecting = (count: number, error: Error): boolean =>
 
 const read = (of: keyof typeof CONNECTOR_LIFETIMES) => ({
   gcTime: CONNECTOR_GC_TIME,
+  // The gateway on this computer answers without internet; a paused read would look like loading forever.
+  networkMode: 'always' as const,
+  refetchOnReconnect: true,
   refetchOnWindowFocus: CONNECTOR_LIFETIMES[of].focusRefetch,
   retry: retryWhileConnecting,
   retryDelay: (attempt: number) => Math.min(8000, 1000 * 2 ** attempt),

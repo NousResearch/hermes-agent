@@ -312,6 +312,15 @@ def test_an_escaped_character_does_not_close_the_string(command):
         assert shown.count(quote) % 2 == 0  # the strings stay closed
 
 
+def test_a_mask_that_keeps_a_quote_masks_the_value_whole():
+    # The head/tail mask of `AbCd1234EfGh56\"xyz trailing` drops the backslash, which would end the string
+    # at the quote it leaves: the value is masked whole instead, so both strings stay closed and both
+    # values hidden (the second one needs a balanced first string to be read as an assignment at all).
+    command = 'printf "%s\\n" "API_KEY= AbCd1234EfGh56\\"xyz trailing" "db_password= hunter2"'
+    shown = redact_approval_display(command, force=True, is_command=True)
+    assert shown == 'printf "%s\\n" "API_KEY=*** trailing" "db_password=***"'
+
+
 def test_masking_a_quoted_assignment_keeps_the_string_balanced():
     # The match swallows the string's closing quote: putting it back keeps the next pass's quote mask right,
     # so the second quoted assignment is masked too.
@@ -344,8 +353,11 @@ def test_an_echoed_config_assignment_is_masked_as_data(command, secret):
     assert secret not in shown
 
 
-def test_an_echoed_word_that_names_no_credential_is_kept():
-    command = "echo $(printf '%s\\n' 'passwordless= hunter2')"
+@pytest.mark.parametrize("command", ["echo $(printf '%s\\n' 'passwordless= hunter2')",
+                                     "echo $(printf '%s\\n' 'token=local' release)"])
+def test_an_echoed_word_that_names_no_credential_is_kept(command):
+    # A key naming a credential is not enough: the value has to look like one (`token=local` is config data
+    # the text reading keeps), so the operands of a `printf` stay visible rather than masked wholesale.
     assert redact_approval_display(command, force=True, is_command=True) == command
 
 
@@ -365,12 +377,18 @@ def test_spaced_value_keeps_the_next_quoted_argument_in_context():
     f'export DB_PASSWORD= "{V}"',
     f"export API_KEY= {V}",
     f"docker run -e API_KEY= {V} sample",
+    # Any word past the program word is data, whatever quotes the words before it hold.
+    f'mytool API_KEY= {V}',
+    f'echo "(prod)" API_KEY= {V}',
+    f'echo "a;b" API_KEY= {V}',
 ])
 def test_assignment_argument_keeps_the_plain_text_mask(command):
     assert V not in redact_approval_display(command, force=True, is_command=True)
 
 
-@pytest.mark.parametrize("prefix", ["env ", "sudo ", "MODE=test ", "echo ok && "])
+# A quoted word is one word: the ``;`` and spaces inside it neither end it nor start a command, so the
+# ``API_KEY=`` after it is an argument of ``echo`` and the program after that stays visible.
+@pytest.mark.parametrize("prefix", ["env ", "sudo ", "MODE=test ", "echo ok && ", 'MSG="a; echo b" '])
 def test_wrapper_or_separator_keeps_the_program_visible(prefix):
     command = f"{prefix}API_KEY= rm -rf build"
     assert redact_approval_display(command, force=True, is_command=True) == command

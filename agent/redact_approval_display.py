@@ -357,12 +357,17 @@ def _mask_operands(body: str, depth: int) -> tuple[str, list[str]]:
 
 
 def _operand_names_credential(literal: str) -> bool:
-    """Whether an echoed operand is a ``key= value`` pair whose key names a credential: config data the
-    command writes out, so it is masked as text rather than read as shell."""
-    from agent.redact import _key_has_secret_keyword
+    """Whether an echoed operand is a ``key= value`` pair the text rules call a secret (``password=
+    hunter2``): config data the command writes out, so it is masked as text rather than read as shell.
+    The same gate as the assignment passes: a key naming a credential is not enough for a value that is
+    plainly not one (``token=local``), and the shell's own reading calls ``key= value`` empty anyway."""
+    from agent.redact import _should_redact_assignment
 
-    key = re.split(r"[=:]", literal, maxsplit=1)[0].strip()
-    return key != literal and _key_has_secret_keyword(key)
+    parts = re.split(r"[=:]", literal, maxsplit=1)
+    if len(parts) < 2:
+        return False
+    key, value = parts[0].strip(), parts[1].strip()
+    return bool(value) and _should_redact_assignment(key, value, check_keyword=True)
 
 
 def _redact_piece(text: str, start: int, end: int, substitutions: list[tuple[int, int]],

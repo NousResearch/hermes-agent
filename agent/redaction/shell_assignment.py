@@ -4,8 +4,10 @@
 ends an empty value at the space: ``API_KEY= rm -rf build`` runs ``rm``. The two questions that tells
 apart live here, so both the ENV rules and the spaced-config rule ask them.
 
-A quoted ``=`` is data (``printf '%s\n' 'API_KEY= abc'``) and keeps the text reading; an unquoted ``=``
-followed only by spaces is an empty assignment, so the words after it are the command.
+A quoted ``=`` is data (``printf '%s\n' 'API_KEY= abc'``) and keeps the text reading. An unquoted ``=``
+before the program word assigns for the command, so an empty one there leaves the program visible; past
+the program word it is an argument the command itself takes (``echo KEY= abc``, ``docker run -e KEY= abc``)
+and is data too.
 """
 
 import re
@@ -49,20 +51,25 @@ def env_sub(pattern: "re.Pattern[str]", text: str, mask, *, command: bool) -> st
         key, quote, value = m.group(1), m.group(2), m.group(3)
         if not _should_redact_assignment(key, value, check_keyword=True):
             return m.group(0)
+        # The string the assignment sits in, and its closing quote when the value ends with that quote.
+        # They differ: ``"API_KEY= a\"b c"`` sits in a string whose close is not at the end of the value.
+        enclosing = quoted[m.start() + len(key)] if quoted is not None else ""
         closer = ""
-        if quoted is not None and not quote:
-            closer = quoted[m.start() + len(key)]
+        if quoted is not None and enclosing in ("'", '"') and not quote:
             # The real closing quote ends the string (its context is empty); an escaped one reads as inside.
-            if closer not in ("'", '"') or not value.endswith(closer) or quoted[m.end(3) - 1]:
-                closer = ""
+            if value.endswith(enclosing) and not quoted[m.end(3) - 1]:
+                closer = enclosing
         if not quote and not closer and value[0] in ("'", '"'):
             # A spaced value ends this match inside the string, consuming only its opening quote.
-            rest = mask(value[1:])
-            return f"{key}={value[0]}{'***' if value[0] in rest else rest}"
+            opening, rest = value[0], mask(value[1:])
+            if any(q in rest for q in (quote, enclosing, opening) if q in ("'", '"')):
+                rest = "***"  # the mask kept a quote of the string: masking it whole keeps the string closed
+            return f"{key}={opening}{rest}"
         masked = mask(value[:-1] if closer else value)
-        active = quote or closer
-        if quoted is not None and active in ("'", '"') and active in masked:
-            masked = "***"  # the mask kept a quote of the string: masking it whole keeps the string closed
+        # ``enclosing`` stands even when the value does not end at the string's close (an escaped quote
+        # inside it): a mask that keeps that quote would end the string early, so mask the whole value.
+        if any(q in masked for q in (quote, enclosing, closer) if q in ("'", '"')):
+            masked = "***"
         return f"{key}={masked}{closer}" if closer else f"{key}={quote}{masked}{quote}"
 
     if quoted is None:
@@ -70,28 +77,48 @@ def env_sub(pattern: "re.Pattern[str]", text: str, mask, *, command: bool) -> st
     return sub_kept(pattern, text, sub, lambda m: keeps_assignment(m, quoted))
 
 
-_ShellPart = re.compile(r"[^ \t\n;&|()]+|[\n;&|()]")  # a word, or one shell separator
-_DATA_COMMANDS = frozenset({"echo", "printf", "export", "declare", "typeset", "local", "readonly", "set"})
+_SEPARATORS = "\n;&|()"
+_WORD_END = " \t" + _SEPARATORS
 _WRAPPERS = frozenset({"command", "builtin", "env", "sudo"})
-_ENV_FLAGS = frozenset({"-e", "--env"})
 
 
 def _mark_data_arguments(text: str, mask: list[str]) -> None:
-    """Mark the ``=`` of an assignment that is an argument rather than a shell prefix: one of ``echo``/
-    ``printf``/``export`` (``echo KEY= value``) or of ``-e``/``--env`` (``docker run -e KEY= value``). The
-    words after it are data the command writes out or sets, not the program it runs, so they read as text."""
-    at_start, data, previous = True, False, ""
-    for part in _ShellPart.finditer(text):
-        word, start = part.group(), part.start()
-        if word in "\n;&|()":
-            at_start, data, previous = True, False, ""
-            continue
-        if at_start and word not in _WRAPPERS:
-            data, at_start = word in _DATA_COMMANDS, False
-        eq = word.find("=")
-        if eq > 0 and (data or previous in _ENV_FLAGS) and mask[part.start() + eq] == "":
-            mask[start + eq] = "argument"
-        previous = word
+    """Mark the ``=`` of an assignment that is an argument rather than a shell prefix: any unquoted
+    ``NAME=`` past the program word (``echo KEY= value``, ``docker run -e KEY= value``, ``mytool KEY=
+    value``). Those words are data the command writes out or passes on, not variables set for the program
+    it runs, so their value reads as text. Only the source decides where words end: an unquoted space or
+    ``\\n;&|()``, never a character of a quoted string (``MSG="a; echo b"`` is one word) or a comment."""
+    at_start, wrapper, start, eq, n = True, False, -1, -1, len(text)
+    i = 0
+    while i <= n:
+        if i == n:  # the last word ends with the text
+            c, code = " ", True
+        else:
+            if mask[i] == "#":  # a comment is data, not the command's own words
+                i += 1
+                continue
+            c, code = text[i], mask[i] == ""
+        if start < 0:
+            if code and c in _WORD_END:
+                if c in _SEPARATORS:
+                    at_start, wrapper = True, False
+            else:
+                start = i
+        elif code and c in _WORD_END:
+            if not at_start:
+                if eq > start:
+                    mask[eq] = "argument"
+            elif eq < 0:  # the program word, or a wrapper and the flags it takes
+                if text[start:i] in _WRAPPERS:
+                    wrapper = True
+                elif not (wrapper and text[start] == "-"):
+                    at_start = False
+            if c in _SEPARATORS:
+                at_start, wrapper = True, False
+            start, eq = -1, -1
+        elif code and c == "=" and eq < 0 and i > start:
+            eq = i
+        i += 1
 
 
 def quoted_mask(text: str) -> list[str]:

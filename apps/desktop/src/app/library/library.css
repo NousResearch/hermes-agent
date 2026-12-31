@@ -728,7 +728,7 @@
   display: grid;
   min-height: 0;
   flex: 1;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template: minmax(0, 1fr) / auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 1rem;
   padding-block: 1.5rem;

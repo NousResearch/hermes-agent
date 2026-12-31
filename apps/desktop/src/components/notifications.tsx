@@ -1,5 +1,14 @@
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  type ComponentType,
+  createContext,
+  type CSSProperties,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 import { createPortal } from 'react-dom'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -12,6 +21,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { AlertCircle, AlertTriangle, CheckCircle2, type IconComponent, Info } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { noticeIdForToast, recordFriction } from '@/store/desktop-metrics'
+import type { ErrorOrigin } from '@/store/error-origin'
 import {
   $notifications,
   type AppNotification,
@@ -20,6 +30,16 @@ import {
   type NotificationKind
 } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
+
+export interface ToastAskButtonProps {
+  disabled: boolean
+  notification: AppNotification & { origin: ErrorOrigin }
+  /** Runs the action as the toast leaves. */
+  onAsk: (action: () => void) => void
+}
+
+/** The button for an error without one of its own (app/contrib/error-toasts.tsx). None where no chat can open. */
+export const ToastAskButton = createContext<ComponentType<ToastAskButtonProps> | null>(null)
 
 type ToneVariant = 'default' | 'destructive' | 'warning' | 'success'
 
@@ -278,6 +298,24 @@ export function toastTitleClassName() {
   return 'col-start-auto line-clamp-none max-h-[4.5em] overflow-y-auto overscroll-contain whitespace-normal wrap-break-word'
 }
 
+function AskSlot({ notification, stack }: { notification: AppNotification; stack: CardStackAction }) {
+  const AskButton = useContext(ToastAskButton)
+  const { origin } = notification
+
+  return origin && AskButton ? (
+    <AskButton
+      disabled={stack.busy || !stack.active}
+      notification={{ ...notification, origin }}
+      onAsk={ask => {
+        void stack.depart(() => {
+          ask()
+          dismissNotification(notification.id)
+        })
+      }}
+    />
+  ) : null
+}
+
 function NotificationItem({ notification, stack }: { notification: AppNotification; stack: CardStackAction }) {
   const styles = tone[notification.kind]
   const Icon = styles.icon
@@ -349,6 +387,7 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
               )}
             </div>
           )}
+          <AskSlot notification={notification} stack={stack} />
         </AlertDescription>
       </div>
       <Button

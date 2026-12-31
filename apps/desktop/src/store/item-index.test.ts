@@ -330,6 +330,46 @@ describe('item index', () => {
     expect(values()).toEqual(['C:\\work\\report.md'])
   })
 
+  it('discards a v4 snapshot with quoted compaction artifacts and rebuilds from the transcript', async () => {
+    window.localStorage.setItem(
+      'hermes:item-index:v1:local',
+      JSON.stringify({
+        v: 4,
+        checkedAt: 1,
+        removed: {},
+        chats: [
+          {
+            s: 'a',
+            p: 'default',
+            c: 'local',
+            ti: 'Chat a',
+            a: 100,
+            u: 1,
+            m: '100:2',
+            i: [{ k: 'file', v: '/work/stale.md', h: 'file:///work/stale.md', l: 'stale.md', t: 1 }]
+          }
+        ]
+      })
+    )
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages: [
+        { _compressed_summary: true, role: 'assistant', content: 'MEDIA:/work/stale.md', timestamp: 1 },
+        { role: 'assistant', content: 'MEDIA:/work/live.md', timestamp: 2 }
+      ]
+    }))
+    serveList([row('a')])
+
+    expect(values()).toEqual([])
+    await refreshItemIndex()
+
+    await refreshItemIndex()
+
+    // Rebuilt once: the second check trusts the rebuilt copy.
+    expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['a'])
+    expect(values()).toEqual(['/work/live.md'])
+  })
+
   it('keeps a chat in the window when newer cron runs fill it (#176078)', async () => {
     const cron = Array.from({ length: 30 }, (_, index) => row(`cron-${index}`, 1_000 + index, { source: 'cron' }))
 

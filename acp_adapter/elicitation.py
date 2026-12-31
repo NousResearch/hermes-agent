@@ -38,7 +38,7 @@ def build_clarify_elicitation(session_id: str, prompt: dict) -> dict[str, Any]:
         if prompt.get("multi_select"):
             schema = {"type": "array", "items": schema}
         properties = {"answer": schema,
-                      "other": {"type": "string", "title": "Other",
+                      "answer__other": {"type": "string", "title": "Other",
                                 "description": "Type your own answer instead"}}
         required = []
     return {"sessionId": session_id, "mode": "form", "message": prompt["question"],
@@ -55,7 +55,7 @@ def elicited_answer(response: Any) -> str | None:
     content = response.get("content")
     content = content if isinstance(content, dict) else {}
     value = content.get("answer")
-    other = content.get("other")
+    other = content.get("answer__other")
     other = other.strip() if isinstance(other, str) else ""
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
         return json.dumps(value + ([other] if other else []), ensure_ascii=False)

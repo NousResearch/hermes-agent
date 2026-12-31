@@ -11,7 +11,8 @@ def _schema(prompt):
 def test_choices_offer_optional_other():
     schema = _schema({"question": "Pick", "choices": ["red", "green"]})
     assert schema["properties"]["answer"] == {"type": "string", "enum": ["red", "green"]}
-    assert schema["properties"]["other"]["type"] == "string"
+    assert schema["properties"]["answer__other"]["type"] == "string"
+    assert "other" not in schema["properties"]
     assert schema["required"] == []
 
 
@@ -19,7 +20,7 @@ def test_multi_select_choices_offer_optional_other():
     schema = _schema({"question": "Pick", "choices": ["red"], "multi_select": True})
     assert schema["properties"]["answer"] == {
         "type": "array", "items": {"type": "string", "enum": ["red"]}}
-    assert "other" in schema["properties"]
+    assert "answer__other" in schema["properties"]
     assert schema["required"] == []
 
 
@@ -30,20 +31,20 @@ def test_free_text_question_keeps_required_answer():
 
 
 def test_other_text_wins_over_single_choice():
-    response = {"action": "accept", "content": {"answer": "red", "other": " purple "}}
+    response = {"action": "accept", "content": {"answer": "red", "answer__other": " purple "}}
     assert elicited_answer(response) == "purple"
 
 
 def test_other_text_appends_to_multi_select():
-    response = {"action": "accept", "content": {"answer": ["red"], "other": "purple"}}
+    response = {"action": "accept", "content": {"answer": ["red"], "answer__other": "purple"}}
     assert json.loads(elicited_answer(response)) == ["red", "purple"]
 
 
 def test_other_text_alone_answers_multi_select():
-    response = {"action": "accept", "content": {"other": "purple"}}
+    response = {"action": "accept", "content": {"answer__other": "purple"}}
     assert elicited_answer(response) == "purple"
 
 
 def test_accept_with_neither_field_is_skip():
     assert elicited_answer({"action": "accept", "content": {}}) == ""
-    assert elicited_answer({"action": "accept", "content": {"other": "  "}}) == ""
+    assert elicited_answer({"action": "accept", "content": {"answer__other": "  "}}) == ""

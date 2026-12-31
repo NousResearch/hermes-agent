@@ -197,6 +197,17 @@ def test_comment_kept_after_a_masked_word_is_masked_too():
     assert SECRET not in redact_terminal_output(text, "cat .env", force=True)
 
 
+@pytest.mark.parametrize("form", ["Authorization: #{}", "--password #{}", "x-api-key: #{}", "host=db;user=u;password=first #{};Host=x"])
+def test_text_after_a_hash_that_belongs_to_the_value_is_not_kept_as_a_comment(form):
+    # On its own the text after the ``#`` reads as a comment, with its line it is the credential.
+    masked = redact_terminal_output(f"MCP_AUTHORIZATION={form.format(SECRET)}\r\nPORT=80\r\n", "cat .env", force=True)
+    assert masked == "MCP_AUTHORIZATION=***\r\nPORT=80\r\n"
+
+
+def test_nested_token_under_an_authorization_name_keeps_no_part():
+    assert redact_code_output(f"MCP_AUTHORIZATION=tool x API_TOKEN={SECRET}", force=True) == "MCP_AUTHORIZATION=***"
+
+
 @pytest.mark.parametrize("line", ["AUTHORIZATION=", "AUTHORIZATION =", "AUTHORIZATION = ", "AUTHORIZATION=  # set in the vault"])
 def test_empty_authorization_keeps_the_next_line(line):
     text = f"{line}\nPATH=/usr/bin"

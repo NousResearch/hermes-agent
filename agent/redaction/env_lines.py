@@ -42,7 +42,7 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
     general pass would, so a line that pass leaves readable (a path, a ``$(command ...)``, a title) stays so, and a
     ``#`` after the first word starts a comment; ``env`` prints values raw, so there it is part of the value. A word
     in which an earlier pass replaced a registered value counts as a credential."""
-    def _line(m: re.Match[str]) -> str | None:
+    def _line(m: re.Match[str]) -> tuple[str, str] | None:
         head, key, blanks, value = m.groups()
         body = value.rstrip()  # a CRLF file keeps its line ends
         first, *rest = body.split()
@@ -68,12 +68,11 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
             return None
         if (rest and not open_quote) or body[-1] != quote:
             quote = ""
-        tail = value[len(body):]  # line-end blanks, or a comment, which may hold a credential of its own
-        return f"{head}{key}={blanks}{quote}***{quote}{general(tail) if rest == [] else tail}"
+        return f"{head}{key}={blanks}{quote}***{quote}", value[len(body):]  # line-end blanks or a comment
 
     # A name or a value can hold colour codes or characters that show nothing: a line is judged and found as it reads.
     read = _strip if _has_noise(text) else str
-    lines: defaultdict[tuple[str, str], deque[str | None]] = defaultdict(deque)  # by line start and name, in their order
+    lines: defaultdict[tuple[str, str], deque[tuple[str, str] | None]] = defaultdict(deque)  # by line start and name, in their order
     for m in filter(None, map(_LINE_RE.match, map(read, text.split("\n")))):
         lines[m[1], m[2]].append(_line(m))
     shown = [(line, _LINE_RE.match(read(line))) for line in general(text).split("\n")]
@@ -83,10 +82,13 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
         masks = lines[m[1], m[2]] if m else None
         if not m or not masks:
             return line
-        if len(masks) == found[m[1], m[2]]:
-            found[m[1], m[2]] -= 1
-            return masks.popleft() or line
-        # A general pass took one of these lines, so nobody can tell which are left.
-        return f"{m[1]}{m[2]}=***" if any(masks) else line
+        end = "\r" if line.endswith("\r") else ""
+        if len(masks) != found[m[1], m[2]]:  # a general pass took one of these lines, so nobody can tell which are left
+            return f"{m[1]}{m[2]}=***{end}" if any(masks) else line
+        found[m[1], m[2]] -= 1
+        if (mask := masks.popleft()) is None:
+            return line
+        # A comment stays only if the general passes, which saw it with its line, left it as it was.
+        return mask[0] + (mask[1] if m[0].endswith(mask[1]) else end)
 
     return "\n".join(_mask(line, m) for line, m in shown)

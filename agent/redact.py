@@ -1817,8 +1817,9 @@ def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
     prefix, key, value = m.groups()
     quote = value[0] if len(value) > 1 and value[0] in "'\"" and value[-1] == value[0] else ""
     inner = value[1:-1] if quote else value
-    if _should_redact_assignment(gate_name(key, inner), inner, check_keyword=True):
-        return f"{prefix}{key}={quote}{_mask_token(inner)}{quote}"
+    name = gate_name(key, inner)
+    if _should_redact_assignment(name, inner, check_keyword=True):
+        return f"{prefix}{key}={quote}{_mask_token(inner) if name == key else '***'}{quote}"
     return _ENV_ASSIGN_RE.sub(mask_env, m.group(0))
 
 

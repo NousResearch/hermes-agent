@@ -98,6 +98,26 @@ describe('the agent a plugin is used for', () => {
     expect(await both()).toEqual({ read: 'local/default', sent: 'local/default' })
   })
 
+  // A row without a machine is a claim too: the window's own. An approval setting reads this owner as well.
+  it.each([
+    ['another machine', ['studio', 'work'], 'local/default', null],
+    ['another agent', ['local', 'ops'], 'local/default', null],
+    ['the same agent', ['local', 'work'], 'local/work', { connectionId: 'local', profile: 'work' }]
+  ] as const)('a row without a machine next to one of %s', async (_, [machine, agent], answer, owner) => {
+    const { both } = setup()
+    const rows = [row('twin', 'work'), row('twin', agent, machine)]
+    session.$selectedStoredSessionId.set('twin')
+
+    for (const listed of [rows, [...rows].reverse()]) {
+      session.$sessions.set(listed)
+      expect(host.state.focusedSessionOwner.get()).toEqual(owner)
+      expect(await both()).toEqual({ read: answer, sent: answer })
+    }
+
+    session.$sessions.set([rows[0]])
+    expect(host.state.focusedSessionOwner.get()).toBeNull()
+  })
+
   it("does not ask the next machine for the last machine's agent while the window moves over", async () => {
     setup()
     session.$sessions.set([row('chat', 'work')])

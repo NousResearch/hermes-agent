@@ -247,16 +247,27 @@ def _with_branches(schema: Any, root: Any, seen: set[int]) -> list[dict]:
 
 def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -> Any:
     """Map sanitized keys in model-emitted args back to wire names. ``params_schema`` is the
-    ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s and
-    union branches (the sanitizer renames keys inside both); unknown keys pass through, and so
-    does a key that some branch declares under exactly that name."""
+    ORIGINAL registry schema; recurses into objects and array ``items``/``prefixItems``,
+    following local ``$ref``s and union branches (the sanitizer renames keys inside both);
+    unknown keys pass through, and so does a key that some branch declares under exactly that
+    name."""
     if not isinstance(args, (dict, list)):
         return args
     root = params_schema if root_schema is None else root_schema
     nodes = _with_branches(params_schema, root, set())
     if isinstance(args, list):
-        items = {"anyOf": [node["items"] for node in nodes if isinstance(node.get("items"), dict)]}
-        return [unrename_tool_args(items, item, root) for item in args]
+        def _item_schemas(index: int) -> list[dict]:
+            schemas: list[dict] = []
+            for node in nodes:
+                prefix = node.get("prefixItems")
+                if isinstance(prefix, list) and index < len(prefix):
+                    sub = prefix[index]
+                else:
+                    sub = node.get("items")
+                if isinstance(sub, dict):
+                    schemas.append(sub)
+            return schemas
+        return [unrename_tool_args({"anyOf": _item_schemas(i)}, item, root) for i, item in enumerate(args)]
     props: dict[str, list] = {}
     for node in nodes:
         for name, sub in node["properties"].items() if isinstance(node.get("properties"), dict) else ():

@@ -1009,6 +1009,16 @@ def _pause_targets(force: bool) -> tuple[list[dict], list[dict], list[str]]:
         _DISCOVERED.reset(scope_token)
 
 
+def stoppable_gateway_pids() -> set[int]:
+    """Gateways ``--force`` can stop (:func:`_pause_targets`'s rule), asked without moving or stopping anything.
+    One another supervisor runs, or a system unit without the privilege, finishes its work instead."""
+    units, jobs = _discover_systemd(), _discover_launchd()
+    manual, _notices = _discover_bare({entry["pid"] for entry in units + jobs})
+    return {entry["pid"] for entry in [
+        *(unit for unit in units if _manage_cmd(unit["scope"]) is not None), *jobs,
+        *(entry for entry in manual if not entry.get("unpausable"))]}
+
+
 def _rollback_guarded_pause(token: dict) -> None:
     from hermes_cli import update_pause_record as pause_record
     try:

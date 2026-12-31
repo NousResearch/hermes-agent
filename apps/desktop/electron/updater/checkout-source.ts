@@ -96,6 +96,12 @@ function installationEnvironment(
 
 const ACTIVE_WORK_TIMEOUT_MS = 15_000
 
+export interface SourceActiveWork {
+  work: readonly unknown[]
+  /** False when the update could only wait for some of it. */
+  canStop: boolean
+}
+
 /**
  * What this device's own gateways are running (`hermes_cli/source_active_work.py`), whatever machine
  * serves the app. Empty when that cannot be told in time: the update then waits for it unasked.
@@ -103,7 +109,7 @@ const ACTIVE_WORK_TIMEOUT_MS = 15_000
 export async function readSourceActiveWork(
   probe: Pick<SourceUpdateProbe, 'hermesHome' | 'python' | 'updateRoot'>,
   log: (message: string) => void
-): Promise<readonly unknown[]> {
+): Promise<SourceActiveWork> {
   try {
     const managed = existsSync(path.join(probe.updateRoot, 'pm'))
     const command = managed ? resolveInstallationLauncher(probe.updateRoot, false, probe.hermesHome) : probe.python
@@ -119,13 +125,13 @@ export async function readSourceActiveWork(
       timeout: ACTIVE_WORK_TIMEOUT_MS
     })
 
-    const work = (JSON.parse(stdout) as { active_work?: unknown }).active_work
+    const answer = JSON.parse(stdout) as { active_work?: unknown; can_stop?: unknown }
 
-    return Array.isArray(work) ? work : []
+    return { work: Array.isArray(answer.active_work) ? answer.active_work : [], canStop: answer.can_stop === true }
   } catch (error) {
     log(`[updates] could not tell what this device is running: ${error instanceof Error ? error.message : String(error)}`)
 
-    return []
+    return { work: [], canStop: false }
   }
 }
 

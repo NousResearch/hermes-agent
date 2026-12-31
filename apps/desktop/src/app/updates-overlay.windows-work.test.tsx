@@ -172,10 +172,20 @@ describe('a Windows app update while Hermes is working', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Stop active work & update now' }))
     expect(apply.mock.calls).toEqual([[{}]])
+    expect(screen.getByText(/stops everything Hermes is running on this computer/)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Stop & update now' }))
     await waitFor(() => expect($updateApply.get().applying).toBe(true))
     expect(apply.mock.calls).toEqual([[{}], [{ confirmActiveWork: true, stopActiveWork: true }]])
+  })
+
+  it('offers only the wait for a source update that cannot stop the work', async () => {
+    apply.mockResolvedValue({ activeWork: [chat], canStopActiveWork: false, error: 'active-work', ok: false })
+    $updateStatus.set({ ...status, mechanism: 'posix-handoff', preparedVersion: undefined })
+    startActiveUpdate('client')
+
+    expect(await screen.findByText(/usually for up to 30 minutes, then updates and reopens\.$/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Stop active work & update now' })).toBeNull()
   })
 
   it('does not offer to stop the work for a Windows app update', async () => {

@@ -28,7 +28,7 @@ import {
   wrapHandoffForDetachedConsole
 } from '../updater-process'
 
-import { type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
+import { type SourceActiveWork, type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
 import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, runMarkerHelper } from './marker-helper'
 import { runningWorkRefusal } from './running-work'
 
@@ -71,7 +71,7 @@ export interface CheckoutStrategyDeps {
   repairMacUpdaterHelper: (updater: string | null) => void
   preflightStateDb: (hermesHome: string, rememberLog: (chunk: string) => void) => void | Promise<void>
   /** What this device's gateway is running now; empty when none runs. */
-  activeWork?: (updateRoot: string) => Promise<readonly unknown[]>
+  activeWork?: (updateRoot: string) => Promise<SourceActiveWork>
   runningAppBundle: () => string | null
   markQuittingForHandoff: () => void
   quit: () => void
@@ -436,7 +436,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
 
   /** The macOS/Linux script can stop running work. One that cannot (an older checkout) waits for it unasked, as before. */
   function canStopActiveWork(): boolean {
-    const handoff = deps.isWindows ? null : resolvePosixScriptHandoff(deps.resolveUpdateRoot())
+    const handoff = resolvePosixScriptHandoff(deps.resolveUpdateRoot())
 
     try {
       return handoff !== null && /^\s*--force\)/m.test(readFileSync(handoff.scriptPath, 'utf8'))
@@ -683,10 +683,13 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       return install(false)
     }
 
-    const activeWork = async () => (await deps.activeWork?.(deps.resolveUpdateRoot())) ?? []
-
     const confirmed: boolean = opts?.confirmActiveWork === true
-    const refusal = await runningWorkRefusal({ mechanism, activeWork, canStopActiveWork: true }, confirmed)
+    const running = confirmed ? undefined : await deps.activeWork?.(deps.resolveUpdateRoot())
+
+    const refusal = await runningWorkRefusal(
+      { mechanism, activeWork: async () => running?.work ?? [], canStopActiveWork: running?.canStop === true },
+      confirmed
+    )
 
     return refusal ?? install(confirmed && opts?.stopActiveWork === true)
   }

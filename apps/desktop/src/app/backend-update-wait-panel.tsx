@@ -181,12 +181,14 @@ function ActiveWorkList({
 }
 
 function ForceConfirmBlock({
+  body,
   count,
   embedded = false,
   forcing,
   onCancel,
   onConfirm
 }: {
+  body?: string
   count: number
   embedded?: boolean
   forcing: boolean
@@ -202,7 +204,7 @@ function ForceConfirmBlock({
   return (
     <div className={boxClass} data-testid="backend-update-force-confirm">
       <p className="text-xs font-semibold text-foreground">{w.forceConfirmTitle}</p>
-      <p className="text-xs leading-relaxed text-muted-foreground">{w.forceConfirmBody(Math.max(1, count))}</p>
+      <p className="text-xs leading-relaxed text-muted-foreground">{body ?? w.forceConfirmBody(Math.max(1, count))}</p>
       <div className="flex flex-wrap justify-end gap-2">
         <Button disabled={forcing} onClick={onCancel} size="sm" type="button" variant="secondary">
           {w.keepWaiting}
@@ -253,6 +255,7 @@ export function ActiveWorkNotice({
 
 export function BackendUpdatePreflightNotice({
   body,
+  confirmBody,
   error,
   forcing,
   items,
@@ -264,6 +267,8 @@ export function BackendUpdatePreflightNotice({
 }: {
   /** What the update does about this work; the backend's wait by default. */
   body?: string
+  /** What confirming the stop does; the backend's restart by default. */
+  confirmBody?: string
   error?: string | null
   forcing: boolean
   items: readonly UpdateActiveWorkUnit[]
@@ -310,6 +315,7 @@ export function BackendUpdatePreflightNotice({
     <ActiveWorkNotice body={body ?? w.preflightBody} items={items} owner={owner} ownerMode={ownerMode}>
       {confirmForce ? (
         <ForceConfirmBlock
+          body={confirmBody}
           count={items.length}
           embedded
           forcing={forcing || loading}

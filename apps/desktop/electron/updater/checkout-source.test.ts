@@ -532,18 +532,21 @@ it.skipIf(process.platform === 'win32')('asks this installation what it is runni
   // Finding the proxy can wait on the network; asking this machine never does.
   const proxy = vi.spyOn(systemProxy, 'updateProxyEnv').mockReturnValue(new Promise(() => {}))
 
-  const answer = (body: string): Promise<readonly unknown[]> => {
+  const answer = (body: string): ReturnType<typeof readSourceActiveWork> => {
     fs.writeFileSync(interpreter, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
 
     return readSourceActiveWork({ python: interpreter, updateRoot: root, hermesHome: path.join(root, 'home') }, log)
   }
 
   try {
-    const work = await answer(`printf '{"active_work": [{"kind": "chat", "args": "%s", "home": "%s"}]}' "$*" "$HERMES_HOME"`)
-    expect(work).toEqual([{ kind: 'chat', args: '-m hermes_cli.source_active_work', home: path.join(root, 'home') }])
+    const work = await answer(`printf '{"active_work": [{"kind": "chat", "args": "%s", "home": "%s"}], "can_stop": true}' "$*" "$HERMES_HOME"`)
+    expect(work).toEqual({
+      work: [{ kind: 'chat', args: '-m hermes_cli.source_active_work', home: path.join(root, 'home') }],
+      canStop: true
+    })
     expect(log).not.toHaveBeenCalled()
 
-    expect(await answer('echo "No module named hermes_cli.source_active_work" >&2; exit 1')).toEqual([])
+    expect(await answer('echo "No module named hermes_cli.source_active_work" >&2; exit 1')).toEqual({ work: [], canStop: false })
     expect(log).toHaveBeenCalledTimes(1)
   } finally {
     proxy.mockRestore()

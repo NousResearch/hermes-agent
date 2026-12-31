@@ -153,7 +153,7 @@ function useCanStopWork(): boolean {
   const items = useStore($updateRunningWork)
   const canStop = useStore($updateCanStopWork)
 
-  return canStop && items.length > 0
+  return canStop === true && items.length > 0
 }
 
 const THIS_MACHINE = { connectionId: 'local', profile: null }
@@ -161,7 +161,9 @@ const THIS_MACHINE = { connectionId: 'local', profile: null }
 /** Work on this machine that keeps Hermes closed until it ends, or until the user stops it where the update can. */
 function RunningWorkNotice({ onStop, rows }: { onStop?: () => void; rows?: readonly string[] }) {
   const { t } = useI18n()
+  const w = t.updates.wait
   const items = useStore($updateRunningWork)
+  const isSourceUpdate = useStore($updateCanStopWork) !== undefined
   const notice = useRef<HTMLDivElement>(null)
   const shown = items.length > 0
 
@@ -177,7 +179,8 @@ function RunningWorkNotice({ onStop, rows }: { onStop?: () => void; rows?: reado
     <div ref={notice}>
       {onStop ? (
         <BackendUpdatePreflightNotice
-          body={t.updates.wait.sourceAppBody}
+          body={`${w.sourceAppBody} ${w.sourceStopNote}`}
+          confirmBody={w.sourceConfirmBody}
           forcing={false}
           items={items}
           onForceUpdate={onStop}
@@ -185,7 +188,12 @@ function RunningWorkNotice({ onStop, rows }: { onStop?: () => void; rows?: reado
           ownerMode="local"
         />
       ) : (
-        <ActiveWorkNotice body={t.updates.wait.windowsAppBody} items={items} owner={THIS_MACHINE} ownerMode="local" />
+        <ActiveWorkNotice
+          body={isSourceUpdate ? w.sourceAppBody : w.windowsAppBody}
+          items={items}
+          owner={THIS_MACHINE}
+          ownerMode="local"
+        />
       )}
     </div>
   ) : null

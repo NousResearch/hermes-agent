@@ -490,6 +490,61 @@ class TestLoadIsolation:
         finally:
             del sys._deadline_gate, sys._deadline_done
 
+    def test_a_timed_out_register_does_not_take_the_next_plugin_with_it(self, hermes_home, tmp_path, monkeypatch):
+        """Its worker is still inside an import that looks a platform up. Waiting for the sweep there would keep
+        that module from the next plugin, which would then overrun its own deadline."""
+        import sys
+        import threading
+
+        from gateway.platform_registry import PlatformEntry, platform_registry
+
+        next_started, importing, done = (threading.Event() for _ in range(3))
+        seen = []
+        entry = PlatformEntry(name="late_probe", label="Late probe", adapter_factory=lambda cfg: None,
+                              check_fn=lambda: True)
+
+        def slow():
+            assert next_started.wait(10)
+            import _late_probe_module  # ty: ignore[import-not-found]
+            done.set()
+
+        def look_up():
+            importing.set()
+            seen.append(platform_registry.get(entry.name))
+
+        def second():
+            next_started.set()
+            assert importing.wait(10)
+            import _late_probe_module  # ty: ignore[import-not-found]
+
+        (tmp_path / "_late_probe_module.py").write_text("import _deadline_gate as gate\ngate.look_up()\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.setitem(sys.modules, "_deadline_gate",
+                            SimpleNamespace(slow=slow, look_up=look_up, second=second))
+        for name, body in (("a_slow", "slow"), ("b_next", "second")):
+            _write_plugin(hermes_home / "plugins", name, register_body=f"import _deadline_gate as gate; gate.{body}()")
+        (hermes_home / "config.yaml").write_text(yaml.safe_dump(
+            {"plugins": {"enabled": ["a_slow", "b_next"], "load_timeout_seconds": 3}}))
+        mgr = PluginManager()
+
+        def load():
+            platform_registry.register(entry)
+
+        load.runs_under = mgr._discovery_lock
+        platform_registry.register_deferred(entry.name, load)
+        try:
+            mgr.discover_and_load()
+            assert "timed out" in mgr._plugins["a_slow"].error
+            assert mgr._plugins["b_next"].enabled, mgr._plugins["b_next"].error
+            assert done.wait(10)
+            assert seen == [None]
+            assert platform_registry.get(entry.name) is entry
+        finally:
+            next_started.set()
+            done.wait(10)
+            platform_registry.unregister(entry.name)
+            sys.modules.pop("_late_probe_module", None)
+
     def test_load_timeout_zero_runs_register_inline(self, hermes_home):
         """``plugins.load_timeout_seconds: 0`` disables the deadline: register() runs on the calling thread."""
         import sys

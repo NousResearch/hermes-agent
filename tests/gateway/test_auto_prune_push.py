@@ -29,7 +29,7 @@ async def test_auto_prune_push_is_system_on_retries_and_recovery(monkeypatch, tm
     monkeypatch.setattr(runner, "_thread_metadata_for_target", lambda *args, **kwargs: route)
     monkeypatch.setattr(runner, "_served_home_channel_transports",
                         lambda: [(None, Platform.PUSH, None, home, transport)])
-    monkeypatch.setattr("gateway.warning_notifications.effective_user_config", lambda: {})
+    monkeypatch.setattr("gateway.warning_notifications.effective_user_config", dict)
     advice = Advice(DiskSnapshot(db_bytes=500, free_bytes=1, total_bytes=1000), 30, 0, 0, 0)
 
     for success in (False, False, True):

@@ -119,6 +119,64 @@ def test_install_after_bundle_upgrade_resumes_only_enabled_staged_models(
     assert not list(shipped.iterdir())
 
 
+@pytest.mark.parametrize("install_fails", [False, True], ids=["installed", "install-failed"])
+def test_a_rebuilt_engine_of_the_same_version_is_not_replaced_under_its_running_server(
+    runtime_env, client, monkeypatch, install_fails,
+):
+    """The pin's archives changed (signed copies) but not its version, so PM moves the folder the
+    server runs from. Windows refuses that while the server is up (#178198)."""
+    from hermes_cli.local_runtime import bootstrap, supervisor
+    from hermes_cli.web_routers import local_models as lm
+
+    store, lock = runtime_env
+    version = lock.version("llamacpp-cpu")
+    store.parent.mkdir(parents=True, exist_ok=True)
+    (store.parent / "config.yaml").write_text("local_runtime:\n  backend: cpu\n  enabled: true\n", encoding="utf-8")
+    entry = record_engine(store, version).parent  # the same version from the archives of the old pin
+    bootstrap.models_dir().mkdir(parents=True, exist_ok=True)
+    (bootstrap.models_dir() / "mine.gguf").write_bytes(b"GGUF")
+    up, events = [], []
+
+    def stop(self):
+        up.clear()
+        events.append("stop")
+
+    monkeypatch.setattr(bootstrap, "_SUPERVISOR", None)
+    monkeypatch.setattr(bootstrap, "_SERVING_ENGINE", None)
+    monkeypatch.setattr(bootstrap, "_generate_presets", lambda *args, **kwargs: None)
+    monkeypatch.setattr(bootstrap, "_start_idle_sweeper", lambda *args: None)
+    monkeypatch.setattr(supervisor.LlamaServerSupervisor, "start",
+                        lambda self: (up.append(self.binary.parent), events.append("start")))
+    monkeypatch.setattr(supervisor.LlamaServerSupervisor, "stop", stop)
+
+    def windows_install(name, *, progress, **kwargs):
+        progress("download", 0, 0, "")
+        assert up == [entry], "the server must serve through the download"
+        progress("verify", 0, 0, "")
+        if entry in up:
+            raise pm.InstallError(name, "install failed: [WinError 32] The process cannot access the file")
+        if install_fails:
+            raise pm.InstallError(name, "staged entry failed verification")
+        record_engine(store, version, "a" * 64)
+        events.append("replace")
+
+    monkeypatch.setattr(pm, "ensure", windows_install)
+    assert bootstrap.ensure_local_runtime(lm.config_mod.load_config()) is not None
+    assert lm.local_models_status()["update_available"]
+
+    job = client.post("/api/local-models/runtime/install", json={}).json()
+    result = test_local_download_jobs.poll(client, job["job_id"], until=("done", "error"))
+
+    assert up == [entry]  # serving again either way
+    if install_fails:
+        assert "failed verification" in result["error"]
+        assert events == ["start", "stop", "start"]
+    else:
+        assert result["status"] == "done", result
+        assert events == ["start", "stop", "replace", "start"]
+        assert not lm.local_models_status()["update_available"]
+
+
 def test_boot_uses_previous_pm_engine_without_installing(runtime_env, monkeypatch):
     from hermes_cli.local_runtime import bootstrap, endpoint, supervisor
 

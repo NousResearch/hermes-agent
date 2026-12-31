@@ -763,11 +763,55 @@ def _runtime_progress_hook(job: dict[str, Any]):
 
 def _install_engine_job(job: dict[str, Any], backend: str):
     _step(job, "installing-runtime", "Preparing the pinned local engine")
-    return binaries.ensure_engine(
-        backend, progress=_runtime_progress_hook(job),
-        download_progress=_download_progress_hook(job),
-        pause_event=_RUNNING[job["job_id"]]["pause"],
-    )
+    progress = _runtime_progress_hook(job)
+    with _server_off_its_folder(job, backend) as release:
+        def hook(stage: str, *args: Any) -> None:
+            progress(stage, *args)
+            if stage == "verify":  # PM waits for this call; the next thing it does is swap the folder
+                release()
+
+        return binaries.ensure_engine(
+            backend, progress=hook,
+            download_progress=_download_progress_hook(job),
+            pause_event=_RUNNING[job["job_id"]]["pause"],
+        )
+
+
+@contextlib.contextmanager
+def _server_off_its_folder(job: dict[str, Any], backend: str):
+    """Yield ``release()``, which stops a server running from the very folder the install replaces.
+
+    The same llama.cpp version gets a new pin when its archives do (signed copies, an added
+    library), and PM swaps it in under the same folder name. Windows refuses to move a folder a
+    process runs from (WinError 32, #178198), and turning the engine off hid the update button. The
+    download still happens with the server up. Afterwards it starts again, also when the install
+    failed, unless the user turned it off meanwhile.
+    """
+    stopped: list[str] = []
+
+    def release() -> None:
+        running = bootstrap.get_supervisor() is not None
+        if stopped or not (running or _state_endpoint() is not None):
+            return
+        engine = bootstrap.serving_engine() or binaries.installed_engine(backend)
+        if engine is None or (engine.backend, engine.tag) != (backend, binaries.pinned_tag(backend)):
+            return  # another version or build: its folder stays where it is
+        with _server_control():
+            if running:
+                bootstrap.shutdown_local_runtime()
+            else:
+                bootstrap._stop_state_server()  # an orphan; a live owner keeps its server
+            if running or _state_endpoint() is None:
+                stopped.append(_stop_generation())
+
+    try:
+        yield release
+    finally:
+        if stopped:
+            with _server_control():
+                if stopped[0] == _stop_generation() and bootstrap.get_supervisor() is None:
+                    bootstrap.ensure_local_runtime(config_mod.load_config_readonly(), force=True)
+                    job["_server_switched"] = True
 
 
 @contextlib.contextmanager
@@ -825,7 +869,9 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
     owed = {"restart": False}  # survives a pause: resume runs this job's ``run`` again
 
     def update(engine: binaries.Engine):
-        if previous != engine or not was_current:
+        # The install already started the server on the new build when both share a folder.
+        replaced = not job.pop("_server_switched", False) and (previous != engine or not was_current)
+        if replaced:
             owed["restart"] = True
         drafts = _missing_drafts(engine.tag)
         if drafts:
@@ -836,7 +882,7 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
         with _server_control():
             running = bootstrap.get_supervisor()
             serving = bootstrap.serving_engine()
-            stale = previous != engine or not was_current or (serving is not None and serving.tag != engine.tag)
+            stale = replaced or (serving is not None and serving.tag != engine.tag)
             if running is not None and (stale or owed["restart"]):
                 _step(job, "restarting", "Switching the running server to the pinned build"
                       if stale else "Restarting the local server")

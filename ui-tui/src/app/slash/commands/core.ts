@@ -97,9 +97,11 @@ const captureExchange = (ctx: SlashRunCtx) => {
   const start = rows.findLastIndex(row => row.role === 'user' && !row.userSource)
   // A truncated transcript may show only the tail of the exchange. Keep notices and slash echoes.
   const target = new Set(
-    rows.slice(Math.max(0, start)).filter(row =>
-      row.role === 'system' ? row.kind === 'trail' || row.kind === 'image' : row.userSource !== 'shell'
-    )
+    rows
+      .slice(Math.max(0, start))
+      .filter(row =>
+        row.role === 'system' ? row.kind === 'trail' || row.kind === 'image' : row.userSource !== 'shell'
+      )
   )
 
   return (current: Msg[]) => current.filter(row => !target.has(row))
@@ -331,7 +333,6 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-
   {
     aliases: ['ts'],
     help: 'toggle [HH:MM] timestamps on transcript messages [on|off|status]',
@@ -388,7 +389,6 @@ export const coreCommands: SlashCommand[] = [
         .catch(ctx.guardedErr)
     }
   },
-
 
   {
     help: 'local fortune',
@@ -658,14 +658,15 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-
   {
     aliases: ['sb'],
     help: 'status bar position (on|off|top|bottom)',
     name: 'statusbar',
     run: (arg, ctx) => {
       const [sub = '', ...rest] = arg.trim().split(/\s+/)
-      const owner = Object.hasOwn(STATUSBAR_SUBCOMMANDS, sub.toLowerCase()) ? STATUSBAR_SUBCOMMANDS[sub.toLowerCase()] : undefined
+      const owner = Object.hasOwn(STATUSBAR_SUBCOMMANDS, sub.toLowerCase())
+        ? STATUSBAR_SUBCOMMANDS[sub.toLowerCase()]
+        : undefined
 
       if (owner) {
         const subArg = rest.join(' ')
@@ -694,7 +695,6 @@ export const coreCommands: SlashCommand[] = [
       saveDisplayPref(ctx, 'statusbar', next)
     }
   },
-
 
   {
     aliases: ['q'],

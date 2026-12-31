@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { DEVICE_CANNOT_RUN, DEVICE_NOT_THIS, DEVICE_REFUSED, requestUserDeviceAgent, userDeviceAgentKey, type UserDevicePolicy } from '@hermes/shared'
+import {
+  DEVICE_CANNOT_RUN,
+  DEVICE_NOT_THIS,
+  DEVICE_REFUSED,
+  requestUserDeviceAgent,
+  userDeviceAgentKey,
+  type UserDevicePolicy
+} from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -88,7 +95,7 @@ function installBridge(agents: UserDevicePolicy['agents'], policy: Pick<UserDevi
   })
 
   const setMode = vi.fn()
-  const answer = <T,>(value: T) => Promise.resolve(value)
+  const answer = <T>(value: T) => Promise.resolve(value)
 
   const bridge: UserDeviceBridge = {
     authorize: (params, agent, consented) => answer(authority.authorize(params, agent, consented)),
@@ -161,7 +168,12 @@ describe('device.* server requests', () => {
 
   it('a background chat is judged as its own agent, never the one on screen', async () => {
     const { run } = installBridge({ [userDeviceAgentKey({ profile: 'reviews' })]: 'off' })
-    const background = deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' }, 'reviews', 'default')
+    const background = deliver(
+      'device.authorize',
+      { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' },
+      'reviews',
+      'default'
+    )
 
     expect(await background.settled).toEqual({ result: { denied: true, reason: 'off' } })
     expect((await exec('guessed')).error?.[0]).toBe(4403)
@@ -169,7 +181,8 @@ describe('device.* server requests', () => {
 
     // A backend that names no owner gets the machine's strictest setting: Off while any agent there is Off.
     expect(
-      await deliver('device.authorize', { device_id: DEVICE_ID, summary: 'id', tool: 'terminal' }, null, 'default').settled
+      await deliver('device.authorize', { device_id: DEVICE_ID, summary: 'id', tool: 'terminal' }, null, 'default')
+        .settled
     ).toEqual({ result: { denied: true, reason: 'off' } })
   })
 
@@ -236,13 +249,16 @@ describe('device.* server requests', () => {
     installBridge({})
     interrupted = true
 
-    expect((await deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' }).settled).error).toBeDefined()
+    expect(
+      (await deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' }).settled).error
+    ).toBeDefined()
   })
 
   describe('an agent the user has not answered for', () => {
     afterEach(() => $deviceConsents.set([]))
 
-    const ask = () => deliver('device.authorize', { device_id: DEVICE_ID, summary: 'Run a command: ls', tool: 'terminal' })
+    const ask = () =>
+      deliver('device.authorize', { device_id: DEVICE_ID, summary: 'Run a command: ls', tool: 'terminal' })
 
     it('waits on a card; Allow saves On, hands over the grant and the next reach goes straight through', async () => {
       const { run } = installBridge({})

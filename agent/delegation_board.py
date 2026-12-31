@@ -14,8 +14,10 @@ an advisory file lock so parallel children in one process do not lose each other
 entries.
 
 Claims are advisory. A claim records intent and the receipt lists other siblings'
-active claims on the same subject; it does not lock the subject, and two siblings
-claiming at the same moment both succeed and both see the other as a conflict.
+active claims on the same subject as observed under the board lock when the claim
+is recorded; it does not lock the subject. Two siblings claiming the same subject
+at the same moment serialize on that lock: the first receipt reports no conflict,
+the second reports the first.
 The active leases and their bounded claim history live in one ``<batch>.claims.json``
 register next to the board: the register is the single authoritative store for claims,
 so one claim is one atomic register replacement publishing both the live lease and its
@@ -524,15 +526,14 @@ def _claim_expires(record: dict[str, Any]) -> Optional[datetime]:
     return posted + _claim_ttl(record)
 
 
-def active_claims(
-    batch_id: Any, *, now: Optional[datetime] = None, home: Any = None
+def _live_claims(
+    records: list[dict[str, Any]], moment: datetime
 ) -> list[dict[str, Any]]:
-    """Claims still inside their TTL from the claim register, one per (author,
-    subject) pair (latest generation wins, then expiry applies), as
-    ``{"subject", "author", "expires"}`` dicts sorted by subject then author."""
-    moment = now or _now()
+    """Claims still inside their TTL, one per (author, subject) pair (latest
+    generation wins, then expiry applies), as ``{"subject", "author", "expires"}``
+    dicts sorted by subject then author."""
     latest: dict[tuple[str, str], tuple[str, str, datetime]] = {}
-    for record in _read_claim_register(_claims_path(batch_id, home=home))["claims"]:
+    for record in records:
         subject = str(record.get("subject", "")).strip()
         author = _normalize_author(record.get("author"))
         expires = _claim_expires(record)
@@ -547,6 +548,18 @@ def active_claims(
             if expires > moment
         ),
         key=lambda item: (item["subject"].casefold(), item["author"].casefold()),
+    )
+
+
+def active_claims(
+    batch_id: Any, *, now: Optional[datetime] = None, home: Any = None
+) -> list[dict[str, Any]]:
+    """Claims still inside their TTL from the claim register, one per (author,
+    subject) pair (latest generation wins, then expiry applies), as
+    ``{"subject", "author", "expires"}`` dicts sorted by subject then author."""
+    moment = now or _now()
+    return _live_claims(
+        _read_claim_register(_claims_path(batch_id, home=home))["claims"], moment
     )
 
 
@@ -619,12 +632,14 @@ def claim(
         # atomic replacement publishes the live lease, the bounded claim history
         # that readable entries/search project, and the entry's number together.
         _write_claims(register_path, kept, history[-MAX_ENTRIES:])
-    conflicts = [
-        held
-        for held in active_claims(batch_id, now=moment, home=home)
-        if held["subject"].casefold() == body.casefold()
-        and held["author"].casefold() != holder.casefold()
-    ]
+        # The receipt is an observation of the register this claim just wrote,
+        # taken under the same lock: a sibling that claims later is not in it.
+        conflicts = [
+            held
+            for held in _live_claims(kept, moment)
+            if held["subject"].casefold() == body.casefold()
+            and held["author"].casefold() != holder.casefold()
+        ]
     return entry, conflicts
 
 

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -98,6 +100,28 @@ def test_claim_returns_entry_and_conflicts_with_other_authors():
     assert claims["beta"]["subject"] == "north slope leak"
 
 
+def test_claim_receipt_observes_only_claims_already_recorded(monkeypatch):
+    """The receipt is the register state as this claim writes it, taken under the
+    board lock; a sibling that claims in the next moment is not in it, and that
+    sibling's own receipt names this claim (advisory, serialized, not mutual)."""
+    board.claim("b1", "task", "alpha", ttl_minutes=60)
+    real_active = board.active_claims
+    fired: list[bool] = []
+
+    def late_sibling(*args, **kwargs):
+        # Simulate a sibling claiming in the window after this claim's write.
+        if not fired:
+            fired.append(True)
+            board.claim("b1", "task", "gamma", ttl_minutes=60)
+        return real_active(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(board, "active_claims", late_sibling)
+        _, conflicts = board.claim("b1", "task", "beta", ttl_minutes=60)
+    assert [claim["author"] for claim in conflicts] == ["alpha"]
+    assert [claim["author"] for claim in board.active_claims("b1")] == ["alpha", "beta"]
+
+
 def test_claims_expire_outside_their_ttl_and_expired_ones_do_not_conflict():
     board.claim("b1", "south slope", "alpha", ttl_minutes=30)
     before = board.active_claims("b1")
@@ -184,19 +208,24 @@ def test_home_pins_the_board_file_outside_ambient_hermes_home(tmp_path):
     assert board.board_path("b1", home=shared).parent == shared / "delegation-boards"
 
 
-def test_an_unreadable_claim_register_fails_the_claim_instead_of_clearing_it():
+def test_an_unreadable_claim_register_fails_the_claim_instead_of_clearing_it(monkeypatch):
     """Only genuine absence means empty. An existing register that cannot be read
     must fail the operation explicitly, preserving the live leases it could not see."""
     board.claim("b1", "task", "alpha", ttl_minutes=1440)
     register = board._claims_path("b1")
-    register.chmod(0)
-    try:
+    real_open = builtins.open
+
+    def deny_register_read(path, *args, **kwargs):
+        if Path(path) == register and (not args or args[0] == "r"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "open", deny_register_read)
         with pytest.raises(ValueError, match="unreadable"):
             board.claim("b1", "task", "beta")
         with pytest.raises(ValueError, match="unreadable"):
             board.active_claims("b1")
-    finally:
-        register.chmod(0o644)
     assert [claim["author"] for claim in board.active_claims("b1")] == ["alpha"]
 
 

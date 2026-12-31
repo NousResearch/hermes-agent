@@ -8,6 +8,7 @@ import os
 import posixpath
 import threading
 from contextlib import contextmanager
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional
 from agent.subagents.registry import _active_subagents, _active_subagents_lock
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of, without_missed_steer_note
@@ -194,12 +195,99 @@ _NESTED_CHILDREN_NOTE = (
     "from the nesting depth; children at the maximum depth cannot delegate further. No parameter override is available."
 )
 
+# --- missing project context ---------------------------------------------------------------------
+#
+# A child sees the repo's conventions (.hermes.md/HERMES.md, AGENTS.md, CLAUDE.md, .cursorrules) only
+# through the discovery in _load_workspace_context_files. When no project context file is loaded the
+# child works blind to them and nothing else records it, so afterwards "the child followed the
+# conventions" and "the child never saw them" are indistinguishable.
+#
+# Detection only, never refusal: a delegation with no project context is legitimate (a self-contained
+# question, a throwaway probe), so what was missing was the signal. The diagnostic reports what was
+# observed -- no project context files were loaded -- and which way that happened, because an empty
+# return from discovery does NOT establish that the workspace has no context file.
+#
+# Suppressed per (parent session, workspace), never per process: one self-contained task must not
+# consume the only diagnostic for an unrelated conversation or workspace. Identical siblings of one
+# fan-out already share a single prompt build (spawn._base_system_prompt), so a fan-out still logs
+# one line per session and workspace.
+_WARNED_MISSING_PROJECT_CONTEXT: OrderedDict[tuple, None] = OrderedDict()
+_WARNED_MISSING_PROJECT_CONTEXT_LOCK = threading.Lock()
+_WARNED_MISSING_PROJECT_CONTEXT_MAX = 512  # bound: a long-lived process sees many workspaces
+_MISSING_PROJECT_CONTEXT_HINT = "Pass the conventions in `context` if the child depends on them."
+
+
+def _load_workspace_context_files(workspace_path: str) -> tuple[str, str, str]:
+    """``build_context_files_prompt`` for a child, plus what was actually observed.
+
+    Returns ``(text, reason, detail)`` with *reason* one of ``loaded``, ``policy_disabled``, ``failed`` or
+    ``not_found``. The text alone cannot say which: an empty string comes back both when host policy
+    disables discovery and when discovery ran and found nothing, and an exception is flattened into the
+    same empty string here. Only the observation is reported downstream, never a claim that files are absent.
+    """
+    from agent.prompt_builder import build_context_files_prompt, context_files_discovery_disabled
+
+    if context_files_discovery_disabled():
+        return "", "policy_disabled", ""
+    try:
+        # See #64590.
+        text = build_context_files_prompt(cwd=workspace_path, skip_soul=True)
+    except Exception as exc:
+        logger.debug("subagent: workspace context-files load failed", exc_info=True)
+        return "", "failed", _clean_error_text(exc)
+    if not text.strip():
+        return "", "not_found", ""
+    return text, "loaded", ""
+
+
+def _warn_missing_project_context(reason: str, workspace_path: str = "", detail: str = "",
+                                  owner_session_id: Optional[str] = None) -> None:
+    """Log, once per (parent session, workspace), that a child was composed with no project context files.
+
+    Detection only. Every branch states what was observed -- no project context files were loaded -- and
+    why: no workspace resolved, discovery disabled by host policy, discovery raised, or discovery returned
+    nothing. The line names the workspace when there is one, and nothing here enters the child's prompt.
+    """
+    key = (owner_session_id or "", workspace_path or "")
+    with _WARNED_MISSING_PROJECT_CONTEXT_LOCK:
+        if key in _WARNED_MISSING_PROJECT_CONTEXT:
+            return
+        _WARNED_MISSING_PROJECT_CONTEXT[key] = None
+        while len(_WARNED_MISSING_PROJECT_CONTEXT) > _WARNED_MISSING_PROJECT_CONTEXT_MAX:
+            _WARNED_MISSING_PROJECT_CONTEXT.popitem(last=False)
+    if reason == "no_workspace":
+        logger.warning(
+            "no project context files were loaded for this delegated child: no workspace resolved, so "
+            "project-context discovery never ran. " + _MISSING_PROJECT_CONTEXT_HINT
+        )
+    elif reason == "policy_disabled":
+        logger.warning(
+            "no project context files were loaded for this delegated child: project-context discovery is "
+            "disabled on this host (safe-worker mode, or the context_files host feature is off), so "
+            "workspace %s was not discovered. %s", workspace_path, _MISSING_PROJECT_CONTEXT_HINT
+        )
+    elif reason == "failed":
+        logger.warning(
+            "no project context files were loaded for this delegated child: project-context discovery for "
+            "workspace %s raised (%s). %s", workspace_path, detail or "no error text", _MISSING_PROJECT_CONTEXT_HINT
+        )
+    else:
+        logger.warning(
+            "no project context files were loaded for this delegated child: project-context discovery for "
+            "workspace %s returned none. %s", workspace_path, _MISSING_PROJECT_CONTEXT_HINT
+        )
+
+
 def _build_child_system_prompt(
     *, workspace_path: Optional[str] = None, role: str = "leaf", max_spawn_depth: int = 2, child_depth: int = 1,
+    owner_session_id: Optional[str] = None,
 ) -> str:
     """Focused system prompt for a child agent. role='orchestrator' appends a delegation-capability block (modeled on
     OpenClaw's buildSubagentSystemPrompt); its depth note is literal truth grounded in the passed config so the LLM
-    can't confabulate nesting."""
+    can't confabulate nesting.
+
+    ``owner_session_id`` scopes the missing-project-context warning to the parent conversation; it never
+    enters the prompt."""
     # The goal and its context are the child's first user turn (``child_task_message``). Nothing
     # per-task belongs here: sibling children then send one identical system prompt, which is what
     # lets them read each other's prompt cache (tools included, on providers that order them after it).
@@ -215,13 +303,17 @@ def _build_child_system_prompt(
         # works in a repo blind to its conventions. SOUL.md is skipped (identity belongs to the parent).
         # workspace_path comes only from explicit sources (_resolve_workspace_hint, never bare getcwd), so the
         # install-tree-fallback leak doesn't apply. Best-effort.
-        _ctx_files = ""
-        with _quiet("subagent: workspace context-files load failed", exc_info=True):
-            # See #64590.
-            from agent.prompt_builder import build_context_files_prompt
-            _ctx_files = build_context_files_prompt(cwd=str(workspace_path), skip_soul=True)
-        if _ctx_files.strip():
+        _ctx_files, _ctx_reason, _ctx_detail = _load_workspace_context_files(str(workspace_path))
+        if _ctx_files:
             parts.append(_CONTEXT_FILES_INTRO + _ctx_files.strip())
+        else:
+            with _quiet("subagent: missing-project-context warning failed", exc_info=True):
+                _warn_missing_project_context(
+                    _ctx_reason, str(workspace_path).strip(), _ctx_detail, owner_session_id
+                )
+    else:
+        with _quiet("subagent: missing-project-context warning failed", exc_info=True):
+            _warn_missing_project_context("no_workspace", owner_session_id=owner_session_id)
     parts.append(_COMPLETION_INSTRUCTIONS)
     if role == "orchestrator":
         child_note = _LEAF_CHILDREN_NOTE if child_depth + 1 >= max_spawn_depth else _NESTED_CHILDREN_NOTE

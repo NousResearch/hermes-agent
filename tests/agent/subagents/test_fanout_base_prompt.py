@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import threading
+from collections import OrderedDict
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -121,3 +123,20 @@ def test_the_next_fan_out_reads_the_context_files_again(workspace, builds):
     after = _prompts(parent, [_route(), _route()])
     assert "Never run the linter." in after[0] and "Never run the linter." not in before[0]
     assert len(builds) == 2
+
+
+def test_a_fan_out_into_a_workspace_without_context_files_warns_once(tmp_path, monkeypatch, caplog):
+    """Ten identical siblings share one base-prompt build, so the missing-context diagnostic is one
+    line for the whole fan-out -- the diagnostic rides the shared build, it is not per child."""
+    from agent.subagents import progress
+
+    monkeypatch.setattr(progress, "_WARNED_MISSING_PROJECT_CONTEXT", OrderedDict())
+    empty = tmp_path / "empty-repo"
+    empty.mkdir()
+    parent, routes = _parent(empty), [_route() for _ in range(10)]
+    with caplog.at_level(logging.WARNING, logger="agent.subagents.spawn"):
+        prompts = _prompts(parent, routes)
+    assert "Project Context" not in prompts[0]
+    lines = [r.getMessage() for r in caplog.records if "no project context files were loaded" in r.getMessage()]
+    assert len(lines) == 1, lines
+    assert str(empty) in lines[0]

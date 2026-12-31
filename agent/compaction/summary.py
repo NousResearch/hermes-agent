@@ -21,6 +21,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Sequence
+from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -658,7 +659,7 @@ class SummaryDispatchMixin:
         provider: Any
         summary_model: Any
         _summary_model_fallen_back: bool
-        _active_compression_telemetry: Optional[Message]
+        _active_compression_telemetry: Optional[dict[str, Any]]
         _last_summary_error: Optional[str]
         _previous_summary: Optional[str]
         _summary_has_user_turn: Optional[bool]
@@ -690,7 +691,7 @@ class SummaryDispatchMixin:
             self._summary_model_fallen_back = False
             logger.info("Compression: main-route summary hit an auth/quota error; auxiliary.compression applies again")
 
-    def _apply_summary_route(self, call_kwargs: dict, pinned: Optional[Message] = None) -> None:
+    def _apply_summary_route(self, call_kwargs: dict, pinned: Optional[dict[str, Any]] = None) -> None:
         """Pin the summary route onto ``call_kwargs`` for both compression entry points.
 
         After a fallback, an omitted route is NOT "use the main model": ``call_llm`` re-resolves
@@ -746,7 +747,7 @@ class SummaryDispatchMixin:
                 telemetry["failure_class"] = "stall_deterministic_fallback"
             return None
         # Focus-topic derivation scans user turns; only pay when a summary is generated.
-        summary_kwargs: Message = {
+        summary_kwargs: dict[str, Any] = {
             "focus_topic": focus_topic or self._derive_auto_focus_topic(messages),
             "memory_context": memory_context,
         }
@@ -896,7 +897,7 @@ class SummaryGenerationMixin:
         _summary_model_fallen_back: bool
         _summary_has_user_turn: Optional[bool]
         _last_aux_resolved_model: Optional[str]
-        _active_compression_telemetry: Optional[Message]
+        _active_compression_telemetry: Optional[dict[str, Any]]
         _consecutive_timeout_failures: int
         _consecutive_truncation_failures: int
 
@@ -907,7 +908,7 @@ class SummaryGenerationMixin:
         tool_actions: list[str] = []
         relevant_files: list[str] = []
         blockers: list[str] = []
-        dropped_turns: list[str] = []
+        dropped_turns: deque[str] = deque(maxlen=8)
         # Keyed by result position: a reused tool_call_id must not label an old result with a later call.
         call_for_result = tool_calls_by_result_index(turns_to_summarize)
         for msg in turns_to_summarize:
@@ -934,7 +935,7 @@ class SummaryGenerationMixin:
             "completed": [f"{idx}. {item}" for idx, item in enumerate((assistant_actions + tool_actions)[:12], start=1)],
             "relevant_files": relevant_files,
             "blockers": blockers,
-            "last_dropped_turns": dropped_turns[-8:],
+            "last_dropped_turns": list(dropped_turns),
         }
 
     def _lost_skill_names(self, turns_to_summarize: list[Message]) -> list[str]:
@@ -1143,7 +1144,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         routes through main-model fallback + cooldown instead of wiping the compacted turns."""
         # call_llm writes the route it actually selected; never pre-resolve a second, stale pair.
         _aux_route: dict[str, str] = {}
-        call_kwargs: Message = {
+        call_kwargs: dict[str, Any] = {
             "task": "compression",
             "main_runtime": {
                 "model": self.model, "provider": self.provider, "base_url": self.base_url, "api_key": self.api_key,

@@ -1054,15 +1054,15 @@ _INTERRUPTED_NOTICES = (
 )
 
 
-def _call_name(call: Message) -> str:
+def _call_name(call: dict[str, Any]) -> str:
     return str((call.get("function") or {}).get("name") or "")
 
 
-def _call_id(call: Message) -> str:
+def _call_id(call: dict[str, Any]) -> str:
     return str(call.get("id") or call.get("call_id") or "")
 
 
-def _any_side_effecting(calls: list[Message]) -> bool:
+def _any_side_effecting(calls: list[dict[str, Any]]) -> bool:
     return any(tool_may_have_side_effect(_call_name(call)) for call in calls)
 
 

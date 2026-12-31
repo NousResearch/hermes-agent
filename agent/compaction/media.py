@@ -324,14 +324,13 @@ def _rewrite_data_url_parts(api_messages: list[Any], rewrite: _PartRewrite) -> i
     Part/source dicts can alias stored history, so a replaced part lands in a NEW content list
     reassigned onto the per-call message. Returns how many parts were replaced.
     """
-    replacements: dict[int, dict[int, dict[str, Any]]] = {}
-    for msg_idx, part_idx, url in _iter_data_url_parts(api_messages):
-        if (new_part := rewrite(api_messages[msg_idx]["content"][part_idx], url)) is not None:
-            replacements.setdefault(msg_idx, {})[part_idx] = new_part
-    for msg_idx, new_parts in replacements.items():
-        msg = api_messages[msg_idx]
-        msg["content"] = [new_parts.get(i, part) for i, part in enumerate(msg["content"])]
-    return sum(map(len, replacements.values()))
+    replaced = 0
+    for msg in api_messages:  # one message at a time: the same dict listed twice is seen as already rewritten
+        new_parts = {i: new for _, i, url in _iter_data_url_parts([msg]) if (new := rewrite(msg["content"][i], url)) is not None}
+        if new_parts:
+            msg["content"] = [new_parts.get(i, part) for i, part in enumerate(msg["content"])]
+            replaced += len(new_parts)
+    return replaced
 
 
 # ---------------------------------------------------------------------------

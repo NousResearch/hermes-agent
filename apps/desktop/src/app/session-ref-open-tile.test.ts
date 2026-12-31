@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionsRegistry } from '@/global'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $frontedChat, enterPane } from '@/store/fronted-chat'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $sessionTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
@@ -58,4 +59,59 @@ it('never lets a slow earlier link take the focus from a later one', async () =>
   await first
 
   expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['second'])
+})
+
+describe('a slow link', () => {
+  const key = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+
+  /** Whether the link still opens its chat after what the user did while its machine was asked. */
+  async function opensAfter(meanwhile: () => void) {
+    let answer!: () => void
+    const asked = new Promise<void>(resolve => (answer = resolve))
+    $connectionsRegistry.set({ connections: [{ id: 'gw-a' }, { id: 'gw-b' }] } as DesktopConnectionsRegistry)
+    window.hermesDesktop = {
+      api: vi.fn(async () => {
+        await asked
+
+        return { id: 'slow' }
+      })
+    } as unknown as Window['hermesDesktop']
+
+    const link = openReferencedSession('slow', gwA)
+    meanwhile()
+    answer()
+    await link
+
+    return $sessionTiles.get().some(tile => tile.storedSessionId === 'slow')
+  }
+
+  let box: HTMLTextAreaElement
+
+  beforeEach(() => {
+    $frontedChat.set(null)
+    box = document.body.appendChild(document.createElement('textarea'))
+  })
+
+  afterEach(() => box.remove())
+
+  it('leaves the focus to a tab the user switched to', async () => {
+    expect(await opensAfter(() => enterPane(null, 'workspace'))).toBe(false)
+  })
+
+  it('leaves the focus to a text field the user went to or went on typing in', async () => {
+    expect(await opensAfter(() => box.focus())).toBe(false)
+
+    box.focus()
+    expect(await opensAfter(key)).toBe(false)
+  })
+
+  it('opens when the user only waited, scrolled or pressed a key outside a text field', async () => {
+    // The message box can keep the keyboard through the click on the link.
+    box.focus()
+    expect(await opensAfter(() => undefined)).toBe(true)
+
+    $sessionTiles.set([])
+    box.blur()
+    expect(await opensAfter(key)).toBe(true)
+  })
 })

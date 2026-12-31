@@ -194,4 +194,115 @@ describe('sessionRefScope', () => {
     machinesHolding(['local'], ['gw-a'])
     expect(await sessionRefScope('target', on('gw-a'))).toBeNull()
   })
+
+  describe('on every kind of connection', () => {
+    // The agents each machine really has. The host of the pinned connection lists more than the one it serves.
+    const agents: Record<string, string[]> = {
+      cloud: ['default', 'work'],
+      local: ['default', 'work'],
+      pinned: ['bot-a'],
+      remote: ['default'],
+      ssh: ['default', 'work', 'bot-a']
+    }
+
+    const machines = Object.keys(agents)
+    const places = machines.flatMap(id => agents[id].map(agent => `${id}/${agent}`))
+
+    const noAgent: Record<string, (agent: string) => string> = {
+      cloud: agent => `404: {"detail":"Profile '${agent}' does not exist."}`,
+      local: agent => `Profile '${agent}' does not exist: no directory at profiles/${agent}`,
+      remote: agent => `404: {"detail":"Profile '${agent}' does not exist."}`,
+      ssh: agent => `The remote Hermes profile '${agent}' does not exist. Select an existing remote profile.`
+    }
+
+    function serve(holding: string[], offline?: string) {
+      api.mockImplementation(async ({ connectionId, path }: { connectionId: string; path: string }) => {
+        if (connectionId === offline) {
+          throw new Error('connect ECONNREFUSED')
+        }
+
+        if (path === '/api/profiles') {
+          const names = connectionId === 'pinned' ? ['default', 'work', 'bot-a'] : agents[connectionId]
+
+          return { profiles: names.map(name => ({ name })) }
+        }
+
+        const asked = /profile=([\w-]+)/.exec(path)?.[1] ?? 'default'
+        const agent = connectionId === 'pinned' ? 'bot-a' : asked
+
+        if (!agents[connectionId].includes(agent)) {
+          throw new Error(noAgent[connectionId](agent))
+        }
+
+        if (!holding.includes(`${connectionId}/${agent}`)) {
+          throw new Error('404: {"detail":"Session not found"}')
+        }
+
+        return makeSessionInfo({ id: 'target' })
+      })
+    }
+
+    const holdings = [
+      [],
+      ...places.map(place => [place]),
+      ...places.flatMap((one, index) => places.slice(index + 1).map(two => [one, two]))
+    ]
+
+    beforeEach(() => {
+      $connectionsRegistry.set({
+        connections: machines.map(id => ({
+          id,
+          kind: id === 'pinned' ? 'ssh' : id,
+          label: id,
+          ...(id === 'pinned' ? { remoteProfile: 'bot-a' } : {})
+        })),
+        primary: 'local'
+      } as DesktopConnectionsRegistry)
+    })
+
+    it.each([undefined, 'default', 'work', 'bot-a'])('opens the one chat that is meant, agent %s', async named => {
+      const opened = async (source: null | string) => {
+        const [connectionId, profile] = source?.split('/') ?? []
+        const route = await target(source ? on(connectionId, profile) : null, named)
+
+        return route ? `${route.connectionId}/${route.targetProfile ?? route.profile}` : route
+      }
+
+      const wrong: unknown[] = []
+
+      for (const holding of holdings) {
+        for (const source of [null, ...places]) {
+          for (const offline of [undefined, ...machines]) {
+            serve(holding, offline)
+            const meant = holding.filter(place => !named || place.endsWith(`/${named}`))
+            const own = source && (named ? `${source.split('/')[0]}/${named}` : source)
+            // A pinned connection has no other agent, so it need not be asked for one.
+            const silent = (id?: string) => id === offline && (id !== 'pinned' || !named || named === 'bot-a')
+            const undecided = offline && silent(offline)
+            const ownSilent = own && offline && silent(own.split('/')[0])
+            const searched = meant.length === 1 && !undecided ? meant[0] : null
+            const expected = own && !ownSilent && holding.includes(own) ? own : searched
+            const actual = await opened(source)
+
+            if (actual !== expected) {
+              wrong.push({ actual, expected, holding, offline, source })
+            }
+          }
+        }
+      }
+
+      expect(wrong).toEqual([])
+    })
+
+    it('knows the open tab of a pinned connection under each of its names', async () => {
+      serve(['pinned/bot-a'])
+
+      for (const ownerRoute of [on('pinned'), on('pinned', 'bot-a')]) {
+        $sessionTiles.set([
+          { dir: 'center', ownerRoute, storedSessionId: 'target', workspaceMode: 'sessions' }
+        ] as never)
+        expect(await target(null)).toEqual(ownerRoute)
+      }
+    })
+  })
 })

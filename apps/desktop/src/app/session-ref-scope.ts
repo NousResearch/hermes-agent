@@ -2,8 +2,10 @@ import { getProfiles } from '@/api/profiles'
 import type { TranscriptOwner } from '@/components/assistant-ui/transcript-owner-context'
 import { getSession } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { isEditableTarget } from '@/lib/keybinds/combo'
 import { mapPool } from '@/lib/pool'
-import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $connectionsRegistry, sshRemoteProfile } from '@/store/connection-registry-state'
+import { $frontedChat, watchOpen } from '@/store/fronted-chat'
 import { notify } from '@/store/notifications'
 import { normalizeProfileKey } from '@/store/profile'
 import { currentUserSessionOpen } from '@/store/session-open-intent'
@@ -20,13 +22,35 @@ const ASKS_AT_ONCE = 4
 const sameAgent = (a: string | undefined, b: string) =>
   normalizeProfileKey(a).toLowerCase() === normalizeProfileKey(b).toLowerCase()
 
+/** The agent that answers on this route. An SSH connection pinned to one agent answers every name as that one. */
+const servedAgent = (route: SessionOwnerRoute) =>
+  sshRemoteProfile(route.connectionId) || route.targetProfile || route.profile
+
+/** The agents of a machine that a link can mean: the named one, or all it lists. A pinned connection has one,
+ *  which the app's own lists call `default`. */
+async function agentsOn(connectionId: string, profile?: string): Promise<SessionOwnerRoute[]> {
+  const pinned = sshRemoteProfile(connectionId)
+
+  if (pinned) {
+    return !profile || sameAgent(profile, pinned) ? [{ connectionId, profile: 'default', targetProfile: pinned }] : []
+  }
+
+  const names = profile ? [profile] : (await getProfiles({ connectionId })).profiles.map(agent => agent.name)
+
+  if (!names.length) {
+    throw new Error('The machine lists no agents')
+  }
+
+  return [...new Set(names.map(normalizeProfileKey))].map(agent => ({ connectionId, profile: agent }))
+}
+
 /** The app's own spelling of a confirmed owner: an open tab can name the agent by its connection's alias. */
 function appRoute(sessionId: string, route: SessionOwnerRoute): SessionOwnerRoute {
   const known = knownOwnerForSession(sessionId)
 
   return isSessionOwnerRoute(known) &&
     known.connectionId === route.connectionId &&
-    sameAgent(known.targetProfile || known.profile, route.profile)
+    sameAgent(servedAgent(known), servedAgent(route))
     ? known
     : route
 }
@@ -59,18 +83,16 @@ function hasChat(sessionId: string, route: SessionOwnerRoute): Promise<boolean |
   )
 }
 
-/** The agents of a machine that have the chat: the named one, or all it lists. Undefined when one of them
- *  gives no answer. */
+/** The agents of a machine that have the chat. Undefined when one of them gives no answer. */
 async function holdersOn(
   connectionId: string,
   sessionId: string,
   profile?: string
 ): Promise<SessionOwnerRoute[] | undefined> {
-  const names = profile ? [profile] : (await getProfiles({ connectionId })).profiles.map(agent => agent.name)
-  const routes = [...new Set(names.map(normalizeProfileKey))].map(agent => ({ connectionId, profile: agent }))
+  const routes = await agentsOn(connectionId, profile)
   const answers = await mapPool(routes, ASKS_AT_ONCE, route => hasChat(sessionId, route))
 
-  return routes.length && !answers.includes(undefined) ? routes.filter((_, index) => answers[index]) : undefined
+  return answers.includes(undefined) ? undefined : routes.filter((_, index) => answers[index])
 }
 
 /**
@@ -97,8 +119,8 @@ export async function sessionRefScope(
   })
 
   if (source) {
-    const route = { connectionId: source.connectionId, profile: profile || source.profile }
-    const answer = await inTime(hasChat(sessionId, route))
+    const [route] = await agentsOn(source.connectionId, profile || servedAgent(source))
+    const answer = route ? await inTime(hasChat(sessionId, route)) : false
 
     if (answer !== false) {
       return answer ? open(route) : null
@@ -114,7 +136,7 @@ export async function sessionRefScope(
 let latestClick = 0
 
 /** Opens the chat a link names as a tab, or says that it could not. Nothing happens when the user opened
- *  another chat or clicked another link while the machines were asked. */
+ *  or went to another chat, clicked another link or went on in a text field while the machines were asked. */
 export async function openReferencedSession(
   sessionId: string,
   source: null | TranscriptOwner | undefined,
@@ -122,9 +144,13 @@ export async function openReferencedSession(
 ): Promise<void> {
   const click = ++latestClick
   const opened = currentUserSessionOpen()
+  const fronted = $frontedChat.get()
+  const watch = watchOpen()
   const scope = await sessionRefScope(sessionId, source, profile)
 
-  if (click !== latestClick || opened !== currentUserSessionOpen()) {
+  const elsewhere = opened !== currentUserSessionOpen() || fronted !== $frontedChat.get()
+
+  if (click !== latestClick || elsewhere || (watch.movedOn && isEditableTarget(document.activeElement))) {
     return
   }
 

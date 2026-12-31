@@ -11,7 +11,6 @@ import asyncio
 from dataclasses import dataclass, replace
 from functools import partial
 import logging
-from pathlib import Path
 import uuid
 import weakref
 
@@ -84,10 +83,10 @@ def reply_payload(row):
 
 def _launch_params(source, data):
     """The ``session.create`` request the fork is minted with: an ordinary chat of the client that
-    typed, in the job's folder. Nothing cron runs in it."""
+    typed, in the job's folder. Nothing cron runs in it. A folder that no longer exists is still named,
+    so creation refuses it rather than putting the reply in the profile's default project."""
     params = {'request_id': uuid.uuid4().hex, 'source': source}
-    workdir = str((data.get('cron_job') or {}).get('workdir') or '')
-    if workdir and Path(workdir).is_dir():
+    if workdir := str((data.get('cron_job') or {}).get('workdir') or ''):
         params['cwd'] = workdir
     return params
 

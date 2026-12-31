@@ -219,6 +219,18 @@ async def test_a_client_that_cannot_follow_the_reply_keeps_the_card(job_chat, id
 
 
 @pytest.mark.asyncio
+async def test_a_job_whose_folder_is_gone_keeps_the_card(job_chat):
+    """Never another folder: a reply such as "apply those changes" would edit whatever project the
+    profile's default points at. The named folder is kept, so creating the chat refuses it."""
+    job_chat.workdir.rmdir()
+    before = set(job_chat.owner.sessions)
+    complete, forked = await _reply(job_chat, 'apply those changes', **_DESKTOP_TURN)
+
+    assert forked is None and complete['error_surface'] == _CARD
+    assert set(job_chat.owner.sessions) == before
+
+
+@pytest.mark.asyncio
 async def test_a_reply_no_client_was_recorded_for_keeps_the_card(job_chat):
     """A restart (or a successor owner) forgets which client typed a queued reply: the card, never a
     chat minted for a client nobody verified."""

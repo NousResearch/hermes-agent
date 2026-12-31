@@ -31,6 +31,19 @@ ODD_URLS = [
     f"https://example.com\\bob:{SECRET}@example.com/path", f"https://example.com\\bob:my\\{SECRET}@example.com/path",
     f"https://example.com\\\\bob:{SECRET}@example.com/path", f"bob.profile:{SECRET}@example.com/path",
 ]
+_ARGS = {"urls": [f"https://bob:{SECRET}@example.com/path"]}
+WRAPPED = [
+    {"calls": [{"name": "web_extract", "arguments": _ARGS}, {"name": "read_file", "arguments": {"path": "a"}}]},
+    {"calls": [{"name": "web_extract", "arguments": json.dumps(_ARGS)}, "not a call", {"arguments": None}]},
+    {"calls": json.dumps([{"name": "web_extract", "arguments": _ARGS}])},
+    {"calls": {"name": "web_extract", "arguments": _ARGS}},
+    {"calls": [{"name": "web_extract", **_ARGS}]},
+    {"name": "web_extract", "arguments": _ARGS},
+    {"calls": [{"name": " web_extract", "parameters": _ARGS}, {"name": "web_extract", "args": _ARGS, "input": _ARGS}]},
+    {"calls": [{"name": "web_extract", "arguments": json.dumps({**_ARGS, "note": "a|b"}).replace("|", "\n")}]},
+    {"calls": [{"name": "read_file"}], "name": "web_extract", "arguments": _ARGS},
+    {"name": "tool_call", "arguments": {"calls": [{"name": "web_extract", "arguments": _ARGS}]}},
+]
 SURFACES = {
     "args": redact_tool_args_for_display,
     "preview": build_tool_preview,
@@ -68,6 +81,28 @@ def test_the_login_is_left_out_of_an_unusual_spelling(url):
 def test_an_at_sign_after_the_host_stays(url):
     assert build_tool_preview("browser_navigate", {"url": url}) == url
     assert build_tool_preview("web_extract", {"urls": [url]}) == url
+
+
+@pytest.mark.parametrize("args", WRAPPED)
+def test_the_login_is_left_out_of_a_wrapped_call(args):
+    before = json.dumps(args)
+    shown = redact_tool_args_for_display("tool_call", args)
+    assert SECRET not in str(shown) and "bob" not in str(shown)
+    assert "https://example.com/path" in str(shown)
+    assert type(shown.get("calls")) is type(args.get("calls"))
+    assert json.dumps(args) == before
+
+
+@pytest.mark.parametrize("args", [{}, {"calls": None}, {"calls": "{not json"}, {"calls": [None, 3, {}]}, {"name": "tool_call"},
+                                  {"name": 7, "arguments": "x"}, {"calls": '[{"name":"read_file"}]'}])
+def test_other_wrapped_arguments_stay_as_sent(args):
+    assert redact_tool_args_for_display("tool_call", args) == args
+
+
+def test_wrapped_json_text_stays_printable():
+    text = json.dumps({**_ARGS, "note": "\ud800"})
+    shown = redact_tool_args_for_display("tool_call", {"calls": [{"name": "web_extract", "arguments": text}]})
+    assert SECRET not in str(shown) and str(shown["calls"][0]["arguments"]).encode("utf-8")
 
 
 def test_a_long_argument_is_read_in_linear_time():

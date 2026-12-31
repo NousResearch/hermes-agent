@@ -50,6 +50,12 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+def streams_reply_text(adapter: Any) -> bool:
+    """Whether a reply may be shown on ``adapter`` while it is written. A platform that can neither edit a sent
+    message nor stream natively would keep the first piece forever and then get the whole answer again."""
+    return bool(getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True) or getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
+
+
 async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:
     """Wait up to 10s for run_sync's consumer; bind the task ID in the stream's separate context."""
     for _ in range(200):
@@ -475,19 +481,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             try:
                 from gateway.stream_consumer import GatewayStreamConsumer
                 adapter = self._runner._delivery_adapter_for(ctx.source)
-                if adapter:
-                    supports_incremental_stream = (
-                        getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True)
-                        or bool(getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
-                    )
-                    consumer_stream_deltas = want_stream_deltas and supports_incremental_stream
+                consumer_stream_deltas = want_stream_deltas and streams_reply_text(adapter)
+                # Complete commentary messages need no editing.  Keeping them on the consumer
+                # records what reached non-editable platforms, so an interim callback carrying
+                # the final answer participates in final-send dedup.
+                if adapter and (consumer_stream_deltas or want_interim_messages):
                     consumer_cfg, pause_typing_before_finalize = self._runner._build_stream_consumer_config(
-                        ctx.source, scfg, adapter,
-                        # A complete commentary message needs no edit cursor.  Keeping it on the
-                        # consumer records what reached non-editable platforms, so an interim
-                        # callback carrying the final answer participates in final-send dedup.
-                        on_missing_cursor="fallback" if want_interim_messages else "raise",
-                    )
+                        ctx.source, scfg, adapter)
                     stream_consumer = GatewayStreamConsumer(
                         adapter=adapter, chat_id=ctx.source.chat_id, config=consumer_cfg,
                         metadata=ctx._status_thread_metadata,
@@ -729,6 +729,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.run_turn_progress import local_viewer_turn
         agent.status_callback, agent.notice_callback = ctx._status_callback_sync, (
             self._local_notice_callback_sync if local_viewer_turn(self) else self._notice_callback_sync)
+        from gateway.slash_access import is_private_chat
+        agent._shared_chat_turn = not local_viewer_turn(self) and not is_private_chat(ctx.source)
         agent.reasoning_callback = None  # per turn: a reused agent never keeps an earlier API turn's sink
         if self._approval_owner is not None:
             from gateway.session_api_turn import api_execution, wire_api_observers

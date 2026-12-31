@@ -74,6 +74,8 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   resetZoom: (percent: number) => `Reset zoom (${percent}%)`,
   goBack: 'Back',
   goForward: 'Forward',
+  expand: 'Fill the workspace',
+  restoreSize: 'Restore size',
   reload: 'Reload page',
   address: 'Address',
   addressPlaceholder: 'Search or enter address',

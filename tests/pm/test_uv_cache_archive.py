@@ -1,5 +1,6 @@
 """``uv-cache.hpkg`` leaves out what the payload venv holds, and still seeds the original cache."""
 
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -12,6 +13,7 @@ from hermes_constants import get_default_hermes_root
 from pm import packages, paths
 from pm.lock import Lockfile
 from pm.store import current_target
+from pm.uv_cache_archive import VENV_FILES_NAME
 from scripts.bundles import native, payload as payload_script
 
 CODE = b"code" * 5000
@@ -115,6 +117,30 @@ def test_a_venv_file_that_no_longer_matches_is_never_offered_to_uv(shipped, dama
 
     # uv finds a wheel through its pointer, so an incomplete bucket stays invisible and is retried.
     assert not [name for name in _machine_cache() if not name.startswith("archive-v0/")]
+    assert packages.uv_cache_full_seed_pending()
+
+
+@pytest.mark.parametrize("field, value", [
+    (0, "9000"), (0, False), (0, -1), (2, None), (2, "venv/\0"), (4, []),
+    (5, "!"),  # the original certificate's base64, inside the signable record
+], ids=["text-size", "boolean-size", "negative-size", "no-source", "nul-source", "short-signable", "bad-base64"])
+def test_a_malformed_venv_file_record_leaves_the_seed_pending(shipped, field, value):
+    root, _cache = shipped
+    archive = root / "uv-cache.hpkg"
+    with zipfile.ZipFile(archive) as packed:
+        members = {name: packed.read(name) for name in packed.namelist()}
+    manifest = json.loads(members[VENV_FILES_NAME])
+    record = manifest["files"]["archive-v0/wheel/pkg/plain.pyd"]
+    (record if field < len(record) else record[4])[field] = value
+    members[VENV_FILES_NAME] = json.dumps(manifest).encode()
+    with zipfile.ZipFile(archive, "w") as packed:
+        for name, data in members.items():
+            packed.writestr(name, data)
+
+    assert packages.uv_cache_seed_bytes() == 0
+    packages.uv_cache_dir()
+
+    assert not _machine_cache()
     assert packages.uv_cache_full_seed_pending()
 
 

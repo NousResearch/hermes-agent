@@ -8,6 +8,7 @@
 
 import { $workspaceIsPage } from '@/app/routes'
 import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
+import { $expandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { switcherActive } from '@/store/session-switcher'
 
@@ -164,7 +165,7 @@ export function composerFocusBlockedBySurface(): boolean {
 }
 
 function surfaceOwnsKeys(): boolean {
-  return switcherActive() || $workspaceIsPage.get() || isFocusWithin('[data-terminal]')
+  return switcherActive() || $workspaceIsPage.get() || $expandedPane.get() !== null || isFocusWithin('[data-terminal]')
 }
 
 /** Printable `event.key` for type-to-focus, or null (modifiers / non-printables / IME). */

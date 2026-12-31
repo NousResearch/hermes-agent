@@ -30,7 +30,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
-from tools.mcp.unsent_calls import RPC_NOT_SENT
+from tools.mcp.unsent_calls import RPC_NOT_SENT, apply_connect_limit
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp import models as _models
@@ -553,6 +553,8 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
             self._inner = inner
 
         async def handle_async_request(self, request):
+            if _tools_call_id(request) is not None:
+                apply_connect_limit(request)
             try:
                 response = await self._inner.handle_async_request(request)
             except (httpx_mod.ConnectError, httpx_mod.ConnectTimeout, httpx_mod.PoolTimeout):

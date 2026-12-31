@@ -75,6 +75,8 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `ズームをリセット (${percent}%)`,
   goBack: '戻る',
   goForward: '進む',
+  expand: '作業領域いっぱいに表示',
+  restoreSize: '元のサイズに戻す',
   reload: 'ページを再読み込み',
   address: 'アドレス',
   addressPlaceholder: '検索またはアドレスを入力',

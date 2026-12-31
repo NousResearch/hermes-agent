@@ -192,6 +192,8 @@ export const arArtifacts = {
       resetZoom: (percent: number) => `إعادة ضبط التكبير (${percent}%)`,
       goBack: 'رجوع',
       goForward: 'تقدم',
+      expand: 'ملء مساحة العمل',
+      restoreSize: 'استعادة الحجم',
       reload: 'إعادة تحميل الصفحة',
       address: 'العنوان',
       addressPlaceholder: 'ابحث أو أدخل العنوان',

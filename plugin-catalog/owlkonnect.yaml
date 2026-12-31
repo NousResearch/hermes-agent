@@ -1,0 +1,19 @@
+name: owlkonnect
+title: OwlKonnect
+repo: https://github.com/OwlKonnect/agent-plugin
+sha: b533345965517373d4f262a1f9acd2557e99ef73
+subdir: portable
+version: "1.0.0"
+description: "Plan, schedule and check social media posts, and answer comments and Google reviews, through OwlKonnect's hosted MCP server (Streamable HTTP at https://mcp.owlkonnect.com/mcp, OAuth sign-in with dynamic client registration, no keys in config). Bundles one workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no local code. Needs an OwlKonnect account, which is a paid service with a free trial. Disclosure: every tool call goes to mcp.owlkonnect.com and acts on the user's own OwlKonnect account. Published posts and replies go out publicly from the social accounts the user connected, and tools can also hide or delete comments and delete posts. The caption tools use AI credits from the user's plan. The tool set is served by that server and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before its write tools run. Sign in with `hermes mcp login owlkonnect`."
+maintainer: OwlKonnect
+tier: community
+category: tools
+docs_url: https://owlkonnect.com/mcp/hermes-agent
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

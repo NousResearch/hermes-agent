@@ -783,11 +783,12 @@ def _handle_show(args: dict, **kw) -> str:
                 "detail": detail, "limits": limits,
                 "comments": comment_page, "runs": run_page, "events": event_page,
             },
-            # Same string build_worker_context hands the dispatcher at spawn time.
-            "worker_context": kb.build_worker_context(conn, tid),
         }
+        if detail != "compact":
+            # Same string build_worker_context hands the dispatcher at spawn time.
+            shown["worker_context"] = kb.build_worker_context(conn, tid)
         result = json.dumps(shown)
-        if len(result) > DEFAULT_RESULT_SIZE_CHARS:
+        if detail != "compact" and len(result) > DEFAULT_RESULT_SIZE_CHARS:
             # Every long field is in here twice; the context's copy is the one to shorten.
             result = json.dumps({**shown, "worker_context": kb.build_worker_context(conn, tid, compact=True)})
         return result

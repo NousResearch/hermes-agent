@@ -36,6 +36,9 @@ export const arBoot = {
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
       machineUpdating: machine => `يجري تحديث Hermes على ${machine}`,
       machineUpdatingDetail: 'ستفتح محادثاته من جديد عند انتهاء التحديث. يعيد Hermes الاتصال تلقائيًا.',
+      gatewayStopped: machine => (machine ? `Hermes متوقف على ${machine}` : 'Hermes متوقف على ذلك الجهاز'),
+      gatewayStoppedDetail: 'أوقفه أحدهم هناك، لذلك لن يعمل من جديد تلقائيًا. شغّله عندما تحتاج إلى محادثاته.',
+      startStoppedGateway: 'تشغيل Hermes',
       gatewaySignInRequired: 'تسجيل الدخول للبوابة مطلوب',
       machineSignedOut: machine => `تم تسجيل خروجك من ${machine}`,
       ipcBridgeUnavailable: 'جسر IPC لسطح المكتب غير متاح.'

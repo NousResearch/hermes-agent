@@ -237,8 +237,9 @@ function ComposerAboveStrip({
           historySignIn={connection.historySignIn}
           machine={connection.connectionName}
           message={connection.banner}
-          onRetry={connection.gatewaySilent ? undefined : connection.retry}
+          onRetry={connection.startGateway ?? (connection.gatewaySilent ? undefined : connection.retry)}
           reconnecting={connection.reconnecting}
+          startsGateway={Boolean(connection.startGateway)}
         />
       )}
       <ComposerStartingNotice visible={!connection?.banner && hasDraftText && disabled} />

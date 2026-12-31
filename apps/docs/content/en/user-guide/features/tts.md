@@ -784,6 +784,8 @@ class MySTTProvider(TranscriptionProvider):
     def transcribe(self, file_path, *, model=None, language=None, **extra):
         # Return the standard transcribe envelope:
         #   {"success": bool, "transcript": str, "provider": str, "error": str}
+        # Optional: "language" (a code such as "en") and "language_probability"
+        # (0 to 1, only when your backend detected the language itself).
         # Do NOT raise — convert exceptions to the error envelope so the
         # gateway/CLI caller sees a consistent shape on failure.
         try:

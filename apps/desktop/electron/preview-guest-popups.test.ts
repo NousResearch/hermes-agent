@@ -87,9 +87,6 @@ class FakeWindow extends EventEmitter {
 }
 
 const workArea = { height: 1000, width: 1600, x: 0, y: 0 }
-const blockNativePrint = vi.hoisted(() => vi.fn())
-vi.mock('./preview-guest-print-block', async original => ({ ...(await original<object>()), blockNativePrint }))
-
 vi.mock('electron', () => ({
   BrowserWindow: FakeWindow,
   screen: { getDisplayMatching: () => ({ workArea }), getPrimaryDisplay: () => ({ workArea }) }
@@ -348,9 +345,6 @@ describe('installPreviewGuestPopups', () => {
     const child = new FakeContents()
     const opened = guest.handler(POPUP)
     assert.equal(opened.createWindow?.({ frame: false, height: 1, kiosk: true, webContents: child, width: 9999 }), child)
-
-    // Its page cannot reach the system's print panel either.
-    assert.deepEqual(blockNativePrint.mock.calls.at(-1), [child])
 
     const [popup] = windows
     assert.equal(popup.options.frame, undefined)

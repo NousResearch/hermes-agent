@@ -4,7 +4,6 @@ import { beforeEach, expect, it, vi } from 'vitest'
 
 import { GUEST_PRESS_CHANNEL, watchPreviewGesture } from './preview-guest-gesture'
 import {
-  allowPrintNotice,
   GUEST_PRINT_PRESS_CHANNEL,
   notePreviewPrint,
   startPreviewPrint,
@@ -139,18 +138,4 @@ it('has one print of a page at a time, and a cancel counts for that one', () => 
   page.click()
   expect(page.print()).toBeNull()
   expect(page.start('user')).toBe(true)
-})
-
-it('brings one notice for a press no frame reported, and one for a window the page opened', () => {
-  const page = openPage()
-
-  vi.advanceTimersByTime(3_000)
-  page.guest.emit('before-mouse-event', {}, { button: 'left', type: 'mouseDown' })
-  expect(page.print(false, false)).toBeNull()
-  expect(page.print(false, true)).toBe('self')
-  expect(page.print(false, true)).toBeNull()
-
-  allowPrintNotice(page.guest as never)
-  expect(page.print(false, true)).toBe('page')
-  expect(page.print(false, true)).toBeNull()
 })

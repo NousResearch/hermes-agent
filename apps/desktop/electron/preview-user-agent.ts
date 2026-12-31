@@ -6,8 +6,6 @@
 
 import type { Session } from 'electron'
 
-import { afterPrintBlock } from './preview-guest-print-block'
-
 /**
  * Electron builds its default user agent as Chrome's plus `<app name>/<version>`
  * before `Chrome/` and `Electron/<version>` after it. Drop every product token
@@ -44,12 +42,13 @@ export function applyPreviewWorkerUserAgent(
   session.webRequest?.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
     const name = Object.keys(details.requestHeaders).find(header => header.toLowerCase() === 'user-agent')
 
-    const answer =
-      name && details.requestHeaders[name] === electronUserAgent
-        ? { requestHeaders: { ...details.requestHeaders, [name]: chromiumUserAgent(electronUserAgent) } }
-        : {}
+    if (!name || details.requestHeaders[name] !== electronUserAgent) {
+      callback({})
 
-    afterPrintBlock(details.webContents, details.resourceType, () => callback(answer))
+      return
+    }
+
+    callback({ requestHeaders: { ...details.requestHeaders, [name]: chromiumUserAgent(electronUserAgent) } })
   })
   session.registerPreloadScript?.({ filePath: preloadPath, type: 'service-worker' })
   session.registerPreloadScript?.({ filePath: preloadPath.replace('guest-preload', 'popup-preload'), type: 'frame' })

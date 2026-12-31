@@ -22,8 +22,6 @@ export type PreviewPrintNotice = { url: string } | 'failed'
 interface Print {
   by?: PrintAsker
   isRefused: boolean
-  /** A window that the page opened, or a press in it, may bring one notice (no dialog). */
-  mayNotice?: boolean
   url?: string
 }
 
@@ -40,18 +38,8 @@ export function watchPreviewGuestPrint(guest: WebContents, gesture: PreviewGestu
   guest.ipc.on(GUEST_PRINT_PRESS_CHANNEL, (event, isHandler: unknown, isPart: unknown) => {
     const isFree = !print.by && !print.isRefused
     const press = isFree && event.senderFrame ? gesture.takeForPrint(event.senderFrame, isPart === true) : null
-    const isNotice = isFree && !press && isPart === true && print.mayNotice === true
-    print.mayNotice &&= !isNotice
-    event.returnValue = isNotice ? 'page' : press && (isHandler === true || press.isForPrint ? 'page' : 'self')
+    event.returnValue = press && (isHandler === true || press.isForPrint ? 'page' : 'self')
   })
-}
-
-export function allowPrintNotice(guest: WebContents): void {
-  const print = prints.get(guest)
-
-  if (print) {
-    print.mayNotice = true
-  }
 }
 
 const printOf = (sender: WebContents, guest: undefined | WebContents) =>

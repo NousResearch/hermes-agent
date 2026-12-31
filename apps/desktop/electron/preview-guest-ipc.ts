@@ -19,7 +19,6 @@ import {
   watchPreviewGuestPermissions
 } from './preview-guest-permissions'
 import { notePreviewPrint, type PreviewPrintNotice, type PrintAsker, startPreviewPrint, watchPreviewPrintDialogs } from './preview-guest-print'
-import { blockNativePrint } from './preview-guest-print-block'
 import { answerPreviewSignIn, watchPreviewGuestSignIn } from './preview-guest-sign-in'
 import {
   beginPreviewGuestActivity,
@@ -92,7 +91,6 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
 
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview' && isPreviewGuestSession(contents.session)) {
-      blockNativePrint(contents)
       watchPreviewGuestSignIn(contents)
       watchPreviewGuestCertificates(contents)
       watchPreviewGuestLeave(contents)

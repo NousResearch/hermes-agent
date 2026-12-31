@@ -38,23 +38,51 @@ interface MainWorldBridge {
 }
 
 /**
- * `window.print()` tells the window around the page instead of opening the system's print panel. Runs in
- * the preload of every frame, before the page's first script. A frame without a preload hands its print
- * up to here as `print(true)` (preview-guest-print-block.ts), which asks for a part of the page.
- * `isHandler`: called while the page handles a press, not later.
+ * `window.print()` tells the window around the page instead of opening the system's print panel, which
+ * crashes the whole app on macOS (#101880). Runs in the preload of every frame, before the page's first
+ * script. A blank frame that a page fills to print a part of itself has no preload, so the frame around
+ * it hands the same function in. `isHandler`: called while the page handles a press, not later.
  */
 export function installGuestPrint(bridge: MainWorldBridge, ask: (isPart: boolean, isHandler: boolean) => void): void {
   bridge.executeInMainWorld({
     args: [ask, window !== window.top],
-    func: (askHost: (isPart: boolean, isHandler: boolean) => void, isFrame: boolean) => {
-      // A method, not an arrow function: the bundler wraps those in a helper that does not exist in the page.
-      window.print = {
-        print(isPart?: unknown) {
+    func: (askHost: (isPart: boolean, isHandler: boolean) => void, isPart: boolean) => {
+      // Methods, not arrow functions: the bundler wraps those in a helper that does not exist in the page.
+      const { ask, part, whole } = {
+        ask(ofPart: boolean) {
           const { isTrusted, type = '' } = window.event ?? {}
-          const isHandler = isTrusted === true && /^(click|submit|(key|mouse|pointer|touch)(down|end|press|up))$/.test(type)
-          askHost(isFrame || isPart === true, isHandler)
+          askHost(ofPart, isTrusted === true && /^(click|submit|(key|mouse|pointer|touch)(down|end|press|up))$/.test(type))
+        },
+        part() {
+          ask(true)
+        },
+        whole() {
+          ask(false)
         }
-      }.print
+      }
+
+      const inner = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow')
+
+      window.print = isPart ? part : whole
+
+      if (inner?.get) {
+        Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+          ...inner,
+          get(this: HTMLIFrameElement) {
+            const frame = inner.get?.call(this) as null | Window
+
+            try {
+              if (frame) {
+                frame.print = part
+              }
+            } catch {
+              // Another site's frame: it has a preload of its own.
+            }
+
+            return frame
+          }
+        })
+      }
     }
   })
 }

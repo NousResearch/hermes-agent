@@ -1,8 +1,7 @@
 import { BrowserWindow, type BrowserWindowConstructorOptions, screen, type WebContents } from 'electron'
 
 import { watchPreviewGesture } from './preview-guest-gesture'
-import { allowPrintNotice, watchPreviewGuestPrint } from './preview-guest-print'
-import { blockNativePrint } from './preview-guest-print-block'
+import { watchPreviewGuestPrint } from './preview-guest-print'
 import { isPreviewGuestSession } from './preview-guest-throttle'
 import { askInOpener } from './preview-popup-handover'
 import { createWindowOpenHandler, describeDeniedUrl } from './window-open-policy'
@@ -109,10 +108,6 @@ export function installPreviewGuestPopups(guest: WebContents, embedder: WebConte
           action: 'allow',
           createWindow: options => {
             const child = openPopup(options, guest, embedder, openTab)
-            blockNativePrint(child)
-            // The press that opened it is spent, and a page may open a window only to print it.
-            allowPrintNotice(guest)
-            child.on('before-mouse-event', (_event, { type }) => type === 'mouseDown' && allowPrintNotice(guest))
             // A popup's own links still open as tabs, but it cannot stack more windows.
             handleOpens(child, false)
 

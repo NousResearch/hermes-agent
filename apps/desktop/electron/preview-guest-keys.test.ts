@@ -55,12 +55,14 @@ it('takes chords, never a key that types', () => {
   expect(isPageChord({ ...key, key: 'ArrowLeft' }, false)).toBe(true)
 })
 
-it('asks the app to print, and for a frame without a preload that hands its print up', () => {
+it('asks the app to print, also from a frame a page fills itself, and never the system', () => {
   const ask = vi.fn()
 
   installGuestPrint({ executeInMainWorld: ({ args = [], func }) => func(...(args as never[])) }, ask)
   window.print()
-  ;(window.print as (isPart: boolean) => void)(true)
+
+  const frame = document.body.appendChild(document.createElement('iframe'))
+  frame.contentWindow!.print()
 
   expect(ask.mock.calls).toEqual([
     [false, false],

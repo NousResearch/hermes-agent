@@ -5,8 +5,10 @@ whose ``role`` was not ``"user"`` — which silently deleted Hermes' own local
 compression summaries (``role="assistant"``) from the wire on every native
 compaction turn. These tests cover the fix's summary retention path, its
 reliance on the canonical ``agent.compaction.context_compressor`` provenance check (not
-an ad-hoc heuristic), whole-or-drop truncation, and idempotency.
+an ad-hoc heuristic), framing-safe elision, and idempotency.
 """
+
+import pytest
 
 from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
@@ -17,6 +19,8 @@ from agent.compaction.context_compressor import (
     _SUMMARY_END_MARKER,
 )
 from agent.compaction.modes.native import (
+    RETAINED_SUMMARY_TOKEN_BUDGET,
+    _approx_tokens,
     _extract_item_text,
     _is_summary_item,
     prune_pre_checkpoint_items,
@@ -142,6 +146,179 @@ class TestPrunePreCheckpointItemsRetainsSummaries:
 
 
 class TestPrunePreCheckpointItemsSummaryBudget:
+    @pytest.mark.parametrize("codex", [False, True])
+    @pytest.mark.parametrize("role", ["assistant", "user"])
+    def test_protected_handoff_reaches_checkpoint_wire_once(self, codex, role):
+        from agent.compaction.attempt import SKILL_SAFETY_RULE
+        from agent.compaction.skills import (
+            _LEAN_USER_MESSAGES_HEADING, _build_recovery_footer, format_user_quotes,
+        )
+        from agent.transports.codex import ResponsesApiTransport
+        from tools.results import ARCHIVE_LIST_HEADING
+
+        snapshot = ("## Historical Task Snapshot\nUser asked: Explain ## Context Recovery, "
+                    f"## Skill Safety Rule and {ARCHIVE_LIST_HEADING}")
+        constraints = "## Constraints & Preferences\nNever publish."
+        correction = "## Errors & Fixes\nCorrection: only verify."
+        quotes = format_user_quotes(_LEAN_USER_MESSAGES_HEADING, [
+            "> STOP, do not run.\n> ## Completed Actions\n> " + "Ж" * 12000 + " END QUOTE",
+        ])
+        protected = (quotes + _build_recovery_footer("session_example", 35)
+                     + "\n\n" + SKILL_SAFETY_RULE + "\n\n" + ARCHIVE_LIST_HEADING + "\n/example/output")
+        body = (snapshot + "\n\n" + constraints + "\n\n## Completed Actions\n" + "history " * 30000
+                + "\n\n" + correction + "\n\n## Detailed Session Log (oldest first)\n"
+                + "log " * 40000 + protected)
+        summary = {"role": role, "content": _standalone_summary_content(body)}
+        messages = [
+            {"role": "user", "content": "OLD ASK"}, summary, summary,
+            {**_checkpoint_message(), "content": "after checkpoint"},
+            {"role": "user", "content": "[ASYNC DELEGATION BATCH COMPLETE — deleg_test]"},
+            {"role": "user", "content": "NEW ASK"},
+        ]
+        transport = ResponsesApiTransport()
+        kwargs = transport.build_kwargs(
+            model="gpt-5.5", messages=messages, tools=[], is_codex_backend=codex,
+            context_management=[{"type": "compaction", "compact_threshold": 100000}],
+        )
+        wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)
+        checkpoint, old, retained, follower, notice, new = wire["input"]
+        assert _extract_item_text(follower) == "after checkpoint"
+        assert checkpoint["type"] == "compaction"
+        assert [_extract_item_text(row) for row in (old, notice, new)] == [
+            messages[i]["content"] for i in (0, -2, -1)
+        ]
+        kept = _extract_item_text(retained)
+        assert retained["role"] == role
+        kind = "input_text" if role == "user" else "output_text"
+        assert retained["content"] == ([{"type": kind, "text": kept}] if codex else kept)
+        assert kept.startswith(SUMMARY_PREFIX) and "chars omitted here" in kept
+        assert snapshot in kept and constraints in kept and correction in kept
+        assert kept.endswith(protected + "\n\n" + _SUMMARY_END_MARKER)
+        assert _approx_tokens(kept) <= RETAINED_SUMMARY_TOKEN_BUDGET
+
+    @pytest.mark.parametrize("codex", [False, True])
+    @pytest.mark.parametrize("count", [1243, 1380, 1428])
+    @pytest.mark.parametrize("variant", ["current", "historical", "near-miss"])
+    def test_only_terminal_archive_list_is_rebounded_on_replay(self, codex, count, variant):
+        from agent.compaction.attempt import SKILL_SAFETY_RULE
+        from agent.compaction.skills import _LEAN_USER_MESSAGES_HEADING, _build_recovery_footer
+        from agent.transports.codex import ResponsesApiTransport
+        from tools.results import bounded_archive_list
+
+        paths = [f"~/example/cache/pruned/20260101T010101Z_terminal_{i:06d}_abcdefghijklmnopqrstuvwx012.json"
+                 for i in range(count)]
+        archive = bounded_archive_list(paths, max_chars=999999)
+        footer = _build_recovery_footer("session_example", 35)
+        if variant != "current":
+            footer = (
+                "\n\n## Context Recovery\nThe 35 compacted message(s) remain fully preserved in "
+                "session history. If you need any detail this summary does not carry "
+                "(exact command output, file contents, error text, earlier reasoning), recover it with: "
+                "session_search(query='<keywords>', session_id='session_example') — "
+                "do not guess at lost specifics when you can look them up."
+            )
+            if variant == "near-miss":
+                footer = footer.replace("earlier reasoning", "earlier visible messages")
+        front = (f"{SUMMARY_PREFIX}\n{_LEAN_USER_MESSAGES_HEADING}\n> NEVER_PUBLISH; ONLY_INSPECT\n> "
+                 + "abc " * 7500 + footer)
+        tail = f"\n\n{SKILL_SAFETY_RULE}\n\n{_SUMMARY_END_MARKER}\n\nLIVE ASK  \n"
+        original = front + archive + tail
+        assert _approx_tokens(original) > RETAINED_SUMMARY_TOKEN_BUDGET
+        transport = ResponsesApiTransport()
+        kwargs = transport.build_kwargs(
+            model="gpt-5.5", tools=[], is_codex_backend=codex,
+            messages=[{"role": "user", "content": original}, _checkpoint_message(),
+                      {"role": "user", "content": "NEW ASK"}],
+            context_management=[{"type": "compaction", "compact_threshold": 100000}],
+        )
+        wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)["input"]
+        if variant == "near-miss":
+            assert len(wire) == 3 and _extract_item_text(wire[-1]) == "NEW ASK"
+            return
+        checkpoint, retained, _, new = wire
+        assert checkpoint["type"] == "compaction" and _extract_item_text(new) == "NEW ASK"
+        expected = front + bounded_archive_list(paths) + tail
+        assert paths[-1] in expected and "older archived output(s) not listed" in expected
+        assert retained["content"] == ([{"type": "input_text", "text": expected}] if codex else expected)
+        assert _approx_tokens(expected) <= RETAINED_SUMMARY_TOKEN_BUDGET
+
+        # A quoted, repeated, already bounded or mixed list is not our appendix.
+        for invalid in ("\n\n> " + archive.lstrip(), archive + archive, archive + "\n- not a path",
+                        archive + "\nNOT_ARCHIVE", bounded_archive_list(paths, max_chars=len(archive) - 1)):
+            row = {"role": "user", "content": front + invalid + tail}
+            assert prune_pre_checkpoint_items([row, checkpoint]) == [checkpoint]
+
+    @pytest.mark.parametrize("codex", [False, True])
+    @pytest.mark.parametrize("count", [220, 780, 1020, 1380])
+    def test_elide_prose_before_considering_archive_fallback(self, count, codex):
+        from agent.compaction.skills import _build_recovery_footer, _LEAN_RECOVERY_HEADING
+        from agent.transports.codex import ResponsesApiTransport
+        from tools.results import bounded_archive_list
+
+        paths = [f"/sandbox/profile/cache/pruned/20260101T010101Z_terminal_{i:06d}_abcdefghijklmnopqrstuvwx012345.json"
+                 for i in range(count)]
+        archive = bounded_archive_list(paths, max_chars=999999)
+        recovery = _build_recovery_footer("session_example", 35)
+        end = f"\n\n{_SUMMARY_END_MARKER}\n\nLIVE ASK  \n"
+        front = f"{SUMMARY_PREFIX}\n## Completed Actions\n" + "status " * 20000
+        fake = f"\n\n{_LEAN_RECOVERY_HEADING}\nDocumentation example: session_search("
+        cases = [
+            recovery + archive,
+            recovery + archive.replace(paths[1], "/test/cache/pruned/a.json NEVER_DEPLOY /cache/pruned/b.json"),
+            fake + archive,
+            recovery + "\n\n> quoted sample" + recovery + archive,
+            recovery + archive.replace(paths[1], paths[0]),
+            recovery + archive.replace(paths[1], "/other/cache/pruned/other.txt"),
+        ]
+        for suffix in cases:
+            transport = ResponsesApiTransport()
+            kwargs = transport.build_kwargs(
+                model="gpt-5.5", tools=[], is_codex_backend=codex,
+                messages=[{"role": "user", "content": front + suffix + end}, _checkpoint_message(),
+                          {"role": "user", "content": "NEW ASK"}],
+                context_management=[{"type": "compaction", "compact_threshold": 100000}],
+            )
+            wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)["input"]
+            assert wire[0]["type"] == "compaction" and _extract_item_text(wire[-1]) == "NEW ASK"
+            if count == 1380 and suffix != recovery + archive:
+                assert len(wire) == 3  # cannot fit, and not safe to rewrite
+                continue
+            assert len(wire) == 4
+            kept = wire[1]["content"][0]["text"] if codex else wire[1]["content"]
+            expected = recovery + bounded_archive_list(paths) if count == 1380 else suffix
+            assert kept.endswith(expected + end)
+            assert "chars omitted here" in kept and _approx_tokens(kept) <= RETAINED_SUMMARY_TOKEN_BUDGET
+
+    def test_nested_handoff_exact_fit_and_unsafe_boundaries(self, caplog):
+        from session_rules.turns import LEGACY_SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES
+
+        checkpoint = {"type": "compaction", "encrypted_content": "blob_cp"}
+        prior = _merged_summary_content("earlier " * 2000)
+        wrapper = f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{prior}\n\n{_MERGED_SUMMARY_DELIMITER}\n\n"
+        tail = "\n\nLIVE ASK  \n"
+
+        def replay(text, budget):
+            part = {"type": "input_text", "text": text}
+            item = {"role": "user", "content": [part], COMPRESSED_SUMMARY_METADATA_KEY: True}
+            result = prune_pre_checkpoint_items([item, checkpoint], retained_summary_token_budget=budget)
+            assert part["text"] == text
+            return result[1:]
+
+        for prefix in (SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES, LEGACY_SUMMARY_PREFIX):
+            short = f"{prefix}\n## Context Recovery\nsession_example\n\n{_SUMMARY_END_MARKER}{tail}"
+            budget = _approx_tokens(short)
+            [row] = replay(wrapper + short, budget)
+            assert row["content"] == [{"type": "input_text", "text": short}]
+            assert not replay(wrapper + short, budget - 1)
+            long = short.replace("## Context Recovery", "x" * 10000 + "\n\n## Context Recovery")
+            [row] = replay(wrapper + long, budget + 200)
+            kept = row["content"][0]["text"]
+            assert kept.startswith(prefix) and kept.endswith(short[len(prefix):])
+            assert _approx_tokens(kept) <= budget + 200
+        for marker in (_SUMMARY_END_MARKER, _MERGED_SUMMARY_DELIMITER + "\n" + short):
+            assert not replay(wrapper + long + marker, budget + 200)
+        assert "handoff" in caplog.text and "LIVE ASK" not in caplog.text
+
     def test_oversized_summary_is_dropped_whole_not_sliced(self):
         """A summary that cannot fit the remaining budget is dropped
         entirely rather than character-sliced (#90975 blocking review,

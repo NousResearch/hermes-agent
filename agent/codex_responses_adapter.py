@@ -1088,7 +1088,14 @@ def _chat_messages_to_responses_input(
     if not native_compaction_eligible:
         return items
     from agent.compaction.modes.native import prune_pre_checkpoint_items
-    return prune_pre_checkpoint_items(items, item_sources=item_sources)
+    pruned = prune_pre_checkpoint_items(items, item_sources=item_sources)
+    # Source-based retention synthesizes messages *after* wire conversion.
+    if typed_text_only and pruned is not items:
+        for index, item in enumerate(pruned):
+            if item.get("type") == "message" and isinstance(item.get("content"), str):
+                part = {"type": _text_type_for(item["role"]), "text": item["content"]}
+                pruned[index] = {**item, "content": [part]}
+    return pruned
 
 
 class ResponsesRouteFlags(NamedTuple):

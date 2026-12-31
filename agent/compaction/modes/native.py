@@ -21,6 +21,7 @@ import hashlib
 import importlib
 import json
 import logging
+import re
 import sys
 import threading
 from dataclasses import dataclass
@@ -449,6 +450,139 @@ def _delegated_brief(rows: list[dict[str, Any]], sources: list[Any]) -> Optional
     return first  # Unprefilled history starts with the brief.
 
 
+def _standalone_handoff(text: str) -> Optional[str]:
+    """Unwrap prior context only when every merge has a matching frame.
+
+    Taking the last delimiter alone could promote a quoted handoff in the
+    user's words. Nested merges have one leading header per delimiter.
+    """
+    from session_rules import turns
+
+    head = text.lstrip()
+    depth = 0
+    while head.startswith(turns._MERGED_PRIOR_CONTEXT_HEADER):
+        head = head[len(turns._MERGED_PRIOR_CONTEXT_HEADER):].lstrip()
+        depth += 1
+    parts = head.split(turns._MERGED_SUMMARY_DELIMITER)
+    if len(parts) != depth + 1:
+        return None
+    for part in parts[1:] if depth else parts:
+        body, end, tail = part.partition(turns._SUMMARY_END_MARKER)
+        if (turns.classify_summary_content(body) != "standalone" or not end or end in tail
+                or not body.endswith("\n") or (tail and not tail.startswith("\n"))):
+            return None
+    return parts[-1].lstrip()
+
+
+def _bound_handoff_archive(handoff: str) -> str:
+    """Bound only an intact historical archive list in its generated position."""
+    from agent.compaction.attempt import SKILL_SAFETY_RULE
+    from agent.compaction.skills import _LEAN_RECOVERY_HEADING, _build_recovery_footer
+    from session_rules.turns import _SUMMARY_END_MARKER
+    from tools.results import ARCHIVE_LIST_HEADING, bounded_archive_list
+
+    body, end, _ = handoff.partition("\n\n" + _SUMMARY_END_MARKER)
+    body = body.removesuffix("\n\n" + SKILL_SAFETY_RULE)
+    before, heading, listing = body.partition("\n\n" + ARCHIVE_LIST_HEADING + "\n")
+    if not end or not heading or "\n" + ARCHIVE_LIST_HEADING + "\n" in before:
+        return handoff
+    # Validate against the generator, not a mention of session_search in a quote.
+    recovery = "\n" + _LEAN_RECOVERY_HEADING + "\n"
+    if before.count(recovery) != 1:
+        return handoff
+    _, sep, footer = before.partition("\n" + recovery)
+    fields = re.fullmatch(r"The ([0-9]{1,12}) .*session_id='([^'\r\n]+)'.*", footer)
+    if not fields:
+        return handoff
+    current = _build_recovery_footer(fields[2], int(fields[1]))
+    # Pre-role-filter handoffs used different wording too. Accept only the
+    # complete historical form; replay the original footer unchanged.
+    historical = current.replace("earlier visible messages", "earlier reasoning", 1).replace(
+        ", role_filter='user,assistant,tool', detail='full'", ""
+    )
+    if sep + footer not in (current, historical):
+        return handoff
+    # Every generated entry names one distinct file in the same archive
+    # directory. Never consume an annotation or a second path as part of it.
+    rows = listing.split("\n")
+    root = rows[0].partition("/cache/pruned/")[0]
+    if len(set(rows)) != len(rows) or {".", ".."}.intersection(root.split("/")):
+        return handoff
+    if not re.fullmatch(r"- (?:~|[A-Za-z]:)?(?:/[\w.-]+)*", root):
+        return handoff
+    path = re.compile(re.escape(root) + r"/cache/pruned/[A-Za-z0-9_.-]+\.(?:json|txt)")
+    if not all(path.fullmatch(row) for row in rows):
+        return handoff
+    bounded = bounded_archive_list([row[2:] for row in rows])
+    return before + bounded + handoff[len(body):] if bounded else handoff
+
+
+def _fit_handoff(text: str, budget: int) -> Optional[str]:
+    """Elide prose first. Only a verified archive list may shrink in the
+    protected suffix; never slice the end marker or a live request.
+    """
+    from agent.compaction.attempt import SKILL_SAFETY_HEADING
+    from agent.compaction.skills import (
+        _LEAN_RECOVERY_HEADING, _LEAN_USER_MESSAGES_HEADING, _PRUNED_SKILLS_SECTION_HEADING,
+    )
+    from agent.compaction.stubs import ELISION_MARKER_MAX_LEN, SKILL_PRUNED_MARKER_PREFIX, elide
+    from session_rules import turns
+    from tools.results import ARCHIVE_LIST_HEADING
+
+    handoff = _standalone_handoff(text)
+    if handoff is None or _approx_tokens(handoff) <= budget:
+        return handoff
+    prefixes = (turns.SUMMARY_PREFIX, turns.LEGACY_SUMMARY_PREFIX, *turns._HISTORICAL_SUMMARY_PREFIXES)
+    prefix = next(p for p in prefixes if handoff.startswith(p))
+    # A snapshot can mention a heading inline. Only skill placeholders
+    # need protection wherever they appear, not just on their own line.
+    headings = (_LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING, ARCHIVE_LIST_HEADING,
+                _PRUNED_SKILLS_SECTION_HEADING, SKILL_SAFETY_HEADING)
+    markers = (turns._SUMMARY_END_MARKER, SKILL_PRUNED_MARKER_PREFIX)
+    stop = min(handoff.index(m) for m in markers if m in handoff)
+    for heading in headings:
+        if (at := handoff.find("\n" + heading + "\n")) >= 0:
+            stop = min(stop, at + 1)
+    # Keep the grounded user snapshot and sections that quote prohibitions
+    # and corrections. Never parse a heading inside the verbatim appendix.
+    sections = re.split(r"(?m)^(?=## )", handoff[len(prefix):stop].lstrip("\n"))
+    protected = (turns.HISTORICAL_TASK_HEADING, "## Constraints & Preferences", "## Errors & Fixes")
+
+    def render(limit: int) -> str:
+        # Never replace a short section with a longer omission marker.
+        body = "".join(
+            section if len(section) <= max(limit, ELISION_MARKER_MAX_LEN + 2) or section.startswith(protected)
+            else elide(section, limit) + "\n\n"
+            for section in sections
+        )
+        return prefix + "\n" + body + handoff[stop:]
+
+    # Price the complete rendering, including omission markers, using the
+    # same multilingual estimator as the enclosing retention budget.
+    low, high = 0, max(map(len, sections))
+    best = render(low)
+    if _approx_tokens(best) > budget:
+        # Even the minimum prose left too little room for the full appendix.
+        # The archive follows recovery, so the cut and prose stay unchanged.
+        bounded = _bound_handoff_archive(handoff)
+        if bounded == handoff:
+            return None
+        if _approx_tokens(bounded) <= budget:
+            return bounded
+        handoff = bounded
+        best = render(low)
+        if _approx_tokens(best) > budget:
+            return None
+    while low + 1 < high:
+        mid = (low + high) // 2
+        candidate = render(mid)
+        if _approx_tokens(candidate) <= budget:
+            low, best = mid, candidate
+        else:
+            high = mid
+    return best
+
+
 def prune_pre_checkpoint_items(
     items: list[dict[str, Any]],
     retained_user_token_budget: int = RETAINED_USER_MESSAGE_TOKEN_BUDGET,
@@ -468,8 +602,8 @@ def prune_pre_checkpoint_items(
       ``input_text`` parts, preserving part metadata). An oversized unsupported/mixed-content
       boundary stops older user retention rather than substituting an older ask. A recognized
       image-only user message is retained whole at one-token cost.
-    - Summaries are retained whole within ``retained_summary_token_budget``, never sliced
-      (framing would corrupt) and never duplicated.
+    - Summaries are retained whole when possible. An oversized handoff sheds prior
+      context, then elides prose. Drop it rather than cut protected text or guess a boundary.
     - ``item_sources`` (parallel to ``items``) is the raw chat message each item came from.
       Conversion can be lossy for summaries (merge-into-tail carrier → typed
       ``function_call_output``; assistant carrier shadowed by a stale replay), so a source
@@ -483,11 +617,7 @@ def prune_pre_checkpoint_items(
     so sending pre-checkpoint history is dead weight AND silently erases the user's plaintext asks —
     including any local-compression summary the agent already produced, which previously vanished here
     because it carries ``role="assistant"``, not ``"user"`` (#90975).
-    A summary is never byte/character-sliced: Hermes summaries carry structural framing (handoff prefix, end
-    marker, merge-into-tail delimiters) that a blind slice can corrupt, so one that doesn't fit whole is
-    dropped instead. A summary already retained once (identical text) is never duplicated, so repeated
-    checkpoints stay idempotent. - ``enable_summary_retention`` is a function-level override (used by tests
-    and callers that need the pre-#90975 behavior back); it is not wired to a user-facing config surface.
+    A summary already retained once (identical text) is never duplicated.
     Without ``item_sources`` (default), retention only sees what survived conversion, matching pre-#90976
     behavior (#90976).
     """
@@ -514,15 +644,27 @@ def prune_pre_checkpoint_items(
     seen_summary_texts: set = set()
 
     def _retain_summary(text: Optional[str], retained_item: dict[str, Any]) -> None:
-        """Retain a summary whole when it fits the budget and is not a duplicate (never sliced)."""
         nonlocal summary_remaining
-        if not text or summary_remaining <= 0 or text in seen_summary_texts:
+        if not text or text in seen_summary_texts:
             return
+        seen_summary_texts.add(text)
         cost = _approx_tokens(text)
-        if cost <= summary_remaining:
+        if cost > summary_remaining:
+            text = _fit_handoff(text, summary_remaining) if retained_item.get("content") else None
+            if text is None:
+                logger.warning("Dropped checkpoint handoff: no safe rendering within %d tokens", summary_remaining)
+                return
+            if text in seen_summary_texts:
+                return
             seen_summary_texts.add(text)
-            retained_reversed.append(retained_item)
-            summary_remaining -= cost
+            cost = _approx_tokens(text)
+            if isinstance(retained_item["content"], list):
+                kind = "input_text" if retained_item.get("role") == "user" else "output_text"
+                retained_item = {**retained_item, "content": [{"type": kind, "text": text}]}
+            else:
+                retained_item = {**retained_item, "content": text}
+        retained_reversed.append(retained_item)
+        summary_remaining -= cost
 
     from agent.memory_context import owned_recall_spans, resolve_recall_spans
 
@@ -554,7 +696,7 @@ def prune_pre_checkpoint_items(
                 continue
             text = ""
         if is_summary:
-            _retain_summary(text, item)
+            _retain_summary(flatten_message_text(item.get("content")) or text, item)
         elif user_remaining > 0:
             content = item.get("content")
             parts_cost = _input_text_parts_cost(content)

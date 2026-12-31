@@ -10,6 +10,7 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { $agentChatDepths, $agentChatPages, agentChatPage } from '@/store/agent-chat-pages'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { carryFindQuery } from '@/store/find-in-page'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
@@ -500,6 +501,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         return
       }
 
+      carryFindQuery(trimmedQuery, id)
       props.onResumeSession(id, row)
     },
     onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
@@ -575,6 +577,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       setRevealSession({ key: sessionRowKey(row) })
     }
 
+    carryFindQuery(trimmedQuery, id)
     props.onResumeSession(id, row)
   }
 

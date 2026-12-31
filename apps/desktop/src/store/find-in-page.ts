@@ -9,6 +9,7 @@ import {
   type FindScopeListener,
   recaptureFindScope,
   releaseFindScope,
+  resolveCurrentFindScope,
   type ScopedFindResult
 } from '@/lib/find-in-page-scope'
 
@@ -117,7 +118,7 @@ function moveGuestSearch(focused: Element | null, query: string): boolean {
  * for the route-change close logic; see lib/find-in-page-scope.ts for the
  * "current view" predicate (#81726).
  */
-export function openFindBar(): void {
+export function openFindBar(hint: FindScopeHint = scopeHint()): void {
   const prev = $findInPage.get()
   const focused = document.activeElement
 
@@ -157,7 +158,7 @@ export function openFindBar(): void {
     return
   }
 
-  const scope = captureFindScope(scopeHint(), scopeListener)
+  const scope = captureFindScope(hint, scopeListener)
 
   returnFocusTo = returnTargetFor(focused, scope)
 }
@@ -244,6 +245,164 @@ function step(forward: boolean): void {
   const result = findInCurrentScope(query, { forward, findNext: true })
 
   $findInPage.set({ ...$findInPage.get(), matchOrdinal: result.activeOrdinal, matchCount: result.count })
+}
+
+// ── Search-hit carry ────────────────────────────────────────────────────────
+// A sidebar search hit opens its chat with the searched words highlighted: the
+// row's click records the query here, FindBar reports each settled route, and
+// once that chat's transcript shows the words the bar opens prefilled with
+// them. Any other way of opening a chat never sets a carry, so it never opens
+// the bar. Bounded so a hit whose words never render (a match outside the
+// loaded history window) can't open the bar later by surprise.
+const CARRY_TIMEOUT_MS = 10_000
+const TRANSCRIPT_SELECTOR = '[data-slot="thread"]'
+
+interface FindCarry {
+  deadline: number
+  query: string
+  sessionId: string
+}
+
+let carry: FindCarry | null = null
+let routedSessionId: null | string = null
+let stopCarryWatch: (() => void) | null = null
+
+/** Highlight `query` in chat `sessionId` once it is open; called right before a search hit navigates. */
+export function carryFindQuery(query: string, sessionId: string): void {
+  stopCarryWatch?.()
+  const trimmed = query.trim()
+  carry = trimmed ? { deadline: Date.now() + CARRY_TIMEOUT_MS, query: trimmed, sessionId } : null
+
+  // Clicking the hit for the chat already on screen changes no route.
+  if (carry && sessionId === routedSessionId) {
+    watchCarry(carry)
+  }
+}
+
+/**
+ * FindBar calls this after each route change has closed the previous bar, with
+ * the routed chat's stored id. Returns the leave-route cleanup: leaving the chat
+ * before its carry landed drops the carry instead of applying it elsewhere.
+ */
+export function settleFindRoute(sessionId: null | string): () => void {
+  routedSessionId = sessionId
+  const pending = carry
+
+  if (pending && pending.sessionId === sessionId && Date.now() < pending.deadline) {
+    watchCarry(pending)
+  }
+
+  return () => {
+    routedSessionId = null
+
+    // Any carry still aimed at the chat being left dies with it (including one
+    // a same-chat click made after this route settled); one aimed at the next
+    // chat survives.
+    if (carry && carry.sessionId === sessionId) {
+      stopCarryWatch?.()
+      carry = null
+    }
+  }
+}
+
+const FTS_OPERATORS = new Set(['AND', 'NOT', 'OR'])
+
+/**
+ * The strings a carried sidebar query can highlight, best first. The sidebar's
+ * search matches a quoted phrase or any of its words (with prefix stars), while
+ * the find bar highlights one literal string, so readiness and highlighting both
+ * take the first of these the chat actually shows.
+ */
+export function findCarryTerms(query: string): string[] {
+  const phrases = [...query.matchAll(/"([^"]+)"/g)].map(match => match[1])
+  const words = query
+    .replace(/"[^"]*"/g, ' ')
+    .split(/\s+/)
+    .filter(word => !FTS_OPERATORS.has(word))
+  const terms = [query.replaceAll('"', ''), ...phrases, ...words].map(term => term.replaceAll('*', '').trim())
+
+  return [...new Set(terms.filter(Boolean))]
+}
+
+/**
+ * Search the open chat and start at a reply if one has the words: a match in the
+ * title never scrolls, and the find bar covers the question pinned at the top.
+ */
+export async function findFromReply(query: string): Promise<void> {
+  await setFindQuery(query)
+  const marks = [...document.querySelectorAll(`[data-find-root] ${TRANSCRIPT_SELECTOR} mark.find-hit`)]
+  const start = marks.find(mark => !mark.closest('[data-role="user"]')) ?? marks[0]
+
+  for (let left = $findInPage.get().matchCount; start && left > 1; left--) {
+    if (start.hasAttribute('data-find-active')) {
+      break
+    }
+
+    findNext()
+  }
+}
+
+function watchCarry(pending: FindCarry): void {
+  stopCarryWatch?.()
+  const terms = findCarryTerms(pending.query)
+  let frame = 0
+  const observer = new MutationObserver(schedule)
+
+  const timer = window.setTimeout(expire, Math.max(0, pending.deadline - Date.now()))
+
+  function expire() {
+    stop()
+
+    if (carry === pending) {
+      carry = null
+    }
+  }
+
+  function stop() {
+    observer.disconnect()
+    window.clearTimeout(timer)
+    cancelAnimationFrame(frame)
+
+    if (stopCarryWatch === stop) {
+      stopCarryWatch = null
+    }
+  }
+
+  function schedule() {
+    frame ||= requestAnimationFrame(check)
+  }
+
+  // The transcript loads after the route settles, so wait for the words to render.
+  function check() {
+    frame = 0
+    // The messages, not the chat's title: it renders first and often repeats the searched word.
+    const messages = resolveCurrentFindScope()?.querySelector(TRANSCRIPT_SELECTOR)
+    const text = messages?.textContent?.toLowerCase() ?? ''
+    const term = terms.find(candidate => text.includes(candidate.toLowerCase()))
+
+    if (!term || routedSessionId !== pending.sessionId) {
+      return
+    }
+
+    if ($findInPage.get().active) {
+      // Same-chat click with the bar already up: close it first so the next
+      // open is a fresh one that takes the carried words into its input.
+      closeFindBar()
+      schedule()
+
+      return
+    }
+
+    stop()
+    carry = null
+    // The opened chat, not a file preview the user clicked before the sidebar.
+    openFindBar({})
+    void findFromReply(term)
+  }
+
+  observer.observe(document.body, { characterData: true, childList: true, subtree: true })
+  stopCarryWatch = stop
+  schedule()
 }
 
 /** Called by the preload bridge when `found-in-page` fires on webContents.

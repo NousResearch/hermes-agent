@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router'
 
-import { appViewForPath, isOverlayView } from '@/app/routes'
+import { appViewForPath, isOverlayView, routeSessionId } from '@/app/routes'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { findBarKeyAction, formatMatchLabel } from '@/lib/find-in-page'
@@ -11,10 +11,12 @@ import { cn } from '@/lib/utils'
 import {
   $findInPage,
   closeFindBar,
+  findFromReply,
   findNext,
   findPrevious,
   initFindInPageListener,
-  setFindQuery
+  setFindQuery,
+  settleFindRoute
 } from '@/store/find-in-page'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -54,9 +56,12 @@ export function FindBar() {
   // (session/profile switches that remount the shell) gets the same teardown.
   // closeFindBar is idempotent, so a closed bar never re-enters the bridge.
   useEffect(() => {
-    void pathname
+    const leaveRoute = settleFindRoute(routeSessionId(pathname))
 
-    return () => closeFindBar()
+    return () => {
+      closeFindBar()
+      leaveRoute()
+    }
   }, [pathname])
 
   // Focus the input when the bar opens, and again when ⌘F repeats while it is
@@ -68,7 +73,7 @@ export function FindBar() {
       // A repeat open must keep the typed query. Clearing here would wipe the
       // input the store just preserved.
       if (focusRequest === 0) {
-        setLocalQuery('')
+        setLocalQuery($findInPage.get().query)
       }
 
       inputRef.current?.focus()
@@ -176,8 +181,11 @@ export function FindBar() {
     }
 
     const id = setTimeout(() => {
+      // A search hit opened the bar with its words: search again now that the chat has settled, from the same match.
+      const search = localQuery === $findInPage.get().query ? findFromReply : setFindQuery
+
       if (!input) {
-        void setFindQuery(localQuery)
+        void search(localQuery)
 
         return
       }
@@ -191,7 +199,7 @@ export function FindBar() {
       // started the request, then restore focus and selection.
       input.inert = true
 
-      void setFindQuery(localQuery).finally(() => {
+      void search(localQuery).finally(() => {
         if (nativeSearchRequestRef.current !== requestId) {
           return
         }

@@ -80,6 +80,8 @@ class StreamingWaitMonitor:
     _lifetime = StreamLifetime(0.0)  # opt-in agent.stream_max_lifetime; real clock set when the monitor starts
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
     _released_attempt = 0  # attempt currently sleeping in interruptible retry backoff (_wait_stream_retry_backoff)
+    _stream_stale_timeout: float | None = None
+    _post_chunk_stale_timeout: float | None = None
 
     # ── caller-owned receipts for metered attempts the loop never receives ──
 
@@ -423,7 +425,7 @@ class StreamingWaitMonitor:
         if waiting_secs >= 60.0:
             # No chunks for 60s+: say WHAT the wait is and WHEN recovery kicks in —
             # once per silence, not every heartbeat (#92550).
-            stale = self._stream_stale_timeout
+            stale = self._active_stale_timeout()
             watchdog = ("stream stale", stale - waiting_secs) if stale is not None and stale != float("inf") else None
             diag = getattr(getattr(self, "clients", None), "diag", None)
             phase = "post_chunk" if isinstance(diag, dict) and diag.get("first_chunk_at") else "first_chunk"
@@ -526,7 +528,8 @@ class StreamingWaitMonitor:
                 self._mon.last_heartbeat = _hb_now
                 self._heartbeat(int(_hb_now - self.last_chunk_time["t"]))
             _stale_elapsed = time.time() - self.last_chunk_time["t"]
-            if _stale_elapsed > self._stream_stale_timeout:
+            _active_stale = self._active_stale_timeout()
+            if _active_stale is not None and _stale_elapsed > _active_stale:
                 self._mon.wait_notice_started_ts = None  # Reconnect status has its own owner.
                 self._mon.wait_notice.reset()
                 self._kill_stale_stream(_stale_elapsed)
@@ -535,22 +538,51 @@ class StreamingWaitMonitor:
                 self._abort_for_interrupt(_stale_elapsed)
                 return
 
+    def _active_stale_timeout(self) -> float | None:
+        """Stale threshold for the current phase: ``_stream_stale_timeout`` before the first
+        chunk (or while suspended at ``inf``), tightening to ``_post_chunk_stale_timeout`` once
+        chunks have arrived (external-process providers only; all others keep one threshold)."""
+        stale = self._stream_stale_timeout
+        if stale is None or stale == float("inf"):
+            return stale
+        diag = getattr(getattr(self, "clients", None), "diag", None)
+        if isinstance(diag, dict) and diag.get("first_chunk_at"):
+            post = getattr(self, "_post_chunk_stale_timeout", None)
+            if post is not None:
+                return post
+        return stale
+
     def _resolve_stale_timeout(self) -> None:
-        """Set ``_stream_stale_timeout``. Local endpoints (unless a stale timeout is set) get
-        long but FINITE patience — 900s / ``agent.local_stream_stale_timeout`` /
-        HERMES_LOCAL_STREAM_STALE_TIMEOUT — an infinite one stalled sessions on a
-        crashed endpoint forever. Cloud values scale with context size and are
-        floored for known reasoning models (else BrokenPipeError from the gateway)."""
+        """Set ``_stream_stale_timeout`` and ``_post_chunk_stale_timeout``. Local endpoints and
+        external-process providers (unless a stale timeout is set) get long but FINITE patience
+        before the first chunk — 900s / ``agent.local_stream_stale_timeout`` /
+        HERMES_LOCAL_STREAM_STALE_TIMEOUT — an infinite one stalled sessions on a crashed endpoint
+        forever. External-process providers tighten to the cloud stale timeout once chunks arrive
+        so a dead mid-stream cloud socket does not freeze for 15 minutes. Cloud values scale with
+        context size and are floored for known reasoning models (else BrokenPipeError from the
+        gateway)."""
         # Presence, not value: an explicit 180 is the operator's deadline, not the unset default.
         # A default the provider's profile declares replaces the local ceiling, which the user can still set.
         if (not _cch()._stream_stale_timeout_is_explicit(self.agent)
                 and _cch().waits_like_local(self.agent.base_url, self.agent.provider)
                 and _cch().get_provider_default_stale_timeout(self.agent.provider, local=True) is None):
             self._stream_stale_timeout = _cch()._local_stream_stale_timeout_default()
-            logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
-                self.agent.base_url, self._stream_stale_timeout)
+            if is_local_server(self.agent.base_url, self.agent.provider):
+                self._post_chunk_stale_timeout = self._stream_stale_timeout
+                logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
+                    self.agent.base_url, self._stream_stale_timeout)
+            else:
+                self._post_chunk_stale_timeout = min(
+                    self._stream_stale_timeout,
+                    _cch()._cloud_stale_timeout_for(self.agent, self.api_kwargs),
+                )
+                logger.debug(
+                    "External-process provider detected (%s) — first-chunk stale timeout %.0fs, post-chunk %.0fs",
+                    self.agent.base_url, self._stream_stale_timeout, self._post_chunk_stale_timeout,
+                )
             return
         self._stream_stale_timeout = _cch()._cloud_stale_timeout_for(self.agent, self.api_kwargs)
+        self._post_chunk_stale_timeout = self._stream_stale_timeout
 
     def _cancel_current_stream_attempt(self, reason: str) -> None:
         with self.stream_attempt_lock:
@@ -609,9 +641,10 @@ class StreamingWaitMonitor:
         still be unwinding SSL BIOs (FD-recycle corruption); the OpenAI primary
         is replaced lazily."""
         _est_ctx = _cch().estimate_request_context_tokens(self.api_kwargs)
+        _threshold = self._active_stale_timeout()
         logger.warning(
             "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
-            elapsed, self._stream_stale_timeout, self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
+            elapsed, _threshold if _threshold is not None else 0.0, self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
         )
         self.agent._buffer_diagnostic_status(
             f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "
@@ -632,7 +665,8 @@ class StreamingWaitMonitor:
         socket, wait for the worker, flag the interrupt."""
         # Once per attempt: a stale kill that already counted this attempt wins.
         attempt = self._uncounted_stale_attempt()
-        if attempt and self._stream_stale_timeout is not None and stale_elapsed <= self._stream_stale_timeout and _cch()._record_interrupted_provider_wait(
+        active_stale = self._active_stale_timeout()
+        if attempt and active_stale is not None and stale_elapsed <= active_stale and _cch()._record_interrupted_provider_wait(
                 self.agent, stale_elapsed, response_started=self.deltas_were_sent["yes"]):
             self._stale_counted_attempts.add(attempt)
         self._abort_stream_worker()

@@ -31,6 +31,7 @@ from agent.context_engine.host import (
     CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
 from agent.context_engine.contract import ContextEngine
+from agent.compaction.delegated_route import _maybe_route_delegated_compaction
 from agent.compaction.modes.native import _compress_context_via_codex_app_server
 from agent.compaction.modes.native import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
@@ -1422,37 +1423,6 @@ def _route_codex_compaction(req: _Request, messages: list) -> tuple[list, str]:
             commit_fence.finish_commit()
 
 
-def _maybe_route_delegated_compaction(req: _Request, messages: list) -> Optional[tuple[list, str]]:
-    """Handle compaction for any registered delegated runtime; return None to continue Hermes compaction."""
-    from agent.delegated_runtime import delegated_runtime_for_agent
-
-    agent = req.agent
-    spec = delegated_runtime_for_agent(agent)
-    if spec is None:
-        return None
-    # `is True`: MagicMock attributes are truthy.
-    checkpoint_required = getattr(agent, "compression_checkpoint_required", False) is True
-    if checkpoint_required and spec.refuses_checkpoint_required:
-        blocked = _checkpoint_blocked(
-            f"{spec.api_mode} owns the authoritative thread and does not expose a truthful pre-compaction transcript boundary"
-        )
-        req.emit_bypassed(f"exception:{type(blocked).__name__}", route=spec.api_mode)
-        raise blocked
-    if spec.api_mode == "codex_app_server":
-        return _route_codex_compaction(req, messages)
-    if not spec.supports_hermes_compaction:
-        logger.info(
-            "Skipping Hermes context compression for delegated runtime %s (owns_authoritative_thread=%s)",
-            spec.api_mode, spec.owns_authoritative_thread,
-        )
-        _emit_bypassed_attempt_telemetry(
-            agent, req.attempt.started_at, commit_status="skipped", failure_class="delegated_runtime_unsupported",
-            approx_tokens=req.approx_tokens, route=spec.api_mode, attempt_seed=req.attempt.seed,
-        )
-        return req.unchanged(messages)
-    return None
-
-
 def _refresh_main_credential(agent: Any) -> None:
     """Re-resolve a rotating Anthropic OAuth token, then hand the compressor the agent's live key (#138469)."""
     if agent.api_mode == "anthropic_messages":
@@ -1699,10 +1669,7 @@ def compress_context(
         focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,
         defer_notification=defer_context_engine_notification, commit_fence=commit_fence, verbatim_tail=verbatim_tail,
     )
-    # Delegated runtimes may own the authoritative thread and/or decline Hermes compaction.
-    delegated_outcome = _maybe_route_delegated_compaction(req, messages)
-    if delegated_outcome is not None:
-        return delegated_outcome
+    if (delegated_outcome := _maybe_route_delegated_compaction(req, messages)) is not None: return delegated_outcome
 
     # All automatic entrypoints honor compressor cooldown/breaker state; hygiene's
     # fresh AIAgent loads the persisted streak via bind_session_state() first.

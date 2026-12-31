@@ -9,6 +9,7 @@ the wire (``httpx.Client.send``) and the OAuth refresh POST are stand-ins.
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -313,6 +314,71 @@ def test_teardown_shuts_the_sockets_of_a_still_borrowed_retiree_and_leaves_its_c
     assert closed == [] and shut == [client] and agent._client_retirees
     release_client(agent, client)
     assert closed == ["old"] and not agent._client_retirees
+
+
+def test_teardown_sweep_with_nothing_retired_never_waits_for_a_credential_renewal():
+    """``AIAgent.close`` must not queue behind a renewal that holds the credential lock when no client was
+    ever retired: the empty sweep returns at once."""
+    from agent.client_lifecycle import close_retired_clients, credential_refresh_lock
+
+    agent = AIAgent.__new__(AIAgent)
+    held, release = threading.Event(), threading.Event()
+
+    def renew():
+        with credential_refresh_lock(agent):
+            held.set()
+            release.wait(10)
+    renewing = threading.Thread(target=renew, daemon=True)
+    renewing.start()
+    try:
+        assert held.wait(10)
+        started = time.monotonic()
+        close_retired_clients(agent)
+        assert time.monotonic() - started < 1.0  # a locked sweep would wait out the renewal
+    finally:
+        release.set()
+        renewing.join(10)
+
+
+def test_a_401_during_a_slow_pool_swap_renews_the_row_that_issued_the_key(wire, bound_pool, monkeypatch):
+    """A pool swap builds the incoming row's client before publishing it. A keep-alive that 401s on the old
+    key while that build is still running is attributed to the row that issued the key: the incoming row id
+    is published with its client, never ahead of it, so only the issuing row's refresh token is spent and
+    the incoming row stays usable."""
+    sent, accepted = wire
+    home, _ = bound_pool
+    incoming = PooledCredential(
+        provider="anthropic", id="next", label="next", auth_type="oauth", priority=1, source="manual:hermes_pkce",
+        access_token=RENEWED, refresh_token="refresh-of-the-incoming-row",
+        expires_at_ms=int((time.time() + 3000) * 1000), base_url=_BASE)
+    store = json.loads((home / "auth.json").read_text(encoding="utf-8"))
+    store["credential_pool"]["anthropic"].append(incoming.to_dict())
+    (home / "auth.json").write_text(json.dumps(store), encoding="utf-8")
+    rotations = []
+
+    def post(refresh_token, **_):
+        rotations.append(refresh_token)
+        return {"access_token": ROTATED, "refresh_token": "rotated-next",
+                "expires_at_ms": int((time.time() + 8 * 3600) * 1000)}
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
+    agent = _agent(pool=load_pool("anthropic"))
+    warmer, run = _armed(agent)
+    accepted.add(ROTATED)
+    monkeypatch.setattr(anthropic_credentials, "resolve_anthropic_token", lambda **_: agent._anthropic_api_key)
+    next_row = next(entry for entry in agent._credential_pool.entries() if entry.id == "next")
+    during, real_build = [], agent._build_direct_anthropic_client
+
+    def build(token, base_url):
+        if not during:  # the swap's own build: a keep-alive 401s on the old key while it runs
+            during.append((agent._credential_pool_entry_id, agent.api_key))
+            assert warmer._send(run).usage.cache_read_input_tokens == 5000
+        return real_build(token, base_url)
+    agent._build_direct_anthropic_client = build
+
+    assert agent._swap_credential(next_row) is True
+    assert during == [("bound", ARMED)] and len(sent) == 2
+    assert rotations == ["fake-refresh"]  # the issuing row's grant, never the incoming row's
+    assert agent._credential_pool_entry_id == "next" and agent._anthropic_api_key == RENEWED
 
 
 def test_a_relayed_connect_failure_401_is_not_a_rejected_key(monkeypatch):

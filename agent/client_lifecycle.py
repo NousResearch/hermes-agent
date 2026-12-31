@@ -170,6 +170,8 @@ def close_retired_clients(agent: Any, shutdown: Optional[Callable[[Any], Any]] =
     One an in-flight send still holds is only handed to ``shutdown`` (its sockets, never ``close``):
     closing it from the teardown thread would free FDs under that thread's live SSL BIO (#29507, #70773).
     It stays retired, so the send's own ``release_client`` closes it as it unwinds."""
+    if not vars(agent).get("_client_retirees"):
+        return  # nothing retired: close must not queue behind a credential renewal holding the lock
     with credential_refresh_lock(agent):
         borrows, retirees = _borrowed_clients(agent), _retired_clients(agent)
         unheld = [cid for cid in retirees if cid not in borrows]
@@ -1346,17 +1348,18 @@ class ClientLifecycleMixin:
             self.api_mode = "chat_completions"
             if hasattr(self, "_transport_cache"):
                 self._transport_cache.clear()
-        self._credential_pool_entry_id = getattr(entry, "id", None)
+        entry_id = getattr(entry, "id", None)
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
-        old_key = getattr(self, "api_key", None)
         if self.api_mode == "anthropic_messages":
+            # Built before anything is published: a slow build must leave the identity a keep-alive's 401 is
+            # attributed to (the key and row that sent it) untouched until its client is in place.
             client = self._build_direct_anthropic_client(runtime_key, stripped_base)
             with credential_refresh_lock(self):
-                old_client = getattr(self, "_anthropic_client", None)
+                old_key, old_client = getattr(self, "api_key", None), getattr(self, "_anthropic_client", None)
                 self._anthropic_client = client
                 self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
                 self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
-                self.api_key, self.base_url = runtime_key, stripped_base
+                self.api_key, self.base_url, self._credential_pool_entry_id = runtime_key, stripped_base, entry_id
             if old_client is not None:
                 retire_client(self, old_client, lambda c=old_client: c.close())
             # A moved route's copies belong to the old endpoint; adopt_main_credential re-checks them.
@@ -1366,7 +1369,9 @@ class ClientLifecycleMixin:
             else:
                 _follow_swap(self, old_key, runtime_key)
             return True
-        self.api_key, self.base_url = runtime_key, stripped_base
+        with credential_refresh_lock(self):
+            old_key = getattr(self, "api_key", None)
+            self.api_key, self.base_url, self._credential_pool_entry_id = runtime_key, stripped_base, entry_id
         if not route_changed:
             _follow_swap(self, old_key, runtime_key)
         # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.

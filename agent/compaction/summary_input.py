@@ -183,6 +183,17 @@ def _merged_runs(runs: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return out
 
 
+def _fair_record_limit(lengths: Sequence[int], budget: int) -> int:
+    """The largest per-record limit whose capped lengths sum to at most *budget* (water-filling)."""
+    remaining, ordered = budget, sorted(lengths)
+    for kept, length in enumerate(ordered):
+        share = remaining // (len(ordered) - kept)
+        if length > share:
+            return max(share, 0)
+        remaining -= length
+    return ordered[-1] if ordered else 0
+
+
 class SummaryInputSamplingMixin:
     """Class-level helpers that bound the serialized transcript sent to the summary model."""
 
@@ -191,6 +202,9 @@ class SummaryInputSamplingMixin:
 
     # Lean-mode sampling slice count: 8 keeps slices ~20K chars at the 160K cap.
     _SAMPLED_INPUT_SLICES: int = 8
+    # Over the cap, every record is kept and the largest are middle-cut to one shared limit while that
+    # limit stays at or above this floor; below it, records are cut to the floor and then sampled.
+    _FAIR_RECORD_FLOOR: int = 5_500
 
     @classmethod
     def _bound_summary_input(cls, content: str, max_chars: Optional[int] = None) -> str:
@@ -234,6 +248,8 @@ class SummaryInputSamplingMixin:
         ``_SUMMARY_INPUT_MAX_CHARS``). ``slices_out`` receives the kept ``(start, display_records)`` runs for
         typed input; ``recovery_hint`` says whether elision markers may name ``session_search``;
         ``max_slices`` (default ``_SAMPLED_INPUT_SLICES``) caps the kept regions: 2 keeps the head and the tail.
+        Records that fit are kept whole. Over the cap, every record is kept and the largest are middle-cut to
+        one shared limit while it stays at least ``_FAIR_RECORD_FLOOR``; only below that are records sampled.
 
         Returns the bounded transcript and record-level coverage counters for compression
         telemetry. `input_chars` counts raw serialized record content; `sampled_chars` counts the
@@ -262,6 +278,14 @@ class SummaryInputSamplingMixin:
                 slices_out.append((0, list(records)))
             return separator.join(records), _coverage(input_chars, len(records))
 
+        # Shrink before dropping: cut only the largest records, to one shared limit, so every record stays.
+        limit = _fair_record_limit([len(r) for r in records], cap - len(separator) * (len(records) - 1))
+        if limit >= cls._FAIR_RECORD_FLOOR:
+            shrunk = [cls._bound_oversized_record(r, limit) for r in records]
+            if slices_out is not None:
+                slices_out.append((0, shrunk))
+            return separator.join(shrunk), _coverage(sum(len(r) for r in shrunk), len(records))
+
         n = max(1, min(cls._SAMPLED_INPUT_SLICES if max_slices is None else max_slices, len(records)))
         def _marker(first: int, last: int, elided: int) -> str:
             return separator + records_elided_marker(first, last, elided, recovery_hint) + separator
@@ -270,9 +294,9 @@ class SummaryInputSamplingMixin:
         budget = max(cap - marker_len * (n - 1), 1)
         target = max(1, budget // n)
 
-        # Oversized records are bounded to slice target with explicit intra-record truncation markers
-        # so they cannot consume other regions' budget or evict the newest record.
-        display_records = [cls._bound_oversized_record(r, target) for r in records]
+        # Oversized records are bounded to the slice target (at most the fair floor) with explicit
+        # intra-record truncation markers so they cannot consume other regions' budget or evict the newest record.
+        display_records = [cls._bound_oversized_record(r, min(target, cls._FAIR_RECORD_FLOOR)) for r in records]
 
         starts = [round(i * len(records) / n) for i in range(n)]
         selected: list[tuple[int, int]] = []
@@ -402,7 +426,7 @@ def typed_summary_messages(
 ) -> list[dict[str, Any]]:
     """OpenAI-shape messages for the sampled ``slices`` (start index, display records) of ``turns``.
 
-    ``records`` are the serializer's redacted/elided text, 1:1 with ``turns``; ``render_args`` is the
+    ``records`` are the serializer's redacted, uncut text, 1:1 with ``turns``; ``render_args`` is the
     serializer's redact-and-cap for tool-call arguments. Synthetic harness user turns, orphaned tool
     results and elision markers become assistant text.
     """

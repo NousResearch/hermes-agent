@@ -112,3 +112,12 @@ class TestMissingCwdWarning:
             finally:
                 reset_hermes_home_override(token)
         assert len(self._warnings(caplog, gone)) == 2
+
+    def test_the_folder_looked_up_longest_ago_is_forgotten_past_the_bound(self, monkeypatch, tmp_path, caplog):
+        monkeypatch.setattr(rt, "_MAX_REPORTED_MISSING", 2)
+        watched, deleted, newer = (tmp_path / name for name in ("watched", "deleted", "newer"))
+        for folder in (watched, deleted, watched, newer, watched, deleted):
+            monkeypatch.setenv("TERMINAL_CWD", str(folder))
+            resolve_context_cwd()
+        assert len(self._warnings(caplog, watched)) == 1
+        assert len(self._warnings(caplog, deleted)) == 2

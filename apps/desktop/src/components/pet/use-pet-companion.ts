@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { dispatchNativeNotification } from '@/store/native-notifications'
+import { PET_ASK_BUBBLE_MAX_CHARS } from '@/store/pet-ask'
+import { $petInfo } from '@/store/pet'
 import type { PetChatMessage } from '@/store/pet-chat'
 import { hasGreetedToday, markGreetedToday, pickPetGreeting } from '@/store/pet-greetings'
 import type { PetPluginMessage } from '@/store/pet-plugin-messages'
@@ -133,6 +136,19 @@ export function usePetCompanion({
         if (!chatOpenRef.current) {
           setUnreadAnswerSession(chatFocus)
           setChatCue(false)
+          // The "!" only reaches eyes already on the pet, so a backgrounded
+          // user gets the same news as an OS toast. backgroundDone is the
+          // honest kind (the side question IS a background task); the
+          // coalesce key collapses the in-window and overlay copies of this
+          // effect into one toast, and the native guards (prefs, active
+          // session, backgrounded) still apply.
+          dispatchNativeNotification({
+            body: lastPetMsg.text.slice(0, PET_ASK_BUBBLE_MAX_CHARS),
+            coalesceKey: `pet-answer:${lastPetMsg.id}`,
+            kind: 'backgroundDone',
+            sessionId: chatFocus,
+            title: $petInfo.get().displayName?.trim() || 'Pet'
+          })
         }
       }
     } else if (chatFocus && !(chatFocus in lastPetMsgBySessionRef.current)) {

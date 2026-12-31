@@ -615,7 +615,7 @@
 .pet-anim-exclaim-idle-limited {
   animation:
     pet-px-exclaim-pop 300ms steps(1, end) 1 both,
-    pet-px-exclaim-bounce 600ms steps(1, end) 320ms 3;
+    pet-px-exclaim-bounce 600ms steps(1, end) 320ms infinite;
 }
 
 /* Reduced motion & Low Resource Mode fallbacks */

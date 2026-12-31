@@ -2191,6 +2191,8 @@ export interface HermesReviewPr {
   url: string
   state: string
   number: number
+  /** `<base branch>...<this branch>`, handed back as `baseRef` of the 'branch' scope. Absent from older backends. */
+  compare?: string
 }
 
 // One repo's PRs as reported by `gh pr list`, each tied to the branch it was

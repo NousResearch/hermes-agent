@@ -47,7 +47,7 @@ export type { ReviewScopeSource, ReviewTurnFile, ReviewTurnOpenOptions } from '.
 // back read-only to the turn's captured inline tool diffs.
 //
 // Diff scope is selectable: 'uncommitted' (the review-before-commit default),
-// 'branch' (committed work vs the trunk merge-base), and 'lastTurn' (everything
+// 'branch' (committed work vs the merge-base with its PR's base branch, else the trunk), and 'lastTurn' (everything
 // since the current turn began, driven by $reviewTurnBase or turn fallback).
 // Mutations and the commit/PR ship bar are uncommitted-only.
 
@@ -310,6 +310,8 @@ let reviewRefreshSeq = 0
 let reviewOpenSeq = 0
 let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let reviewSelectionSeq = 0
+// The commit the listed changes were compared with (null for uncommitted).
+let listedBase: null | string = null
 let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
 let suppressScopeMove = false
@@ -362,6 +364,10 @@ function reviewCtx(): { cwd: string; review: ReviewBridge } | null {
 
 function reviewReadParams(scopeOverride?: HermesReviewScope): { scope: HermesReviewScope; baseRef: null | string } {
   const scope = scopeOverride ?? $reviewScope.get()
+
+  if (scope === 'branch') {
+    return { scope, baseRef: $reviewShipInfo.get().pr?.compare ?? null }
+  }
 
   if (scope !== 'lastTurn') {
     return { scope, baseRef: null }
@@ -514,6 +520,7 @@ function handleMissingReviewCtx(): void {
 
 // The list and its counts always come from the same read, whichever path opened the pane.
 function setListedChanges(result: HermesReviewList): void {
+  listedBase = result.base
   $reviewTotal.set(result.total ?? result.files.length)
   $reviewNewFolders.set(result.newFolders ?? result.files.filter(file => file.path.endsWith('/')).length)
   $reviewFiles.set(result.files)
@@ -753,13 +760,37 @@ export async function refreshShipInfo(): Promise<void> {
     const info = await ctx.review.shipInfo(ctx.cwd)
 
     if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
+      const compared = $reviewShipInfo.get().pr?.compare
+
       $reviewShipInfo.set(info)
       shipInfoLastCheckedAt = Date.now()
+
+      if (info.pr?.compare !== compared) {
+        void rereadBranchScope()
+      }
     }
   } catch {
     if (seq === shipInfoSeq) {
       $reviewShipInfo.set({ ghReady: false, pr: null })
       shipInfoLastCheckedAt = Date.now()
+    }
+  }
+}
+
+// The pull request names the branch to compare with, and it is read after the list is on screen.
+async function rereadBranchScope(): Promise<void> {
+  // A card open still listing picks the new base up itself.
+  if ($reviewScope.get() !== 'branch' || !shouldAutoRefreshOpenPane() || pendingTurnOpenSeq === reviewOpenSeq) {
+    return
+  }
+
+  const before = listedBase
+
+  if ((await refreshReview()) && listedBase !== before) {
+    const selected = $reviewFiles.get().find(file => file.path === $reviewSelectedPath.get())
+
+    if (selected) {
+      void selectReviewFile(selected)
     }
   }
 }
@@ -987,7 +1018,7 @@ async function listScopeFiles(
   candidate: ScopeCandidate
 ): Promise<HermesReviewList | null> {
   try {
-    return await review.list(cwd, candidate.scope, candidate.baseRef)
+    return await review.list(cwd, candidate.scope, candidate.baseRef ?? reviewReadParams(candidate.scope).baseRef)
   } catch {
     return null
   }

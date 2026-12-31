@@ -1461,6 +1461,46 @@ test('reviewShipInfo is ready when only a spare gh account is stale', async () =
   assert.deepEqual(await reviewShipInfo(dir, 'gh', 'git'), { ghReady: true, pr: null })
 })
 
+test('the branch scope compares with the base branch of the pull request on this branch', async () => {
+  const dir = makeRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir })
+
+  const commit = (name: string) => {
+    fs.writeFileSync(path.join(dir, name), `${name}\n`)
+    git('add', '-A')
+    git('commit', '-qm', name)
+  }
+
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  git('checkout', '-qb', 'release')
+  commit('release.txt')
+  git('update-ref', 'refs/remotes/origin/release', 'HEAD')
+  git('checkout', '-qb', 'feature')
+  commit('feature.txt')
+  ;(mockExecFile as unknown as { mockImplementation: (impl: unknown) => unknown }).mockImplementation(
+    (_bin: string, args: string[], _opts: object, callback: ExecFileCallback) =>
+      callback(
+        null,
+        args[0] === 'pr' ? JSON.stringify({ baseRefName: 'release', number: 7, state: 'OPEN', url: 'https://example.com/pr/7' }) : '',
+        ''
+      )
+  )
+
+  const files = async (base: null | string) => (await reviewList(dir, 'branch', base, 'git')).files.map(file => file.path)
+  const compare = (await reviewShipInfo(dir, 'gh', 'git')).pr?.compare ?? null
+
+  assert.deepEqual(await files(compare), ['feature.txt'])
+  assert.match(await reviewDiff(dir, 'feature.txt', 'branch', compare, false, 'git'), /\+feature\.txt/)
+  assert.equal(await reviewDiff(dir, 'release.txt', 'branch', compare, false, 'git'), '')
+
+  // No pull request, its base branch never fetched, or another branch checked out since: the default branch.
+  const all = ['feature.txt', 'release.txt']
+  assert.deepEqual(await files(null), all)
+  assert.deepEqual(await files('unfetched...feature'), all)
+  git('checkout', '-qb', 'other')
+  assert.deepEqual(await files(compare), all)
+})
+
 // The rail polls while the agent may be committing in the same repository, and git rewrites the
 // index only under index.lock. Status and diff each refresh a stat-dirty index in their own way.
 test('automatic rail and review reads never rewrite the index', async () => {

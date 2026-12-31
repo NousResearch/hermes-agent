@@ -240,7 +240,10 @@ export function decodeLibraryKeep(text: null | string): LibraryKeep {
     recent: decodeList(raw.recent),
     records: decodeRecords(raw.records),
     searches: decodeArray(raw.searches, entry =>
-      isText(entry.id) && typeof entry.query === 'string' && isText(entry.view) && ARTIFACT_FILTERS.includes(entry.tab as never)
+      isText(entry.id) &&
+      typeof entry.query === 'string' &&
+      isText(entry.view) &&
+      ARTIFACT_FILTERS.includes(entry.tab as never)
         ? {
             browse: decodeBrowse(entry.browse),
             id: entry.id,
@@ -305,11 +308,8 @@ const listsOf = (keep: LibraryKeep) => [
  *  never be shown or cleaned up, so it goes. */
 function pruneKept(keep: LibraryKeep): LibraryKeep {
   const lists = listsOf(keep)
-  const records = Object.fromEntries(
-    Object.entries(keep.records).filter(([key]) => lists.some(list => key in list))
-  )
-  const kept = (list: KeepList): KeepList =>
-    Object.fromEntries(Object.entries(list).filter(([key]) => key in records))
+  const records = Object.fromEntries(Object.entries(keep.records).filter(([key]) => lists.some(list => key in list)))
+  const kept = (list: KeepList): KeepList => Object.fromEntries(Object.entries(list).filter(([key]) => key in records))
 
   return {
     ...keep,
@@ -353,8 +353,7 @@ const isDeleted = (record: KeptRecord): boolean => {
 
   return previousProfiles(record.connectionId, named).some(
     profile =>
-      profile !== named &&
-      deletedChats.some(matches => matches({ ...record, item: { ...record.item, profile } }))
+      profile !== named && deletedChats.some(matches => matches({ ...record, item: { ...record.item, profile } }))
   )
 }
 
@@ -750,9 +749,7 @@ export const sameSearch = (left: Omit<SavedSearch, 'id'>, right: Omit<SavedSearc
   left.query.trim().toLowerCase() === right.query.trim().toLowerCase() &&
   left.tab === right.tab &&
   left.view === right.view &&
-  (Object.keys(DEFAULT_SAVED_BROWSE) as Array<keyof SavedBrowse>).every(
-    key => left.browse[key] === right.browse[key]
-  )
+  (Object.keys(DEFAULT_SAVED_BROWSE) as Array<keyof SavedBrowse>).every(key => left.browse[key] === right.browse[key])
 
 // ── Reading the lists ──────────────────────────────────────────────────────
 

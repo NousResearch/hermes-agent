@@ -10,7 +10,9 @@ import {
 
 describe('wrapsLongLines', () => {
   it('keeps long lines of an environment file on screen, as before it had colours', () => {
-    expect(['.env.example', 'notes.txt', 'app.ts'].map(name => wrapsLongLines(shikiLanguageForFilename(name)))).toEqual([true, true, false])
+    expect(['.env.example', 'notes.txt', 'app.ts'].map(name => wrapsLongLines(shikiLanguageForFilename(name)))).toEqual(
+      [true, true, false]
+    )
   })
 })
 

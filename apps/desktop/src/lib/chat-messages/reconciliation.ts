@@ -314,11 +314,19 @@ const partTimingCanImprove = (
     const start = stored.timestamp
     const end = stored.completedAt
 
-    if (start === undefined ? minLocalStart !== undefined : !validTimelineBoundary(start) || (minLocalStart !== undefined && minLocalStart < start)) {
+    if (
+      start === undefined
+        ? minLocalStart !== undefined
+        : !validTimelineBoundary(start) || (minLocalStart !== undefined && minLocalStart < start)
+    ) {
       return true
     }
 
-    if (end === undefined ? maxLocalEnd !== undefined : !validTimelineBoundary(end) || (maxLocalEnd !== undefined && maxLocalEnd > end)) {
+    if (
+      end === undefined
+        ? maxLocalEnd !== undefined
+        : !validTimelineBoundary(end) || (maxLocalEnd !== undefined && maxLocalEnd > end)
+    ) {
       return true
     }
   }

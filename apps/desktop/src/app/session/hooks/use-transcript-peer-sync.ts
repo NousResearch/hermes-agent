@@ -77,7 +77,9 @@ function payloadMatchesViewScope(
   const ambientProfile = $connection.get()?.profile ?? windowOwner?.profile ?? $activeGatewayProfile.get()
 
   const viewConnectionId =
-    ownerScope && typeof ownerScope === 'object' ? (ownerScope.connectionId ?? ambientConnectionId) : ambientConnectionId
+    ownerScope && typeof ownerScope === 'object'
+      ? (ownerScope.connectionId ?? ambientConnectionId)
+      : ambientConnectionId
   const viewProfile =
     ownerScope && typeof ownerScope === 'object'
       ? ownerScope.profile

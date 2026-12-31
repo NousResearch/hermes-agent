@@ -25,7 +25,8 @@ if (typeof document !== 'undefined') {
 }
 
 const textOf = (field: Element) =>
-  field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && !field.matches('[type=checkbox], [type=color], [type=radio], [type=range]'))
+  field instanceof HTMLTextAreaElement ||
+  (field instanceof HTMLInputElement && !field.matches('[type=checkbox], [type=color], [type=radio], [type=range]'))
     ? field.value
     : field instanceof HTMLElement && field.matches('[contenteditable]')
       ? field.textContent

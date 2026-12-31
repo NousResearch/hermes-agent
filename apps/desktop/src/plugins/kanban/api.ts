@@ -245,7 +245,7 @@ async function readAgain(view: View): Promise<void> {
   owed.add(view)
 
   // Until it is idle; a query thrown away while reading keeps its status, but starts no other read.
-  for (let read: View['promise']; view.state.fetchStatus === 'fetching' && view.promise !== read; ) {
+  for (let read: View['promise']; view.state.fetchStatus === 'fetching' && view.promise !== read;) {
     read = view.promise
     await Promise.allSettled([read])
   }

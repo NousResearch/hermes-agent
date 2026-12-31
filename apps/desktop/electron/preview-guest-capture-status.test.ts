@@ -61,7 +61,15 @@ it('leaves every other name and every error to the browser, and asks main nothin
 
   expect((await permissions.query({ name: 'geolocation' })).state).toBe('denied')
   await expect(permissions.query(undefined as never)).rejects.toThrow('no name')
-  await expect(permissions.query(Object.defineProperty({}, 'name', { get() { throw new RangeError('mine') } }) as never)).rejects.toThrow('mine')
+  await expect(
+    permissions.query(
+      Object.defineProperty({}, 'name', {
+        get() {
+          throw new RangeError('mine')
+        }
+      }) as never
+    )
+  ).rejects.toThrow('mine')
   expect(ask).not.toHaveBeenCalled()
   expect(permissions.query.name).toBe('query')
 })

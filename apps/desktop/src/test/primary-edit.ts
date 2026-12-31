@@ -4,7 +4,12 @@ import { expect, it, vi } from 'vitest'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { ensureGatewayForAgent, isActivePrimary } from '@/store/gateway'
 import { setSessionsWaitingOnCard } from '@/store/session-card-wait'
-import { $attentionSessionIds, dropSessionState, publishSessionState, recordSessionEventScope } from '@/store/session-states'
+import {
+  $attentionSessionIds,
+  dropSessionState,
+  publishSessionState,
+  recordSessionEventScope
+} from '@/store/session-states'
 
 import { FakeWebSocket } from './fake-gateway-socket'
 
@@ -69,7 +74,8 @@ export function primaryEditCases(
       connections: { onChanged: (cb: typeof changed) => void (changed = cb) },
       getConnection: async () => target,
       getConnectionFor: async (id: string) => (id === 'other' ? other : target),
-      getGatewayWsUrlFor: async ({ connectionId: id }: { connectionId: string }) => (id === 'other' ? other : target).wsUrl
+      getGatewayWsUrlFor: async ({ connectionId: id }: { connectionId: string }) =>
+        (id === 'other' ? other : target).wsUrl
     }
     await boot()
     const original = FakeWebSocket.instances[0]!

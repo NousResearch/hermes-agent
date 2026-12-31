@@ -10,7 +10,12 @@ import {
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
 import { resolveAgentHostPath } from '@/lib/agent-path'
-import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import {
+  desktopFsCacheKey,
+  type DesktopFsSessionScope,
+  isReadFileErrorResult,
+  readDesktopFileDataUrl
+} from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { LruCache } from '@/lib/lru-cache'
 import { LANGUAGE_BY_EXT } from '@/lib/preview-file-target'
@@ -513,10 +518,10 @@ export async function resolveMediaPlaybackSrc(
     const session = mediaSessionOwner(sessionId, ownsSession ? owner : undefined)
     const inheritOwnerConnection = Boolean(
       session &&
-        !session.connectionId &&
-        owner?.connectionId &&
-        !ambientOwnerConnectionId() &&
-        (!owner.profile || owner.profile === session.profile)
+      !session.connectionId &&
+      owner?.connectionId &&
+      !ambientOwnerConnectionId() &&
+      (!owner.profile || owner.profile === session.profile)
     )
     const via: OwnerScope | undefined = session
       ? { ...session, ...(inheritOwnerConnection ? { connectionId: owner?.connectionId } : {}) }

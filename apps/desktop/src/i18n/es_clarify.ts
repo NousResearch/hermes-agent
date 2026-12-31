@@ -4,7 +4,8 @@ export const esClarify: Partial<ClarifyCopy> = {
   notReady: 'La solicitud de aclaración aún no está lista',
   gatewayDisconnected: 'Hermes está sin conexión ahora mismo. Reconéctate y vuelve a enviarlo.',
   sendFailed: 'No se pudo enviar la respuesta de aclaración',
-  alreadyClosed: 'Esta pregunta ya se había cerrado, así que es posible que Hermes no haya usado tu respuesta. Envíala como mensaje si aún importa.',
+  alreadyClosed:
+    'Esta pregunta ya se había cerrado, así que es posible que Hermes no haya usado tu respuesta. Envíala como mensaje si aún importa.',
   loadingQuestion: 'Cargando pregunta…',
   other: 'Otro (escribe tu respuesta)',
   placeholder: 'Escribe tu respuesta…',

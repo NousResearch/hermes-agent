@@ -48,9 +48,7 @@ async function setup(portal: boolean) {
   }
 
   tree.declareDefaultTree(
-    portal
-      ? model.split('row', [model.group(['workspace']), model.group(SIDE)])
-      : model.group(['workspace'])
+    portal ? model.split('row', [model.group(['workspace']), model.group(SIDE)]) : model.group(['workspace'])
   )
   tree.watchContributedPanes()
   watchPreviewTiles()

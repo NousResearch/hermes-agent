@@ -16,19 +16,30 @@ RPC_HOST_LITERALS = (
     "moralis-nodes.com", "nodereal.io", "nodies.app", "nownodes.io", "onfinality.io", "p2pify.com", "quiknode.pro",
     "rpcfast.com", "tenderly.co",
 )
-_URL_REST = r"[^\s?#'\"<>|\\`*,;()\[\]│┃║]"  # ends in front of the next link of a list or of Markdown
+# The path ends in front of the next link of a list or of Markdown. A ``,`` or ``;`` inside it (``/eth,bsc/<key>``)
+# has a plain word and one more separator after it.
+_PATH = r"/(?:[^\s?#'\"<>|\\`*,;()\[\]│┃║]|[,;](?=[\w=-]*[/?,;]))*+"
+# The query goes on over any delimiter up to the next link. The ``#`` of an escaped ``&`` starts no fragment.
+_QUERY = r"\?(?:(?!(?:https?|wss?)://)(?:&#(?:0*38|x0*26);|[^\s#'\"<>|`\[\]│┃║]))*+"
 _RPC_URL_RE = re.compile(
     r"((?:https?|wss?)://(?!(?:www|docs|dashboard|app|blog|support|status|console)\.)(?:[a-z0-9-]{1,63}\.){0,6}"
     rf"(?:{'|'.join(map(re.escape, RPC_HOST_LITERALS))})(?::\d+)?)"
-    rf"((?:/{_URL_REST}*)?)((?:\?{_URL_REST}*)?)",
+    rf"((?:{_PATH})?)((?:{_QUERY})?)",
     re.IGNORECASE,
 )
-# A UUID, a hex run, or mixed case with digits; the page slugs and lower-case names of these sites are none of them.
+_SLUG_WORD = r"(?:[A-Z]?[a-z]+[0-9]{0,4}|[A-Z]+[0-9]{0,2}|[0-9]{1,4})"
+# A UUID, a hex run, one long run of letters and digits, or mixed case with digits. The page slugs
+# (``Web3-App-Guide-2026``) and lower-case names of these sites are none of them.
 _KEY_SEGMENT_RE = re.compile(
-    r"(?!0x)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9A-Fa-f]{32,}"
-    r"|(?=[A-Za-z_-]*[0-9])(?=[a-z0-9_-]*[A-Z])(?=[A-Z0-9_-]*[a-z])[A-Za-z0-9_-]{24,})(?![A-Za-z0-9_-])")
-_PUBLIC_ID_AFTER = frozenset({"ipfs", "ipns", "tx", "address", "block"})
-_KEY_PARAM_RE = re.compile(r"([?&](?:d?key|api[-_]?key|(?:access[-_]?)?token|secret)=)([A-Za-z0-9_-]{16,})", re.IGNORECASE)
+    r"(?!0x)((?i:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})|[0-9A-Fa-f]{32,}"
+    r"|(?=[a-z]*[0-9])(?=[0-9]*[a-z])[a-z0-9]{24,}|(?=[A-Z]*[0-9])(?=[0-9]*[A-Z])[A-Z0-9]{24,}"
+    rf"|(?!{_SLUG_WORD}(?:[-_]{_SLUG_WORD})+(?![A-Za-z0-9_-]))"
+    r"(?=[A-Za-z_-]*[0-9])(?=[a-z0-9_-]*[A-Z])(?=[A-Z0-9_-]*[a-z])[A-Za-z0-9_-]{16,})(?![A-Za-z0-9_-])")
+_PUBLIC_ID_AFTER = frozenset({"tx", "address", "block"})
+_PUBLIC_BELOW = frozenset({"ipfs", "ipns"})  # a content id, then the names of public files
+# ``;`` also ends an escaped ``&`` (``&amp;``, ``&#38;``); JSON encoders write it as ``\u0026``.
+_KEY_PARAM_RE = re.compile(
+    r"((?:[?&;]|\\u0026)(?:d?key|api[-_]?key|(?:access[-_]?)?token|secret)=)([A-Za-z0-9_-]{16,})", re.IGNORECASE)
 
 # ``DEPLOYER_PK=0x<64 hex>``: a wallet's private key. ``PK`` alone is too short a word to be a credential name.
 _WALLET_KEY_RE = re.compile(r"((?<![A-Za-z0-9])PK[\"']?\s{0,8}[=:]\s{0,8}[\"']?)(0x[0-9A-Fa-f]{64})(?![0-9A-Za-z])")
@@ -39,6 +50,8 @@ def mask_rpc_url_keys(text: str, mask: Callable[[str], str]) -> str:
     def _url(m: re.Match[str]) -> str:
         segments = m[2].split("/")
         for i, segment in enumerate(segments):
+            if segment.lower() in _PUBLIC_BELOW:
+                break
             if (key := _KEY_SEGMENT_RE.match(segment)) and segments[i - 1].lower() not in _PUBLIC_ID_AFTER:
                 segments[i] = mask(key[1]) + segment[key.end():]
         return m[1] + "/".join(segments) + _KEY_PARAM_RE.sub(lambda p: p[1] + mask(p[2]), m[3])

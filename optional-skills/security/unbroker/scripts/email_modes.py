@@ -78,17 +78,25 @@ def _own_domain(host: str) -> str:
     return tail  # mailer.intelius.com -> intelius.com
 
 
+def _declared_host(url: str | None) -> str:
+    """Hostname of a URL as a broker record holds it: maybe inside a sentence or without a scheme."""
+    m = re.search(r"(?<![=/])https?://\S+", url or "", re.IGNORECASE)  # not one inside a query or path
+    return _host((m.group(0) if m else url or "").rstrip(".,;!)"))
+
+
 def broker_domains(broker: dict) -> list[str]:
-    """Domains this broker legitimately mails from (site domains + optout email domain)."""
-    hosts: list[str] = []
-    for section in ("optout", "search"):
-        url = ((broker.get(section) or {}).get("url")) or ""
-        m = re.search(r"(?<![=/])https?://\S+", url, re.IGNORECASE)  # not one inside a query or path
-        hosts.append(_host(m.group(0) if m else url))
-    opt_email = (broker.get("optout") or {}).get("email") or ""
-    mail_host = _host(opt_email) if "@" in opt_email else ""
-    if mail_host not in _FREEMAIL:
-        hosts.append(mail_host)
+    """Domains this broker legitimately mails from: its site, opt-out and deletion pages, and the
+    domains of the addresses `emailer.broker_addresses` lets us write to."""
+    optout = broker.get("optout") or {}
+    deletion = optout.get("deletion") or {}
+    urls = (optout.get("url"), (broker.get("search") or {}).get("url"), deletion.get("url"))
+    hosts = [_declared_host(url) for url in urls]
+    links = [link.get("url") or "" for link in optout.get("links") or []]
+    mailtos = [url[7:] for url in links if url.lower().startswith("mailto:")]
+    for address in (optout.get("email"), deletion.get("email"), *mailtos):
+        # may hold a display name, several recipients or ?subject=
+        mail_hosts = (_host(h.rstrip(".")) for h in re.findall(r"@([\w.-]+)", (address or "").split("?")[0]))
+        hosts += [h for h in mail_hosts if h not in _FREEMAIL]
     return sorted({_own_domain(h) for h in hosts if h} - {""})
 
 

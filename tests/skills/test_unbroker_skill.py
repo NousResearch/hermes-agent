@@ -521,6 +521,21 @@ def test_newer_site_link_does_not_hide_the_confirmation_email():
         assert emailer.link_from_messages([site], broker)["link"] == f"https://www.{broker_id}.com/"
 
 
+def test_every_declared_removal_contact_counts_as_the_brokers():
+    ticket = "https://whitepagesprivacy.zendesk.com/verify/x"
+    for text, expected in ((ticket, ticket), ("https://other.zendesk.com/verify/x", None)):
+        hit = emailer.link_from_messages([{"from": "a@b.example", "text": text}], brokers.get("whitepages"))
+        assert (hit or {}).get("link") == expected
+    broker = {"id": "x", "optout": {
+        "url": "https://www.x.example,", "email": "X Privacy <a@one.example>, b@two.example?cc=c@cc.example",
+        "deletion": {"email": "d@three.example", "url": "Apply here (https://requests.example)!"},
+        "links": [{"text": "mail", "url": "mailto:e@four.example?subject=a@subject.example"},
+                  {"text": "mail", "url": "mailto:x@gmail.com"},
+                  {"text": "how to remove yourself", "url": "https://unrelated.example/remove"}]}}
+    assert email_modes.broker_domains(broker) == ["four.example", "one.example", "requests.example",
+                                                  "three.example", "two.example", "x.example"]
+
+
 _DECLARED_ADDRESS_ROWS = [
     # (declared opt-out URL, declared address, link in the email, returned)
     ("https://docs.google.com/forms/d/e/1/viewform", None, "https://sites.google.com/view/optout", False),

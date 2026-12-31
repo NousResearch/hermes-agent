@@ -1638,7 +1638,7 @@ export function useSessionActions({
                   reconciledCurrentLiveTurn = currentLiveTurn !== null
                   activatedMessages =
                     currentLiveTurn ??
-                    reconcileAuthoritativeChatMessages(persistedMessages, previousMessages, liveProjection)
+                    reconcileAuthoritativeChatMessages(persistedMessages, previousMessages, liveProjection, undefined, cachedViewState.messages)
                 }
               }
 

@@ -8,9 +8,11 @@ import {
   chatMessageText,
   type GatewayEventPayload,
   isTurnPrompt,
+  keepNoticesOfUnchangedTurns,
   preserveLocalAssistantErrors,
   textPart,
-  toChatMessages
+  toChatMessages,
+  withoutTurnRows
 } from '@/lib/chat-messages'
 import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -198,13 +200,12 @@ export function preserveEquivalentTranscript(current: ChatMessage[], next: ChatM
   return chatMessageArraysEquivalent(current, next) ? current : next
 }
 
-/** Durable history against the local view: role-ordinal pairing, then the
- *  local pending turn and local assistant errors the DB cannot know about. */
+/** Durable history plus what only this window has: pending turn, assistant errors, command and review lines. */
 export function reconcileDurableHistory(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   const reconciled = reconcileResumeMessages(messages, previous)
   const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous)
 
-  return preserveLocalAssistantErrors(withPendingTurn, previous)
+  return keepNoticesOfUnchangedTurns(preserveLocalAssistantErrors(withPendingTurn, previous), previous)
 }
 
 export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMessages: ChatMessage[]): ChatMessage[] {
@@ -1285,9 +1286,7 @@ export function removeRepresentedLocalLiveProjection(
     )
   }
 
-  return previousMessages.filter(
-    (_message, index) => index !== inflightUserIndex && index !== assistantIndex && index !== queuedUserIndex
-  )
+  return withoutTurnRows(previousMessages, [inflightUserIndex, assistantIndex, queuedUserIndex])
 }
 
 /** Overlay messages that changed while activation waited on REST, by identity, never by text: a known id

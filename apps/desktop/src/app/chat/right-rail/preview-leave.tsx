@@ -49,7 +49,7 @@ interface PreviewLeaveOptions {
   onClose?: () => void
   /** The page stays: show its own address again. */
   onStay: () => void
-  reload: () => void
+  reload: (cached?: boolean) => void
   /** False when there is nowhere to go. */
   step: (kind: 'back' | 'forward') => boolean
   tabId?: string
@@ -92,15 +92,16 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
   )
 
   const reload = useCallback(
-    (question?: number) => {
-      expected.current = { kind: 'reload', run: reload }
+    (question?: number, cached = false) => {
+      expected.current = { kind: 'reload', run: answered => reload(answered, cached) }
       announce({ kind: 'reload', question })
-      latest.current.reload()
+      latest.current.reload(cached)
     },
     [announce]
   )
 
   const reloadByUser = useCallback(() => reload(), [reload])
+  const reloadCached = useCallback(() => reload(undefined, true), [reload])
 
   /** Load `url`, shown as `address`: `load` does it. */
   const open = useCallback(
@@ -302,7 +303,7 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
     }
   }
 
-  return { answer, asked, goBack, goForward, open, reload: reloadByUser, targetRetries, watch }
+  return { answer, asked, goBack, goForward, open, reload: reloadByUser, reloadCached, targetRetries, watch }
 }
 
 export type PreviewLeaveQuestion = Pick<ReturnType<typeof usePreviewLeave>, 'answer' | 'asked'>

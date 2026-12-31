@@ -141,6 +141,8 @@ export const zhHantArtifacts = {
       },
       leaveConfirm: '離開',
       leaveGone: '你要前往的頁面已不在此分頁的歷程記錄中。你仍在原頁面。',
+      printPart: '此頁面只列印其中一部分，Hermes 無法做到。請在瀏覽器中開啟後列印。',
+      printFailed: '無法列印此頁面',
       leaveStay: '留下',
       permissionAsk: {
         camera: '此網站想使用你的攝影機。',

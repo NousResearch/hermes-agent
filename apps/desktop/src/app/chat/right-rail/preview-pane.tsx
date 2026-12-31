@@ -87,6 +87,7 @@ import { usePreviewGuestTabs } from './preview-guest-tabs'
 import { type PreviewInputEvent } from './preview-input'
 import { usePreviewLeave } from './preview-leave'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
+import { usePreviewPageCommands } from './preview-page-commands'
 import { watchPreviewPageUse } from './preview-page-hold'
 import { PreviewPagePrompts, usePreviewPagePrompts } from './preview-page-prompts'
 import { readPreviewPageText } from './preview-page-text'
@@ -334,20 +335,6 @@ function isModuleMimeError(message: string): boolean {
 
   return lower.includes('failed to load module script') && lower.includes('mime type')
 }
-
-/**
- * #101880: a guest page's `window.print()` (e.g. a Google Doc's Print
- * button) reaches the macOS native print panel, whose construction
- * segfaults inside PrintCore — the whole app dies before any dialog
- * appears. Stub `print` in the guest so the native panel is never built;
- * the warn surfaces in the preview console via the existing pipe. The
- * `__hermesPrintGuard` flag keeps re-arms idempotent. Full print-to-PDF
- * routing is the follow-up; this stops the crash.
- */
-const PREVIEW_PRINT_GUARD_SCRIPT =
-  '(function(){if(window.__hermesPrintGuard)return;window.__hermesPrintGuard=true;' +
-  'window.print=function(){console.warn("[Hermes] Printing is disabled in the in-app preview. ' +
-  'Open the page in your browser to print.");};})()'
 
 export function PreviewLoadError({
   consoleOpen,
@@ -624,6 +611,7 @@ export function PreviewPane({
   const leave = usePreviewLeave({ onClose, onStay: showRealPage, reload: reloadPreview, step, tabId, webviewRef })
   const { goBack, goForward, open: openPage, reload: reloadByUser, targetRetries, watch: watchLeave } = leave
   const pagePrompts = usePreviewPagePrompts(webviewRef, tabId, leave)
+  const { menuFor, onAddressKey, watch: watchCommands } = usePreviewPageCommands({ ...leave, onClose, tabId, webviewRef })
 
   // Nothing loaded: no address yet, or the blank page itself. A webview on
   // `about:blank` paints a white void that reads as broken next to the app's
@@ -984,8 +972,8 @@ export function PreviewPane({
       return
     }
 
-    return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadByUser })
-  }, [goBack, goForward, reloadByUser, tabId, usesWebview])
+    return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadByUser, reloadCached: leave.reloadCached })
+  }, [goBack, goForward, leave.reloadCached, reloadByUser, tabId, usesWebview])
 
   // Publish the PAGE reader for this tab (the read_preview tool): extract the
   // rendered page's title + visible text from the webview. innerText (not
@@ -1326,15 +1314,6 @@ export function PreviewPane({
       notePage()
     }
 
-    // #101880: arm the print guard for every new guest document — a fresh
-    // load gets a fresh window object, so the stub must be re-injected.
-    const armPrintGuard = () => {
-      void webview.executeJavaScript?.(PREVIEW_PRINT_GUARD_SCRIPT)?.catch(() => {
-        // Guest tore down mid-arm (a navigation raced the injection) — the
-        // next dom-ready arms it again.
-      })
-    }
-
     // The WEBVIEW is the source of truth for DevTools, not our click handler:
     // closing the DevTools window itself fires devtools-closed with no click,
     // and the glyph was left stuck "on" when we tracked it locally.
@@ -1407,6 +1386,7 @@ export function PreviewPane({
           },
           // Same window-relative pixels as params: Electron subtracts the guest's own offset.
           inspectElement: () => webview.inspectElement?.(Math.round(params.x), Math.round(params.y)),
+          page: menuFor(webview),
           replaceMisspelling: (word: string) => webview.replaceMisspelling?.(word)
         }
       )
@@ -1420,6 +1400,7 @@ export function PreviewPane({
     webview.addEventListener('did-fail-load', onFail)
     const stopWatchingDocument = watchPreviewDocumentLifecycle(webview, tabId)
     const stopWatchingLeave = watchLeave(webview)
+    const stopWatchingCommands = watchCommands(webview)
     const stopWatchingUse = watchPreviewPageUse(webview, tabId)
     const stopWatchingVisits = watchVisitedPages(webview, tabId, pagesOwner)
     webview.addEventListener('did-navigate', onNavigate)
@@ -1429,8 +1410,6 @@ export function PreviewPane({
     // SPAs title themselves long after the load settles, and a route change
     // renames the page without navigating at all.
     webview.addEventListener('page-title-updated', notePage)
-    // #101880: never let a guest reach the native print panel.
-    webview.addEventListener('dom-ready', armPrintGuard)
     webview.addEventListener('dom-ready', noteGuestReady)
     webview.addEventListener('did-attach', noteOffscreen)
     host.appendChild(webview)
@@ -1457,6 +1436,7 @@ export function PreviewPane({
       webview.removeEventListener('did-fail-load', onFail)
       stopWatchingDocument()
       stopWatchingLeave()
+      stopWatchingCommands()
       stopWatchingUse()
       stopWatchingVisits()
       webview.removeEventListener('did-navigate', onNavigate)
@@ -1464,13 +1444,12 @@ export function PreviewPane({
       webview.removeEventListener('did-start-loading', onStart)
       webview.removeEventListener('did-stop-loading', onStop)
       webview.removeEventListener('page-title-updated', notePage)
-      webview.removeEventListener('dom-ready', armPrintGuard)
       webview.removeEventListener('dom-ready', noteGuestReady)
       webview.removeEventListener('did-attach', noteOffscreen)
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, noteOffscreen, tabId, target.kind, watchLeave])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, menuFor, noteGuestReady, noteOffscreen, tabId, target.kind, watchCommands, watchLeave])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1575,6 +1554,7 @@ export function PreviewPane({
             onForward={asUser(tabId, goForward)}
             onNavigate={navigateTo}
             onOpenExternal={externalOpenerFor(currentUrl)}
+            onPageKey={onAddressKey}
             onPopIn={isBrowserWindow() ? () => window.close() : undefined}
             onPopOut={
               target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow()

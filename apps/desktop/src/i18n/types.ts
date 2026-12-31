@@ -4255,6 +4255,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       }
       leaveConfirm: string
       leaveGone: string
+      printPart: string
+      printFailed: string
       leaveStay: string
       permissionAsk: Record<'both' | 'camera' | 'microphone', string>
       permissionAllow: string
@@ -4458,6 +4460,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     page: {
       copyPageUrl: string
+      print: string
+      saveAs: string
       inspectElement: string
     }
   }

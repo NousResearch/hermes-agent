@@ -26,6 +26,8 @@ export const ruPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   },
   leaveConfirm: 'Покинуть',
   leaveGone: 'Страницы, на которую вы переходили, больше нет в истории этой вкладки. Вы остались на той же странице.',
+  printPart: 'Эта страница печатает только свою часть, Hermes так не умеет. Откройте её в браузере, чтобы напечатать.',
+  printFailed: 'Не удалось напечатать страницу',
   leaveStay: 'Остаться',
   permissionAsk: {
     camera: 'Этот сайт хочет использовать камеру.',

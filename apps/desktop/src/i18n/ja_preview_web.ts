@@ -24,6 +24,8 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   },
   leaveConfirm: '離れる',
   leaveGone: '移動先のページはこのタブの履歴にもうありません。ページはそのままです。',
+  printPart: 'このページは一部だけを印刷しますが、Hermes では対応できません。印刷するにはブラウザーで開いてください。',
+  printFailed: 'このページを印刷できませんでした',
   leaveStay: 'とどまる',
   permissionAsk: {
     camera: 'このサイトがカメラの使用を求めています。',

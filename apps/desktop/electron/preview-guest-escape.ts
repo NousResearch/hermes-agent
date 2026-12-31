@@ -246,6 +246,10 @@ export function isLetterKey(
   return !isComposing && /^\p{L}$/u.test(key) && code === `Key${letter.toUpperCase()}`
 }
 
+/** Exactly Cmd+Shift+R, the key of the macOS View menu's Force Reload. */
+export const isHardReloadChord = (input: PreviewGuestInput): boolean =>
+  Boolean(input.meta && input.shift && !input.alt && !input.control) && isLetterKey(input, 'r')
+
 /**
  * Recognize the `--close-preview` summon flag in an argv, accepting both
  * the bare form and the `--close-preview=<value>` form Electron may pass

@@ -26,6 +26,8 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   },
   leaveConfirm: 'Salir',
   leaveGone: 'La página a la que ibas ya no está en el historial de esta pestaña. Sigues en la misma página.',
+  printPart: 'Esta página imprime solo una parte de sí misma y Hermes no puede hacerlo. Ábrela en tu navegador para imprimirla.',
+  printFailed: 'No se pudo imprimir esta página',
   leaveStay: 'Quedarse',
   permissionAsk: {
     camera: 'Este sitio quiere usar tu cámara.',

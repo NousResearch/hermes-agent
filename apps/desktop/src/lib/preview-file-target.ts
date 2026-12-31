@@ -1,4 +1,4 @@
-import { isAudioFilePath, isVideoFilePath } from '@/lib/media'
+import { isAudioFilePath, isVideoFilePath } from '@/lib/media-kind'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 
 const HTML_EXTENSIONS = new Set(['.htm', '.html'])
@@ -69,7 +69,7 @@ export function classifyLocalPreviewFile(path: string): {
       ? 'image'
       : PDF_EXTENSIONS.has(ext)
         ? 'pdf'
-        : // Audio and video play in the rail instead of being refused as binary. `lib/media` owns the
+        : // Audio and video play in the rail instead of being refused as binary. `lib/media-kind` owns the
           // extension table, shared with the chat transcript's player.
           isAudioFilePath(path)
           ? 'audio'

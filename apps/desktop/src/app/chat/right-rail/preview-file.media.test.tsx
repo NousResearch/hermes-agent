@@ -1,8 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setSessionOwnerResolver } from '@/api/client'
+import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
 import type { PreviewTarget } from '@/store/preview'
+import { $connection } from '@/store/session'
 
 import { MediaFilePreview } from './preview-file'
 import { PreviewPane } from './preview-pane'
@@ -76,6 +79,33 @@ describe('MediaFilePreview playback', () => {
       expect.objectContaining({ path: '/workspace/out/take.wav', profile: 'coder', sessionId: 'sess-docker' })
     )
     setSessionOwnerResolver(null)
+  })
+
+  it("ignores where the focused chat put a file of the same path", async () => {
+    // The focused chat wrote this path on the user's computer; the tab's own chat did not.
+    const path = '/home/me/take.wav'
+    const call = { args: { device: 'user', path }, result: {}, toolName: 'write_file', type: 'tool-call' }
+    const view = { ...PRIMARY_SESSION_VIEW, $messages: atom([{ parts: [call] }]), $storedId: atom('focused') } as never
+    const normalizePreviewTarget = vi.fn(async () => ({ kind: 'file', path, previewKind: 'audio' }))
+    window.hermesDesktop = { normalizePreviewTarget } as never
+    $connection.set({ connectionId: 'box', mode: 'remote', profile: 'default' } as never)
+
+    const player = (sessionId: string) => (
+      <SessionViewProvider value={view}>
+        <MediaFilePreview key={sessionId} kind="audio" reloadKey={0} sessionId={sessionId} target={mediaTarget(path)} />
+      </SessionViewProvider>
+    )
+
+    try {
+      const { container, rerender } = render(player('focused'))
+      const source = () => container.querySelector('audio')?.getAttribute('src')
+      await waitFor(() => expect(source()).toContain('hermes-media://stream/'))
+
+      rerender(player('other-chat'))
+      await waitFor(() => expect(source()).toContain('hermes-media://remote/'))
+    } finally {
+      $connection.set(null)
+    }
   })
 
   it('mints a fresh stream ticket when one expires after the clip loaded', async () => {

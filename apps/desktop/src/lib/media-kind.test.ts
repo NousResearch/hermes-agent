@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { isAudioFilePath, mediaKind } from './media'
+import { isAudioFilePath, mediaKind } from './media-kind'
 
 // The preview rail and the chat transcript must agree on what an audio file IS.
 // `mediaKind()` already owns the extension→kind mapping for MEDIA: delivery;

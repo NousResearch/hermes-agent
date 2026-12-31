@@ -45,9 +45,9 @@ _PERSISTENCE_PATTERN = re.compile(
 )
 
 # The same files as a path inside python, node, perl, ruby or php code, where ``x.profile`` is an attribute,
-# ``crontab`` a module and a key under ``.ssh/`` something a one-line server may read.
+# ``crontab`` a module and a key under ``.ssh/`` or ``/etc/ssh/ssh_config`` something a one-line server may read.
 _PERSISTENCE_PATH_IN_CODE = re.compile(
-    r"\.ssh['\"\s,/\\]+authorized_keys|(?<![\w.])/etc/(?:(?:ssh|pam\.d|systemd)\b|sudoers|cron|rc\.local)"
+    r"\.ssh['\"\s,/\\]+authorized_keys|(?<![\w.])/etc/(?:ssh\b(?!/ssh_)|pam\.d\b|systemd\b|sudoers|cron|rc\.local)"
     r"|[/\\'\"]\.(?:bashrc|bash_profile|zshrc)\b|[/\\]\.profile\b",
     re.IGNORECASE,
 )
@@ -329,7 +329,8 @@ def _inline_code_writes_persistence(argv: list[str]) -> bool:
     family = _interpreter_family(argv[0]) if argv else None
     if family is None or not _interpreter_exec_flag(family, argv[1:]):
         return False
-    return _PERSISTENCE_PATH_IN_CODE.search(" ".join(argv[1:])) is not None
+    text = re.sub(r"\bhttps?://[^\s'\"]+", "", " ".join(argv[1:]))  # an address is no file
+    return _PERSISTENCE_PATH_IN_CODE.search(text) is not None
 
 
 def _inline_script(args: Any) -> str:

@@ -155,6 +155,26 @@ class TestVersionRequires:
             with pytest.raises(DistributionError, match="requires Hermes"):
                 check_hermes_requires(spec, cur)
 
+    @pytest.mark.parametrize("cur,ok", [("0.1.9", False), ("0.2.0", True), ("1.9.0", True), ("2.0.0", False)])
+    def test_every_clause_of_a_range_must_hold(self, cur, ok):
+        if ok:
+            check_hermes_requires(">=0.2, <2", cur)
+        else:
+            with pytest.raises(DistributionError, match=f"requires Hermes >=0.2,<2, but you have {cur}"):
+                check_hermes_requires(">=0.2, <2", cur)
+
+    @pytest.mark.parametrize("spec,cur,bad", [
+        (">=99,latest", "1.0.0", "latest"),  # not hidden by the clause that already fails
+        (">=0.2,", "1.0.0", ""),
+        (",", "1.0.0", ""),
+        (">=0.2.0rc1", "1.0.0", "0.2.0rc1"),
+        (">=0.2,<2", "unknown", "unknown"),
+    ])
+    def test_unreadable_versions_are_refused(self, spec, cur, bad):
+        with pytest.raises(DistributionError) as err:
+            check_hermes_requires(spec, cur)
+        assert str(err.value) == f"Unparseable version: {bad!r}"
+
     def test_parse_semver_handles_prerelease(self):
         assert _parse_semver("0.12.0-rc1") == (0, 12, 0)
         assert _parse_semver("v0.12.0+abc") == (0, 12, 0)
@@ -398,6 +418,21 @@ class TestInstall:
         staged = _make_staging_dir(profile_env, "future", manifest=mf)
         with pytest.raises(DistributionError, match="requires Hermes"):
             install_distribution(str(staged), name="future")
+
+    def test_install_with_one_clause_keeps_its_answer(self, profile_env, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.version_info.get_version_info",
+            lambda: SimpleNamespace(base_version="1.0.0"),
+        )
+        for name, spec in (("floor", ">=0.2"), ("bare", "0.2")):
+            mf = DistributionManifest(name=name, version="1.0.0", hermes_requires=spec)
+            staged = _make_staging_dir(profile_env, name, manifest=mf)
+            assert install_distribution(str(staged), name=name).target_dir.is_dir()
+        mf = DistributionManifest(name="capped", version="1.0.0", hermes_requires="< 1")
+        staged = _make_staging_dir(profile_env, "capped", manifest=mf)
+        with pytest.raises(DistributionError) as err:
+            install_distribution(str(staged), name="capped")
+        assert str(err.value) == "This distribution requires Hermes <1, but you have 1.0.0."
 
 
 # ===========================================================================

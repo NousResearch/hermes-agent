@@ -15,6 +15,9 @@ import pytest
 
 from hermes_cli import agent_files, agent_validate, plugin_catalog
 from hermes_cli.plugin_validate import ValidationReport
+from hermes_cli.profile_distribution import DistributionError, check_hermes_requires
+from scripts import validate_agent_catalog
+from tests.hermes_cli.test_validate_agent_catalog import ENTRY
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "apps/docs/agent-marketplace-example"
@@ -51,6 +54,42 @@ def _failed(root, entry=None):
 
 def test_the_documented_example_passes(package):
     assert _failed(package)[0] == {}
+
+
+@pytest.mark.parametrize(
+    "spec, in_package, in_listing",
+    [
+        ("", True, True),
+        (">=0.2", True, True),
+        (">=0.2,<2", True, True),
+        (">=0.19, <1.0.0", True, True),
+        (">=0.2,!=0.3.1,<=99", True, True),
+        ("==1.2.3.4", True, True),
+        ("0.2", True, False),
+        ("v0.2,<2", True, False),
+        (">=0.2.0-rc1", True, False),
+        (">=0.2.0rc1", False, False),
+        (">=0.2,", False, False),
+        (",<2", False, False),
+        (",", False, False),
+        (">=99,latest", False, False),
+        ("~=0.2", False, False),
+    ],
+)
+def test_a_version_range_that_passes_review_can_be_installed(package, spec, in_package, in_listing):
+    _edit(package, lambda data: data.update(hermes_requires=spec))
+    failed, _ = _failed(package)
+    errors, _ = validate_agent_catalog.validate_entry({**ENTRY, "requires_hermes": spec})
+    try:
+        check_hermes_requires(spec, "1.0.0")
+        readable = True
+    except DistributionError as exc:
+        readable = "requires Hermes" in str(exc)
+    listed = not any("requires_hermes" in error for error in errors)
+    assert ("agent package" not in failed, listed) == (in_package, in_listing)
+    assert readable or not (in_package or in_listing)
+    if not in_package:
+        assert failed["agent package"] == "hermes_requires must be a version range such as '>=1.0.0'"
 
 
 @pytest.mark.parametrize("name", sorted(p.name for p in (ROOT / "agent-catalog/bundled").iterdir()))

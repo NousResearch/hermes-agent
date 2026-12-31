@@ -10,7 +10,9 @@ vi.mock('@/lib/host-capabilities', async original => ({ ...(await original<objec
 afterEach(closeRightRail)
 
 it('does not say that nothing is open while the Webapp shows a page', async () => {
-  expect(await actOnActivePreview({ kind: 'elements' })).toMatchObject({ error: expect.stringContaining('No page is open') })
+  expect(await actOnActivePreview({ kind: 'elements' })).toMatchObject({
+    error: expect.stringContaining('No page is open')
+  })
 
   const url = 'https://docs.example/'
   openPreview({ kind: 'url', label: '', source: url, url })

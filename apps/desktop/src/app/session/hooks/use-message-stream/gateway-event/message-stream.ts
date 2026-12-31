@@ -34,7 +34,12 @@ import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
-import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
+import {
+  providerWaitText,
+  setSessionFinishing,
+  setSessionModelThinking,
+  setSessionProviderWait
+} from '@/store/provider-wait'
 import { requestRoute } from '@/store/recovery-requests'
 import { takeSentSubmission } from '@/store/sent-submissions'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'

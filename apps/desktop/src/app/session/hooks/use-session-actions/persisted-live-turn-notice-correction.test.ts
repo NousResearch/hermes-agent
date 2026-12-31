@@ -75,7 +75,16 @@ it('paints each step once when a typed correction cut a narration off', () => {
     parts: [
       { type: 'text', text },
       ...(tool
-        ? [{ type: 'tool-call' as const, toolCallId: tool, toolName: 'terminal', args: {}, argsText: '{}', result: 'ok' }]
+        ? [
+            {
+              type: 'tool-call' as const,
+              toolCallId: tool,
+              toolName: 'terminal',
+              args: {},
+              argsText: '{}',
+              result: 'ok'
+            }
+          ]
         : [])
     ]
   })
@@ -133,8 +142,14 @@ const drawn = (messages: ChatMessage[]) =>
     )
   )
 
-const screenCall = (id: string) =>
-  ({ type: 'tool-call' as const, toolCallId: id, toolName: 'terminal', args: {}, argsText: '{}', result: 'ok' })
+const screenCall = (id: string) => ({
+  type: 'tool-call' as const,
+  toolCallId: id,
+  toolName: 'terminal',
+  args: {},
+  argsText: '{}',
+  result: 'ok'
+})
 
 it('opens a long running turn once when the newest page starts after its prompt', () => {
   const steps = Array.from({ length: 80 }, (_, index) => stored(2 + index * 2, `Step ${index + 1}`, `t${index + 1}`))
@@ -176,7 +191,12 @@ it('opens a long running turn once when the newest page starts after its prompt'
   const grown: ChatMessage[] = [
     ...first.slice(0, -1),
     { ...first.at(-1)!, interim: true, pending: false, parts: [{ type: 'text', text: 'Step 81' }] },
-    { id: 'assistant-stream-2', role: 'assistant', pending: true, parts: [screenCall('t81'), { type: 'text', text: 'Step' }] }
+    {
+      id: 'assistant-stream-2',
+      role: 'assistant',
+      pending: true,
+      parts: [screenCall('t81'), { type: 'text', text: 'Step' }]
+    }
   ]
 
   expect(drawn(open(grown, `${said}\n\nStep 81\n\nStep`))).toEqual([...saved, 'Step 81', 't81', 'Step'])
@@ -190,11 +210,20 @@ it.each(['Step', 'Step 2'])('keeps an unsaved reply that repeats the line before
   ]
 
   const text = (value: string) => ({ type: 'text' as const, text: value })
-  const tail = (parts: ChatMessage['parts']): ChatMessage => ({ id: 'assistant-stream-rt', role: 'assistant', pending: true, parts })
+  const tail = (parts: ChatMessage['parts']): ChatMessage => ({
+    id: 'assistant-stream-rt',
+    role: 'assistant',
+    pending: true,
+    parts
+  })
   const earlier = toChatMessages(rows.slice(0, 3))
 
   const screens = [
-    [...earlier, { id: 'assistant-stream-1', role: 'assistant' as const, interim: true, parts: [text('Step 2')] }, tail([screenCall('t2'), text(reply)])],
+    [
+      ...earlier,
+      { id: 'assistant-stream-1', role: 'assistant' as const, interim: true, parts: [text('Step 2')] },
+      tail([screenCall('t2'), text(reply)])
+    ],
     // The connection dropped before t2 and the reply reached this window.
     [...earlier, tail([text('Step 2')])]
   ]
@@ -203,7 +232,10 @@ it.each(['Step', 'Step 2'])('keeps an unsaved reply that repeats the line before
     const painted = reconcileAuthoritativeChatMessages(
       toChatMessages(rows),
       screen,
-      { session_id: 'rt', inflight: { user: 'check the build', assistant: `Step 1\n\nStep 2\n\n${reply}`, streaming: true } },
+      {
+        session_id: 'rt',
+        inflight: { user: 'check the build', assistant: `Step 1\n\nStep 2\n\n${reply}`, streaming: true }
+      },
       rows
     )
 

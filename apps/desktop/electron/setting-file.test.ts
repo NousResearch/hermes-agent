@@ -38,7 +38,9 @@ it.runIf(canLockFolder)('a setting that cannot be written throws and stays as sa
   const names = fs.readdirSync(dir)
   fs.chmodSync(dir, 0o555)
 
-  expect(() => writeSettingFile(file, { shortcut: 'Alt+K' })).toThrow('Could not write setting.json (EACCES: permission denied)')
+  expect(() => writeSettingFile(file, { shortcut: 'Alt+K' })).toThrow(
+    'Could not write setting.json (EACCES: permission denied)'
+  )
   expect(() => limit.set(48)).toThrow('EACCES')
   expect(() => policy.set({ migrated: true, on: true })).toThrow('EACCES')
 
@@ -49,51 +51,65 @@ it.runIf(canLockFolder)('a setting that cannot be written throws and stays as sa
   expect(fs.readdirSync(dir)).toEqual(names)
 })
 
-it.runIf(canLockFolder)('a setting file marked read-only is refused, not replaced, and saves again once unlocked', () => {
-  const limitFile = path.join(dir, 'limit.json')
-  const limit = createDataUrlReadMaxSetting(limitFile)
-  limit.set(24)
-  fs.chmodSync(limitFile, 0o444)
+it.runIf(canLockFolder)(
+  'a setting file marked read-only is refused, not replaced, and saves again once unlocked',
+  () => {
+    const limitFile = path.join(dir, 'limit.json')
+    const limit = createDataUrlReadMaxSetting(limitFile)
+    limit.set(24)
+    fs.chmodSync(limitFile, 0o444)
 
-  expect(() => limit.set(48)).toThrow('Could not write limit.json (EACCES: permission denied)')
-  expect(limit.get().maxMb).toBe(24)
-  expect(JSON.parse(fs.readFileSync(limitFile, 'utf8'))).toEqual({ maxMb: 24 })
-  expect(fs.statSync(limitFile).mode & 0o777).toBe(0o444)
+    expect(() => limit.set(48)).toThrow('Could not write limit.json (EACCES: permission denied)')
+    expect(limit.get().maxMb).toBe(24)
+    expect(JSON.parse(fs.readFileSync(limitFile, 'utf8'))).toEqual({ maxMb: 24 })
+    expect(fs.statSync(limitFile).mode & 0o777).toBe(0o444)
 
-  fs.chmodSync(limitFile, 0o644)
-  expect(limit.set(48).maxMb).toBe(48)
-})
+    fs.chmodSync(limitFile, 0o644)
+    expect(limit.set(48).maxMb).toBe(48)
+  }
+)
 
 // Write 1 proves the policy can be saved; write 2 is the switch itself, and can still meet a full disk.
-it.each([1, 2])('a refused switch-off leaves encryption on and the secrets encrypted (policy write %i fails)', failing => {
-  let saved = JSON.stringify({ migrated: true, on: true })
-  let secret = 'encrypted'
-  let writes = 0
-  const seen: string[] = []
+it.each([1, 2])(
+  'a refused switch-off leaves encryption on and the secrets encrypted (policy write %i fails)',
+  failing => {
+    let saved = JSON.stringify({ migrated: true, on: true })
+    let secret = 'encrypted'
+    let writes = 0
+    const seen: string[] = []
 
-  const policy = createSecretStoragePolicyStore({
-    readText: () => saved,
-    writeText: text => {
-      if (++writes === failing) {
-        throw new Error('ENOSPC')
+    const policy = createSecretStoragePolicyStore({
+      readText: () => saved,
+      writeText: text => {
+        if (++writes === failing) {
+          throw new Error('ENOSPC')
+        }
+
+        saved = text
       }
+    })
 
-      saved = text
+    const secrets = {
+      decryptAll: () => void seen.push((secret = 'plain')),
+      encryptAll: () => void seen.push((secret = 'encrypted'))
     }
-  })
 
-  const secrets = {
-    decryptAll: () => void seen.push((secret = 'plain')),
-    encryptAll: () => void seen.push((secret = 'encrypted'))
+    expect(() => turnEncryptionOff(policy, secrets)).toThrow('ENOSPC')
+    expect({ inUse: policy.get().on, saved: JSON.parse(saved).on, secret }).toEqual({
+      inUse: true,
+      saved: true,
+      secret: 'encrypted'
+    })
+    expect(seen).toEqual(failing === 1 ? [] : ['plain', 'encrypted'])
+
+    turnEncryptionOff(policy, secrets)
+    expect({ inUse: policy.get().on, saved: JSON.parse(saved).on, secret }).toEqual({
+      inUse: false,
+      saved: false,
+      secret: 'plain'
+    })
   }
-
-  expect(() => turnEncryptionOff(policy, secrets)).toThrow('ENOSPC')
-  expect({ inUse: policy.get().on, saved: JSON.parse(saved).on, secret }).toEqual({ inUse: true, saved: true, secret: 'encrypted' })
-  expect(seen).toEqual(failing === 1 ? [] : ['plain', 'encrypted'])
-
-  turnEncryptionOff(policy, secrets)
-  expect({ inUse: policy.get().on, saved: JSON.parse(saved).on, secret }).toEqual({ inUse: false, saved: false, secret: 'plain' })
-})
+)
 
 it('leaves no temp file when the last step fails, and the next save goes through', () => {
   const file = path.join(dir, 'setting.json')

@@ -68,7 +68,8 @@ async function ask(chat: string, front: string): Promise<null | string> {
 beforeEach(() => {
   vi.spyOn(JsonRpcGatewayClient.prototype, 'connect').mockResolvedValue()
   vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockImplementation(
-    async (_method, params) => ({ execution_generation: 1, prompts: [], revision: 1, session_id: params?.session_id }) as never
+    async (_method, params) =>
+      ({ execution_generation: 1, prompts: [], revision: 1, session_id: params?.session_id }) as never
   )
   vi.spyOn(JsonRpcGatewayClient.prototype, 'onRequest').mockImplementation(handler => {
     arrive = handler
@@ -114,7 +115,11 @@ const twins = agents.flatMap(asking =>
 it.each(twins)(
   "$asking's copy asks on $socket socket, rows $rows, opened as $hint: only its own agent answers",
   async ({ asking, hint, rows, socket }) => {
-    $sessions.set([...rows.map(profile => row('twin', profile)), row('front-default', 'default'), row('front-work', 'work')])
+    $sessions.set([
+      ...rows.map(profile => row('twin', profile)),
+      row('front-default', 'default'),
+      row('front-work', 'work')
+    ])
     hint && setSessionOwnerHint('twin', { connectionId: 'local', profile: hint })
     await attach('twin', [asking], socket === 'shared' ? 'default' : asking)
 

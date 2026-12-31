@@ -21,10 +21,7 @@ it('starts at the defaults, then at the sort, provider and favorites filter the 
 
 it('falls back per field on stored values it does not know', () => {
   localStorage.setItem('hermes.desktop.modelPicker.sort.v1', 'nonsense')
-  localStorage.setItem(
-    'hermes.desktop.modelPicker.filters.v1',
-    JSON.stringify({ favoritesOnly: 'yes', providerId: 7 })
-  )
+  localStorage.setItem('hermes.desktop.modelPicker.filters.v1', JSON.stringify({ favoritesOnly: 'yes', providerId: 7 }))
 
   expect(initialModelPickerFilterState()).toEqual(DEFAULT_MODEL_PICKER_FILTER_STATE)
 })

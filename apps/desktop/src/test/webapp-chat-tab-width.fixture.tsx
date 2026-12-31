@@ -3,6 +3,7 @@ import '@/app/redesign/tokens/index.css'
 import '@/app/redesign/portal-floating.css'
 import '@/app/redesign/portal-shell.css'
 
+import type { ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 
@@ -12,6 +13,7 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import { $layoutTree, $newSessionTabAction } from '@/components/pane-shell/tree/store'
+import { Codicon } from '@/components/ui/codicon'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n/context'
@@ -21,7 +23,7 @@ import { setTabStripDefault } from '@/store/tabstrip-prefs'
 import { ThemeProvider } from '@/themes/context'
 
 // The real tab strip, conversation header and stylesheet around made-up tabs. The address picks the row:
-// `chats` (how many), `front` (a pane id), `extra` (tool tabs after the chats), `side` (pixels taken by
+// `chats` (how many, 0 for a tool panel), `front` (a pane id), `extra` (tool tabs after the chats), `side` (pixels taken by
 // sidebars), `mode`, `marks` (every chat shows a status mark), and `beside` (another zone with a chat and a
 // file tab, at the `start` or the `end` of the row's zone).
 const query = new URLSearchParams(window.location.search)
@@ -39,9 +41,13 @@ const CHATS = [
   'Water the balcony plants'
 ]
 
-const EXTRAS: Record<string, { id: string; title: string }> = {
+const glyph = (name: string) => () => <Codicon name={name} size="0.8125rem" />
+
+const EXTRAS: Record<string, { id: string; tabLead?: () => ReactNode; title: string }> = {
   browser: { id: 'preview-tile:site', title: 'wiki.invalid' },
+  extension: { id: 'scribe:pane', title: 'Scribe notes' },
   file: { id: 'preview-tile:readme', title: 'README.md' },
+  files: { id: 'files', tabLead: glyph('files'), title: 'Files' },
   plugin: { id: 'plugin-workspace:scribe', title: 'Scribe' },
   terminal: { id: 'terminal', title: 'Terminal' }
 }
@@ -56,7 +62,7 @@ const chats = CHATS.slice(0, Number(query.get('chats') ?? 3)).map((title, index)
   uncloseable: false
 }))
 
-const extras = (query.get('extra') ?? '').split(',').filter(Boolean).map(name => ({ ...EXTRAS[name]!, tabLead: undefined }))
+const extras = (query.get('extra') ?? '').split(',').filter(Boolean).map(name => ({ tabLead: undefined, ...EXTRAS[name]! }))
 const tabs = [...chats, ...extras]
 const others = query.has('beside')
   ? [

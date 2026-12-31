@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { allPaneIds, group, split } from '../model'
 import { $layoutTree } from '../store'
@@ -99,6 +100,33 @@ function middleClickCloses(paneId: string): boolean {
 
   return !allPaneIds($layoutTree.get()!).includes(paneId)
 }
+
+// The × of a tool or plugin tab sits in the lane of its leading icon (portal-shell.css), so the lane belongs to the
+// tab and never to the pane in front, and a plugin pane that names no icon has it too (#172602).
+it('gives tool and plugin tabs an icon lane whichever tab is in front, and chats none', () => {
+  $shellChoice.set(true)
+  disposers.push(
+    () => $shellChoice.set(null),
+    registry.register({ area: 'panes', id: 'scribe:pane', render: () => null, title: 'Scribe' }),
+    registry.register({ area: 'panes', data: { conversation: true }, id: 'room', render: () => null, title: 'Room' })
+  )
+
+  const ids = ['files', 'scribe:pane', 'session-tile:abc', 'room']
+
+  for (const active of ids) {
+    const zone = group(ids, { active, id: 'grp-all' })
+    $layoutTree.set(split('row', [zone, group(['spacer'], { id: 'grp-spacer' })]))
+    render(
+      <MemoryRouter>
+        <TreeGroup node={zone as never} parentAxis="row" />
+      </MemoryRouter>
+    )
+
+    expect(ids.filter(id => tabEl(id)!.dataset.iconLane), `${active} in front`).toEqual(['files', 'scribe:pane'])
+    expect(tabEl('scribe:pane')!.querySelector('.codicon')).toBeTruthy()
+    cleanup()
+  }
+})
 
 describe('a tab advertises exactly the close gesture it honors', () => {
   for (const [paneId] of PANES) {

@@ -217,14 +217,18 @@ Just send a message to yourself from your phone — signal-cli picks it up and H
 - The adapter detects when these are addressed to the bot's own account and processes them as regular inbound messages
 - Echo-back protection (sent-timestamp tracking) prevents infinite loops — the bot's own replies are filtered out automatically
 
-To leave Note to Self available as a personal notepad while interacting with Hermes elsewhere, opt out of prompt handling:
+**No extra configuration needed.** This works automatically as long as `SIGNAL_ACCOUNT` matches your phone number.
+
+If you use the self-chat only as a notepad and don't want every note answered, opt out with:
 
 ```yaml
-signal:
-  note_to_self: false
+platforms:
+  signal:
+    extra:
+      note_to_self: false
 ```
 
-This defaults to `true`, preserving the single-number setup described above. Group sync-sents are unaffected.
+A `groupInfo`-bearing sync-sent still promotes to the normal group policy (allowlist, mention) — the opt-out only ignores self-destination notes, and ordinary DMs are unchanged.
 
 ### Health Monitoring
 

@@ -12,8 +12,10 @@ concurrently, barrier calls sequentially — while preserving:
 """
 
 import json
+import os
 import threading
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -758,6 +760,73 @@ class TestPathCanonicalization:
             "execution_cwd-relative path and absolute path must overlap; "
             "process cwd must not be used when execution_cwd is provided"
         )
+
+    def test_absolute_paths_plan_without_process_cwd(self, tmp_path, monkeypatch):
+        """Regression for #171776: a deleted process cwd must not break batches of
+        absolute path-scoped tool calls."""
+        from agent.tool_dispatch_helpers import _canonical_path
+
+        def deleted_cwd():
+            raise FileNotFoundError(2, "No such file or directory")
+
+        monkeypatch.setattr(Path, "cwd", lambda: deleted_cwd())
+        hosts, passwd = tmp_path / "hosts", tmp_path / "passwd"
+        calls = [
+            _tc("read_file", json.dumps({"path": str(hosts)}), call_id="hosts"),
+            _tc("read_file", json.dumps({"path": str(passwd)}), call_id="passwd"),
+        ]
+        segments = _plan_tool_batch_segments(calls)
+
+        assert _kinds(segments) == ["parallel"]
+        assert _flatten_ids(segments) == ["hosts", "passwd"]
+        assert _canonical_path(str(hosts)).is_absolute()
+
+    @pytest.mark.platforms("posix")
+    def test_real_deleted_cwd_still_plans_absolute_read_batch(self, tmp_path):
+        """The same failure with an actually removed working directory, as after a
+        desktop auto-update deletes the gateway's staging bundle."""
+        vanished = tmp_path / "vanished"
+        vanished.mkdir()
+        original_cwd = os.getcwd()
+        os.chdir(vanished)
+        vanished.rmdir()
+        try:
+            hosts, passwd = tmp_path / "hosts", tmp_path / "passwd"
+            calls = [
+                _tc("read_file", json.dumps({"path": str(hosts)}), call_id="hosts"),
+                _tc("read_file", json.dumps({"path": str(passwd)}), call_id="passwd"),
+            ]
+            segments = _plan_tool_batch_segments(calls)
+            assert _kinds(segments) == ["parallel"]
+            assert _flatten_ids(segments) == ["hosts", "passwd"]
+        finally:
+            os.chdir(original_cwd)
+
+    def test_relative_paths_with_deleted_cwd_fall_back_to_home_without_losing_scope(self, tmp_path, monkeypatch):
+        """Relative paths still canonicalize consistently for overlap scoping when
+        ``Path.cwd()`` fails; same-target writes stay serialized."""
+        from agent.tool_dispatch_helpers import _canonical_path, _extract_parallel_scope_paths
+
+        def deleted_cwd():
+            raise FileNotFoundError(2, "No such file or directory")
+
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(Path, "cwd", lambda: deleted_cwd())
+
+        expected = _canonical_path(str(tmp_path / "a.txt"))
+        assert _canonical_path("a.txt") == expected
+        assert _extract_parallel_scope_paths("write_file", {"path": "a.txt"}) == [expected]
+
+        reads = [
+            _tc("read_file", json.dumps({"path": "a.txt"}), call_id="read-a"),
+            _tc("read_file", json.dumps({"path": "b.txt"}), call_id="read-b"),
+        ]
+        assert _kinds(_plan_tool_batch_segments(reads)) == ["parallel"]
+        writes = [
+            _tc("write_file", json.dumps({"path": "same.txt", "content": "x"}), call_id="write-1"),
+            _tc("write_file", json.dumps({"path": "same.txt", "content": "y"}), call_id="write-2"),
+        ]
+        assert _kinds(_plan_tool_batch_segments(writes)) == ["sequential"]
 
 
     # ``platforms("windows")`` rather than ``skipif(sys.platform != "win32")``: the

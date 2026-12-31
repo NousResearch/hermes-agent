@@ -335,7 +335,7 @@ def _find_skill_path(name: str) -> Optional[Path]:
     manager = _skill_manager()
     if manager is None:
         return None
-    found = manager._find_skill(name)
+    found = manager._find_skill(name) or manager._orphan_to_restore(name, "write_file", "SKILL.md")
     return found["path"] if found else None
 
 

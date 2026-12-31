@@ -162,6 +162,8 @@ interface GroupMentionInputProps {
   disabled?: boolean
   /** The exact token a member's mention inserts, for rooms that resolve only frozen handles. */
   handleFor?: (member: GroupMember) => string | undefined
+  /** The name shown beside that token, for rooms that name their members themselves. */
+  labelFor?: (member: GroupMember) => string | undefined
   members: GroupMember[]
   onChange: (value: string) => void
   onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void
@@ -192,7 +194,7 @@ export function focusComposerEnd(input: RefObject<HTMLTextAreaElement | null>) {
  *  the strings parseGroupChatMentions resolves. Keyboard: Up/Down navigate,
  *  Enter/Tab insert (Enter falls through to submit when the popover is
  *  closed), Escape dismisses. */
-export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft, ref, value, ...inputProps }: GroupMentionInputProps) {
+export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSubmitDraft, ref, value, ...inputProps }: GroupMentionInputProps) {
   const b = useBots()
   const { t } = useI18n()
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
@@ -214,7 +216,7 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
 
     for (const member of members) {
       const handle = String(botHandle(member.name, member) || '').trim()
-      const display = displayName(member, botRosterMeta(member, allMeta))
+      const display = labelFor?.(member) || displayName(member, botRosterMeta(member, allMeta))
       // Renamed members complete on their friendly tag; parser resolves both.
       const tag = String(handleFor?.(member) ?? (botMentionTag(member) || handle)).trim()
 

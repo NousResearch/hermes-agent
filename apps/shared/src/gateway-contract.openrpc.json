@@ -11050,6 +11050,18 @@
             "default": null,
             "title": "Description"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
           "approval_kind": {
             "anyOf": [
               {
@@ -28601,6 +28613,18 @@
             ],
             "default": null,
             "title": "Paused"
+          },
+          "continued_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Continued Session Id"
           },
           "unsaved": {
             "anyOf": [

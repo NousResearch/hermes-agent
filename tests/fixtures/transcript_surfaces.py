@@ -1,14 +1,9 @@
-"""Shared transcript-surface reader kept for importers outside this file.
-
-The tests that lived here are replaced by ``tests/agent/compaction/test_compaction_d6a_properties.py`` (section
-g1). ``_surface_texts`` stays because other test modules import it; rehome it and delete this module once they
-no longer do.
-"""
+"""Every user-visible transcript read of a session, for tests that check what each surface shows."""
 
 from __future__ import annotations
 
 
-def _surface_texts(db, sid):
+def surface_texts(db, sid):
     """Every user-visible transcript read of *sid*, as ``{surface: [text of each shown row]}``."""
     from tui_gateway import server
     from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries

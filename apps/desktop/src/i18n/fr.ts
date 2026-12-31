@@ -1153,6 +1153,9 @@ export const frOverrides = {
       reasoningCollapsedTitle: 'Réduire le raisonnement par défaut',
       reasoningCollapsedDesc:
         "Conserver le raisonnement diffusé en continu sans le développer tant que vous ne l'ouvrez pas.",
+      turnWorkFoldTitle: 'Réduire les tours terminés en une ligne',
+      turnWorkFoldDesc:
+        'Quand un tour se termine, ses lignes d’outils et les notes entre elles sont regroupées en une seule ligne « A travaillé ». Désactivez cette option pour garder le journal du travail dans la conversation.',
       uiScaleTitle: "Échelle de l'interface",
       uiScaleDesc: (percent: number) =>
         `Redimensionne le texte et les contrôles dans toute l'application. Cmd/Ctrl avec +, - et 0 fonctionne aussi. Actuel : ${percent}%.`,
@@ -4598,6 +4601,8 @@ export const frOverrides = {
       continuationBusy:
         "Objectif repris — session occupée, arrêtez d'abord la réponse en cours (bouton Stop ou Échap) pour poursuivre",
       controlUnavailable: msg => `Commandes de session indisponibles : ${msg}`,
+      mustUsePlatform: platform => `C'est une discussion ${platform}. Faites-le dans ${platform}.`,
+      cannotControl: 'Cette discussion ne peut pas être contrôlée depuis ici.',
       dismissError: "Masquer l'erreur",
       add: 'Ajouter'
     },

@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 67
+_config_version: 68
 
 # =============================================================================
 # Database Configuration
@@ -1244,6 +1244,7 @@ skills:
   # After a turn, Hermes may look back over the chat and save what it learned to a skill. N is how many of its
   # steps pass between two looks. A short chat is also looked at as soon as something was learned (you had work
   # redone, a failure was solved, a loaded skill led to errors); a long one only then, or after 4 x N steps.
+  # If a short chat is due only because you replied, one small model call checks your messages first.
   # Set to 0 to disable.
   creation_nudge_interval: 15
 

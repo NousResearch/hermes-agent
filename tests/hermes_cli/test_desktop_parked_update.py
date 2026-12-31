@@ -47,15 +47,26 @@ def _installed(desktop_dir):
     return json.loads(stamp.read_text(encoding="utf-8-sig"))["commit"]
 
 
-def _open_app(desktop_dir):
-    app = subprocess.Popen([str(desktop_dir / "release" / "linux-unpacked" / "hermes"), "120"])
-    wait_until(lambda: os.readlink(f"/proc/{app.pid}/exe").endswith("/hermes"), timeout=10)
+def _open_app(desktop_dir, program="hermes"):
+    app = subprocess.Popen([str(desktop_dir / "release" / "linux-unpacked" / program), "120"])
+    wait_until(lambda: os.readlink(f"/proc/{app.pid}/exe").endswith(f"/{program}"), timeout=10)
     return app
 
 
 def _quit(app):
     app.terminate()
     app.wait()
+
+
+@pytest.fixture
+def crash_reporter(desktop_dir):
+    """Electron's crash reporter, which can outlive the app that started it."""
+    shutil.copy2("/bin/sleep", desktop_dir / "release" / "linux-unpacked" / "chrome_crashpad_handler")
+    reporter = _open_app(desktop_dir, "chrome_crashpad_handler")
+    try:
+        yield reporter
+    finally:
+        _quit(reporter)
 
 
 @pytest.fixture
@@ -82,6 +93,23 @@ def test_running_desktop_is_left_alone_and_updated_after_it_quits(desktop_dir, p
     assert desktop_parked_update._install_after_quit(desktop_dir) == 0
     assert _installed(desktop_dir) == "NEW"
     assert not desktop_parked_update.parked_dir(desktop_dir).exists()
+
+
+def test_crash_reporter_of_a_quit_desktop_does_not_hold_the_update(desktop_dir, crash_reporter):
+    """The app quits before an in-app update, then reopens: it must be the new one."""
+    staging = main_desktop._desktop_staging_dir(desktop_dir)
+    _pack(desktop_dir.parents[1], staging, "NEW")
+    assert main_desktop._promote_staged_desktop_app(desktop_dir, staging) is not None
+    assert _installed(desktop_dir) == "NEW"
+
+
+def test_waiting_build_installs_while_the_crash_reporter_still_runs(
+        desktop_dir, crash_reporter, parked_under_running_desktop):
+    assert desktop_parked_update._install_after_quit(desktop_dir) == desktop_parked_update._RETRY
+    _quit(parked_under_running_desktop)
+    assert crash_reporter.poll() is None
+    assert desktop_parked_update._install_after_quit(desktop_dir) == 0
+    assert _installed(desktop_dir) == "NEW"
 
 
 def test_parked_build_is_not_installed_when_the_checkout_moved_on(desktop_dir, parked_under_running_desktop):

@@ -59,9 +59,12 @@ def discard_parked(desktop_dir: Path) -> None:
 
 
 def _running(desktop_dir: Path) -> list[int]:
+    """PIDs of an open Desktop. Electron's crash reporter also runs from the build tree and outlives an app
+    that quits for an in-app update, so it does not count."""
     from hermes_cli.main_desktop import _desktop_processes_from_build
 
-    return [proc.pid for proc in _desktop_processes_from_build(desktop_dir)]
+    return [proc.pid for proc in _desktop_processes_from_build(desktop_dir)
+            if Path(proc.info["exe"]).name != "chrome_crashpad_handler"]
 
 
 def refuse_running_desktop(desktop_dir: Path) -> None:

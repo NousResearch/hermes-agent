@@ -28,9 +28,10 @@ VENV_FILES_NAME = ".venv-files.json"
 _PE_CHECKSUM = 64  # offset in the optional header, PE32 and PE32+ alike
 
 
-def _typed_row(row: object, *types: type | tuple[type, ...]) -> list:
-    """*row* as a JSON list holding exactly *types*, or a ``ValueError``."""
-    if not isinstance(row, list) or len(row) != len(types) or not all(map(isinstance, row, types)):
+def _typed_row(row: object, *types: tuple[type, ...]) -> list:
+    """*row* as a JSON list with one value of each of *types* (a boolean is not an int), or a ``ValueError``."""
+    if (not isinstance(row, list) or len(row) != len(types)
+            or not all(type(value) in allowed for value, allowed in zip(row, types))):
         raise ValueError(f"malformed record {str(row)[:200]}")
     return row
 
@@ -76,8 +77,10 @@ class _Signable:
 
     @classmethod
     def from_json(cls, row: object) -> _Signable:
-        checksum_at, checksum, table_at, table, cut, tail = _typed_row(row, int, str, int, str, int, str)
-        return cls(checksum_at, bytes.fromhex(checksum), table_at, bytes.fromhex(table), cut, base64.b64decode(tail))
+        checksum_at, checksum, table_at, table, cut, tail = _typed_row(
+            row, (int,), (str,), (int,), (str,), (int,), (str,))
+        return cls(checksum_at, bytes.fromhex(checksum), table_at, bytes.fromhex(table), cut,
+                   base64.b64decode(tail, validate=True))
 
 
 @dataclass(frozen=True)
@@ -94,7 +97,9 @@ class VenvFile:
     @classmethod
     def from_json(cls, filename: str, row: object) -> VenvFile:
         size, digest, source, member, signable = _typed_row(
-            row, int, str, str, (str, type(None)), (list, type(None)))
+            row, (int,), (str,), (str,), (str, type(None)), (list, type(None)))
+        if size < 0:
+            raise ValueError(f"negative size for {filename}")
         return cls(filename, size, digest, source, member,
                    None if signable is None else _Signable.from_json(signable))
 
@@ -146,7 +151,8 @@ def _member_parts(filename: str) -> tuple[str, ...]:
     """Validate and split one member path; reject escapes and drive prefixes."""
     normalized = filename.replace("\\", "/")
     parts = tuple(part for part in normalized.split("/") if part)
-    if normalized.startswith("/") or not parts or any(part in (".", "..") or ":" in part for part in parts):
+    if normalized.startswith("/") or not parts or any(
+            part in (".", "..") or ":" in part or "\0" in part for part in parts):
         raise OSError(f"unsafe uv-cache archive member: {filename!r}")
     return parts
 

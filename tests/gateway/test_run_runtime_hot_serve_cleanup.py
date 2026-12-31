@@ -12,6 +12,7 @@ import pytest
 from gateway import run_runtime
 from gateway.session_authority import LiveSession
 from bots.live_delivery import _locked, _write
+from persistence.core.errors import CorruptStoreError
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -31,7 +32,11 @@ class _Registry:
 
 
 @pytest.mark.asyncio
-async def test_failed_hot_serve_retires_session_and_bot_recovery_tasks(monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure,told", [
+    (RuntimeError("late hot-serve failure"), "late hot-serve failure"),
+    (CorruptStoreError("database disk image is malformed"), r"^storage_corrupt \("),  # Desktop reads this code
+])
+async def test_failed_hot_serve_retires_session_and_bot_recovery_tasks(monkeypatch, tmp_path, failure, told):
     home = tmp_path.resolve()
     registry = _Registry()
     runner = SimpleNamespace(
@@ -107,7 +112,7 @@ async def test_failed_hot_serve_retires_session_and_bot_recovery_tasks(monkeypat
         watcher = next(iter(tasks))
         assert not watcher.done()
         watcher_seen.set()
-        raise RuntimeError("late hot-serve failure")
+        raise failure
 
     unbound = []
     monkeypatch.setattr(run_runtime, "_build_profile_authority", build)
@@ -123,7 +128,7 @@ async def test_failed_hot_serve_retires_session_and_bot_recovery_tasks(monkeypat
         "gateway.session_cron.unbind_owner", lambda value: unbound.append(value))
 
     try:
-        with pytest.raises(RuntimeError, match="late hot-serve failure"):
+        with pytest.raises(RuntimeError, match=told):
             await run_runtime.serve_profile_runtime(runner, "cold", home)
 
         assert watcher_seen.is_set()

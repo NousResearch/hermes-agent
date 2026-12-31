@@ -13,7 +13,7 @@ import pytest
 
 import hermes_dir_acl
 from hermes_cli.gateway_runtime_service import remaining
-from hermes_cli.gateway_start_refusal import record_start_refusal
+from hermes_cli.gateway_start_refusal import START_REFUSED, record_start_refusal
 from session_rules.state_compat import FEATURE_MARKER_PREFIX, REFUSAL_REASON
 from tests.waiting import wait_until
 
@@ -689,6 +689,25 @@ def test_a_service_manager_that_reports_the_failed_start_still_names_the_refusal
         raise service.RuntimeStartError("service_start_failed")
     _service_starts(monkeypatch, failed)
     assert runtime.ensure_gateway_runtime(home, timeout=5.0).reason_code == reason
+
+
+@pytest.mark.parametrize("named,recorded,verdict", [
+    (START_REFUSED, True, ("inaccessible", REFUSAL_REASON)),
+    (START_REFUSED, False, ("draining", START_REFUSED)),  # somebody removed the record
+    (None, True, ("draining", None)),  # an ordinary stop: what an earlier start recorded does not explain it
+])
+def test_a_closing_gateway_that_names_its_refused_start_tells_every_client_why(tmp_path, monkeypatch, named, recorded, verdict):
+    """A waiting Bot Chat message keeps it closing for 45 s, so a client may ask that never saw the start: a Retry."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_discovery as discovery
+    home = _refused_home(tmp_path)
+    if recorded:
+        _refuse(home)
+    monkeypatch.setattr(discovery, "query_identify", lambda *a, **k: {
+        "runtime_protocol": 1, "state": "draining", "drain_reason": named,
+        "served_profiles": [{"home": str(home), "profile_id": str(home)}]})
+    for ask in (runtime.ensure_gateway_runtime, runtime.discover_gateway_endpoint):
+        result = ask(home, timeout=5.0)
+        assert (result.state, result.reason_code) == verdict
 
 
 def test_a_retiring_owner_that_goes_is_replaced_not_reported_as_a_refused_start(tmp_path, monkeypatch):

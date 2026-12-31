@@ -119,6 +119,17 @@ def test_resolve_profile_with_previous_release_modules_cached(tmp_path, monkeypa
     assert stat.S_IMODE(lock.stat().st_mode) == (0o600 if judged == "own" else 0o644)
 
 
+def test_resolve_profile_beside_the_previous_start_refusal_module(tmp_path, monkeypatch):
+    """Every gateway holds that one from its start (``gateway.run_runtime``), so it never gains a newer name."""
+    from hermes_cli import gateway_start_refusal
+    _previous(monkeypatch, gateway_start_refusal, ("record_start_refusal", "start_refusal_since"))
+    monkeypatch.delitem(sys.modules, "hermes_cli.gateway_runtime", raising=False)  # first needed after the update
+    monkeypatch.delattr(hermes_cli, "gateway_runtime", raising=False)
+    home = tmp_path.resolve()
+    answer = control_resolve.resolve_profile(str(home), identify=lambda: _descriptor(home), own_home=home)
+    assert answer["state"] == "ready"
+
+
 def test_a_reloaded_discovery_module_keeps_the_held_decision(tmp_path):
     """The held decision lives in a module no reload of discovery or runtime replaces."""
     import importlib

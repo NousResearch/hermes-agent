@@ -44,6 +44,29 @@ def test_same_size_edit_within_one_mtime_tick_is_still_backed_up(tmp_path: Path,
     assert second is not None and second.read_text() == "model: b\n"
 
 
+def test_different_sizes_never_read_either_file(tmp_path: Path, monkeypatch):
+    # A newest copy of another size is already known to differ; reading a planted large one whole
+    # would scale memory with the file (#180420).
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("model: a\n")
+    root = tmp_path / "backups" / "config"
+    root.mkdir(parents=True)
+    (root / "config.yaml.good.20260101-000000").write_text("model: a much longer line\n")
+    stamps = iter(f"2026010100000{i}" for i in range(10))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+    # The backend bootstrap reads the home's .env once per process; warm it so the guard below
+    # covers only what the dedupe itself would read.
+    from hermes_cli.config_backend import supports_file_tooling
+    supports_file_tooling()
+
+    def no_reads(self):
+        raise AssertionError(f"read_bytes() on {self}")
+
+    monkeypatch.setattr(Path, "read_bytes", no_reads)
+    dest = backup_config(cfg, "good")
+    assert dest is not None and dest.read_text() == "model: a\n"
+
+
 def test_legacy_siblings_move_but_user_named_copies_stay(tmp_path: Path):
     cfg = tmp_path / "config.yaml"
     cfg.write_text("model: a\n")

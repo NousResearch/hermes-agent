@@ -542,6 +542,7 @@ export const frOverrides = {
       microphoneStartFailed: "Impossible de démarrer l'enregistrement du microphone.",
       microphoneUnsupported: "Ce runtime ne prend pas en charge l'enregistrement micro.",
       noMicrophone: "Aucun microphone n'a été trouvé.",
+      chosenMicrophoneMissing: name => `« ${name} » n'est pas connecté. Votre micro par défaut est utilisé.`,
       noSpeechDetected: 'Aucune parole détectée',
       playbackFailed: 'Échec de la lecture vocale',
       ackCode: 'Je m\'en occupe.',
@@ -550,6 +551,7 @@ export const frOverrides = {
       ackWeb: 'Je vérifie tout de suite.',
       promptApproval: what => `Hermes veut ${what}. Il continue ? Dites oui ou non.`,
       promptChoices: list => `Vos options : ${list}.`,
+      promptNotChosen: 'Je n’ai rien choisi.',
       fullAnswerInChat: 'La réponse complète est dans le chat.',
       progressCode: 'Je suis toujours dessus, je regarde les détails.',
       progressCodeLater: 'Je continue, je rassemble le tout.',
@@ -667,7 +669,8 @@ export const frOverrides = {
       profiles: 'Profils',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'Affichage'
+      view: 'Affichage',
+      editor: 'Éditeur de fichiers (touches fixes)'
     },
     actions: {
       'keybinds.openPanel': 'Ouvrir les raccourcis clavier',
@@ -734,6 +737,7 @@ export const frOverrides = {
       'view.findInPage': 'Rechercher dans la page',
       'view.findNext': 'Rechercher la correspondance suivante',
       'view.findPrevious': 'Rechercher la correspondance précédente',
+      'view.editPreview': 'Modifier le fichier affiché en aperçu',
       'view.tabSlot.1': "Basculer vers l'onglet 1",
       'view.tabSlot.2': "Basculer vers l'onglet 2",
       'view.tabSlot.3': "Basculer vers l'onglet 3",
@@ -777,7 +781,20 @@ export const frOverrides = {
       'composer.slash': 'Palette de commandes slash',
       'composer.help': 'Aide rapide',
       'composer.history': 'Parcourir le popover / historique',
-      'composer.cancel': "Fermer le popover · annuler l'exécution"
+      'composer.cancel': "Fermer le popover · annuler l'exécution",
+      'browser.reload': 'Page du navigateur : recharger',
+      'browser.hardReload': 'Page du navigateur : recharger sans le cache',
+      'browser.address': 'Page du navigateur : aller à l’adresse',
+      'browser.print': 'Page du navigateur : imprimer en PDF',
+      'editor.save': 'Enregistrer le fichier',
+      'editor.comment': 'Commenter ou décommenter les lignes',
+      'editor.indent': 'Augmenter le retrait',
+      'editor.outdent': 'Diminuer le retrait',
+      'editor.moveLine': 'Déplacer la ligne vers le haut / bas',
+      'editor.deleteLine': 'Supprimer la ligne',
+      'editor.undo': 'Annuler la dernière action',
+      'editor.redo': 'Rétablir',
+      'editor.cancel': 'Annuler la modification'
     }
   },
   findInPage: {
@@ -1698,7 +1715,8 @@ export const frOverrides = {
       deleteFailed: 'Échec de la suppression',
       title: 'Points de terminaison personnalisés',
       deleteEndpoint: 'Supprimer le point de terminaison',
-      emptyDescription: 'Ajoutez ci-dessous un point de terminaison compatible OpenAI.',
+      emptyDescription:
+        'Chaque agent a ses propres points de terminaison personnalisés. Ajoutez ci-dessous un point de terminaison compatible OpenAI.',
       emptyTitle: 'Aucun point de terminaison personnalisé',
       namePlaceholder: 'Proxy Axet',
       contextPlaceholder: 'Auto'
@@ -3626,6 +3644,7 @@ export const frOverrides = {
     importProfile: 'Importer un profil…',
     exportProfile: 'Exporter le profil…',
     imported: 'Profil importé',
+    importLeftOut: 'Non copié depuis le config.yaml partagé (à définir vous-même si besoin)',
     exported: 'Profil exporté',
     failedImport: "Échec de l'importation du profil",
     failedExport: "Échec de l'exportation du profil",
@@ -4361,6 +4380,9 @@ export const frOverrides = {
     attach: 'Attacher',
     queued: count => `${count} en file d'attente`,
     queuedPaused: count => `${count} en file d'attente — en pause`,
+    queuedOffline: count => `${count} en file d'attente — en attente de reconnexion`,
+    queueUnconfirmedNote: "A peut-être déjà été exécuté. Vérifiez la discussion avant de l'envoyer à nouveau.",
+    queueNotSentNote: "N'a pas pu être envoyé. Envoyez-le à nouveau.",
     queuedAutomatic: count => `${count} automatique${count === 1 ? '' : 's'}`,
     queueAutomaticNote: 'Automatique, ne vient pas de vous',
     attachmentOnly: 'Tour avec seulement des pièces jointes',
@@ -4897,7 +4919,7 @@ export const frOverrides = {
     library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
     agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',
     providers:
-      'Les services d’IA sur lesquels s’appuient vos agents. Connectez-vous avec un compte ou ajoutez une clé.',
+      'Les services d’IA sur lesquels s’appuie cet agent. Connectez-vous avec un compte ou ajoutez une clé.',
     toolsKeys:
       'Des clés qui permettent à vos agents d’utiliser des outils externes, comme la recherche web ou la voix.',
     mainModel: 'Le modèle avec lequel commencent les nouvelles discussions, et l’intensité de sa réflexion.',
@@ -5117,7 +5139,14 @@ export const frOverrides = {
       off: 'Désactivé',
       offDescription: "Exécuter sans invites d'approbation",
       unread: 'Inconnu',
-      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu."
+      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu.",
+      managedDescription: 'Défini par votre administrateur ou par le gestionnaire de paquets qui a installé Hermes : impossible de le modifier ici.',
+      notSaved: "Le nouveau mode n'a pas pu être enregistré dans les réglages de cet agent.",
+      yoloDescription:
+        "YOLO est activé pour cette discussion : elle s'exécute sans demande d'approbation. Tapez /yolo dans la discussion pour le désactiver. Le mode ci-dessous concerne les autres discussions de cet agent.",
+      unchangedTitle: "Mode d'approbation inchangé",
+      unchangedMessage: mode => `Le mode d'approbation reste ${mode} ; la modification demandée n'a pas été appliquée.`,
+      updateFailed: mode => `Le mode d'approbation reste ${mode}`
     },
     statusbar: {
       unknown: 'inconnu',
@@ -5296,6 +5325,8 @@ export const frOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Le shell s’est arrêté (${code ? `code de sortie ${code}` : `signal ${signal}`}). Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.`,
     addToChat: 'Ajouter à la conversation'
   },
   preview: {
@@ -5335,6 +5366,9 @@ export const frOverrides = {
     diskChangedTitle: 'Fichier modifié sur le disque',
     diskChangedBody:
       "Ce fichier a changé depuis que vous l'avez ouvert. L'écraser avec votre version, ou abandonner vos modifications et recharger ?",
+    diskChangedKeepBoth:
+      'Hermes ou un autre programme a modifié ce fichier pendant que vous le modifiiez. Les changements sont à des endroits différents : vous pouvez garder les deux.',
+    keepBoth: 'Garder les deux',
     overwrite: 'Écraser',
     discardReload: 'Abandonner et recharger',
     console: {
@@ -5457,6 +5491,8 @@ export const frOverrides = {
     },
     page: {
       copyPageUrl: "Copier l'URL de la page",
+      print: 'Imprimer en PDF…',
+      saveAs: 'Enregistrer la page sous…',
       inspectElement: "Inspecter l'élément"
     }
   },
@@ -5470,6 +5506,8 @@ export const frOverrides = {
       processingPrompt: "Traitement de l'invite",
       waitingForModel: model => `En attente de ${model}`,
       waitingForResponse: 'En attente de réponse',
+      waitingForNetwork: host =>
+        `En attente du réseau : ${host} est injoignable. Hermes reprendra tout seul dès son retour. Appuyez sur Arrêter pour mettre fin.`,
       waitingSlowModel: model => `En attente de ${model} · plus long que d’habitude`,
       waitingSlowResponse: 'Plus long que d’habitude',
       stillThinking: 'Toujours en réflexion',
@@ -5781,6 +5819,10 @@ export const frOverrides = {
       credentialsHeading: 'Identifiants'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes sur l’autre machine est trop ancien pour terminer cette connexion depuis ici. Mettez-le à jour, puis réessayez.',
+      signInNoAddress: 'La machine qui exécute Hermes n’a pas d’adresse web publique : la page de connexion ne peut pas revenir vers ce navigateur. Définissez-y webapp.public_url, ou connectez-vous depuis Hermes Desktop.',
+      signInDeclined: 'La connexion a été refusée dans le navigateur.',
+      signInTimedOut: 'La connexion n’a pas été terminée à temps.',
       installTitle: 'Ajouter des serveurs MCP',
       enableTitle: 'Activer des serveurs MCP',
       authorizeTitle: 'Autoriser des serveurs MCP',
@@ -6010,6 +6052,7 @@ export const frOverrides = {
         },
         image_generate: {
           done: 'Image générée',
+          failed: "Impossible de générer l'image",
           pending: "Génération de l'image en cours",
           pendingAction: 'Génération en cours'
         },

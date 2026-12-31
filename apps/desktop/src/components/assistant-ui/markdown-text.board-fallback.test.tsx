@@ -51,7 +51,7 @@ describe('board transcript fallback', () => {
     expect(container.textContent).not.toContain(id)
     expect(api).toHaveBeenCalledWith(
       owner,
-      expect.objectContaining({ path: `/api/plugins/hermes-genui/transcript/blocks/${id}` })
+      expect.objectContaining({ path: `/api/plugins/hermes-genui/blocks/${id}/markdown` })
     )
   })
 

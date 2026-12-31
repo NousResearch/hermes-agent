@@ -137,6 +137,8 @@ class CanonicalPendingPrompt(Result):
     # A job Hermes suggested: typing a message instead of answering dismisses the card. Absent = required.
     optional: bool | None = None
     edit: dict[str, JsonValue] | None = None
+    # Each file a multi-file edit changes: [path, text now or null, text after]. Absent when ``edit`` says it all.
+    edit_changes: list[list[str | None]] | None = None
     # A batched schedule card's jobs ({index, name, summary}); ``include`` on the answer names those kept.
     jobs: list[ApprovalJob] | None = None
     question: str | None = None
@@ -208,6 +210,9 @@ class CanonicalSnapshot(Result):
     running: bool
     # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
     turn_started_at: float | None = None
+    # The running turn's live status line (its newest ``thinking.delta``, e.g. a network wait); null when it
+    # has none, absent from an owner that predates it.
+    wait_notice: str | None = None
     authority_epoch: int
     replay_epoch: str
     last_sequence: int

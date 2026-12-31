@@ -13,6 +13,7 @@ from gateway.platforms.base import BasePlatformAdapter, cache_image_from_url
 from gateway.relay.egress import declined_send
 from gateway.session import SessionSource
 from gateway.session_ingress_media import _IMAGE_EXT, sniff_image_mime
+from hermes_cli.config import cfg_get
 
 logger = logging.getLogger("gateway.run")
 
@@ -84,6 +85,7 @@ class GatewayBackgroundMixin:
             _checkpoint_agent_kwargs, _current_max_iterations, _load_gateway_config,
             _platform_config_key, _sanitize_gateway_final_response,
         )
+        from gateway.session_policy import policy_for_source
         from run_agent import AIAgent
         media_urls = media_urls or []
         media_types = media_types or []
@@ -103,6 +105,9 @@ class GatewayBackgroundMixin:
                 await adapter.send(source.chat_id, t("gateway.background.no_credentials"), metadata=_thread_metadata)
                 return
 
+            policy = policy_for_source(self, source)
+            # A chat started with --ignore-rules keeps saved memory out of its /bg runs too.
+            hide_memory = bool(policy and policy.ignore_rules)
             platform_key = _platform_config_key(source.platform)
             enabled_toolsets, disabled_toolsets = self._resolve_turn_toolsets(user_config, source, platform_key)
             pr = self._provider_routing
@@ -147,8 +152,10 @@ class GatewayBackgroundMixin:
                     provider_sort=pr.get("sort"),
                     provider_require_parameters=pr.get("require_parameters", False),
                     provider_data_collection=pr.get("data_collection"),
+                    openrouter_min_coding_score=cfg_get(user_config, "openrouter", "min_coding_score"),
                     session_id=task_id,
                     platform=platform_key, side_agent=True,
+                    skip_memory=hide_memory, skip_memory_prompt=hide_memory,
                     **{k: getattr(source, k) for k in (
                         "user_id", "user_id_alt", "user_name", "chat_id", "chat_name", "chat_type", "thread_id",
                     )},

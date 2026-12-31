@@ -17,6 +17,7 @@ import pytest
 from agent.memory_context import build_memory_context_block
 from agent.transports.codex import ResponsesApiTransport
 from agent.memory_manager import MemoryManager
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from tests.agent.test_memory_recall_visibility import (
     _BLOCK, _manager, _ScriptedProvider, _send, _Status,
 )
@@ -134,24 +135,29 @@ def test_a_fence_quoted_in_the_current_ask_makes_the_older_copy_stale(caplog):
     _, history, _ = _send([], "router-7 drops", CH36)
     with caplog.at_level(logging.INFO):
         sent, transcript, wire = _send(history, QUOTED_149, CH36)
-    assert _BLOCK.findall(wire[-1]["content"]) == [CH149, CH36]  # the genuine recall is the last word
+    # the paste goes out marked as quoted and still outdates the older copy: the genuine recall is the last word
+    assert wire[-1]["content"].startswith(relabel_imitated_memory_block(QUOTED_149))
+    assert _BLOCK.findall(wire[-1]["content"]) == [CH36]
     assert sent.endswith(CH36) and "already_visible" not in caplog.text
     # Reloaded and asked again with nothing quoted: the genuine 36 is now newest and stays out.
     assert _send(transcript, "and now?", CH36)[0] == ""
 
 
 @pytest.mark.parametrize(("ask", "blocks"), [
-    ("Is this old log still correct?\n" + build_memory_context_block(CH36), [CH36]),  # the quote alone: nothing added
+    ("Is this old log still correct?\n" + build_memory_context_block(CH36), []),  # the marked quote alone: nothing added
     ("is 36 still right?", []),                                                      # plain ask
 ])
 def test_a_matching_or_absent_quote_keeps_the_genuine_dedup(ask, blocks):
     _, history, _ = _send([], "router-7 drops", CH36)
-    assert _BLOCK.findall(_send(history, ask, CH36)[2][-1]["content"]) == blocks
+    sent = _send(history, ask, CH36)[2][-1]["content"]
+    assert _BLOCK.findall(sent) == blocks and sent == relabel_imitated_memory_block(ask)
 
 
 def test_a_quote_in_the_current_ask_never_counts_as_recall_the_model_has():
     quoted_36 = "look:\n" + build_memory_context_block(CH36)
-    assert _BLOCK.findall(_send([], quoted_36, CH36)[2][-1]["content"]) == [CH36, CH36]  # the quote, then the recall
+    sent = _send([], quoted_36, CH36)[2][-1]["content"]
+    assert _BLOCK.findall(sent) == [CH36]  # the recall, after the marked quote
+    assert sent.startswith(relabel_imitated_memory_block(quoted_36) + "\n\n")
 
 
 def test_the_current_row_view_copies_no_text_and_drops_the_provenance():

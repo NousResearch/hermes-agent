@@ -19,7 +19,7 @@ from agent.reasoning_effort import bare_gemini_model_id, gemini_thinking_config
 
 _ROOT = Path(__file__).resolve().parents[2]
 _NATIVE = "https://generativelanguage.googleapis.com/v1beta"
-_MODELS = ("gemini-4-neon", "gemini-4-argon", "gemini-3.6-flash", "gemini-3-pro-preview", "gemini-2.5-pro", "gemma-4-27b-it")
+_MODELS = ("gemini-4-neon", "gemini-4-argon", "gemini-3.6-flash", "gemini-3-pro-preview", "gemini-2.5-pro", "gemma-3-27b-it")
 _CONFIGS = (
     None,
     {"enabled": False},
@@ -75,7 +75,7 @@ def test_prefixed_id_maps_like_the_id_the_native_client_sends(prefix, model, rea
         ("gemini-4-argon", {"enabled": True, "effort": "xhigh"}, {"includeThoughts": True, "thinkingLevel": "high"}),
         ("gemini-4-neon", None, None),
         (None, {"enabled": True, "effort": "high"}, None),
-        ("gemma-4-27b-it", {"enabled": True, "effort": "high"}, None),
+        ("gemma-3-27b-it", {"enabled": True, "effort": "high"}, None),
     ],
 )
 def test_published_gemini_thinking_config(model, reasoning_config, expected):

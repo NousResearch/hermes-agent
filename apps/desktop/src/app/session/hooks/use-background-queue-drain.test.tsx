@@ -115,7 +115,10 @@ describe('useBackgroundQueueDrain', () => {
     expect(submitText).toHaveBeenCalledTimes(1)
     expect(submitText).toHaveBeenCalledWith('first\n\nsecond', {
       attachments: [doc],
+      automatic: true,
       fromQueue: true,
+      onNotTaken: expect.any(Function),
+      onResendUnsafe: expect.any(Function),
       sessionId: 'rt-session-a',
       storedSessionId: 'stored-session-a',
       submission_id: expect.stringMatching(new RegExp(`^${first.id}\\+1\\.`))
@@ -197,7 +200,10 @@ describe('useBackgroundQueueDrain', () => {
       expect(submitText).toHaveBeenCalledWith('```terminal\nselection A\n```\n\nlook at', {
         attachments: [],
         displayText: 'look at @terminal:`zsh:23-58`',
+        automatic: true,
         fromQueue: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         submission_id: expect.any(String),
         sessionId: 'rt-session-a',
         storedSessionId: 'stored-session-a'
@@ -345,7 +351,10 @@ describe('useBackgroundQueueDrain', () => {
         submission_id: entry.id,
         attachments: [],
         displayKind: 'hidden',
+        automatic: true,
         fromQueue: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         sessionId: 'rt-session-a',
         storedSessionId: 'stored-session-a'
       })
@@ -366,7 +375,10 @@ describe('useBackgroundQueueDrain', () => {
       expect(submitText).toHaveBeenCalledWith('resume then send', {
         submission_id: entry.id,
         attachments: [],
+        automatic: true,
         fromQueue: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         sessionId: null,
         storedSessionId: 'stored-session-a'
       })
@@ -419,7 +431,10 @@ describe('useBackgroundQueueDrain', () => {
     await waitFor(() => {
       expect(submitText).toHaveBeenCalledWith('send after load', {
         attachments: [],
+        automatic: true,
         fromQueue: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         sessionId: 'rt-session-a',
         storedSessionId: 'stored-session-a',
         submission_id: queuedId
@@ -645,7 +660,10 @@ describe('useBackgroundQueueDrain', () => {
     expect(submitText).toHaveBeenCalledWith('follow-up during pending create', {
       submission_id: entry.id,
       attachments: [],
+      automatic: true,
       fromQueue: true,
+      onNotTaken: expect.any(Function),
+      onResendUnsafe: expect.any(Function),
       sessionId: 'rt-new-chat',
       storedSessionId: 'stored-new-chat'
     })

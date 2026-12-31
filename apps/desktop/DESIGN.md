@@ -199,7 +199,8 @@ Auxiliary-model deep links reveal enclosing Advanced disclosures before
 focusing the target or consuming the link. Activating a settings owner preserves
 the requested page rather than redirecting to a new chat.
 Navigation and editor bodies scroll independently; changing section/subpage resets
-only the editor scroll. Instructions use a 322px card including the Save footer.
+only the editor scroll. The Instructions card, Save footer included, fills the height left on its
+page and never drops below 322px; long text scrolls inside it.
 Classic dispatch preserves the same semantic destination and owner. Retained
 instruction revisions and config draft/baseline/save queues live above the
 presentation branch, not in duplicate hidden editors; a pending save cannot erase
@@ -1590,7 +1591,8 @@ language in the redesign only while it pitches or installs an update (E2 18677:2
 notes (or changelog) as numbered rows, Update now and Maybe later, the release notes link; while
 installing, each updater stage reached as a row, done or under way, over the real progress. A Windows
 app update stops once to list the running work that will keep Hermes closed (`$updateRunningWork`) in the
-same notice a backend update uses, in both looks. Every other view of the dialog is classic's.
+same notice a backend update uses, in both looks. In a window too short for the pitch the body scrolls
+under the pinned actions, and that notice is scrolled into view, since the next press confirms. Every other view of the dialog is classic's.
 
 The **first-time splash** ("Welcome to Hermes", Figma "Prod - Desktop" › Onboarding 18695:17147) is
 the second splash, for a new install (the verdict the rename splash records as `not_applicable`). It

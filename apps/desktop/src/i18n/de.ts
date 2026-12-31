@@ -542,6 +542,7 @@ export const deOverrides = {
       microphoneStartFailed: 'Mikrofonaufnahme konnte nicht gestartet werden.',
       microphoneUnsupported: 'Diese Laufzeitumgebung unterstützt keine Mikrofonaufnahme.',
       noMicrophone: 'Es wurde kein Mikrofon gefunden.',
+      chosenMicrophoneMissing: name => `„${name}“ ist nicht angeschlossen. Dein Standardmikrofon wird verwendet.`,
       noSpeechDetected: 'Keine Sprache erkannt',
       playbackFailed: 'Sprachwiedergabe fehlgeschlagen',
       ackCode: 'Ich bin dran.',
@@ -550,6 +551,7 @@ export const deOverrides = {
       ackWeb: 'Ich sehe gleich nach.',
       promptApproval: what => `Hermes möchte ${what}. Soll es weitermachen? Sag ja oder nein.`,
       promptChoices: list => `Deine Optionen: ${list}.`,
+      promptNotChosen: 'Ich habe nichts ausgewählt.',
       fullAnswerInChat: 'Die vollständige Antwort steht im Chat.',
       progressCode: 'Ich bin noch dran und gehe die Details durch.',
       progressCodeLater: 'Ich arbeite noch und setze alles zusammen.',
@@ -667,7 +669,8 @@ export const deOverrides = {
       profiles: 'Profile',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'Ansicht'
+      view: 'Ansicht',
+      editor: 'Dateieditor (feste Tasten)'
     },
     actions: {
       'keybinds.openPanel': 'Tastaturkürzel öffnen',
@@ -734,6 +737,7 @@ export const deOverrides = {
       'view.findInPage': 'Auf Seite suchen',
       'view.findNext': 'Nächsten Treffer suchen',
       'view.findPrevious': 'Vorherigen Treffer suchen',
+      'view.editPreview': 'Datei in der Vorschau bearbeiten',
       'view.tabSlot.1': 'Zu Tab 1 wechseln',
       'view.tabSlot.2': 'Zu Tab 2 wechseln',
       'view.tabSlot.3': 'Zu Tab 3 wechseln',
@@ -777,7 +781,20 @@ export const deOverrides = {
       'composer.slash': 'Slash-Befehlspalette',
       'composer.help': 'Schnellhilfe',
       'composer.history': 'Popover / Verlauf durchblättern',
-      'composer.cancel': 'Popover schließen · Lauf abbrechen'
+      'composer.cancel': 'Popover schließen · Lauf abbrechen',
+      'browser.reload': 'Browser-Seite: neu laden',
+      'browser.hardReload': 'Browser-Seite: ohne Cache neu laden',
+      'browser.address': 'Browser-Seite: zum Adressfeld',
+      'browser.print': 'Browser-Seite: als PDF drucken',
+      'editor.save': 'Datei speichern',
+      'editor.comment': 'Zeilen ein-/auskommentieren',
+      'editor.indent': 'Zeilen einrücken',
+      'editor.outdent': 'Zeilen ausrücken',
+      'editor.moveLine': 'Zeile nach oben / unten verschieben',
+      'editor.deleteLine': 'Zeile löschen',
+      'editor.undo': 'Rückgängig',
+      'editor.redo': 'Wiederholen',
+      'editor.cancel': 'Bearbeitung abbrechen'
     }
   },
   findInPage: {
@@ -1689,7 +1706,8 @@ export const deOverrides = {
       deleteFailed: 'Löschen fehlgeschlagen',
       title: 'Eigene Endpunkte',
       deleteEndpoint: 'Endpunkt löschen',
-      emptyDescription: 'Fügen Sie unten einen OpenAI-kompatiblen Endpunkt hinzu.',
+      emptyDescription:
+        'Jeder Agent hat eigene benutzerdefinierte Endpunkte. Fügen Sie unten einen OpenAI-kompatiblen Endpunkt hinzu.',
       emptyTitle: 'Keine eigenen Endpunkte',
       namePlaceholder: 'Axet Proxy',
       contextPlaceholder: 'Automatisch'
@@ -3622,6 +3640,7 @@ export const deOverrides = {
     importProfile: 'Profil importieren…',
     exportProfile: 'Profil exportieren…',
     imported: 'Profil importiert',
+    importLeftOut: 'Nicht aus der geteilten config.yaml übernommen (bei Bedarf selbst setzen)',
     exported: 'Profil exportiert',
     failedImport: 'Profil konnte nicht importiert werden',
     failedExport: 'Profil konnte nicht exportiert werden',
@@ -4354,6 +4373,9 @@ export const deOverrides = {
     attach: 'Anhängen',
     queued: count => `${count} eingereiht`,
     queuedPaused: count => `${count} eingereiht — pausiert`,
+    queuedOffline: count => `${count} eingereiht — wartet auf Verbindung`,
+    queueUnconfirmedNote: 'Wurde möglicherweise schon ausgeführt. Prüfen Sie den Chat, bevor Sie sie erneut senden.',
+    queueNotSentNote: 'Konnte nicht gesendet werden. Senden Sie sie erneut.',
     queuedAutomatic: count => `${count} automatisch`,
     queueAutomaticNote: 'Automatisch, nicht von dir',
     attachmentOnly: 'Nur-Anhang-Turn',
@@ -4890,7 +4912,7 @@ export const deOverrides = {
     library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
     agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
     providers:
-      'Die KI-Dienste, auf denen deine Agenten laufen. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
+      'Die KI-Dienste, auf denen dieser Agent läuft. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
     toolsKeys: 'Schlüssel, mit denen deine Agenten externe Werkzeuge wie Websuche oder Sprache nutzen können.',
     mainModel: 'Das Modell, mit dem neue Chats starten, und wie gründlich es nachdenkt.',
     behavior: 'Wie deine Agenten mit dir sprechen und was sie in einem Chat anzeigen.',
@@ -5109,7 +5131,14 @@ export const deOverrides = {
       off: 'Aus',
       offDescription: 'Ohne Genehmigungs-Abfragen ausführen',
       unread: 'Unbekannt',
-      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.'
+      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.',
+      managedDescription: 'Von deinem Administrator oder dem Paketmanager festgelegt, der Hermes installiert hat, und kann hier nicht geändert werden.',
+      notSaved: 'Der neue Modus konnte nicht in den Einstellungen dieses Agenten gespeichert werden.',
+      yoloDescription:
+        'YOLO ist für diesen Chat an, er läuft also ohne Genehmigungsabfragen. Gib /yolo im Chat ein, um es auszuschalten. Der Modus unten gilt für die anderen Chats dieses Agenten.',
+      unchangedTitle: 'Genehmigungsmodus unverändert',
+      unchangedMessage: mode => `Der Genehmigungsmodus bleibt ${mode}; die angeforderte Änderung wurde nicht übernommen.`,
+      updateFailed: mode => `Der Genehmigungsmodus bleibt ${mode}`
     },
     statusbar: {
       unknown: 'unbekannt',
@@ -5287,6 +5316,8 @@ export const deOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell beendet (${code ? `Exit-Code ${code}` : `Signal ${signal}`}). Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.`,
     addToChat: 'Zum Chat hinzufügen'
   },
   preview: {
@@ -5327,6 +5358,9 @@ export const deOverrides = {
     diskChangedTitle: 'Datei auf der Festplatte geändert',
     diskChangedBody:
       'Diese Datei wurde geändert, seit Sie sie geöffnet haben. Mit Ihrer Version überschreiben oder Ihre Änderungen verwerfen und neu laden?',
+    diskChangedKeepBoth:
+      'Hermes oder ein anderes Programm hat diese Datei geändert, während Sie sie bearbeitet haben. Die Änderungen liegen an verschiedenen Stellen, daher können beide behalten werden.',
+    keepBoth: 'Beide behalten',
     overwrite: 'Überschreiben',
     discardReload: 'Verwerfen & neu laden',
     console: {
@@ -5446,6 +5480,8 @@ export const deOverrides = {
     },
     page: {
       copyPageUrl: 'Seiten-URL kopieren',
+      print: 'Als PDF drucken…',
+      saveAs: 'Seite speichern unter…',
       inspectElement: 'Element untersuchen'
     }
   },
@@ -5459,6 +5495,8 @@ export const deOverrides = {
       processingPrompt: 'Verarbeite Prompt',
       waitingForModel: model => `Warte auf ${model}`,
       waitingForResponse: 'Warte auf Antwort',
+      waitingForNetwork: host =>
+        `Warte auf Netzwerk: ${host} ist nicht erreichbar. Hermes macht von selbst weiter, sobald es wieder da ist. Zum Beenden auf Stopp klicken.`,
       waitingSlowModel: model => `Warte auf ${model} · dauert länger als üblich`,
       waitingSlowResponse: 'Dauert länger als üblich',
       stillThinking: 'Denkt weiter nach',
@@ -5774,6 +5812,10 @@ export const deOverrides = {
       credentialsHeading: 'Zugangsdaten'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes auf dem anderen Rechner ist zu alt, um diese Anmeldung von hier abzuschließen. Aktualisiere es und versuche es erneut.',
+      signInNoAddress: 'Der Rechner, auf dem Hermes läuft, hat keine öffentliche Webadresse, daher kann die Anmeldeseite nicht zu diesem Browser zurückkehren. Setze dort webapp.public_url oder melde dich in Hermes Desktop an.',
+      signInDeclined: 'Die Anmeldung wurde im Browser abgelehnt.',
+      signInTimedOut: 'Die Anmeldung wurde nicht rechtzeitig abgeschlossen.',
       installTitle: 'MCP-Server hinzufügen',
       enableTitle: 'MCP-Server aktivieren',
       authorizeTitle: 'MCP-Server autorisieren',
@@ -6003,6 +6045,7 @@ export const deOverrides = {
         },
         image_generate: {
           done: 'Bild generiert',
+          failed: 'Bild konnte nicht erzeugt werden',
           pending: 'Generiert Bild',
           pendingAction: 'Generiert'
         },

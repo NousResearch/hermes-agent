@@ -31,6 +31,7 @@ import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import { screenBotOwnFirst } from '@/plugins/hermes-bots/screen-portal'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
+import { $agentChatPages, agentChatPage } from '@/store/agent-chat-pages'
 import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction } from '@/store/desktop-metrics'
@@ -687,6 +688,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const { agents, sessionsByAgent, owner } = props.agents
   const truncated = useStore($sessionProfilesTruncated)
   const usage = useStore($sessionProfilesUsage)
+  const pages = useStore($agentChatPages)
   const machineOrder = useStore($portalMachineOrder)
   const query = props.query.trim().toLowerCase()
   const chatsOf = (agent: SimplifiedAgent) => sessionsByAgent.get(agentKey(agent)) ?? NO_CHATS
@@ -722,7 +724,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     }
   }, [armedMachine])
 
-  // The page flags and counts are keyed by profile alone and come from the machine the list was read
+  // The page flags and usage counts are keyed by profile alone and come from the machine the list was read
   // from: they say nothing about a same-named profile on another machine.
   const chatCountOf = (agent: SimplifiedAgent) => {
     // While a search or filter narrows the list, the card states what matched — never the backend's
@@ -737,7 +739,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     return agentChatCount(
       storedChatsOf(agent).length,
       listed && Boolean(truncated[profile]),
-      listed ? usage[profile]?.sessions : undefined
+      agentChatPage(pages, agentOwner(agent), owner)?.total ?? (listed ? usage[profile]?.sessions : undefined)
     )
   }
 

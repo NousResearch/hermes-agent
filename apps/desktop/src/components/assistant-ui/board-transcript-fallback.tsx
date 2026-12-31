@@ -68,7 +68,7 @@ export function BoardTranscriptFallback({ id, streaming }: BoardFallbackProps) {
     let current = true
     void hermesApiAs<unknown>(
       { connectionId: ownerConnection, profile: ownerProfile },
-      { path: `/api/plugins/hermes-genui/transcript/blocks/${id}`, timeoutMs: 5000 }
+      { path: `/api/plugins/hermes-genui/blocks/${id}/markdown`, timeoutMs: 5000 }
     )
       .then(data => {
         if (current && data && typeof data === 'object' && 'markdown' in data && typeof data.markdown === 'string') {

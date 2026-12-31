@@ -15,7 +15,7 @@ from persistence.authority.bindings import SessionBinding
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
-from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, local_policy_target_expr
+from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from session_rules.legacy_local import not_client_labels
 from session_rules.local_create import refused_retry_detail, same_create_retry
 
@@ -229,12 +229,17 @@ def local_receipt_ids(holder):
             _BOOT_RECEIPTS_SQL, (start, CLOSE_PREFIX, start))]
 
 
-def end_idle_local_session(holder, *, epoch, session_id, target_id, reason):
+def end_idle_local_session(holder, *, epoch, session_id, target_id, reason, require_current_target=False):
     """Stamp ``ended_at`` on *target_id* only while the logical *session_id*'s FIFO is idle.
 
     The idle check and the stamp share one owner write txn, so an admission committed first keeps
-    the row open; one committed after is reopened by the drain (``reopen_local_session``)."""
+    the row open; one committed after is reopened by the drain (``reopen_local_session``).
+    ``require_current_target`` also demands that the receipt still name *target_id*: a sweep that read
+    the target before its first write must not stamp a conversation a hand-off moved or retired since."""
     from ..conversation._store.sessions import _end_and_bump
+    stale = (' AND EXISTS (SELECT 1 FROM state_meta INDEXED BY idx_state_meta_local_policy_target'
+             f' WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL} AND key=? AND {local_policy_target_expr()}=?)'
+             if require_current_target else '')
     def write(conn):
         _epoch(conn, epoch)
         if conn.execute("SELECT 1 FROM session_admissions WHERE target_session_id=? AND status IN ('queued','started','unknown')",
@@ -243,8 +248,11 @@ def end_idle_local_session(holder, *, epoch, session_id, target_id, reason):
         if conn.execute("SELECT 1 FROM worker_executions WHERE session_id IN (?,?) AND status IN ('registered','running','unknown')",
                         (session_id, target_id)).fetchone():
             return 0
-        return _end_and_bump(holder, conn, 'UPDATE sessions SET ended_at=?, end_reason=? WHERE id=? AND ended_at IS NULL',
-                             (time.time(), reason, target_id), target_id, reason)
+        sql, params = 'UPDATE sessions SET ended_at=?, end_reason=? WHERE id=? AND ended_at IS NULL', (time.time(), reason, target_id)
+        if stale:
+            sql += stale
+            params += (POLICY_PREFIX + session_id, target_id)
+        return _end_and_bump(holder, conn, sql, params, target_id, reason)
     return holder._execute_write(write)
 
 

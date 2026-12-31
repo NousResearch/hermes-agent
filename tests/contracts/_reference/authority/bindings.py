@@ -314,7 +314,8 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             meta[RECEIPT_PREFIX + sid] = receipt
         return ReservedBinding(binding=_to_binding(receipt), created=True)
 
-    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
+    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str,
+                 require_current_target: bool = False) -> int:
         from ..conversation.transcript_store import advance_conversation_generation
 
         state = self._state()
@@ -323,6 +324,8 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         if any(row.get("target_session_id") == session_id and row["status"] in ("queued", "started", "unknown") for row in authority["admissions"].values()):
             return 0
         if any(row.get("session_id") in (session_id, target_id) and row["status"] in ("registered", "running", "unknown") for row in authority["workers"].values()):
+            return 0
+        if require_current_target and _policy_target(authority["meta"].get(RECEIPT_PREFIX + str(session_id))) != target_id:
             return 0
         row = self._committed()[1].get(str(target_id))
         if row is None or row["ended_at"] is not None:

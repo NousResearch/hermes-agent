@@ -34,7 +34,8 @@ def end_idle_acp_session(authority, session_id, *, target_id=None):
         if receipt is not None:
             target_id = receipt.entry['session_id']
         return bool(store.bindings.end_idle(epoch=authority.epoch, session_id=session_id,
-                                            target_id=target_id, reason=ACP_END_REASON))
+                                            target_id=target_id, reason=ACP_END_REASON,
+                                            require_current_target=True))
     except (AuthorityRefusal, KeyError, TypeError):
         logging.getLogger(__name__).warning('ACP session %s not ended', session_id, exc_info=True)
         return False

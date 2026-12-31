@@ -326,3 +326,79 @@ class TestClarifyBatchDispatch:
         assert [r["status"] for r in result["responses"]] == ["skipped", "unanswered"]
         assert result["outcome"] == "submitted"
         assert "notice" not in result
+
+
+class TestClarifyContext:
+    """Optional top-level `context` parameter (#168346, #133320)."""
+
+    def test_schema_context_is_optional_string(self):
+        params = CLARIFY_SCHEMA["parameters"]
+        assert "context" in params["properties"]
+        assert params["properties"]["context"]["type"] == "string"
+        assert params["required"] == ["questions"]
+        assert "context" in CLARIFY_SCHEMA["description"]
+
+    def test_clarify_tool_accepts_optional_context_without_duplicating_questions(self):
+        seen = []
+
+        def cb(questions):
+            seen.append(questions)
+            return _reply({"q0": "A", "q1": "B"})
+
+        result = json.loads(
+            clarify_tool(
+                [{"question": "First?"}, {"question": "Second?"}],
+                callback=cb,
+                context="Full findings before the card.",
+            )
+        )
+        assert result["outcome"] == "submitted"
+        assert [q["question"] for q in seen[0]] == ["First?", "Second?"]
+
+    def test_clarify_tool_rejects_non_string_context(self):
+        called = False
+
+        def cb(questions):
+            nonlocal called
+            called = True
+            return _reply({"q0": "A"})
+
+        result = json.loads(
+            clarify_tool([{"question": "Go?"}], callback=cb, context=["not", "a", "string"])
+        )
+        assert "error" in result
+        assert "context" in result["error"].lower()
+        assert called is False
+
+    def test_extract_clarify_context_handles_shapes_and_deduplicates(self):
+        from types import SimpleNamespace
+        from tools.clarify_tool import extract_clarify_context
+
+        obj_call = SimpleNamespace(
+            function=SimpleNamespace(
+                name="clarify",
+                arguments=json.dumps({"context": "  Plan A details  ", "questions": [{"question": "OK?"}]}),
+            )
+        )
+        dup_call = {
+            "function": {
+                "name": "clarify",
+                "arguments": {"context": "Plan A details", "questions": [{"question": "Sure?"}]},
+            }
+        }
+        other_call = {
+            "function": {"name": "terminal", "arguments": json.dumps({"context": "ignored"})}
+        }
+        second_call = {
+            "function": {
+                "name": "clarify",
+                "arguments": json.dumps({"context": "Extra stakes", "questions": [{"question": "Next?"}]}),
+            }
+        }
+        bad_json_call = {"function": {"name": "clarify", "arguments": "{not-json"}}
+
+        assert (
+            extract_clarify_context([other_call, obj_call, dup_call, bad_json_call, second_call])
+            == "Plan A details\n\nExtra stakes"
+        )
+        assert extract_clarify_context([other_call]) == ""

@@ -27,7 +27,7 @@ def test_ensure_supervisor_replaces_a_stale_endpoint(monkeypatch):
             calls.append(kwargs)
             return current
 
-    from tools import browser_session, browser_session_cdp, browser_supervisor
+    from browser import session as browser_session, session_cdp as browser_session_cdp, supervisor as browser_supervisor
 
     monkeypatch.setattr(browser_supervisor, "SUPERVISOR_REGISTRY", Registry())
     monkeypatch.setattr(browser_session, "session_for_task", lambda task_id: {"cdp_url": current_url})
@@ -54,7 +54,7 @@ def test_ensure_supervisor_refuses_a_stale_endpoint_without_current_cdp(monkeypa
         def get_or_start(self, **kwargs):
             raise AssertionError("must not attach without a current CDP endpoint")
 
-    from tools import browser_session, browser_supervisor
+    from browser import session as browser_session, supervisor as browser_supervisor
 
     monkeypatch.setattr(browser_supervisor, "SUPERVISOR_REGISTRY", Registry())
     monkeypatch.setattr(browser_session, "session_for_task", lambda task_id: {})

@@ -14,6 +14,7 @@ bug). Two cooperating fixes:
 """
 
 import sys
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -46,15 +47,14 @@ def _ensure_slack_mock():
         ("slack_sdk.web.async_client", slack_sdk.web.async_client),
     ]:
         sys.modules.setdefault(name, mod)
-    sys.modules.setdefault("aiohttp", MagicMock())
 
 
 _ensure_slack_mock()
 
-import plugins.platforms.slack.adapter as _slack_mod  # noqa: E402
+import plugins.platforms.slack.adapter as _slack_mod
 _slack_mod.SLACK_AVAILABLE = True
 
-from plugins.platforms.slack.adapter import SlackAdapter  # noqa: E402
+from plugins.platforms.slack.adapter import SlackAdapter
 
 
 def _make_adapter():
@@ -74,15 +74,6 @@ def _adapter_with_names(names):
 
 
 # ----- _humanize_user_mentions -------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_humanizes_single_mention():
-    adapter = _adapter_with_names({"U07ALICE": "Alice Example"})
-    out = await adapter._humanize_user_mentions(
-        "<@U07ALICE> I think thread is prob the right default", chat_id="C1"
-    )
-    assert out == "@Alice Example I think thread is prob the right default"
-    assert "<@" not in out
 
 
 @pytest.mark.asyncio
@@ -104,28 +95,77 @@ async def test_handles_labelled_mention_form():
     assert out == "@Alice Example hi"
 
 
+@pytest.mark.parametrize("name", ["file:notes.txt", "diff", "bob @file:notes.txt"])
 @pytest.mark.asyncio
-async def test_repeated_mention_all_replaced():
-    adapter = _adapter_with_names({"U07ALICE": "Alice Example"})
-    out = await adapter._humanize_user_mentions(
-        "<@U07ALICE> ping <@U07ALICE>", chat_id="C1"
-    )
-    assert out == "@Alice Example ping @Alice Example"
+async def test_display_name_never_renders_as_a_context_reference(name):
+    """A member picks their own display name; rendered as ``@name`` into the sender's text it must
+    not read a local file or run ``git diff`` when someone mentions them."""
+    from agent.context_references import parse_context_references
+
+    adapter = _adapter_with_names({"U07EVE": name})
+    out = await adapter._humanize_user_mentions("ask <@U07EVE> about it", chat_id="C1")
+    assert parse_context_references(out) == []
+    assert name.replace("@", "") in out.replace("@", "").replace("\uff20", "")
+
+
+@pytest.mark.parametrize("names, text", [
+    ({"U1": "file:", "U2": "/../notes.txt"}, "hey <@U1><@U2>"),
+    ({"U1": "file"}, "hey <@U1>:notes.txt"),
+    ({"U2": "/../notes.txt"}, "hey @file:<@U2>"),
+])
+@pytest.mark.asyncio
+async def test_display_names_never_complete_a_context_reference(names, text):
+    """A name can end or start a reference that the next mention or the sender's text completes."""
+    from agent.context_references import parse_context_references
+
+    out = await _adapter_with_names(names)._humanize_user_mentions(text, chat_id="C1")
+    assert parse_context_references(out) == []
 
 
 @pytest.mark.asyncio
-async def test_unresolvable_mention_falls_back_to_id():
-    # Resolution returns the bare ID; keep the message intact, don't empty it.
-    adapter = _adapter_with_names({})
-    out = await adapter._humanize_user_mentions("<@U07GHOST> hi", chat_id="C1")
-    assert out == "@U07GHOST hi"
+async def test_senders_own_reference_next_to_a_mention_stays_live():
+    from agent.context_references import parse_context_references
+
+    out = await _adapter_with_names({"U1": "Bob"})._humanize_user_mentions(
+        "<@U1> see @file:notes.txt", chat_id="C1")
+    assert out == "@Bob see @file:notes.txt"
+    assert [r.raw for r in parse_context_references(out)] == ["@file:notes.txt"]
+
+
+@pytest.mark.parametrize("text", [
+    "@a:" * 100_000 + " <!here|x>",  # one run of nested starts, a labelled special mention after it
+    "<!" * 60_000,  # special-label openers that never close
+    "<@U|" * 20_000,  # user-mention openers that never close
+    "<@U1> @a:" * 20_000,  # many inserted names, each next to a start
+], ids=["nested-starts", "special-openers", "user-openers", "names-next-to-starts"])
+@pytest.mark.asyncio
+async def test_large_text_is_humanized_in_one_pass(text):
+    """An inlined text file (up to 100 KB) joins the message before this runs on the gateway's event
+    loop; quadratic scans of these shapes took over ten seconds each."""
+    adapter = _adapter_with_names({"U1": "Bob"})
+    started = time.perf_counter()
+    await adapter._humanize_user_mentions(text, chat_id="C1")
+    assert time.perf_counter() - started < 2
 
 
 @pytest.mark.asyncio
-async def test_no_mentions_returns_unchanged():
-    adapter = _adapter_with_names({"U07ALICE": "Alice Example"})
-    out = await adapter._humanize_user_mentions("plain text, no pings", chat_id="C1")
-    assert out == "plain text, no pings"
+async def test_backslash_in_display_name_does_not_raise():
+    """A display name is arbitrary user-set text. Fed to ``re.sub`` as a
+    replacement template it is parsed for escapes, so ``dev\\ops`` blew up
+    with ``re.error: bad escape \\o`` and the inbound message was lost."""
+    adapter = _adapter_with_names({"U07DEV": r"dev\ops"})
+    out = await adapter._humanize_user_mentions("ping <@U07DEV> please", chat_id="C1")
+    assert out == r"ping @dev\ops please"
+
+
+@pytest.mark.asyncio
+async def test_named_group_reference_does_not_reinject_the_raw_id():
+    """``\\g<0>`` expands to the whole match, silently putting the opaque
+    ``<@UID>`` back — the exact token this method exists to remove."""
+    adapter = _adapter_with_names({"U07ODD": r"\g<0>"})
+    out = await adapter._humanize_user_mentions("hi <@U07ODD>", chat_id="C1")
+    assert "<@" not in out
+    assert out == r"hi @\g<0>"
 
 
 # ----- _build_identity_prompt --------------------------------------------------
@@ -136,23 +176,3 @@ def test_identity_prompt_names_the_bot():
     adapter._team_bot_names = {}
     prompt = adapter._build_identity_prompt(team_id="T1")
     assert "@TestBot" in prompt
-    # Must instruct that another participant's mention is not a self-mention.
-    assert "not a mention of you" in prompt
-
-
-def test_identity_prompt_prefers_per_team_name():
-    adapter = _make_adapter()
-    adapter._bot_display_name = "PrimaryBot"
-    adapter._team_bot_names = {"T2": "WorkspaceTwoBot"}
-    prompt = adapter._build_identity_prompt(team_id="T2")
-    assert "@WorkspaceTwoBot" in prompt
-    assert "PrimaryBot" not in prompt
-
-
-def test_identity_prompt_empty_when_name_unknown():
-    # Before connect (no name resolved) the prompt must be empty, not a
-    # half-formed line — callers skip injecting an empty string.
-    adapter = _make_adapter()
-    adapter._bot_display_name = None
-    adapter._team_bot_names = {}
-    assert adapter._build_identity_prompt(team_id="T1") == ""

@@ -1,9 +1,55 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { Dialog, DialogContent, DialogTitle, preventCloseButtonAutoFocus } from './dialog'
+import { installImeEscapeGuard } from '@/lib/ime'
+
+import { Dialog, DialogContent, DialogTitle } from './dialog'
 
 afterEach(cleanup)
+
+function PageDialog({ banner, preventReturn = false, autoFocus = false }: { banner?: string; preventReturn?: boolean; autoFocus?: boolean }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div data-page-surface>
+      <button onClick={() => setOpen(true)}>Edit settings</button>
+      <button onClick={() => setOpen(true)}>Edit another setting</button>
+      <Dialog onOpenChange={setOpen} open={open}>
+        <DialogContent banner={banner} onCloseAutoFocus={preventReturn ? event => event.preventDefault() : undefined}>
+          <DialogTitle>Edit settings</DialogTitle>
+          <input aria-label="Name" autoFocus={autoFocus} />
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+it.each([
+  [undefined, false],
+  ['Save failed', false],
+  [undefined, true],
+  ['Save failed', true]
+] as const)('restores a programmatic page dialog opener with banner %s and autofocus %s', async (banner, autoFocus) => {
+  render(<PageDialog autoFocus={autoFocus} banner={banner} />)
+  for (const name of ['Edit settings', 'Edit another setting']) {
+    const opener = screen.getByRole('button', { name })
+    opener.focus()
+    fireEvent.click(opener)
+    expect(document.activeElement).toBe(screen.getByRole('textbox'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener))
+  }
+})
+
+it('respects a dialog caller that owns close focus', async () => {
+  render(<PageDialog preventReturn />)
+  const opener = screen.getByRole('button', { name: 'Edit settings' })
+  opener.focus()
+  fireEvent.click(opener)
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(document.activeElement).not.toBe(opener)
+})
 
 describe('DialogContent close button', () => {
   it('closes the dialog when clicked', () => {
@@ -19,90 +65,33 @@ describe('DialogContent close button', () => {
     fireEvent.click(screen.getByRole('button', { name: /close/i }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+})
 
-  it('does not show the tooltip immediately on open when the dialog opts out of autofocus (no hover/focus yet)', async () => {
+// Japanese/Chinese/Korean input: Escape cancels the candidate conversion. That
+// keystroke must leave the dialog (and the text typed into it) open; a plain
+// Escape afterwards still closes it.
+it('keeps a dialog open when Escape cancels an IME composition', () => {
+  const uninstall = installImeEscapeGuard()
+  const onOpenChange = vi.fn()
+
+  try {
     render(
-      <Dialog open>
-        <DialogContent onOpenAutoFocus={preventCloseButtonAutoFocus}>
-          <DialogTitle>Test dialog</DialogTitle>
-        </DialogContent>
-      </Dialog>
-    )
-
-    // Radix would otherwise autofocus the close button on open (this dialog has
-    // no input), which also triggers the tooltip via focus. Dialogs with no
-    // input (e.g. the updates overlay) opt into `preventCloseButtonAutoFocus`
-    // explicitly — this is no longer dialog.tsx's default for every dialog.
-    expect(screen.getByRole('button')).toBeTruthy()
-    expect(screen.queryByRole('tooltip')).toBeNull()
-  })
-
-  it('by default (no onOpenAutoFocus opt-out) does not prevent Radix autofocus', () => {
-    // jsdom doesn't reliably reproduce Radix's real focus-scope timing on an
-    // initially-open dialog, so rather than asserting real DOM focus here we
-    // assert the actual contract dialog.tsx now guarantees: without an
-    // explicit `onOpenAutoFocus`, Radix's own autofocus event is never
-    // prevented, so it's free to land on the first focusable element (a real
-    // input, for dialogs that have one) instead of always being redirected
-    // away from the close button. Manually verified in the running app that
-    // cron/profile/model dialogs correctly autofocus their input.
-    render(
-      <Dialog open>
+      <Dialog onOpenChange={onOpenChange} open>
         <DialogContent>
-          <DialogTitle>Test dialog</DialogTitle>
-          <input aria-label="Search" />
+          <DialogTitle>Rename</DialogTitle>
+          <input aria-label="Name" autoFocus />
         </DialogContent>
       </Dialog>
     )
+    const input = screen.getByRole('textbox')
 
-    const event = new Event('focusOutside', { cancelable: true })
-    screen.getByRole('dialog').dispatchEvent(event)
-    expect(event.defaultPrevented).toBe(false)
-  })
+    fireEvent.keyDown(input, { isComposing: true, key: 'Escape', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 })
+    expect(onOpenChange).not.toHaveBeenCalled()
 
-  it('opting into preventCloseButtonAutoFocus does prevent the autofocus event', () => {
-    render(
-      <Dialog open>
-        <DialogContent onOpenAutoFocus={preventCloseButtonAutoFocus}>
-          <DialogTitle>Test dialog</DialogTitle>
-        </DialogContent>
-      </Dialog>
-    )
-
-    const event = new Event('focus', { cancelable: true })
-    preventCloseButtonAutoFocus(event)
-    expect(event.defaultPrevented).toBe(true)
-  })
-
-  // Skipped: pre-existing test, unrelated to the onOpenAutoFocus scoping this
-  // file is actually about (that's fully covered by the three tests above).
-  // The tooltip's open transition is driven by a real, un-act()-wrapped timer
-  // inside Radix/Tip, and on the Linux CI runner it consistently never fires
-  // within any timeout tried (1000ms/3000ms), while passing reliably in a full
-  // local run on Windows — an environment-specific flake, not a regression
-  // from this change. Needs its own investigation (e.g. Radix/jsdom version
-  // pinning, timer/act handling) rather than a timeout bump.
-  it.skip('shows the tooltip on focus (Radix opens on focus as well as hover; jsdom cannot reliably simulate real pointer hover)', async () => {
-    render(
-      <Dialog open>
-        {/* No input here, so without this opt-out Radix's real autofocus would
-            land on the close button on mount and race with the manual
-            fireEvent.focus below (same reason updates-overlay.tsx opts out). */}
-        <DialogContent onOpenAutoFocus={preventCloseButtonAutoFocus}>
-          <DialogTitle>Test dialog</DialogTitle>
-        </DialogContent>
-      </Dialog>
-    )
-
-    const closeButton = screen.getByRole('button', { name: /close/i })
-    closeButton.focus()
-
-    await waitFor(
-      () => {
-        const tooltip = screen.getByRole('tooltip')
-        expect(tooltip.textContent).toMatch(/close/i)
-      },
-      { timeout: 3000 }
-    )
-  })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 27 })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  } finally {
+    uninstall()
+  }
 })

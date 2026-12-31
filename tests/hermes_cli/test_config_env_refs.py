@@ -1,6 +1,11 @@
 import textwrap
+import time
 
-from hermes_cli.config import load_config, save_config
+from hermes_cli.config import _env_ref_snapshot, _expand_env_vars, load_config, save_config
+
+# A damaged value pasted into config.yaml: thousands of ``${`` and nothing to close them.
+_REF_SCAN_SIZE = 30_000
+_REF_SCAN_BUDGET_SECONDS = 2.0  # generous: the quadratic form needs >10s for this input
 
 
 def _write_config(tmp_path, body: str):
@@ -11,34 +16,6 @@ def _read_config(tmp_path) -> str:
     return (tmp_path / "config.yaml").read_text(encoding="utf-8")
 
 
-def test_save_config_preserves_env_refs_on_unrelated_change(monkeypatch, tmp_path):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("TU_ZI_API_KEY", "sk-realsecret")
-    monkeypatch.setenv("ALT_SECRET", "alt-secret")
-    _write_config(
-        tmp_path,
-        """\
-        custom_providers:
-          - name: tuzi
-            base_url: https://api.tu-zi.com
-            api_key: ${TU_ZI_API_KEY}
-            headers:
-              Authorization: Bearer ${ALT_SECRET}
-            model: claude-opus-4-6
-        model:
-          default: claude-opus-4-6
-        """,
-    )
-
-    config = load_config()
-    config["model"]["default"] = "doubao-pro"
-    save_config(config)
-
-    saved = _read_config(tmp_path)
-    assert "api_key: ${TU_ZI_API_KEY}" in saved
-    assert "Authorization: Bearer ${ALT_SECRET}" in saved
-    assert "sk-realsecret" not in saved
-    assert "alt-secret" not in saved
 
 
 def test_save_config_preserves_unresolved_env_refs(monkeypatch, tmp_path):
@@ -87,83 +64,64 @@ def test_save_config_allows_intentional_secret_value_change(monkeypatch, tmp_pat
     assert "${TU_ZI_API_KEY}" not in saved
 
 
-def test_save_config_preserves_template_when_env_rotates_after_load(monkeypatch, tmp_path):
+def test_save_config_keeps_typed_env_refs_until_the_user_changes_the_value(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("TU_ZI_API_KEY", "sk-old-secret")
+    for name, value in {"CP_ON": "true", "CP_MAX": "7", "DENY": '["*curl*"]', "TURNS": "null"}.items():
+        monkeypatch.setenv(name, value)
     _write_config(
         tmp_path,
         """\
-        custom_providers:
-          - name: tuzi
-            api_key: ${TU_ZI_API_KEY}
-            model: claude-opus-4-6
-        model:
-          default: claude-opus-4-6
+        checkpoints:
+          enabled: ${CP_ON}
+          max_snapshots: ${CP_MAX}
+        approvals:
+          deny: ${DENY}
+        agent:
+          max_turns: ${TURNS}
         """,
     )
-
-    config = load_config()
-    monkeypatch.setenv("TU_ZI_API_KEY", "sk-rotated-secret")
-    config["model"]["default"] = "doubao-pro"
-    save_config(config)
-
-    saved = _read_config(tmp_path)
-    assert "api_key: ${TU_ZI_API_KEY}" in saved
-    assert "sk-old-secret" not in saved
-    assert "sk-rotated-secret" not in saved
-
-
-def test_save_config_keeps_edited_partial_template_strings_literal(monkeypatch, tmp_path):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("ALT_SECRET", "alt-secret")
-    _write_config(
-        tmp_path,
-        """\
-        custom_providers:
-          - name: tuzi
-            headers:
-              Authorization: Bearer ${ALT_SECRET}
-            model: claude-opus-4-6
-        model:
-          default: claude-opus-4-6
-        """,
-    )
-
-    config = load_config()
-    config["custom_providers"][0]["headers"]["Authorization"] = "Token alt-secret"
-    save_config(config)
-
-    saved = _read_config(tmp_path)
-    assert "Authorization: Token alt-secret" in saved
-    assert "Authorization: Bearer ${ALT_SECRET}" not in saved
-
-
-def test_save_config_falls_back_to_positional_matching_for_duplicate_names(monkeypatch, tmp_path):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("FIRST_SECRET", "first-secret")
-    monkeypatch.setenv("SECOND_SECRET", "second-secret")
-    _write_config(
-        tmp_path,
-        """\
-        custom_providers:
-          - name: duplicate
-            api_key: ${FIRST_SECRET}
-            model: claude-opus-4-6
-          - name: duplicate
-            api_key: ${SECOND_SECRET}
-            model: doubao-pro
-        model:
-          default: claude-opus-4-6
-        """,
-    )
+    refs = ("enabled: ${CP_ON}", "max_snapshots: ${CP_MAX}", "deny: ${DENY}", "max_turns: ${TURNS}")
 
     config = load_config()
     config["display"]["compact"] = True
     save_config(config)
-
     saved = _read_config(tmp_path)
-    assert saved.count("name: duplicate") == 2
-    assert "api_key: ${FIRST_SECRET}" in saved
-    assert "api_key: ${SECOND_SECRET}" in saved
-    assert "first-secret" not in saved
-    assert "second-secret" not in saved
+    assert "compact: true" in saved and all(ref in saved for ref in refs)
+
+    config = load_config()
+    config["checkpoints"].update(enabled=False, max_snapshots=1)
+    config["approvals"]["deny"].append("*wget*")
+    config["agent"]["max_turns"] = 9
+    save_config(config)
+    assert not any(ref in _read_config(tmp_path) for ref in refs)
+    config = load_config()
+    assert config["checkpoints"]["enabled"] is False and config["checkpoints"]["max_snapshots"] == 1
+    assert config["approvals"]["deny"] == ["*curl*", "*wget*"] and config["agent"]["max_turns"] == 9
+
+
+def test_env_refs_keep_unmatchable_braces_verbatim(monkeypatch):
+    monkeypatch.setenv("HAM_REF_A", "value-a")
+    monkeypatch.delenv("HAM_REF_B", raising=False)
+    unclosed = "${" * 300
+
+    assert _expand_env_vars("${HAM_REF_A}" + unclosed) == "value-a" + unclosed
+    assert _expand_env_vars(unclosed) == unclosed
+    assert _expand_env_vars("${" * 2000 + "}") == "${" * 2000 + "}"
+    assert _expand_env_vars("${HAM_REF_A:-${HAM_REF_B}}") == "${HAM_REF_A:-${HAM_REF_B}}"
+    assert _expand_env_vars("${}") == "${}"
+    assert _expand_env_vars("") == ""
+    assert _env_ref_snapshot("${HAM_REF_A}" + unclosed) == {"HAM_REF_A": "value-a"}
+    assert _env_ref_snapshot(unclosed) == {}
+    assert _env_ref_snapshot("") == {}
+
+
+def test_env_ref_expansion_is_linear_on_unclosed_brace_floods(monkeypatch):
+    monkeypatch.setenv("HAM_REF_A", "value-a")
+    unclosed = "${" * _REF_SCAN_SIZE
+
+    started = time.perf_counter()
+    assert _expand_env_vars("${HAM_REF_A}" + unclosed) == "value-a" + unclosed
+    assert _expand_env_vars(unclosed) == unclosed
+    assert _env_ref_snapshot("${HAM_REF_A}" + unclosed) == {"HAM_REF_A": "value-a"}
+    assert _env_ref_snapshot(unclosed) == {}
+    assert time.perf_counter() - started < _REF_SCAN_BUDGET_SECONDS

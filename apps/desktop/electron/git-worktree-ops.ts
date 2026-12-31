@@ -164,8 +164,9 @@ async function gitOk(gitBin, args, cwd) {
 // checkout: this returns what git printed for the caller to show, and throws only when the
 // checkout itself did not happen. Until a new worktree's files are written, git keeps it `locked`.
 async function runCheckout(gitBin, args, cwd, tree, branch): Promise<string | undefined> {
-  // Already there: nothing to check out, and git would run the hook again for no change.
-  if (fs.existsSync(tree) && (await gitLine(gitBin, ['branch', '--show-current'], tree)) === branch) {
+  // A switch to the branch already checked out: nothing to do, and git would run the hook again.
+  // Never for a new worktree, whose folder may be left from an attempt that was cut off.
+  if (args[0] === 'switch' && (await gitLine(gitBin, ['branch', '--show-current'], tree)) === branch) {
     return undefined
   }
 

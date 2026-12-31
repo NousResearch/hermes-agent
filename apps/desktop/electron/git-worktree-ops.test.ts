@@ -126,6 +126,31 @@ test.skipIf(process.platform === 'win32')('a failing post-checkout hook does not
   }
 })
 
+test.skipIf(process.platform === 'win32')('a worktree cut off while its files were written is not opened', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-checkout-cut-'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' })
+
+  try {
+    await ensureGitRepo('git', dir)
+    git('remote', 'add', 'origin', dir)
+    git('update-ref', 'refs/remotes/origin/topic', 'HEAD')
+    // Leaves what a killed `worktree add --track` leaves: the branch set, the files missing, the lock held.
+    const cutOff = path.join(dir, 'cut-off-git')
+
+    fs.writeFileSync(
+      cutOff,
+      '#!/bin/sh\nif [ "$1 $2 $3" = "worktree add --track" ]; then\n  shift 2\n' +
+        '  git worktree add --no-checkout --lock "$@" && exit 1\nfi\nexec git "$@"\n',
+      { mode: 0o755 }
+    )
+
+    await assert.rejects(addWorktree(dir, { existingBranch: 'origin/topic' }, cutOff))
+    assert.match(git('worktree', 'list', '--porcelain'), /^locked/m)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a checkout git could not finish is still an error', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-checkout-fail-'))
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })

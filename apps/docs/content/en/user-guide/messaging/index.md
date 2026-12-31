@@ -733,7 +733,8 @@ Hermes confirms immediately:
 
 Each `/bg` prompt spawns a **separate agent instance** that runs asynchronously:
 
-- **Isolated session** — the background agent has its own session with its own conversation history. It has no knowledge of your current chat context and receives only the prompt you provide.
+- **Isolated session** — the background agent has its own session with its own conversation history. It has no knowledge of your current chat context and receives only the prompt you provide, with anything attached to that message.
+- **Voice notes and files** — sent with `/bg`, they reach the background agent as they would in a normal message: a voice note is transcribed, a picture described, and any other file named by its path. On platforms that allow a caption on a voice note, a bare `/bg` as the caption makes the recording itself the prompt.
 - **Same configuration** — inherits your model, provider, toolsets, reasoning settings, and provider routing from the current gateway setup.
 - **Non-blocking** — your main chat stays fully interactive. Send messages, run other commands, or start more background tasks while it works.
 - **Result delivery** — when the task finishes, the result is sent back to the **same chat or channel** where you issued the command, prefixed with "✅ Background task complete". If it fails, you'll see "❌ Background task failed" with the error.

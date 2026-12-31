@@ -1229,15 +1229,15 @@ class GatewaySlashCommandsMixin(
         """Handle /bg <prompt> — run a prompt in a background thread with its own session; the
         result is sent to the same chat without touching the active session's history."""
         prompt = event.get_command_args().strip()
-        if not prompt:
+        if not prompt and not self._pending_event_audio_paths(event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return t("gateway.background.usage")
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
         task = self._track_background_task(self._run_background_task(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
-            # Forward image/audio attachments so the background agent can see them.
-            media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
+            event=event))  # its attachments: a voice note alone can be the prompt
         record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        return t("gateway.background.started", preview=_preview(event.source.platform, prompt), task_id=task_id)
+        return t("gateway.background.started", task_id=task_id,
+                 preview=_preview(event.source.platform, prompt or t("gateway.background.voice_prompt")))
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
         """Handle /btw <question> — one-shot auxiliary LLM call on a transcript snapshot; live history

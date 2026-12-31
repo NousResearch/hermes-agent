@@ -128,6 +128,7 @@ gateway:
     always_plural: "✅ Commands approved (pattern approved permanently) ({count} commands). The agent is resuming..."
   background:
     usage: "Usage: /bg <prompt>\nExample: /bg Summarize the top HN stories today\n\nRuns the prompt in a separate session. You can keep chatting — the result will appear here when done."
+    voice_prompt: "🎙️ voice message"
     started: "🔄 Background task started: \"{preview}\"\nTask ID: {task_id}\nYou can keep chatting — results will appear when done."
     task_finished: "✅ Background task finished"
     task_failed: "❌ Background task failed"

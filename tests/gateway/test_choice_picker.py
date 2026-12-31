@@ -139,6 +139,24 @@ class TestReasoningChoicePicker:
         assert state is None or state.conversation.reasoning_override is None  # global wins
 
     @pytest.mark.asyncio
+    async def test_global_picker_reports_the_session_models_override(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+        (tmp_path / "config.yaml").write_text(
+            "model:\n  default: other\nagent:\n  reasoning_overrides:\n    example: low\n", encoding="utf-8",
+        )
+        adapter = _PickerAdapter()
+        runner = _make_runner(adapter)
+        event = _make_event("/reasoning --global")
+        key = runner._session_key_for_source(event.source)
+        runner._session_model_overrides = {key: {"model": "example"}}
+
+        assert await runner._handle_reasoning_command(event) is None
+        picker = adapter.calls[0]
+        assert "agent.reasoning_overrides" in picker["title"]
+        reply = await picker["on_choice_selected"](event.source.chat_id, "high")
+        assert "high" in reply and "low" in reply and "agent.reasoning_overrides" in reply
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("command", ["/reasoning --global", "/reasoning —global"])
     async def test_multiplex_global_picker_persists_only_named_profile(
         self, tmp_path, monkeypatch, command

@@ -139,6 +139,34 @@ class TestReasoningCommand:
         assert t("gateway.reasoning.scope_global") in await status()
 
 
+    @pytest.mark.asyncio
+    async def test_global_save_and_reset_report_the_model_override(self, tmp_path, monkeypatch):
+        from agent.i18n import t
+        from hermes_cli.config import read_user_config_raw
+
+        monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+        config = tmp_path / "config.yaml"
+        config.write_text(
+            "model:\n  default: example\nagent:\n  reasoning_effort: low\n"
+            "  reasoning_overrides:\n    example: false\n", encoding="utf-8",
+        )
+        runner = _make_runner()
+        command = runner._handle_reasoning_command
+        saved = await command(_make_event("/reasoning max --global"))
+        assert read_user_config_raw(config)["agent"] == {
+            "reasoning_effort": "max", "reasoning_overrides": {"example": False},
+        }
+        assert "max" in saved and "none" in saved and "agent.reasoning_overrides" in saved
+        status = await command(_make_event())
+        assert t("gateway.reasoning.level_disabled") in status
+        assert "agent.reasoning_overrides" in status
+        assert t("gateway.reasoning.scope_global") not in status
+
+        await command(_make_event("/reasoning high"))
+        assert t("gateway.reasoning.scope_session") in await command(_make_event())
+        reset = await command(_make_event("/reasoning reset"))
+        assert "agent.reasoning_overrides" in reset and "none" in reset
+
     def test_resolve_session_reasoning_prefers_session_override(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / "hermes"
         hermes_home.mkdir()

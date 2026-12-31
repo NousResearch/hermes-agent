@@ -299,6 +299,29 @@ def test_list_devices_spawn_error_returns_none(monkeypatch):
     assert cp._list_devices(Path("/x/llama-server")) is None
 
 
+# ------------------------------------------------------------------------ probe_cli
+
+
+def test_probe_cli_finds_unextended_llama_cli(tmp_path):
+    (tmp_path / "llama-server").write_text("")
+    (tmp_path / "llama-cli").write_text("")
+    assert cp._probe_cli(tmp_path / "llama-server") == tmp_path / "llama-cli"
+
+
+def test_probe_cli_finds_windows_extended_llama_cli(tmp_path):
+    # Regression (Windows): the cli ships next to the server as llama-cli.exe.
+    # A hardcoded unextended name made preflight bail out, which fell the VRAM
+    # display back to the full nvidia-smi total (all cards, not just usable).
+    (tmp_path / "llama-server.exe").write_text("")
+    (tmp_path / "llama-cli.exe").write_text("")
+    assert cp._probe_cli(tmp_path / "llama-server.exe") == tmp_path / "llama-cli.exe"
+
+
+def test_probe_cli_none_when_missing(tmp_path):
+    (tmp_path / "llama-server").write_text("")
+    assert cp._probe_cli(tmp_path / "llama-server") is None
+
+
 # ------------------------------------------------------------------------ probe_card
 
 

@@ -103,8 +103,12 @@ def probe_model_path() -> Path:
 
 def _probe_cli(binary: Path) -> Path | None:
     """The engine's llama-cli, which runs one prompt and exits — unlike
-    llama-server, which stays resident. None when the directory has no cli."""
-    cli = binary.parent / "llama-cli"
+    llama-server, which stays resident. None when the directory has no cli.
+
+    The cli name inherits the server binary's extension: Linux ships plain
+    ``llama-cli``, Windows ships ``llama-cli.exe`` next to ``llama-server.exe``.
+    """
+    cli = binary.parent / f"llama-cli{binary.suffix}"
     return cli if cli.is_file() else None
 
 

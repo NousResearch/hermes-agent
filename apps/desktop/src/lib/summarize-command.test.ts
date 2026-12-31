@@ -75,3 +75,26 @@ describe('summarizeShellCommand', () => {
     ).toBe('which node pnpm corepack + 3 commands')
   })
 })
+
+describe('heredocs in terminal summaries', () => {
+  it('counts only commands after the closing delimiter, even with shell operators in the script', () => {
+    const script = "python3 - <<'PY'\nimport json\nprint('a && b'); print(2)\nPY"
+    expect(summarizeShellCommand(script)).toBe("python3 - <<'PY'")
+    expect(summarizeShellCommand(script + '\nopencli profile list\nopencli doctor')).toBe("python3 - <<'PY' + 2 commands")
+  })
+
+  it('requires a whole delimiter line and handles tab-stripping and CRLF', () => {
+    expect(summarizeShellCommand('cat <<-EOF\r\n\tEOF extra\r\n\tEOF\r\npwd')).toBe('cat <<-EOF + 1 command')
+  })
+
+  it('consumes multiple bodies in declaration order', () => {
+    const command = 'cat <<A << "B"\nfirst\nA\nsecond\nB\necho done'
+    expect(summarizeShellCommand(command)).toBe('cat <<A << "B" + 1 command')
+  })
+
+  it('keeps commands after quoted operators, comments and here-strings', () => {
+    expect(summarizeShellCommand('echo hi # <<END\npwd\nEND')).toBe('echo hi # <<END + 2 commands')
+    expect(summarizeShellCommand('echo "<<END"\npwd\nEND')).toBe('echo "<<END" + 2 commands')
+    expect(summarizeShellCommand('cat <<<END\npwd\nEND')).toBe('cat <<<END + 2 commands')
+  })
+})

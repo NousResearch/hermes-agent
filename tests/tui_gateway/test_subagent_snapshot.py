@@ -349,17 +349,20 @@ def test_list_surfaces_failed_delegations_that_outlived_the_live_roster(runtime)
     from agent.subagents import background as bg
 
     _server, _owner, _transport, call = runtime
+    # One baseline: a clock read per write would let slow setup reorder the finishes. The fan-out starts after
+    # d-mine, finishes before it and is written last, so sorting by dispatch or write time fails.
+    now = time.time()
     for did, ui in (("d-mine", "ui-owner"), ("d-foreign", "other")):
         bg._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": ui,
-                              "parent_session_id": None, "dispatched_at": time.time(), "goal": f"{did} goal"})
-        bg._persist_completion({"delegation_id": did, "status": "error", "completed_at": time.time()},
+                              "parent_session_id": None, "dispatched_at": now - 30, "goal": f"{did} goal"})
+        bg._persist_completion({"delegation_id": did, "status": "error", "completed_at": now - 5},
                                {"status": "error", "error": "interrupted: waiting for model response"})
 
     # A 25-task call that finished before the process reload: every task's outcome comes back, none cut at 20.
     bg._persist_dispatch({"delegation_id": "d-fan", "session_key": "", "origin_ui_session_id": "ui-owner",
-                          "parent_session_id": None, "dispatched_at": time.time(), "is_batch": True,
+                          "parent_session_id": None, "dispatched_at": now - 20, "is_batch": True,
                           "goals": [f"task {i}" for i in range(25)]})
-    bg._persist_completion({"delegation_id": "d-fan", "status": "completed", "completed_at": time.time() - 1},
+    bg._persist_completion({"delegation_id": "d-fan", "status": "completed", "completed_at": now - 10},
                            {"results": [{"task_index": i, "status": "failed" if i == 24 else "completed",
                                          "summary": "x" * 500} for i in range(25)]})
 

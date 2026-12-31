@@ -145,6 +145,8 @@ async def test_no_words_from_the_configured_engine_asks_the_installed_local_one(
         return {"success": True, "transcript": heard, "provider": "local", "model": "tinyasr"}
 
     monkeypatch.setattr(tinyasr, "transcribe", local)
+    monkeypatch.setattr(transcriber, "transcribe_audio_local_fallback",
+                        lambda _path: {"success": True, "transcript": "Thank you for watching"})  # Whisper on silence
     transcript, note = await transcribe_one_clip(str(clip))
     assert transcript == (heard or None)
     assert clip.name in note

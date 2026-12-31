@@ -231,13 +231,17 @@ def _cloud_trim_settings(stt_config: dict[str, Any]) -> tuple[bool, int, int]:
 
 
 def _recording_loudness(ffmpeg: str, file_path: str) -> float:
-    """Loudness in LUFS of the spoken parts (EBU R128 leaves pauses out). Raises when it cannot be measured."""
+    """Loudness in LUFS of the spoken parts (EBU R128 leaves pauses out), however loud a bump on the microphone was.
+    Raises when it cannot be measured."""
     measured = _run_quiet([ffmpeg, "-hide_banner", "-nostats", "-i", file_path, "-vn", "-af",
-                           "ebur128=framelog=verbose", "-f", "null", "-"], timeout=120)
+                           "ebur128=framelog=info", "-f", "null", "-"], timeout=120)
     found = re.findall(r"^\s*I:\s*(-?[\d.]+) LUFS", measured.stderr, flags=re.MULTILINE)
     if not found:
         raise ValueError("ffmpeg reported no loudness")
-    return float(found[-1])
+    # One bump sets that figure alone, being so much louder than a soft voice. The level three quarters of the
+    # sound stays under does not move with it, and room noise in the pauses hardly lowers it.
+    levels = sorted(level for value in re.findall(r"\sM:\s*(-?[\d.]+)", measured.stderr) if (level := float(value)) > -70)
+    return min([float(found[-1]), *levels[len(levels) * 3 // 4:][:1]])
 
 
 def _trim_silence_for_cloud_stt(file_path: str, stt_config: dict[str, Any]) -> Optional[str]:

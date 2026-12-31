@@ -428,7 +428,7 @@ async def transcribe_one_clip(path: str, transcribe_audio=None, transcribe_audio
     if transcribe_audio is None:
         from speech.transcription.transcriber import transcribe_audio, transcribe_audio_local_fallback
     result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
-    if not result.get("success"):
+    if not result.get("success") and not result.get("no_speech"):  # no words is an answer; Whisper would invent some
         fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
         if fallback.get("success"):
             logger.info("Configured STT failed for %s; recovered with local STT", path)

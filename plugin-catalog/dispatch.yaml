@@ -1,0 +1,31 @@
+name: dispatch
+repo: https://github.com/NousResearch/hermes-labs-plugins
+sha: 99a50507c44916e5e963d72901dfeca0c510a92f
+subdir: dispatch
+description: 'Bring your own sandbox: a terminal backend driven by a short program you write. Hermes runs it
+  as `<program> spawn|exec|pause|delete <sandbox-id>` to start, run commands in, pause and delete one sandbox
+  per session, so Docker, Kubernetes, Apple containers, E2B or a VM pool become a Hermes backend with no
+  Hermes code (Docker and Kubernetes examples included). Idle sessions pause their sandbox and the next
+  command resumes it; skills, registered credential files and the cache sync into the sandbox over the same
+  exec job (`hermes config set terminal.backend dispatch`). A Hermes Labs plugin: built by Nous Research, not
+  supported. Disclosure — no Python dependencies and no network calls of its own: every command, and the copy
+  of your skills and registered credential files into the sandbox, goes through the program you configure,
+  which runs on this machine with your user''s rights, inherits Hermes'' process environment (API keys loaded
+  from .env included) and talks to whatever platform you point it at. The
+  `disposable` setting (off by default) skips Hermes'' dangerous-command prompts, as for Docker; turn it on
+  only when your program never runs commands on this machine.'
+maintainer: NousResearch
+tier: community
+category: tools
+requires_hermes: ">=0.22.4"
+version: "1.0.0"
+image: https://raw.githubusercontent.com/NousResearch/hermes-labs-plugins/99a50507c44916e5e963d72901dfeca0c510a92f/assets/dispatch.jpg
+docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/main/dispatch
+platforms:
+  - linux
+  - macos
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

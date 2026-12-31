@@ -72,6 +72,25 @@ def _is_kimi_family_endpoint(base_url: str | None, model: str | None = None) -> 
     )
 
 
+
+_DEEPSEEK_THINKING_MODEL_PREFIXES = (
+    "deepseek-r", "deepseek-v4", "deepseek_v4", "deepseek-pro",
+    "deepseek_pro", "deepseek-flash", "deepseek_flash",
+)
+
+
+def _model_name_is_deepseek_thinking(model: str | None) -> bool:
+    """Known DeepSeek thinking families behind an Anthropic-compatible relay.
+
+    Strip vendor namespaces, but do not treat arbitrary DeepSeek chat/distill
+    names as evidence of the thinking replay contract.
+    """
+    if not isinstance(model, str):
+        return False
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return bool(name) and name.startswith(_DEEPSEEK_THINKING_MODEL_PREFIXES)
+
+
 def _is_deepseek_anthropic_endpoint(base_url: str | None) -> bool:
     """DeepSeek's ``/anthropic`` route. In thinking mode DeepSeek requires prior-turn ``thinking``
     blocks to round-trip while the generic third-party path strips them; its blocks are unsigned,
@@ -99,6 +118,38 @@ def _is_nous_portal_endpoint(base_url: str | None) -> bool:
         return False
     override_host = base_url_hostname(override) if override else ""
     return bool(override_host) and base_url_hostname(base_url or "") == override_host
+
+
+def keeps_model_dots(provider: str | None, base_url: str | None) -> bool:
+    """True for anthropic-compatible endpoints that keep dots in model names (DashScope, MiniMax, Xiaomi
+    MiMo, OpenCode Go/Zen, ZAI/Zhipu; Bedrock's dotted inference-profile IDs 400 on the hyphenated form).
+
+    Alibaba/DashScope keeps dots (e.g. qwen3.5-plus). OpenCode Go/Zen keeps dots for non-Claude models
+    (e.g. minimax-m2.5-free). ``global.anthropic.claude-opus-4-7``,
+    ``us.anthropic.claude-sonnet-4-5-20250929-v1:0``) and rejects the hyphenated form with ``HTTP 400
+    The provided model identifier is invalid``. Regression for #11976; mirrors the opencode-go fix for
+    #5211
+    """
+    if (provider or "").lower() in {
+        "alibaba", "minimax", "minimax-cn", "opencode-go", "opencode-zen", "zai", "bedrock", "xiaomi", "vertex",
+    }:
+        return True
+    base = (base_url or "").lower()
+    host = base_url_hostname(base)
+    return (
+        "dashscope" in host
+        or base_url_host_matches(base, "aliyuncs.com")
+        or "minimax" in host
+        or (base_url_host_matches(base, "opencode.ai") and "/zen/" in base)
+        or base_url_host_matches(base, "bigmodel.cn")
+        or base_url_host_matches(base, "xiaomimimo.com")
+        # Vertex AI OpenAI-compat endpoint — Gemini model ids keep dots
+        # (e.g. google/gemini-3.5-flash); the hyphenated form is wrong.
+        or base_url_host_matches(base, "aiplatform.googleapis.com")
+        # AWS Bedrock runtime endpoints — defense-in-depth when
+        # ``provider`` is unset but ``base_url`` still names Bedrock.
+        or host.startswith("bedrock-runtime.")
+    )
 
 
 def _requires_bearer_auth(base_url: str | None) -> bool:
@@ -138,3 +189,29 @@ def _is_azure_anthropic_endpoint(base_url: str | None) -> bool:
     host_padded = f".{(parsed.hostname or '').lower().rstrip('.')}."
     is_azure_host = ".services.ai.azure." in host_padded or ".openai.azure." in host_padded
     return is_azure_host and "/anthropic" in (parsed.path or "").lower()
+
+
+def _is_bedrock_runtime_endpoint(base_url: str | None) -> bool:
+    """Amazon Bedrock's runtime host (``bedrock-runtime[-fips].<region>.amazonaws.com[.cn]``, and VPC
+    endpoint names carrying the same label), which the AnthropicBedrock SDK path binds as its base URL."""
+    host = base_url_hostname(base_url or "")
+    return any(label.startswith("bedrock-runtime") for label in host.split(".")) and (
+        base_url_host_matches(host, "amazonaws.com") or base_url_host_matches(host, "amazonaws.com.cn")
+    )
+
+
+def _is_vertex_ai_endpoint(base_url: str | None) -> bool:
+    """Vertex AI hosts: global ``aiplatform.googleapis.com`` and regional ``<region>-aiplatform.googleapis.com``."""
+    host = base_url_hostname(base_url or "")
+    return host == "aiplatform.googleapis.com" or host.endswith("-aiplatform.googleapis.com")
+
+
+def _is_claude_platform_endpoint(base_url: str | None) -> bool:
+    """Cloud platforms serving Claude under Anthropic's own thinking signatures: Bedrock, Vertex AI and
+    Azure AI Foundry ``/anthropic``. Anthropic documents ``signature`` values as compatible across the
+    Claude API, Bedrock and Google Cloud, so these replay signed thinking like the direct API."""
+    return (
+        _is_bedrock_runtime_endpoint(base_url)
+        or _is_vertex_ai_endpoint(base_url)
+        or _is_azure_anthropic_endpoint(base_url)
+    )

@@ -11,10 +11,22 @@ import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
 import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { switcherActive } from '@/store/session-switcher'
 
-import { isEditableTarget, isFocusWithin } from './combo'
+import { isEditableTarget, isFocusWithin, OVERLAY_SURFACE, overlayIsOpen } from './combo'
 
 /** `composer.focus` defaults that need the surface/target gate. */
 export const isComposerFocusSoftCombo = (combo: string) => combo === '/' || combo === 'enter'
+
+/**
+ * Character a soft `composer.focus` press (`/`) should forward into the composer.
+ * Uses the event's own printable key when present rather than hardcoding `'/'`,
+ * because `comboFromEvent` falls back to physical `Slash` → `'/'` whenever an
+ * unshifted non-US layout (e.g. AZERTY `'!'`) or synthetic input (Playwright
+ * `keyboard.type('?')` with `shiftKey: false`) produces a non-token glyph on
+ * that physical key.
+ */
+export function composerFocusSoftTypeChar(event: KeyboardEvent, combo: string): string | undefined {
+  return combo === '/' ? (typeToFocusChar(event) ?? '/') : undefined
+}
 
 const ENTER_ACTIVATES = [
   'a[href]',
@@ -38,11 +50,6 @@ const ENTER_ACTIVATES = [
   '[role="tab"]',
   '[role="treeitem"]'
 ].join(',')
-
-// Overlays that cover the whole window (portaled to the body, or the overlay
-// shell itself) — one anywhere means the composer is behind it.
-const BLOCKING_OVERLAY =
-  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-overlay-surface]'
 
 // Blockers that live INSIDE a chat surface. Inactive tabs stay mounted, so this
 // one has to be visible-scoped: a clarify card waiting in a background thread
@@ -104,8 +111,8 @@ export function isActivateOnEnterTarget(target: EventTarget | null): boolean {
 /**
  * True when a live clarify card binds THIS key, so type-to-focus must yield it.
  *
- * The card owns Enter plus the shortcuts it actually renders — `1..N+1` and
- * `A..` for its N choices and the trailing "Other" row. It does NOT own the
+ * The card owns Enter plus the shortcuts it actually renders — `1..N` and
+ * `A..` for its N choices. It does NOT own the
  * rest of the alphabet: typing a real message instead of picking an option is a
  * legitimate answer ("none of these"), and blanket-blocking every printable
  * left the user unable to start that message at all — the first letter vanished
@@ -126,8 +133,9 @@ export function clarifyCardOwnsKey(event: KeyboardEvent): boolean {
     return true
   }
 
-  // "Other" is the row past the last choice, hence the +1.
-  const rows = Number(card.getAttribute('data-clarify-choices')) + 1
+  // "Other" is the row past the last choice.
+  const rows =
+    Number(card.getAttribute('data-clarify-choices')) + (card.getAttribute('data-clarify-other') === 'false' ? 0 : 1)
 
   if (!Number.isFinite(rows)) {
     return false
@@ -152,12 +160,11 @@ export function clarifyCardOwnsKey(event: KeyboardEvent): boolean {
  * `clarifyCardOwnsKey`, not here — it only owns its own shortcuts.
  */
 export function composerFocusBlockedBySurface(): boolean {
-  return (
-    switcherActive() ||
-    $workspaceIsPage.get() ||
-    isFocusWithin('[data-terminal]') ||
-    Boolean(document.querySelector(BLOCKING_OVERLAY))
-  )
+  return surfaceOwnsKeys() || Boolean(document.querySelector(OVERLAY_SURFACE))
+}
+
+function surfaceOwnsKeys(): boolean {
+  return switcherActive() || $workspaceIsPage.get() || isFocusWithin('[data-terminal]')
 }
 
 /** Printable `event.key` for type-to-focus, or null (modifiers / non-printables / IME). */
@@ -183,11 +190,14 @@ export function composerFocusKeysAllowed(event: KeyboardEvent, combo: string): b
     event.defaultPrevented ||
     event.isComposing ||
     isEditableTarget(event.target) ||
-    composerFocusBlockedBySurface() ||
+    // A letter typed while a dropdown menu fades out is the message's: the pick is made. Enter waits for the
+    // menu to be gone, so a doubled Enter does not reach past it.
+    (combo === 'enter' ? composerFocusBlockedBySurface() : surfaceOwnsKeys() || overlayIsOpen()) ||
     clarifyCardOwnsKey(event)
   ) {
     return false
   }
 
-  return !(combo === 'enter' && isActivateOnEnterTarget(event.target))
+  // Space activates focused buttons too; it must not become a composer draft.
+  return !((combo === 'enter' || event.key === ' ') && isActivateOnEnterTarget(event.target))
 }

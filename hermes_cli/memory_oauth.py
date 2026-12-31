@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from contextlib import contextmanager
 from typing import Optional
 
@@ -12,11 +11,16 @@ router = APIRouter(prefix="/api/memory/providers")
 
 
 def _resolve_flow(provider: str):
-    """Return a provider's OAuth flow module by convention, or raise 404."""
+    """Return a provider's ``oauth_flow`` module (bundled or user-dir copy). 404 when it has
+    none, 503 with the way back when ``plugins.disabled`` lists the provider."""
     if not provider.isidentifier():
         raise HTTPException(status_code=404, detail=f"unknown memory provider {provider!r}")
+    from plugins.memory import import_provider_module, parked_provider_notice
+
+    if notice := parked_provider_notice(provider):  # in plugins.disabled: name the way back instead of a flow
+        raise HTTPException(status_code=503, detail=notice)
     try:
-        return importlib.import_module(f"plugins.memory.{provider}.oauth_flow")
+        return import_provider_module(provider, "oauth_flow")
     except ImportError:
         raise HTTPException(status_code=404, detail=f"{provider} does not support OAuth connect")
 
@@ -24,7 +28,7 @@ def _resolve_flow(provider: str):
 @contextmanager
 def _scope_to_profile(profile: Optional[str]):
     """Scope config resolution to ``profile`` so the flow's eager path resolve targets that profile's
-    honcho.json. None/""/"current" leaves it untouched."""
+    own provider config. None/""/"current" leaves it untouched."""
     requested = (profile or "").strip()
     if not requested or requested.lower() == "current":
         yield
@@ -50,10 +54,10 @@ def _scope_to_profile(profile: Optional[str]):
 @router.post("/{provider}/oauth/start")
 async def start_memory_oauth(provider: str, profile: Optional[str] = None):
     """Begin a provider's zero-CLI OAuth flow (browser + loopback listener); returns immediately, poll status."""
-    flow = _resolve_flow(provider)
     try:
         # The flow resolves its config path eagerly inside this scope; its worker thread outlives it.
         with _scope_to_profile(profile):
+            flow = _resolve_flow(provider)
             return flow.start_loopback_flow_background()
     except HTTPException:
         raise
@@ -64,9 +68,9 @@ async def start_memory_oauth(provider: str, profile: Optional[str] = None):
 @router.get("/{provider}/oauth/status")
 async def memory_oauth_status(provider: str, profile: Optional[str] = None):
     """Poll a provider's OAuth flow: idle | pending | connected | error."""
-    flow = _resolve_flow(provider)
     try:
         with _scope_to_profile(profile):
+            flow = _resolve_flow(provider)
             return flow.get_flow_status()
     except HTTPException:
         raise

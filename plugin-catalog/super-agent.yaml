@@ -1,0 +1,46 @@
+# Community catalog entry — super-agent
+#
+# Owner-submitted: the PR author (`JerryLiu369`) owns and maintains the repo below.
+# Exact-SHA pin (40-hex). No self-updating code, no network calls, no shell: the
+# plugin is Python hooks and one tool_execution middleware that run inside Hermes's
+# own process, a read-only `hermes super-agent status` CLI command, plus a local
+# SQLite ledger in the plugin's Hermes data directory.
+name: super-agent
+repo: https://github.com/JerryLiu369/hermes-super-agent
+sha: 8745abce903a75a75a40ea6a15522eeeb80d378f
+subdir: super-agent
+title: Hermes Super Agent
+description: "Runs the Hermes chat agent like a secretary with background workers inside Hermes's own process (zero extra LLM calls, zero external daemon): keeps governed chat turns responsive (60s reminder, 120s edit/execute pause with a read-only/search/web_search/web_extract/delegate_task/wrap-up allowlist, 30s terminal auto-detach; pauses the turn clock during context compression and human-input waits), gates (120-char min) and briefs every subagent, stops subagents that repeat identical results (warn 3rd, stop 5th, reset on file edit), brings open decisions (`needs_decision`) back to the main agent, asks the user after 2 failed subagents, records reportless exits as `no_report`, tracks unreported background results through an unreported state machine until delivered, and persists every delegated task in a local SQLite ledger across gateway restarts (`hermes super-agent status` opens it read-only). Governance is a positive allowlist: only the platforms named in governed_platforms (default weixin) and the subagents they spawn are affected, and every other surface runs untouched. Disclosure — registers hooks for pre_llm_call, pre_api_request, pre_auxiliary_call, post_auxiliary_call, on_human_input_request, on_human_input_resolved, pre_tool_call, post_tool_call, transform_tool_result, subagent_start, subagent_stop, on_session_end, on_session_reset and on_session_finalize, a system-prompt section and a tool_execution middleware, so for governed sessions it can block or amend tool calls and results, LLM request context and subagent handoffs, and asks a governed foreground terminal command still running after 30 s to move to Hermes's background process registry (through core's internal yield flag, which a Hermes release may change); it copies your Hermes USER.md and MEMORY.md memory files in full into every governed delegate_task brief, can start an internal agent turn via inject_message to re-report an unseen subagent result, writes a local ledger.db under the plugin's Hermes data directory, and at startup reads the effective Hermes config through Hermes' own resolver to tell the main agent once about settings that weaken it (non-background delegation.gateway_mode, high delegation.max_iterations, compression.in_place: false, or plugins.isolation: host); it also registers a read-only `hermes super-agent status` CLI command that prints its settings and the ledger's recent tasks; no network calls, no extra LLM calls, no external daemon, no agent tools, no credentials, no shell commands."
+maintainer: JerryLiu369
+tier: community
+category: automation
+docs_url: https://github.com/JerryLiu369/hermes-super-agent
+image: https://raw.githubusercontent.com/JerryLiu369/hermes-super-agent/8745abce903a75a75a40ea6a15522eeeb80d378f/assets/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/JerryLiu369/hermes-super-agent/8745abce903a75a75a40ea6a15522eeeb80d378f/assets/demo.gif
+  - https://raw.githubusercontent.com/JerryLiu369/hermes-super-agent/8745abce903a75a75a40ea6a15522eeeb80d378f/assets/promise-1.png
+  - https://raw.githubusercontent.com/JerryLiu369/hermes-super-agent/8745abce903a75a75a40ea6a15522eeeb80d378f/assets/promise-2.png
+  - https://raw.githubusercontent.com/JerryLiu369/hermes-super-agent/8745abce903a75a75a40ea6a15522eeeb80d378f/assets/promise-3.png
+  - https://raw.githubusercontent.com/JerryLiu369/hermes-super-agent/8745abce903a75a75a40ea6a15522eeeb80d378f/assets/promise-4.png
+version: "0.2.6"
+requires_hermes: ">=0.22.0"
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - pre_api_request
+    - pre_auxiliary_call
+    - post_auxiliary_call
+    - on_human_input_request
+    - on_human_input_resolved
+    - pre_tool_call
+    - post_tool_call
+    - transform_tool_result
+    - subagent_start
+    - subagent_stop
+    - on_session_end
+    - on_session_reset
+    - on_session_finalize
+  provides_middleware:
+    - tool_execution
+  requires_env: []

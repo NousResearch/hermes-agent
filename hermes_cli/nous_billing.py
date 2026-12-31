@@ -14,7 +14,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from enum import Enum
 from typing import Any, Optional
+
+from hermes_cli.urllib_security import open_credentialed_url
 
 DEFAULT_PORTAL_BASE_URL = "https://portal.nousresearch.com"
 
@@ -94,12 +97,46 @@ class BillingUpgradeCapExceeded(BillingTransient):
     """
 
 
+class BillingLookupFailure(str, Enum):
+    """Why a read-only billing/account lookup failed, decided once where the failure is caught."""
+
+    AUTH_REJECTED = "auth_rejected"  # the credential was refused or is missing → sign in again
+    RETRYABLE = "retryable"  # outage, timeout, transport, or a refresh the server asked to retry
+
+
+def classify_billing_lookup_failure(exc: BaseException) -> BillingLookupFailure:
+    """Classify a lookup failure from its type and status, never its text.
+
+    Walks the ``__cause__`` chain so a :class:`BillingAuthError` raised over a retryable refresh
+    ``AuthError`` (portal 5xx during token refresh) still classifies as RETRYABLE.
+    """
+    from hermes_cli.auth_constants import AuthError
+
+    link: Optional[BaseException] = exc
+    while link is not None:
+        if isinstance(link, AuthError):
+            return BillingLookupFailure.RETRYABLE if link.retryable else BillingLookupFailure.AUTH_REJECTED
+        if isinstance(link, BillingAuthError):
+            if isinstance(link.__cause__, AuthError):
+                link = link.__cause__
+                continue
+            return BillingLookupFailure.AUTH_REJECTED
+        if isinstance(link, urllib.error.HTTPError) and link.code in (401, 403):
+            return BillingLookupFailure.AUTH_REJECTED
+        if isinstance(link, (BillingError, urllib.error.HTTPError)):
+            return BillingLookupFailure.RETRYABLE
+        link = link.__cause__
+    return BillingLookupFailure.RETRYABLE
+
+
 # --- Base-URL + auth resolution ---
 
 
 def resolve_portal_base_url(state: Optional[dict[str, Any]] = None) -> str:
     """Resolve the portal base URL with login-time precedence: env, stored state, default."""
-    env = os.getenv("HERMES_PORTAL_BASE_URL") or os.getenv("NOUS_PORTAL_BASE_URL")
+    from hermes_cli.auth_nous import _nous_portal_env_override
+
+    env = _nous_portal_env_override()
     for candidate in (env, state.get("portal_base_url") if state else None):
         if isinstance(candidate, str) and candidate.strip():
             return candidate.strip().rstrip("/")
@@ -121,8 +158,9 @@ def _absolutize_portal_url(portal_url: Optional[str]) -> Optional[str]:
 # cross-process file locks + reads two files per call, wasteful for the 2s charge poll loop
 # (~150 calls per purchase). The resolver only returns tokens with >=120s of life (its refresh
 # skew), so a 30s cache can never hand back an about-to-expire token; a 401 still surfaces.
+# Keyed by hermes_home_key() so a multiplex profile never bills through a sibling's token.
 _TOKEN_CACHE_TTL_SECONDS = 30.0
-_token_cache: tuple[float, str, str] | None = None  # (cached_at, token, base)
+_token_cache: dict[str, tuple[float, str, str]] = {}  # home key -> (cached_at, token, base)
 
 
 def invalidate_cached_token() -> None:
@@ -131,11 +169,10 @@ def invalidate_cached_token() -> None:
     ``_request`` only self-busts on a 401, not on a 403 scope denial — after a step-up grant the
     cache would otherwise still hold the pre-grant unscoped token and the replay would 403 again.
     """
-    global _token_cache
-    _token_cache = None
+    _token_cache.clear()
 
 
-def _billing_not_logged_in(exc: Optional[BaseException] = None) -> "BillingAuthError":
+def _billing_not_logged_in(exc: Optional[BaseException] = None) -> BillingAuthError:
     """Build the canonical 'not logged in' BillingAuthError (single source)."""
     err = BillingAuthError("Not logged into Nous Portal — run `hermes portal` to log in.", status=401, error="invalid_token")
     if exc is not None:
@@ -145,9 +182,12 @@ def _billing_not_logged_in(exc: Optional[BaseException] = None) -> "BillingAuthE
 
 def _resolve_token_and_base(*, use_cache: bool = True) -> tuple[str, str]:
     """``(access_token, portal_base_url)``, cached for ``_TOKEN_CACHE_TTL_SECONDS`` unless ``use_cache=False``."""
-    global _token_cache
-    if use_cache and _token_cache is not None:
-        cached_at, token, base = _token_cache
+    from hermes_constants import hermes_home_key
+
+    cache_key = hermes_home_key()
+    cached = _token_cache.get(cache_key) if use_cache else None
+    if cached is not None:
+        cached_at, token, base = cached
         if (time.time() - cached_at) < _TOKEN_CACHE_TTL_SECONDS:
             return token, base
     try:
@@ -170,7 +210,7 @@ def _resolve_token_and_base(*, use_cache: bool = True) -> tuple[str, str]:
         except AuthError as exc:
             raise _billing_not_logged_in(exc) from exc
     resolved = (token.strip(), base)
-    _token_cache = (time.time(), *resolved)
+    _token_cache[cache_key] = (time.time(), *resolved)
     return resolved
 
 
@@ -251,7 +291,7 @@ def _request(
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_credentialed_url(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             if not raw.strip():
                 return {}
@@ -314,6 +354,12 @@ def patch_auto_top_up(
     """``PATCH /api/billing/auto-top-up`` — configure auto-reload (scope required; strict body, JSON numbers)."""
     body = {"enabled": bool(enabled), "threshold": float(threshold), "topUpAmount": float(top_up_amount)}
     return _request("PATCH", "/api/billing/auto-top-up", body=body, timeout=timeout)
+
+
+def patch_keep_going_on_credits(*, enabled: bool, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
+    """``PATCH /api/billing/keep-going-on-credits``: the window plan's "Keep going on credits" setting (scope
+    required; strict ``{enabled}`` body). Turning it off skips the spending gates."""
+    return _request("PATCH", "/api/billing/keep-going-on-credits", body={"enabled": bool(enabled)}, timeout=timeout)
 
 
 def post_charge(*, amount_usd: float | str, idempotency_key: str, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
@@ -392,12 +438,3 @@ def post_subscription_upgrade(
     return _post_idempotent(
         "/api/billing/subscription/upgrade", {"subscriptionTypeId": subscription_type_id}, idempotency_key, "an upgrade", timeout
     )
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-
-BILLING_MANAGE_SCOPE = "billing:manage"
-# ---- END PLUGIN-COMPAT ----

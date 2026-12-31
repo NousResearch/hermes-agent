@@ -31,6 +31,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from gateway.platforms.helpers import MD_LINK_LABEL, unescape_md_link_label
+
 # Slack Block Kit hard limits (https://docs.slack.dev/reference/block-kit/blocks)
 MAX_BLOCKS = 50
 MAX_SECTION_TEXT = 3000
@@ -40,7 +42,7 @@ MAX_TABLE_ROWS = 100
 MAX_TABLE_COLS = 20
 MAX_TABLE_CHARS = 10000  # aggregate across all cells
 
-Block = Dict[str, Any]
+Block = dict[str, Any]
 
 # ----------------------------------------------------------------------------
 # Line classification
@@ -48,7 +50,8 @@ Block = Dict[str, Any]
 
 _HR_RE = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
 _HEADER_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+# No backtick after a backtick run: "```pip install x```" alone on a line is inline code, not an opener.
+_FENCE_RE = re.compile(r"^\s*(`{3,}(?![^`]*`)|~{3,})(.*)$")
 _ORDERED_RE = re.compile(r"^(\s*)(\d+)[.)]\s+(.*)$")
 _BULLET_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
 _QUOTE_RE = re.compile(r"^\s{0,3}>\s?(.*)$")
@@ -74,30 +77,96 @@ def _indent_level(spaces: str) -> int:
 
 # Order matters: code first (opaque), then links, then emphasis.
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
-_LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\(([^()\s]+(?:\([^()]*\)[^()\s]*)*)\)")
+_LINK_RE = re.compile(r"(?<!!)\[(" + MD_LINK_LABEL + r")\]\(([^()\s]+(?:\([^()]*\)[^()\s]*)*)\)")
+# Slack mrkdwn autolink: <scheme:target> or <scheme:target|label>.
+_SLACK_LINK_RE = re.compile(
+    r"<([a-zA-Z][a-zA-Z0-9+.\-]*:[^>|]+)(?:\|([^>]+))?>"
+)
+# Slack mention tokens carry no scheme: <@U…> (user), <#C…> (channel, with an
+# optional |name label), <!subteam^S…> (usergroup) and <!here|!channel|!everyone>
+# (broadcast). rich_text does not interpret mrkdwn, so these must become
+# user/channel/broadcast/usergroup elements — as plain text Slack renders the
+# token literally.
+_SLACK_MENTION_RE = re.compile(
+    r"<(@[A-Z0-9]+|#[A-Z0-9]+|!subteam\^[A-Z0-9]+|!(?:here|channel|everyone))(?:\|[^>]*)?>"
+)
 _BOLD_RE = re.compile(r"(?:\*\*|__)(.+?)(?:\*\*|__)")
 _ITALIC_RE = re.compile(r"(?<![\*_])(?:\*|_)(?![\*_\s])(.+?)(?<![\*_\s])(?:\*|_)(?![\*_])")
 _STRIKE_RE = re.compile(r"~~(.+?)~~")
+# rich_text ``text`` elements are literal: a ``:tada:`` shortcode that mrkdwn would render
+# stays as colons unless emitted as an ``emoji`` element. Needs a letter and a non-word
+# boundary on both sides so ``10:30:45`` and ``pkg:mod:fn`` are left alone.
+# URLs and code spans match first so a ``:id:`` inside them stays literal.
+_EMOJI_SHORTCODE_RE = re.compile(
+    r"https?://\S+|(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"
+    r"|(?<![\w:]):(?P<name>(?:(?=[a-z0-9_+-]*[a-z])[a-z0-9_+-]+|[+-]1)(?:::skin-tone-[2-6])?):(?![\w:])")
+_EMOJI_PLACEHOLDER_RE = re.compile(r"\x00E(\d+)\x00")
 
 
-def _inline_elements(text: str) -> List[Dict[str, Any]]:
+def _mention_element(body: str) -> Optional[dict[str, Any]]:
+    """Map a Slack mention token body (without the angle brackets) to a rich_text element.
+
+    ``@U…`` -> user, ``#C…`` -> channel, ``!subteam^S…`` -> usergroup,
+    ``!here``/``!channel``/``!everyone`` -> broadcast.
+    Returns None for anything else, so the caller can emit the raw token as text."""
+    if body.startswith("@"):
+        return {"type": "user", "user_id": body[1:]}
+    if body.startswith("#"):
+        return {"type": "channel", "channel_id": body[1:]}
+    if body.startswith("!subteam^"):
+        return {"type": "usergroup", "usergroup_id": body[len("!subteam^"):]}
+    if body.startswith("!"):
+        return {"type": "broadcast", "range": body[1:]}
+    return None
+
+
+def _inline_elements(text: str) -> list[dict[str, Any]]:
     """Parse a run of inline markdown into rich_text section child elements.
     Produces ``text`` elements (optionally styled bold/italic/strike/code) and ``link`` elements.
     Unmatched markup is emitted verbatim as plain text, so this never loses characters."""
-    elements: List[Dict[str, Any]] = []
+    elements: list[dict[str, Any]] = []
 
-    def emit_text(s: str, style: Optional[Dict[str, bool]] = None) -> None:
+    # Shortcodes are stashed behind placeholders before any other pass: the italic regex
+    # would otherwise claim ``_check_`` inside ``:white_check_mark:``. Link text gets the
+    # literal back; everything else emits an ``emoji`` element.
+    emoji_names: list[str] = []
+
+    def _stash_emoji(m: re.Match[str]) -> str:
+        if not m["name"]:
+            return m.group(0)
+        emoji_names.append(m["name"])
+        return f"\x00E{len(emoji_names) - 1}\x00"
+
+    text = _EMOJI_SHORTCODE_RE.sub(_stash_emoji, text)
+
+    def _literal(s: str) -> str:
+        return _EMOJI_PLACEHOLDER_RE.sub(lambda m: f":{emoji_names[int(m.group(1))]}:", s)
+
+    def _emit_literal(s: str, style: Optional[dict[str, bool]]) -> None:
         if not s:
             return
-        el: Dict[str, Any] = {"type": "text", "text": s}
+        el: dict[str, Any] = {"type": "text", "text": s}
         if style:
             el["style"] = style
         elements.append(el)
 
+    def emit_text(s: str, style: Optional[dict[str, bool]] = None) -> None:
+        if not s:
+            return
+        if style and style.get("code"):
+            _emit_literal(_literal(s), style)
+            return
+        pos = 0
+        for m in _EMOJI_PLACEHOLDER_RE.finditer(s):
+            _emit_literal(s[pos : m.start()], style)
+            elements.append({"type": "emoji", "name": emoji_names[int(m.group(1))]})
+            pos = m.end()
+        _emit_literal(s[pos:], style)
+
     # Tokenize by the highest-priority markers first using a single scan.
     # We recursively split on code, then links, then emphasis to keep spans
     # from overlapping incorrectly.
-    def walk(s: str, style: Dict[str, bool]) -> None:
+    def walk(s: str, style: dict[str, bool]) -> None:
         pos = 0
         # inline code is opaque — no nested styling
         for m in _INLINE_CODE_RE.finditer(s):
@@ -105,17 +174,34 @@ def _inline_elements(text: str) -> List[Dict[str, Any]]:
             emit_text(m.group(1), {**style, "code": True})
             pos = m.end()
         _walk_links(s[pos:], style)
-    def _walk_links(s: str, style: Dict[str, bool]) -> None:
+    def _emit_link(url: str, text: str, style: dict[str, bool]) -> None:
+        link_el: dict[str, Any] = {"type": "link", "url": _literal(url), "text": _literal(text)}
+        if style:
+            link_el["style"] = dict(style)
+        elements.append(link_el)
+
+    def _walk_links(s: str, style: dict[str, bool]) -> None:
         pos = 0
         for m in _LINK_RE.finditer(s):
+            _walk_slack_links(s[pos : m.start()], style)
+            _emit_link(m.group(2), unescape_md_link_label(m.group(1)), style)
+            pos = m.end()
+        _walk_slack_links(s[pos:], style)
+
+    def _walk_slack_links(s: str, style: dict[str, bool]) -> None:
+        # rich_text does not interpret mrkdwn. Agents often emit <url|label>
+        # (works in section/mrkdwn; was literal in lists/quotes/table cells).
+        # Mention labels are dropped from the element anyway; strip them first
+        # so a label like |dev_ops_alerts is not split by the italic regex.
+        s = _SLACK_MENTION_RE.sub(lambda m: f"<{m.group(1)}>", s)
+        pos = 0
+        for m in _SLACK_LINK_RE.finditer(s):
             _walk_emphasis(s[pos : m.start()], style)
-            link_el: Dict[str, Any] = {"type": "link", "url": m.group(2), "text": m.group(1)}
-            if style:
-                link_el["style"] = dict(style)
-            elements.append(link_el)
+            url = m.group(1)
+            _emit_link(url, m.group(2) or url, style)
             pos = m.end()
         _walk_emphasis(s[pos:], style)
-    def _walk_emphasis(s: str, style: Dict[str, bool]) -> None:
+    def _walk_emphasis(s: str, style: dict[str, bool]) -> None:
         if not s:
             return
         # Try bold, then strike, then italic, recursing into the inner span.
@@ -128,9 +214,21 @@ def _inline_elements(text: str) -> List[Dict[str, Any]]:
                 _walk_emphasis(m.group(1), inner_style)
                 _walk_emphasis(s[m.end() :], style)
                 return
-        emit_text(s, dict(style) if style else None)
+        # Base case: split on mention tokens at the leaf so emphasis spans
+        # wrapping a mention are kept intact, while mentions themselves
+        # remain unstyled (Slack rejects styled mention elements).
+        pos = 0
+        for m in _SLACK_MENTION_RE.finditer(s):
+            emit_text(s[pos : m.start()], dict(style) if style else None)
+            element = _mention_element(m.group(1))
+            if element is not None:
+                elements.append(element)
+            else:
+                emit_text(m.group(0), dict(style) if style else None)
+            pos = m.end()
+        emit_text(s[pos:], dict(style) if style else None)
     walk(text, {})
-    return elements or [{"type": "text", "text": text}]
+    return elements or [{"type": "text", "text": _literal(text)}]
 
 
 # ----------------------------------------------------------------------------
@@ -138,7 +236,7 @@ def _inline_elements(text: str) -> List[Dict[str, Any]]:
 # ----------------------------------------------------------------------------
 
 
-def _nonempty_elements(elements: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _nonempty_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Make a rich_text child-element list safe for Slack.
     Slack rejects any ``rich_text_section`` / ``rich_text_preformatted`` / ``rich_text_quote`` whose
     ``elements`` list is empty or contains a ``text`` element of zero length (``invalid_blocks``:
@@ -168,7 +266,7 @@ def _divider_block() -> Block:
     return {"type": "divider"}
 
 
-def _rich_text_block(kind: str, children: List[Dict[str, Any]]) -> Block:
+def _rich_text_block(kind: str, children: list[dict[str, Any]]) -> Block:
     """One ``rich_text`` block wrapping a single ``kind`` element (section/quote/preformatted)."""
     return {
         "type": "rich_text", "elements": [{"type": kind, "elements": _nonempty_elements(children)}]}
@@ -179,8 +277,8 @@ def _preformatted_block(text: str) -> Block:
     return _rich_text_block("rich_text_preformatted", [{"type": "text", "text": text.rstrip("\n")}])
 
 
-def _quote_block(lines: List[str]) -> Block:
-    section_children: List[Dict[str, Any]] = []
+def _quote_block(lines: list[str]) -> Block:
+    section_children: list[dict[str, Any]] = []
     for i, ln in enumerate(lines):
         if i:
             section_children.append({"type": "text", "text": "\n"})
@@ -188,17 +286,17 @@ def _quote_block(lines: List[str]) -> Block:
     return _rich_text_block("rich_text_quote", section_children)
 
 
-def _list_block(items: List[Tuple[int, bool, str]]) -> Block:
+def _list_block(items: list[tuple[int, bool, str]]) -> Block:
     """Build ONE rich_text block from consecutive list items.
     ``items`` is a list of ``(indent, ordered, text)``. Each contiguous run sharing the same
     (indent, ordered) becomes a ``rich_text_list`` element; indentation changes start a new element,
     which is how Slack renders true nesting."""
-    elements: List[Dict[str, Any]] = []
-    cur: Optional[Dict[str, Any]] = None
-    cur_key: Optional[Tuple[int, bool]] = None
+    elements: list[dict[str, Any]] = []
+    cur: Optional[dict[str, Any]] = None
+    cur_key: Optional[tuple[int, bool]] = None
     for indent, ordered, text in items:
         key = (indent, ordered)
-        if key != cur_key:
+        if cur is None or key != cur_key:
             cur = {
                 "type": "rich_text_list", "style": "ordered" if ordered else "bullet",
                 "indent": indent, "elements": []}
@@ -218,10 +316,10 @@ def _section_block(text: str) -> Block:
 # ----------------------------------------------------------------------------
 
 
-def _parse_alignment(sep_line: str) -> List[str]:
+def _parse_alignment(sep_line: str) -> list[str]:
     """Parse a markdown separator row (``|:--|:-:|--:|``) into column aligns.
     Returns a list of ``"left"``/``"center"``/``"right"`` per column."""
-    aligns: List[str] = []
+    aligns: list[str] = []
     for cell in sep_line.strip().strip("|").split("|"):
         c = cell.strip()
         left, right = c.startswith(":"), c.endswith(":")
@@ -229,7 +327,7 @@ def _parse_alignment(sep_line: str) -> List[str]:
     return aligns
 
 
-def _split_row(row: str) -> List[str]:
+def _split_row(row: str) -> list[str]:
     """Split a markdown table row into trimmed cell strings.
     Respects backslash-escaped pipes (``\\|``) so they aren't treated as column separators."""
     # Temporarily protect escaped pipes, split on real ones, then restore.
@@ -237,7 +335,7 @@ def _split_row(row: str) -> List[str]:
     return [c.strip().replace("\x00PIPE\x00", "|") for c in protected.split("|")]
 
 
-def _rich_text_cell(text: str) -> Dict[str, Any]:
+def _rich_text_cell(text: str) -> dict[str, Any]:
     """A ``rich_text`` table cell carrying inline-formatted content.
     Empty cells are common (ragged rows are padded with ``""``); Slack rejects a cell whose section
     is empty or carries a zero-length text element, so the elements are routed through
@@ -245,7 +343,7 @@ def _rich_text_cell(text: str) -> Dict[str, Any]:
     return _rich_text_block("rich_text_section", _inline_elements(text))
 
 
-def _table_block(rows: List[str], sep_line: str) -> Optional[Block]:
+def _table_block(rows: list[str], sep_line: str) -> Optional[Block]:
     """Build a native Slack ``table`` block from markdown pipe-table rows.
     ``rows`` includes the header row (index 0) and body rows; ``sep_line`` is the ``|---|``
     alignment row (already consumed by the caller). Returns ``None`` when the table exceeds Slack's
@@ -278,7 +376,7 @@ def _table_block(rows: List[str], sep_line: str) -> Optional[Block]:
     return block
 
 
-def _render_table(rows: List[str]) -> str:
+def _render_table(rows: list[str]) -> str:
     """Render markdown pipe-table rows as aligned monospace text (fallback)."""
     parsed = [_split_row(r) for r in rows]
     if not parsed:
@@ -301,7 +399,7 @@ def _render_table(rows: List[str]) -> str:
 # ----------------------------------------------------------------------------
 
 
-def render_blocks(markdown: str, mrkdwn_fn=None) -> Optional[List[Block]]:
+def render_blocks(markdown: str, mrkdwn_fn=None) -> Optional[list[Block]]:
     """Convert agent markdown to a Slack Block Kit ``blocks`` list.
     Args:
         markdown: The agent's response text (standard markdown).
@@ -318,11 +416,11 @@ def render_blocks(markdown: str, mrkdwn_fn=None) -> Optional[List[Block]]:
     fmt = mrkdwn_fn or (lambda s: s)
 
     try:
-        blocks: List[Block] = []
+        blocks: list[Block] = []
         lines = markdown.replace("\r\n", "\n").split("\n")
         i = 0
         n = len(lines)
-        para: List[str] = []
+        para: list[str] = []
 
         def flush_para() -> None:
             if not para:
@@ -349,7 +447,7 @@ def render_blocks(markdown: str, mrkdwn_fn=None) -> Optional[List[Block]]:
             if fence:
                 flush_para()
                 marker = fence.group(1)
-                body: List[str] = []
+                body: list[str] = []
                 i += 1
                 while i < n and not lines[i].lstrip().startswith(marker):
                     body.append(lines[i])
@@ -397,7 +495,7 @@ def render_blocks(markdown: str, mrkdwn_fn=None) -> Optional[List[Block]]:
             # Blockquote group
             if _QUOTE_RE.match(line):
                 flush_para()
-                qlines: List[str] = []
+                qlines: list[str] = []
                 while i < n:
                     qm = _QUOTE_RE.match(lines[i])
                     if not qm:
@@ -410,7 +508,7 @@ def render_blocks(markdown: str, mrkdwn_fn=None) -> Optional[List[Block]]:
             # List group (bullets + ordered, with nesting)
             if _is_list_line(line):
                 flush_para()
-                items: List[Tuple[int, bool, str]] = []
+                items: list[tuple[int, bool, str]] = []
                 while i < n:
                     bm = _BULLET_RE.match(lines[i])
                     om = _ORDERED_RE.match(lines[i])
@@ -463,7 +561,7 @@ def render_blocks(markdown: str, mrkdwn_fn=None) -> Optional[List[Block]]:
         return None
 
 
-def _split_text(text: str, limit: int) -> List[str]:
+def _split_text(text: str, limit: int) -> list[str]:
     """Split ``text`` into <= ``limit``-char chunks on line, then hard, boundaries.
     Chunks are fence-balanced: when a split lands inside a ``` code span that survived into section
     text (the renderer normally routes fenced blocks to ``rich_text_preformatted``, but mrkdwn text
@@ -473,7 +571,7 @@ def _split_text(text: str, limit: int) -> List[str]:
         return [text]
     # Reserve headroom for the close/reopen markers the balancing pass adds.
     split_limit = max(limit - 8, limit // 2, 1) if "```" in text else limit
-    out: List[str] = []
+    out: list[str] = []
     remaining = text
     while len(remaining) > split_limit:
         cut = remaining.rfind("\n", 0, split_limit)
@@ -484,7 +582,7 @@ def _split_text(text: str, limit: int) -> List[str]:
     if remaining:
         out.append(remaining)
     if len(out) > 1 and "```" in text:
-        balanced: List[str] = []
+        balanced: list[str] = []
         reopen = False
         for chunk in out:
             if reopen:
@@ -503,7 +601,7 @@ def _split_text(text: str, limit: int) -> List[str]:
 # ----------------------------------------------------------------------------
 
 
-def _clamp_text_obj(text_obj: Dict[str, Any], limit: int) -> Dict[str, Any]:
+def _clamp_text_obj(text_obj: dict[str, Any], limit: int) -> dict[str, Any]:
     """Return ``text_obj`` with its ``text`` clamped to ``limit`` chars."""
     txt = text_obj.get("text") or ""
     if len(txt) <= limit:
@@ -513,7 +611,7 @@ def _clamp_text_obj(text_obj: Dict[str, Any], limit: int) -> Dict[str, Any]:
     return clamped
 
 
-def sanitize_blocks(blocks: Optional[List[Block]]) -> Optional[List[Block]]:
+def sanitize_blocks(blocks: Optional[list[Block]]) -> Optional[list[Block]]:
     """Clamp an outbound ``blocks`` payload to Slack's hard limits.
     Defensive boundary applied wherever the adapter attaches ``blocks`` to
     ``chat.postMessage`` / ``chat.update``.  One oversized or malformed block
@@ -539,7 +637,7 @@ def sanitize_blocks(blocks: Optional[List[Block]]) -> Optional[List[Block]]:
     if not blocks:
         return None
     try:
-        out: List[Block] = []
+        out: list[Block] = []
         for block in blocks:
             if not isinstance(block, dict) or not block.get("type"):
                 continue

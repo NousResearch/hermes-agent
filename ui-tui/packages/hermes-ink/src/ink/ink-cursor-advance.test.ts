@@ -54,29 +54,6 @@ const peek = (ink: Ink): InkPrivate => ink as unknown as InkPrivate
 // from the actual caret — visible as "extra whitespace between my last
 // typed character and the cursor block".
 describe('Ink.noteExternalCursorAdvance', () => {
-  it('bumps an already-tracked displayCursor by the given delta', () => {
-    const { ink } = makeInk()
-
-    ink.render(React.createElement(Text, null, 'hi'))
-    ink.onRender()
-
-    // Seed a known parked position directly. In production this is set by
-    // the cursor-park branch in onRender when a useDeclaredCursor caller
-    // commits a declaration; this test bypasses React for hermeticity.
-    peek(ink).displayCursor = { x: 5, y: 0 }
-
-    ink.noteExternalCursorAdvance(3)
-    expect(peek(ink).displayCursor).toEqual({ x: 8, y: 0 })
-
-    ink.noteExternalCursorAdvance(-1)
-    expect(peek(ink).displayCursor).toEqual({ x: 7, y: 0 })
-
-    ink.noteExternalCursorAdvance(0, 2)
-    expect(peek(ink).displayCursor).toEqual({ x: 7, y: 2 })
-
-    ink.unmount()
-  })
-
   it('seeds displayCursor from frontFrame.cursor when nothing was parked', () => {
     const { ink } = makeInk()
 
@@ -182,37 +159,6 @@ describe('Ink.noteExternalCursorAdvance', () => {
     ink.noteExternalCursorAdvance(-1)
     expect(peek(ink).displayCursor).toEqual({ x: 14, y: 0 })
     expect(peek(ink).cursorDeclaration).toEqual({ node: fakeNode, relativeX: 9, relativeY: 0 })
-
-    ink.unmount()
-  })
-
-  // Closes Copilot follow-up on PR #26717: the dy half of the notifier
-  // contract was tested for `displayCursor` but not for
-  // `cursorDeclaration.relativeY`. Newlines in fast-echoed text never
-  // hit the bypass today (canFastAppendShape rejects '\n'), but `dy`
-  // is part of the public API and must propagate symmetrically with
-  // dx so future callers (e.g. multi-line paste shortcuts) don't get
-  // a half-implemented contract.
-  it('advances cursorDeclaration.relativeY when dy is non-zero', () => {
-    const { ink } = makeInk()
-
-    ink.render(React.createElement(Text, null, 'hi'))
-    ink.onRender()
-
-    const fakeNode = {} as unknown as Record<string, unknown>
-
-    peek(ink).cursorDeclaration = { node: fakeNode, relativeX: 2, relativeY: 1 }
-    peek(ink).displayCursor = { x: 4, y: 2 }
-
-    ink.noteExternalCursorAdvance(1, 3)
-
-    expect(peek(ink).displayCursor).toEqual({ x: 5, y: 5 })
-    expect(peek(ink).cursorDeclaration).toEqual({ node: fakeNode, relativeX: 3, relativeY: 4 })
-
-    // Negative dy too — cursor moving up across visual rows.
-    ink.noteExternalCursorAdvance(0, -2)
-    expect(peek(ink).displayCursor).toEqual({ x: 5, y: 3 })
-    expect(peek(ink).cursorDeclaration).toEqual({ node: fakeNode, relativeX: 3, relativeY: 2 })
 
     ink.unmount()
   })

@@ -23,6 +23,7 @@ from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
 from agent.review_signals import restart_skill_review_count, reviews_due
+from agent.stream_ending import INCOMPLETE_KINDS, StreamEndKind, responses_stream_ending
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.turn_failure_copy import CODEX_RECONNECTING_NOTICE
 from agent.usage_pricing import first_counted_usage
@@ -1765,11 +1766,13 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 _drain_for_finalizer(event_stream)
             if (held := citations.flush()) and _request_is_current() and _writer_is_current():
                 agent._fire_stream_delta(held)
-            if final.status in {"incomplete", "failed"}:
+            ending = responses_stream_ending(
+                final, streamed_chars=sum(len(p) for p in agent._codex_streamed_text_parts))
+            if ending.kind in INCOMPLETE_KINDS or ending.kind is StreamEndKind.FAILED:
                 logger.warning("Codex Responses stream terminal status=%s "
                                "(incomplete_details=%s, error=%s, streamed_chars=%d). %s",
-                               final.status, final.incomplete_details, final.error,
-                               sum(len(p) for p in agent._codex_streamed_text_parts), agent._client_log_context())
+                               ending.status, final.incomplete_details, final.error,
+                               ending.streamed_chars, agent._client_log_context())
             return final
         finally:
             # relay_llm.stream is ManagedLlmStream, whose close() always owns the provider stream; only

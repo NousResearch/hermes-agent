@@ -78,6 +78,7 @@ export {
   type LivenessForceCloseDecision,
   type LivenessForceCloseInput,
   type LivenessForceCloseReason,
+  type LivenessTarget,
   probeGatewayLiveness
 } from './gateway-liveness-policy'
 export { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from './hermes-cloud'

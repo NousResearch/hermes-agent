@@ -180,7 +180,9 @@ function LaunchLines({
         </Text>
       ))}
       {rows.length > MAX_LAUNCH_ROWS ? (
-        <Text color={t.color.muted}>{T.connection.launch.scrollHint(start + 1, start + visible.length, rows.length)}</Text>
+        <Text color={t.color.muted}>
+          {T.connection.launch.scrollHint(start + 1, start + visible.length, rows.length)}
+        </Text>
       ) : null}
     </Box>
   )

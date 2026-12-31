@@ -308,7 +308,9 @@ export function normalize(node: LayoutNode): LayoutNode | null {
 export function renamePane(node: LayoutNode, from: string, to: string): LayoutNode {
   const rename = (id: string) => (id === from ? to : id)
 
-  return mapGroups(node, g => (g.panes.includes(from) ? { ...g, active: rename(g.active), panes: g.panes.map(rename) } : g))
+  return mapGroups(node, g =>
+    g.panes.includes(from) ? { ...g, active: rename(g.active), panes: g.panes.map(rename) } : g
+  )
 }
 
 /** Remove a pane wherever it lives. Closing the ACTIVE tab leaves selection on

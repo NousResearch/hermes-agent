@@ -48,6 +48,7 @@ from gateway.turn_context import TurnContext
 from gateway.turn_setup_io import read_display_settings
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from gateway.run_turn_runner import run_turn_stream_consumer, streams_reply_text
+from gateway.stream_cleanup import flush_stream_consumer, wait_stream_task
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -1026,16 +1027,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 for handler in tool_logger.handlers:
                     handler.flush()
 
-    @staticmethod
-    async def _await_stream_task(stream_task) -> None:
-        """Give the stream consumer task 5s to flush, then cancel it."""
-        try:
-            await asyncio.wait_for(stream_task, timeout=5.0)
-        except (TimeoutError, asyncio.CancelledError):
-            stream_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await stream_task
-
     async def _run_agent_track_agent(self, turn_ctx: TurnContext) -> None:
         """Track this agent as running for the session (interrupt support) once it is created — only
         if this run is still current, else leave the newer run's slot alone."""
@@ -1449,7 +1440,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _sc = turn_ctx.stream_consumer_holder[0]
         if _sc and stream_task:
             try:
-                await self._await_stream_task(stream_task)
+                await wait_stream_task(stream_task)
             except Exception as e:
                 logger.debug("Stream consumer wait before queued message failed: %s", e)
         # Delivery uses the finalized task result (empty/failure normalization), not raw ``result``.
@@ -1670,23 +1661,18 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     async def _run_agent_cleanup_turn_tasks(
         self, turn_ctx: TurnContext, *, progress_task: Any, log_task: Any, interrupt_monitor: asyncio.Task,
         _notify_task: asyncio.Task, tracking_task: asyncio.Task, stream_task: Any, abandoned_context: Context | None = None,
+        turn_worker_alive: bool = False,
     ) -> None:
         """``finally`` half of a turn: cancel background tasks, flush stream, release the session slot. An ``abandoned``
         turn (GC closing it, maybe off-loop) never awaits: suspending would turn the close into a failed turn."""
-        stream_consumer_holder, session_key = turn_ctx.stream_consumer_holder, turn_ctx.session_key
+        session_key = turn_ctx.session_key
         tasks = (progress_task, log_task, interrupt_monitor, _notify_task)
         if abandoned_context is not None:  # Keep the slot until the loop interrupts and evicts the running agent.
             abandoned_context.run(_cancel_abandoned_tasks, tracking_task, (*tasks, stream_task, tracking_task), turn_ctx, self)
             return
         for task in filter(None, tasks):
             task.cancel()
-        if stream_task:  # No stream consumer was created: nothing to flush, cancel instead of waiting out 5s.
-            if not (stream_consumer_holder and stream_consumer_holder[0] is not None):
-                stream_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await stream_task
-            else:
-                await self._await_stream_task(stream_task)
+        await flush_stream_consumer(turn_ctx, stream_task, turn_worker_alive=turn_worker_alive)
 
         # Abort + bounded wait for streaming TTS: covers paths where normal finalisation was skipped.
         if (_stts_finally := turn_ctx.streaming_tts_consumer_holder[0]) is not None and not _stts_finally.done:  # #60671
@@ -1982,6 +1968,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         )
 
         turn_context, turn_owner = copy_context(), asyncio.current_task()
+        worker = None
         try:
             worker = self._run_agent_start_turn_worker(turn_ctx, turn_runner.run_sync)
             _executor_task_holder[0] = worker.executor_task  # read late by _notify_long_running
@@ -2006,6 +1993,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 turn_ctx, progress_task=progress_task, log_task=log_task, interrupt_monitor=interrupt_monitor,
                 _notify_task=_notify_task, tracking_task=tracking_task, stream_task=stream_task,
                 abandoned_context=turn_context if closing_turn(sys.exc_info()[1], turn_owner) else None,
+                turn_worker_alive=bool(worker is not None and worker.executor_task is not None
+                                       and not worker.executor_task.done()),
             )
 
         await self._run_agent_mark_streamed_delivery(response, turn_ctx)

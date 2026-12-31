@@ -1,5 +1,6 @@
 /**
- * Below wide (< 1024px) the preview pane opens in a sheet over the chat (#176456).
+ * Below wide (< 1024px) the preview pane shows in a sheet over the chat (#176456). A page the agent
+ * opens waits there as a tab: only the user opens the sheet, so it never covers their message.
  *
  * The sheet is `position: fixed`, and the live `<webview>` stays mounted outside it, placed by CSS
  * anchor. Only a real layout shows whether the two line up: a click counts when the PAGE received it.
@@ -23,7 +24,7 @@ import { startScriptedProvider } from './provider'
 
 const MARKER = 'U1-narrowsheet'
 
-test('a page opened in a narrow window fills its sheet and takes clicks', async () => {
+test('a page the agent opens in a narrow window waits in the closed sheet, then fills its sheet and takes clicks', async () => {
   let clicks = 0
 
   const server = http.createServer((req, res) => {
@@ -52,7 +53,7 @@ test('a page opened in a narrow window fills its sheet and takes clicks', async 
     await waitForInteractive(app, page)
     // The redesign's sheet is what is fixed; classic keeps its overlay in the layout.
     await expect(page.locator('html[data-shell="portal"]')).toHaveCount(1)
-    // Below wide (1024px), so the preview opens as a sheet.
+    // Below wide (1024px), so the preview shows in the sheet.
     await page.setViewportSize({ width: 961, height: 800 })
     provider.script(MARKER, [
       { toolCalls: [{ args: { action: 'open', url }, name: 'desktop_preview' }] },
@@ -60,10 +61,18 @@ test('a page opened in a narrow window fills its sheet and takes clicks', async 
     ])
     await send(page, `${MARKER} open the page`, 'Enter', ws)
 
+    const sheet = page.locator('[data-narrow-overlay]')
+    await expect(page.locator(`webview[src="${url}"]`)).toHaveCount(1)
+    await expect(page.getByText('opened', { exact: true })).toBeVisible()
+    await expect(sheet).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Show right sidebar' }).click()
+    await sheet.getByRole('tab', { name: 'Browser' }).click()
+
     // Attached, not visible: a guest laid out at 0px is the bug, and the geometry below names it.
     const guest = page.locator('[data-pane-overlay] webview')
     await expect(guest).toHaveCount(1)
-    await expect(page.locator('[data-narrow-overlay]')).toBeVisible()
+    await expect(sheet).toBeVisible()
 
     // Polled in one evaluate: the sheet and the guest must agree in the same frame.
     await expect

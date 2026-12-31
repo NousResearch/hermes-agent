@@ -1256,9 +1256,13 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
     with _records_lock:
         record["_approval_lease"] = lease
 
+    from terminal_backends.process_owner import conversation_home, pin_conversation_home  # health: allow PLC0415 -- as the terminal_backends imports below: the package loads the tool environments
+    home = conversation_home()  # now: the profile's name can go to another directory before the worker starts
+
     def _worker() -> None:
         result: dict[str, Any] = {}
         status = "error"
+        pin_conversation_home(home)  # this thread's own context: the unit may outlive a rename of its profile
         with _records_lock:
             rec = _records.get(delegation_id)
             if rec is not None:
@@ -1492,7 +1496,9 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
             "summary": result.get("summary"), "error": result.get("error"),
             **({"api_calls": result["api_calls"]} if result.get("api_calls") is not None else {}),
             "duration_seconds": result.get("duration_seconds", round(completed_at - dispatched_at, 2)),
-            **{k: result[k] for k in _SCHEMA_KEYS if k in result}}
+            **{k: result[k] for k in _SCHEMA_KEYS if k in result},
+            # The late steer is a typed field beside the summary (see ``_missed_steer_lines``).
+            **({"missed_steer": result["missed_steer"]} if result.get("missed_steer") else {})}
     evt = {
         "type": "async_delegation", "delegation_id": record.get("delegation_id"),
         # session_key routes back to the originating gateway session; "" => CLI.

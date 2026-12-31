@@ -813,6 +813,15 @@ class ToolRegistry:
             raise ValueError(
                 f"Tool {name!r}: schema['parameters'] must be an object (JSON Schema dict), "
                 f"got {type(params).__name__}")
+        # Every request serializes the whole tool list, so one value JSON can't encode (a Path or
+        # set default, NaN) fails every turn with "not JSON serializable" (kilocode#15921). Only this
+        # tool is left out, like a rejected shadow below: raising would drop the plugin's other tools.
+        try:
+            json.dumps(schema, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            logger.error("Tool registration REJECTED: '%s' (toolset '%s'): schema is not JSON-serializable: %s",
+                         name, toolset, exc)
+            return
         handler_owner = self._plugin_owner_of(handler)
         caller_owner = self._plugin_namespace_of_module(self._caller_module())
         owner = caller_owner or handler_owner

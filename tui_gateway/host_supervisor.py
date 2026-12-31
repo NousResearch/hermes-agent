@@ -251,10 +251,12 @@ class HostSupervisor:
             raise
         return request_id
 
-    def interrupt(self, sid: str, *, request_id: str | None = None) -> None:
+    def interrupt(self, sid: str, *, request_id: str | None = None, stop: bool = True) -> None:
+        """``stop``: the user's Stop, which advanced the parent's queue generation; False for a busy correction,
+        which only interrupts the live turn (the child neither cancels a starting turn nor advances its own)."""
         self.start()
         self._send_frame(
-            {"type": "interrupt", "sid": sid, "request_id": request_id or uuid.uuid4().hex})
+            {"type": "interrupt", "sid": sid, "request_id": request_id or uuid.uuid4().hex, "stop": stop})
 
     def has_pending_turn(self, sid: str) -> bool:
         """True when a host completion callback is still registered for ``sid``.

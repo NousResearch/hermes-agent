@@ -10,12 +10,12 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from difflib import unified_diff
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
 from utils import safe_json_loads
+from utils.line_diff import unified_diff
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
 from tools.results import (
@@ -765,7 +765,7 @@ def _diff_from_snapshot(snapshot: LocalEditSnapshot | None) -> str | None:
         display_path = _display_diff_path(path)
         diff = "".join(unified_diff(
             (before or "").splitlines(keepends=True), (after or "").splitlines(keepends=True),
-            fromfile=f"a/{display_path}", tofile=f"b/{display_path}",
+            f"a/{display_path}", f"b/{display_path}",
         ))
         if diff:
             chunks.append(diff if diff.endswith("\n") else diff + "\n")
@@ -828,13 +828,30 @@ def diff_file_header_rows(lines: list[str]) -> set[int]:
     return rows
 
 
+# C0 controls (tab kept), DEL and C1: in a preview they would clear the screen, retitle the
+# terminal or ring the bell. Shown as Control Pictures (ESC -> ␛) / ``\x9b``; display copy only.
+_DIFF_CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+
+
+def _visible_control(match: re.Match) -> str:
+    code = ord(match.group())
+    return chr(0x2400 + code) if code < 0x20 else "\u2421" if code == 0x7F else f"\\x{code:02x}"
+
+
+def _diff_rows(diff: str) -> list[str]:
+    """The diff's rows without their line ends. ``splitlines`` also breaks at VT, FF, FS-RS, NEL and a lone CR,
+    which are bytes of the file: those stay on the row they end, so the preview can show them."""
+    return [re.sub(r"(?:\r?\n|[\u2028\u2029])\Z", "", row) for row in diff.splitlines(keepends=True)]
+
+
 def _render_inline_unified_diff(diff: str) -> list[str]:
     """Render unified diff lines in Hermes' inline transcript style."""
     rendered: list[str] = []
     from_file = to_file = None
-    lines = diff.splitlines()
+    lines = _diff_rows(diff)
     headers = diff_file_header_rows(lines)
     for i, raw_line in enumerate(lines):
+        raw_line = _DIFF_CONTROL_RE.sub(_visible_control, raw_line)
         if i in headers and raw_line.startswith("--- "):
             from_file = raw_line[4:].strip()
             continue
@@ -854,13 +871,13 @@ def _render_inline_unified_diff(diff: str) -> list[str]:
 def _split_unified_diff_sections(diff: str) -> list[str]:
     """Split a unified diff into per-file sections."""
     sections: list[list[str]] = [[]]
-    lines = diff.splitlines()
+    lines = diff.splitlines(keepends=True)
     headers = diff_file_header_rows(lines)
     for i, line in enumerate(lines):
         if i in headers and line.startswith("--- ") and sections[-1]:
             sections.append([])
         sections[-1].append(line)
-    return ["\n".join(section) for section in sections if section]
+    return ["".join(section) for section in sections if section]
 
 
 def _summarize_rendered_diff_sections(
@@ -1068,9 +1085,11 @@ def _trim_error(msg: str) -> str:
     """Shrink an error message for inline display (long 'File not found' paths -> filename)."""
     msg = msg.strip()
     if "File not found:" in msg:
-        tail = msg.partition("File not found:")[2].strip()
-        if "/" in tail:
-            msg = t("display.failure.file_not_found", name=tail.rsplit("/", 1)[-1])
+        tail = msg.partition("File not found:")[2].strip().split("\n", 1)[0]  # read_file adds a folder note below
+        if "/" in tail or "\\" in tail:  # Windows: C:\repo\foo.py
+            msg = t("display.failure.file_not_found", name=tail.replace("\\", "/").rsplit("/", 1)[-1])
+        else:
+            msg = msg.split("\n", 1)[0]
     return _tail_trunc(msg, _ERROR_SUFFIX_MAX_LEN)
 
 

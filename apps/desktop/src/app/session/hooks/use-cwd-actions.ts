@@ -5,6 +5,7 @@ import { translateNow, useI18n } from '@/i18n'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { draftTabFolder, noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { notify, notifyError } from '@/store/notifications'
+import { releasePendingPortalProjectForFolder } from '@/store/portal-project-draft'
 import { openPortalProjectForFolderMove } from '@/store/portal-projects'
 import {
   $currentCwd,
@@ -112,6 +113,10 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
         const workspaceGeneration = setNewChatWorkspaceTarget(trimmed)
         openMovedChatProject(draftOwner, previousCwd, trimmed)
 
+        if (draftOwner) {
+          releasePendingPortalProjectForFolder(draftOwner, trimmed)
+        }
+
         try {
           const info = await requestGateway<{ branch?: string; cwd?: string }>('config.get', {
             key: 'project',
@@ -178,6 +183,7 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
         // its recorded folder stays put.
         notify({
           kind: 'warning',
+          durationMs: 0,
           title: copy.cwdStagedTitle,
           message: copy.cwdStagedMessage
         })

@@ -144,3 +144,17 @@ class TestStaticGuard:
         with patch.object(guard, "ROOT", tmp_path):
             problems = guard.scan_file(bad)
         assert [p.split(":")[1] for p in problems] == ["4", "6"], problems
+
+
+def test_plugin_selection_keeps_notes_and_the_next_banner(home):
+    """``hermes plugins enable/disable`` publishes through PM: the new keys go above the next section's
+    banner, and a plugin that stays listed keeps its own note."""
+    from pm.publication import PluginSelection
+
+    banner = "\n# === Approvals ===\napprovals:"
+    path = home / "config.yaml"
+    path.write_text(COMMENTED.replace("\napprovals:", banner), encoding="utf-8")
+    text = PluginSelection({"home": str(home), "enabled": ["alpha", "beta"], "disabled": []}).proposed.decode()
+    assert "    - alpha  # kept for the demo account\n    - beta\n  disabled: []\n" + banner[1:] in text
+    path.write_text(text, encoding="utf-8")
+    assert _assert_preserved(path)["plugins"] == {"enabled": ["alpha", "beta"], "disabled": []}

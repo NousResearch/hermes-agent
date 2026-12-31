@@ -95,7 +95,11 @@ _RESETS_IN_RE = re.compile(
     rf"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds){_UNIT_END})?"
     rf"(?:(\d+(?:\.\d+)?)\s*(?:ms|msec|milliseconds){_UNIT_END})?", re.IGNORECASE,
 )
-_DATED_UTC = r"(?P<dated_utc>\s+UTC\b(?![+-]\d)|\s*\(UTC\))?"
+# Leave compound zones such as "UTC +8" and "UTC (Asia/Shanghai)" to the existing fallback.
+_DATED_UTC = (
+    r"(?:(?P<dated_utc>\s+UTC\b|\s*\(UTC\))"
+    r"(?!\s*(?:\(?[+-]\d|/|\([a-z_]+/)))?"
+)
 # "resets at 3:00 PM", "try again at 15:00 UTC", "rests until 2026-12-04T03:00:00Z": a stated instant.
 _RESETS_AT_RE = re.compile(
     r"(?:resets?|rests?|try\s+again|retry|available(?:\s+again)?)\s+(?:at|on|until)\s+"

@@ -70,7 +70,11 @@ def _sentence(text: object) -> str:
 
 
 def format_local_reset(epoch: float) -> str:
-    return safe_strftime(datetime.fromtimestamp(epoch).astimezone(), "%Y-%m-%d %H:%M %Z")
+    local = datetime.fromtimestamp(epoch).astimezone()
+    # POSIX TZ=UTC-8 labels local time "UTC" despite its +08:00 offset.
+    if (local.tzname() or "").upper() == "UTC" and local.utcoffset():
+        return local.isoformat(sep=" ", timespec="minutes")
+    return safe_strftime(local, "%Y-%m-%d %H:%M %Z")
 
 
 def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False, entries: Optional[list] = None) -> Optional[str]:

@@ -12,7 +12,7 @@ import logging
 import uuid
 
 from gateway.config import Platform
-from gateway.session_authorities import active_authority, admission_owner
+from gateway.session_authorities import admission_owner
 from gateway.session_local_recovery import restorable_receipt
 from hermes_cli.goals import GoalManager, barrier_still, is_parked
 from persistence.core.errors import AuthorityRefusal
@@ -45,10 +45,11 @@ class GatewayGoalsWakeupMixin:
 
         ``for_goal`` (the parked-goal wake, never the loop scan) also revives a chat whose restore the boot
         skipped: a local session stamped by an orphan close is not an open row, so the routing index holds no
-        entry for it, yet the receipt still names its route and the wake it owed is the same. The end stamp
-        decides first — a deliberate close or reset keeps either automation dormant — and an owner's deliberate
-        archive keeps the goal dormant while the idle sweep's own archive does not.
+        entry for it, yet the receipt still names its route and the wake it owed is the same. An end stamp
+        keeps a loop dormant either way and a goal dormant unless nobody closed the chat (an orphan reap);
+        an owner's deliberate archive keeps the goal dormant while the idle sweep's own archive does not.
         """
+        from gateway.session_authorities import active_authority  # read per call: tests replace the resolver
         from gateway.session_viewer_close import ended_without_a_close
         from gateway.session_viewer_automation import viewer_driven
         from hermes_cli.goals.manager import _get_session_db
@@ -58,8 +59,11 @@ class GatewayGoalsWakeupMixin:
         store = getattr(self, "session_store", None)
         entry = store.lookup_by_session_id(sid) if store is not None else None
         row = (db := _get_session_db()) and db.sessions.get(SessionId(sid))
-        if row is None or (row.ended_at is not None and not ended_without_a_close(row.end_reason)):
-            return None, None  # a chat someone closed or reset: neither scan may revive it
+        if row is None or (row.ended_at is not None
+                           and not (for_goal and ended_without_a_close(row.end_reason))):
+            # An ended chat is nobody's to wake, but a goal's: an orphan-ended chat still owns its goal
+            # (nobody closed it), whereas a loop waits for a chat something opened again.
+            return None, None
         if for_goal and row.archived and not row.auto_archived:
             return None, None  # its owner archived the chat on purpose: the goal is dormant, not due
         if entry is None and for_goal and row.ended_at is not None and authority is not None:

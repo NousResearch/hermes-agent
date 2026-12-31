@@ -94,6 +94,137 @@ def test_named_home_does_not_erase_siblings_or_desktop_data(layout, monkeypatch)
     assert (userdata / "preferences.json").read_text(encoding="utf-8") == "keep"
 
 
+def test_data_only_removes_desktop_data_left_without_a_home(layout, monkeypatch):
+    home, _, _ = layout
+    userdata = home.parent / "desktop-data"
+    userdata.mkdir()
+    missing = home.parent / ".hermes"
+    monkeypatch.setenv("HERMES_HOME", str(missing))
+    monkeypatch.setattr(uninstall, "get_hermes_home", lambda: missing)
+    uninstall.run_data_uninstall(SimpleNamespace(yes=True))
+    assert not userdata.exists()
+
+
+@pytest.fixture
+def retired(layout, monkeypatch):
+    """The home an interrupted ``hermes profile delete`` leaves: its record is written, its files remain."""
+    from hermes_constants import mark_named_profile_deleted
+
+    home, _, _ = layout
+    gone = home / "profiles" / "retired"
+    gone.mkdir()
+    (gone / "config.yaml").write_text("model: selected", encoding="utf-8")
+    mark_named_profile_deleted(gone, incomplete=True)
+    monkeypatch.setenv("HERMES_HOME", str(gone))
+    monkeypatch.setattr(uninstall, "get_hermes_home", lambda: gone)
+    return gone
+
+
+@pytest.mark.parametrize("registry_left", [True, False])
+def test_data_only_finishes_an_interrupted_delete(retired, layout, registry_left):
+    """Explicit cleanup of a retired home, also when the delete already took its ``runtime`` folder. Its
+    ordinary writers stay refused."""
+    from hermes_cli.active_sessions import _FileLock
+
+    lock = retired / "runtime" / "active_sessions.lock"
+    if registry_left:
+        lock.parent.mkdir()
+    with pytest.raises(FileNotFoundError), _FileLock(lock):
+        pass
+    uninstall.run_data_uninstall(SimpleNamespace(yes=True))
+    assert not (retired / "config.yaml").exists()
+    assert (retired.parent / ".deleted" / "retired").exists()
+    assert all(path.exists() for path in layout[1])
+    with pytest.raises(FileNotFoundError), _FileLock(lock):
+        pass
+
+
+# A chat opened before the delete: holds the registry lock, then records itself as live and lets go.
+_OLD_CHAT = """
+import os, sys
+from pathlib import Path
+from hermes_cli import active_sessions as a
+state = Path(sys.argv[1])
+with open(state.with_suffix(".lock"), "a+b") as fh:
+    a._flock(fh, lock=True)
+    print("held", flush=True)
+    sys.stdin.readline()
+    entry = a._lease_entry(lease_id="old", session_id="chat", surface="cli", metadata=None, track_liveness=True)
+    state.write_text(a.json.dumps({"entries": [entry]}), encoding="utf-8")
+print("released", flush=True)
+sys.stdin.readline()
+"""
+
+
+def test_data_only_waits_for_the_registry_lock_of_a_retired_home(retired, monkeypatch, capsys):
+    import subprocess
+    import sys
+    import threading
+
+    from hermes_cli import active_sessions
+
+    state = retired / "runtime" / "active_sessions.json"
+    state.parent.mkdir()
+    waiting, real_flock, ended = threading.Event(), active_sessions._flock, []
+
+    def flock(fh, **kwargs):
+        waiting.set()
+        real_flock(fh, **kwargs)
+
+    def recover():
+        try:
+            uninstall.run_data_uninstall(SimpleNamespace(yes=True))
+        except SystemExit as exc:
+            ended.append(exc.code)
+    monkeypatch.setattr(active_sessions, "_flock", flock)
+    chat = subprocess.Popen([sys.executable, "-c", _OLD_CHAT, str(state)], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True, cwd=Path(uninstall.__file__).parents[1])
+    recovery = threading.Thread(target=recover, daemon=True)
+    try:
+        assert chat.stdout.readline() == "held\n"
+        recovery.start()
+        assert waiting.wait(60)
+        assert recovery.is_alive() and (retired / "config.yaml").exists()
+        chat.stdin.write("\n")
+        chat.stdin.flush()
+        assert chat.stdout.readline() == "released\n"
+        recovery.join(60)
+        assert ended == [1]  # it read the registry only after the chat had written it
+        assert f"live chat sessions still own {retired}" in capsys.readouterr().out
+        assert (retired / "config.yaml").exists()
+    finally:
+        chat.kill()
+        chat.communicate()
+        if recovery.ident:
+            recovery.join(60)
+
+
+@pytest.mark.parametrize("marked", [True, False])
+@pytest.mark.parametrize("step", ["_drain_manual_gateway", "gateway.status._try_acquire_file_lock",
+                                  "hermes_cli.active_sessions._read_entries"])
+def test_data_only_never_recreates_a_home_that_disappears(retired, monkeypatch, step, marked):
+    """Gone while the gateway drains, before the registry lock, or before the last writer locks."""
+    from pkgutil import resolve_name
+
+    from hermes_constants import clear_named_profile_deleted
+    from hermes_cli import data_cleanup_holders
+
+    if not marked:
+        clear_named_profile_deleted(retired)
+    module, _, name = (step if "." in step else f"{data_cleanup_holders.__name__}.{step}").rpartition(".")
+    real = getattr(resolve_name(module), name)
+
+    def disappears_after(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if retired.exists():
+            retired.rename(retired.with_name("elsewhere"))
+        return result
+    monkeypatch.setattr(f"{module}.{name}", disappears_after)
+    with pytest.raises(FileNotFoundError), data_cleanup_holders.quiescent_home(retired):
+        pytest.fail("the home is gone")
+    assert not retired.exists()
+
+
 def test_directory_replaced_with_a_link_does_not_expand_removal(layout, tmp_path):
     from hermes_cli.data_cleanup import plan_data_removal, remove_data
 

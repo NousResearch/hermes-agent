@@ -62,10 +62,12 @@ __all__ = [
     "ClientOptions",
     "Completions",
     "CostBreakdown",
+    "EndpointApiMode",
     "ExternalLogin",
     "ExternalLogins",
     "ExternalProcess",
     "LoginState",
+    "ModelEndpoint",
     "ModelFacts",
     "ModelProvider",
     "ModelRoute",
@@ -75,6 +77,7 @@ __all__ = [
     "ProviderRow",
     "ReasoningEffort",
     "RequestContext",
+    "SignInKind",
     "UnscopedSecretError",
     "UsageCost",
     "UsageWindow",
@@ -128,6 +131,37 @@ class ModelRoute:
     provider: str
     model: str
     base_url: str = ""
+
+
+EndpointApiMode = Literal["chat_completions", "codex_responses", "anthropic_messages"]
+"""The API a `ModelEndpoint` speaks: OpenAI Chat Completions, OpenAI Responses or Anthropic Messages."""
+
+SignInKind = Literal["none", "api_key", "oauth", "claude_subscription"]
+"""What authenticates a `ModelEndpoint`.
+
+`api_key` is a key, including one a configured command prints. `oauth` is a token from an account or cloud
+sign-in. `claude_subscription` is a Claude subscription token instead of an Anthropic API key. `none` means
+Hermes holds no credential for the endpoint, as for most local servers.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ModelEndpoint:
+    """Where and how to call one model, with a live credential in `headers`.
+
+    Add `/chat/completions`, `/responses` or `/v1/messages` to the path of `base_url`, by `api_mode`, and send
+    `headers` to that host only. They are what Hermes sends to authenticate and identify a call, plus the
+    headers the user configured. Add the protocol's own, such as `anthropic-version`. `accepts_images` is
+    None when Hermes does not know.
+
+    Never store or log one. `repr` leaves out the headers and the address: a user can put a credential in both.
+    """
+
+    base_url: str = field(repr=False)
+    api_mode: EndpointApiMode
+    headers: Mapping[str, str] = field(repr=False)
+    sign_in_kind: SignInKind
+    accepts_images: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,7 +258,7 @@ class RequestContext:
 class ModelFacts(Protocol):
     """What Hermes knows about models in this profile, for a plugin's own pickers and checks.
 
-    Every answer is read now and never includes a credential.
+    Every answer is read now. Only `endpoint` includes a credential.
     """
 
     def providers(
@@ -273,6 +307,21 @@ class ModelFacts(Protocol):
 
     def route(self) -> ModelRoute:
         """The profile's main provider and model."""
+        ...
+
+    def endpoint(self, provider: str, model: str) -> ModelEndpoint:
+        """The endpoint and request headers for *model* on *provider*, for a plugin that sends its own calls.
+
+        Prefer `services.llm`, which needs no credential. Only a plugin bundled with Hermes or installed from
+        its catalog at tier verified or official may call this, and its `plugin.yaml` must list *provider*
+        under `requires_model_endpoints` (`"*"` for any). Hermes shows that at install and logs each
+        hand-over, but asks the user nothing: ask for consent yourself where `sign_in_kind` calls for it.
+
+        Resolved in the serving profile on every call, refreshing a sign-in when needed. Tokens expire, so
+        ask again instead of keeping the answer. Raises `PermissionError` without that access, `LookupError`
+        when the provider is unknown, signed out or not running, and `ValueError` for `auto` or a provider
+        without an HTTP endpoint and reusable headers in one of the three API modes.
+        """
         ...
 
     def account_usage(self, provider: str) -> AccountUsage | None:

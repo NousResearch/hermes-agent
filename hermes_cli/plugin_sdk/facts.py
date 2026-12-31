@@ -1,7 +1,7 @@
 """Model facts, account limits and call prices for SDK plugins, read in the plugin's profile.
 
-`HostModels` is `ctx.models`, a remote facade on the owning process: every answer is plain
-data without credentials, so the same object serves both plugin loaders.
+`HostModels` is `ctx.models`, a remote facade on the owning process: every answer is plain data, so the
+same object serves both plugin loaders. Only `endpoint` returns a credential (see `model_endpoint`).
 """
 
 from collections.abc import Callable, Iterator, Mapping
@@ -14,8 +14,9 @@ from .adapters import _public_url, _rebuilt
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
+    from hermes_cli.plugins_context import PluginContext
     from hermes_cli.providers import ProviderDef
-    from hermes_sdk.models import AccountUsage, CostBreakdown, ModelRoute, ProviderRow, UsageCost
+    from hermes_sdk.models import AccountUsage, CostBreakdown, ModelEndpoint, ModelRoute, ProviderRow, UsageCost
     from .activation import Registrar
 
 
@@ -204,8 +205,9 @@ def _is_main_route(provider: str, main: Mapping[str, object]) -> bool:
 class HostModels:
     """`hermes_sdk.models.ModelFacts` for the profile at *home*, plus call pricing for the SDK adapter."""
 
-    def __init__(self, home: Callable[[], Path]) -> None:
+    def __init__(self, home: Callable[[], Path], ctx: "PluginContext | None" = None) -> None:
         self._home = home
+        self._ctx = ctx
 
     def _rows(self, provider: str = "", model: str = "", base_url: str = "") -> list[dict[str, object]]:
         """The picker's rows, with the caller's current route in place of the profile's main one.
@@ -339,6 +341,15 @@ class HostModels:
                 url = _address(preview_base_url(provider, model, {**config, "model": _main_model(config)}))
         return ModelRoute(provider, model, url if url.startswith(("http://", "https://")) else "")
 
+    def endpoint(self, provider: str, model: str) -> "ModelEndpoint":
+        from .model_endpoint import plugin_endpoint
+        from .policy import owner_profile_scope
+
+        if self._ctx is None:
+            raise RuntimeError("HostModels requires an owning PluginContext to hand over a credential")
+        with owner_profile_scope(self._home()):
+            return plugin_endpoint(self._ctx, provider, model, self.normalize_provider)
+
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from agent.account_usage import fetch_account_usage
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -398,6 +409,12 @@ class _Models:
 
         self._check()
         return _rebuilt(ModelRoute, self._ctx.models.route())
+
+    def endpoint(self, provider: str, model: str) -> "ModelEndpoint":
+        from hermes_sdk.models import ModelEndpoint
+
+        self._check()
+        return _rebuilt(ModelEndpoint, self._ctx.models.endpoint(provider, model))
 
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from hermes_sdk.models import AccountUsage, UsageWindow

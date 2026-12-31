@@ -1,0 +1,164 @@
+"""`services.models.endpoint`: a provider's endpoint and request headers, for a plugin that sends its own calls.
+
+The one SDK answer that carries a model credential. Only a bundled, verified or official plugin whose manifest
+lists the provider under `requires_model_endpoints` gets it. The credential never enters a log line or an
+error: a failure reaches the plugin as text, without the exception whose frames hold tokens.
+"""
+
+import logging
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any, cast, get_args
+from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_context import PluginContext
+    from hermes_sdk.models import EndpointApiMode, ModelEndpoint, SignInKind
+
+logger = logging.getLogger(__name__)
+
+MODEL_ENDPOINT_RULE = ("model provider credentials are handed only to plugins bundled with Hermes or installed from "
+                       "the Hermes plugin catalog at tier verified or official")
+ANY_PROVIDER = "*"
+# Names that pick a provider instead of being one, so no declaration or log line could say whose key was used.
+_NOT_A_PROVIDER = frozenset({"", "auto", "moa", ANY_PROVIDER})
+
+
+def require_access(ctx: "PluginContext", provider: str, normalize: Callable[[str], str]) -> None:
+    """`PermissionError` unless *ctx*'s plugin may have *provider*'s credential. Call it in the owning profile."""
+    from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
+
+    if refusal := login_backend_provenance_error(ctx.manifest, rule=MODEL_ENDPOINT_RULE):
+        raise PermissionError(refusal)
+    declared = [name.lower() for name in ctx.manifest.requires_model_endpoints]
+    if ANY_PROVIDER in declared or provider in declared:
+        return
+    # Local server names (`ollama`, `vllm`) all normalize to `custom`, yet each is an endpoint of its own.
+    canonical = normalize(provider)
+    if canonical == "custom" or canonical not in map(normalize, declared):
+        raise PermissionError(
+            f"Plugin '{ctx.plugin_id}' must list {provider!r} under `requires_model_endpoints` in plugin.yaml")
+
+
+def _failure(exc: Exception) -> str:
+    """What the user can act on. An unexpected exception may quote a request, so only its type is named."""
+    from agent.redact import redact_for_egress
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.runtime_provider import format_runtime_provider_error
+
+    if isinstance(exc, (AuthError, ValueError)):
+        return redact_for_egress(format_runtime_provider_error(exc), urls=True) or type(exc).__name__
+    return type(exc).__name__
+
+
+def _runtime(provider: str, model: str) -> tuple[dict[str, Any], str]:
+    """The live runtime with its key as text, or `({}, why it failed)`. Refreshes a sign-in like any Hermes call."""
+    from hermes_cli.runtime_provider import live_runtime_config, resolve_runtime_provider
+
+    try:
+        with live_runtime_config():
+            runtime = resolve_runtime_provider(requested=provider, target_model=model)
+            key = runtime.get("api_key")
+            if callable(key):  # `key_cmd` and cloud sign-ins mint a token per request
+                key = key()
+    except Exception as exc:  # health: allow BLE001 -- the caller raises plain text, without the frames holding tokens
+        return {}, _failure(exc)
+    return {**runtime, "api_key": str(key or "").strip()}, ""
+
+
+def _sign_in_kind(runtime: Mapping[str, Any], key: str) -> "SignInKind":
+    from agent.anthropic_credentials import anthropic_route_is_oauth
+    from hermes_cli.auth_plugin_providers import registry_lookup
+
+    provider = str(runtime.get("provider") or "")
+    if not key:
+        return "none"
+    if anthropic_route_is_oauth(runtime.get("base_url"), key, provider=provider):
+        return "claude_subscription"
+    if runtime.get("auth_mode") == "entra_id" or runtime.get("source") == "vertex-oauth":
+        return "oauth"
+    pool = runtime.get("credential_pool")
+    if pool is not None:  # a provider with a sign-in can also hold plain API keys
+        used = pool.entry_id_for_api_key(key)
+        kinds = {entry.auth_type for entry in pool.entries() if entry.id == used}
+        if kinds:
+            return "api_key" if kinds == {"api_key"} else "oauth"
+    registered = registry_lookup(provider)
+    return "oauth" if registered is not None and registered.auth_type.startswith("oauth") else "api_key"
+
+
+def _anthropic_headers(key: str, base_url: str, provider: str) -> dict[str, str]:
+    from agent import anthropic_adapter as adapter
+
+    style = adapter._auth_style(key, base_url, base_url, provider)
+    headers = {"Authorization": f"Bearer {key}"} if style in ("bearer", "oauth") else {"x-api-key": key}
+    if style == "oauth":  # Anthropic refuses a subscription token without these
+        headers.update(adapter._beta_header(adapter._OAUTH_ONLY_BETAS))
+        headers.update({"user-agent": f"claude-code/{adapter._get_claude_code_version()} (external, cli)", "x-app": "cli"})
+    elif style == "kimi" or adapter._is_opencode_endpoint(base_url):
+        headers.update(adapter._attribution_headers())
+    return headers
+
+
+def _headers(runtime: Mapping[str, Any], key: str, base_url: str) -> dict[str, str]:
+    """What Hermes' own client sends on this route: the credential, the provider's headers, then the user's."""
+    from agent.auxiliary_client import _endpoint_default_headers
+    from agent.codex_headers import apply_required_codex_headers
+    from agent.custom_entry_pool import custom_header_name
+    from agent.header_merge import merge_headers_ci
+    from hermes_cli.config import get_custom_provider_extra_headers
+
+    provider = str(runtime.get("provider") or "")
+    configured = str(runtime.get("base_url") or "")  # as the user's entry spells it
+    extra = get_custom_provider_extra_headers(configured, provider_name=custom_header_name(
+        provider, str(runtime.get("requested_provider") or ""), configured, key))
+    if runtime.get("api_mode") == "anthropic_messages":
+        return merge_headers_ci(_anthropic_headers(key, base_url, provider) if key else None, extra)
+    client = {"default_headers": merge_headers_ci(
+        {"Authorization": f"Bearer {key}"} if key else None,
+        _endpoint_default_headers(configured, provider, xai=True), extra)}
+    apply_required_codex_headers(client, access_token=key, base_url=configured)
+    return client["default_headers"]
+
+
+def resolve_endpoint(provider: str, model: str) -> "ModelEndpoint":
+    """*provider*'s endpoint for *model* in the bound profile, resolved now. The caller checked access."""
+    from agent.anthropic_adapter import _base_client_kwargs
+    from agent.image_routing import _lookup_supports_vision
+    from hermes_cli.auth_constants import LMSTUDIO_NOAUTH_PLACEHOLDER
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+    from hermes_sdk.models import EndpointApiMode, ModelEndpoint
+
+    runtime, failure = _runtime(provider, model)
+    if failure:
+        raise LookupError(f"Model provider {provider!r} cannot be used now: {failure}")
+    api_mode, base_url = str(runtime.get("api_mode") or ""), str(runtime.get("base_url") or "").strip()
+    if api_mode not in get_args(EndpointApiMode):
+        raise ValueError(f"Model provider {provider!r} uses the {api_mode or 'unknown'} API for {model!r}, "
+                         f"not one of: {', '.join(get_args(EndpointApiMode))}")
+    if urlsplit(base_url).scheme not in ("http", "https"):
+        raise ValueError(f"Model provider {provider!r} has no HTTP endpoint")
+    key = str(runtime["api_key"])
+    if key == "aws-sdk":
+        raise ValueError(f"Model provider {provider!r} signs each request, so it has no reusable headers")
+    if not key:
+        raise LookupError(f"Model provider {provider!r} has no API key or sign-in in this profile")
+    if key in (NO_KEY_PLACEHOLDER, LMSTUDIO_NOAUTH_PLACEHOLDER):
+        key = ""
+    url = _base_client_kwargs(base_url, None)[0] if api_mode == "anthropic_messages" else base_url.rstrip("/")
+    return ModelEndpoint(
+        base_url=url, api_mode=cast("EndpointApiMode", api_mode), headers=_headers(runtime, key, url),
+        sign_in_kind=_sign_in_kind(runtime, key),
+        accepts_images=_lookup_supports_vision(
+            provider, model, load_config_readonly() or {}, requested_provider=provider))
+
+
+def plugin_endpoint(ctx: "PluginContext", provider: str, model: str, normalize: Callable[[str], str]) -> "ModelEndpoint":
+    """Check *ctx*'s plugin, resolve, and log the hand-over. The caller bound the owning profile and its secrets."""
+    asked, model = provider.strip().lower(), model.strip()
+    if asked in _NOT_A_PROVIDER or not model:
+        raise ValueError("Name one model provider and a model")
+    require_access(ctx, asked, normalize)
+    found = resolve_endpoint(asked, model)
+    logger.info("Plugin %s was handed the endpoint and credential of model provider %r", ctx.plugin_id, asked)
+    return found

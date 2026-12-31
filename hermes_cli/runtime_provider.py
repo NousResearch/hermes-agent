@@ -65,6 +65,16 @@ def frozen_runtime_config(config: dict[str, Any]):
         _FROZEN_RUNTIME_CONFIG.reset(token)
 
 
+@contextmanager
+def live_runtime_config():
+    """Resolve against the bound profile's config.yaml even inside a turn whose route is frozen."""
+    token = _FROZEN_RUNTIME_CONFIG.set(None)
+    try:
+        yield
+    finally:
+        _FROZEN_RUNTIME_CONFIG.reset(token)
+
+
 _DEFER_TOKEN_MINT: ContextVar[bool] = ContextVar("_DEFER_TOKEN_MINT", default=False)
 
 

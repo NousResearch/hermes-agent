@@ -242,13 +242,18 @@ def declared_auth_providers(manifest: Mapping[str, Any]) -> list[str]:
 
 
 def requires_auth_notice(manifest: Mapping[str, Any]) -> str:
-    """One line for install/show surfaces; empty when the plugin declares no sign-in use."""
+    """One line for install/show surfaces; empty when the plugin declares no credential use."""
     from hermes_cli.plugin_oauth import oauth_notice
+    from hermes_cli.plugins_manifest import declared_model_endpoints
 
     providers = declared_auth_providers(manifest)
     sign_in = (f"Uses your sign-in for: {', '.join(providers)} (Hermes sends the requests; "
                "the plugin is not handed the token)") if providers else ""
-    return "; ".join(part for part in (sign_in, oauth_notice(manifest)) if part)
+    endpoints = declared_model_endpoints(manifest)
+    named = "any model provider you set up" if "*" in endpoints else ", ".join(endpoints)
+    handed = (f"Is handed your API key or sign-in token for: {named} (the plugin sends the requests itself; "
+              "Hermes allows this only for bundled, verified and official plugins)") if endpoints else ""
+    return "; ".join(part for part in (sign_in, handed, oauth_notice(manifest)) if part)
 
 
 def _declared_providers(plugin_dir: Path) -> list[str]:

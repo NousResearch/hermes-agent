@@ -220,6 +220,14 @@ def _check_requires_env(report: ValidationReport, manifest: dict) -> None:
         report.add("requires_env", True, "all entries UPPER_SNAKE")
 
 
+def _check_model_endpoints(report: ValidationReport, manifest: dict) -> None:
+    raw = manifest.get("requires_model_endpoints")
+    if raw is None:
+        return
+    ok = isinstance(raw, list) and all(isinstance(name, str) and name.strip() for name in raw)
+    report.add("requires_model_endpoints", ok, "providers named" if ok else "must be a list of provider ids, or [\"*\"] for any")
+
+
 def _check_oauth(report: ValidationReport, manifest: dict, plugin_dir: Path) -> None:
     """``oauth:`` clients (hermes_cli.plugin_oauth): shape, https and declared variables fail admission; a
     host outside the IdP's domains and plugin code that names a token URL are reviewer warnings."""
@@ -794,6 +802,7 @@ def validate_plugin_dir(
     _check_config_spec(report, manifest)
     _check_legacy_config_key(report, manifest, plugin_dir)
     _check_requires_env(report, manifest)
+    _check_model_endpoints(report, manifest)
     _check_oauth(report, manifest, plugin_dir)
     _check_entry_version(report, plugin_dir, catalog_entry, manifest.get("version"))
     _check_entry_capabilities(report, manifest, catalog_entry)

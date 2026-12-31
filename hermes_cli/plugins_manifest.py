@@ -38,7 +38,7 @@ _KNOWN_MANIFEST_FIELDS: set[str] = {
     "manifest_version", "api_version", "requires_plugins", "python_dependencies", "config_schema",
     "license", "homepage", "tags", "capabilities", "emits", "listens", "hermes", "depends",
     "requires_hermes", "python_runtime", "telemetry_namespace", "provides_locales", "requires_auth", "oauth", "config_keys",
-    "provides_model_providers", "legacy_config_key",
+    "provides_model_providers", "legacy_config_key", "requires_model_endpoints",
 }
 
 # Highest manifest schema version this Hermes understands.
@@ -467,6 +467,14 @@ class PluginManifest:
     # loads from there only while this plugin passes its own load gate.
     provides_model_providers: list[str] = field(default_factory=list)
     telemetry_namespace: str = ""
+    # Model providers whose credential `services.models.endpoint` may hand this plugin; `*` is any.
+    requires_model_endpoints: list[str] = field(default_factory=list)
+
+
+def declared_model_endpoints(data: Mapping[str, Any]) -> list[str]:
+    """``requires_model_endpoints`` from a manifest dict. Anything but a list of names declares nothing."""
+    raw = (data or {}).get("requires_model_endpoints")
+    return [name.strip() for name in raw if isinstance(name, str) and name.strip()] if isinstance(raw, list) else []
 
 
 def companion_providers(raw: object, parent: Path) -> list[str]:
@@ -695,6 +703,7 @@ def parse_manifest_file(
             provides_tools=data.get("provides_tools", []),
             provides_middleware=data.get("provides_middleware", []),
             telemetry_namespace=data.get("telemetry_namespace", ""),
+            requires_model_endpoints=declared_model_endpoints(data),
             provides_model_providers=companion_providers(data.get("provides_model_providers"), plugin_dir),
             # ``hooks:`` is the spelling the bundled manifests carried for months; external copies of it
             # must keep declaring the same thing (#108371).

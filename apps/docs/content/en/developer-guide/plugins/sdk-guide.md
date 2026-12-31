@@ -278,7 +278,7 @@ plugin. Its `evaluate` method returns a `PageValue`.
 
 - **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
-- **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
+- **Vault and routing:** Browser vault fills, credential stores and internal tier routing belong to the host. So do raw provider authorization headers, with one gated exception: a bundled, verified or official plugin can [call a model endpoint itself](#call-a-model-endpoint-yourself). A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
 
 If your plugin depends on one of these, or on anything else the SDK lacks, ask for a seam now. [Open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) that names the plugin, what it needs and the legacy API it uses today, and reach out on [Discord](https://discord.gg/NousResearch) early, well before the January 31, 2027 catalog deadline.
 
@@ -314,6 +314,26 @@ Declare `oauth:` in `plugin.yaml` and list its client ID setting under `optional
 Call `ctx.services.oauth.request("reader", "GET", "https://api.example.com/me")` for a declared HTTPS host. The host adds authorization, never follows redirects, refreshes under a lock and retries a rejected grant once. A revoked grant requires a new sign-in. Catch `OAuthError` and check `reason`; do not log response bodies. Plain (non-OAuth) `services.http.request` fetches cap response bodies at `10 MiB` (raising `HttpError(..., "refused")`; signed/OAuth provider requests are not currently covered by this cap).
 
 The default store belongs to the plugin. For a migration from a profile's flat OAuth record, `store: provider` requires the client ID in the manifest to be the plugin's own name, not a built-in provider. A record without a fingerprint requires matching client ID, issuer and API origins. If they cannot be verified, ask the user to sign in again.
+
+## Call a model endpoint yourself
+
+Use `services.llm` when you need an answer from a model. A plugin that has to send the request itself, such as a router that streams raw replies, can ask for the endpoint and its headers:
+
+```python
+found = ctx.services.models.endpoint("openrouter", "anthropic/claude-sonnet-4.6")
+if found.sign_in_kind == "claude_subscription":
+    return "Pick a provider with an API key."
+if found.api_mode == "chat_completions":
+    send(f"{found.base_url}/chat/completions", headers=dict(found.headers))
+```
+
+This hands your plugin a live credential, so Hermes limits it:
+
+- The plugin must be bundled with Hermes, or installed from the catalog at tier verified or official at the reviewed pin. No setting relaxes this.
+- `plugin.yaml` must list the provider: `requires_model_endpoints: [openrouter]`, or `["*"]` for any provider the user set up. `hermes plugins show` and the install output display it, and an update that adds a provider asks the user first.
+- Hermes logs the plugin and provider on each call, never the credential. It does not prompt. `sign_in_kind` tells an API key (`api_key`) from an account sign-in (`oauth`) and a Claude subscription token (`claude_subscription`), so ask for consent yourself before you use a sign-in.
+
+Call it again before each batch of requests: Hermes resolves the provider and refreshes a sign-in every time. Send the headers only to `base_url`, never follow a redirect with them, and never store or log them. Any other plugin gets `PermissionError`. `LookupError` means the provider is unknown, signed out or not running. `ValueError` means it has no HTTP endpoint with reusable headers, as for AWS Bedrock.
 
 ## Bind speech providers to a profile
 

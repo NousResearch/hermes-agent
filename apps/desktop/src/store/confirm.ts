@@ -26,10 +26,6 @@ export interface PendingConfirm extends ConfirmRequest {
 }
 
 export const $confirmRequest = atom<null | PendingConfirm>(null)
-
-/** Whether to quit is being asked (AppQuestionHost). A confirm that comes meanwhile waits: opened now, it
- *  would take the keys from under that question. */
-export const $isAppQuestionOpen = atom(false)
 let nextRequestId = 0
 
 // Imperative front door to ConfirmDialog, for handlers that want the answer

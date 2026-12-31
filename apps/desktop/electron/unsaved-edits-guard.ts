@@ -19,7 +19,13 @@
 
 import type { BrowserWindow, MessageBoxOptions, MessageBoxSyncOptions } from 'electron'
 
-import { type ActiveWork, mergeActiveWork, type QuitPrompt, type UnsavedEditsAction, unsavedEditsPrompt } from './quit-guard'
+import {
+  type ActiveWork,
+  mergeActiveWork,
+  type QuitPrompt,
+  type UnsavedEditsAction,
+  unsavedEditsPrompt
+} from './quit-guard'
 
 export const UNSAVED_EDITS_ERROR = 'unsaved-edits'
 
@@ -116,6 +122,11 @@ export interface UnloadGuardOptions {
   unsavedFiles: () => readonly string[]
 }
 
+const keptListeners = new WeakMap<BrowserWindow, () => void>()
+
+/** Calls back when the user keeps `win` for its unsaved files, after anything else that was asked about the close. */
+export const onEditsKept = (win: BrowserWindow, listener: () => void): void => void keptListeners.set(win, listener)
+
 /**
  * A close can wait for Hermes's own dialog, because it can be done again. A reload cannot: nothing says here
  * where the page was going, so it keeps the native box, which answers at once.
@@ -134,9 +145,15 @@ export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: Unlo
     const leaves = await confirmQuit(prompt, win, options.host, true)
     isAsking = false
 
-    if (leaves && !win.isDestroyed()) {
+    if (win.isDestroyed()) {
+      return
+    }
+
+    if (leaves) {
       mayClose = true
       win.close()
+    } else {
+      keptListeners.get(win)?.()
     }
   }
 
@@ -169,6 +186,7 @@ export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: Unlo
       event.preventDefault()
     } else {
       options.onStay?.()
+      keptListeners.get(win)?.()
     }
   })
 }

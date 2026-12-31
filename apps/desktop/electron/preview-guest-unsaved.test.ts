@@ -9,6 +9,7 @@ import {
   watchPreviewGuestLeave
 } from './preview-guest-leave-question'
 import { guardBrowserWindowClose, guardDockedPages, UNSAVED_ANSWER_MS, unsavedAmong } from './preview-guest-unsaved'
+import { installUnsavedEditsUnloadGuard } from './unsaved-edits-guard'
 
 vi.mock('electron', () => ({ webContents: { getAllWebContents: () => [] } }))
 vi.mock('./preview-guest-throttle', () => ({ isPreviewGuestSession: () => true }))
@@ -180,3 +181,55 @@ it.each([
     expect(closed).toBe(closes)
   }
 )
+
+it('asks about the pages again after the user kept the window for its unsaved files', async () => {
+  const guests = [page('Report', yes).guest]
+  const asked: string[] = []
+  const answers = [1, 0, 0]
+  const webContents = new EventEmitter()
+
+  const win = Object.assign(new EventEmitter(), {
+    // Like Electron: the page's own beforeunload, about the files, comes after every close listener.
+    close: () => {
+      const event = { defaultPrevented: false, preventDefault: () => (event.defaultPrevented = true) }
+      win.emit('close', event)
+
+      if (!event.defaultPrevented) {
+        webContents.emit('will-prevent-unload', { preventDefault: () => undefined })
+      }
+    },
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => true,
+    webContents
+  })
+
+  const host = {
+    askInApp: async (_win: unknown, prompt: { message: string }) => {
+      asked.push(prompt.message)
+
+      return answers.shift() === 1
+    }
+  }
+
+  guardDockedPages(
+    win as unknown as BrowserWindow,
+    () => false,
+    host as never,
+    () => guests
+  )
+  installUnsavedEditsUnloadGuard(win as unknown as BrowserWindow, {
+    allowUnload: () => false,
+    host: host as never,
+    unsavedFiles: () => ['notes.md']
+  })
+
+  win.close()
+  await new Promise(resolve => setTimeout(resolve))
+  expect(asked).toHaveLength(2)
+  expect(asked[0]).toBe('Leave this page?')
+
+  win.close()
+  await new Promise(resolve => setTimeout(resolve))
+  expect(asked.slice(2)).toEqual(['Leave this page?'])
+})

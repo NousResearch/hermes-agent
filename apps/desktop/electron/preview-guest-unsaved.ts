@@ -13,7 +13,7 @@ import { createAskOnce, type NoteShown } from './ask-once'
 import { askToMove } from './preview-guest-leave-question'
 import { isPreviewGuestSession } from './preview-guest-throttle'
 import { pagesClosePrompt } from './quit-guard'
-import { confirmQuit, isOnScreen, revealWindow } from './unsaved-edits-guard'
+import { confirmQuit, isOnScreen, onEditsKept, revealWindow } from './unsaved-edits-guard'
 
 /** A page that does not answer is let go: it must not be able to hold a window or the app. */
 export const UNSAVED_ANSWER_MS = 1_000
@@ -77,7 +77,7 @@ function holdClose(
     return ask(unsaved, noteShown)
   }
 
-  const { hold } = createAskOnce({
+  const { hold, isSettled, release } = createAskOnce({
     ask: noteShown => {
       const guests = guestsOf(win.webContents)
 
@@ -90,8 +90,13 @@ function holdClose(
   win.on('close', event => {
     if (!event.defaultPrevented) {
       hold(event)
+    } else if (isSettled()) {
+      release()
     }
   })
+
+  // A yes about the pages is for this close only. When the window stays after all, they are asked about again.
+  onEditsKept(win, release)
 }
 
 /** Closing a popped-out Browser window asks its page first, in the page's own tab. */

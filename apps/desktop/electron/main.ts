@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { globalRemoteInUse } from './global-remote-in-use'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
@@ -8830,42 +8831,13 @@ function configuredRemoteProfileNames() {
   return Object.keys(config.profiles || {}).filter(name => profileHasRemoteConnection(config, name))
 }
 
-// True when the app is in app-global remote mode (Settings → "All profiles" →
-// Remote/Cloud, or the env override): a SINGLE remote backend serves every
-// profile via ?profile=. Cloud counts — it resolves to a remote backend (Q6).
-// Distinct from per-profile overrides — here there's one host for all.
 function globalRemoteActive() {
-  if (process.env.HERMES_DESKTOP_REMOTE_URL) {
-    return true
-  }
-
-  const mode = readDesktopConnectionConfig().mode
-
-  if (modeIsRemoteLike(mode) || mode === 'ssh') {
-    return true
-  }
-
-  // Registry-primary transport (#91564/#90316): a registered remote/cloud/ssh
-  // gateway promoted to primary via connections.json makes the primary
-  // backend remote even while the v1 config.mode still says 'local'. Every
-  // consumer of this flag ("one remote host serves every profile") must see
-  // that, or the local-entry routes delegate into a primary that now dials
-  // remote — respawning the exact loopback children the resolver rung in
-  // desktop-remote-route.ts eliminates.
-  return registryPrimaryIsRemote()
-}
-
-// True when the v2 registry PRIMARY names a non-local connection. Mirrors the
-// registry fallback rung in resolveDesktopRemoteRoute.
-function registryPrimaryIsRemote() {
-  try {
-    const registry = readAvailableConnections()
-    const entry = registry.connections.find(c => c.id === registry.primary)
-
-    return Boolean(entry && (entry.kind === 'remote' || entry.kind === 'cloud' || entry.kind === 'ssh'))
-  } catch {
-    return false
-  }
+  return globalRemoteInUse({
+    envUrl: process.env.HERMES_DESKTOP_REMOTE_URL,
+    registry: readAvailableConnections,
+    running: () => backendConnectionState.getConnection(),
+    savedMode: () => readDesktopConnectionConfig().mode
+  })
 }
 
 // True when the PRIMARY profile's backend resolves to a remote/cloud host —

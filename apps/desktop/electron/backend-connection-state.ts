@@ -31,6 +31,8 @@ export interface BackendConnectionState<TProcess, TConnection> {
   getProcess(): TProcess | null
   getPromise(): Promise<TConnection> | null
   getPendingPromise(): Promise<TConnection> | null
+  /** What the current promise settled to; null while it is pending, failed or gone. */
+  getConnection(): TConnection | null
   invalidate(): TProcess | null
   stopProcess(stop: (current: TProcess) => Promise<void>): Promise<void>
 }
@@ -41,6 +43,7 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
   let process: TProcess | null = null
   let promise: Promise<TConnection> | null = null
   let pendingPromise: Promise<TConnection> | null = null
+  let settled: { connection: TConnection; promise: Promise<TConnection> } | null = null
   let stopping: PendingBackendStop<TProcess> | null = null
 
   function invalidate(): TProcess | null {
@@ -75,9 +78,10 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
       pendingPromise = nextPromise
 
       void nextPromise.then(
-        () => {
+        connection => {
           if (attempt.generation === generation && promise === nextPromise) {
             pendingPromise = null
+            settled = { connection, promise: nextPromise }
           }
         },
         () => {
@@ -162,6 +166,10 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
 
     getPendingPromise(): Promise<TConnection> | null {
       return pendingPromise
+    },
+
+    getConnection(): TConnection | null {
+      return promise && settled?.promise === promise ? settled.connection : null
     },
 
     invalidate,

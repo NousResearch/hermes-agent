@@ -54,6 +54,9 @@ export function reportPreOpenStatFailure(error: unknown, rawUrl: string, deps: F
 
 export interface ExternalOpenDeps {
   isWsl: boolean
+  /** Host platform, for the per-browser launch. Defaults to process.platform
+   *  (tests inject it). */
+  platform?: NodeJS.Platform
   spawn: (cmd: string, args: readonly string[], opts: SpawnOptions) => ChildProcess
   openExternal: (url: string) => Promise<void>
   openFile: (rawUrl: string) => Promise<void>
@@ -90,12 +93,39 @@ export function externalOpenErrorMessage(error: unknown): string {
 }
 
 /**
- * Open a URL in the system browser. Resolves `invalid` for a URL the route
- * does not open (empty, malformed, unsupported scheme). NEVER rejects: an open
- * failure is logged + reported through notifyFailure and resolves `failed`,
- * so fire-and-forget callers can `void` the result safely.
+ * Options for openExternalUrl. `app` launches the URL in a specific browser
+ * application instead of the OS default handler: on macOS an application name
+ * (`Google Chrome`) or an absolute `.app` path; on Windows/Linux an executable
+ * name or path.
  */
-export async function openExternalUrl(rawUrl: string, deps: ExternalOpenDeps): Promise<ExternalOpenResult> {
+export interface ExternalOpenOptions {
+  app?: string
+}
+
+// eslint-disable-next-line no-control-regex -- deliberately reject control chars in launch arguments
+const APP_LAUNCH_UNSAFE = /[\x00-\x1f\x7f]/
+
+/** Fail-closed guard for the app name/path handed to the spawn. A leading
+ *  dash would be parsed as a flag by `open`, and control characters can never
+ *  name a real application bundle. */
+export function isLaunchableApp(app: string): boolean {
+  const trimmed = app.trim()
+
+  return Boolean(trimmed) && trimmed.length <= 1024 && !trimmed.startsWith('-') && !APP_LAUNCH_UNSAFE.test(trimmed)
+}
+
+/**
+ * Open a URL in the system browser, or in `options.app` when given. Resolves
+ * `invalid` for a URL the route does not open (empty, malformed, unsupported
+ * scheme) or an unsafe app target. NEVER rejects: an open failure is logged +
+ * reported through notifyFailure and resolves `failed`, so fire-and-forget
+ * callers can `void` the result safely.
+ */
+export async function openExternalUrl(
+  rawUrl: string,
+  deps: ExternalOpenDeps,
+  options?: ExternalOpenOptions
+): Promise<ExternalOpenResult> {
   const raw = absolutizeProtocolRelativeUrl(String(rawUrl || '').trim())
 
   if (!raw) {
@@ -143,6 +173,22 @@ export async function openExternalUrl(rawUrl: string, deps: ExternalOpenDeps): P
 
   const { url } = target
 
+  if (options?.app) {
+    const app = String(options.app).trim()
+
+    if (!isLaunchableApp(app)) {
+      return { ok: false, reason: 'invalid' }
+    }
+
+    try {
+      await openWithApp(url, app, deps)
+
+      return { ok: true }
+    } catch (error) {
+      return failOpen(deps, url, error)
+    }
+  }
+
   if (deps.isWsl) {
     return openViaWsl(url, deps)
   }
@@ -153,6 +199,70 @@ export async function openExternalUrl(rawUrl: string, deps: ExternalOpenDeps): P
     return { ok: true }
   } catch (error) {
     return failOpen(deps, url, error)
+  }
+}
+
+/** Launch `url` in a specific browser application. macOS goes through
+ *  LaunchServices (`open -a`), which resolves an app name or a bundle path;
+ *  Windows and Linux spawn the executable directly with the URL as its only
+ *  argument (no shell, so `&` in a query string is never parsed). Rejects when
+ *  the launch fails to start, so the caller reports it like a default-browser
+ *  failure. */
+async function openWithApp(url: string, app: string, deps: ExternalOpenDeps): Promise<void> {
+  const platform = deps.platform ?? process.platform
+  const isMac = platform === 'darwin'
+  const command = isMac ? 'open' : app
+  const args = isMac ? ['-a', app, url] : [url]
+  const proc = deps.spawn(command, args, {
+    detached: true,
+    stdio: isMac ? ['ignore', 'ignore', 'pipe'] : 'ignore',
+    windowsHide: true
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false
+    const finish = (error?: Error) => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+
+      if (error) {
+        reject(error)
+      } else {
+        resolve()
+      }
+    }
+
+    proc.once('error', error => finish(error instanceof Error ? error : new Error(String(error))))
+
+    if (isMac) {
+      // `open` itself always spawns; a bad app name exits non-zero with the
+      // reason on stderr, so the macOS path decides on the exit code.
+      let stderr = ''
+
+      proc.stderr?.on('data', (chunk: Buffer | string) => {
+        if (stderr.length < 1024) {
+          stderr += String(chunk)
+        }
+      })
+      proc.once('close', code => {
+        if (code === 0) {
+          finish()
+        } else {
+          finish(new Error(stderr.trim() || `open -a "${app}" exited with code ${code}`))
+        }
+      })
+    } else {
+      proc.once('spawn', () => finish())
+    }
+  })
+
+  try {
+    proc.unref()
+  } catch {
+    // unref can throw on an already-closed handle in some node versions
   }
 }
 

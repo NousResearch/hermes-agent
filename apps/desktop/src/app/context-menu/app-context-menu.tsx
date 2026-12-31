@@ -37,6 +37,12 @@ import { setReplyTarget } from '@/store/reply-target'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
+import {
+  CONTEXT_MENU_AREAS,
+  type LinkContextMenuItem,
+  type LinkContextMenuProvider,
+  type LinkContextMenuTarget
+} from './contrib'
 import { ShellMenuItems } from './shell-menu-items'
 import {
   $contextMenu,
@@ -85,6 +91,62 @@ function claimContextMenuGesture(event: MouseEvent) {
   }
 
   event.stopPropagation()
+}
+
+/** Rows a `contextMenu.link` provider contributes for one right-click. A
+ *  throwing provider contributes nothing; labels are clamped and the total is
+ *  capped so a broken plugin cannot fill the menu. */
+const LINK_MENU_MAX_ROWS = 12
+const LINK_LABEL_MAX = 80
+
+function resolveLinkMenuRows(
+  contributions: readonly Contribution[],
+  target: LinkContextMenuTarget
+): Array<LinkContextMenuItem & { key: string }> {
+  const rows: Array<LinkContextMenuItem & { key: string }> = []
+
+  for (const contribution of contributions) {
+    const provider = contribution.data as LinkContextMenuProvider | undefined
+
+    if (!provider || typeof provider.items !== 'function') {
+      continue
+    }
+
+    try {
+      for (const item of provider.items(target) ?? []) {
+        if (rows.length >= LINK_MENU_MAX_ROWS) {
+          return rows
+        }
+
+        // eslint-disable-next-line no-control-regex -- strip control chars from a plugin-supplied menu label
+        const label = typeof item?.label === 'string' ? item.label.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : ''
+
+        if (!label || typeof item.onSelect !== 'function') {
+          continue
+        }
+
+        rows.push({
+          icon: typeof item.icon === 'string' ? item.icon : undefined,
+          key: `${contribution.id}:${rows.length}`,
+          label: label.slice(0, LINK_LABEL_MAX),
+          onSelect: item.onSelect
+        })
+      }
+    } catch {
+      // A throwing provider contributes nothing; the core rows still render.
+    }
+  }
+
+  return rows
+}
+
+function linkProviderRows(
+  rows: ReadonlyArray<LinkContextMenuItem & { key: string }>,
+  target: LinkContextMenuTarget
+): ReactNode[] {
+  return rows.map(row => (
+    <Item icon={row.icon} key={row.key} label={row.label} onSelect={() => row.onSelect(target)} />
+  ))
 }
 
 const resolvedComposerSections = new WeakMap<
@@ -289,7 +351,8 @@ function domImageSection(
 function domSections(
   open: Extract<OpenContextMenu, { kind: 'dom' }>,
   t: Translations,
-  composerSections: ComposerMenuRow[][]
+  composerSections: ComposerMenuRow[][],
+  linkRows: ReadonlyArray<LinkContextMenuItem & { key: string }> = []
 ): ReactNode[][] {
   const copy = t.contextMenu
   const { spellcheck, target } = open
@@ -404,7 +467,8 @@ function domSections(
               void reachablePreviewUrl(linkUrl, target.linkChat ?? $focusedStoredSessionId.get()).then(writeClipboardText)
             }
           />
-        ) : null
+        ) : null,
+        ...linkProviderRows(linkRows, { surface: 'app', url: linkUrl })
       ].filter(Boolean)
     )
   }
@@ -556,7 +620,11 @@ function clipLabel(text: string): string {
  *  selection/editable sections from the Chromium params, plus select all for
  *  the page, closed by Inspect element. Copy URL, open externally and the
  *  console live on the browser bar, not here. */
-function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Translations): ReactNode[][] {
+function guestSections(
+  open: Extract<OpenContextMenu, { kind: 'guest' }>,
+  t: Translations,
+  linkRows: ReadonlyArray<LinkContextMenuItem & { key: string }> = []
+): ReactNode[][] {
   const copy = t.contextMenu
   const { guest, params } = open
   const sections = guestPageSections(open, t)
@@ -593,7 +661,8 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
           key="guest-link-copy"
           label={copy.link.copyUrl}
           onSelect={() => void writeClipboardText(linkUrl)}
-        />
+        />,
+        ...linkProviderRows(linkRows, { surface: 'guest', url: normalizeExternalUrl(linkUrl) })
       ].filter(Boolean)
     )
   }
@@ -745,7 +814,26 @@ export function AppContextMenu() {
   const { t } = useI18n()
   const open = useStore($contextMenu)
   const composerContributions = useContributions(COMPOSER_AREAS.contextMenu)
+  const linkContributions = useContributions(CONTEXT_MENU_AREAS.link)
   const composerTarget = open?.kind === 'dom' ? open.target.composer : null
+
+  // Resolved once per right-click, like the composer sections below.
+  const linkTarget = useMemo<LinkContextMenuTarget | null>(() => {
+    if (open?.kind === 'dom' && open.target.linkUrl) {
+      return { surface: 'app', url: normalizeExternalUrl(open.target.linkUrl) }
+    }
+
+    if (open?.kind === 'guest' && open.params.linkURL) {
+      return { surface: 'guest', url: normalizeExternalUrl(open.params.linkURL) }
+    }
+
+    return null
+  }, [open])
+
+  const linkRows = useMemo(
+    () => (linkTarget && linkContributions.length ? resolveLinkMenuRows(linkContributions, linkTarget) : []),
+    [linkContributions, linkTarget]
+  )
 
   // Resolved once per right-click (the target is captured at open and kept
   // across the late spell-check update), and again only if a plugin
@@ -861,9 +949,9 @@ export function AppContextMenu() {
     open.kind === 'terminal'
       ? terminalSections(open, t)
       : open.kind === 'guest'
-        ? guestSections(open, t)
+        ? guestSections(open, t, linkRows)
         : (list => (list.length ? list : [[<ShellMenuItems key="shell" kit={DROPDOWN_KIT} />]]))(
-            domSections(open, t, composerSections)
+            domSections(open, t, composerSections, linkRows)
           )
 
   return (

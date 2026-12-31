@@ -526,6 +526,47 @@ describe('AppContextMenu', () => {
     expect(screen.queryByText('Copy resolved URL')).toBeNull()
   })
 
+  it('renders contextMenu.link plugin rows after the core verbs and hands them the target', async () => {
+    installBridge()
+    const seen: Array<{ surface: string; url: string }> = []
+    const dispose = registry.register({
+      area: 'contextMenu.link',
+      data: {
+        items: (target: { surface: string; url: string }) => {
+          seen.push(target)
+
+          return [
+            {
+              label: 'Open in Notional Browser',
+              onSelect: (t: { surface: string; url: string }) => seen.push(t)
+            }
+          ]
+        }
+      },
+      id: 'demo:link-rows'
+    })
+
+    try {
+      mountMenu()
+      const host = attach('<a href="https://example.com/docs">Docs</a>')
+
+      fireEvent.contextMenu(host.querySelector('a')!)
+
+      const row = await screen.findByText('Open in Notional Browser')
+
+      expect(seen[0]).toEqual({ surface: 'app', url: 'https://example.com/docs' })
+      const labels = screen.getAllByRole('menuitem').map(item => item.textContent)
+
+      expect(labels.indexOf('Open in Notional Browser')).toBeGreaterThan(labels.indexOf('Copy URL'))
+
+      fireEvent.click(row)
+      expect(seen).toHaveLength(2)
+      expect(seen[1]).toEqual(seen[0])
+    } finally {
+      dispose()
+    }
+  })
+
   // The url chip used to be a `<button>`: `resolveDomTarget` only knows
   // `a[href]`, so the right-click fell through to the shell fallback menu.
   it('offers the link verbs on a message url chip right-click', async () => {

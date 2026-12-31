@@ -123,4 +123,37 @@ describe('createPluginContext.os', () => {
       delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     }
   })
+
+  it('opens in a named browser and lists installed browsers through the bridge', async () => {
+    const browsers = [{ app: 'Google Chrome', id: 'google-chrome', name: 'Google Chrome' }]
+    const bridge = {
+      listBrowsers: vi.fn().mockResolvedValue(browsers),
+      openExternal: vi.fn().mockResolvedValue(undefined)
+    }
+
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = bridge
+
+    try {
+      const ctx = createPluginContext('demo')
+      await expect(ctx.os.openExternal('https://example.com', { app: 'Google Chrome' })).resolves.toBe(true)
+      expect(bridge.openExternal).toHaveBeenCalledWith('https://example.com', { app: 'Google Chrome' })
+      await expect(ctx.os.listBrowsers()).resolves.toEqual(browsers)
+    } finally {
+      delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+    }
+  })
+
+  it('listBrowsers answers empty when the host bridge has no browser list', async () => {
+    const ctx = createPluginContext('demo')
+
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      openExternal: vi.fn().mockResolvedValue(undefined)
+    }
+
+    try {
+      await expect(ctx.os.listBrowsers()).resolves.toEqual([])
+    } finally {
+      delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+    }
+  })
 })

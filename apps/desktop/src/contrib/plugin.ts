@@ -74,8 +74,15 @@ export interface PluginOs {
    *  action buttons, and renderer `onActivate` / `onAction` callbacks. */
   notify: (input: PluginNativeNotificationInput) => void
   /** Open a URL with the OS default handler (browser, mail client, custom
-   *  schemes like `spotify:`). Resolves false when the shell can't. */
-  openExternal: (url: string) => Promise<boolean>
+   *  schemes like `spotify:`), or — with `options.app` — in that specific
+   *  browser application (macOS app name or `.app` path; elsewhere an
+   *  executable path). Resolves false when the shell can't or the app fails
+   *  to launch. */
+  openExternal: (url: string, options?: { app?: string }) => Promise<boolean>
+  /** Browsers installed on this computer, for an "open in <browser>" menu:
+   *  `{ id, name, app }` where `app` is the launch target for
+   *  `openExternal(url, { app })`. Empty when the host cannot detect them. */
+  listBrowsers: () => Promise<Array<{ id: string; name: string; app: string }>>
   /** Reveal a path in the OS file manager (Finder / Explorer). Resolves
    *  false when unavailable. */
   revealPath: (path: string) => Promise<boolean>
@@ -276,9 +283,26 @@ function createPluginOs(pluginId: string): PluginOs {
 
   return {
     notify: input => dispatchPluginNativeNotification(pluginId, input),
-    openExternal: url =>
+    listBrowsers: async () => {
+      const bridge = typeof window === 'undefined' ? undefined : window.hermesDesktop
+
+      if (!bridge?.listBrowsers) {
+        return []
+      }
+
+      try {
+        return await bridge.listBrowsers()
+      } catch {
+        return []
+      }
+    },
+    openExternal: (url, options) =>
       attempt(async bridge => {
-        await bridge.openExternal(url)
+        if (options?.app) {
+          await bridge.openExternal(url, { app: options.app })
+        } else {
+          await bridge.openExternal(url)
+        }
 
         return true
       }),

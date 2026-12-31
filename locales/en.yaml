@@ -879,6 +879,8 @@ gateway:
     another_turn_running: "⏳ Another turn is still running on this session. To protect the transcript, this message was not processed. Wait for the active turn to finish, then resend it."
     setup_timeout: "⏳ Turn setup stalled with no agent activity and was cancelled. Please resend your message."
     still_starting: "⏳ Hermes is still starting. Your message is waiting and runs by itself as soon as it can."
+    still_starting_retry: "Hermes is still starting. Try again in a moment."
+    result_late: "⏳ The background result has not arrived yet. Your message runs now."
     setup_waiting: "⏳ Still starting this turn ({minutes} min, no agent activity yet). Your message is queued. Use /stop to cancel it and everything queued."
     behavior_queue_short: "queues for next turn"
     behavior_queue_long: "Messages will be queued for the next turn while Hermes is busy."

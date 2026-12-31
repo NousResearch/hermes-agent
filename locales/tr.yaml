@@ -870,6 +870,8 @@ gateway:
     another_turn_running: "⏳ Bu oturumda başka bir tur hâlâ çalışıyor. Transkripti korumak için bu mesaj işlenmedi. Aktif turun bitmesini bekleyin, ardından yeniden gönderin."
     setup_timeout: "⏳ Tur hazırlığı ajan etkinliği olmadan takıldı ve iptal edildi. Lütfen mesajını yeniden gönder."
     still_starting: "⏳ Hermes hâlâ başlıyor. Mesajınız bekliyor ve mümkün olur olmaz kendiliğinden çalışacak."
+    still_starting_retry: "Hermes hâlâ başlıyor. Birazdan tekrar deneyin."
+    result_late: "⏳ Arka plan sonucu henüz gelmedi. Mesajınız şimdi çalışıyor."
     setup_waiting: "⏳ Bu tur hâlâ başlıyor ({minutes} dk, henüz ajan etkinliği yok). Mesajın sırada. Bunu ve sıradaki her şeyi iptal etmek için /stop kullan."
     behavior_queue_short: "sonraki tur için sıraya alır"
     behavior_queue_long: "Hermes meşgulken mesajlar sonraki tur için sıraya alınır."

@@ -870,6 +870,8 @@ gateway:
     another_turn_running: "⏳ 此工作階段仍有另一輪在執行中。為保護對話紀錄，這則訊息未被處理。請等目前這一輪結束後再重新傳送。"
     setup_timeout: "⏳ 本輪準備工作卡住且代理沒有任何活動，已取消。請重新傳送你的訊息。"
     still_starting: "⏳ Hermes 仍在啟動。你的訊息正在等待，準備就緒後會自動執行。"
+    still_starting_retry: "Hermes 仍在啟動。請稍後再試。"
+    result_late: "⏳ 背景結果尚未到達。你的訊息現在開始執行。"
     setup_waiting: "⏳ 本輪仍在啟動中（{minutes} 分鐘，代理尚無活動）。你的訊息已排入佇列。使用 /stop 可取消本輪及佇列中的全部訊息。"
     behavior_queue_short: "排入下一輪佇列"
     behavior_queue_long: "Hermes 忙碌時，訊息會排入下一輪的佇列。"

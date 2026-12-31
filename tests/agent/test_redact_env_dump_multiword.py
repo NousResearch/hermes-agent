@@ -227,6 +227,31 @@ def test_masked_value_ends_at_its_nul_record(command):
     assert redact_terminal_output(text, command, force=True) == "DB_PASSWORD=***\0MCP_AUTHORIZATION=***\0NOTE=two words\0"
 
 
+def test_lines_with_the_same_name_keep_their_own_text():
+    text = (f"MCP_AUTHORIZATION=enabled # dev\nMCP_AUTHORIZATION={SECRET} # prod\nMCP_AUTHORIZATION=off # test\n"
+            f'export API_TOKEN=$OTHER\nexport API_TOKEN="first {SECRET}"')
+    assert redact_terminal_output(text, "cat .env .env.prod", force=True) == (
+        "MCP_AUTHORIZATION=enabled # dev\nMCP_AUTHORIZATION=*** # prod\nMCP_AUTHORIZATION=off # test\n"
+        'export API_TOKEN=$OTHER\nexport API_TOKEN="***"')
+
+
+@pytest.mark.parametrize("noise", ["\x1b[31mred\x1b[0m two", "zero\u200bwidth two"], ids=["colour", "invisible"])
+def test_colour_on_one_line_leaves_the_masks_of_the_others_alone(noise):
+    # The general passes run once: a second run over their result finds other flag values than the first one.
+    text = f"NOTE={noise}\nalias m='mysql --password '\nMCP_AUTHORIZATION='{SECRET} tail'\n"
+    masked = redact_terminal_output(text, "cat .env", force=True)
+    assert SECRET not in masked and masked.startswith(f"NOTE={noise}\n")
+    masked = redact_terminal_output(f"DB_PASSWORD={noise}\nMCP_\x1b[1mAUTHORIZATION={SECRET} tail", "env", force=True)
+    assert masked == "DB_PASSWORD=***\nMCP_AUTHORIZATION=***"
+
+
+def test_lines_with_the_same_name_are_all_masked_when_one_of_them_is_gone():
+    # The header pass takes ``DB_PASSWORD=x`` for the token, so nobody can tell which line the rest belongs to.
+    text = f"# sent as Authorization:\nDB_PASSWORD=x\nDB_PASSWORD=first {SECRET}\nDB_PASSWORD=yes"
+    masked = redact_terminal_output(text, "cat .env", force=True)
+    assert SECRET not in masked and masked.endswith("\nDB_PASSWORD=***\nDB_PASSWORD=***")
+
+
 def test_blanks_before_a_masked_value_are_kept():
     assert redact_terminal_output(f"DB_PASSWORD= \tfirst {SECRET}", "env", force=True) == "DB_PASSWORD= \t***"
 

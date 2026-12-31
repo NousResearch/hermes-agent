@@ -1,10 +1,11 @@
 """MongoDB drops ask like SQL DROP does, and a prompt for an inline script names the drop. Regression for #66032."""
 
+import re
 import time
 
 import pytest
 
-from approval.detection.mongodb import MONGODB_DROP_DESCRIPTION
+from approval.detection.mongodb import MONGODB_DROP_DESCRIPTION, MONGODB_DROP_PATTERN
 from approval.gate import check_all_command_guards, detect_dangerous_command
 
 
@@ -47,5 +48,6 @@ def test_a_single_query_run_refuses_the_drop(monkeypatch):
 
 def test_repeated_words_are_scanned_in_linear_time():
     start = time.process_time()
-    detect_dangerous_command("echo " + "mongo .drop({ ; " * 3000)
-    assert time.process_time() - start < 20
+    for text in ("mongo .drop( x " * 20000, "." * 100000 + "mongo", "mongo.drop(" + " " * 100000 + "x"):
+        assert re.search(MONGODB_DROP_PATTERN, text, re.IGNORECASE) is None
+    assert time.process_time() - start < 5

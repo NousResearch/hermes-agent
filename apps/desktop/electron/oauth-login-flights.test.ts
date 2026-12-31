@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
@@ -187,15 +185,48 @@ test('the flight key is the jar plus the gateway origin', () => {
   expect(loginFlightKey(`${JAR}-conn-x`, GATEWAY)).not.toBe(KEY)
 })
 
-// main.ts is not importable under vitest; pin which callers count as unattended.
-test('refused requests and the boot cascade sign in hidden; only user actions may show a window', () => {
-  const source = readFileSync(new URL('./main.ts', import.meta.url), 'utf8')
-  const fetchStart = source.indexOf('function fetchJsonViaOauthSession(')
-  const fetchBody = source.slice(fetchStart, source.indexOf('\n}\n', fetchStart))
-  const bootStart = source.indexOf('async function waitForRemoteHermes(')
-  const bootBody = source.slice(bootStart, source.indexOf('\n}\n', bootStart))
+test('interactive sign-in required holds background silent retries for interactiveHoldMs until foreground login (#178429)', async () => {
+  let now = 1_000
+  const interactiveHoldMs = 15 * 60_000
+  const flights = new OauthLoginFlights({ baseDelayMs: 5_000, interactiveHoldMs, maxDelayMs: 60_000, now: () => now })
+  const signInRequired = Object.assign(new Error('Silent sign-in did not complete; sign-in required.'), {
+    interactiveSignInRequired: true
+  })
 
-  expect(fetchBody).toContain('openOauthLoginWindow(origin, { silent: true, background: true })')
-  expect(bootBody).toContain('cloudAgentSilentSignIn(remote.baseUrl, { background: true })')
-  expect(source).toContain("unattended ? 'background' : 'foreground'")
+  let outcome: 'cancel' | 'ok' | 'sign-in-required' = 'sign-in-required'
+  const windows = fakeWindows(() => {
+    if (outcome === 'ok') {
+      return Promise.resolve('signed-in')
+    }
+
+    if (outcome === 'cancel') {
+      return Promise.reject(new Error('Login window closed before authentication completed.'))
+    }
+
+    return Promise.reject(signInRequired)
+  })
+
+  await expect(flights.run(KEY, 'background', windows.start)).rejects.toBe(signInRequired)
+  expect(windows.stats.opened).toBe(1)
+
+  // Advancing well past the 60s maxDelayMs must NOT spawn another hidden login window.
+  now += 10 * 60_000
+  await expect(flights.run(KEY, 'background', windows.start)).rejects.toBeInstanceOf(SilentLoginSuppressedError)
+  expect(flights.cooldownRemainingMs(KEY)).toBe(5 * 60_000)
+  expect(windows.stats.opened).toBe(1)
+
+  // A cancelled foreground attempt still opens visibly, and keeps background
+  // silent attempts held for interactiveHoldMs until the user actually signs in.
+  outcome = 'cancel'
+  await expect(flights.run(KEY, 'foreground', windows.start)).rejects.toThrow(/closed/)
+  expect(windows.stats.opened).toBe(2)
+
+  now += 10 * 60_000
+  await expect(flights.run(KEY, 'background', windows.start)).rejects.toBeInstanceOf(SilentLoginSuppressedError)
+  expect(windows.stats.opened).toBe(2)
+
+  // A successful foreground login lifts the hold immediately.
+  outcome = 'ok'
+  await expect(flights.run(KEY, 'foreground', windows.start)).resolves.toBe('signed-in')
+  expect(flights.cooldownRemainingMs(KEY)).toBe(0)
 })

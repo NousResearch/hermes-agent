@@ -15,6 +15,30 @@ describe('model-status-label', () => {
     expect(displayModelName('claude-fable-5-1')).toBe('Fable 5.1')
   })
 
+  it('names an account row after its model only on an endpoint that lists the plain model', () => {
+    // One gateway's list: plain models, the same models per account, and one offered per account only.
+    const gateway = ['kimi-k3.2-flash', 'kimi-k3.2-flash/Trae CN', 'glm-5.4', 'glm-5.4/Kiro', 'sn-qwen4-max',
+      'sn-qwen4-max/小浣熊', 'minimax-m3/Work Buddy', 'Gemini 4 Helium', 'Gemini 4 Helium/GEMINI WEB', 'auto', 'auto/coding']
+
+    expect(gateway.map(id => displayModelName(id, gateway))).toEqual(['Kimi K3.2 Flash', 'Kimi K3.2 Flash Trae CN',
+      'GLM 5.4', 'GLM 5.4 Kiro', 'Sn Qwen4 Max', 'Sn Qwen4 Max 小浣熊', 'MiniMax M3 Work Buddy', 'Gemini 4 Helium',
+      'Gemini 4 Helium GEMINI WEB', 'Auto', 'Coding auto'])
+    expect(formatModelPillLabel('kimi-k3.2-flash/Trae CN', { listed: gateway })).toBe('Kimi K3.2 · Flash · Trae CN')
+
+    // Ordinary ids keep the model's name, even beside that gateway's rows or a listed family alias.
+    const ordinary = ['anthropic/claude-opus-4.8', 'z-ai/glm-5.4', '01-ai/yi-large', 'ai21/Jamba Large',
+      'eva-unit-01/eva-mixtral', 'lmstudio-community/Qwen3-4B-GGUF', 'Qwen/Qwen3-32B', 'Qwen/Qwen3 Coder Next',
+      '/models/Qwen/Qwen3-8B', 'models/llama-3/final', 'qwen3:8b', 'hf.co/unsloth/gemma-3-4b', '@preset/my-preset']
+
+    for (const listed of [ordinary, [...ordinary, ...gateway], [...ordinary, 'Qwen', 'ai21', '01-ai']]) {
+      for (const id of ordinary) {
+        expect(modelDisplayParts(id, listed).name).toBe(modelDisplayParts(id).name)
+      }
+    }
+
+    expect(displayModelName('Qwen/Qwen3-32B', ['Qwen', 'Qwen/Qwen3-32B'])).toBe('Qwen3 32B Qwen')
+  })
+
   it('renders the Anthropic 1M-context route suffix as a tag, never raw brackets', () => {
     expect(modelDisplayParts('claude-sonnet-5[1m]')).toEqual({ name: 'Sonnet 5', tag: '1M' })
     expect(modelDisplayParts('claude-fable-5-1[1m]')).toEqual({ name: 'Fable 5.1', tag: '1M' })
@@ -94,6 +118,53 @@ describe('model-status-label', () => {
     expect(formatModelPillLabel('')).toBe('No model')
   })
 
+  it('omits speed tags when fastMode is off or the model does not support the tier', () => {
+    expect(formatModelPillLabel('gemini-4-neon', { fastMode: false, serviceTier: 'ultrafast' })).toBe('Gemini 4 Neon')
+    expect(formatModelPillLabel('gemini-2.5-flash', { fastMode: false, serviceTier: 'ultrafast' })).toBe(
+      'Gemini 2.5 · Flash'
+    )
+    expect(
+      formatModelPillLabel('gemini-4-neon', {
+        fastMode: true,
+        serviceTier: 'ultrafast',
+        supportsFast: false,
+        supportsUltrafast: false
+      })
+    ).toBe('Gemini 4 Neon')
+    expect(
+      formatModelPillLabel('gemini-4-neon', {
+        fastMode: true,
+        serviceTier: 'priority',
+        supportsFast: false,
+        supportsUltrafast: false
+      })
+    ).toBe('Gemini 4 Neon')
+    expect(
+      formatModelPillLabel('anthropic/claude-opus-4.8', {
+        fastMode: true,
+        serviceTier: 'ultrafast',
+        supportsFast: true,
+        supportsUltrafast: false
+      })
+    ).toBe('Opus 4.8')
+    expect(
+      formatModelPillLabel('anthropic/claude-opus-4.8-fast', {
+        fastMode: true,
+        serviceTier: 'ultrafast',
+        supportsFast: false,
+        supportsUltrafast: false
+      })
+    ).toBe('Opus 4.8 · Fast')
+    expect(
+      formatModelPillLabel('openai/gpt-6.1-sol', {
+        fastMode: true,
+        serviceTier: 'ultrafast',
+        supportsFast: true,
+        supportsUltrafast: true
+      })
+    ).toBe('GPT-6.1-sol · Ultrafast')
+  })
+
   it('rides the same variant tags on the pill as the catalog rows (#118083)', () => {
     // A `-flash` id must render its tag on the composer pill too: without it,
     // `gemini-2.5-flash` and `gemini-2.5` produce identical pill text, so a
@@ -133,6 +204,21 @@ describe('model-status-label', () => {
 
     it('prefers the sticky composer pick over the profile default pre-session', () => {
       expect(currentPickerSelection(store, options)).toEqual(store)
+    })
+
+    it('checks the primary pick when the composer shows the serving fallback', () => {
+      const catalog = { ...options, serving_fallback: store }
+      expect(currentPickerSelection(store, catalog)).toEqual(options)
+
+      const sameModel = { model: store.model, provider: 'other' }
+      expect(currentPickerSelection(store, { ...sameModel, serving_fallback: store })).toEqual(sameModel)
+    })
+
+    it('keeps a newer selection when an old fallback catalog resolves', () => {
+      const catalog = { ...options, serving_fallback: store }
+      for (const newer of [{ ...store, model: 'sonnet' }, { ...store, provider: 'other' }]) {
+        expect(currentPickerSelection(newer, catalog)).toEqual(newer)
+      }
     })
 
     it('falls back to options when the store is empty', () => {

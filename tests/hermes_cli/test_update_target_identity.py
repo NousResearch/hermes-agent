@@ -58,7 +58,7 @@ def update_tree(tmp_path, monkeypatch):
     monkeypatch.setattr(cli_main, 'PROJECT_ROOT', clone)
     monkeypatch.setattr(update_receipt, '_code_identity', lambda **_: {'commit': base})
     monkeypatch.setattr(cli_main, '_run_pre_update_backup', lambda *_: 'release-snapshot')
-    monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update', lambda: None)
+    monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update', lambda *, force=False: None)
     resumed = []
     monkeypatch.setattr(cli_main, '_resume_windows_gateways_after_update', lambda state: resumed.append(state))
     monkeypatch.setattr(cli_main, '_install_hangup_protection', lambda **_: {'installed': False})
@@ -94,6 +94,22 @@ def _publish_stable(monkeypatch, t):
 
     monkeypatch.setattr(source_releases, '_resolve_stable', lambda repository, *_: source_releases.SourceTarget(
         'stable', 'stable', repository, commit=t.wanted, version='1.1.0'))
+
+
+def _guard_update_commands(monkeypatch, guard):
+    """Observe both subprocess.run and the supervised Popen path used on macOS."""
+    from hermes_cli import update_custody
+
+    watched = update_custody._run_owner_watched
+
+    def watch(command, kwargs, *, watch_owner=True):
+        def execute(argv, **options):
+            return watched(argv, options, watch_owner=watch_owner)
+
+        return guard(command, call=execute, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', guard)
+    monkeypatch.setattr(update_custody, '_run_owner_watched', watch)
 
 
 @pytest.mark.parametrize('case', ['main', 'explicit', 'missing', 'no-move', 'wrong-branch',
@@ -137,7 +153,7 @@ def test_branch_update_uses_real_refs_and_completion_request(update_tree, monkey
                     capture_output=True, text=True, encoding='utf-8')
         return found.stdout.strip() or '<no upstream>'
 
-    def fault(command, *args, **kwargs):
+    def fault(command, *args, call=run, **kwargs):
         assert Path(command[0]).name.lower() in {'git', 'git.exe'} or command[0] == sys.executable, command
         assert Path(kwargs['cwd']).resolve() in {t.clone, t.origin}, command
         # The upstream sync's tree move (`pull upstream main` on older updaters, a local merge of
@@ -148,13 +164,13 @@ def test_branch_update_uses_real_refs_and_completion_request(update_tree, monkey
         if 'merge' in command and '--ff-only' in command and not upstream_move:
             if case == 'no-move':
                 return subprocess.CompletedProcess(command, 0, stdout='', stderr='')
-            result = run(command, *args, **kwargs)
+            result = call(command, *args, **kwargs)
             if case in {'wrong-branch', 'fork-upstream-wrong-branch'}:
                 run(['git', 'checkout', '-qb', 'wrong'], cwd=t.clone, check=True, capture_output=True)
             if case == 'fork-upstream-reverted':
                 run(['git', 'reset', '--hard', t.base], cwd=t.clone, check=True, capture_output=True)
             return result
-        result = run(command, *args, **kwargs)
+        result = call(command, *args, **kwargs)
         if upstream_move and case.startswith('fork-late'):
             if case.endswith('wrong-branch'):
                 run(['git', 'checkout', '-qb', 'wrong'], cwd=t.clone, check=True, capture_output=True)
@@ -164,7 +180,7 @@ def test_branch_update_uses_real_refs_and_completion_request(update_tree, monkey
             pushes.append(result.returncode)
         return result
 
-    monkeypatch.setattr(subprocess, 'run', fault)
+    _guard_update_commands(monkeypatch, fault)
     fails = case in {'missing', 'check-missing', 'no-move', 'wrong-branch',
                      'fork-upstream-wrong-branch', 'fork-upstream-reverted',
                      'fork-late-wrong-branch', 'fork-late-reverted'}
@@ -230,7 +246,7 @@ def test_stable_git_uses_remote_identity_without_moving_local_tags(update_tree, 
     run = subprocess.run
     calls = []
 
-    def guarded_run(command, *args, **kwargs):
+    def guarded_run(command, *args, call=run, **kwargs):
         command = list(map(str, command))
         assert Path(command[0]).name.lower() in {'git', 'git.exe'}, command
         cwd = Path(kwargs.get('cwd', os.getcwd())).resolve()
@@ -239,10 +255,11 @@ def test_stable_git_uses_remote_identity_without_moving_local_tags(update_tree, 
         calls.append(command)
         if 'fetch' in command and t.wanted in command and server == 'fetch-refused':
             return subprocess.CompletedProcess(command, 128, stdout='', stderr='fixture: raw SHA wants disabled')
-        return run(command, *args, **kwargs)
+        return call(command, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, 'run', guarded_run)
+    _guard_update_commands(monkeypatch, guarded_run)
     if server == 'fetch-refused':
+        monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update', lambda *, force=False: {"resume_needed": True})
         with pytest.raises(SystemExit) as error:
             cli_main.cmd_update(t.args)
         assert error.value.code == 1
@@ -276,8 +293,12 @@ def test_stable_git_uses_remote_identity_without_moving_local_tags(update_tree, 
 @pytest.mark.parametrize('transport', ['gitless', 'no-git', 'git-error', 'dirty'])
 def test_stable_zip_consumes_the_same_commit_through_the_real_swap(update_tree, monkeypatch, tmp_path, transport):
     t = update_tree
-    monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update',
-                        lambda: {"resume_needed": True})
+
+    def pause(*, force):
+        assert force is True
+        return {"resume_needed": True}
+
+    monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update', pause)
     archive = tmp_path / 'source.zip'
     git(t.origin, 'archive', '--format=zip', '--prefix=hermes-agent-source/', f'--output={archive}', t.wanted)
     archive_bytes = archive.read_bytes()

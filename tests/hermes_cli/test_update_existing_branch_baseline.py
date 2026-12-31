@@ -44,8 +44,7 @@ def pull(plan, **kwargs):
     return update_cmd._pull_updates(
         ["git"], "main", plan.auto_stash_ref, prompt_for_restore=False,
         gw_input_fn=None, discard_local_changes=False, keep_stash=False,
-        pre_sync_sha=plan.pre_sync_sha, rollback_branch=plan.rollback_branch,
-        in_place_update=plan.in_place_update, **kwargs,
+        pre_sync_sha=plan.pre_sync_sha, rollback_branch=plan.rollback_branch, **kwargs,
     )
 
 
@@ -60,6 +59,30 @@ def complete(plan, movement_baseline, monkeypatch):
     )
     assert completed == [request]
     return request
+
+
+@pytest.mark.parametrize("no_move", [True, False])
+@pytest.mark.parametrize("unreadable", [True, False])
+def test_release_completion_requires_fresh_exact_head(checkout, monkeypatch, no_move, unreadable):
+    root, selected, descendant = checkout
+    plan = prepare(root)
+    assert git(root, "rev-parse", "HEAD") == descendant
+    stops = []
+    monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
+    monkeypatch.setattr(update_cmd, "_complete_source_update", lambda *_: pytest.fail("completed off target"))
+    monkeypatch.setattr(update_cmd, "_verify_head_after_pull", lambda *a, **kw: selected)
+    if unreadable:
+        monkeypatch.setattr(update_cmd, "_capture_head_sha", lambda *_: None)
+    request = {"expected_sha": selected}
+    with pytest.raises(SystemExit):
+        if no_move:
+            update_cmd._finish_already_up_to_date(
+                ["git"], "main", "main", plan, gw_input_fn=None, completion_request=request)
+        else:
+            update_cmd._apply_pulled_update(
+                ["git"], "main", selected, plan, _windows_gateway_resume=None, completion_request=request)
+    assert stops == ["head_moved"]
+    assert request["expected_sha"] == selected
 
 
 def test_existing_main_counts_from_running_detached_code(checkout):
@@ -116,14 +139,11 @@ def test_rollback_restores_the_commit_when_the_parked_branch_is_taken(checkout, 
     git(root, "update-ref", "refs/remotes/origin/main", git(root, "rev-parse", "HEAD"))
     git(root, "checkout", "-q", "feature")
     plan = prepare(root)
-    git(root, "worktree", "add", "--force", "-q", str(tmp_path / "other"), "feature")
+    git(root, "worktree", "add", "-q", str(tmp_path / "other"), "feature")
     with pytest.raises(SystemExit):
         pull(plan)
     assert git(root, "rev-parse", "HEAD") == feature_tip
-    # Git 2.25 and newer may keep the symbolic branch attached even when
-    # another worktree also names it; the invariant is the original commit and
-    # whole source tree, not a forced detached state.
-    assert git(root, "rev-parse", "--abbrev-ref", "HEAD") in {"feature", "HEAD"}
+    assert git(root, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert (root / "cli.py").read_text(encoding="utf8") == "value = 1\n"
 
 def test_locally_ahead_switch_still_needs_completion(checkout):

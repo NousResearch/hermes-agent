@@ -18,18 +18,19 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 from hermes_dir_acl import make_user_dir
 
-from gateway.status_inline_source import (
-    command_line_runs_inline_source,
-    inline_bootstrap_argv,
-    inline_source_flag_index,
-)
-from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home
-from hermes_cli._subprocess_compat import pid_exists_stdlib
+from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index
+from gateway.status_launcher import resolve_cli_launcher_names
+from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home, profile_layout_name
+from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
 from gateway.status_lock_dir import unusable_lock_dir, unusable_lock_dir_recovered
+from gateway.status_pid_records import own_start_time, writer_stamp
+from gateway.status_served import without_previous_roster
+from gateway.status_taskkill import taskkill_tree
 from utils import atomic_json_write
 
 if sys.platform == "win32":
@@ -37,6 +38,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
+cli_launcher_names = resolve_cli_launcher_names()
 _GATEWAY_KIND = "hermes-gateway"
 _RUNTIME_STATUS_FILE = "gateway_state.json"
 _LOCKS_DIRNAME = "gateway-locks"
@@ -160,11 +162,10 @@ _runtime_status_state: Optional[dict[str, Any]] = None
 
 
 def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Lay the canonical snapshot over whatever is on disk right before writing. Out-of-process
-    writers (the migration's compensator clearing multiplex-owned status, container_boot
-    seeding ``desired_state``) stamp this file directly; the gateway's fields win, theirs survive."""
-    existing = _read_json_file(path)
-    return {**existing, **payload} if isinstance(existing, dict) else payload
+    """Lay the snapshot over the file; a readable file's ``desired_state`` (operator intent, set out of process) wins."""
+    existing = without_previous_roster(_read_json_file(path), payload.get("pid"), payload.get("start_time"))
+    return payload if existing is None else {
+        **existing, **{key: value for key, value in payload.items() if key != "desired_state"}}
 
 
 _runtime_status_writer: Optional[_RuntimeStatusWriter] = None
@@ -272,18 +273,15 @@ def recorded_gateway_home_conflicts(
         return True
 
 
-# Mirrors hermes_cli.profiles._PROFILE_ID_RE -- duplicated so gateway identity code
-# stays import-light (hermes_constants + stdlib only).
-_PROFILE_LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-
-
 def _profile_label_for_home(home: Path | str) -> Optional[str]:
     """Best-effort label: ``<root>/profiles/<name>`` -> name, root home -> "default", else None."""
+    from hermes_constants import PROFILE_ID_RE
+
     try:
         canonical = _canonical_hermes_home(home)
     except Exception:
         return None
-    if canonical.parent.name == "profiles" and _PROFILE_LABEL_RE.match(canonical.name):
+    if canonical.parent.name == "profiles" and PROFILE_ID_RE.match(canonical.name):
         return canonical.name
     import hermes_constants
     default_homes = (hermes_constants.get_default_hermes_root, _get_platform_default_hermes_home)
@@ -297,10 +295,12 @@ def _profile_label_for_home(home: Path | str) -> Optional[str]:
 def scoped_lock_owner_label(record: Optional[dict[str, Any]]) -> Optional[str]:
     """Profile label of a scoped-lock owner (None: PID-only wording): the validated ``profile``
     field stamped by :func:`acquire_scoped_lock`, else inferred from ``hermes_home`` (old locks)."""
+    from hermes_constants import PROFILE_ID_RE
+
     if not isinstance(record, dict):
         return None
     profile = record.get("profile")
-    if isinstance(profile, str) and _PROFILE_LABEL_RE.match(profile.strip()):
+    if isinstance(profile, str) and PROFILE_ID_RE.match(profile.strip()):
         return profile.strip()
     home = record.get("hermes_home")
     return _profile_label_for_home(home) if isinstance(home, str) and home.strip() else None
@@ -377,6 +377,10 @@ def normalize_updated_at(value: Any) -> Optional[str]:
 WATCHDOG_EXIT_REASONS = frozenset({"loop_liveness_watchdog", "shutdown_watchdog"})
 
 
+def is_watchdog_exit_reason(reason: Any) -> bool:  # str check first: an unhashable one would raise
+    return isinstance(reason, str) and reason in WATCHDOG_EXIT_REASONS
+
+
 def retained_gateway_state(runtime: Any) -> str:
     """What a NOT-running gateway's retained ``gateway_state.json`` says about it now:
     ``"startup_failed"`` (or a watchdog-stamped ``"degraded"``) only while the operator still
@@ -424,21 +428,7 @@ def terminate_pid(
     if not (force and _IS_WINDOWS):
         os.kill(pid, signal.SIGTERM if not force else getattr(signal, "SIGKILL", signal.SIGTERM))
         return
-    # Hide flags: a bare taskkill spawn from windowless pythonw.exe would flash a conhost window.
-    from hermes_cli._subprocess_compat import windows_hide_flags
-
-    try:
-        result = subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=10, creationflags=windows_hide_flags(),
-            check=False,
-        )
-    except FileNotFoundError:
-        os.kill(pid, signal.SIGTERM)
-        return
-    if result.returncode != 0:
-        details = (result.stderr or result.stdout or "").strip()
-        raise OSError(details or f"taskkill failed for PID {pid}")
+    taskkill_tree(pid)
 
 
 def _start_times_agree(current: Any, *recorded: Any) -> bool:
@@ -487,12 +477,9 @@ def _get_process_start_time(pid: int) -> Optional[int]:
     spawn against the live value *on the same host*, the differing units across
     platforms are irrelevant — only same-source equality matters.
     """
-    stat_path = Path(f"/proc/{pid}/stat")
-    try:
-        # Field 22 (ticks) after comm's last ")": comm may hold spaces or non-UTF-8 bytes.
-        return int(stat_path.read_bytes().rsplit(b")", 1)[1].split()[19])
-    except (FileNotFoundError, IndexError, PermissionError, ValueError, OSError):
-        pass
+    ticks = process_start_time_stdlib(pid)
+    if ticks is not None:
+        return ticks
 
     # No /proc (macOS / Windows): psutil, quantized to centiseconds for stable equality.
     # process_birth: macOS's clock-step-stable kernel start (#140580); unchanged with no step.
@@ -538,6 +525,7 @@ def _read_process_cmdline(pid: int) -> Optional[str]:
     return None
 
 
+@lru_cache(maxsize=4096)  # a spawn-intent scan looks up every token; an LRU smaller than one scan never hits
 def _gateway_command_subcommand(command: str | None) -> str | None:
     """Hermes gateway lifecycle subcommand from a command line, or None. No loose substring matches
     (``"gateway" in cmdline`` also matched ``gateway status`` / ``python -m tui_gateway``): needs a
@@ -588,25 +576,16 @@ def _gateway_command_subcommand(command: str | None) -> str | None:
     if any(b in ("hermes-gateway", "hermes-gateway.exe") for b in basenames):
         return "run"
     joined = " ".join(tokens)
-    if "hermes_cli.main" not in joined and "hermes_cli/main.py" not in joined and not any(
-        b in ("hermes", "hermes.exe") for b in basenames
-    ):
+    if "hermes_cli.main" not in joined and "hermes_cli/main.py" not in joined and cli_launcher_names().isdisjoint(basenames):
         return None
     # Drop --profile X / -p X / --profile=X / -p=X (consumes a VALUE of "gateway" too).
-    filtered: list[str] = []
-    skip_next = False
-    for token in tokens:
-        if skip_next:
-            skip_next = False
-        elif token in ("--profile", "-p"):
-            skip_next = True
-        elif not token.startswith(("--profile=", "-p=")):
-            filtered.append(token)
-    for i, token in enumerate(filtered):
-        if token == "gateway":
-            # Bare `hermes gateway` defaults to `run`.
-            return filtered[i + 1] if i + 1 < len(filtered) else "run"
-    return None
+    filtered = [t for i, t in enumerate(tokens) if t not in ("--profile", "-p")
+                and not t.startswith(("--profile=", "-p=")) and not (i and tokens[i - 1] in ("--profile", "-p"))]
+    if "gateway" not in filtered:
+        return None
+    # Gateway-level flags may precede the action (`gateway --accept-hooks run`); bare `gateway` runs.
+    rest = filtered[filtered.index("gateway") + 1:]
+    return None if {"-h", "--help"} & set(rest) else next((t for t in rest if not t.startswith("-")), "run")
 
 
 def gateway_spawn_intent_subcommand(command: str | None) -> str | None:
@@ -670,8 +649,8 @@ def _record_looks_like_gateway(record: dict[str, Any]) -> bool:
 
 
 def _profile_name_for_home(profile_home: Path) -> Optional[str]:
-    """Profile id for ``<root>/profiles/<name>``; None for the root/default home (bare gateway)."""
-    return profile_home.name if profile_home.parent.name == "profiles" else None
+    """Profile id for ``<root>/profiles/<name>`` (``..`` applied); None for the root/default home (bare gateway)."""
+    return profile_layout_name(profile_home)
 
 
 def profile_flag_value(command: str) -> Optional[str]:
@@ -781,18 +760,19 @@ def _record_argv() -> list[str]:
     convention, which is what the ``--run-module`` and store-launcher forms already persist."""
     argv = list(sys.argv)
     entry = sys.modules.get("hermes_cli.main")
-    if argv[:1] == ["-c"] and getattr(entry, "__file__", None):
-        argv[0] = entry.__file__
+    if argv[:1] == ["-c"] and isinstance(entry_file := getattr(entry, "__file__", None), str) and entry_file:
+        argv[0] = entry_file
     return argv
 
 
 def _build_pid_record() -> dict:
+    from process_identity import pid_namespace_id  # ``pid`` is relative to its PID namespace (#123081)
     return {
         "pid": os.getpid(), "kind": _GATEWAY_KIND, "argv": _record_argv(),
         "start_time": _get_process_start_time(os.getpid()),
         # Scoped locks are machine-global; the owner's home lets a cross-profile
         # --replace place its takeover marker where the target will read it.
-        "hermes_home": str(_canonical_hermes_home(_get_process_hermes_home())),
+        "hermes_home": str(_canonical_hermes_home(_get_process_hermes_home())), "pidns": pid_namespace_id(),
     }
 
 
@@ -875,7 +855,7 @@ def _read_gateway_lock_record(lock_path: Optional[Path] = None) -> Optional[dict
 
 def _pid_from_record(record: Optional[dict[str, Any]], key: str = "pid") -> Optional[int]:
     try:
-        return int(record[key])
+        return int(record[key]) if record is not None else None
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -923,11 +903,11 @@ def _cleanup_invalid_pid_path(
             path.unlink(missing_ok=True)
 
 
-def _try_acquire_file_lock(handle) -> bool:
-    try:
+def _try_acquire_file_lock(handle, initialize: bool = True) -> bool:
+    try:  # initialize: a Windows lock owner's empty file gets its one byte; a probe writes nothing
         if _IS_WINDOWS:
             handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
+            if initialize and handle.tell() == 0:
                 handle.write("\n")
                 handle.flush()
             handle.seek(_WINDOWS_LOCK_OFFSET)
@@ -1004,7 +984,7 @@ def owns_gateway_runtime_lock() -> bool:
 def _probe_lock_file(handle) -> bool:
     """True when another process holds the lock (a won probe is released); closes ``handle``."""
     try:
-        held = not _try_acquire_file_lock(handle)
+        held = not _try_acquire_file_lock(handle, initialize=False)
         if not held:
             _release_file_lock(handle)
         return held
@@ -1018,10 +998,10 @@ def is_gateway_runtime_lock_active(lock_path: Optional[Path] = None) -> bool:
     resolved_lock_path = lock_path or _get_gateway_lock_path()
     if owns_gateway_runtime_lock() and resolved_lock_path == _get_gateway_lock_path():
         return True
-    if not resolved_lock_path.exists():
-        return False
     try:
-        handle = open(resolved_lock_path, "a+", encoding="utf-8")
+        handle = open(resolved_lock_path, "r+", encoding="utf-8")  # never creates it, unlike "a+"
+    except FileNotFoundError:
+        return False
     except PermissionError:
         # Unknown ownership is not permission to delete a potentially held inode.
         return True
@@ -1091,7 +1071,7 @@ def _prepare_runtime_status_update(
     error_code: Any = _UNSET, error_message: Any = _UNSET, needs_attention: Any = _UNSET,
     retrying_since: Any = _UNSET, served_profiles: Any = _UNSET, session_store: Any = _UNSET,
     parked_profiles: Any = _UNSET, multiplex_standalone_reason: Any = _UNSET,
-    platform_metrics: Any = _UNSET,
+    platform_metrics: Any = _UNSET, profile_routes: Any = _UNSET,
     ingress_url: Any = _UNSET, listener_base: Any = _UNSET, clear_profile_platforms: bool = False,
     drop_profile_platforms: Optional[str] = None, keep_platforms: Iterable[str] = (),
     load_existing: bool = True, reload_existing: bool = False,
@@ -1107,8 +1087,8 @@ def _prepare_runtime_status_update(
         # The module snapshot is only ever reassigned (never mutated in place) and
         # submit() copies again, so the previous snapshot can be handed out as-is.
         previous_payload = _runtime_status_state
-        payload = copy.deepcopy(previous_payload)
-        current_record = _build_pid_record()
+        pid, start_time = os.getpid(), own_start_time(_get_process_start_time)
+        payload = without_previous_roster(copy.deepcopy(previous_payload), pid, start_time)
         payload.setdefault("platforms", {})
         if not isinstance(payload["platforms"], dict):
             payload["platforms"] = {}
@@ -1119,7 +1099,7 @@ def _prepare_runtime_status_update(
                 if not isinstance(k, str) or ":" not in k
                 or (drop_prefix is not None and not k.startswith(drop_prefix)) or k in keep_platforms
             }
-        payload.update({key: current_record[key] for key in ("kind", "pid", "argv", "start_time")})
+        payload.update(kind=_GATEWAY_KIND, pid=pid, argv=_record_argv(), start_time=start_time)
         payload["updated_at"] = _utc_now_iso()
         payload.update(_get_code_identity_fields())
         _apply_set_fields(payload, (
@@ -1131,7 +1111,7 @@ def _prepare_runtime_status_update(
             # Profiles the multiplexer could not serve, name -> reason; clients fail fast on them.
             ("parked_profiles", parked_profiles, lambda v: {str(k): str(r) for k, r in dict(v or {}).items()}),
             ("multiplex_standalone_reason", multiplex_standalone_reason, lambda v: str(v) if v else None),
-            ("session_store", session_store, _coerce_session_store),
+            ("session_store", session_store, _coerce_session_store), ("profile_routes", profile_routes, list),
         ))
         if platform is not _UNSET:
             platform_payload = copy.deepcopy(payload["platforms"].get(platform, {}))
@@ -1150,8 +1130,7 @@ def _prepare_runtime_status_update(
                 ("listener_base", listener_base, None),
             ))
             platform_payload.update(
-                updated_at=_utc_now_iso(), writer_pid=current_record["pid"],
-                writer_start_time=current_record["start_time"])
+                writer_stamp(pid, start_time), updated_at=_utc_now_iso())
             payload["platforms"][platform] = platform_payload
         _runtime_status_state = payload
         return path, payload, previous_payload
@@ -1306,6 +1285,7 @@ def multiplexer_liveness_for_profile(profile_dir: Path) -> Optional[tuple[int, d
     from gateway.host_topology import host_gateway_topology
     from hermes_cli.gateway import named_profile_served_by_running_multiplexer
     from hermes_cli.gateway_multiplex_served import live_default_gateway_pid
+    from hermes_cli.profiles import profile_is_standalone
     from hermes_constants import get_default_hermes_root
     # The roster is matched by NAME, and the multiplexer only serves ``<default root>/profiles/<name>``:
     # a profile directory copied to another root (sandbox, restore-from-backup) keeps the name but is
@@ -1319,8 +1299,7 @@ def multiplexer_liveness_for_profile(profile_dir: Path) -> Optional[tuple[int, d
     if topology is not None and topology.serves(name):
         pid: Optional[int] = topology.pid
         launch_home = topology.home or launch_home
-    elif name != "default" and named_profile_served_by_running_multiplexer(name):
-        # Config-derived fallback for a record that predates ``served_profiles``.
+    elif name != "default" and not profile_is_standalone(profile_dir) and named_profile_served_by_running_multiplexer(name):
         pid = live_default_gateway_pid()
     else:
         return None
@@ -1330,29 +1309,9 @@ def multiplexer_liveness_for_profile(profile_dir: Path) -> Optional[tuple[int, d
 
 
 def shared_listener_mirror_platforms(runtime: Optional[dict[str, Any]], profile: str) -> dict[str, Any]:
-    """Entries for the api_server/webhook mirrors a served ``profile`` gets from the DEFAULT's
-    listener. The multiplexer never builds those adapters for a secondary (``gateway.run_adapters``
-    skips them: ``SHARED_LISTENER_MIRROR_PLATFORMS``), so the record has no ``<profile>:api_server``
-    entry and every reader fell through to ``pending_restart`` — "Restart needed" forever while
-    ``/p/<profile>/v1/...`` answered. Only a live default entry is mirrored; its state is the profile's
-    state, plus the ``/p/<profile>`` URL the client must actually call.
-    """
-    from gateway.config import SHARED_LISTENER_MIRROR_PATHS, SHARED_LISTENER_MIRROR_PLATFORMS
-    plats = (runtime or {}).get("platforms")
-    if not profile or profile == "default" or not isinstance(plats, dict):
-        return {}
-    mirrored: dict[str, Any] = {}
-    for name in sorted(SHARED_LISTENER_MIRROR_PLATFORMS):
-        entry = plats.get(name)
-        if not isinstance(entry, dict) or entry.get("state") not in {"connected", "connecting", "retrying"}:
-            continue
-        # api_server and webhook bind separate ports; each mirror hangs off its own listener. A record
-        # from an older gateway carries no ``listener_base``: connected, URL unknown.
-        base = entry.get("listener_base")
-        url = f"{base}/p/{profile}{SHARED_LISTENER_MIRROR_PATHS.get(name, '')}" if isinstance(base, str) and base else None
-        mirrored[name] = {k: v for k, v in entry.items() if k != "listener_base"}
-        mirrored[name].update(ingress_url=url, mirrored_from="default")
-    return mirrored
+    """Entries a served ``profile`` mirrors from the default; see ``gateway.status_served``."""
+    from gateway.status_served import served_profile_mirror_platforms
+    return served_profile_mirror_platforms(runtime, profile)
 
 
 def profile_platforms_from_multiplexer(runtime: Optional[dict[str, Any]], profile: str) -> dict[str, Any]:
@@ -1424,9 +1383,7 @@ def resolve_gateway_liveness(
         if alive:
             # Display-only PID: it belongs to the remote container.
             remote_pid = health_body.get("pid") if health_body else None
-            return GatewayLiveness(
-                running=True, pid=remote_pid, source="health", health_body=health_body
-            )
+            return GatewayLiveness(running=True, pid=remote_pid, source="health", health_body=health_body)
     if runtime is _UNSET:
         reader_kwargs = {"path": profile_dir / "gateway_state.json"} if scoped else {}
         runtime = guarded(_runtime_reader, **reader_kwargs)
@@ -1436,9 +1393,7 @@ def resolve_gateway_liveness(
     probe_kwargs = {"expected_home": profile_dir} if scoped else {}
     runtime_pid = guarded(_runtime_pid_probe, {} if (scoped and runtime is None) else runtime, **probe_kwargs)
     if runtime_pid is not None:
-        return GatewayLiveness(
-            running=True, pid=runtime_pid, source="runtime_status", health_body=health_body
-        )
+        return GatewayLiveness(running=True, pid=runtime_pid, source="runtime_status", health_body=health_body)
     # (4) A named profile served by the live default multiplexer: no identity files of its own, but
     # the multiplexer IS its gateway (mirrors `hermes -p X status` / `gateway list`). Unscoped, the
     # question is about the process's OWN home — which is a named profile inside a pooled
@@ -1542,7 +1497,7 @@ def acquire_scoped_lock(
 def _acquire_scoped_lock_at(
     lock_path: Path, scope: str, identity: str, metadata: Optional[dict[str, Any]]
 ) -> tuple[bool, Optional[dict[str, Any]]]:
-    from gateway.status_scoped_locks import _scoped_lock_record_is_stale
+    from gateway.status_scoped_locks import _publish_json_excl, _remove_dead_scoped_lock, _scoped_lock_record_is_stale
 
     make_user_dir(lock_path.parent, parents=True, exist_ok=True)
     # An existing lock this token may not read (left by an elevated gateway) must raise here:
@@ -1558,34 +1513,26 @@ def _acquire_scoped_lock_at(
     profile = _profile_label_for_home(_get_process_hermes_home())
     if profile:
         record["profile"] = profile
+    present = lock_path.exists()  # probed BEFORE the read: a lock published since is a rival's, not a leftover
     existing = _read_json_file(lock_path)
-    if existing is None and lock_path.exists():
-        # Empty/invalid JSON: previous process died between O_EXCL create and json.dump().
-        _unlink_quietly(lock_path)
+    if existing is None and present:
+        _remove_dead_scoped_lock(lock_path)  # empty/invalid JSON: a writer died mid-write
     if existing:
         existing_pid = _pid_from_record(existing)
-        # Our own PID: always self-reacquire. start_time guards reuse of OTHER PIDs; requiring
-        # equality here rejects reconnects when the on-disk record has start_time null.
         # Same live PID as this process: always self-reacquire. ``start_time`` is a PID-reuse guard for
         # *other* PIDs; it cannot distinguish two processes that share the caller's own PID (impossible
         # while we are alive). Requiring start_time equality here falsely rejects reconnects when the
-        # on-disk record has ``start_time: null`` (older writers / psutil failure at first write) while the
-        # freshly built record has a real value — the gateway then reports itself as the foreign squatter of
-        # its own token (#81468).
-        if existing_pid == os.getpid():
+        # on-disk record has ``start_time: null`` (older writers / psutil failure at first write) while the fresh
+        # record has a real value — the gateway then reports itself as the foreign squatter of its token (#81468).
+        from gateway.status_scoped_locks import scoped_lock_pid_is_ours
+        if existing_pid == os.getpid() and scoped_lock_pid_is_ours(existing):
             _write_json_file(lock_path, record)
             return True, existing
         if not _scoped_lock_record_is_stale(existing, existing_pid):
             return False, existing
-        # Rename to a tombstone instead of unlink(): with unlink()+O_EXCL two racing starters
-        # could both win. os.replace() lets exactly one claim it; a failed replace means another
-        # racer claimed it and O_EXCL below decides.
-        with contextlib.suppress(OSError):
-            tombstone = lock_path.with_name(lock_path.name + ".stale")
-            os.replace(lock_path, tombstone)
-            _unlink_quietly(tombstone)
+        _remove_dead_scoped_lock(lock_path)
     try:
-        _write_json_excl(lock_path, record)
+        _publish_json_excl(lock_path, record)
     except FileExistsError:
         return False, _read_json_file(lock_path)
     return True, None
@@ -1901,13 +1848,12 @@ def _terminate_verified_owner(
     return None
 
 
-def write_planned_stop_marker(target_pid: int) -> bool:
-    """Record that ``target_pid`` is being stopped intentionally: unexpected SIGTERM exits non-zero
-    so service managers revive the gateway; the CLI writes this first so a deliberate stop exits
-    cleanly."""
+def write_planned_stop_marker(target_pid: int, *, restart: bool = False) -> bool:
+    """Record that ``target_pid`` is being stopped intentionally (unexpected SIGTERM exits non-zero so
+    service managers revive the gateway); ``restart``: a CLI stop + start, so it drains as a restart."""
     return _write_marker(_get_planned_stop_marker_path(), {
         "target_pid": target_pid, "target_start_time": _get_process_start_time(target_pid),
-        "stopper_pid": os.getpid(), "written_at": _utc_now_iso(),
+        "stopper_pid": os.getpid(), "written_at": _utc_now_iso(), **({"restart": True} if restart else {}),
     })
 
 
@@ -1962,12 +1908,13 @@ def consume_planned_stop_marker_for_self() -> bool:
                                             keep=True, on_consume=update_pause_record.mark_stop_accepted)
 
 
-def planned_stop_marker_targets_self() -> bool:
-    """Non-destructive watcher probe: True when a live planned-stop marker names us. Never unlinks a
-    matching marker (the shutdown handler does the authoritative consume); malformed/expired ones
-    are still cleaned up; markers naming another PID are left alone."""
+def planned_stop_marker_targets_self(*, restart: bool = False) -> bool:
+    """Non-destructive watcher probe: True when a live planned-stop marker names us (``restart``: and it
+    asks for a restart, the CLI's stop + start). Never unlinks a matching marker (the shutdown handler
+    does the authoritative consume); malformed/expired ones are still cleaned up; others are left alone."""
     parsed = _read_live_pid_marker(_get_planned_stop_marker_path(), _PLANNED_STOP_MARKER_TTL_S)
-    return parsed is not None and _pid_marker_names_self(parsed[1], parsed[2])
+    wanted = not restart or parsed is not None and parsed[0].get("restart") is True
+    return parsed is not None and wanted and _pid_marker_names_self(parsed[1], parsed[2])
 
 
 def get_running_pid(
@@ -1985,13 +1932,14 @@ def get_running_pid(
     resolved_pid_path = pid_path or _get_pid_path()
     resolved_lock_path = _get_gateway_lock_path(resolved_pid_path)
     if is_gateway_runtime_lock_active(resolved_lock_path):
-        records = (
-            _read_pid_record(resolved_pid_path), _read_gateway_lock_record(resolved_lock_path),
-        )
+        from gateway.status_scoped_locks import scoped_lock_pid_is_ours
+        records = (_read_pid_record(resolved_pid_path), _read_gateway_lock_record(resolved_lock_path))
         expected_home = pid_path.parent if pid_path is not None else None
-        saw_live_pid = False
-        foreign_live_pid = False
+        saw_live_pid = foreign_live_pid = False
         for record in records:
+            if isinstance(record, dict) and not scoped_lock_pid_is_ours(record):
+                saw_live_pid = True  # held flock, PID from another namespace: never probe or unlink (#123081)
+                continue
             pid = _live_pid_from_record(record)
             if pid is None:
                 continue

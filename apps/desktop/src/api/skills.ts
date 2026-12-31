@@ -1,13 +1,7 @@
-import type {
-  OfficialSkillInfo,
-  SkillHubPreview,
-  SkillHubScanResult,
-  SkillHubSearchResponse,
-  SkillHubSourcesResponse,
-  SkillInfo,
-  StarmapGraph
-} from '@/types/hermes'
+import type { OfficialSkillInfo, SkillInfo, StarmapGraph } from '@/types/hermes'
 import type { ActionResponse } from '@/types/hermes'
+import type { CatalogSource } from '@/types/skill-catalog'
+import type { SkillHubPreview, SkillHubScanResult, SkillHubSearchResponse, SkillHubSourcesResponse } from '@/types/skill-hub'
 
 import { capabilityScoped, hermesApi, type ProfileScope, profileScoped } from './client'
 
@@ -113,10 +107,37 @@ const HUB_REQUEST_TIMEOUT_MS = 45_000
 /** The full built-in optional-skills catalog (local checkout scan — fast),
  *  with per-profile installed flags. Feeds the Capabilities Skills list's
  *  "available to install" rows. */
-export function getOfficialSkills(profile?: ProfileScope): Promise<{ skills: OfficialSkillInfo[] }> {
-  return window.hermesDesktop.api<{ skills: OfficialSkillInfo[] }>({
+export function getOfficialSkills(profile?: ProfileScope): Promise<{ skills: OfficialSkillInfo[]; provider_sources?: CatalogSource[] }> {
+  return window.hermesDesktop.api<{ skills: OfficialSkillInfo[]; provider_sources?: CatalogSource[] }>({
     ...capabilityScoped(profile),
     path: '/api/skills/hub/official'
+  })
+}
+
+export interface SkillHubUpdate {
+  /** Stock hub rows: a hub skill whose upstream source has a newer version. */
+  name?: string
+  identifier: string
+  source?: string
+  /** Provider check rows (`check` method, keyed by identifier): only `update_available` rows are listed. */
+  installed_version?: string | null
+  latest_version?: string | null
+  state?: 'current' | 'update_available' | 'removed' | 'pending' | 'unavailable' | 'blocked'
+  installation_revision?: string | null
+}
+
+export interface SkillHubUpdatesResponse {
+  updates: SkillHubUpdate[]
+  /** A provider source whose check failed; its managed installs have no verdict. */
+  provider_errors?: { source: string; code: string; message: string }[]
+}
+
+/** Hub skills with a newer upstream version (`hermes skills check`), plus provider check rows. Slow: fetches every source. */
+export function getSkillHubUpdates(profile?: ProfileScope): Promise<SkillHubUpdatesResponse> {
+  return window.hermesDesktop.api<SkillHubUpdatesResponse>({
+    ...capabilityScoped(profile),
+    path: '/api/skills/hub/updates',
+    timeoutMs: 120_000
   })
 }
 
@@ -151,9 +172,9 @@ export function previewSkillHub(identifier: string, profile?: ProfileScope): Pro
   })
 }
 
-export function scanSkillHub(identifier: string, profile?: null | string): Promise<SkillHubScanResult> {
-  return hermesApi<SkillHubScanResult>({
-    ...profileScoped(profile),
+export function scanSkillHub(identifier: string, profile?: ProfileScope): Promise<SkillHubScanResult> {
+  return window.hermesDesktop.api<SkillHubScanResult>({
+    ...capabilityScoped(profile),
     path: `/api/skills/hub/scan?identifier=${encodeURIComponent(identifier)}`,
     timeoutMs: HUB_REQUEST_TIMEOUT_MS
   })

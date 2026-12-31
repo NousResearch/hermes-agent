@@ -2,7 +2,7 @@
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 class _LegacySummaryCompressor(ContextCompressor):

@@ -16,6 +16,13 @@ export const enLocalModels: Translations['settings']['localModels'] = {
   installing: 'Installing runtime…',
   installFailed: 'Runtime install failed',
   hardwareTitle: 'This machine',
+  hardwareTitleOn: machine => `Hardware of ${machine}`,
+  installDetailOn: machine =>
+    `Downloads the llama.cpp inference engine (a few hundred MB) to ${machine}. Models you download run entirely on ${machine}, with no account.`,
+  quickstartDetailOn: (model, size, machine) =>
+    `One click sets everything up on ${machine}: the local engine, ${model} (${size} download), and your default for new chats.`,
+  quickstartDetailReadyOn: (model, machine) =>
+    `One click makes ${model} your default for new chats. Everything runs on ${machine}.`,
   hardwareLoading: 'Checking your hardware…',
   vram: label => `${label} GPU memory`,
   ram: label => `${label} RAM`,
@@ -67,6 +74,8 @@ export const enLocalModels: Translations['settings']['localModels'] = {
   updateTitle: 'Engine update available',
   updateDetail: (next, current) =>
     `A newer llama.cpp build (${next}) is ready to install — you're on ${current}. Models keep working during the download.`,
+  updateSameBuildDetail: tag =>
+    `Hermes now packages llama.cpp ${tag} with files it needs to run. Updating downloads the engine again; models keep working during the download.`,
   updateAction: 'Update engine',
   updating: 'Updating engine…',
   upToDateTitle: 'Engine up to date',

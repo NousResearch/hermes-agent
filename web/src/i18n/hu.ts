@@ -217,7 +217,6 @@ export const hu: Translations = {
 
   models: {
     modelsUsed: "Használt modellek",
-    estimatedCost: "Becsült költség",
     tokens: "tokenek",
     sessions: "munkamenetek",
     avgPerSession: "átlag/munkamenet",
@@ -370,6 +369,13 @@ export const hu: Translations = {
     authRequired: "Hitelesítés szükséges",
     authRequiredHint: "Futtassa ezt a parancsot a hitelesítéshez:",
     updateGit: "Git pull",
+    updateAll: "Összes frissítése",
+    updatingAll: "Bővítmények frissítése…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Frissítve ${updated}, ellenőrzést igényel ${needsReview}, sikertelen ${failed}`,
+    autoUpdate: "Automatikus frissítés",
+    autoUpdateDesc: (hours: number) =>
+      `A bővítményfrissítések automatikus alkalmazása, amikor az átjáró ellenőriz (${hours} óránként). A frissített kód új munkamenetekben töltődik be.`,
     versionBadge: "Verzió",
     showInSidebar: "Megjelenítés az oldalsávon",
     hideFromSidebar: "Elrejtés az oldalsávról",
@@ -791,5 +797,24 @@ export const hu: Translations = {
       "munkaterület útvonala (opcionális, üresen a felelősből származtatva)",
     logTruncated: "(az utolsó 100 KB látható — teljes napló: ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `A korábbi bejelentkezés továbbra is használatban van: ${name}.`,
+    keep: "Megtartás",
+    signOut: "Kijelentkezés",
+    signedOut: (name: string) => `Kijelentkezve innen: ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Telepíthető",
+    hint: "Üzenetküldő platformok a Hermes bővítménykatalógusából. A telepítés hozzáadja és engedélyezi a bővítményt, majd megnyitja a beállítását.",
+    badgeOfficial: "Hivatalos",
+    badgeVerified: "Ellenőrzött",
+    disclosure: "Közzététel:",
+    lazyInstallsOff: "Az automatikus bővítménytelepítés ki van kapcsolva (security.allow_lazy_installs).",
+    run: "Futtasd:",
+    install: "Telepítés",
+    installing: "Telepítés…",
+    installed: (title: string) => `${title} telepítve. Add meg a hitelesítő adatait a csatlakoztatáshoz.`,
+    installFailed: (title: string) => `Nem sikerült telepíteni: ${title}`,
   },
 };

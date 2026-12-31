@@ -93,15 +93,6 @@ def _no_config(monkeypatch):
 # _assess_parked_branch_switch against real repos
 # ---------------------------------------------------------------------------
 
-def test_clean_fully_merged_branch_is_safe_to_switch(repo_pair):
-    """Parked branch == ancestor of origin/main, clean tree → auto-switch."""
-    safe, reason = update_cmd._assess_parked_branch_switch(
-        GIT, repo_pair, "old-feature", "main"
-    )
-    assert safe is True
-    assert reason == ""
-
-
 def test_dirty_tree_blocks_auto_switch(repo_pair):
     """Uncommitted changes on the parked branch → do not touch it."""
     (repo_pair / "a.txt").write_text("local edit\n", encoding="utf-8")
@@ -151,8 +142,9 @@ def test_equivalent_cherry_picked_commit_is_still_safe(repo_pair):
     assert reason == ""
 
 
-def test_config_opt_out_cannot_disable_in_place_update(repo_pair, monkeypatch):
-    """The old auto-switch opt-out cannot leave a checkout stale anymore."""
+def test_config_opt_out_blocks_auto_switch(repo_pair, monkeypatch):
+    """updates.auto_switch_parked_branch: false disables auto-switch even
+    when the branch is clean and merged."""
     import hermes_cli.config as hermes_config
 
     monkeypatch.setattr(
@@ -163,8 +155,8 @@ def test_config_opt_out_cannot_disable_in_place_update(repo_pair, monkeypatch):
     safe, reason = update_cmd._assess_parked_branch_switch(
         GIT, repo_pair, "old-feature", "main"
     )
-    assert safe is True
-    assert reason == ""
+    assert safe is False
+    assert reason == "disabled"
 
 
 def test_missing_origin_ref_is_unverifiable(repo_pair):
@@ -203,6 +195,9 @@ def _treeless_repo_pair(tmp_path, *, promisor_reachable=False):
     _git(tmp_path, "clone", "-q", f"file://{origin}", str(clone))
     _git(clone, "config", "user.email", "test@example.com")
     _git(clone, "config", "user.name", "Test")
+    # git >= 2.54 auto-maintenance repacks geometrically and detached after a commit or fetch; run
+    # it inside the command instead, so a pack count taken afterwards is not racing it.
+    _git(clone, "config", "maintenance.autoDetach", "false")
     _git(clone, "checkout", "-qb", "old-feature")
 
     (origin / "a.txt").write_text("two\n", encoding="utf-8")
@@ -341,8 +336,7 @@ def test_print_update_completion_carries_branch_and_sha(
 def _patch_update_flow(monkeypatch, repo, run_real_git=True):
     """Point _cmd_update_impl at the real repo and neuter the long tail.
 
-    Matches the monkeypatch surface of test_update_head_moved_gate.py, but
-    keeps REAL subprocess.run so the git plumbing runs against the fixture
+    Keeps REAL subprocess.run so the git plumbing runs against the fixture
     repo (the whole point of these regressions).
     """
     monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
@@ -452,10 +446,14 @@ def test_update_skips_and_warns_on_dirty_parked_branch(
     assert stashes == ""
 
 
-def test_update_merges_unmerged_parked_branch_in_place(
+def test_update_switches_unmerged_parked_branch_with_kept_notice(
     repo_pair, monkeypatch, capsys
 ):
-    """A parked branch is updated in place; local and fetched commits both survive."""
+    """Default strategy ("switch"): clean tree + unmerged commits → the
+    update proceeds (non-interactive callers like the desktop update button
+    cannot resolve a skip), prints the loud 'kept' notice, ends on main
+    fast-forwarded to origin/main, and the commits stay on the parked
+    branch untouched."""
     (repo_pair / "feature.txt").write_text("unmerged work\n", encoding="utf-8")
     _git(repo_pair, "add", "feature.txt")
     _git(repo_pair, "commit", "-qm", "feature work")
@@ -477,16 +475,19 @@ def test_update_merges_unmerged_parked_branch_in_place(
 
     out = capsys.readouterr().out
     assert "CODE UPDATE SKIPPED" not in out
-    # The checkout remains on the branch that owns the local code.
+    # Ends on main, fast-forwarded.
     assert (
         _git(repo_pair, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        == "old-feature"
+        == "main"
     )
     head = _git(repo_pair, "rev-parse", "HEAD").stdout.strip()
     remote = _git(repo_pair, "rev-parse", "origin/main").stdout.strip()
-    assert head != remote
-    assert _git(repo_pair, "merge-base", "--is-ancestor", remote, head, check=False).returncode == 0
-    assert _git(repo_pair, "merge-base", "--is-ancestor", feature_sha, head, check=False).returncode == 0
+    assert head == remote
+    # The unmerged commit is still exactly where it was, on the branch.
+    assert (
+        _git(repo_pair, "rev-parse", "old-feature").stdout.strip()
+        == feature_sha
+    )
 
 
 def test_update_updates_unmerged_branch_in_place_when_configured(
@@ -538,10 +539,17 @@ def test_update_updates_unmerged_branch_in_place_when_configured(
     assert "feature work" in _git(repo_pair, "log", "--oneline").stdout
 
 
-def test_switch_branch_flag_cannot_bypass_merge(
+def test_switch_branch_flag_overrides_in_place_strategy(
     repo_pair, monkeypatch, capsys
 ):
-    """The compatibility flag is ignored so upgrades cannot silently leave local code behind."""
+    """--switch-branch overrides updates.parked_branch_strategy:
+    update_in_place for one run: the unmerged branch is LEFT ALONE and the
+    update runs on the target instead.
+
+    A long-lived feature branch does not want an update-driven merge commit
+    in its history (#89507 review). The branch tip must be byte-identical
+    afterwards, while the checkout ends up on the updated target.
+    """
     import hermes_cli.config as hermes_config
 
     monkeypatch.setattr(
@@ -575,23 +583,25 @@ def test_switch_branch_flag_cannot_bypass_merge(
 
     out = capsys.readouterr().out
     assert "CODE UPDATE SKIPPED" not in out
-    assert "--switch-branch is deprecated and ignored" in out
-    # Checkout remains on the local branch and picked up the target code...
+    # Checkout moved to the target and picked up its code...
     assert (
         _git(repo_pair, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        == "old-feature"
+        == "main"
     )
     assert (repo_pair / "b.txt").exists()
-    # ...and the feature branch now contains both histories.
-    branch_tip_after = _git(repo_pair, "rev-parse", "old-feature").stdout.strip()
-    assert branch_tip_after != branch_tip_before
-    assert _git(repo_pair, "merge-base", "--is-ancestor", branch_tip_before, branch_tip_after, check=False).returncode == 0
+    # ...and the feature branch was not written to at all.
+    assert (
+        _git(repo_pair, "rev-parse", "old-feature").stdout.strip()
+        == branch_tip_before
+    )
 
 
-def test_update_fast_forwards_clean_merged_parked_branch_in_place(
+def test_update_auto_switches_clean_merged_parked_branch(
     repo_pair, monkeypatch, capsys
 ):
-    """A clean branch with no local-only commits fast-forwards in place."""
+    """Clean + fully merged parked branch → auto-switch back to main, pull,
+    say so, and STAY on main afterwards (sabotage-proven: reverting the
+    guard re-parks the checkout and this test fails on the branch assert)."""
     _patch_update_flow(monkeypatch, repo_pair)
     # Stop the flow right after the pull/branch logic: the dependency
     # install phase begins with _abort_dependency_sync_if_self_locked.
@@ -610,18 +620,22 @@ def test_update_fast_forwards_clean_merged_parked_branch_in_place(
 
     out = capsys.readouterr().out
     assert "CODE UPDATE SKIPPED" not in out
-    # The checkout stays on the parked branch, fast-forwarded to origin/main.
+    # The checkout ends up ON main, fast-forwarded to origin/main.
     assert (
         _git(repo_pair, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        == "old-feature"
+        == "main"
     )
     head = _git(repo_pair, "rev-parse", "HEAD").stdout.strip()
     remote = _git(repo_pair, "rev-parse", "origin/main").stdout.strip()
     assert head == remote
 
 
-def test_update_up_to_date_path_keeps_the_checked_out_branch(tmp_path, monkeypatch):
-    """The no-op path must not switch away from the branch being operated on."""
+def test_update_up_to_date_path_does_not_repark_merged_branch(tmp_path, monkeypatch):
+    """commit_count == 0 path: before this fix, the updater switched BACK to
+    the parked feature branch after checking main ("Restore stash and switch
+    back to original branch") — silently re-parking the checkout so every
+    subsequent update repeated the incident. A clean, fully merged parked
+    branch must now END on main."""
     origin = tmp_path / "origin"
     origin.mkdir()
     _git(origin, "init", "-q", "-b", "main")
@@ -653,9 +667,9 @@ def test_update_up_to_date_path_keeps_the_checked_out_branch(tmp_path, monkeypat
     with pytest.raises(_StopFlow):
         hermes_main.cmd_update(args)
 
-    # No branch switch is needed when the checked-out branch is already current.
+    # The regression: old code ran `git checkout old-feature` here.
     assert (
-        _git(clone, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "old-feature"
+        _git(clone, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "main"
     )
 
 

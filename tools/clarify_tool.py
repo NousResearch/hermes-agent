@@ -5,6 +5,8 @@ callback (cli.py, gateway/run.py, tui_gateway)."""
 import json
 from typing import Callable, Dict, List, Optional
 
+from approval.human_input_hooks import ClarifyQuestion, human_input_request
+
 MAX_CHOICES = 4  # the UI always appends an "Other (type your answer)" row
 MAX_QUESTIONS = 5  # independent questions per call
 # Per-choice cap. Surfaces wrap long choice text (newlines kept), so anything longer is rejected here, at the
@@ -121,7 +123,6 @@ def clarify_tool(questions, callback: Optional[Callable] = None) -> str:
     if callback is None:
         return tool_error(_UNAVAILABLE)
     from agent.redact import redact_approval_display
-    from tools.human_input_hooks import human_input_request
 
     def prose(texts):
         if not texts:
@@ -141,7 +142,9 @@ def clarify_tool(questions, callback: Optional[Callable] = None) -> str:
         shown.append({**q, "question": prose([q["question"]])[0], "choices_offered": offered,
                       "choices": mark_recommended(list(offered)) if offered else None})
     # Observers see the questions only; the answers stay in the tool result.
-    with human_input_request("clarify", prompt="\n".join(q["question"] for q in shown)) as human:
+    asked = tuple(ClarifyQuestion(str(q["qid"]), str(q["question"]), tuple(q["choices_offered"] or ()), bool(q["multi_select"]))
+                  for q in shown)
+    with human_input_request("clarify", prompt="\n".join(str(q["question"]) for q in shown), questions=asked) as human:
         try:
             reply = callback(shown)
             human.outcome = str(reply.get("outcome") or "")
@@ -161,11 +164,11 @@ CLARIFY_SCHEMA = {
     "description": (
         "Ask the user one or more questions when you need a decision or feedback. "
         "Pass every question "
-        f"in `questions` (1-{MAX_QUESTIONS} entries) — a single question is a "
+        "in `questions` — a single question is a "
         "one-entry array, and several INDEPENDENT questions belong in ONE "
         "call (one form beats a chain of clarify calls; if one answer would "
         "change another question, ask separately). Per question: "
-        f"single-select (up to {MAX_CHOICES} choices — put your recommended "
+        "single-select (put your recommended "
         "option FIRST, the UI marks it '(Recommended)' and auto-appends an "
         "'Other' free-text row), multi-select (multi_select=true), or "
         "open-ended (omit choices). Options go ONLY in `choices`, never "
@@ -221,4 +224,5 @@ registry.register(
     handler=lambda args, **kw: clarify_tool(args.get("questions"), callback=kw.get("callback")),
     check_fn=check_clarify_requirements,
     emoji="❓",
+    self_checked_args=("questions",),
 )

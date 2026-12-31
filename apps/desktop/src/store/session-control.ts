@@ -1,5 +1,7 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { gatewayFailureKind } from '@hermes/shared'
 import { atom } from 'nanostores'
+
+import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
 
 import { $gateway } from './gateway'
 import { refreshSessionGoal } from './goals'
@@ -87,6 +89,7 @@ export interface SessionControlSnapshot {
 
 export type SessionControlAction =
   | 'goal.clear'
+  | 'goal.edit'
   | 'goal.pause'
   | 'goal.resume'
   | 'goal.unwait'
@@ -100,9 +103,12 @@ export type SessionControlAction =
   | 'subgoal.clear'
   | 'subgoal.remove'
 
-export type SessionControlActionArgs = { index: number } | { text: string }
+export type SessionControlActionArgs =
+  | { index: number }
+  | { text: string; expected_title?: string; expected_created_at?: number }
 
 export interface SessionControlDispatch {
+  goalResume?: string
   display: string | null
   message: string | null
   notice: string | null
@@ -660,25 +666,9 @@ function beginAction(sessionId: string, action: SessionControlAction): number {
   return token
 }
 
-interface GatewayRefusalData {
-  detail?: string
-}
-
-// A gateway refusal carries its reason code as the message and the human reason as data.detail.
-function refusalDetail(error: Error): string {
-  if (!(error instanceof JsonRpcGatewayError)) {
-    return ''
-  }
-
-  // SAFETY: `error.data` is the gateway's own refusal data (gateway/session_controls.py::_refusal_data); an absent detail reads as empty.
-  const data = (error.data ?? {}) as GatewayRefusalData
-
-  return data.detail ?? ''
-}
-
 function boundedError(error: unknown): string {
   const message =
-    (error instanceof Error ? refusalDetail(error) : '') ||
+    gatewayRefusalDetail(error) ||
     (error instanceof Error
       ? error.message
       : isRecord(error) && typeof error.message === 'string'
@@ -750,6 +740,12 @@ function isMethodNotFound(error: unknown): boolean {
   return message.toLowerCase().includes('method not found') || message.toLowerCase().includes('method-not-found')
 }
 
+/** The failure worth showing. A control read queues behind slower requests on the same connection, so during a
+ *  turn a missed deadline says nothing about the turn, whose end reads again. */
+export function visibleControlError(entry: SessionControlEntry | undefined, busy: boolean): string | null {
+  return entry?.error && !(busy && gatewayFailureKind(entry.error) === 'no_reply') ? entry.error : null
+}
+
 /** Hydrates one session's structured controls; background refreshes never flash a loading state. */
 export async function refreshSessionControl(
   sessionId: string,
@@ -769,13 +765,19 @@ export async function refreshSessionControl(
 
   const token = beginRead(sessionId, Boolean(options.background))
 
+  const read = () =>
+    requestForOwnedSession<unknown>(sessionId, ambientRequestFor($gateway.get() ?? gateway), 'session.control.read', {
+      session_id: sessionId
+    })
+
   try {
-    const response = await requestForOwnedSession<unknown>(
-      sessionId,
-      ambientRequestFor(gateway),
-      'session.control.read',
-      { session_id: sessionId }
-    )
+    const response = await read().catch(error => {
+      if (gatewayFailureKind(error) === 'no_reply' && isCurrent(sessionId, token) && !isSessionGone(sessionId)) {
+        return read()
+      }
+
+      throw error
+    })
 
     if (!isCurrent(sessionId, token)) {
       return $sessionControlBySession.get()[sessionId]
@@ -815,6 +817,37 @@ export async function refreshSessionControl(
 
     return $sessionControlBySession.get()[sessionId]
   }
+}
+
+/**
+ * One successful read of a session's controls from its OWNING backend, right now: resolves with the
+ * snapshot it just read, or rejects. A cached snapshot (a read that failed keeps the last one) is
+ * never an answer here, so a caller about to write can prove what the owner holds this moment. It
+ * leaves the shared entry to the store's own reads.
+ */
+export async function readFreshSessionControl(sessionId: string): Promise<SessionControlSnapshot> {
+  const gateway = $gateway.get()
+
+  if (!sessionId || !gateway || isSessionGone(sessionId)) {
+    throw new Error('Session control gateway is unavailable')
+  }
+
+  const response = await requestForOwnedSession<unknown>(
+    sessionId,
+    ambientRequestFor(gateway),
+    'session.control.read',
+    {
+      session_id: sessionId
+    }
+  )
+
+  const snapshot = isRecord(response) ? parseSessionControlSnapshot(response.control) : null
+
+  if (!snapshot) {
+    throw new Error('Invalid session.control.read response')
+  }
+
+  return snapshot
 }
 
 /** Runs an allowlisted backend control action; callers own any composer/UI dispatch. */
@@ -860,7 +893,9 @@ export async function runSessionControlAction(
       applyParsedSnapshot(sessionId, snapshot)
     }
 
-    return dispatch
+    return isRecord(response) && typeof response.goal_resume === 'string'
+      ? { ...dispatch, goalResume: response.goal_resume }
+      : dispatch
   } catch (error) {
     if (isMethodNotFound(error)) {
       const transitioned = eventVersion === currentEventVersion(sessionId) ? markUnsupported(sessionId, token) : false
@@ -876,15 +911,17 @@ export async function runSessionControlAction(
       publishFailure(sessionId, token, error, true)
     }
 
-    const detail = error instanceof Error ? refusalDetail(error) : ''
+    const detail = gatewayRefusalDetail(error)
 
     throw detail ? new Error(detail, { cause: error }) : error
   }
 }
 
-/** Refreshes only sessions already proven to support the structured-control RPC. */
+/** Refreshes only sessions proven to support the structured-control RPC, or whose first read never got a reply. */
 export async function refreshSupportedSessionControlAfterTurn(sessionId: string): Promise<void> {
-  if (!sessionId || $sessionControlBySession.get()[sessionId]?.capability !== 'supported') {
+  const entry = $sessionControlBySession.get()[sessionId]
+
+  if (!sessionId || (entry?.capability !== 'supported' && gatewayFailureKind(entry?.error) !== 'no_reply')) {
     return
   }
 

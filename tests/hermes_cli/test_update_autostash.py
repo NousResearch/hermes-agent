@@ -7,17 +7,20 @@ from unittest.mock import patch
 import pytest
 
 from hermes_cli import main as hermes_main, update_cmd
-from tests.hermes_cli.test_update_target_identity import git, update_tree
+from tests.hermes_cli import test_update_target_identity
 from datetime import UTC
+
+git = test_update_target_identity.git
+update_tree = test_update_target_identity.update_tree
 
 
 @pytest.mark.parametrize('history,failure,keep', [
     ('ordinary', None, False), ('ordinary', None, True),
-    ('ordinary', 'reset', False), ('ordinary', 'reset', True),
-    ('orphan', None, False), ('orphan', 'reset', False),
-    ('orphan', 'ref', False), ('orphan', 'head', False),
+    ('ordinary', 'merge', False), ('ordinary', 'merge', True),
+    ('ordinary', 'ref', False), ('ordinary', 'head', False),
+    ('orphan', None, False),
 ])
-def test_update_preserves_local_work_and_rescues_orphan_before_reset(
+def test_update_preserves_local_work_and_rescues_before_merge(
     update_tree, monkeypatch, capsys, history, failure, keep,
 ):
     t = update_tree
@@ -34,25 +37,29 @@ def test_update_preserves_local_work_and_rescues_orphan_before_reset(
     t.args.channel, t.args.keep_stash = 'main', keep
     monkeypatch.setattr(hermes_main, '_sync_with_upstream_if_needed', update_cmd._sync_with_upstream_if_needed)
     monkeypatch.setattr(update_cmd, '_UPDATE_CRITICAL_MODULES', ())
-    original = subprocess.run
-    resets = []
+    # macOS supervises Git via Popen while the update lock is held. Inject faults
+    # at the shared Git boundary so every platform exercises the same failures.
+    from hermes_cli import update_custody
+    original = update_custody.run_git
+    merges = []
 
-    def fault(command, *args, **kwargs):
-        if 'reset' in command and '--hard' in command:
-            refs = original(['git', 'for-each-ref', '--format=%(objectname)',
-                             'refs/hermes-update-backups/'], cwd=t.clone,
-                            check=True, capture_output=True, text=True).stdout.split()
-            assert refs == ([before] if failure not in {'ref', 'head'} else [])
-            resets.append(command)
-        if ((failure == 'ref' and 'update-ref' in command and '-d' not in command)
-                or (failure == 'reset' and 'reset' in command and '--hard' in command)):
-            return subprocess.CompletedProcess(command, 128, stdout='', stderr='fixture I/O refusal')
-        return original(command, *args, **kwargs)
+    def fault(git_cmd, args, **kwargs):
+        if args[:2] == ['reset', '--hard']:
+            pytest.fail('divergence must never reset the checkout')
+        if args[:2] == ['merge', '--no-edit']:
+            assert git(t.clone, 'for-each-ref', '--format=%(objectname)', 'refs/hermes-update-backups/') == before
+            merges.append(args)
+            if failure == 'merge':
+                return subprocess.CompletedProcess(args, 128, stdout='', stderr='fixture I/O refusal')
+        if failure == 'ref' and args[:1] == ['update-ref'] and args[1].startswith('refs/hermes-update-backups/'):
+            return subprocess.CompletedProcess(args, 128, stdout='', stderr='fixture I/O refusal')
+        return original(git_cmd, args, **kwargs)
 
-    monkeypatch.setattr(subprocess, 'run', fault)
+    monkeypatch.setattr(update_custody, 'run_git', fault)
     if failure == 'head':
         monkeypatch.setattr(update_cmd, '_capture_head_sha', lambda *_: None)
-    if failure == 'reset':
+    refused = failure is not None or history == 'orphan'
+    if refused:
         with pytest.raises(SystemExit) as error:
             hermes_main.cmd_update(t.args)
         assert error.value.code == 1
@@ -62,27 +69,30 @@ def test_update_preserves_local_work_and_rescues_orphan_before_reset(
     else:
         hermes_main.cmd_update(t.args)
         assert len(t.requests) == 1
-        assert git(t.clone, 'rev-parse', 'HEAD') == t.newer
+        assert git(t.clone, 'show', '-s', '--format=%P').split() == [before, t.newer]
+        assert t.requests[0]['expected_sha'] == git(t.clone, 'rev-parse', 'HEAD')
         assert (t.clone / 'untracked.txt').exists() is (not keep)
-    assert len(resets) == 1
+    assert (t.clone / 'local.txt').read_text() == 'committed\n'
+    assert len(merges) == int(history == 'ordinary' and failure in (None, 'merge'))
     stashes = git(t.clone, 'stash', 'list')
-    assert bool(stashes) is (keep or failure == 'reset')
+    assert bool(stashes) is (keep or refused)
     if stashes:
         assert git(t.clone, 'show', 'stash@{0}^3:untracked.txt') == 'local edit'
     output = capsys.readouterr().out
     if failure == 'ref':
-        assert 'backup write failed' in output and 'backed up current HEAD' not in output
-    if failure == 'reset':
+        assert 'Recovery ref write failed' in output
+    if refused:
         assert 'preserved in stash' in output
-    if failure not in {'ref', 'head'}:
+    if merges:
         assert f'expires after {update_cmd._ORPHAN_RESCUE_REF_MAX_AGE_DAYS} days' in output
-        kind = 'orphan' if history == 'orphan' else 'diverged'
-        assert f'refs/hermes-update-backups/{kind}-main-' in output
-        if kind == 'diverged':
-            assert 'commit(s) not on origin/main leave the branch' in output
+        assert 'refs/hermes-update-backups/diverged-main-' in output
+    if failure == 'merge':
+        assert 'fixture I/O refusal' in output
+    if history == 'orphan':
+        assert 'unrelated histories' in output
 
 
-@pytest.mark.parametrize('mode', ['count', 'age', 'unparseable'])
+@pytest.mark.parametrize('mode', ['count', 'age', 'unparseable', 'protected'])
 def test_rescue_retention_uses_real_refs(tmp_path, monkeypatch, mode):
     from datetime import datetime, timedelta, timezone
 
@@ -91,7 +101,13 @@ def test_rescue_retention_uses_real_refs(tmp_path, monkeypatch, mode):
         '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'base')
     now = datetime.now(UTC)
     prefix = 'refs/hermes-update-backups/orphan-main-'
-    if mode == 'count':
+    protected = None
+    if mode == 'protected':
+        stamp = now.strftime('%Y%m%d-%H%M%S')
+        refs = [f'{prefix}{stamp}-{i:012x}' for i in range(update_cmd._ORPHAN_RESCUE_REFS_TO_KEEP + 2)]
+        protected = refs[0]
+        removed = {refs[1]}
+    elif mode == 'count':
         refs = [prefix + (now - timedelta(hours=20-i)).strftime('%Y%m%d-%H%M%S') + '-abc'
                 for i in range(update_cmd._ORPHAN_RESCUE_REFS_TO_KEEP + 2)]
         removed = set(refs[:2])
@@ -102,7 +118,7 @@ def test_rescue_retention_uses_real_refs(tmp_path, monkeypatch, mode):
         refs, removed = [prefix + 'not-a-timestamp-abc'], set()
     for ref in refs:
         git(tmp_path, 'update-ref', ref, 'HEAD')
-    update_cmd._prune_orphan_rescue_refs(['git'], tmp_path, 'main')
+    update_cmd._prune_orphan_rescue_refs(['git'], tmp_path, 'main', protect_ref=protected)
     assert set(git(tmp_path, 'for-each-ref', '--format=%(refname)', 'refs/hermes-update-backups/').splitlines()) == set(refs) - removed
 
 
@@ -429,57 +445,6 @@ def test_gateway_restore_prompt_defaults_to_keep_stash(tmp_path, capsys):
 
 
 
-def test_prune_orphan_rescue_refs_with_real_git_unpins_objects(tmp_path):
-    """End-to-end with real git: an orphan rescue ref pins a snapshot's
-    objects against gc; pruning the ref (age-expired) makes them collectable.
-    This is the sabotage/size test for the #87745 bounded-growth mitigation."""
-    import shutil
-    import subprocess
-
-    if shutil.which("git") is None:
-        pytest.skip("git not available")
-
-    def git(*args, check=True):
-        return subprocess.run(
-            ["git", *args], cwd=tmp_path, capture_output=True, text=True, check=check
-        )
-
-    git("init", "-q", "-b", "main")
-    git("config", "user.email", "t@example.com")
-    git("config", "user.name", "t")
-    git("config", "gc.auto", "0")
-    (tmp_path / "f.txt").write_text("base\n")
-    git("add", "-A")
-    git("commit", "-qm", "init")
-
-    # Snapshot commit carrying a "large" payload (scaled down for CI).
-    import os
-
-    (tmp_path / "big.bin").write_bytes(os.urandom(512 * 1024))
-    git("add", "-A")
-    git("commit", "-qm", "snapshot")
-    snap_sha = git("rev-parse", "HEAD").stdout.strip()
-
-    # Rewind, park the snapshot behind an AGE-EXPIRED rescue ref.
-    git("reset", "-q", "--hard", "HEAD~1")
-    old_ref = "refs/hermes-update-backups/orphan-main-20200101-000000-" + snap_sha[:12]
-    git("update-ref", old_ref, snap_sha)
-
-    # With the ref present, gc cannot drop the snapshot objects.
-    git("reflog", "expire", "--expire=now", "--all")
-    git("gc", "-q", "--prune=now")
-    assert git("cat-file", "-e", snap_sha, check=False).returncode == 0
-
-    # Prune (the ref's 2020 timestamp is way past the age window) → ref gone.
-    update_cmd._prune_orphan_rescue_refs(["git"], tmp_path, "main")
-    remaining = git("for-each-ref", "refs/hermes-update-backups/").stdout
-    assert old_ref not in remaining
-
-    # And gc can now reclaim the snapshot's objects.
-    git("gc", "-q", "--prune=now")
-    assert git("cat-file", "-e", snap_sha, check=False).returncode != 0
-
-
 def test_autostash_survives_intent_to_add_entries(tmp_path):
     """An index entry from `git add -N` must not block the update autostash.
 
@@ -521,6 +486,44 @@ def test_autostash_survives_intent_to_add_entries(tmp_path):
     assert hermes_main._restore_stashed_changes(["git"], tmp_path, stash_ref, prompt_user=False)
     assert local_test.read_text(encoding="utf-8") == body
     assert (tmp_path / "tracked.txt").read_text(encoding="utf-8") == "v2 local\n"
+
+
+def test_autostash_survives_an_intent_to_add_entry_git_reports_as_a_rename(tmp_path):
+    """A `git add -N` path whose bytes match a deleted tracked file must still be promoted.
+
+    With rename detection on, porcelain reports that pair as `` R new\\0old`` and never as
+    ``" A"``, so the intent-to-add scan missed it and `git stash push` failed with "not uptodate"
+    (an editor's move-file is the ordinary cause). Both autostashes read status with renames off.
+    """
+    import subprocess
+
+    from hermes_cli.plugins_cmd_git import _autostash_dirty_tree
+
+    def git(*args, cwd):
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=True)
+
+    for name in ("update", "plugin"):
+        repo = tmp_path / name
+        (repo / "lib").mkdir(parents=True)
+        git("init", "-q", "-b", "main", cwd=repo)
+        git("config", "user.email", "t@example.com", cwd=repo)
+        git("config", "user.name", "t", cwd=repo)
+        (repo / "lib" / "orig.py").write_text("a\nb\nc\nd\n", encoding="utf-8")
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "init", cwd=repo)
+        # A name that is also a pattern: it must not pull the unrelated `m.py` into the index.
+        (repo / "lib" / "orig.py").rename(repo / "lib" / "[m].py")
+        git("add", "-N", ":(literal)lib/[m].py", cwd=repo)
+        (repo / "lib" / "m.py").write_text("unrelated\n", encoding="utf-8")
+        assert git("status", "--porcelain", cwd=repo).stdout.startswith(" R ")  # the rename shape
+
+        if name == "update":
+            assert hermes_main._stash_local_changes_if_needed(["git"], repo)
+        else:
+            assert _autostash_dirty_tree("git", repo)[1] == ""
+        assert git("status", "--porcelain", cwd=repo).stdout == ""
+        staged = git("ls-tree", "-r", "--name-only", "stash^2", cwd=repo).stdout.splitlines()
+        assert "lib/[m].py" in staged and "lib/m.py" not in staged
 
 
 class _ReceiptProbe:

@@ -217,7 +217,7 @@ def test_construct_inputs_follow_the_session_mode(tmp_path, monkeypatch):
     profile_reads = []
     runner = SimpleNamespace(config=None, _prefill_messages=[{'role': 'user', 'content': 'P'}],
                              _refresh_fallback_model=lambda: profile_reads.append('fallback') or chain,
-                             _get_system_prompt_for_channel=lambda *a: profile_reads.append('prompt') or 'SYS')
+                             _get_system_prompt_for_channel=lambda *a, **k: profile_reads.append('prompt') or 'SYS')
     authority = SimpleNamespace(runner=runner, profile_id=str(tmp_path))
     launch = {'cwd': str(tmp_path), 'model': 'm', 'provider': 'custom', 'base_url': 'http://127.0.0.1:9/v1'}
     ordinary = build_policy(launch, {})
@@ -236,3 +236,21 @@ def test_construct_inputs_follow_the_session_mode(tmp_path, monkeypatch):
                 {**empty, 'prefill_messages': ['x']}, []):
         with pytest.raises(ValueError):
             construct_kwargs({'policy': {'request_json': json.dumps({'construct_v1': bad})}})
+
+
+@pytest.mark.parametrize('raw, cause', [('{bad', json.JSONDecodeError), ('[]', None), ('123', None), ('null', None),
+                                        (123, TypeError), ([], TypeError)])
+def test_construct_kwargs_rejects_a_corrupt_request_object(raw, cause):
+    """A corrupt owner ``request_json`` is the same controlled bootstrap failure as a wrong shape."""
+    from gateway.session_worker_construct import construct_kwargs
+    with pytest.raises(ValueError, match='^invalid_managed_worker_bootstrap$') as raised:
+        construct_kwargs({'policy': {'request_json': raw}})
+    assert (raised.value.__cause__ is not None) is (cause is not None)
+    if cause is not None:
+        assert isinstance(raised.value.__cause__, cause)
+
+
+def test_construct_kwargs_accepts_a_frame_without_the_object():
+    from gateway.session_worker_construct import construct_kwargs
+    for request_json in ('{}', json.dumps({'construct_v1': None}), None):
+        assert construct_kwargs({'policy': {'request_json': request_json}}) == {}

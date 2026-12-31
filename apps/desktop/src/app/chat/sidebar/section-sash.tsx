@@ -49,7 +49,7 @@ const SEAMS: Record<SectionSashEdge, SeamSpec> = {
   }
 }
 
-interface SectionSashProps {
+export interface SectionSashProps {
   /** The sidebar's section list; it carries the height CSS variables. */
   containerRef: RefObject<HTMLDivElement | null>
   /** Space-separated DOM ids of the two sections this seam trades height between. */

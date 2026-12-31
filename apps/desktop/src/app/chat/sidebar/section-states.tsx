@@ -106,6 +106,52 @@ export function SidebarLoadErrorState({ onRetry }: { onRetry: () => void }) {
   )
 }
 
+interface SidebarSessionsEmptyStateProps {
+  filtersActive: boolean
+  hasPinned: boolean
+  inProject: boolean
+  loadError: boolean
+  onRetry: () => void
+  projectLoadFailed: boolean
+  projectLoading: boolean
+  skeletons: boolean
+}
+
+// The Sessions section with no rows says why: still loading, failed to load,
+// filtered out, all pinned, or truly empty. A failed project drill-in shows
+// nothing here, since its error state renders above the section.
+export function SidebarSessionsEmptyState({
+  filtersActive,
+  hasPinned,
+  inProject,
+  loadError,
+  onRetry,
+  projectLoadFailed,
+  projectLoading,
+  skeletons
+}: SidebarSessionsEmptyStateProps) {
+  const { t } = useI18n()
+  const s = t.sidebar
+
+  if (inProject && projectLoadFailed) {
+    return null
+  }
+
+  if (skeletons || (inProject && projectLoading)) {
+    return <SidebarSessionSkeletons />
+  }
+
+  if (!inProject && loadError) {
+    return <SidebarLoadErrorState onRetry={onRetry} />
+  }
+
+  return (
+    <div className="grid min-h-16 place-items-center rounded-lg px-2 text-center text-xs text-(--ui-text-tertiary)">
+      {inProject ? s.projectEmpty : filtersActive ? s.noFilterMatches : hasPinned ? s.allPinned : s.noSessions}
+    </div>
+  )
+}
+
 const SESSION_STORAGE_RECOVERY_URL =
   'https://hermes-agent.nousresearch.com/docs/user-guide/session-storage-recovery#when-the-three-steps-do-not-work'
 

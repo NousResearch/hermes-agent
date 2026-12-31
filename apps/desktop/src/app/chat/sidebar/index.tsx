@@ -2,7 +2,7 @@ import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/c
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import { PlatformAvatar } from '@/app/messaging/platform-icon'
@@ -77,7 +77,6 @@ import {
   toggleSidebarMessagingOpen
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
-import { $paneHeightOverride } from '@/store/panes'
 import {
   $newChatProfile,
   $profileColors,
@@ -179,18 +178,19 @@ import {
 import type { NewSessionOwner } from './projects/gateway-project-rows'
 import { WorktreeDialog } from './projects/worktree-dialog'
 import { searchResultToSession } from './search-result-to-session'
-import { SIDEBAR_BOTTOM_SECTION_ID, SIDEBAR_PINNED_SECTION_ID, SIDEBAR_SESSIONS_SECTION_ID } from './section-resize'
-import { BOTTOM_H_VAR, PINNED_H_VAR, SectionSash, SESSIONS_H_VAR } from './section-sash'
+import { GROUP_BODY, SCROLL_Y, useSectionLayout } from './section-layout'
+import { SectionSash } from './section-sash'
 import {
   hasSessionArea,
   SidebarBlankState,
   SidebarLoadErrorState,
   SidebarPinnedEmptyState,
+  SidebarSessionsEmptyState,
   SidebarSessionSkeletons,
   SidebarStorageCorruptNotice
 } from './section-states'
 import { buildSessionByAnyId } from './session-index'
-import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section'
+import { SidebarSessionsSection } from './sessions-section'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
 import { useResolvedPins } from './use-resolved-pins'
@@ -210,30 +210,10 @@ const NON_SESSION_LOAD_STEP = 10
 // screen — has the connection to itself first.
 const PROJECT_TREE_WARM_MS = 2_000
 
-// Two modes via the `compact` height variant (styles.css):
-//   tall    → each section is shrink-0, capped, its own scroller; Sessions is flex-1.
-//   compact → COMPACT_FLAT drops the caps so the whole stack scrolls as one.
-// Sections stay shrink-0 so none can be squeezed below its content and bleed onto
-// the next — the flexbox `min-height: auto` overlap trap that caused the bug.
-const COMPACT_FLAT = 'compact:max-h-none compact:overflow-visible'
-
-// Vertical scroll only — never a horizontal bar from glow bleed, long titles,
-// etc. The bar itself only shows while the pointer is in the list.
-const SCROLL_Y = 'overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-fade'
-
 // The outer list reserves its bar's width whether or not one is showing, so
 // filtering or collapsing a section doesn't reflow every row sideways. Only the
 // outer one: nested scrollers would each reserve their own and stack the inset.
 const SCROLL_GUTTER = '[scrollbar-gutter:stable]'
-
-// A non-session group's scroll body: own scroller when tall, flattened when compact.
-const GROUP_BODY = cn(SCROLL_Y, COMPACT_FLAT)
-
-// A section holding a drag-saved height may shrink toward one row when the
-// window gets shorter. Safe from the overlap trap above only because it is a
-// scroller (pair it with one): its rows scroll inside instead of bleeding onto
-// the next section. Compact restores shrink-0 with the flat list.
-const SHRINK_TO_FIT = 'shrink min-h-8 compact:shrink-0 compact:min-h-0'
 
 // Section-header action icons stay hidden until the whole header row is hovered
 // (group/section lives on SidebarSectionHeader), mirroring the artifacts/file
@@ -412,16 +392,6 @@ export function ChatSidebar({
   const pinsOpen = useStore($sidebarPinsOpen)
   const agentsOpen = useStore($sidebarRecentsOpen)
   const cronOpen = useStore($sidebarCronOpen)
-  // Drag-resized section heights. SectionSash writes these CSS variables onto
-  // the list directly mid-drag; the store only changes on release.
-  const sectionListRef = useRef<HTMLDivElement>(null)
-  const sectionDomId = useId()
-  const pinnedDomId = `${sectionDomId}pinned`
-  const sessionsDomId = `${sectionDomId}sessions`
-  const bottomDomId = `${sectionDomId}bottom`
-  const pinnedHeight = useStore($paneHeightOverride(SIDEBAR_PINNED_SECTION_ID))
-  const sessionsHeight = useStore($paneHeightOverride(SIDEBAR_SESSIONS_SECTION_ID))
-  const bottomHeight = useStore($paneHeightOverride(SIDEBAR_BOTTOM_SECTION_ID))
   // The sidebar highlight tracks the FOCUSED session — the interacted tile's
   // tab, else the main selection — so it stays 1:1 with whatever tab is active.
   const selectedSessionId = useStore($focusedStoredSessionId)
@@ -983,8 +953,6 @@ export function ChatSidebar({
 
   const inProject = Boolean(overviewEnteredProject)
   const enteredProjectId = overviewEnteredProject?.id
-  // Mirrors the Sessions section's own open rule: inside a project it isn't collapsible.
-  const sessionsOpen = agentsOpen || inProject
 
   // Entering a project lazily hydrates its full lanes (repo -> lane -> sessions)
   // from the backend — same grouping/ids as the overview, just with rows.
@@ -1291,15 +1259,6 @@ export function ChatSidebar({
       .sort((a, b) => sessionTime(b.sessions[0]) - sessionTime(a.sessions[0]))
   }, [visibleMessagingSessions, messagingPlatformTotals, messagingTruncated, isPinnedSession, messagingProfile])
 
-  // Messaging platforms + cron render as ONE bottom block: a single unit that
-  // trades height with Sessions across the seam above it.
-  const hasBottomBlock =
-    !trimmedQuery &&
-    !worktreeGroupingActive &&
-    (messagingGroups.length > 0 || (showsAdvancedChrome && cronJobs.length > 0))
-
-  const sessionsBottomSash = hasBottomBlock && sessionsOpen
-
   // Recents and every messaging platform resolve owner groups the same way
   // ([connectionId, profile]), so a platform's groups line up with recents.
   const ownerGrouped = profileScope === ALL_PROFILES && grouping === 'profile'
@@ -1398,17 +1357,22 @@ export function ChatSidebar({
     [agentProjectTree]
   )
 
-  // Mirror the section's own virtualization inputs (the props it receives),
-  // not the raw tree cache: agentProjectTree persists after leaving Project
-  // grouping, and keying on it here while the section keys on projectOverview
-  // (which is nulled the moment grouping changes) left the two disagreeing —
-  // wrapper classes built for a virtualized list around a non-virtual one.
-  // Entered-project content is the third prop that suppresses virtualization.
-  const recentsVirtualizes =
-    !displayAgentGroups?.length &&
-    !projectOverview?.length &&
-    !(inProject && enteredProjectContent) &&
-    displayAgentSessions.length >= VIRTUALIZE_THRESHOLD
+  const sectionLayout = useSectionLayout({
+    bottomCounts: { cron: showsAdvancedChrome ? cronJobs.length : 0, messaging: messagingGroups.length },
+    labels: s.resize,
+    pinnedCount: pinnedSessions.length,
+    pinsOpen,
+    recents: {
+      enteredProjectContent: inProject && Boolean(enteredProjectContent),
+      grouped: Boolean(displayAgentGroups?.length),
+      overview: Boolean(projectOverview?.length),
+      rows: displayAgentSessions.length
+    },
+    searching: Boolean(trimmedQuery),
+    // The Sessions section's own open rule: inside a project it isn't collapsible.
+    sessionsOpen: agentsOpen || inProject,
+    worktreeGrouped: worktreeGroupingActive
+  })
 
   // Keep the persisted parent + worktree orders reconciled with what's on screen:
   // freshly-seen repos/worktrees surface at the top, vanished ones drop out of
@@ -1663,14 +1627,7 @@ export function ChatSidebar({
             className={cn('flex min-h-0 flex-1 flex-col pb-1.75', SCROLL_Y, SCROLL_GUTTER)}
             data-sessions-mode={sessionsMode}
             data-sessions-project={inProject ? (enteredProjectId ?? undefined) : undefined}
-            ref={sectionListRef}
-            style={
-              {
-                [PINNED_H_VAR]: pinnedHeight === undefined ? undefined : `${pinnedHeight}px`,
-                [SESSIONS_H_VAR]: sessionsHeight === undefined ? undefined : `${sessionsHeight}px`,
-                [BOTTOM_H_VAR]: bottomHeight === undefined ? undefined : `${bottomHeight}px`
-              } as React.CSSProperties
-            }
+            {...sectionLayout.list}
           >
             {trimmedQuery && (
               <SidebarSessionsSection
@@ -1709,14 +1666,7 @@ export function ChatSidebar({
                 // included, so one column never mixes card and inline
                 // geometry at the section boundary.
                 card={cardRows}
-                contentClassName={cn(
-                  'flex flex-col gap-px rounded-lg pb-2 pt-1',
-                  GROUP_BODY,
-                  // The empty state renders in this same body; a saved height
-                  // belongs to the rows, not to the placeholder. Compact
-                  // scrolls the whole list as one, so it keeps natural height.
-                  pinnedSessions.length > 0 && 'h-(--sidebar-pinned-h) min-h-8 compact:h-auto compact:min-h-0'
-                )}
+                contentClassName={sectionLayout.pinnedBodyClassName}
                 dndSensors={dndSensors}
                 emptyState={<SidebarPinnedEmptyState archived={showArchived} filtered={filtersNarrow} />}
                 label={s.pinned}
@@ -1732,17 +1682,7 @@ export function ChatSidebar({
                 onToggleUnread={toggleUnread}
                 open={pinsOpen}
                 pinned
-                rootClassName={cn(
-                  'shrink-0 p-0 pb-1',
-                  // A saved height is a preference, not a floor: when the
-                  // window gets shorter Pinned gives way (its body scrolls)
-                  // instead of pushing the list into an outer scroll.
-                  pinnedHeight !== undefined &&
-                    pinnedSessions.length > 0 &&
-                    cn(SHRINK_TO_FIT, 'overflow-hidden compact:overflow-visible')
-                )}
-                rootId={pinnedDomId}
-                sectionId="pinned"
+                {...sectionLayout.pinnedSection}
                 sessions={pinnedSessions}
                 showProfileTags={showAllProfiles}
                 sortable={pinnedSessions.length > 1}
@@ -1750,14 +1690,7 @@ export function ChatSidebar({
             )}
 
             {!trimmedQuery && inProject && projectLoadFailed && <SidebarLoadErrorState onRetry={retryProject} />}
-            {!trimmedQuery && sessionsOpen && pinsOpen && pinnedSessions.length > 0 && (
-              <SectionSash
-                containerRef={sectionListRef}
-                controls={`${pinnedDomId} ${sessionsDomId}`}
-                edge="pinned-seam"
-                label={s.resize.pinnedBoundary}
-              />
-            )}
+            {sectionLayout.pinnedSeam && <SectionSash {...sectionLayout.pinnedSeam} />}
             {!trimmedQuery && (
               <SidebarSessionsSection
                 activeProjectId={activeProjectId}
@@ -1767,45 +1700,21 @@ export function ChatSidebar({
                 // the overview previews all render the same card.
                 card={cardRows}
                 collapsible={!inProject}
-                contentClassName={cn(
-                  'flex min-h-0 flex-1 flex-col gap-px',
-                  // The bottom sash is the seam to the next section, so the
-                  // trailing pad would only hold the line off the last row.
-                  // Compact hides the sash, so the pad comes back there.
-                  sessionsBottomSash ? 'pb-0 compact:pb-1.75' : 'pb-1.75',
-                  // The section is the ONE authority on whether the virtual
-                  // list owns scrolling: it neutralizes this wrapper scroller
-                  // itself (overflow-visible) when it virtualizes. Gating
-                  // SCROLL_Y here on index's own parallel guess desynced the
-                  // two — a cached project tree flipped this side but not the
-                  // section's, leaving the list with no scroller at all and
-                  // the recents pane rendering blank under Updated grouping.
-                  SCROLL_Y,
-                  // Flatten into the single scroll when compact — unless this is the
-                  // virtualized long list, which must keep its own scroller.
-                  !recentsVirtualizes && COMPACT_FLAT
-                )}
+                contentClassName={sectionLayout.sessionsBodyClassName}
                 dndSensors={dndSensors}
                 emptyState={
-                  inProject && projectLoadFailed ? null : showSessionSkeletons || (inProject && projectLoading) ? (
-                    <SidebarSessionSkeletons />
-                  ) : !inProject && sessionsLoadError ? (
-                    <SidebarLoadErrorState onRetry={() => void onRetrySessions()} />
-                  ) : (
-                    <div className="grid min-h-16 place-items-center rounded-lg px-2 text-center text-xs text-(--ui-text-tertiary)">
-                      {inProject
-                        ? s.projectEmpty
-                        : filtersActive
-                          ? s.noFilterMatches
-                          : pinnedSessions.length > 0
-                            ? s.allPinned
-                            : s.noSessions}
-                    </div>
-                  )
+                  <SidebarSessionsEmptyState
+                    filtersActive={filtersActive}
+                    hasPinned={pinnedSessions.length > 0}
+                    inProject={inProject}
+                    loadError={Boolean(sessionsLoadError)}
+                    onRetry={() => void onRetrySessions()}
+                    projectLoadFailed={projectLoadFailed}
+                    projectLoading={projectLoading}
+                    skeletons={showSessionSkeletons}
+                  />
                 }
-                // With a seam below, load-more sits under the line (rendered
-                // after the sash), not at the end of the scrolling list.
-                footer={sessionsBottomSash ? null : sessionsLoadMore}
+                footer={sectionLayout.bottomSeam ? null : sessionsLoadMore}
                 forceEmptyState={showSessionSkeletons}
                 // Archived is a plain list, and so is a magnitude-ranked one.
                 // Otherwise project lanes stay chronological whatever the flat
@@ -1939,46 +1848,20 @@ export function ChatSidebar({
                 projectRepoWorktrees={inProject ? scopedRepoWorktrees : undefined}
                 projectsLoading={worktreeGroupingActive ? projectTreeLoading : false}
                 removedSessionIds={inProject ? removedSessionIds : undefined}
-                rootClassName={cn(
-                  'min-h-32 overflow-hidden p-0',
-                  // A dragged height is where Sessions starts, not a floor: it
-                  // still grows into spare room, and in a shorter window it
-                  // shrinks back to min-h-32 before the list would scroll.
-                  // Collapsed, it keeps the plain flex-1 so a saved height
-                  // can't leave a blank gap; compact ignores it.
-                  sessionsOpen
-                    ? cn('grow basis-[max(8rem,var(--sidebar-sessions-h,0px))]', recentsVirtualizes && 'compact:basis-0')
-                    : 'flex-1',
-                  !recentsVirtualizes && 'compact:min-h-0 compact:flex-none compact:overflow-visible'
-                )}
-                rootId={sessionsDomId}
-                sectionId="sessions"
+                {...sectionLayout.sessionsSection}
                 sessions={displayAgentSessions}
                 sortable={!showAllProfiles && agentSessions.length > 1}
               />
             )}
-            {sessionsBottomSash && (
+            {sectionLayout.bottomSeam && (
               <>
-                <SectionSash
-                  containerRef={sectionListRef}
-                  controls={`${sessionsDomId} ${bottomDomId}`}
-                  edge="bottom-seam"
-                  label={s.resize.sessionsBottom}
-                />
+                <SectionSash {...sectionLayout.bottomSeam} />
                 {sessionsLoadMore && <div className="flex shrink-0 flex-col">{sessionsLoadMore}</div>}
               </>
             )}
 
-            {hasBottomBlock && (
-              <div
-                className={cn(
-                  'flex h-(--sidebar-bottom-h) shrink-0 flex-col compact:h-auto',
-                  GROUP_BODY,
-                  bottomHeight !== undefined && SHRINK_TO_FIT
-                )}
-                data-sidebar-section="bottom"
-                id={bottomDomId}
-              >
+            {sectionLayout.bottomBlock && (
+              <div {...sectionLayout.bottomBlock}>
                 {messagingGroups.map(group => {
                   const visible = messagingVisible[group.sourceId] ?? NON_SESSION_INITIAL_ROWS
                   const shownSessions = group.sessions.slice(0, visible)

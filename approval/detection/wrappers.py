@@ -20,6 +20,7 @@ import functools
 import itertools
 import os
 import re
+import shlex
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
@@ -499,16 +500,27 @@ def _su_payloads(command: str, script: bool = False):
 
 def _git_alias_payloads(command: str):
     """The shell alias one bounded git *command* defines with `-c` and calls (`git -c alias.x='!CMD' x ARGS`): git
-    runs CMD through the shell with ARGS appended. An alias it does not call runs nothing."""
-    words, index, aliases = _command_words(command), 1, {}
-    while index < len(words) and (option := words[index][0]).startswith("-"):
-        index += 2 if option in GIT_GLOBAL_OPTIONS_WITH_VALUE else 1
-        if option == "-c" and index <= len(words):
-            key, _, value = words[index - 1][0].partition("=")
-            aliases[key.lower().removesuffix(".command")] = value  # alias.NAME or alias.NAME.command
-    body = aliases.get("alias." + words[index][0].lower(), "") if index < len(words) else ""
-    if body.startswith("!"):
-        yield f"{body[1:]} {_argv_source(command, words[index + 1:])}".rstrip()
+    runs CMD through the shell with ARGS appended. An alias without `!` is more git arguments, which may define or
+    call another alias. An alias that is never called runs nothing."""
+    argv, aliases = [(word, command[start:end]) for word, start, end in _command_words(command)[1:]], {}
+    while True:
+        index = 0
+        while index < len(argv) and (option := argv[index][0]).startswith("-"):
+            index += 2 if option in GIT_GLOBAL_OPTIONS_WITH_VALUE else 1
+            if option == "-c" and index <= len(argv):
+                key, _, value = argv[index - 1][0].partition("=")
+                aliases[key.lower().removesuffix(".command")] = value  # alias.NAME or alias.NAME.command
+        # Each definition is used once, so a loop ends; git refuses one.
+        body = aliases.pop("alias." + argv[index][0].lower(), "") if index < len(argv) else ""
+        args = argv[index + 1:]
+        if body.startswith("!"):
+            yield " ".join([body[1:], *(source for _, source in args)])
+        if not body or body.startswith("!"):
+            return
+        try:
+            argv = [(word, shlex.quote(word)) for word in shlex.split(body)] + args
+        except ValueError:
+            return  # an unclosed quote: git runs nothing
 
 
 # tmux commands that run a program, with their short options that own a value (tmux(1)).

@@ -28,6 +28,12 @@ from approval.detection.patterns import detect_hardline_command
     "tmux neww -t s: 'cd /; reboot'",
     "tmux run-shell -b -d 5 reboot",
     "tmux respawn-pane -k -t 0 -- reboot",
+    # an alias may name another alias, or carry its own -c
+    "git -c alias.a='!reboot' -c alias.b=a b",
+    "git -c alias.a='!reboot' -c alias.b=a -c alias.d='-p b -v' d",
+    "git -c alias.b=\"-c 'alias.c=!reboot' c\" b",
+    "git -c alias.a='!nice' -c alias.b='a reboot' b",
+    "git -c alias.a='!nice' -c alias.b=a b reboot",
 ])
 def test_command_run_by_the_carrier_hits_the_floor(command):
     assert detect_hardline_command(command)[0], command
@@ -54,6 +60,11 @@ def test_command_run_by_the_carrier_hits_the_floor(command):
     "tmux run-shell -d reboot 'echo a'",
     "tmux",
     "tmux new",
+    "git -c alias.a='!reboot' -c alias.b=a status",
+    "git -c alias.a='!reboot' -c alias.b='log a' b",
+    "git -c alias.a=b -c alias.b=a a",
+    "git -c alias.a='!echo' -c alias.b=\"a 'x; reboot'\" b",
+    "git -c alias.a='!reboot' -c alias.b=\"a 'x\" b",  # git rejects the unclosed quote
 ])
 def test_names_arguments_and_uncalled_aliases_stay_off_the_floor(command):
     assert detect_hardline_command(command) == (False, None), command

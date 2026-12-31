@@ -29,6 +29,7 @@ def test_deny_rule_reads_the_program_behind_a_wrapper(deny_rule, prefix):
     "su -c '{}'", "su app -c '{}'", "runuser -l root -c '{}'", "script -c '{}' /dev/null", "flock /tmp/l -c '{}'",
     "watch 'cd /srv; {}'", "watch 'nice {}'",
     "xargs -n1 su -c '{}'", "su -c 'doas {}'", "find . -maxdepth 0 -exec {} \\;",
+    "git -c alias.a='!{}' -c alias.b=a b",
 ])
 def test_deny_rule_reads_a_carried_command(deny_rule, template):
     assert floors._match_user_deny_rule(template.format(f"{_R} -rf /tmp/x")) == deny_rule

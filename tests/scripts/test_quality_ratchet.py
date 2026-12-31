@@ -104,6 +104,16 @@ def test_old_debt_stays_old_when_its_block_is_wrapped_unwrapped_or_edited(repo):
         assert _report(repo, "--base", base) == (0, []), body
 
 
+def test_a_handler_unindented_out_of_a_block_that_stays_is_still_old(repo):
+    debt = "    try:\n        g()\n    except Exception:\n        return None\n"
+    clean = debt.replace("return None", "raise")
+    inside = "".join("    " + line for line in debt.splitlines(keepends=True))
+    head = "def f(a, g):\n    if a:\n        setup()\n"
+    base = _commit(repo, {"pkg/b.py": "from x import setup\n\n\n" + head + inside + clean})
+    (repo / "pkg/b.py").write_text("from x import setup\n\n\n" + head + debt + clean, encoding="utf-8")
+    assert _report(repo, "--base", base) == (0, [])
+
+
 def test_a_directive_on_its_own_line_stays_old_when_the_comments_around_it_change(repo):
     base = _commit(repo, {"pkg/b.py": "# ruff: noqa\n\nx = 1\n"})
     for after in ("# ruff: noqa\n# keep notes here\n\nx = 1\n", "# notes\n\n# ruff: noqa\nx = 1\n",
@@ -292,13 +302,14 @@ def test_a_planted_case_fails_the_diff_only_when_its_rule_blocks(repo, path, sou
 def test_prose_about_a_suppression_is_not_one(repo):
     prose = ("# Import it instead of adding # noqa here.\n"
              "# mypy wanted # type: ignore\n"
+             "# noqa is validated by the linter\n# type: ignore comments are too\n"
              "X = 1  # better than # type: ignore on every use\n"
              "W = 1  # type: ignore[misc] -- instead of # noqa here\n"
              "V = 1  # noqa: E501 -- instead of # type: ignore here\n")
     (repo / "pkg/b.py").write_text(prose, encoding="utf-8")
     assert _report(repo, "--base", "HEAD") == (0, [])
     (repo / "pkg/b.py").write_text(prose + "Y = 1  # why # noqa\nZ = 1  # type: ignore # why\n", encoding="utf-8")
-    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 6), ("PGH003", 7)]
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 8), ("PGH003", 9)]
 
 
 def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):

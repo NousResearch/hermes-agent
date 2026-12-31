@@ -128,10 +128,13 @@ _BLANKET = {"PGH003": r"#\s*(?:type|pyright|ty):\s*ignore\b(?!\[)", "PGH004": r"
 
 def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
     """Whether the comment on ``line`` is the blanket suppression ``code`` is about, not prose that mentions
-    one (ruff reports both): it opens with the directive, or, after code, holds it as a ``#`` part of its own."""
+    one (ruff reports both): after code it opens with the directive or holds it as a ``#`` part of its own; on a line of its own it
+    is a file-level directive and nothing else (a plain ``# noqa`` there suppresses nothing)."""
     comment = fm.comments.get(line, "")
-    return bool(re.match(_BLANKET[code], comment, re.IGNORECASE)
-                or fm.code_line(line) and re.search(_BLANKET[code] + r"\s*(?:#|$)", comment, re.IGNORECASE))
+    alone = _BLANKET[code] + r"\s*(?:#|-|$)"
+    if fm.code_line(line):
+        return bool(re.match(_BLANKET[code], comment, re.IGNORECASE) or re.search(alone, comment, re.IGNORECASE))
+    return bool(re.match(alone, comment, re.IGNORECASE)) and (code == "PGH003" or ":" in comment.partition("noqa")[0])
 
 
 _OTHER_ENCODING = re.compile(r"coding[:=]\s*(?!utf-?8)", re.IGNORECASE)

@@ -338,27 +338,30 @@ class _JsonStateFile:
     def __init__(self, path: Optional[Path] = None):
         self.path = path if path is not None else type(self).DEFAULT_PATH()
 
-    def _load(self) -> Optional[dict]:
-        """The file's data, ``EMPTY`` for a missing or blank file, None for one that cannot be read as this state."""
+    def _load(self, *, strict: bool = False) -> Optional[dict]:
+        """A missing file is empty. For export, an existing file must carry its collection explicitly."""
         empty = json.loads(json.dumps(self.EMPTY))
         try:
             text = self.path.read_text(encoding="utf-8-sig")
-            data = json.loads(text) if text.strip() else {}
+            data = json.loads(text) if strict or text.strip() else {}
         except FileNotFoundError:
             return empty
         except (OSError, ValueError):  # ValueError: not JSON, or not UTF-8
             return None
-        containers = {key: type(value) for key, value in empty.items() if isinstance(value, (dict, list))}
-        if not isinstance(data, dict) or not all(isinstance(data.get(k, t()), t) for k, t in containers.items()):
+        if not isinstance(data, dict):
             return None
+        for key, default in empty.items():
+            if isinstance(default, (dict, list)) and (strict or key in data):
+                if not isinstance(data.get(key), type(default)):
+                    return None
         return {**empty, **data}
 
     def _read(self, *, strict: bool = False) -> dict:
         """Listings can fall back to empty state. A snapshot must be complete."""
-        data = self._load()
+        data = self._load(strict=strict)
         if data is None:
             if strict:
-                raise ValueError(self._damage_message())
+                raise self._snapshot_error()
             logger.warning("%s", self._damage_message())
             return json.loads(json.dumps(self.EMPTY))
         return data
@@ -366,6 +369,11 @@ class _JsonStateFile:
     def damage(self) -> str:
         """Why this file must not be written over, or ``""``."""
         return "" if self._load() is not None else self._damage_message()
+
+    def _snapshot_error(self) -> ValueError:
+        return ValueError(
+            f"Cannot export a snapshot: {self.path} is damaged or unreadable. "
+            "Keep your previous snapshot and repair the file before exporting again.")
 
     def _damage_message(self) -> str:
         return (
@@ -467,8 +475,9 @@ class HubLockFile(_JsonStateFile):
     def list_installed(self, *, strict: bool = False) -> list[dict]:
         installed = self._read(strict=strict)["installed"]
         rows = [{"name": name, **entry} for name, entry in installed.items() if isinstance(entry, dict)]
-        if strict and len(rows) != len(installed):
-            raise ValueError(self._damage_message())
+        if strict and (len(rows) != len(installed)
+                       or any(not isinstance(row.get("install_path", ""), str) for row in rows)):
+            raise self._snapshot_error()
         return rows
 
     def by_identifier(self) -> dict[str, dict]:
@@ -514,7 +523,7 @@ class TapsManager(_JsonStateFile):
         rows = [t for t in taps if isinstance(t, dict) and isinstance(t.get("repo"), str)
                 and all(isinstance(t.get(key, ""), str) for key in ("path", "bucket"))]
         if strict and len(rows) != len(taps):
-            raise ValueError(self._damage_message())
+            raise self._snapshot_error()
         return rows
 
     def save(self, taps: list[dict]) -> None:

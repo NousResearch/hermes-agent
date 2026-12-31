@@ -38,9 +38,14 @@ def hub_env(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("filename, contents", [
+    ("lock.json", ""),
+    ("taps.json", " \n"),
+    ("lock.json", '{"version": 2}'),
+    ("taps.json", '{}'),
     ("lock.json", '{"installed":'),
     ("taps.json", '{"taps": {}}'),
     ("lock.json", '{"installed": {"one": {}, "two": null}}'),
+    ("lock.json", '{"installed": {"one": {"install_path": 7}}}'),
     ("taps.json", '{"taps": [{"repo": "owner/repo"}, null]}'),
 ])
 def test_snapshot_export_preserves_previous_backup_on_damaged_state(hub_env, tmp_path, capsys, filename, contents):
@@ -60,6 +65,22 @@ def test_snapshot_export_preserves_previous_backup_on_damaged_state(hub_env, tmp
     captured = capsys.readouterr()
     assert not captured.out
     assert filename in captured.err
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_snapshot_export_allows_missing_files_and_explicitly_empty_collections(hub_env, capsys, present):
+    import json
+
+    from hermes_cli.skills_hub import skills_command
+
+    if present:
+        hub_env.mkdir(parents=True)
+        (hub_env / "lock.json").write_text('{"installed": {}}', encoding="utf-8")
+        (hub_env / "taps.json").write_text('{"taps": []}', encoding="utf-8")
+    args = Namespace(skills_action="snapshot", snapshot_action="export", output="-")
+    assert skills_command(args) is None
+    empty = json.loads(capsys.readouterr().out)
+    assert empty["skills"] == empty["taps"] == []
 
 
 # ---------------------------------------------------------------------------

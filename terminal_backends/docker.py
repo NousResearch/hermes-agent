@@ -898,6 +898,10 @@ class DockerEnvironment(BaseEnvironment):
                 logger.warning(
                     "Docker storage driver does not support per-container disk limits "
                     "(requires overlay2 on XFS with pquota). Container will run without disk quota.")
+        elif disk > 0:
+            logger.warning(
+                "Hermes skipped adding the Docker disk limit (%dm) on macOS.", disk
+            )
         if not network:
             extra_network = _extra_args_network_mode(extra_args)
             if extra_network is None:

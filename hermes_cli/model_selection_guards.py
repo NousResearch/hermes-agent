@@ -138,6 +138,23 @@ def _context_cache_guard(
 _GUARDS = (_cost_guard, _data_policy_guard, _context_cache_guard)
 
 
+def startup_override_endpoint(args, config: dict, model_cfg: dict) -> tuple[str, str]:
+    """Keep the default model's credential on its own route during startup pricing."""
+    explicit_url = (getattr(args, "base_url", None) or "").strip()
+    if explicit_url:
+        return explicit_url, getattr(args, "api_key", None) or ""
+
+    requested = (getattr(args, "provider", None) or "").strip()
+    if not requested or requested.lower() == (model_cfg.get("provider") or "").strip().lower():
+        return model_cfg.get("base_url") or "", model_cfg.get("api_key") or ""
+
+    from hermes_cli.config import get_compatible_custom_providers
+    from hermes_cli.providers import resolve_provider_full
+
+    resolved = resolve_provider_full(requested, config.get("providers"), get_compatible_custom_providers(config))
+    return (resolved.base_url if resolved else ""), ""
+
+
 def selection_warnings(
     model_name: str, *, provider: Optional[str] = None, base_url: Optional[str] = None,
     api_key: Optional[str] = None, model_info: Optional[ModelInfo] = None,

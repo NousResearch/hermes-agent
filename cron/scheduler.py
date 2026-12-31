@@ -1354,8 +1354,9 @@ def _reclaim_fds_best_effort() -> None:
         apply_nofile_soft_limit(None)
 
 
-def drain_delivery_queue(adapters, loop) -> int:
-    """Send queued worker results through this gateway's live adapters."""
+def drain_delivery_queue(adapters, loop, awaits_login: Any = None) -> int:
+    """Send queued worker results through this gateway's live adapters. A result for a platform whose bot
+    ``awaits_login(platform)`` stays queued."""
     from cron.delivery_queue import _path, drain
 
     # Only restart-safe workers create the queue file.  Every gateway (macOS,
@@ -1375,7 +1376,9 @@ def drain_delivery_queue(adapters, loop) -> int:
             _mark_incident_alerted(queued_job.get("_failure_incident_id"))
         return error
 
-    return drain(send)
+    hold = None if awaits_login is None else lambda job, for_failure: any(
+        awaits_login(target["platform"]) for target in _resolve_delivery_targets(job, for_failure=for_failure))
+    return drain(send, hold=hold)
 
 
 _DEFAULT_SCRIPT_TIMEOUT = 3600  # seconds (1 hour)

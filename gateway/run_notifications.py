@@ -33,7 +33,7 @@ from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
-from gateway import run_notifications_ledger as _ledger
+from gateway import run_first_login, run_notifications_ledger as _ledger
 from session_rules.automation import process_completion_identity
 
 # Log-record parity with the origin module.
@@ -585,8 +585,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 logger.info("Sent home-channel startup notification to %s:%s", platform.value, home.chat_id)
         return delivered
 
-    async def _send_session_db_warning_notifications(self) -> None:
-        """Broadcast a state.db failure warning to all home channels.
+    async def _send_session_db_warning_notifications(self, only=None) -> None:
+        """Broadcast a state.db failure warning to all home channels (*only*: those one adapter serves).
 
         When SessionDB init fails at gateway startup, messages may flow but nothing is persisted
         — /resume, /history, and session_search all silently break. Best-effort: failures are
@@ -635,7 +635,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             message = t("gateway.startup.db_unavailable", cause=failure.gloss, action=action)
         logger.warning("Broadcasting state.db failure warning to home channels: %s", error)
         from gateway.warning_notifications import present_notification
-        for platform, _platform_cfg, home, transport in self._home_channel_transports():
+        for platform, _platform_cfg, home, transport in [
+                r for r in self._home_channel_transports() if only is None or r[3].adapter is only]:
             await present_notification(
                 lambda: self._send_home_channel_message(
                     platform, home, transport, message, "state.db warning notification failed for %s:%s: %s"),
@@ -1756,15 +1757,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
     async def _send_watcher_message(self, platform_name: str, chat_id, thread_id, message_text: str, watcher: dict) -> None:
         from gateway.run import _non_conversational_metadata
         source = await asyncio.to_thread(self._build_process_event_source, watcher)
+        await run_first_login.first_login_or_timeout(self, getattr(source, "profile", None), platform_name)
         adapter = self._resolve_injection_adapter(platform_name, source)
         if platform_name == "webhook" and adapter and adapter.replies_on_github(chat_id):
             return  # process receipts are runtime text: never a public PR comment
         if adapter and chat_id:
             with _log_suppressed(logging.ERROR, "Watcher delivery error: %s"):
-                send_meta = {"thread_id": thread_id} if thread_id else None
-                await send_result_notice(
-                    adapter, source, watcher.get("private_to"), chat_id, message_text,
-                    metadata=_non_conversational_metadata(send_meta, platform=platform_name))
+                meta = _non_conversational_metadata({"thread_id": thread_id} if thread_id else None, platform=platform_name)
+                await send_result_notice(adapter, source, watcher.get("private_to"), chat_id, message_text, metadata=meta)
 
     @staticmethod
     def _build_process_completion_event(watcher: dict, session, session_id: str) -> dict:

@@ -18,7 +18,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from agent.deadline import poll_until
 from agent.redact import redact_sensitive_text
@@ -243,7 +243,7 @@ def mark_redelivered(execution_id: str) -> None:
         )
 
 
-def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
+def claim_next(*, execution_id: Optional[str] = None, skip: Iterable[str] = ()) -> Optional[dict]:
     """Atomically claim one pending send before touching the transport."""
     pid = os.getpid()
     started = _process_start_time(pid)
@@ -251,9 +251,9 @@ def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
         # created_at carries a DST-varying offset: order by instant, not text.
         row = conn.execute(
             "SELECT execution_id FROM deliveries WHERE status='pending' "
-            "AND (? IS NULL OR execution_id=?) "
+            "AND (? IS NULL OR execution_id=?) AND execution_id NOT IN (SELECT value FROM json_each(?)) "
             "ORDER BY julianday(created_at), created_at, execution_id LIMIT 1",
-            (execution_id, execution_id),
+            (execution_id, execution_id, json.dumps(list(skip))),
         ).fetchone()
         if row is None:
             return None
@@ -349,13 +349,19 @@ def recover_abandoned() -> int:
 
 def drain(
     send: Callable[[dict, str, bool], Optional[str]], *, limit: int = 20,
-    execution_id: Optional[str] = None
+    execution_id: Optional[str] = None, hold: Optional[Callable[[dict, bool], bool]] = None,
 ) -> int:
-    """Deliver pending rows through *send*, terminalizing every claimed row."""
+    """Deliver pending rows through *send*, terminalizing every claimed row. A row whose
+    ``hold(job, for_failure)`` is true stays pending for a later drain."""
     recover_abandoned()
+    held: list[str] = []
+    if hold is not None:
+        with _transaction() as conn:
+            rows = conn.execute("SELECT execution_id, job_json, for_failure FROM deliveries WHERE status='pending'").fetchall()
+        held = [row["execution_id"] for row in rows if hold(json.loads(row["job_json"]), bool(row["for_failure"]))]
     processed = 0
     for _ in range(max(0, limit)):
-        row = claim_next(execution_id=execution_id)
+        row = claim_next(execution_id=execution_id, skip=held)
         if row is None:
             break
         with _lock:

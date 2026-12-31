@@ -35,6 +35,7 @@ from gateway.run_adapters_recovery import (
     _adapter_unavailable_message,
     discount_suspended_wait,
 )
+from gateway.run_first_login import after_first_login, awaits_first_login
 from gateway.run_shutdown import _log_suppressed
 from gateway.session import SessionSource
 from hermes_cli.env_loader import resolve_home_dotenv
@@ -593,7 +594,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             pending = await store.aio.coordination.list_pending_handoffs()
             for handoff in pending:
                 session_id = handoff.session_id
-                if not session_id or session_id in inflight:
+                if not session_id or session_id in inflight or awaits_first_login(
+                        self, profile_name, handoff.platform):
                     continue
                 if not await store.aio.coordination.claim_handoff(session_id=session_id):
                     # Another tick or another gateway already claimed it.
@@ -951,6 +953,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         else:
             logger.info("✓ %s reconnected successfully", platform.value)
         self._schedule_restart_notice_replay()
+        after_first_login(self, None, platform, adapter)
         # Responses rejected while down are owned by this live process (startup recovery cannot claim them).
         with _log_suppressed(
             logging.DEBUG, "failed-obligation redelivery after %s reconnect failed",

@@ -54,8 +54,8 @@ def verified_restored_relay_source(runner: Any, entry: Any) -> Any:
 
 
 async def recover_after_late_connection(runner: Any) -> None:
-    """A late Relay connection retries every served profile's durable FIFO. A failure here is a
-    recovery failure, not a connection failure: it is logged and retried in the background, never
+    """A late connection (Relay, or a bot's first login after the start) retries every served profile's
+    durable FIFO. A failure here is a recovery failure, not a connection failure: it is logged and retried in the background, never
     raised into the reconnect watcher, which would dispose the adapter it has just published."""
     from gateway.session_authorities import serving_authorities
 
@@ -71,7 +71,7 @@ async def _try_recover(runner: Any, authority: Any) -> bool:
         await recover_profile_native_sessions(runner, authority)
         return True
     except Exception:
-        logger.warning("Native recovery after a late Relay connection failed (%s)",
+        logger.warning("Native recovery after a late connection failed (%s)",
                        getattr(authority, 'profile_id', '?'), exc_info=True)
         return False
 

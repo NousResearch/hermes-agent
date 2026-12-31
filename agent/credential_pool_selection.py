@@ -730,6 +730,23 @@ def with_disk_status(row: dict[str, Any], disk_entry: dict[str, Any]) -> dict[st
     return merged
 
 
+def with_binding_status(row: dict[str, Any], disk_entry: dict[str, Any], provider: str) -> dict[str, Any]:
+    """*row* with *disk_entry*'s cooldown or DEAD status where that one is newer and still binds. A cooldown never
+    ends a sign-out made on request, whichever was seen last."""
+    from agent.credential_pool import STATUS_EXHAUSTED, PooledCredential, _exhausted_until, _parse_absolute_timestamp
+    from agent.credential_pool.entries import _signed_out_on_request
+
+    disk = PooledCredential.from_dict(provider, disk_entry)
+    if disk.last_status == STATUS_EXHAUSTED and _signed_out_on_request(PooledCredential.from_dict(provider, row)):
+        return row
+    if row.get("last_status") == STATUS_EXHAUSTED and _signed_out_on_request(disk):
+        return with_disk_status(row, disk_entry)
+    seen, stored = (_parse_absolute_timestamp(r.get("last_status_at")) or 0.0 for r in (row, disk_entry))
+    if stored <= seen or (disk.last_status == STATUS_EXHAUSTED and (_exhausted_until(disk) or 0.0) <= time.time()):
+        return row
+    return with_disk_status(row, disk_entry)
+
+
 def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *, health: bool) -> PooledCredential:
     """*entry* with the store *row*'s health when another process changed it (``health``) and its observation is the
     newer one, the larger use count, and with ``counters`` its place in the order (a plain write keeps its own

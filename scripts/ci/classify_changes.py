@@ -31,7 +31,8 @@ Lanes:
 * ``frontend``    — TS typecheck matrix + desktop build, and the WhatsApp
   bridge's ``node --test`` suites.
 * ``site``        — docs app (Next.js server build) + generated skill docs and the plugin SDK
-  reference, including the core files it renders (``_SDK_DOC_SOURCES``).
+  reference, including the core files it renders (``_SDK_DOC_SOURCES``), and the published
+  revoked skills list.
 * ``scan``        — supply-chain scan (Python files, .pth, setup hooks).
 * ``deps``        — pyproject.toml dependency bounds check.
 * ``uv_lock``     — ``PM lock check``. Re-resolves the whole graph against
@@ -56,6 +57,9 @@ Lanes:
   set of tests reads, so a one-entry PR need not run 23k tests on three OSes.
   ``plugin-catalog/README.md`` is not entry data (a docs page mirrors it), and
   any other file in the diff brings the full Python suite back.
+* ``plugin_catalog`` — the admission checks for catalog entries
+  (plugin-catalog-ci.yml). Any file under ``plugin-catalog/`` starts them; an
+  email map alone does not.
 * ``remote_backends`` — the SSH and Docker terminal backends against a real
   sshd container and the runner's Docker daemon (remote-backends.yml). Every
   other test of those backends is mocked, so a change to the backends, the
@@ -148,7 +152,8 @@ _DOCKER_META = ("docker/", ".hadolint.yaml", "Dockerfile", ".dockerignore") # do
 _DOCKER_LINT = "scripts/ci/lint_docker.sh"
 _NIX_PATHS = ("nix/",) # nix files
 _NIX_FILES = {"flake.nix", "flake.lock"} # base nix files
-_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/", "hermes_sdk/")
+# The revoked skills list is published as a docs feed: only the site lane runs the feed validation the deploy runs.
+_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/", "hermes_sdk/", "hermes_cli/data/revoked-skills.json")
 # Sources outside hermes_sdk/ that apps/docs/scripts/generate-sdk-docs.py renders into the SDK
 # reference: the module list, and the files defining the classes and types the SDK re-exports.
 # The site lane is the only one that checks the generated pages for drift.
@@ -161,18 +166,22 @@ _SDK_DOC_SOURCES = frozenset({
     "agent/context_references.py",
     "agent/credential_pool/logins.py",
     "agent/delegation_provider.py",
+    "agent/fast_mode.py",
     "agent/gemini_model_family.py",
     "agent/gemini_urls.py",
     "agent/image_gen_provider.py",
     "agent/memory_provider.py",
     "agent/output_budget_timeout.py",
+    "agent/prompt_cache_scope.py",
     "agent/provider_base.py",
     "agent/reasoning_effort.py",
     "agent/retry_utils.py",
+    "agent/secret_scope.py",
     "agent/secret_sources/base.py",
     "agent/terminal_env_provider.py",
     "agent/transcription_provider.py",
     "agent/tts_provider.py",
+    "agent/usage_pricing.py",
     "agent/video_gen_provider.py",
     "agent/web_search_provider.py",
     "cron/blueprint_catalog.py",
@@ -189,10 +198,14 @@ _SDK_DOC_SOURCES = frozenset({
     "hermes_cli/plugin_events.py",
     "hermes_cli/plugin_media.py",
     "hermes_cli/plugins_idle_tasks.py",
+    "hermes_constants.py",
     "hermes_dir_acl.py",
     "providers/base.py",
     "providers/model.py",
     "tools/computer_use/backend.py",
+    "tools/environments/base.py",
+    "tools/environments/path_utils.py",
+    "tools/schema_sanitizer.py",
 })
 # CI configuration outside .github/: workflows run their commands as just recipes
 # through this wrapper, so a change here can break any lane, as a workflow edit can.
@@ -237,9 +250,10 @@ _PY_RELEVANT_CONTRACT_FILES = {
     "plugins/AGENTS.md",
 }
 
+_PLUGIN_CATALOG = "plugin-catalog/"
 # Catalog entry data: read by the catalog tests and the Plugin Catalog CI
 # admission gate, executed by nothing. Same set that gate allows in an entry PR.
-_CATALOG_DATA = ("plugin-catalog/", "contributors/emails/")
+_CATALOG_DATA = (_PLUGIN_CATALOG, "contributors/emails/")
 
 # Supply-chain scan: files that can execute code at install/import time.
 _SCAN_EXTS = (".py", ".pth")
@@ -408,6 +422,7 @@ _UPDATE_PIPELINE = (
     "hermes_cli/_scan_venv_blockers.py",
     "hermes_cli/dashboard_procs.py",
     "hermes_cli/desktop_update",  # desktop_update_verify
+    "hermes_cli/desktop_parked_update.py",  # a rebuilt app that waits for the running one to quit
     "hermes_cli/gateway.py",  # fleet restart / verify
     "hermes_cli/gateway_systemd_unit_text.py",  # the unit text gateway.py generates
     "hermes_cli/gateway_windows",  # Windows pause / resume
@@ -483,6 +498,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/memory_provider_migration.py",
     "hermes_cli/left_core_migration/",  # source_build migrates plugins that left core
     "hermes_cli/default_plugins.py",  # the update tail and boot bootstrap install catalog defaults
+    "hermes_cli/config_backups.py",  # post_update secures and restores its migration backups through it
     "hermes_cli/config_version_stamp.py",  # post_update converts legacy AGENT_BROWSER_* before stamping
     "hermes_cli/web_build_limits.py",  # source_build caps the dashboard Node build
     "hermes_cli/desktop_console.py",
@@ -496,6 +512,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/backup_cron_prompts.py",  # restore_cron_prompt_fields_if_degraded (update_cmd_config)
     "hermes_cli/backup_restore.py",
     "hermes_cli/backup_atomic.py",  # the post-update guard fsyncs the copy of the state.db it replaces
+    "hermes_cli/backup_staging.py",  # the full backup's progress lines read its staged sizes
     "gateway/runtime_ownership.py",  # the guard holds the maintenance reservation across copy + restore
     original_path("sqlite_support.py"),  # the guard opens the restored state.db read-only to check its tables
     "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam
@@ -513,6 +530,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/_parser.py",
     "hermes_cli/gateway_multiplex_mode.py",
     "hermes_cli/plugin_catalog.py",
+    "hermes_cli/plugin_catalog_store.py",  # load_catalog keeps the shipped catalog's parses with it
     "hermes_cli/plugins_auto_update.py",  # update_cmd_maint's catalog-pin notice after the code swap
     "hermes_cli/steward.py",
     "hermes_cli/observability/shared_metrics_update.py",
@@ -523,6 +541,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_platform/resolver/__init__.py",  # update_cmd_commit's interpreter lookup
     "hermes_platform/resolver/base.py",
     "hermes_platform/resolver/core.py",
+    "hermes_platform/resolver/windows_system.py",  # the Windows pause's taskkill and sc
     "hermes_platform/resolver/git.py",  # macOS CLT git guard used by _subprocess_compat and source_check
     "agent/curator.py",
     "plugins/memory/__init__.py",
@@ -673,6 +692,7 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "scripts/install.sh",
         "hermes_cli/update_",
         "hermes_cli/main_desktop",  # the entry point and the main_desktop_* siblings it imports
+        "hermes_cli/desktop_parked_update.py",
         *_DESKTOP_BUILD_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,
         # Pipeline modules the Desktop build entry points import directly.
@@ -833,6 +853,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         "rust": any(_is_rust(f) for f in files),
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
         "catalog": catalog,
+        "plugin_catalog": any(f.startswith(_PLUGIN_CATALOG) for f in files),
         **{lane: run_e2e or on for lane, on in _slow_lanes(files).items()},
     }
     consumers = [c for f in files for c in _SHARED_FIXTURE_CONSUMERS.get(f, ())]
@@ -856,6 +877,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["rust"] = True
         ret["remote_backends"] = True
         ret["catalog"] = True
+        ret["plugin_catalog"] = True
         ret.update(dict.fromkeys(_slow_lanes([]), True))
     return ret
 

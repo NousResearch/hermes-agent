@@ -9,6 +9,7 @@ import {
   rememberActivePane,
   resetRememberedActivePanes,
   resolveRememberedActivePane,
+  setWorkspaceOwnerChats,
   setWorkspaceOwnerLabel,
   setWorkspaceScope,
   workspaceOwnerTitle,
@@ -67,6 +68,22 @@ describe('workspace owner title', () => {
     expect(workspaceOwnerTitle('Bot Chat', { workspaceMode: 'sessions' })).toBe('Bot Chat')
     // No label yet (roster not loaded): the stored title stands.
     expect(workspaceOwnerTitle('Bot Chat', { ...botChat, workspaceOwnerKey: 'bot:beta' })).toBe('Bot Chat')
+  })
+
+  it("captions the bot's own chat by its bot whatever title its row carries (#172337)", () => {
+    setWorkspaceOwnerLabel('bot:alpha', 'Alpha')
+    setWorkspaceOwnerLabel('bot:beta', 'Beta')
+    setWorkspaceOwnerChats('bot:alpha', ['root', 'tip', 'shared'])
+    setWorkspaceOwnerChats('bot:beta', ['shared'])
+    const alpha = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'bot:alpha', workspaceTabTitle: 'Bot Chat' }
+
+    expect(workspaceOwnerTitle('An automatic title', alpha, 'tip')).toBe('Alpha')
+    // A tab restored at boot has no owner recorded.
+    expect(workspaceOwnerTitle('Its first message', undefined, 'root')).toBe('Alpha')
+    // Two machines can hold the same id: only a tab that knows its owner is named.
+    expect(workspaceOwnerTitle('Bot Chat', undefined, 'shared')).toBe('Bot Chat')
+    expect(workspaceOwnerTitle('Plan', { ...alpha, workspaceOwnerKey: 'bot:beta' }, 'shared')).toBe('Beta')
+    expect(workspaceOwnerTitle('Plan the launch', alpha, 'side-thread')).toBe('Plan the launch')
   })
 })
 

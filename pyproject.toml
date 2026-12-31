@@ -95,7 +95,7 @@ dependencies = [
   # back to plain text, so cron/agent deliveries render raw `##`/`**`/tables
   # in clients like Element (see #32486). Pure-Python py3-none-any wheel
   # (~108KB, no compiled extensions, no platform constraints), so unlike the
-  # matrix extra's `mautrix`/`python-olm` it's safe to ship everywhere — keeps
+  # matrix extra's native crypto dependency it's safe to ship everywhere — keeps
   # it out of the lazy-install path that exists only for the heavy matrix deps.
   "Markdown==3.11.4; python_version >= '3.14'",
   # Skills Hub (GitHub App JWT auth — optional, only needed for bot identity)
@@ -167,7 +167,10 @@ dependencies = [
   # FastAPI's UploadFile/Form depend on python-multipart; it is NOT pulled in
   # by fastapi itself, so the dashboard's multipart upload endpoint would 500
   # without an explicit dependency here (and in the `web` extra below).
-  "python-multipart>=0.0.9,<1; python_version >= '3.14'",
+  # 0.0.31 is the first release clear of every published advisory (GHSA-5rvq-cxj2-64vf,
+  # GHSA-v9pg-7xvm-68hf and earlier). uv.lock and the `web` extra hold a newer version; this bound
+  # keeps the core requirement from accepting an older one by itself.
+  "python-multipart>=0.0.31,<1; python_version >= '3.14'",
   "ptyprocess>=0.7.0,<1; sys_platform != 'win32' and python_version >= '3.14'",
   # Python 3.14 requires pywinpty 3.x. 3.1.2 (winpty-rs 1.0.8) no longer hands
   # the kernel freed memory for a pending ConPTY write or cancels I/O on a reused
@@ -292,54 +295,49 @@ messaging = [
 cron = [] # croniter is now a core dependency; this extra kept for back-compat
 slack = ["slack-bolt==1.31.1", "slack-sdk==3.51.0", "aiohttp==3.14.5"]
 # Matrix gateway deps. The adapter runs fine on plain `mautrix` and degrades
-# gracefully without it (import stubs). `mautrix[encryption]` pulls
-# `python-olm`, whose vendored libolm (archived 2023) cannot build on Windows or
-# modern macOS: no wheels for those targets AND the sdist fails to compile on
-# current clang/MSVC (olm/list.hh const-iterator error) and on CMake >= 4. It is
-# linux-only, so encryption lives in its own [matrix-e2ee] extra: E2EE is OFF by
-# default (MATRIX_E2EE_MODE), and keeping the encryption closure in `matrix`
-# charged every Linux install a 23 MB sdist and a C++ toolchain for a feature
-# that was disabled — and broke the update's dependency step wherever no
-# compiler existed. `matrix` carries only the plain SDK; [matrix-e2ee] below is
-# installed on demand when E2EE is configured on (pm.extras.ensure_import(
-# "matrix-e2ee") from ensure_matrix_deps), and neither extra reaches the
-# win/darwin bundle lanes (`uv sync --all-extras`).
+# gracefully without it (import stubs). `matrix` carries only the plain SDK, which
+# installs from wheels on Linux, macOS and Windows. Encryption lives in its own
+# [matrix-e2ee] extra: E2EE is OFF by default (MATRIX_E2EE_MODE), so it is installed
+# on demand when E2EE is configured on (pm.extras.ensure_import("matrix-e2ee") at
+# connect). Android stays out: asyncpg publishes no wheel for it.
 matrix = [
-  "mautrix==0.21.2; sys_platform == 'linux'",
-  "aiosqlite==0.22.1; sys_platform == 'linux'",
-  "asyncpg==0.32.0; sys_platform == 'linux'",
-  "aiohttp-socks==0.12.0; sys_platform == 'linux'",
-  "aiohttp==3.14.5; sys_platform == 'linux'",
+  "mautrix==0.21.2; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "aiosqlite==0.22.1; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "asyncpg==0.32.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "aiohttp-socks==0.12.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "aiohttp==3.14.5; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
 ] # aiohttp 3.14.5: prior CVEs + GHSA-9xw5-w5jj-pvcg/GHSA-2g87-pp6c-29x5/GHSA-5wr8-gcqf-gqf3 family (mautrix/aiohttp-socks only cap aiohttp<4 / >=3.10, so pin the patched floor directly)
-
-# Matrix E2EE (Olm/Megolm). linux-only: python-olm ships no wheels and its
-# vendored libolm does not build on Windows or modern macOS, so the whole
-# extra is gated below. Never in [all]: it is installed when
-# MATRIX_E2EE_MODE is optional/required, not when encryption is off. Linux
-# bundles keep shipping it, as they shipped it inside [matrix]. python-olm is
-# named so an update keeps it in a venv that holds it (pm.extras._covered_extras
-# reads `mautrix[encryption]` as plain `mautrix`, already covered by [matrix]).
-matrix-e2ee = [
+# Opt-in fallback E2EE backend: deprecated python-olm/libolm, selected with
+# MATRIX_E2EE_BACKEND=libolm (see plugins/platforms/matrix/crypto_backend.py).
+# Kept only so a vodozemac regression has a way back; never part of [all].
+# Linux-only: there are no other wheels, and the vendored libolm sdist does not
+# build on current clang/MSVC/CMake 4.
+matrix-libolm = [
   "mautrix[encryption]==0.21.2; sys_platform == 'linux'",
   "python-olm==3.2.16; sys_platform == 'linux'",
+]
+
+# Matrix E2EE (Olm/Megolm) on vodozemac (Rust, audited) through
+# plugins/platforms/matrix/olm_vodozemac.py, a python-olm-compatible layer that
+# mautrix.crypto runs on unchanged. It replaces `mautrix[encryption]` ->
+# `python-olm` -> libolm, which the Matrix.org Foundation deprecated in July 2024
+# and whose source build broke on CMake >= 4, clang 21+, MSVC and Python >= 3.13.
+# The other entries are the rest of mautrix's `encryption` extra. Never in [all]:
+# it is installed when MATRIX_E2EE_MODE is optional/required.
+matrix-e2ee = [
+  "mautrix==0.21.2; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "vodozemac==0.10.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "unpaddedbase64==2.1.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "pycryptodome==3.24.1; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "base58==2.2.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
 ]
 
 # Opt-in OS-keychain storage for the local credential vault key (vault.key_storage: keychain).
 # Lazy-installed by `hermes vault key migrate --to keychain`, so NOT in [all].
 keychain = ["keyring==25.7.0"]
 tts-premium = ["elevenlabs==1.59.0"]
+# Microphone capture. Speech-to-text itself needs no Python package: TinyASR is a PM tool (hermes-asr).
 voice = [
-  # Local STT pulls in wheel-only transitive deps (ctranslate2, onnxruntime).
-  # faster-whisper's closure is prebuilt-only and missing pieces on two
-  # targets: ctranslate2 has no win_arm64 wheel/sdist (win32-arm64), and
-  # onnxruntime has no darwin-x64 wheel/sdist (darwin-x64). Gate the local
-  # STT path off both; sounddevice/numpy still ship.
-  "faster-whisper==1.2.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
-  # faster-whisper 1.2.1 passes `metadata_errors` to av.open(), a kwarg PyAV 19
-  # removed, so every local transcription dies with a TypeError (#135245). The fix
-  # (SYSTRAN/faster-whisper#1495) is unreleased and faster-whisper declares only
-  # av>=11, so pin av until a faster-whisper release carries it.
-  "av==18.1.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
   "sounddevice==0.5.6",
   "numpy==2.5.5",
 ]
@@ -370,10 +368,15 @@ wake = [
 # lazy_covered_extras list — keep that list in sync when adding here).
 telegram = ["python-telegram-bot[webhooks]==22.8"]
 discord = ["discord.py[voice]==2.7.1"]
-# stt-whisper + audio-io compose [voice] (faster-whisper / sounddevice / numpy).
-stt-whisper = [
+# Only for a chosen Whisper size (stt.local.model) or a language TinyASR cannot write. Named
+# [stt-whisper] until TinyASR became the default: under the new name an update carries it over only
+# for a home that uses Whisper (pm.extras), so everyone else sheds its ~260 MB.
+whisper = [
   "faster-whisper==1.2.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
-  # Same av pin as [voice]: PyAV 19 breaks faster-whisper 1.2.1 (#135245).
+  # faster-whisper 1.2.1 passes `metadata_errors` to av.open(), a kwarg PyAV 19
+  # removed, so every Whisper transcription dies with a TypeError (#135245). The fix
+  # (SYSTRAN/faster-whisper#1495) is unreleased and faster-whisper declares only
+  # av>=11, so pin av until a faster-whisper release carries it.
   "av==18.1.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
 ]
 audio-io = ["sounddevice==0.5.6", "numpy==2.5.5"]
@@ -414,7 +417,7 @@ documents = [
   "openpyxl==3.1.5",
   "python-pptx==1.0.2",
   "reportlab==5.1.3",
-  "pypdf==6.21.4",
+  "pypdf==7.2.0",
 ]
 # PDF text extraction and rasterization for skills/productivity/pdf. Only in
 # the skills' side environment (`hermes pm environment documents --extra
@@ -460,6 +463,7 @@ mcp = [
 # Backwards-compatible no-op alias. Relay is a core dependency on supported
 # wheel targets and intentionally unavailable on other platforms.
 nemo-relay = []
+# aiohttp for the WhatsApp bridge client; named after the SMS adapter, which is now the sms catalog plugin.
 sms = ["aiohttp==3.14.5"]
 teams = [
   "microsoft-teams-apps==2.3.0",
@@ -561,15 +565,10 @@ all = [
   # Removed from [all] on 2026-05-12 (covered by lazy-install):
   #   anthropic, exa, firecrawl, parallel-web, fal, edge-tts,
   #   modal, daytona, vercel, messaging (telegram/discord/slack),
-  #   matrix, slack, honcho, voice (faster-whisper),
+  #   matrix, slack, honcho, voice (sounddevice), whisper,
   #   dingtalk (now a plugin), feishu, bedrock, tts-premium (elevenlabs)
   #
-  # Why: the matrix extra in particular pulls `mautrix[encryption]`
-  # which depends on `python-olm`. python-olm has Linux-only wheels and
-  # no native build path on Windows or modern macOS. With matrix in
-  # [all], `uv sync --locked` on Windows tried to build it from sdist
-  # and failed on `make`. Lazy-install routes that build to first use,
-  # where the user is expected to have a toolchain available.
+  # Matrix stays opt-in, like every messaging backend outside [messaging].
   "hermes-agent[cron]",
   "hermes-agent[pty]",
   "hermes-agent[mcp]",
@@ -620,8 +619,9 @@ hermes-acp = "acp_adapter.entry:main"
 # Extras that only an explicit selection installs (setup, sync_venv). Bundles
 # build with --all-extras and pass --no-extra for each of these, so their
 # closures never ship. KittenTTS pulls torch, transformers and spaCy through
-# misaki[en]: installed when the user picks it, not preinstalled.
-opt-in-extras = ["kittentts"]
+# misaki[en]: installed when the user picks it, not preinstalled. Whisper likewise: TinyASR is the
+# default speech-to-text engine.
+opt-in-extras = ["kittentts", "matrix-libolm", "whisper"]
 
 # What `hermes update` compiles before it moves the checkout to this tree, and again after: the
 # launcher and `hermes_bootstrap` import closure plus the CLI entry modules. Every file listed here
@@ -646,12 +646,12 @@ update-startup-files = [
 # single-authority for WHICH extra is supported WHERE.
 
 [tool.hermes.extras-platforms]
-# [matrix] stays Linux-only: platform policy is unchanged by moving the E2EE
-# closure out (the archived-libolm reason now sits on [matrix-e2ee] below).
-# Relaxing the [matrix] gate to win/darwin is a separate decision.
-matrix = "sys_platform == 'linux'"
-# mautrix[encryption] → python-olm: linux-only wheels, no win/darwin build.
-matrix-e2ee = "sys_platform == 'linux'"
+# Every Matrix dependency, vodozemac included, has wheels for Linux, macOS and
+# Windows. Android is left out: asyncpg and vodozemac have no wheel there.
+matrix = "sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'"
+matrix-e2ee = "sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'"
+# python-olm (deprecated libolm fallback for Matrix E2EE): builds on Linux only.
+matrix-libolm = "sys_platform == 'linux'"
 # grpcio (via google-cloud-pubsub) has no win_arm64 wheel.
 google-chat = "platform_machine != 'ARM64' or sys_platform != 'win32'"
 # Match the engine dependency markers so PM refuses an unsupported install.
@@ -659,9 +659,7 @@ wake-openwakeword = "(platform_machine != 'ARM64' or sys_platform != 'win32') an
 # faster-whisper's closure is prebuilt-only: ctranslate2 has no win_arm64 wheel and onnxruntime
 # none for darwin-x64. Its ANCHOR is faster_whisper, so an unsupported machine could install the
 # extra, rebuild the whole dependency environment and still fail the anchor on every retry.
-# Gate the extra that carries only faster-whisper; [voice] also has ungated deps (sounddevice,
-# numpy) and stays installable, see test_declared_extra_gates_match_dependency_selection.
-stt-whisper = "(platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'"
+whisper = "(platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'"
 # NeuTTS excludes Python 3.14.
 neutts = "python_version < '3.14'"
 # KittenTTS: onnxruntime has no Intel macOS or Android wheel; misaki[en]'s torch has no

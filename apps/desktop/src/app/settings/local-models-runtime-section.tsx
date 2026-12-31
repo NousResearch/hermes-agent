@@ -9,6 +9,7 @@ import type { LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { LocalModelDownloadActions, LocalModelDownloadProgress } from './local-model-download-progress'
 import { type LocalModelsActionScope, setServerRunning, useLocalModelsActionScope } from './local-models-actions'
+import { useInstallDetail } from './local-models-owner'
 import { LocalModelsSectionFrame } from './local-models-section'
 import { ListRow, Pill } from './primitives'
 
@@ -72,6 +73,7 @@ function ServerRow({ scope, status }: ServerRowProps): ReactElement {
 export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalModelsRuntimeSectionProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { client, copy, owner } = scope
+  const installDetail = useInstallDetail(owner.connectionId)
   const installStarting: boolean = useIsMutating({ mutationKey: localModelsKey(owner, 'install') }) > 0
   const rJob: LocalRuntimeJob | null = runningRuntimeInstall(jobs)
 
@@ -121,7 +123,7 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
               {copy.installAction}
             </Button>
           }
-          description={copy.installDetail}
+          description={installDetail}
           title={copy.installTitle}
         />
       )}

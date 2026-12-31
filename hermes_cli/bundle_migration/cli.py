@@ -9,6 +9,7 @@ import sys
 from hermes_cli.bundle_migration.cleanup import migrate_from_source
 from hermes_cli.bundle_migration.inspect import inspect_source_install
 from hermes_cli.bundle_migration.models import MigrationResult, SourceInstallInspection
+from hermes_cli.bundle_migration.state_compat import exit_code_for_result
 
 
 def _print_dry_run_preview(inspection: SourceInstallInspection, *, keep_checkout: bool, as_json: bool) -> None:
@@ -111,7 +112,7 @@ def _repair_dangling_shims_cli(args, *, explicit_src: Path | None, keep_checkout
         print(f"Stale CLI launcher repair complete ({result.status}).")
     else:
         print(f"Stale CLI launcher repair did not complete: {result.error or ''}", file=sys.stderr)
-    return 0 if result.ok else 1
+    return exit_code_for_result(result)
 
 
 def cleanup_source_install_cli(args) -> int:
@@ -196,4 +197,4 @@ def cleanup_source_install_cli(args) -> int:
             print(f"Source migration complete ({result.status}).")
         else:
             print(f"Source migration did not complete ({result.status}): {result.error or ''}", file=sys.stderr)
-    return 0 if result.ok else 1
+    return exit_code_for_result(result)

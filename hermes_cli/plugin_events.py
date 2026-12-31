@@ -171,11 +171,36 @@ class RegisteredPlugin:
 
 
 @dataclass(frozen=True, slots=True)
+class RegisteredPlatform:
+    """One gateway platform and the plugin that registered it, empty for Hermes' own."""
+
+    name: str
+    plugin_name: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class PluginInventory:
     """A point-in-time listing, not permission to invoke a tool."""
 
     plugins: tuple[RegisteredPlugin, ...]
     tools: tuple[RegisteredTool, ...]
+    platforms: tuple[RegisteredPlatform, ...] = ()
+
+
+def _platforms(manager: PluginManager) -> tuple[RegisteredPlatform, ...]:
+    """Loaded platforms and those a lookup would still load, without importing one."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins_loader import _plugin_home_scope
+
+    with _plugin_home_scope(manager.owner_home):
+        pending = set(platform_registry.pending_names())
+        loaded = platform_registry.loaded_entries()
+    owners = {**dict.fromkeys(pending, ""), **{entry.name: entry.plugin_name for entry in loaded}}
+    for plugin in list(manager._plugins.values()):
+        name = manager._platform_name_from_manifest(plugin.manifest) if plugin.deferred else ""
+        if name in pending:
+            owners[name] = plugin.manifest.name
+    return tuple(RegisteredPlatform(name, owners[name]) for name in sorted(owners))
 
 
 def _inventory(manager: PluginManager) -> PluginInventory:
@@ -186,6 +211,7 @@ def _inventory(manager: PluginManager) -> PluginInventory:
     return PluginInventory(
         tuple(RegisteredPlugin(key, p.manifest.name, p.manifest.version, p.manifest.kind, p.enabled) for key, p in plugins),
         tuple(RegisteredTool(t.name, t.toolset, t.description) for t in sorted(tools, key=lambda t: t.name)),
+        _platforms(manager),
     )
 
 

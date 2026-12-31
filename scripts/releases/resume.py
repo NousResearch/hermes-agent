@@ -8,7 +8,8 @@ run did; this module then decides, per job, whether the new run executes it or t
 earlier run's result:
 
 - Stages before ``--from`` are reused and must have passed (or been reused) in an earlier run
-  of the claim. ``--from failed`` reuses every job that passed and reruns only the rest.
+  of the claim, except a diagnostic build, which runs again if it did not (nothing gates on
+  it). ``--from failed`` reuses every job that passed and reruns only the rest.
   ``--rerun JOB`` forces a job to run even when it passed.
 - A reused build is satisfied by its staged handoff receipts on R2
   (``releases/tag/<claim>/handoff-<name>.json`` and ``<group>-receipt.json``), each of which
@@ -41,7 +42,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
-from scripts.releases import waiver
+from scripts.releases import lanes as lane_set, waiver
 
 STAGES = ("build", "bundle", "smoke", "acceptance", "gates")
 FAILED = "failed"
@@ -55,6 +56,7 @@ JOB_STAGE: dict[str, str] = {
     "candidates-termux": "build",
     "candidates-linux-x64": "build",
     "candidates-linux-arm64": "build",
+    "candidates-light": "build",
     "candidates-win32-bundle": "bundle",
     "smoke-darwin-arm64": "smoke",
     "smoke-win32-arm64": "smoke",
@@ -71,7 +73,7 @@ JOB_STAGE: dict[str, str] = {
 }
 ARCHIVE_INPUTS = "archive-inputs"
 ARCHIVE_CONSUMERS = ("candidates-darwin-arm64", "candidates-win32-arm64", "candidates-win32-x64",
-                     "candidates-termux", "candidates-linux-x64", "candidates-linux-arm64")
+                     "candidates-termux", "candidates-linux-x64", "candidates-linux-arm64", "candidates-light")
 # A job that tests or assembles another job's artifact reruns whenever that job reruns.
 DEPENDS: dict[str, tuple[str, ...]] = {
     "candidates-win32-bundle": ("candidates-win32-arm64", "candidates-win32-x64"),
@@ -89,6 +91,15 @@ ARTIFACTS: dict[str, tuple[tuple[str, ...], str | None, str | None]] = {
     "candidates-win32-x64": (("win32-x64",), None, None),
     "candidates-win32-bundle": (("windows-universal",), "win32-bundle", "transitions-win32"),
     "candidates-termux": (("termux",), None, None),
+}
+# The install smokes inside each diagnostic build call, by the name GitHub lists them under. Full
+# Desktop's smokes are jobs of their own here; these only show as rows of their call.
+DIAGNOSTIC_SMOKES: dict[str, tuple[str, ...]] = {
+    "candidates-linux-x64": ("Smoke Linux x64 AppImage",),
+    "candidates-linux-arm64": ("Smoke Linux arm64 AppImage",),
+    "candidates-light": ("Linux x64 / Smoke Linux x64 AppImage", "Linux arm64 / Smoke Linux arm64 AppImage",
+                         "Smoke Hermes Light on macOS arm64 (dmg)", "Smoke Hermes Light on macOS arm64 (zip)",
+                         "Smoke Hermes Light on Windows x64", "Smoke Hermes Light on Windows arm64"),
 }
 # Source test callers that take the overlay commit: they check out `commit` for tests and
 # product alike and bind no package identity to it.
@@ -143,6 +154,9 @@ def _wants_reuse(job: str, start: str, earlier: Mapping[str, str], rerun: frozen
         # it again, so its own checks decide; nothing unproven is reused.
         return False
     if earlier.get(job) != "success":
+        if job in lane_set.DIAGNOSTIC_CALLS:
+            # Nothing gates on it, so a red one builds again beside the retry instead of refusing it.
+            return False
         raise ValueError(f"{job} is {earlier.get(job, 'missing')} in the earlier run, so it cannot be "
                          f"reused; retry --from {JOB_STAGE[job]} or --from {FAILED}")
     return True
@@ -236,7 +250,12 @@ def claim_results(runs: Iterable[Iterable[Mapping]], names: Mapping[str, str]) -
         for job in JOB_STAGE:
             if job in results:
                 continue
-            result = call_result(rows, names.get(job, job))
+            shown = names.get(job, job)
+            result = call_result(rows, shown)
+            if result == "success" and any(call_result(rows, f"{shown} / {smoke}") != "success"
+                                           for smoke in DIAGNOSTIC_SMOKES.get(job, ())):
+                # Cancelled after its builds staged, or run without the smoke lane.
+                result = "unsmoked"
             if result not in ("skipped", "missing"):
                 results[job] = result
     return results
@@ -296,7 +315,7 @@ def verify_artifacts(reused: Iterable[str], fresh: Iterable[str], *, runs: Mappi
     handoff.read_receipt) or None when it is not staged. Returns the group receipt outputs the
     transitions jobs would otherwise get from the skipped build call.
     """
-    from scripts.releases import lanes as lane_set, stable
+    from scripts.releases import stable
 
     base = public_base.rstrip("/")
     archive = claim["claim_tag"]
@@ -537,8 +556,6 @@ def dispatch_command(repository: str, claim_tag: str, *, start: str, reuse_run: 
 def preview(inspect, repository: str, claim_tag: str, lanes, policy: str, *, start: str,
             reuse_run: int | None, rerun: Iterable[str]) -> tuple[Plan, int]:
     """The plan admission will compute, read the same way, so a bad --from fails before dispatch."""
-    from scripts.releases import lanes as lane_set
-
     def run(argv: list[str]) -> str:
         return inspect(argv)
 

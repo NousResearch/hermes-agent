@@ -4,6 +4,7 @@ import { WindowControls } from '@/app/shell/window-controls'
 import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
 import { useI18n } from '@/i18n'
+import { isChunkLoadError } from '@/lib/chunk-load-error'
 import { isTransparentWindow } from '@/lib/transparent-windows'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { requestClassicRecovery } from '@/store/shell-presentation'
@@ -18,6 +19,8 @@ interface ErrorBoundaryProps {
   fallback?: (props: ErrorBoundaryFallbackProps) => ReactNode
   label?: string
   onError?: (error: Error, info: ErrorInfo) => void
+  /** What the children come from. Once that is something else, a shown error is about something that is gone. */
+  source?: unknown
 }
 
 interface ErrorBoundaryState {
@@ -118,6 +121,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
   }
 
+  componentDidUpdate(previous: ErrorBoundaryProps, { error }: ErrorBoundaryState) {
+    // Not for an error this very change brought: that one is about what is here now.
+    if (error && this.state.error && previous.source !== this.props.source) {
+      this.reset()
+    }
+  }
+
   componentWillUnmount() {
     this.clearAutoRecoveryTimer()
   }
@@ -162,8 +172,20 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 }
 
+/** Part of the app did not load and its place on screen is an error: a Webapp tab may load the newer
+ *  build now. Imported on demand, so this module stays below the stores that render through it. */
+export function recoverFromChunkError(error: Error): void {
+  if (isChunkLoadError(error)) {
+    void import('@/store/new-version').then(({ applyNewVersionOnMissingChunk }) => applyNewVersionOnMissingChunk())
+  }
+}
+
 export function RootErrorBoundary({ children }: { children: ReactNode }) {
-  return <ErrorBoundary label="root">{children}</ErrorBoundary>
+  return (
+    <ErrorBoundary label="root" onError={recoverFromChunkError}>
+      {children}
+    </ErrorBoundary>
+  )
 }
 
 function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {

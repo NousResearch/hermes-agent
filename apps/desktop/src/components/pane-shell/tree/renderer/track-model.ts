@@ -339,9 +339,15 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
   }
 
   const visible = node.children.filter(child => !subtreeGone(child, ctx))
-  const sizes = visible.map(child => fixedTrackSize(child, axis, ctx))
 
-  if (node.orientation === axis) {
+  // Across the axis a minimized child is a strip as LONG as the run is wide: only a run with nothing
+  // else in it is itself the strip. Beside an open child it says nothing about the width (it used to
+  // size a column whose open zone declares none down to 28px).
+  const across = node.orientation !== axis
+  const open = across ? visible.filter(child => !(child.type === 'group' && child.minimized)) : visible
+  const sizes = (open.length > 0 ? open : visible).map(child => fixedTrackSize(child, axis, ctx))
+
+  if (!across) {
     if (sizes.length === 0 || sizes.some(size => size === null)) {
       return null
     }

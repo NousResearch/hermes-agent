@@ -92,7 +92,7 @@ def test_unreadable_config_reports_unknown_instead_of_defaults(monkeypatch):
     def broken():
         raise ValueError("bad terminal config")
     monkeypatch.setattr(terminal_tool, "_get_env_config", broken)
-    facts = gate._boundary_for("docker", False)
+    facts = gate.card_boundary("docker", False)
     assert facts["mounts"] == {"scope": "unknown", "source": "unknown"}
     assert facts["network"] == {"policy": "unknown", "source": "unknown"}
 
@@ -108,12 +108,12 @@ class _Route:
 def test_device_card_checks_the_call_route_live():
     """The dispatch checks the route before an authorize that may wait minutes: the card re-checks it."""
     from tools.user_device.routes import CallGrant, current_call
-    assert gate._boundary_for("device", False)["availability"] == "unknown"  # no device call at all
+    assert gate.card_boundary("device", False)["availability"] == "unknown"  # no device call at all
     for route, expected in ((_Route(True), "verified"), (_Route(False), "unavailable"),
                             (_Route(True, withdrawn=True), "unavailable")):
         token = current_call.set(CallGrant("g", route=route))
         try:
-            assert gate._boundary_for("device", False)["availability"] == expected
+            assert gate.card_boundary("device", False)["availability"] == expected
         finally:
             current_call.reset(token)
 
@@ -169,7 +169,7 @@ def test_docker_settings_never_describe_another_container_backend():
 def test_cli_prompt_never_reads_terminal_config_for_the_card(monkeypatch):
     """The facts are built only when a gateway card is drawn, not for every guarded command."""
     reads = []
-    monkeypatch.setattr(gate, "_boundary_for", lambda *a: reads.append(a) or {})
+    monkeypatch.setattr(gate, "card_boundary", lambda *a: reads.append(a) or {})
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     monkeypatch.setenv("HERMES_SESSION_KEY", "boundary-lazy")
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")

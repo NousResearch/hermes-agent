@@ -66,7 +66,7 @@ it('names the Webapp gateway section after the host instead of its raw `local` i
     ] as typeof $profiles.value)
     $showAllProfiles.set(true)
     setSidebarGrouping('profile')
-    $sidebarRowMeta.set(['cost', 'tokens'])
+    $sidebarRowMeta.set(['tokens'])
     $sessionProfilesUsage.set({ default: { cost_usd: 3, tokens: 100 }, work: { cost_usd: 1.25, tokens: 40 } })
     $sessions.set(
       [
@@ -90,11 +90,11 @@ it('names the Webapp gateway section after the host instead of its raw `local` i
   expect(within(gateway).getByText('work-chat title')).toBeTruthy()
 
   // The serving host's per-profile totals belong to its `local` profile groups.
-  const groupOf = (text: RegExp) =>
+  const groupOf = (text: string) =>
     screen.getByText(text).closest('[data-gateway-group]')?.getAttribute('data-gateway-group')
 
-  expect(groupOf(/\$3\.00/)).toBe(JSON.stringify(['local', 'default']))
-  expect(groupOf(/\$1\.25/)).toBe(JSON.stringify(['local', 'work']))
+  expect(groupOf('100')).toBe(JSON.stringify(['local', 'default']))
+  expect(groupOf('40')).toBe(JSON.stringify(['local', 'work']))
 })
 
 // A profile with no chats still gets its own section, sourced from the profile list, on both hosts.

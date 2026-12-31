@@ -1,7 +1,10 @@
 """Tests for agent/prompt_builder.py — context scanning, truncation, skills index."""
 
+import codecs
+import json
 import logging
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -352,7 +355,7 @@ class TestParseSkillFile:
         def boom(*args, **kwargs):
             raise OSError("read exploded")
 
-        monkeypatch.setattr(type(skill_file), "read_text", boom)
+        monkeypatch.setattr(type(skill_file), "read_bytes", boom)
         with caplog.at_level(logging.DEBUG, logger="agent.prompt_builder"):
             is_compat, frontmatter, desc = _parse_skill_file(skill_file)
 
@@ -418,6 +421,34 @@ class TestBuildSkillsSystemPrompt:
         assert "cached-skill" not in second
 
 
+    def test_platform_gate_is_the_same_cold_and_from_snapshot(self, monkeypatch, tmp_path):
+        """A malformed ``platforms:`` neither fails the build nor changes its answer on the next start."""
+        from agent.prompt_builder import _skills_prompt_snapshot_path, clear_skills_system_prompt_cache
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        host = sys.platform
+        shown = {"none": "[]", "scalar": host, "listed": f"[plan9, {host}]", "blank": "[plan9, '']"}
+        hidden = {"other": "plan9", "number": "5", "boolean": "true", "mapping": f"{{{host}: true}}"}
+        for name, value in {**shown, **hidden}.items():
+            skill = tmp_path / "skills" / "gate" / f"gate-{name}" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text(f"---\nname: gate-{name}\ndescription: Gated.\nplatforms: {value}\n---\n", encoding="utf-8")
+
+        def listed():
+            clear_skills_system_prompt_cache()  # a new process: only the disk snapshot survives
+            return set(re.findall(r"gate-(\w+)", build_skills_system_prompt()))
+
+        assert listed() == set(shown)
+        assert listed() == set(shown)
+        # A snapshot from before the fix recorded the mapping's key as a supported platform.
+        path = _skills_prompt_snapshot_path()
+        old = json.loads(path.read_text(encoding="utf-8"))
+        old["version"] = 5
+        next(e for e in old["skills"] if e["skill_name"] == "gate-mapping")["platforms"] = [host]
+        path.write_text(json.dumps(old), encoding="utf-8")
+        assert listed() == set(shown)
+
+
 # =========================================================================
 # Context files prompt builder
 # =========================================================================
@@ -436,6 +467,19 @@ class TestBuildContextFilesPrompt:
 
 
     # --- AGENTS.md directory chain (port of grok-cli instructions.ts) ---
+
+    def test_loads_utf16_agents_md(self, tmp_path):
+        # Windows PowerShell 5.1 `Out-File` writes UTF-16 LE with a BOM and CRLF line endings.
+        (tmp_path / "AGENTS.md").write_bytes("Use Ruff.\r\nNo tabs.\r\n".encode("utf-16"))
+        result = build_context_files_prompt(cwd=str(tmp_path))
+        assert "Use Ruff.\nNo tabs." in result
+
+    @pytest.mark.parametrize("encoding, bom", [("utf-32-le", codecs.BOM_UTF32_LE), ("utf-32-be", codecs.BOM_UTF32_BE)])
+    def test_utf32_agents_md_is_skipped_not_garbled(self, tmp_path, encoding, bom):
+        # The UTF-32 LE mark opens with the UTF-16 LE one: read as UTF-16 it gave the model text full of NULs.
+        (tmp_path / "AGENTS.md").write_bytes(bom + "Use Ruff.".encode(encoding))
+        result = build_context_files_prompt(cwd=str(tmp_path))
+        assert "\x00" not in result and "Ruff" not in result
 
     def test_agents_md_chain_merges_root_to_cwd(self, tmp_path):
         # git-root AGENTS.md + intermediate + cwd are all merged, root first
@@ -1120,3 +1164,20 @@ class TestContextFileReadTimeout:
 
         with pytest.raises(FileNotFoundError):
             _read_text_with_timeout(tmp_path / "missing.md", timeout=1.0)
+
+    @pytest.mark.platforms("posix")
+    def test_named_pipe_agents_md_is_refused_without_a_stuck_reader(self, tmp_path):
+        """A FIFO at AGENTS.md must be skipped at once, not after the timeout with a reader parked on it forever."""
+        import threading
+        import time
+
+        (tmp_path / ".git").mkdir()
+        os.mkfifo(tmp_path / "AGENTS.md")
+        (tmp_path / "CLAUDE.md").write_text("Claude fallback rules.")
+
+        start = time.monotonic()
+        result = build_context_files_prompt(cwd=str(tmp_path))
+
+        assert time.monotonic() - start < 2.0
+        assert "Claude fallback rules" in result
+        assert not [t for t in threading.enumerate() if t.name == "context-read:AGENTS.md" and t.is_alive()]

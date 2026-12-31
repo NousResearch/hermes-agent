@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayError, requestTimedOutText } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { refreshLegacyGoal } = vi.hoisted(() => ({ refreshLegacyGoal: vi.fn() }))
@@ -12,7 +12,7 @@ vi.mock('./goals', async importOriginal => ({
 import { goalDisplayState } from '@/app/chat/composer/status-stack/goal-display-state'
 
 import { $gateway } from './gateway'
-import { resetBackgroundPollingGuard } from './runtime-gone'
+import { markSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
 import {
   $sessionControlBySession,
   applySessionControlSnapshot,
@@ -21,8 +21,10 @@ import {
   clearSessionControl,
   parseSessionControlSnapshot,
   refreshSessionControl,
+  refreshSupportedSessionControlAfterTurn,
   runSessionControlAction,
-  type SessionControlSnapshot
+  type SessionControlSnapshot,
+  visibleControlError
 } from './session-control'
 
 const FULL_SNAPSHOT: SessionControlSnapshot = {
@@ -182,6 +184,39 @@ describe('session-control store', () => {
     expect(entry.capability).toBe('supported')
     expect(entry.error).toHaveLength(240)
     expect(entry.loading).toBe(false)
+  })
+
+  it('retries a read that got no reply once, and reads again when the turn ends', async () => {
+    const late = new Error(requestTimedOutText(30, 'session.control.read'))
+    const request = vi.fn().mockRejectedValueOnce(late).mockResolvedValueOnce({ control: FULL_SNAPSHOT })
+    useGateway(request)
+    await refreshSessionControl('s1')
+    expect($sessionControlBySession.get().s1).toMatchObject({ error: null, snapshot: { revision: 'revision-1' } })
+    expect(request).toHaveBeenCalledTimes(2)
+
+    // Never answered yet, so whether this chat supports the read is still unknown.
+    clearAllSessionControl()
+    request.mockReset().mockRejectedValue(late)
+    await refreshSessionControl('s1')
+    expect(request).toHaveBeenCalledTimes(2)
+    const entry = $sessionControlBySession.get().s1!
+    expect(entry).toMatchObject({ capability: 'unknown', loading: false })
+    expect([visibleControlError(entry, true), visibleControlError(entry, false)]).toEqual([null, late.message])
+
+    request.mockReset().mockResolvedValue({ control: FULL_SNAPSHOT })
+    await refreshSupportedSessionControlAfterTurn('s1')
+    expect($sessionControlBySession.get().s1).toMatchObject({ capability: 'supported', error: null })
+  })
+
+  it('does not retry a read for a chat that went away or was superseded while it waited', async () => {
+    const first = deferred<unknown>()
+    const request = vi.fn(() => first.promise)
+    useGateway(request)
+    const read = refreshSessionControl('s1')
+    markSessionGone('s1')
+    first.reject(new Error(requestTimedOutText(30, 'session.control.read')))
+    await read
+    expect(request).toHaveBeenCalledTimes(1)
   })
 
   it('downgrades a current action method-not-found once, preserves its snapshot, and still rejects', async () => {

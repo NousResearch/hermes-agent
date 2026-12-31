@@ -36,6 +36,26 @@ def test_config_issues_route_reports_what_startup_prints_and_nothing_when_health
     assert any("base_url" in (i["message"] + i["hint"]) for i in issues)
 
 
+def test_config_issues_route_names_the_line_of_a_file_hermes_cannot_read(client, _isolate_hermes_home):
+    # Every reader falls back to defaults or older settings, so without this the user is told nothing.
+    from hermes_cli.config import get_config_path
+
+    path = get_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    assert client.get("/api/config/issues").json() == {"issues": []}  # no file yet is healthy
+
+    path.write_text("auxiliary:\n  provider: zai\n  vision:\n  provider: sk-private\n", encoding="utf-8")
+    [issue] = client.get("/api/config/issues").json()["issues"]
+    assert "config.yaml has a formatting error at line 4" in issue["message"]
+    assert "not using the settings in it until it is fixed" in issue["message"]
+    assert issue["severity"] == "error"
+    assert "sk-private" not in str(issue) and "zai" not in str(issue)
+
+    path.write_text("auxiliary:\n  provider: zai\n", encoding="utf-8")
+    assert client.get("/api/config/issues").json() == {"issues": []}
+
+
 def test_config_issues_route_answers_503_when_the_config_backend_is_down(client, monkeypatch):
     # Remote Config outage: ConfigBackendUnavailable is a SystemExit, so it must not escape the route.
     from hermes_cli import config

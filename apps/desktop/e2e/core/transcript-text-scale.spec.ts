@@ -72,8 +72,12 @@ test.beforeAll(async () => {
   browser = await launchCoreChromium()
   page = await browser.newPage({ viewport: { width: 1280, height: 1200 }, reducedMotion: 'reduce' })
   await page.goto(`${server.resolvedUrls!.local[0]}${ROUTE.slice(1)}`)
-  // The settled turn's edit, command and search sit in its "Worked for" fold (532a8133ae01).
-  await page.locator("[data-slot='aui_turn-work-summary'] button[aria-expanded='false']").click()
+  // The settled turn's work sits in one "Worked for" fold on each side of what it wrote: the edit, then the
+  // command and search.
+  const closedFolds = page.locator("[data-slot='aui_turn-work-summary'] button[aria-expanded='false']")
+  await expect(closedFolds).toHaveCount(2)
+  await closedFolds.first().click()
+  await closedFolds.click()
   // A terminal row opens on demand; its command and exit badge paint only then.
   await page.locator("[data-slot='aui_thread-content'] button[aria-expanded='false']", { hasText: 'tail build.log' }).click()
 

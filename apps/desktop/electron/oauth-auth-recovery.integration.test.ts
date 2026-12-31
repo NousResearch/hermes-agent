@@ -11,7 +11,7 @@ import { isReauthRequiredError, waitForHermesReady } from './backend-health'
 import { isGatewayAuthRejection, normalizeRemoteBaseUrl, withTransientRetries } from './connection-config'
 import { createMediaProtocolHandler } from './media-protocol'
 import { createNativeAccessTokenCoordinator } from './native-access-token'
-import { nativeRefreshUrl, parseTokenResponse, tokenNeedsRefresh } from './native-oauth'
+import { nativeRefreshUrl, requestNativeTokens, tokenNeedsRefresh } from './native-oauth'
 import { loadNativeTokenSet, type NativeTokenStoreIo, persistNativeTokenSet } from './native-token-store'
 import { mintGatewayWsTicket, mintGatewayWsTicketWithRetries, requestWithOauthFallback } from './oauth-rest-request'
 import { RemoteLogins } from './remote-logins'
@@ -43,7 +43,7 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
     writeStoreText: text => writeFileSync(storeFile, text, { mode: 0o600 })
   }
 
-  const state = { refreshStatus: 200, cookie: false, refreshes: 0, mutations: 0, tickets: 0, malformed: false }
+  const state = { refreshStatus: 200, cookie: false, refreshes: 0, mutations: 0, tickets: 0, malformed: false, loginId: '' }
 
   const server = createServer(async (req, res) => {
     let body = ''
@@ -59,6 +59,11 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
       expect(JSON.parse(body)).toMatchObject({ refresh_token: 'old-rt', provider: 'nous' })
       await beforeRefreshResponse?.()
       res.statusCode = state.refreshStatus
+
+      if (state.loginId) {
+        res.setHeader('X-Hermes-Login-Id', state.loginId)
+      }
+
       res.end(
         JSON.stringify(
           state.malformed
@@ -108,6 +113,7 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
       body: options.body === undefined ? undefined : JSON.stringify(options.body)
     })
 
+    options.onHeaders?.(Object.fromEntries(response.headers))
     const text = await response.text()
 
     if (!response.ok) {
@@ -131,12 +137,12 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
     storeTokens: (host, tokens) => persistNativeTokenSet(host, tokens, io),
     clearTokens: host => persistNativeTokenSet(host, null, io),
     isRefreshAuthRejection: error => readStatusCode(error) === 401,
-    refreshTokens: async (host, tokens) =>
-      parseTokenResponse(
-        await fetchJson(nativeRefreshUrl(host), null, {
-          method: 'POST',
-          body: { refresh_token: tokens.refreshToken, provider: tokens.provider }
-        })
+    refreshTokens: (host, tokens) =>
+      requestNativeTokens(
+        (url, body, opts) => fetchJson(url, null, { method: 'POST', body, ...opts }),
+        nativeRefreshUrl(host),
+        { refresh_token: tokens.refreshToken, provider: tokens.provider },
+        10_000
       )
   })
 
@@ -283,6 +289,7 @@ test('HTTP rotation survives encrypted restart and concurrent ticket dials witho
   })
 
   try {
+    f.state.loginId = 'native:A'
     f.seed(2_000) // locally live, server rejects: the landed forced-refresh path
     const dials = Promise.all(Array.from({ length: 8 }, () => f.mint()))
     await refreshStarted
@@ -294,7 +301,7 @@ test('HTTP rotation survives encrypted restart and concurrent ticket dials witho
     expect(loginIsCurrent()).toBe(true) // abandoned login never stores a replacement
     expect(new Set(tickets).size).toBe(tickets.length)
     expect(f.state.refreshes).toBe(1)
-    expect(loadNativeTokenSet(f.baseUrl, f.io)?.refreshToken).toBe('fresh-rt')
+    expect(loadNativeTokenSet(f.baseUrl, f.io)).toMatchObject({ refreshToken: 'fresh-rt', loginId: 'native:A' })
     expect(await f.coordinator.ensure(f.baseUrl)).toBe('fresh')
     await expect(f.request('/mutation', 'POST')).rejects.toThrow()
     expect(f.state.mutations).toBe(1)

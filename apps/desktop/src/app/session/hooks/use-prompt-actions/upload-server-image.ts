@@ -1,3 +1,5 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { hermesApi, uploadLocalFile } from '@/api/client'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import type { ComposerAttachment } from '@/store/composer'
@@ -15,6 +17,68 @@ async function readAttachmentDataUrl(path: string, clip: boolean, label: string)
   }
 
   return dataUrl
+}
+
+/**
+ * The Webapp stored a pasted or dropped image on its backend when it was attached. On the same
+ * backend and profile the chat admits that file as it is; reading it back and posting it again
+ * would move every byte twice more before the prompt can leave. Only the Webapp keeps this record,
+ * and there a primary without a registry id is the serving gateway, which the record names with
+ * the local id.
+ */
+function stagedOnOwner(path: string, connectionId: string | undefined, profile: null | string | undefined) {
+  const staged = typeof window === 'undefined' ? undefined : window.hermesDesktop?.getStagedImage?.(path)
+
+  return staged &&
+    staged.connectionId === (connectionId ?? LOCAL_CONNECTION_ID) &&
+    (staged.profile || null) === (profile || null)
+    ? staged
+    : undefined
+}
+
+interface OwnerTarget {
+  assertUnnamedPrimaryUnchanged: () => void
+  connectionId: string | undefined
+  profile: null | string | undefined
+}
+
+async function storeOnOwner(
+  attachment: ComposerAttachment,
+  path: string,
+  label: string,
+  clip: boolean,
+  { assertUnnamedPrimaryUnchanged, connectionId, profile }: OwnerTarget
+): Promise<{ path: string; mime_type: string }> {
+  const route = clip ? '/api/chat/media-upload' : '/api/chat/image-upload'
+  const inHand = !clip && attachment.previewUrl?.includes(';base64,') ? attachment.previewUrl : null
+
+  // Main streams a file on this machine itself; only bytes already here, a browser tab's file and an
+  // older shell take the data-URL path below.
+  const stored = inHand
+    ? null
+    : await uploadLocalFile<{ path: string; mime_type: string }>({
+        connectionId,
+        filename: label,
+        filePath: path,
+        path: route,
+        profile
+      })
+
+  if (stored) {
+    return stored
+  }
+
+  const dataUrl = inHand ?? (await readAttachmentDataUrl(path, clip, label))
+
+  assertUnnamedPrimaryUnchanged()
+
+  return hermesApi<{ path: string; mime_type: string }>({
+    method: 'POST',
+    path: route,
+    connectionId,
+    profile,
+    body: { data_url: dataUrl, filename: label }
+  })
 }
 
 /**
@@ -59,34 +123,13 @@ export async function uploadServerOwnedImage(
   const profile =
     typeof owner === 'object' && owner ? owner.targetProfile || owner.profile : owner || destination.source.profile || $activeGatewayProfile.get()
 
-  const route = clip ? '/api/chat/media-upload' : '/api/chat/image-upload'
-  const inHand = !clip && attachment.previewUrl?.includes(';base64,') ? attachment.previewUrl : null
+  const staged = clip ? undefined : stagedOnOwner(path, connectionId, profile)
 
-  // Main streams a file on this machine itself; only bytes already here, a browser tab's file and an
-  // older shell take the data-URL path below.
-  let result = inHand
-    ? null
-    : await uploadLocalFile<{ path: string; mime_type: string }>({
-        connectionId,
-        filename: label,
-        filePath: path,
-        path: route,
-        profile
-      })
-
-  if (!result) {
-    const dataUrl = inHand ?? (await readAttachmentDataUrl(path, clip, label))
-
-    assertUnnamedPrimaryUnchanged()
-
-    result = await hermesApi<{ path: string; mime_type: string }>({
-      method: 'POST',
-      path: route,
-      connectionId,
-      profile,
-      body: { data_url: dataUrl, filename: label }
-    })
+  if (staged) {
+    return { ...attachment, mime: staged.mime, attachedSessionId: sessionId, uploadState: undefined }
   }
+
+  const result = await storeOnOwner(attachment, path, label, clip, { assertUnnamedPrimaryUnchanged, connectionId, profile })
 
   return {
     ...attachment,

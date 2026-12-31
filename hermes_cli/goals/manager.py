@@ -496,15 +496,18 @@ def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, s
         # Inside the try: a cache dir that cannot be made or removed (full disk, unwritable scratch)
         # is a failed gate the loop reports, not an exception that ends the goal check.
         with _gate_env(gate) as env:
-            # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding
-            # of one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader
-            # thread and the tail the agent needs arrives empty.
-            proc = subprocess.run(  # noqa: S602 -- goal gates are user-authored shell commands
-                gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env,
-                check=False,
+            # health: allow PLC0415 -- import cycle: shell_hooks.rewake reads this package's prompt template
+            from agent.shell_hooks.spawn import communicate_until_exit
+            # The verdict is the command's own exit, not pipe EOF: a server or build daemon it left running
+            # holds the pipes, and a passing check then read as timed out. Only a timeout ends those too.
+            # A session, not just a group: a background group on the CLI's terminal is stopped by tty access.
+            proc = subprocess.Popen(  # noqa: S602 -- goal gates are user-authored shell commands
+                gate.command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd or None, env=env,
+                start_new_session=True,  # detached-spawn: ok — awaited; a timeout tree-kills its group
             )
-        combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+            stdout, stderr, _cut = communicate_until_exit(
+                proc, "", max(1, int(gate.timeout_seconds)), _GATE_OUTPUT_TAIL_CHARS)
+        combined = stdout + (("\n" + stderr) if stderr else "")
         return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
     except subprocess.TimeoutExpired as exc:
         out = "".join(c if isinstance(c, str) else c.decode("utf-8", "replace") for c in (exc.stdout, exc.stderr) if c)

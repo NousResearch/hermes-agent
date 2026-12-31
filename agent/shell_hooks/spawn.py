@@ -115,14 +115,8 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     if on_spawn is not None:
         on_spawn(proc)
     try:
-        stdout, stderr, stdout_cut = _communicate_until_exit(proc, stdin_json, spec.timeout, output_limit)
-    except BaseException as exc:
-        # BaseException: the hook leads its own process group, so Ctrl+C's SIGINT never reaches it — only we can.
-        kill_process_tree(proc)  # the whole tree — forked helpers holding the pipes would stall the drain
-        with suppress(Exception):  # the readers drain on their own: only wait for the exit
-            proc.wait(timeout=1)
-        if not isinstance(exc, Exception):
-            raise
+        stdout, stderr, stdout_cut = communicate_until_exit(proc, stdin_json, spec.timeout, output_limit)
+    except Exception as exc:  # health: allow BLE001 -- every failed wait becomes the run's error result
         if not isinstance(exc, subprocess.TimeoutExpired):  # a pipe that could not be read
             return failed(str(exc))
         result.update(timed_out=True, elapsed_seconds=round(time.monotonic() - t0, 3))
@@ -130,6 +124,21 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     result.update(returncode=proc.returncode, stdout=stdout, stderr=stderr, stdout_cut=stdout_cut,
                   elapsed_seconds=round(time.monotonic() - t0, 3))
     return result
+
+
+def communicate_until_exit(proc: subprocess.Popen, stdin_text: str, timeout: float,
+                           limit: Optional[int]) -> tuple[str, str, bool]:
+    """``_communicate_until_exit``, ending *proc*'s whole tree when it raises (``TimeoutExpired`` carries the
+    output so far). Shared by shell hooks, ``/goal`` gates and ``hermes verify``. A command that finished
+    keeps what it left running, as in the terminal tool: a started daemon may be the point of it."""
+    try:
+        return _communicate_until_exit(proc, stdin_text, timeout, limit)
+    except BaseException:
+        # BaseException: a child leading its own process group never gets Ctrl+C's SIGINT — only we can end it.
+        kill_process_tree(proc)  # the whole tree — forked helpers holding the pipes would stall the drain
+        with suppress(Exception):  # the readers drain on their own: only wait for the exit
+            proc.wait(timeout=1)
+        raise
 
 
 def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: float,
@@ -141,7 +150,7 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
     its own end. Raises ``TimeoutExpired`` like ``communicate``; the caller kills the tree. Reads raw
     bytes as they arrive (a text ``read(n)`` waits for n characters, so a short last message would still
     sit in it when a helper keeps the pipe open)."""
-    output = {"stdout": bytearray(), "stderr": bytearray()}
+    output = {name: bytearray() for name in ("stdout", "stderr") if getattr(proc, name) is not None}
     cut: set[str] = set()
     failures: list[str] = []
     stop = threading.Event()
@@ -185,14 +194,19 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
                 keep(name, chunk)
                 after_stop += len(chunk) if stop.is_set() else 0
         except (OSError, ValueError) as exc:  # a lost answer must not read as an empty, successful one
-            failures.append(f"could not read hook {name}: {exc}")
+            failures.append(f"could not read {name}: {exc}")
         finally:
             if waiter is not None:
                 waiter.close()
             with suppress(OSError, ValueError):
                 pipe.close()
 
+    def text(name: str) -> str:
+        kept = bytes(output.get(name, b"")).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        return kept if limit is None else kept[-limit:]
+
     readers = [spawn_context_thread(drain, name=f"shell-hook-{n}", args=(n,)) for n in output]
+    timed_out: Optional[subprocess.TimeoutExpired] = None
     for thread in (spawn_context_thread(feed, name="shell-hook-stdin"), *readers):
         thread.start()
     try:
@@ -200,13 +214,15 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
         grace_ends = time.monotonic() + _PIPE_DRAIN_GRACE_SECONDS  # one budget for both readers
         for reader in readers:
             reader.join(timeout=max(0.0, grace_ends - time.monotonic()))
+    except subprocess.TimeoutExpired as exc:
+        timed_out = exc
     finally:
         stop.set()  # on a timeout or Ctrl+C too, or a helper's pipes would pile up blocked readers
     if not IS_WINDOWS:
         for reader in readers:
             reader.join()  # bounded: see ``after_stop``
+    if timed_out is not None:
+        raise subprocess.TimeoutExpired(timed_out.cmd, timed_out.timeout, text("stdout"), text("stderr"))
     if failures:
         raise OSError(failures[0])
-    out, err = (bytes(output[n]).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-                for n in ("stdout", "stderr"))
-    return (out, err, "stdout" in cut) if limit is None else (out[-limit:], err[-limit:], False)
+    return text("stdout"), text("stderr"), "stdout" in cut

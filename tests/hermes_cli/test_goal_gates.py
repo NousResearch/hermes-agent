@@ -72,6 +72,47 @@ def test_run_gate_timeout():
     assert "timed out" in out
 
 
+def _gate_leaving_a_server(tmp_path, ending, timeout):
+    """Run a gate that starts a server holding its output pipes; returns ``(verdict, server process or None)``.
+    The subshell exits at once, so the server is no longer a descendant of the gate's own shell."""
+    import psutil
+
+    pid_file = tmp_path / "pid"
+    verdict = run_gate(GoalGate(command=f"(sleep 300 & echo $! > '{pid_file}'); echo last words; {ending}",
+                                timeout_seconds=timeout))
+    try:
+        return verdict, psutil.Process(int(pid_file.read_text()))
+    except psutil.NoSuchProcess:
+        return verdict, None
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # cleanup-kills a server reparented to init
+@pytest.mark.parametrize("code", [0, 3])
+def test_run_gate_verdict_is_the_commands_exit_not_what_it_left_running(tmp_path, code):
+    """Waiting for the server's pipes reported a passing check as timed out. The server itself stays: it
+    may be a build daemon the user wants to keep."""
+    (passed, got, out), server = _gate_leaving_a_server(tmp_path, f"exit {code}", 60)
+    assert server is not None
+    server.kill()
+    assert (passed, got) == (code == 0, code)
+    assert out == "last words\n"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # the server it must kill was reparented to init
+def test_run_gate_timeout_ends_everything_the_gate_started(tmp_path):
+    (passed, code, out), server = _gate_leaving_a_server(tmp_path, "sleep 300", 2)
+    if server is not None:
+        try:
+            server.wait(timeout=10)  # killed, and reaped by init
+        finally:
+            if server.is_running():
+                server.kill()
+    assert (passed, code) == (False, -1)
+    assert "last words" in out and "timed out" in out
+
+
 def test_run_gate_keeps_diagnostics_when_a_byte_will_not_decode(tmp_path):
     """A gate's output tail must survive bytes the decoder rejects.
 

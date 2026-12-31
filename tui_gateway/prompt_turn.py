@@ -974,10 +974,12 @@ def _invoke_agent(
     sid: str, session: dict, st: _TurnRun, prompt: Any, run_message: Any, streamer,
     images: list[str], display_kind: str | None, display_metadata: dict | None,
     turn_author: dict | None = None, text: Any = None, persist_run_message: Any = None,
-    wire_turn_id: str | None = None) -> None:
+    wire_turn_id: str | None = None, typed: bool = False) -> None:
     """Wire the streaming callbacks and run the conversation into ``st.result``.
-    ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
+    ``text`` is the turn's raw submit, matched against the row staged by prompt.submit.
+    ``typed``: a person's own words are in it (a goal, loop or wake turn has none)."""
     agent = st.agent
+    agent._typed_turn_pending = typed  # the mark the classic CLI sets too (agent/claude_plan_wait.py)
     st.compression_count = _compression_count(agent)
     # Bot Chat mirrors gateway.stream_consumer: deltas are withheld while the reply could still
     # be a bare silence marker ("NO"->"NO_REPLY") or its last line a closing one
@@ -1506,7 +1508,7 @@ def _run_prompt_submit(
                 _invoke_agent(
                     sid, session, st, prompt, run_message, streamer, images, display_kind,
                     display_metadata, turn_author, text, persist_run_message=persist_run_message,
-                    wire_turn_id=segments.turn_id)
+                    wire_turn_id=segments.turn_id, typed=bool(goal_reply))
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)

@@ -118,31 +118,36 @@ def test_first_spent_window_429_rotates_instead_of_waiting(pool, claim, rotates_
 
 
 def _refused_turn(monkeypatch, error, *, platform="tui", key="cc-fixture", url="https://api.anthropic.com",
-                  side_agent=False, display_kind=None):
-    """Exercise the turn loop with no spare credential. Record waits instead of sleeping through them."""
+                  side_agent=False, display_kind=None, sent_by="host"):
+    """Exercise the turn loop with no spare credential. Record waits instead of sleeping through them.
+    ``sent_by``: who marked the turn as typed, an in-process host or the gateway's client label (None: nobody)."""
+    from gateway.session_surface import surface_turn_scope
     from run_agent import AIAgent
 
     agent = AIAgent(model=OPUS, provider="anthropic", base_url=url, api_key=key, platform=platform,
                     api_mode="anthropic_messages", quiet_mode=True, skip_context_files=True, skip_memory=True,
                     side_agent=side_agent)
     agent._api_max_retries = 2
+    agent._typed_turn_pending = sent_by == "host"
+    surface = {"surface": "cli", **({"client": {"name": "hermes-cli", "kind": "cli"}} if sent_by == "client" else {})}
     send = MagicMock(side_effect=error)
     monkeypatch.setattr(agent, "_interruptible_streaming_api_call", send)
     monkeypatch.setattr(agent, "_interruptible_api_call", send)
     waits = []
     monkeypatch.setattr("agent.turn_api_error.interruptible_backoff_sleep",
                         lambda agent, wait, *args, **kwargs: waits.append(wait))
-    return agent.run_conversation("hello", persist_user_display_kind=display_kind), send.call_count, waits
+    with surface_turn_scope(surface):
+        return agent.run_conversation("hello", persist_user_display_kind=display_kind), send.call_count, waits
 
 
-@pytest.mark.parametrize("claim,retry_after,minutes", [
-    (None, 600, 10),  # Claude can omit the unified headers (#147070).
-    ("seven_day_opus", 900, 15),
-    ("five_hour", 2, 15),  # The account window, not the shorter request timer, governs both notices.
+@pytest.mark.parametrize("claim,retry_after,minutes,sent_by", [
+    (None, 600, 10, "client"),  # Claude can omit the unified headers (#147070).
+    ("seven_day_opus", 900, 15, "host"),
+    ("five_hour", 2, 15, "client"),  # The account window, not the shorter request timer, governs both notices.
 ])
-def test_long_claude_limit_releases_the_attended_turn(monkeypatch, claim, retry_after, minutes):
+def test_long_claude_limit_releases_the_attended_turn(monkeypatch, claim, retry_after, minutes, sent_by):
     now = time.time()
-    result, calls, waits = _refused_turn(monkeypatch, _plan_429(claim, now + 900, retry_after))
+    result, calls, waits = _refused_turn(monkeypatch, _plan_429(claim, now + 900, retry_after), sent_by=sent_by)
     assert (calls, waits) == (1, [])
     assert result["failed"] and result["failure_reason"] == "rate_limit"
     assert abs(result["failure_resets_at"] - (now + minutes * 60)) < 60
@@ -150,7 +155,8 @@ def test_long_claude_limit_releases_the_attended_turn(monkeypatch, claim, retry_
     assert "/model" in result["final_response"] and "/retry" in result["final_response"]
 
 
-@pytest.mark.parametrize("case", ["short", "open", "unattended", "kanban", "goal-round", "bg-task", "key", "proxy", "prefer-wait"])
+@pytest.mark.parametrize("case", ["short", "open", "unattended", "kanban", "goal-round", "unmarked", "bg-task", "key",
+                                  "proxy", "prefer-wait"])
 def test_claude_limit_keeps_ordinary_retries(monkeypatch, case):
     delay = 60 if case == "short" else 600
     error = _plan_429(None, time.time() + 900, delay)
@@ -162,6 +168,7 @@ def test_claude_limit_keeps_ordinary_retries(monkeypatch, case):
         monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"fallback": {"min_switch_reset_seconds": 900}})
     options = {"unattended": {"platform": "cron"}, "bg-task": {"side_agent": True},
                "goal-round": {"display_kind": "internal_notification"}, "key": {"key": "console-fixture"},
+               "unmarked": {"platform": "cli", "sent_by": None},  # the classic CLI's own /loop and /goal prompts
                "proxy": {"url": "https://proxy.example.com"}}
     _, calls, waits = _refused_turn(monkeypatch, error, **options.get(case, {}))
     assert (calls, waits) == (2, [delay])

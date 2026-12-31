@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -469,8 +470,9 @@ class TestGatewayRuntimeStatus:
         home = Path("/opt/data/profiles/coder with space")
         assert status._command_line_belongs_to_profile(
             'hermes_home="/opt/data/profiles/coder with space" hermes gateway run', home)
-        # /proc and psutil hand argv back space-joined, so an unquoted value with a space is cut at
-        # the space by the token parser; the whole-home literal match must still claim it.
+        # The ps fallback hands argv back space-joined, so an unquoted value with a space is cut at
+        # the space by the token parser; the whole-home literal match must still claim it. (The
+        # /proc and psutil readers whole-token-quote spaced elements instead -- covered below.)
         assert status._command_line_belongs_to_profile(
             "HERMES_HOME=/opt/data/profiles/coder with space hermes gateway run", home)
         assert status._command_line_belongs_to_profile(
@@ -481,6 +483,49 @@ class TestGatewayRuntimeStatus:
         assert status._command_line_belongs_to_profile("HERMES_HOME=/fixture/profiles/ops/ hermes gateway run", home)
         assert status._command_line_belongs_to_profile("HERMES_HOME=/opt/hermes-data/ hermes gateway run", Path("/opt/hermes-data"))
         assert not status._command_line_belongs_to_profile("FOO=hermes_home=/fixture/profiles/ops hermes gateway run", home)
+
+    def test_quoted_hermes_home_assignment_still_claims_profile(self):
+        """list2cmdline argv readers wrap spaced elements in quotes as whole tokens
+        (``"HERMES_HOME=<value with spaces>"``), so the matcher must read the value from inside
+        the quotes; siblings are still rejected and a conflicting quoted assignment still
+        disqualifies a default home."""
+        argv = [
+            "/usr/bin/python3",
+            "-m",
+            "hermes_cli.main",
+            "gateway",
+            "run",
+            "HERMES_HOME=/opt/Hermes Agent/profiles/ops",
+        ]
+        cmd = subprocess.list2cmdline(argv)
+        assert '"HERMES_HOME=/opt/Hermes Agent/profiles/ops"' in cmd
+        assert status._command_line_belongs_to_profile(cmd, Path("/opt/Hermes Agent/profiles/ops")) is True
+
+        normalized = cmd.lower().replace("\\", "/")
+        assert status.hermes_home_assignments(normalized) == ["/opt/hermes agent/profiles/ops"]
+        assert status.command_line_names_hermes_home(normalized, "/opt/hermes agent/profiles/ops") is True
+
+        # Sibling profile home is not claimed by the same command line.
+        assert status._command_line_belongs_to_profile(cmd, Path("/opt/Hermes Agent/profiles/ops2")) is False
+
+        # A conflicting quoted HERMES_HOME= disqualifies a default (root) home -- it is a real
+        # assignment naming another home, not an absent one.
+        assert status._command_line_belongs_to_profile(cmd, Path("/root/.hermes")) is False
+
+        # Windows spelling with spaces stays inside one quoted element; assert on the lowercased,
+        # slash-normalized reader output (Path with backslashes has no ``profiles`` parent on POSIX).
+        win_cmd = subprocess.list2cmdline(
+            ["hermes", "gateway", "run", r"HERMES_HOME=D:\Program Files\Hermes\profiles\ops"]
+        )
+        win_normalized = win_cmd.lower().replace("\\", "/")
+        assert status.hermes_home_assignments(win_normalized) == ["d:/program files/hermes/profiles/ops"]
+        assert status.command_line_names_hermes_home(win_normalized, "d:/program files/hermes/profiles/ops") is True
+
+        # Space-free elements are left unquoted by list2cmdline -- no regression.
+        plain = subprocess.list2cmdline(
+            ["hermes", "gateway", "run", "HERMES_HOME=/opt/hermes/profiles/ops"]
+        )
+        assert status._command_line_belongs_to_profile(plain, Path("/opt/hermes/profiles/ops")) is True
 
 
     def test_write_runtime_status_explicit_none_clears_stale_fields(self, tmp_path, monkeypatch):

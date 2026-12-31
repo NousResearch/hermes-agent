@@ -93,7 +93,11 @@ export function githubEditorTheme(dark: boolean): Extension {
           backgroundColor: dark ? 'rgba(56,139,253,0.25)' : 'rgba(84,174,255,0.28)'
         },
         '.cm-content': { caretColor: p.fg },
-        '.cm-cursor, .cm-dropCursor': { borderLeftColor: p.fg }
+        '.cm-cursor, .cm-dropCursor': { borderLeftColor: p.fg },
+        '.cm-searchMatch': { backgroundColor: dark ? 'rgba(242,204,96,0.25)' : 'rgba(255,223,93,0.5)' },
+        '.cm-searchMatch.cm-searchMatch-selected': {
+          backgroundColor: dark ? 'rgba(255,140,50,0.55)' : 'rgba(255,140,50,0.45)'
+        }
       },
       { dark }
     ),

@@ -71,6 +71,10 @@ export const jaOverrides = {
     actions: {
       'editor.save': 'ファイルを保存',
       'editor.comment': '行のコメントを切り替え',
+      'editor.find': 'ファイル内を検索',
+      'editor.replace': 'ファイル内を置換',
+      'editor.goToLine': '行へ移動',
+      'editor.selectNext': '次の出現箇所を選択',
       'editor.indent': 'インデントを増やす',
       'editor.outdent': 'インデントを減らす',
       'editor.moveLine': '行を上 / 下へ移動',
@@ -85,6 +89,20 @@ export const jaOverrides = {
       'composer.voice': '音声会話を開始 / 停止',
       'composer.dictate': '音声入力を開始 / 停止'
     }
+  },
+  findInPage: {
+    next: '次の一致',
+    previous: '前の一致',
+    find: '検索',
+    replaceWith: '置換後の文字列',
+    replaceAll: 'すべて置換',
+    toggleReplace: '置換の表示を切り替え',
+    matchCase: '大文字と小文字を区別',
+    wholeWord: '単語単位',
+    regularExpression: '正規表現',
+    invalid: '無効',
+    goToLine: '行へ移動（120 または 120:8）',
+    replacedMatches: '置換した一致: $'
   },
   gatewayGroupOpen: {
     opening: 'グループチャットを開いています…',

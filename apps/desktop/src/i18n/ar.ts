@@ -40,6 +40,20 @@ export const arOverrides = {
     labels: 'التصنيفات'
   },
   simplifiedAgents: simplifiedAgentsCopy['ar'],
+  findInPage: {
+    next: 'المطابقة التالية',
+    previous: 'المطابقة السابقة',
+    find: 'بحث',
+    replaceWith: 'استبدال بـ',
+    replaceAll: 'استبدال الكل',
+    toggleReplace: 'إظهار الاستبدال أو إخفاؤه',
+    matchCase: 'مطابقة حالة الأحرف',
+    wholeWord: 'كلمة كاملة',
+    regularExpression: 'تعبير نمطي',
+    invalid: 'غير صالح',
+    goToLine: 'الانتقال إلى السطر (120 أو 120:8)',
+    replacedMatches: 'المطابقات المستبدلة: $'
+  },
   gatewayGroupOpen: {
     opening: 'جارٍ فتح محادثة المجموعة…',
     lookupFailed: "تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.",

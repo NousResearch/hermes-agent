@@ -750,6 +750,10 @@ export const en: Translations = {
       'composer.cancel': 'Close popover · cancel run',
       'editor.save': 'Save file',
       'editor.comment': 'Comment or uncomment lines',
+      'editor.find': 'Find in file',
+      'editor.replace': 'Replace in file',
+      'editor.goToLine': 'Go to line',
+      'editor.selectNext': 'Select the next occurrence',
       'editor.indent': 'Indent lines',
       'editor.outdent': 'Outdent lines',
       'editor.moveLine': 'Move line up / down',
@@ -762,7 +766,17 @@ export const en: Translations = {
 
   findInPage: {
     next: 'Next match',
-    previous: 'Previous match'
+    previous: 'Previous match',
+    find: 'Find',
+    replaceWith: 'Replace with',
+    replaceAll: 'Replace all',
+    toggleReplace: 'Show or hide replace',
+    matchCase: 'Match case',
+    wholeWord: 'Whole word',
+    regularExpression: 'Regular expression',
+    invalid: 'Invalid',
+    goToLine: 'Go to line (120 or 120:8)',
+    replacedMatches: 'Matches replaced: $'
   },
 
   language: {

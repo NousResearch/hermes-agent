@@ -205,6 +205,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   bug: 'bug',
   build: 'tools',
   calendar: 'calendar',
+  'case-sensitive': KEEP_CLASSIC, // editor find "match case"; the set has no Aa glyph
   check: 'check',
   'check-all': 'check-double',
   checklist: 'checkbox-on',
@@ -424,6 +425,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   vscode: KEEP_CLASSIC, // brand mark
   warning: 'warning-diamond',
   watch: 'date-time', // rail "Routines" (1040:17988)
+  'whole-word': KEEP_CLASSIC, // editor find "whole word"; no underlined-word glyph in the set
   window: 'window-frame',
   worktree: 'git-branch',
   x: 'close',

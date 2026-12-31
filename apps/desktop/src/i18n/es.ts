@@ -787,6 +787,10 @@ export const esOverrides = {
       'composer.cancel': 'Cerrar popover · cancelar ejecución',
       'editor.save': 'Guardar archivo',
       'editor.comment': 'Comentar o descomentar líneas',
+      'editor.find': 'Buscar en el archivo',
+      'editor.replace': 'Reemplazar en el archivo',
+      'editor.goToLine': 'Ir a la línea',
+      'editor.selectNext': 'Seleccionar la siguiente aparición',
       'editor.indent': 'Aumentar sangría',
       'editor.outdent': 'Reducir sangría',
       'editor.moveLine': 'Mover línea arriba / abajo',
@@ -798,7 +802,17 @@ export const esOverrides = {
   },
   findInPage: {
     next: 'Siguiente coincidencia',
-    previous: 'Coincidencia anterior'
+    previous: 'Coincidencia anterior',
+    find: 'Buscar',
+    replaceWith: 'Reemplazar por',
+    replaceAll: 'Reemplazar todo',
+    toggleReplace: 'Mostrar u ocultar reemplazo',
+    matchCase: 'Distinguir mayúsculas y minúsculas',
+    wholeWord: 'Palabra completa',
+    regularExpression: 'Expresión regular',
+    invalid: 'No válida',
+    goToLine: 'Ir a la línea (120 o 120:8)',
+    replacedMatches: 'Coincidencias reemplazadas: $'
   },
   language: {
     label: 'Idioma',

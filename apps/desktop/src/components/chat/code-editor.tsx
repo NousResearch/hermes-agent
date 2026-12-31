@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
 import { applyText } from './code-editor-apply-text'
+import { useCodeEditorSearch } from './code-editor-find-panel'
 import { fileIndentation } from './code-editor-indentation'
 import { loadEditorLanguage } from './code-editor-language'
 import { keepLineEndings } from './code-editor-line-endings'
@@ -177,7 +178,8 @@ const FRAMED_THEME = EditorView.theme({
 })
 
 // A deliberately small CodeMirror 6 surface for *spot edits* — not an IDE: line
-// numbers, history, selection, bracket matching, syntax highlighting. No fold
+// numbers, history, selection, bracket matching, syntax highlighting, and find /
+// replace on request (code-editor-find-panel.tsx). No fold
 // gutter, autocomplete, or active-line chrome, so it reads like the preview it
 // replaces. It owns its own buffer; the parent tracks dirty via `onChange` and
 // resets by remounting. ⌘/Ctrl+S and ⌘/Ctrl+Enter save (a host can tell them
@@ -220,6 +222,8 @@ export function CodeEditor({
   const onSaveRef = useRef(onSave)
   const onSaveAndCloseRef = useRef(onSaveAndClose)
   const formatJsonRef = useRef(formatJson)
+  const filePathRef = useRef(filePath)
+  const search = useCodeEditorSearch(viewRef, disabled)
   onCancelRef.current = onCancel
   onChangeRef.current = onChange
   onCursorChangeRef.current = onCursorChange
@@ -228,6 +232,7 @@ export function CodeEditor({
   onSaveRef.current = onSave
   onSaveAndCloseRef.current = onSaveAndClose
   formatJsonRef.current = formatJson
+  filePathRef.current = filePath
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -281,6 +286,8 @@ export function CodeEditor({
         indentOnInput(),
         fileIndentation(filePath, initialValue),
         bracketMatching(),
+        search.extension(),
+        EditorView.contentAttributes.of(() => ({ 'aria-label': filePathRef.current.split(/[\\/]/).pop() ?? '' })),
         keymap.of([
           // Ahead of the default keymap, whose own Mod-Enter inserts a blank line and would win.
           { key: 'Mod-Enter', run: saveAndClose },
@@ -426,7 +433,11 @@ export function CodeEditor({
   }, [disabled])
 
   if (!framed) {
-    return <div className={cn('h-full min-h-0 overflow-hidden', className)} ref={hostRef} />
+    return (
+      <div className={cn('h-full min-h-0 overflow-hidden', className)} ref={hostRef}>
+        {search.panel}
+      </div>
+    )
   }
 
   // Border on the shell only — inner body matches preview-file / DetailPane:
@@ -442,7 +453,9 @@ export function CodeEditor({
           DOM entirely, so its `.cm-content { padding: 0 }` can't fight it. This
           is why every prior attempt (Tailwind on .cm-content, scroller padding)
           lost: they targeted CM-owned nodes. This div isn't one. */}
-      <div className="min-h-0 flex-1 overflow-hidden p-2" ref={hostRef} />
+      <div className="min-h-0 flex-1 overflow-hidden p-2" ref={hostRef}>
+        {search.panel}
+      </div>
     </div>
   )
 }

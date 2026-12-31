@@ -74,7 +74,7 @@ describe('canonicalizeCombo', () => {
 describe('codeEditorClaimsCombo', () => {
   it('reserves Mod-/ for a focused CodeMirror file editor', () => {
     const editor = document.createElement('div')
-    editor.className = 'cm-editor'
+    editor.dataset.codeEditor = ''
     const content = document.createElement('div')
     editor.append(content)
     document.body.append(editor)

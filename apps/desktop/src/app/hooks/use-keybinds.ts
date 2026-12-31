@@ -625,6 +625,24 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // it before the renderer sees the keydown (#81727). Run the registered
     // action, so the IPC path and the chord share one Settings-aware handler.
     return window.hermesDesktop?.onOpenFindBarRequested?.(() => {
+      const focused = document.activeElement
+
+      // A file editor finds in its own file: hand it the key it never received.
+      if (focused && codeEditorClaimsCombo(focused, 'mod+f')) {
+        focused.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            code: 'KeyF',
+            ctrlKey: !IS_MAC,
+            key: 'f',
+            metaKey: IS_MAC
+          })
+        )
+
+        return
+      }
+
       handlersRef.current['view.findInPage']?.()
     })
   }, [])

@@ -784,6 +784,10 @@ export const frOverrides = {
       'composer.cancel': "Fermer le popover · annuler l'exécution",
       'editor.save': 'Enregistrer le fichier',
       'editor.comment': 'Commenter ou décommenter les lignes',
+      'editor.find': 'Rechercher dans le fichier',
+      'editor.replace': 'Remplacer dans le fichier',
+      'editor.goToLine': 'Aller à la ligne',
+      'editor.selectNext': 'Sélectionner l’occurrence suivante',
       'editor.indent': 'Augmenter le retrait',
       'editor.outdent': 'Diminuer le retrait',
       'editor.moveLine': 'Déplacer la ligne vers le haut / bas',
@@ -795,7 +799,17 @@ export const frOverrides = {
   },
   findInPage: {
     next: 'Correspondance suivante',
-    previous: 'Correspondance précédente'
+    previous: 'Correspondance précédente',
+    find: 'Rechercher',
+    replaceWith: 'Remplacer par',
+    replaceAll: 'Tout remplacer',
+    toggleReplace: 'Afficher ou masquer le remplacement',
+    matchCase: 'Respecter la casse',
+    wholeWord: 'Mot entier',
+    regularExpression: 'Expression régulière',
+    invalid: 'Non valide',
+    goToLine: 'Aller à la ligne (120 ou 120:8)',
+    replacedMatches: 'Correspondances remplacées : $'
   },
   language: {
     label: 'Langue',

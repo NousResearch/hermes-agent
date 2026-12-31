@@ -436,6 +436,10 @@ export const ruOverrides = {
       'composer.cancel': 'Закрыть поповер · отменить запуск',
       'editor.save': 'Сохранить файл',
       'editor.comment': 'Закомментировать / раскомментировать строки',
+      'editor.find': 'Найти в файле',
+      'editor.replace': 'Заменить в файле',
+      'editor.goToLine': 'Перейти к строке',
+      'editor.selectNext': 'Выделить следующее вхождение',
       'editor.indent': 'Увеличить отступ',
       'editor.outdent': 'Уменьшить отступ',
       'editor.moveLine': 'Переместить строку вверх / вниз',
@@ -447,7 +451,17 @@ export const ruOverrides = {
   },
   findInPage: {
     next: 'Следующее вхождение',
-    previous: 'Предыдущее вхождение'
+    previous: 'Предыдущее вхождение',
+    find: 'Найти',
+    replaceWith: 'Заменить на',
+    replaceAll: 'Заменить все',
+    toggleReplace: 'Показать или скрыть замену',
+    matchCase: 'Учитывать регистр',
+    wholeWord: 'Слово целиком',
+    regularExpression: 'Регулярное выражение',
+    invalid: 'Ошибка',
+    goToLine: 'Перейти к строке (120 или 120:8)',
+    replacedMatches: 'Заменено вхождений: $'
   },
 
   language: {

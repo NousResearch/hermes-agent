@@ -333,12 +333,24 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   )
 }
 
-// Chords a focused CodeMirror editor keeps from the app-wide listener, which runs first. A chord
-// the editor then has no use for (a comment in a plain .txt) does nothing: it is not handed back.
-const CODE_EDITOR_COMBOS = new Set(['mod+/'])
+/** Replace: ⌘H hides the app on macOS. */
+export const EDITOR_REPLACE_COMBO = IS_MAC ? 'mod+alt+f' : 'mod+h'
 
+const CODE_EDITOR_COMBOS = new Set(['alt+g', 'f3', 'mod+/', 'mod+d', 'mod+f', 'shift+f3', EDITOR_REPLACE_COMBO])
+
+/** Combos a file editor owns only while this panel of its own is open: ⌘G is Review otherwise. */
+const CODE_EDITOR_PANEL_COMBOS: ReadonlyMap<string, string> = new Map([
+  ['escape', '[data-code-editor-panel]'],
+  ['mod+g', '[data-code-editor-panel="find"]'],
+  ['mod+shift+g', '[data-code-editor-panel="find"]']
+])
+
+/** True when `target` sits in a file editor that answers `combo` itself (code-editor-find-panel.tsx). */
 export function codeEditorClaimsCombo(target: EventTarget | null, combo: string): boolean {
-  return CODE_EDITOR_COMBOS.has(combo) && target instanceof Element && target.closest('.cm-editor') != null
+  const editor = target instanceof Element ? target.closest('[data-code-editor]') : null
+  const panel = CODE_EDITOR_PANEL_COMBOS.get(combo)
+
+  return editor !== null && (CODE_EDITOR_COMBOS.has(combo) || (panel !== undefined && editor.querySelector(panel) !== null))
 }
 
 /** `combo` spelled with the character it types, as CodeMirror reads it. Several layouts type "/"

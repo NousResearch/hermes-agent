@@ -146,6 +146,24 @@ describe('main-process Ctrl+F IPC', () => {
     expect($findInPage.get().active).toBe(false)
   })
 
+  it('hands the key to a focused file editor instead of opening the bar too', () => {
+    const { fireIpc, unmount } = mountWithIpc('/')
+    const editor = window.document.createElement('div')
+    editor.setAttribute('data-code-editor', '')
+    const text = window.document.createElement('textarea')
+    editor.append(text)
+    window.document.body.append(editor)
+    const onKeyDown = vi.fn()
+    text.addEventListener('keydown', onKeyDown)
+
+    text.focus()
+    fireIpc()
+    unmount()
+
+    expect(onKeyDown).toHaveBeenCalledOnce()
+    expect($findInPage.get().active).toBe(false)
+  })
+
   it('opens the settings palette on a Settings page without page search', () => {
     const { fireIpc, unmount } = mountWithIpc('/settings?tab=billing')
 

@@ -10,6 +10,10 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+# How much longer than the default window a request may wait while bytes keep arriving but no output
+# does (180s -> 12 min). A limit the user set is never stretched.
+KEEPALIVE_PATIENCE_FACTOR = 4.0
+
 
 def watch_raw_bytes(raw_stream: Any, on_bytes: Callable[[], None]) -> None:
     """Call ``on_bytes`` for every raw chunk the stream's httpx response reads.

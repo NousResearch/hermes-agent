@@ -16,6 +16,8 @@ from pathlib import Path
 
 import subprocess
 
+import pytest
+
 from tests.docker.conftest import (
     docker_exec,
     docker_exec_sh,
@@ -23,6 +25,7 @@ from tests.docker.conftest import (
     start_container,
     wait_for_container_ready,
 )
+from tests.waiting import wait_until
 
 
 # The files the stage2 hook should repair (mirrors the allowlist in
@@ -113,6 +116,88 @@ def test_root_written_uv_cache_repaired_on_boot(
     r = docker_exec_sh(container_name, "touch /opt/data/cache/uv/.tmp-probe /opt/data/cache/uv/wheels-v5/x "
                        "&& : >> /opt/data/cache/uv/.lock", timeout=10)
     assert r.returncode == 0, f"hermes cannot write the uv cache after a reboot: {r.stderr}"
+
+
+# One finished package in each PM tree: an unpacked wheel in uv's cache, a package in an environment.
+_PACKAGES = ("/opt/data/cache/uv/archive-v0/probe",
+             "/opt/data/installs/probe/environments/g/venv/lib/python3/site-packages/probe")
+_NESTED = tuple(f"{package}/sub/mod.py" for package in _PACKAGES)
+
+
+def _root_sh(container_name: str, command: str) -> None:
+    r = docker_exec_sh(container_name, command, user="root", timeout=10)
+    assert r.returncode == 0, r.stderr
+
+
+def _plant_packages(container_name: str) -> None:
+    """Both packages, owned hermes:hermes from the top of their trees down."""
+    for package in _PACKAGES:
+        r = docker_exec_sh(container_name, f"mkdir -p {package}/sub && touch {package}/sub/mod.py", timeout=10)
+        assert r.returncode == 0, r.stderr
+    assert _owners(container_name, *_PACKAGES, *_NESTED) == ["hermes:hermes"] * 4
+
+
+def _owners(container_name: str, *paths: str) -> list[str]:
+    return docker_exec_sh(container_name, f"stat -c %U:%G {' '.join(paths)}", timeout=10).stdout.split()
+
+
+def _wait_for_hermes_owner(container_name: str, *paths: str) -> None:
+    wait_until(lambda: _owners(container_name, *paths) == ["hermes:hermes"] * len(paths),
+               timeout=60, interval=0.25, what=f"hermes to own {', '.join(paths)}")
+
+
+@pytest.mark.parametrize("owner", ["root:root", "hermes:root", "root:hermes"], ids=["root", "group", "user"])
+def test_misowned_file_inside_a_hermes_owned_package_repaired(
+    built_image: str, container_name: str, owner: str,
+) -> None:
+    """The package directory's own owner is no proof for its contents: a nested file with another
+    user or group is re-owned too, and a link among them is re-owned itself, never its target."""
+    start_container(built_image, container_name)
+    _plant_packages(container_name)
+    links = [f"{package}/sub/link" for package in _PACKAGES]
+    _root_sh(container_name, "touch /opt/data/host.txt && " + " && ".join(
+        f"ln -s /opt/data/host.txt {link}" for link in links))
+    _root_sh(container_name, f"chown -h {owner} {' '.join([*_NESTED, *links])}")
+
+    restart_container(container_name)
+
+    _wait_for_hermes_owner(container_name, *_NESTED, *links)
+    assert _owners(container_name, "/opt/data/host.txt") == ["root:root"]
+
+
+@pytest.mark.parametrize("owner", ["root:root", "hermes:root"], ids=["root", "group"])
+def test_misowned_package_repaired_before_services_start(
+    built_image: str, container_name: str, owner: str,
+) -> None:
+    start_container(built_image, container_name)
+    _plant_packages(container_name)
+    _root_sh(container_name, f"chown -R {owner} {' '.join(_PACKAGES)}")
+
+    restart_container(container_name)
+
+    assert _owners(container_name, *_PACKAGES, *_NESTED) == ["hermes:hermes"] * 4
+
+
+def test_boot_does_not_wait_for_the_full_dependency_tree_walk(built_image: str, container_name: str) -> None:
+    """On a NAS the full walk took 58 minutes. A disk that slow is stood in for by a `find` that
+    stops when it reaches the packages' contents: the start completes, and the repair follows."""
+    start_container(built_image, container_name)
+    _plant_packages(container_name)
+    _root_sh(container_name, f"chown root:root {' '.join(_NESTED)}")
+    _root_sh(container_name, "mv /usr/bin/find /usr/bin/find.real && cat > /usr/bin/find <<'EOF'\n"
+             "#!/bin/sh\n"
+             "case \"$PWD $*\" in *-prune*) ;; */cache/uv*|*/installs*)\n"
+             "  while [ ! -e /var/tmp/disk-ready ]; do sleep 0.2; done ;;\n"
+             "esac\n"
+             "exec /usr/bin/find.real \"$@\"\n"
+             "EOF\n"
+             "chmod 755 /usr/bin/find")
+
+    restart_container(container_name)  # raises if cont-init does not finish
+
+    assert _owners(container_name, *_NESTED) == ["root:root"] * 2
+    _root_sh(container_name, "touch /var/tmp/disk-ready")
+    _wait_for_hermes_owner(container_name, *_NESTED)
 
 
 def test_non_allowlisted_host_file_not_touched(

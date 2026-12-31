@@ -318,6 +318,35 @@ tree_has_non_hermes_owner() {
     find "$target" \( ! -user hermes -o ! -group hermes \) -print -quit 2>/dev/null | grep -q .
 }
 
+# The part of a PM dependency tree a start has to wait for: everything except the inside of a
+# package directory hermes owns, i.e. an unpacked wheel in uv's cache (archive-v*/<id>) or a
+# package in an environment (site-packages/<name>). The locks, indexes and directories the
+# services write are all outside those. This is NOT the whole check: repair_pm_tree_in_background
+# covers the files it leaves out, so never call one without the other.
+pm_tree_has_non_hermes_owner() {
+    target="$1"
+    find "$target" -type d -user hermes -group hermes \
+        \( -path "$HERMES_HOME/cache/uv/archive-v*/*" -o -path "$HERMES_HOME/installs/*/site-packages/*" \) -prune \
+        -o \( ! -user hermes -o ! -group hermes \) -print -quit 2>/dev/null | grep -q .
+}
+
+# Check every file of a PM dependency tree and re-own the ones hermes does not own, without
+# holding up the start. Runs next to the uid-hermes services, so no path may be looked up again
+# after its check: the tree is entered before the walk goes to the background, -execdir runs
+# chown inside the directory find already holds open, and -h never follows a link swapped in.
+repair_pm_tree_in_background() {
+    target="$1"
+    [ "$(/usr/bin/id -u)" = 0 ] || return 0
+    if refuse_symlinked_path "ownership repair" "$target"; then
+        return 0
+    fi
+    (
+        cd "$target" || exit 0
+        nice -n 19 ionice -t -c 3 find . \( ! -user hermes -o ! -group hermes \) \
+            -execdir chown -h hermes:hermes {} + </dev/null >/dev/null 2>&1 &
+    )
+}
+
 needs_chown=false
 if [ "$(stat -c %u "$HERMES_HOME" 2>/dev/null)" != "$actual_hermes_uid" ]; then
     needs_chown=true
@@ -368,9 +397,18 @@ fi
 #                      every later uid-hermes uv build fails "Could not acquire lock"
 #   platforms/pairing  0600 root-owned approvals leave approved users unauthorized (#10270)
 #   pairing            the legacy pairing location
-# A correctly owned tree costs one read-only walk; rootless containers warn and continue.
-for sub in profiles cron installs cache/uv platforms/pairing pairing; do
+# A correctly owned tree costs one read-only walk; rootless containers warn and continue. The two
+# PM trees reach hundreds of thousands of files, and waiting for a full walk of them held a TrueNAS
+# container on hard drives here for 58 minutes on every start. Only their start-critical part is
+# checked here; the last step of this script checks every file of both in the background.
+for sub in profiles cron platforms/pairing pairing; do
     if [ -d "$HERMES_HOME/$sub" ] && tree_has_non_hermes_owner "$HERMES_HOME/$sub"; then
+        chown_hermes_tree "$HERMES_HOME/$sub"
+    fi
+done
+for sub in installs cache/uv; do
+    [ -d "$HERMES_HOME/$sub" ] || continue
+    if pm_tree_has_non_hermes_owner "$HERMES_HOME/$sub"; then
         chown_hermes_tree "$HERMES_HOME/$sub"
     fi
 done
@@ -910,5 +948,13 @@ if [ -f /etc/hermes/chromium-executable-path ]; then
         echo "[stage2] Warning: baked Chromium binary is missing (${browser_bin:-<empty>}); browser_exec cannot launch the pinned browser"
     fi
 fi
+
+# The rest of the ownership check above: every file of PM's dependency trees. Last, so it does not
+# compete for the disk with the steps the start is waiting for.
+for sub in installs cache/uv; do
+    if [ -d "$HERMES_HOME/$sub" ]; then
+        repair_pm_tree_in_background "$HERMES_HOME/$sub"
+    fi
+done
 
 echo "[stage2] Setup complete; starting user services"

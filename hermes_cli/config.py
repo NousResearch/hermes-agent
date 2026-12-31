@@ -250,7 +250,44 @@ def get_managed_update_command() -> Optional[str]:
 # "apt" is the Termux APT distribution identifier, not a generic Debian/Ubuntu signal; another
 # APT distribution needs its own method. "home-manager" is listed because the managed marker can
 # return it and a stamp must name every method this function returns.
-_SUPPORTED_INSTALL_METHODS = frozenset({"apt", "docker", "nix", "nixos", "home-manager", "git", "unknown"})
+_SUPPORTED_INSTALL_METHODS = frozenset({"apt", "docker", "homebrew", "nix", "nixos", "home-manager", "git", "unknown"})
+
+
+_HOMEBREW_FORMULAE = ("hermes", "hermes-agent")
+
+
+def _homebrew_cellar_prefix(path: Path, *, require_packaged_launcher: bool = False) -> Optional[Path]:
+    """Return the Homebrew formula prefix ``…/Cellar/<formula>/<version>`` that contains *path*.
+
+    A hermes bottle pours no ``.install_method`` stamp and writes no ``.managed`` marker, so the
+    Cellar layout is the only signal Homebrew owns the install (#180490, #101676). Only hermes's
+    own formulae count: living under another formula's tree does not make Hermes brew-managed —
+    notably a venv interpreter symlinks into ``Cellar/python@3.14/…``, which must not classify a
+    git or pip install as homebrew. A receipt (``INSTALL_RECEIPT.json``) or the formula's
+    ``libexec`` directory additionally rejects lookalike directory names.
+    ``require_packaged_launcher`` also demands the hermes launcher next to *path*: pass it when
+    probing a running interpreter, whose Cellar ancestry comes from the interpreter build rather
+    than from where Hermes is installed."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    parts = resolved.parts
+    for index, part in enumerate(parts):
+        if part != "Cellar" or index + 2 >= len(parts):
+            continue
+        formula, version = parts[index + 1], parts[index + 2]
+        if not formula or not version:
+            continue
+        if formula not in _HOMEBREW_FORMULAE and not formula.startswith("hermes-agent@"):
+            continue
+        prefix = Path(*parts[: index + 3])
+        if not (prefix / "INSTALL_RECEIPT.json").is_file() and not (prefix / "libexec").is_dir():
+            continue
+        if require_packaged_launcher and not (resolved.parent / "hermes").is_file():
+            continue
+        return prefix
+    return None
 
 
 def _install_method_stamp(path: Path) -> Optional[str]:
@@ -262,9 +299,10 @@ def _install_method_stamp(path: Path) -> Optional[str]:
 
 
 def detect_install_method(project_root: Optional[Path] = None) -> str:
-    """Detect how Hermes was installed: apt/docker/nix/nixos/home-manager/git/unknown.
+    """Detect how Hermes was installed: apt/docker/homebrew/nix/nixos/home-manager/git/unknown.
     Order: code-scoped ``<install tree>/.install_method`` stamp (authoritative) -> legacy
-    ``$HERMES_HOME/.install_method`` -> managed marker -> /nix/store path -> .git dir -> unknown.
+    ``$HERMES_HOME/.install_method`` -> managed marker -> Homebrew Cellar path -> /nix/store
+    path -> .git dir -> unknown.
     The stamp lives next to the code because HERMES_HOME is shared data: a container and a host
     install can bind-mount the same home, so a home-scoped ``docker`` stamp would make the host
     ``hermes update`` refuse to run. A legacy ``docker`` value is therefore ignored unless we are
@@ -291,6 +329,15 @@ def detect_install_method(project_root: Optional[Path] = None) -> str:
     managed = get_managed_system()
     if managed:
         return managed.lower().replace(" ", "-")
+
+    # A Homebrew bottle keeps its code under Cellar/hermes-agent/<version>/ with no stamp and no
+    # managed marker, so the Cellar path is the only signal (issue #180490; the same detection
+    # #101676 needs). The code tree can be reached through a symlink or bind-mount that hides
+    # the Cellar from `root`, so the running interpreter is probed too — but only hermes's own
+    # formula counts, never the venv's brew-built base (Cellar/python@3.14/…).
+    for probe in (root, Path(sys.executable)):
+        if _homebrew_cellar_prefix(probe) is not None:
+            return "homebrew"
 
     # Code under /nix/store/ is the hallmark of a nix-built install.
     try:
@@ -328,6 +375,7 @@ def is_nix_install_method(method: str) -> bool:
 _UPDATE_COMMAND_BY_METHOD = {
     "docker": "docker pull nousresearch/hermes-agent:latest",
     "apt": "pkg upgrade hermes-agent",  # "apt" == Termux APT by contract; uses Termux's `pkg`.
+    "homebrew": "brew upgrade hermes-agent",
 }
 
 

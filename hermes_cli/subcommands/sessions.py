@@ -69,6 +69,20 @@ def _add_fork(sessions_subparsers) -> None:
                           help="Copy through the end of turn N (1-based over the session's prompts); default: the whole transcript")
     boundary.add_argument("--through-row", type=int, metavar="ROW_ID", help="Copy through this message row id")
     fork.add_argument("--title", help="Title for the child (default: the next title in the parent's lineage)")
+    fork.add_argument("--label", help="Branch label for the new child (set after the fork; empty is not set)")
+    fork.add_argument("--summary", help="Branch summary for the new child (set after the fork; empty is not set)")
+
+
+def _add_branch_metadata(sessions_subparsers) -> None:
+    """``hermes sessions label <id> <text>`` and ``hermes sessions summary <id> <text>``: the branch metadata of a
+    session (session tree fork) through the store verbs; an empty text clears, a text over the cap is refused."""
+    for name, help_text in (
+        ("label", "Set the branch label of a session (empty clears; over the cap is refused, nothing written)"),
+        ("summary", "Set the branch summary of a session (empty clears; over the cap is refused, nothing written)"),
+    ):
+        command = sessions_subparsers.add_parser(name, help=help_text)
+        command.add_argument("session_id", help="Session ID (or unique prefix) of the session")
+        command.add_argument("text", help="The label or summary text; an empty string clears it")
 
 
 def _add_browse(sessions_subparsers) -> None:
@@ -363,6 +377,7 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
 
     _add_browse(sessions_subparsers)
     _add_fork(sessions_subparsers)
+    _add_branch_metadata(sessions_subparsers)
 
     sessions_import = sessions_subparsers.add_parser(
         "import", help="Import a Claude Code or Codex CLI session into Hermes",

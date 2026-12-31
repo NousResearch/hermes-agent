@@ -1011,6 +1011,47 @@ def _cmd_fork(args, *, persistence=None):
         print(f"Error: could not fork '{resolved_session_id}': {exc.reason}" + (f" ({exc.detail})" if exc.detail else ""))
         return 1
     print(f"Forked '{resolved_session_id}' into '{result.child_session_id}' ({result.copied_rows} messages copied).")
+    # --label / --summary land on the new child through the branch metadata verbs; a refusal keeps the child.
+    from persistence.conversation.sessions import MetadataTooLong
+    for name, write in (("label", _write_label), ("summary", _write_summary)):
+        text = getattr(args, name, None)
+        if not text:            # the help's contract: an empty value is skipped like an absent option
+            continue
+        try:
+            if not write(persistence.sessions, result.child_session_id, text):
+                print(f"Error: could not set the {name} on '{result.child_session_id}': the child was not found.")
+                return 1
+        except MetadataTooLong as exc:
+            print(f"Error: could not set the {name} on '{result.child_session_id}': {exc} The forked child stays.")
+            return 1
+    return 0
+
+
+def _write_label(repository, session_id, text):
+    return repository.set_session_label(session_id, text)
+
+
+def _write_summary(repository, session_id, text):
+    return repository.set_branch_summary(session_id, text)
+
+
+def _cmd_branch_metadata(args, name, write, *, persistence=None):
+    """``hermes sessions label <id> <text>`` / ``summary <id> <text>``: the branch metadata verbs through the real
+    command path. Exit 0 when the row changed (an empty text clears); exit 1 with the reason on an unknown session
+    or a ``MetadataTooLong`` refusal, nothing written in either case."""
+    from persistence.conversation.sessions import MetadataTooLong
+    resolved_session_id = persistence.sessions.resolve_id(args.session_id)
+    if not resolved_session_id:
+        return _not_found(args.session_id)
+    try:
+        changed = write(persistence.sessions, resolved_session_id, args.text)
+    except MetadataTooLong as exc:
+        print(f"Error: could not set the {name} of '{resolved_session_id}': {exc} Nothing written.")
+        return 1
+    if not changed:
+        print(f"Error: session '{resolved_session_id}' was not found; nothing written.")
+        return 1
+    print(f"{'Cleared' if not args.text else 'Set'} the {name} of '{resolved_session_id}'" + (f" to {args.text!r}." if args.text else "."))
     return 0
 
 
@@ -1532,6 +1573,8 @@ _PRE_DB_HANDLERS = {
 _OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned"})
 _DB_HANDLERS = {
     "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "fork": _cmd_fork,
+    "label": partial(_cmd_branch_metadata, name="label", write=_write_label),
+    "summary": partial(_cmd_branch_metadata, name="summary", write=_write_summary),
     "pinned": _cmd_pinned,
     "prune": partial(_cmd_prune_or_archive, action="prune"), "pin": partial(_cmd_pin, pinning=True),
     "archive": partial(_cmd_prune_or_archive, action="archive"), "unpin": partial(_cmd_pin, pinning=False),

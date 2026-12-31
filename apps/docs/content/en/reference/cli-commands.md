@@ -2019,6 +2019,8 @@ Subcommands:
 | `import [path] [--from claude-code\|codex]` | Import a Claude Code or Codex CLI session into Hermes. |
 | `stats` | Show session-store statistics. |
 | `rename <session-id> <title>` | Set or change a session title. |
+| `fork <id> [--after-turn N \| --through-row ID] [--title TEXT] [--label TEXT] [--summary TEXT]` | Fork a session through a completed turn into a new branch child (the parent stays open); `--label` / `--summary` set the child's branch metadata (an empty value is skipped, a text over the cap is refused with the child kept). |
+| `label <id> <text>` / `summary <id> <text>` | Set the branch label (at most 100 characters) or branch summary (at most 500) of a session; an empty text clears it, a text over the cap is refused with nothing written. |
 | `optimize` | Reclaim disk space: merge FTS5 index segments + VACUUM. Non-destructive — no session data changes. |
 | `optimize-storage` | Migrate the full-text search index to the compact v23 external-content layout; on large databases this reclaims a large fraction of `state.db`. |
 | `repair` | Repair a malformed `state.db` schema (e.g. `table messages_fts already exists`) so hidden sessions reappear; a backup is made first. |

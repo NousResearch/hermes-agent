@@ -182,6 +182,22 @@ describe('preview pop-out bridge', () => {
     }
   })
 
+  it('gives up on a chat with no page before the backend does, which would blame a missing app', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { requestPopoutPreviewAct } = await import('./preview-popout-bridge')
+      const settled = vi.fn()
+      void requestPopoutPreviewAct({ kind: 'elements' }, 'sess-none').then(settled)
+
+      // The gateway's first wait for an app is 10 seconds.
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(settled).toHaveBeenCalledWith(null)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('leaves a popped-out tab to its pop-out even when another page is live here', async () => {
     vi.useFakeTimers()
     const { $previewTabs, markBrowserTabPopped } = await import('@/store/preview')

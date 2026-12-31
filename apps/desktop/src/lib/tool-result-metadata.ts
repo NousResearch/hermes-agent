@@ -1,3 +1,5 @@
+import { parseExactJson } from '@/lib/json-precision'
+
 /** Gateway display hints are not the tool's result. Keep them off the raw
  * payload so summaries cannot overwrite evidence, including false/null/"". */
 export interface ToolResultMetadata {
@@ -41,7 +43,7 @@ export function toolResultRecord(source: ToolResultSource): Record<string, unkno
 
   if (typeof value === 'string') {
     try {
-      value = JSON.parse(value)
+      value = parseExactJson(value)
     } catch {
       value = undefined
     }

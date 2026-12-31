@@ -21,6 +21,7 @@ _PNG = bytes.fromhex(
 class _Agent:
     api_mode = "chat_completions"
     provider, model = "custom", "fake-vision"
+    base_url = ""
     ephemeral_system_prompt = None
     _compression_warning = None
     _current_turn_timestamp = 10_000.0

@@ -19,6 +19,7 @@ import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-la
 import { cn } from '@/lib/utils'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
+import { $unansweredChanges, unansweredKey } from '@/store/unanswered-changes'
 
 import { useComposerModelPillLabel } from './contrib'
 import { onComposerModelMenuRequest } from './focus'
@@ -73,7 +74,8 @@ export function ModelPill({
   const reasoningEffort = useStore(view.$reasoningEffort)
   const modelSource = useStore($currentModelSource)
   const runtimeId = useStore(view.$runtimeId)
-  const menu = usePaneGatedMenu({ keepsKeyboard: true })
+  const waiting = useStore($unansweredChanges).includes(unansweredKey('reply', runtimeId))
+  const menu = usePaneGatedMenu({ keepsKeyboard: true, shut: waiting })
   const { paneVisible, setOpen } = menu
 
   useEffect(() => {
@@ -306,6 +308,7 @@ function ModelPillLabel({
           {pillLabel ??
             formatModelPillLabel(shownModel, {
               fastMode,
+              listed: model.listedModels,
               requireCapabilities: !runtimeId,
               serviceTier,
               supportsFast: model.supportsFast,

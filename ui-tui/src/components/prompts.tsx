@@ -56,7 +56,9 @@ const APPROVAL_CARDS: Record<string, (req: ApprovalReq) => ApprovalCard> = {
       labels: { always: s.always, deny: p.deny, once: s.once, session: s.session, tell: p.tell },
       title: s.editTitle
     }
-  }
+  },
+  // One paid job: the description is what it costs; only allow / deny are offered.
+  spend: req => ({ ...APPROVAL_CARDS.schedule_edit!(req), title: messages().prompt.approval.spendTitle })
 }
 
 export const approvalCard = (req: ApprovalReq): ApprovalCard =>

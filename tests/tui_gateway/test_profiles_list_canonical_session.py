@@ -109,6 +109,36 @@ def _resume(params, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+
+def test_canonical_session_reports_shared_read_state(home):
+    """The roster's canonical_session carries the tip's read watermark so every
+    device paints the same Bot Chat dot (read elsewhere clears it; a reply that
+    landed while closed lights it)."""
+    db = _db(home)
+    _add_session(db, "forever1", title="Bot Chat", ts=1000, text="forever chat content")
+
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+    # Never tracked: legacy rule says read, and there is no watermark yet.
+    assert canonical["unread"] is False
+    assert canonical["last_read_at"] is None
+
+    db.sessions.set_read("forever1", False)
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+    assert canonical["unread"] is True
+
+    db.sessions.set_read("forever1", True)
+    read_at = db.sessions.get("forever1").last_read_at
+    # A heartbeat after the read moves recency, not the read state.
+    db.sessions.touch_activity("forever1", read_at + 60, provenance="agent.compression")
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+    assert canonical["unread"] is False
+    assert canonical["last_read_at"] == read_at
+
+    seed_messages(db, "forever1", {"role": "assistant", "content": "reply", "timestamp": read_at + 30})
+    assert _row(_profiles({}), "default")["canonical_session"]["unread"] is True
+    db.close()
+
+
 def test_canonical_session_is_the_bot_chat_row_not_latest(home):
     db = _db(home)
     _add_session(db, "forever1", title="Bot Chat", ts=1000, text="forever chat content")

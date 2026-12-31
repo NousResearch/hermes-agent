@@ -25,6 +25,7 @@ import acp_adapter.history
 import acp_adapter.model_catalog
 import acp_adapter.modes
 import acp_adapter.permissions
+import acp_adapter.prompt_dispatch
 import acp_adapter.provenance
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
@@ -35,6 +36,26 @@ logger = logging.getLogger(__name__)
 #: server's tools; a cold ``npx``/``uvx`` start on a loaded machine takes minutes, far past the 30 s
 #: default. A lost connection still ends the wait at once.
 EDITOR_MCP_RPC_TIMEOUT = 300
+
+
+def _turn_failed(terminal):
+    """The failed prompt's error, with the turn's ``error_surface`` (layer, code such as ``usage_window``
+    or ``model_not_found``, ``retryable``, ``resets_at``) in ``error.data`` beside the same
+    ``details: admitted_turn_failed``, so an editor can tell a plan limit from a crash and fail over or
+    wait without parsing the reply text. The SDK turns a JSON ``str(exc)`` into ``error.data``."""
+    import json
+    from agent.redact import redact_sensitive_text
+
+    def masked(value):  # its free-text fields can repeat a provider's words or a configured URL
+        if isinstance(value, dict):
+            return {k: masked(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [masked(v) for v in value]
+        return redact_sensitive_text(value, force=True, redact_url_credentials=True) if isinstance(value, str) else value
+
+    surface = terminal.get("error_surface")
+    data = {"details": "admitted_turn_failed", **({"error_surface": masked(surface)} if isinstance(surface, dict) else {})}
+    return GatewayClientError(json.dumps(data, default=str))
 
 
 def _slash_command(text):
@@ -162,9 +183,12 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     def on_connect(self, conn):
         self._conn = conn
-        add_observer = getattr(getattr(conn, "_conn", None), "add_observer", None)
+        connection = getattr(conn, "_conn", None)
+        add_observer = getattr(connection, "add_observer", None)
         if callable(add_observer):
             add_observer(self._observe_client_message)
+        # One malformed prompt block must not reject the whole session/prompt (#181008).
+        acp_adapter.prompt_dispatch.install_lenient_prompt_dispatch(connection)
 
     def _observe_client_message(self, event):
         """``initialize``'s raw capabilities (the SDK's typed model drops ``elicitation``)."""
@@ -1032,7 +1056,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             # Our own lost turn: the same refusal whether session.info or this completion woke us.
             raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
         if outcome == "failed":
-            raise GatewayClientError("admitted_turn_failed")
+            raise _turn_failed(terminal)
         from acp_adapter.gateway_session_meta import turn_usage
         # The turn's last ``session.usage`` precedes its ``message.complete`` on the stream.
         return PromptResponse(stop_reason="cancelled" if outcome == "cancelled" else "end_turn",
@@ -1528,7 +1552,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         try:
             if 'edit' in prompt:
                 from acp_adapter.edit_approval import EditProposal, build_acp_edit_tool_call
-                tool_call = build_acp_edit_tool_call(EditProposal(**prompt['edit']))
+                tool_call = build_acp_edit_tool_call(EditProposal(**prompt['edit']), prompt.get('edit_changes') or ())
             else:
                 tool_call = _build_permission_tool_call(prompt.get('command', ''), prompt.get('description', ''))
             response = await self._ask_card(self._editor_id(session_id), tool_call, options)

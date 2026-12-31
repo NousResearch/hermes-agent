@@ -42,7 +42,7 @@ export interface SharedMic {
   release: () => void
 }
 
-const PRE_ROLL_MS = 1_000
+export const PRE_ROLL_MS = 1_000
 /** Talk-over frames are read at speech rate; nothing is sent anywhere. */
 const TALK_FRAME_RATE = 16_000
 

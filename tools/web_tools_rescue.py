@@ -9,6 +9,8 @@ rescue-served response, or the one-shot rescue becomes sticky for a whole TTL. L
 import logging
 from typing import Any
 
+from agent.redact import redact_sensitive_text
+
 logger = logging.getLogger("tools.web_tools")
 
 # Ring vendor -> env var holding its paid key (keyed mode ⇒ eligible for rescue).
@@ -16,6 +18,19 @@ _RING_KEY_VARS = {
     "exa": "EXA_API_KEY", "parallel": "PARALLEL_API_KEY",
     "firecrawl": "FIRECRAWL_API_KEY", "keenable": "KEENABLE_API_KEY",
 }
+
+
+def _mask_keys(error: Any) -> str:
+    """A backend's error with key shapes masked. The text can quote our own request header and becomes the
+    tool result, also inside ``backend_error``. Mask before any cut: a short rest of a key has no known shape."""
+    return redact_sensitive_text(str(error), force=True)
+
+
+def _mask_result_error(result: dict) -> dict:
+    """*result* (a failed search or one extract entry) with its ``error``, if any, masked."""
+    if result.get("error"):
+        result["error"] = _mask_keys(result["error"])
+    return result
 
 
 def _keyless_rescue_enabled() -> bool:

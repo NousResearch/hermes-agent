@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DEFAULT_CHANNEL_PUBLIC_BASE } from './channel-release-tag'
 import { createStoreStrategy } from './store-client'
+import { updateFailureClass } from './update-failure'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -207,4 +208,37 @@ it('does not resolve releaseTag or fetch channel manifests from installed Store 
   expect(status.releaseTag).toBeUndefined()
   expect(status.latestTag).toBeUndefined()
   expect(fetchMock).toHaveBeenCalledTimes(0)
+})
+
+it.each([
+  [{ state: 'CANCELED' }, 'canceled'],
+  [{ state: 'OTHER_ERROR' }, 'store_refused'],
+  [{}, 'unknown']
+])("the helper's Store state %j reaches the failure class", async (extra, failureClass) => {
+  for (const failing of ['download', 'install']) {
+    const strategy = createStoreStrategy({
+      python: 'python.exe',
+      module: 'hermes_cli.windows_store_update',
+      pythonPath: 'payload',
+      env: {},
+      windowHandle: () => Buffer.alloc(8),
+      appVersion: '1.0.0',
+      teardown: async () => {},
+      restore: async () => {},
+      quit: () => {},
+      emitProgress: () => {},
+      registerPendingRelaunch: async () => ({ automatic: true, cancel: async () => {} }),
+      run: async (_python, _module, deps) =>
+        deps?.args?.includes(failing)
+          ? {
+              code: 1,
+              stdout: JSON.stringify({ ok: false, available: true, packages: ['p'], error: 'Store', ...extra })
+            }
+          : { code: 0, stdout: JSON.stringify({ ok: true, available: true, packages: ['p'] }) }
+    })
+
+    const error: unknown = await strategy.apply().catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(Error)
+    expect(updateFailureClass(error)).toBe(failureClass)
+  }
 })

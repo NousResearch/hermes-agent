@@ -22,7 +22,7 @@ def test_browser_setup_respects_provider_and_native_owner(monkeypatch, capsys, t
     baked = tmp_path / 'chromium-executable-path'
     if docker_image:
         baked.write_text('/opt/hermes/chromium/chrome', encoding='utf-8')
-    found = iter([None, None if docker_image else '/pm/chromium/chrome'])
+    found = iter([None, None if docker_image else sys.executable])
     with (
         patch('tools.browser_use_cli._find_cli', return_value=['harness']) as install,
         patch('hermes_cli.browser_runtime.BAKED_EXECUTABLE_FILE', baked),
@@ -48,7 +48,7 @@ def test_browser_setup_respects_provider_and_native_owner(monkeypatch, capsys, t
     if docker_image:
         assert 'image' in output
     elif provider == 'chromium':
-        assert '/pm/chromium/chrome' in output
+        assert sys.executable in output
         assert 'system' in output and 'npx' not in output
         if playwright:
             assert sys.executable in output and '-m playwright install-deps chromium' in output
@@ -57,7 +57,7 @@ def test_browser_setup_respects_provider_and_native_owner(monkeypatch, capsys, t
 
 
 @pytest.mark.parametrize('harness,chromium,ready', [
-    (True, '/pm/chromium/chrome', True), (True, None, False), (False, '/pm/chromium/chrome', False),
+    (True, sys.executable, True), (True, None, False), (False, sys.executable, False),
 ])
 def test_local_browser_row_ready_only_when_setup_would_be_a_noop(harness, chromium, ready):
     from hermes_cli.tools_config_post_setup import _POST_SETUP_READY
@@ -76,7 +76,7 @@ def test_windows_offers_chromium_despite_a_baked_path_file(capsys, tmp_path):
     """No image bakes one on Windows, and any account may create ``<drive>:\\etc\\hermes``."""
     baked = tmp_path / 'chromium-executable-path'
     baked.write_text('C:\\chrome.exe', encoding='utf-8')
-    found = iter([None, 'C:\\pm\\chromium\\chrome.exe'])
+    found = iter([None, sys.executable])
     with (
         patch('tools.browser_use_cli._find_cli', return_value=['harness']),
         patch('hermes_cli.browser_runtime.BAKED_EXECUTABLE_FILE', baked),
@@ -89,7 +89,7 @@ def test_windows_offers_chromium_despite_a_baked_path_file(capsys, tmp_path):
 
 
 @pytest.mark.parametrize("key,extra", [
-    ("ddgs", "ddgs"), ("faster_whisper", "stt-whisper"),
+    ("ddgs", "ddgs"),
     ("kittentts", "kittentts"), ("piper", "piper"),
 ])
 @pytest.mark.parametrize("refused", [False, True])

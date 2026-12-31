@@ -1,0 +1,38 @@
+name: sleuthxbt
+title: SleuthXBT
+repo: https://github.com/mfti-star/sleuthxbt-mcp
+subdir: hermes
+sha: 9936dd53cfe672a4b74a712dee125e3cf66f6d69
+description: >-
+  Onchain data in Hermes: token safety checks (contract powers, taxes, liquidity and locks, holder
+  concentration, snipers, deployer history), wallet funding trails and history in USD, Hyperliquid
+  positions and liquidation risk, and perp funding rates and open interest across Binance, OKX,
+  Bitget and Hyperliquid, through SleuthXBT's hosted MCP server (Streamable HTTP, OAuth 2.1 with
+  dynamic client registration and PKCE, or an API key). Portable Agent Plugins v1 package
+  (plugin.json + mcp.json). Disclosure — hosted-only connector with no local code: every tool call
+  goes to SleuthXBT's MCP server at sleuthxbt.com, signed in as the user, and a first sign-in
+  creates a SleuthXBT account with 5 free questions. The addresses, tokens and questions in a call
+  are sent to SleuthXBT, each answered question uses 1 question from the user's balance (questions
+  that find no data are free), and results are pulled into the session context, so they reach the
+  user's model provider. Every tool is read-only: none signs or sends a transaction, places an
+  order or changes the user's account. The tool list comes from SleuthXBT's server at run time, so
+  the pinned commit doesn't cover it. Connect with browser sign-in,
+  `hermes mcp add sleuthxbt --url https://sleuthxbt.com/api/mcp --auth oauth --connect-timeout 300`,
+  or with an API key,
+  `hermes mcp add sleuthxbt --url https://sleuthxbt.com/api/mcp --auth header --connect-timeout 300`
+  (sent as a Bearer header). The bundled mcp.json alone yields 401.
+maintainer: mfti-star
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/mfti-star/sleuthxbt-mcp/blob/9936dd53cfe672a4b74a712dee125e3cf66f6d69/hermes/README.md
+version: "1.0.0"
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp add sleuthxbt --url https://sleuthxbt.com/api/mcp --auth oauth --connect-timeout 300"
+  - "No browser (server, SSH, scheduled runs): use a SleuthXBT API key instead: hermes mcp add sleuthxbt --url https://sleuthxbt.com/api/mcp --auth header --connect-timeout 300"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

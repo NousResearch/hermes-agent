@@ -18,9 +18,10 @@ _CODE_OR_TYPE_FIELD_RE = re.compile(r"""['"](?:code|type)['"]\s*:\s*['"][^'"]*['
 # Structured reset fields as the SDKs print them; ``retryDelay`` is Google's ("34s").
 _RESET_AT_FIELD_RE = re.compile(r"""\bresets?_at['"]?\s*[:=]\s*['"]?([\d.]+\b(?![-:])|[^'"}]+)""")
 _RETRY_FIELD_RE = re.compile(r"""\b(?:retry_after|retrydelay)['"]?\s*[:=]\s*['"]?([\d.]+)""")
-# A clock time or a calendar date ("resets 3pm", "resets 23:52", "resets nov 20"), which the delay grammars leave out.
+# A clock time or a calendar date ("resets 3pm", "resets 23:52", "resets on nov 20"), which the delay grammars leave out.
 _RESET_CLOCK_RE = re.compile(
-    r"\bresets? (?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}\b|\d{1,2}(?::\d\d| ?[ap]m)\b)")
+    r"\bresets? (?:on |at )?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}\b"
+    r"|\d{4}-\d\d-\d\d|\d{1,2}(?::\d\d(?: ?[ap]m)?| ?[ap]m)\b)")
 # Refusals that topping up does not lift, whatever the status or code next to them says.
 _NOT_A_SPENT_BALANCE = (
     *_FREE_TIER_REFUSAL_PATTERNS, "not supported on the free tier", "deactivated", "plan does not include", "out of extra usage")

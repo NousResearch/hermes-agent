@@ -406,13 +406,16 @@ async def test_side_question_says_that_the_balance_is_used_up(error):
     (_status_error(402, "Usage limit reached, resets 3pm (Asia/Tokyo)"), "rate-limiting"),
     (_status_error(402, "Usage limit reached, resets 23:52"), "rate-limiting"),
     (_status_error(429, "Refused, resets Nov 20, 3pm", code="organization_spend_limit_exceeded"), "rate-limiting"),
+    (_status_error(429, "Refused, resets 3:30pm", code="organization_spend_limit_exceeded"), "rate-limiting"),
+    (_status_error(429, "Refused. Your limit resets on November 20.", code="organization_spend_limit_exceeded"), "rate-limiting"),
+    (_status_error(429, "Refused. Your limit resets on 2033-01-01.", code="organization_spend_limit_exceeded"), "rate-limiting"),
 ], ids=["retry-named", "window-named", "window-field", "window-field-429", "429-retry", "credit-on-hold", "402-tokens", "deactivated",
         "deactivated-workspace", "plan-without-model", "free-tier", "free-tier-prose", "extra-usage", "permission-quota-code", "permission-denied",
         "reset-at", "resets-at", "minute-window", "spending-limit-window", "monthly-budget-window",
         "spend-code-window", "spend-cap-window", "permission-budget-window", "later",
         "google-exhausted", "google-delay", "retry-after-field", "http-date", "reset-at-first", "few-minutes", "429-few-minutes", "tomorrow", "bare-try-again",
         "named-window", "short-window", "wait-until", "daily-limit", "402-per-min", "google-text", "requests-left", "anthropic-date", "anthropic-cap-date", "per-min",
-        "clock", "clock-24h", "calendar-date"])
+        "clock", "clock-24h", "calendar-date", "clock-minutes", "on-date", "iso-date"])
 def test_an_error_that_is_not_about_a_spent_balance_keeps_its_reply(error, reply):
     text = _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
     assert reply in text and "balance" not in text, text

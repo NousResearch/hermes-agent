@@ -366,6 +366,11 @@ export const zhHantBoot = {
     signInFailed: '登入失敗，請重試。',
     signInExpired:
       '等待授權逾時。通常是因為登入頁面在開啟的分頁中卡住（伺服器端問題）——請在該頁面完成登入後重試。若仍失敗，請改用 API 金鑰或 CLI 方式。',
+    otherProvider: {
+      title: provider => `${provider} 目前無法使用`,
+      message: other => `${other} 仍保持連線。選擇它的其中一個模型即可繼續聊天。`,
+      chooseModel: '選擇模型'
+    },
     pickDifferentProvider: '選擇其他提供方',
     signInWith: provider => `使用 ${provider} 登入`,
     openedBrowser: provider => `已在瀏覽器中開啟 ${provider}。`,

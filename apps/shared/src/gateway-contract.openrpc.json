@@ -49201,6 +49201,30 @@
             "default": null,
             "title": "Error Code"
           },
+          "other_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Other Provider"
+          },
+          "other_provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Other Provider Label"
+          },
           "free_tier_route": {
             "anyOf": [
               {

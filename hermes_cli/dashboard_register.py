@@ -65,7 +65,7 @@ def _register_self_hosted_client(
     ``existing_client_id`` makes the portal update that record in place (idempotent re-runs;
     the portal mints a fresh client if the id no longer resolves, so passing it is always safe).
     ``name`` is ``None`` on the update path without ``--name`` (portal keeps the stored name).
-    Raises RuntimeError with a user-facing message on non-2xx or transport failure.
+    Raises RuntimeError with a user-facing message on invalid responses or transport failure.
     """
     fields = (("name", name), ("custom_redirect_uri", custom_redirect_uri),
               ("client_id", existing_client_id))
@@ -76,7 +76,7 @@ def _register_self_hosted_client(
                  "Accept": "application/json"})
     try:
         with open_credentialed_url(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode())
+            body = resp.read()
     except urllib.error.HTTPError as exc:
         try:  # structured JSON errors: {error, error_description}
             err_body = json.loads(exc.read().decode())
@@ -93,6 +93,10 @@ def _register_self_hosted_client(
         raise RuntimeError(message) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Could not reach Nous Portal at {portal_base_url}: {exc.reason}") from exc
+    try:
+        payload = json.loads(body.decode())
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Nous Portal returned invalid JSON. Check the portal or proxy.") from exc
     if not isinstance(payload, dict) or not payload.get("client_id"):
         raise RuntimeError("Portal returned an unexpected response (no client_id).")
     return payload

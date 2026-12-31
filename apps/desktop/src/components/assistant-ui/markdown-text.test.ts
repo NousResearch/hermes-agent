@@ -539,9 +539,23 @@ describe('preprocessMarkdown', () => {
 
   it('leaves subscript and display math alone', () => {
     expect(preprocessMarkdown('$x_1$')).toBe('$x_1$')
+    expect(preprocessMarkdown('$x_{1}$')).toBe('$x_{1}$')
+    expect(preprocessMarkdown('$a_{n}$')).toBe('$a_{n}$')
+    expect(preprocessMarkdown('$f_{k}(x)$')).toBe('$f_{k}(x)$')
     expect(preprocessMarkdown('$5 + x$')).toBe('$5 + x$')
     expect(preprocessMarkdown('$_a$')).toBe('$_a$')
     expect(preprocessMarkdown('$$____$$')).toBe('$$____$$')
+  })
+
+  it('keeps math on a line that follows one without a closer', () => {
+    expect(preprocessMarkdown('Cost: $5\n$4 \\in A$ and __$x$__')).toBe('Cost: \\$5\n$4 \\in A$ and __$x$__')
+    expect(preprocessMarkdown('$$y=1$$\n$2/3$ and __$x$__')).toBe('$$y=1$$\n$2/3$ and __$x$__')
+  })
+
+  it('never steps over an escaped dollar or a display delimiter', () => {
+    expect(preprocessMarkdown('$$a$$ __$x$__')).toBe('$$a$$ __$x$__')
+    expect(preprocessMarkdown('\\$5 __$x$__')).toBe('\\$5 __$x$__')
+    expect(preprocessMarkdown('|\\$________|$________|')).toBe('|\\$________|\\$________|')
   })
 
   it('keeps formulas inside underline-bold, whatever their last character', () => {
@@ -566,6 +580,16 @@ describe('preprocessMarkdown', () => {
     expect(preprocessMarkdown('Deposit $5, balance US$________, fee $10')).toBe(
       'Deposit \\$5, balance US\\$________, fee \\$10'
     )
+    expect(preprocessMarkdown('Deposit $5 and balance US$________')).toBe('Deposit \\$5 and balance US\\$________')
+    expect(preprocessMarkdown('Total $5 vs US$________')).toBe('Total \\$5 vs US\\$________')
+    // An unmatched opener must not pair with a currency dollar that follows.
+    expect(preprocessMarkdown('$HOME and R$ 1.000')).toBe('\\$HOME and R\\$ 1.000')
+    expect(preprocessMarkdown('$HOME and US$________')).toBe('\\$HOME and US\\$________')
+  })
+
+  it('keeps numeric math with commas and semicolons', () => {
+    expect(preprocessMarkdown('$1, 2, 3$')).toBe('$1, 2, 3$')
+    expect(preprocessMarkdown('$0, 1, \\dots, n-1$')).toBe('$0, 1, \\dots, n-1$')
   })
 
   it('leaves Grafana-style identifiers alone', () => {
@@ -597,8 +621,22 @@ describe('preprocessMarkdown', () => {
     ['**Materials: $________** and **Balance:$________**', []],
     ['|$________|$________|', []],
     ['$x_1$', ['x_1']],
+    ['$x_{1}$', ['x_{1}']],
+    ['$a_{n}$', ['a_{n}']],
+    ['$f_{k}(x)$', ['f_{k}(x)']],
     ['$5 + x$', ['5 + x']],
     ['$_a$', ['_a']],
+    ['$1, 2, 3$', ['1, 2, 3']],
+    ['$0, 1, \\dots, n-1$', ['0, 1, \\dots, n-1']],
+    ['Cost: $5\n$4 \\in A$ and __$x$__', ['4 \\in A', 'x']],
+    ['$$y=1$$\n$2/3$ and __$x$__', ['y=1', '2/3', 'x']],
+    ['$$a$$ __$x$__', ['a', 'x']],
+    ['\\$5 __$x$__', ['x']],
+    ['|\\$________|$________|', []],
+    ['Deposit $5 and balance US$________', []],
+    ['Total $5 vs US$________', []],
+    ['$HOME and R$ 1.000', []],
+    ['$HOME and US$________', []],
     ['__$x$__', ['x']],
     ['__$5$__', ['5']],
     ['__$5$__ = __$7$__', ['5', '7']],

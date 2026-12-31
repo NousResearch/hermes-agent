@@ -1014,7 +1014,7 @@ function isCurrencyOpenerAt(text: string, index: number): boolean {
  * more underscores that is not the start of a Grafana-style identifier.
  */
 function isBlankAmountAt(text: string, index: number): boolean {
-  if (text[index + 2] !== '_') {
+  if (text[index + 1] !== '_' || text[index + 2] !== '_') {
     return false
   }
 
@@ -1061,12 +1061,6 @@ function isLikelyNumericInlineMath(body: string, followingCharacter: string): bo
     return false
   }
 
-  // `Deposit $5, balance US$________`: punctuation followed by a space is
-  // prose, not a formula body.
-  if (/[,;:]\s/u.test(value)) {
-    return false
-  }
-
   // A dollar immediately followed by a letter/number is more likely the next
   // opener in prose such as `$5 and $10` or `$5 and $x$`. Preserve it only
   // when the candidate body itself carries an unambiguous math signal.
@@ -1094,18 +1088,40 @@ function opensCompleteInlineMath(text: string, openingIndex: number): boolean {
 }
 
 /**
+ * True when `$…$` is the whole of an underline-bold span — `__$5$__` — with
+ * exactly two underscores on each side. A longer run after the closer is a
+ * fill-in blank (`US$________`), not emphasis, so it never qualifies.
+ */
+function isBoldFormulaClose(text: string, openingIndex: number, closingIndex: number): boolean {
+  return (
+    text[openingIndex - 1] === '_' &&
+    text[openingIndex - 2] === '_' &&
+    text[closingIndex + 1] === '_' &&
+    text[closingIndex + 2] === '_' &&
+    text[closingIndex + 3] !== '_'
+  )
+}
+
+/**
  * Index of the `$` closing a balanced single-dollar span that opens at
- * `openingIndex`, following remark-math's shape: neither edge is whitespace
- * and no digit follows the closer. Returns -1 otherwise.
+ * `openingIndex`, following remark-math's shape: neither edge is whitespace,
+ * no digit follows the closer, and the closer is not itself a currency opener
+ * (`R$ 1.000`, `US$________`). Returns -1 otherwise.
  */
 function balancedInlineMathClose(text: string, openingIndex: number, closingIndex: number): number {
   const innerStart = text[openingIndex + 1]
 
-  if (!innerStart || /\s/u.test(innerStart) || /\s/u.test(text[closingIndex - 1] || '')) {
+  if (
+    !innerStart ||
+    /\s/u.test(innerStart) ||
+    /\s/u.test(text[closingIndex - 1] || '') ||
+    /\d/u.test(text[closingIndex + 1] || '') ||
+    (isCurrencyOpenerAt(text, closingIndex) && !isBoldFormulaClose(text, openingIndex, closingIndex))
+  ) {
     return -1
   }
 
-  return /\d/u.test(text[closingIndex + 1] || '') ? -1 : closingIndex
+  return closingIndex
 }
 
 /**
@@ -1114,10 +1130,10 @@ function balancedInlineMathClose(text: string, openingIndex: number, closingInde
  */
 function preservesNumericInlineMath(text: string, openingIndex: number, closingIndex: number): boolean {
   const body = text.slice(openingIndex + 1, closingIndex)
-  // `__$5$__`: a dollar hugging an underline-bold run closes the formula
-  // inside it, even when a later `$…$` formula would otherwise make this
-  // closer look like an opener of complete math.
-  const closesBoldFormula = text.startsWith('__', closingIndex + 1) && /^[\p{L}\p{N}\\{([|+\-=_^]/u.test(body)
+  // `__$5$__`: a dollar inside an underline-bold span closes the formula,
+  // even when a later `$…$` formula would otherwise make this closer look
+  // like an opener of complete math.
+  const closesBoldFormula = isBoldFormulaClose(text, openingIndex, closingIndex)
 
   return (
     // A second amount on the same line is the NEXT opener, never this span's
@@ -1148,7 +1164,20 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
   const inCode = insideInlineCode(text)
 
   for (let cursor = 0; cursor < text.length; cursor += 1) {
+    if (text[cursor] === '\n') {
+      // The closes-scan never crosses a line, so its miss cache is per line.
+      noClosingFrom = Number.POSITIVE_INFINITY
+
+      continue
+    }
+
     if (text[cursor] !== '$' || inCode(cursor)) {
+      continue
+    }
+
+    // An escaped dollar, or either half of a `$$` run, is already literal
+    // text: never a currency opener and never a span to step over.
+    if (isEscapedAt(text, cursor) || text[cursor - 1] === '$' || text[cursor + 1] === '$') {
       continue
     }
 
@@ -1165,12 +1194,18 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
 
       if (mathClose !== -1) {
         cursor = mathClose
+
+        continue
       }
 
-      continue
-    }
-
-    if (closingIndex !== -1 && preservesNumericInlineMath(text, cursor, closingIndex)) {
+      // The line's only other `$` is a currency opener this pass will escape
+      // (`$HOME and R$ 1.000`, `$HOME and US$________`). A bare opener here
+      // would pair with that escaped dollar and typeset the prose between, so
+      // it escapes too.
+      if (closingIndex === -1 || !isCurrencyOpenerAt(text, closingIndex)) {
+        continue
+      }
+    } else if (closingIndex !== -1 && preservesNumericInlineMath(text, cursor, closingIndex)) {
       cursor = closingIndex
 
       continue

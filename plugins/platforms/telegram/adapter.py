@@ -193,7 +193,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from plugins.platforms.telegram.telegram_audio_meta import (
     _coerce_duration_seconds, _probe_video_geometry, _probe_voice_duration_seconds, _video_thumbnail_jpeg, audio_player_fields)
 from plugins.platforms.telegram.telegram_batching import (
-    dispatch_lanes, merge_batched_event, pad_inline_flags, resolve_routing, wait_earlier_batches)
+    dispatch_lanes, merge_batched_event, pad_inline_flags, resolve_routing, wait_committed_batches, wait_earlier_batches)
 from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_reroute, dead_topic_retry_kwargs, private_chat, topic_gone
 from plugins.platforms.telegram.telegram_entities import (
     addressing_sources, addressing_text, expand_link_entities, expand_quote_link_entities, rich_message_filter, rich_message_text)
@@ -208,7 +208,7 @@ from plugins.platforms.telegram.telegram_media_group import (
 from plugins.platforms.telegram.telegram_live_location import is_redundant_live_refresh
 from plugins.platforms.telegram.telegram_text_photo_pairing import (
     IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, claim_pending_text, is_image_document, tracking_media_items,
-    wait_text_flush)
+    wait_photo_claim)
 from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
 from plugins.platforms.telegram import telegram_flood_window as _flood_window, telegram_rich_media as _rich_media
@@ -5974,21 +5974,18 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         try:
             await (pause or asyncio.sleep)(delay)
             batch = pending.get(key)
+            if batch is None:
+                return
             lanes = dispatch_lanes(where, key, batch)
             await wait_earlier_batches(self, batch, lanes)
-            # A superseded timer must not pop its successor's batch.
-            if tasks.get(key, current_task) is not current_task:
+            if where == "text":
+                await wait_photo_claim(batch)
+            # A paired or superseded timer must not pop its successor's batch.
+            if tasks.get(key, current_task) is not current_task or pending.get(key) is not batch:
                 return
-            event = pending.pop(key, None)
-            if not event:
-                return
-            # Committed: leave the per-key slot so a newer chunk re-arms without cancelling this
-            # dispatch mid-flight (e.g. during a root-DM createForumTopic, whose ID would be lost).
-            tasks.pop(key, None)
-            prior = {task for task, active in committed.items() if lanes & active}
-            committed[current_task] = lanes
-            if prior:
-                await asyncio.wait(prior)
+            event = pending.pop(key)
+            tasks.pop(key, None)  # rearming this slot must not cancel a committed dispatch
+            await wait_committed_batches(committed, lanes, flush_task=current_task)
             if self._should_drop_delayed_delivery():
                 self._hold_inbound_event(event, where=f"{where}-flush")
                 event = None
@@ -6029,8 +6026,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await self._flush_buffered(
             self._pending_text_batches, self._pending_text_batch_tasks, key,
             self._text_batch_delay_for(self._pending_text_batches.get(key)), "text",
-            lambda ev: logger.info("[Telegram] Flushing text batch %s (%d chars)", hash_for_log(key), len(ev.text or "")),
-            pause=lambda delay: wait_text_flush(self, key, delay))
+            lambda ev: logger.info("[Telegram] Flushing text batch %s (%d chars)", hash_for_log(key), len(ev.text or "")))
 
     # -- Photo batching --
 
@@ -6257,6 +6253,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if media_group_id:
             await self._queue_media_group_event(str(media_group_id), event)
             return
+        if getattr(event, "_telegram_text_lane", None):
+            lanes = dispatch_lanes("photo", self._photo_batch_key(event, msg), event)
+            await wait_earlier_batches(self, event, lanes)
+            await wait_committed_batches(self._committed_flush_tasks, lanes)
+            if self._should_drop_delayed_delivery():
+                return self._hold_inbound_event(event, where="paired-media")
         await self.handle_message(event)
 
     async def _queue_media_group_event(self, media_group_id: str, event: MessageEvent) -> None:

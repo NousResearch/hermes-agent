@@ -140,10 +140,8 @@ def release_text_claim(adapter: Any, msg: Any) -> None:
         claim[2].set()
 
 
-async def wait_text_flush(adapter: Any, key: TextBatchKey, delay: float) -> None:
-    """The text batch's quiet period, then (if an image claimed it) that image's handler, bounded."""
-    await asyncio.sleep(delay)  # _flush_buffered orders all three families after the quiet period
-    pending: Optional[MessageEvent] = adapter._pending_text_batches.get(key)
+async def wait_photo_claim(pending: MessageEvent) -> None:
+    """A photo may claim the text while its timer is waiting for an earlier reply."""
     done = getattr(pending, "_photo_claim", None)
     if done is not None:
         with contextlib.suppress(asyncio.TimeoutError):

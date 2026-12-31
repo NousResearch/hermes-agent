@@ -40,6 +40,15 @@ async def wait_earlier_batches(adapter: Any, event, lanes) -> None:
         await asyncio.wait(earlier)
 
 
+async def wait_committed_batches(committed, lanes, *, flush_task=None) -> None:
+    """Register a popped timer before yielding. Direct handlers only wait on the timers."""
+    prior = {task for task, active in committed.items() if lanes & active}
+    if flush_task is not None:
+        committed[flush_task] = lanes
+    if prior:
+        await asyncio.wait(prior)
+
+
 def pad_inline_flags(event: MessageEvent) -> list[Optional[bool]]:
     """Represent unspecified legacy flags as None before appending media.
 
@@ -108,6 +117,13 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
     if existing is None:
         pending[slot] = event
         return slot
+    # Both live dispatch and held replay use this stamp. An unquoted burst adopting
+    # a later reply must not jump ahead of an intervening question, while an already-
+    # paired reply keeps its original position when later attachments join it.
+    if not existing._replies_to_message() and event._replies_to_message():
+        arrival = getattr(event, _ARRIVAL_ATTR, None)
+        if arrival is not None and arrival > getattr(existing, _ARRIVAL_ATTR, -1):
+            setattr(existing, _ARRIVAL_ATTR, arrival)
     if lane := getattr(event, "_telegram_text_lane", None):
         existing.__dict__["_telegram_text_lane"] = lane
     existing.absorb_reply_expected(event)

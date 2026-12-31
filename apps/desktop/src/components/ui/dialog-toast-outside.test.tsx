@@ -41,11 +41,11 @@ afterEach(() => {
   cleanup()
   clearNotifications()
   $shellChoice.set(null)
-  document.body.innerHTML = ''
+  window.document.body.innerHTML = ''
 })
 
 it('stays open when the press lands on a toast above it', async () => {
-  const toast = document.body.appendChild(document.createElement('div'))
+  const toast = window.document.body.appendChild(window.document.createElement('div'))
   toast.setAttribute('data-toast-region', '')
   const onOpenChange = vi.fn()
 
@@ -102,7 +102,7 @@ it.each(STACKS)(
     let unmountedMidClick = false
 
     // A real click commits React's update before the event reaches `document`, where Radix listens.
-    document.documentElement.addEventListener(
+    window.document.documentElement.addEventListener(
       'click',
       () => {
         flushSync(() => {})

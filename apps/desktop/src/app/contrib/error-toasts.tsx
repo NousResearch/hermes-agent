@@ -145,7 +145,7 @@ export function AskAboutErrorButton({ disabled, notification, onAsk }: ToastAskB
   }
 
   return (
-    <div className="mt-1.5 flex flex-wrap gap-1.5">
+    <div className="mt-1.5 flex flex-wrap gap-1.5" data-toast-action="">
       <Button
         disabled={disabled}
         onClick={() =>

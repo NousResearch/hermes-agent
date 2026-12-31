@@ -281,24 +281,26 @@ def _render_block(rows: list[list[str]], available_width: int | None = None) -> 
     return out
 
 
-def _hard_break(word: str, w: int) -> list[str]:
-    """Split a single over-wide word into display-width-``w`` chunks."""
+def _hard_break(word: str, w: int, continuation: int) -> list[str]:
+    """Split a word using the remaining first-line space, then the continuation width."""
     out: list[str] = []
     buf, bw = "", 0
     for ch in word:
         cw = _disp_width(ch) or 1
         if bw + cw > w and buf:
             out.append(buf)
+            w = continuation
             buf, bw = ch, cw
         else:
             buf, bw = buf + ch, bw + cw
     return out + [buf] if buf else out
 
 
-def _wrap_to_width(text: str, width: int) -> list[str]:
+def _wrap_to_width(text: str, width: int, *, first_width: int | None = None) -> list[str]:
     """Soft-wrap ``text`` at word boundaries to ``width`` display cells.
 
-    Words wider than ``width`` are hard-broken. Empty input yields a single
+    ``first_width`` optionally reserves space for the label on the first line.
+    Words wider than the active width are hard-broken. Empty input yields a single
     empty string so the caller's row count stays predictable.
     """
     if width <= 0 or not text:
@@ -309,12 +311,15 @@ def _wrap_to_width(text: str, width: int) -> list[str]:
     lines: list[str] = []
     current, current_w = "", 0
 
+    limit = width if first_width is None else first_width
+
     def _start(word: str, ww: int) -> None:
-        nonlocal current, current_w
-        if ww <= width:
+        nonlocal current, current_w, limit
+        if ww <= limit:
             current, current_w = word, ww
         else:
-            pieces = _hard_break(word, width)
+            pieces = _hard_break(word, limit, width)
+            limit = width
             lines.extend(pieces[:-1])
             current = pieces[-1] if pieces else ""
             current_w = _disp_width(current)
@@ -323,11 +328,12 @@ def _wrap_to_width(text: str, width: int) -> list[str]:
         ww = _disp_width(word)
         if not current:
             _start(word, ww)
-        elif current_w + 1 + ww <= width:
+        elif current_w + 1 + ww <= limit:
             current += " " + word
             current_w += 1 + ww
         else:
             lines.append(current)
+            limit = width
             _start(word, ww)
     if current:
         lines.append(current)
@@ -352,10 +358,10 @@ def _render_vertical(header: list[str], body: list[list[list[str]]], available_w
             if not value and not more:
                 out.append(f"{label}:")
                 continue
-            wrapped = _wrap_to_width(value, max(10, available_width - _disp_width(label) - 2))
+            first_budget = max(10, available_width - _disp_width(label) - 2)
+            wrapped = _wrap_to_width(value, cont_budget, first_width=first_budget)
             out.append(f"{label}: {wrapped[0]}")
-            # Re-flow continuation text at the wider continuation budget.
-            for cl in _wrap_to_width(" ".join(wrapped[1:]), cont_budget) if len(wrapped) > 1 else ():
+            for cl in wrapped[1:]:
                 if cl.strip():
                     out.append(f"  {cl}")
             out.extend(f"  {cl}" for line in more for cl in _wrap_to_width(line, cont_budget) if cl.strip())

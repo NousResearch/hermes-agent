@@ -765,30 +765,27 @@ export async function refreshShipInfo(): Promise<void> {
     return
   }
 
-  try {
-    const info = await ctx.review.shipInfo(ctx.cwd)
+  const info = await ctx.review.shipInfo(ctx.cwd).catch(() => ({ ghReady: false, pr: null }))
 
-    if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
-      const compared = $reviewShipInfo.get().pr?.compare
+  if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
+    const compared = $reviewShipInfo.get().pr?.compare
 
-      $reviewShipInfo.set(info)
-      shipInfoLastCheckedAt = Date.now()
+    $reviewShipInfo.set(info)
+    shipInfoLastCheckedAt = Date.now()
+    relistIfRebased(compared)
+  }
+}
 
-      // The base arrives after the list is on screen. A card open still listing picks it up itself.
-      if (
-        info.pr?.compare !== compared &&
-        $reviewScope.get() === 'branch' &&
-        shouldAutoRefreshOpenPane() &&
-        pendingTurnOpenSeq !== reviewOpenSeq
-      ) {
-        void refreshReview()
-      }
-    }
-  } catch {
-    if (seq === shipInfoSeq) {
-      $reviewShipInfo.set({ ghReady: false, pr: null })
-      shipInfoLastCheckedAt = Date.now()
-    }
+/** The pull request's base arrives after the list is on screen: read the Branch list again when it changed. */
+function relistIfRebased(compared: string | undefined): void {
+  if (
+    $reviewShipInfo.get().pr?.compare !== compared &&
+    $reviewScope.get() === 'branch' &&
+    shouldAutoRefreshOpenPane() &&
+    // A card open still reading does this itself when it is done.
+    pendingTurnOpenSeq !== reviewOpenSeq
+  ) {
+    void refreshReview()
   }
 }
 
@@ -1208,6 +1205,7 @@ let pendingTurnOpenSeq: null | number = null
 let pendingTurnOpenOwner: 'primary' | 'tile' = 'primary'
 
 async function trackTurnRead(openSeq: number, owner: 'primary' | 'tile', read: () => Promise<unknown>): Promise<void> {
+  const compared = $reviewShipInfo.get().pr?.compare
   pendingTurnOpenSeq = openSeq
   pendingTurnOpenOwner = owner
 
@@ -1216,6 +1214,7 @@ async function trackTurnRead(openSeq: number, owner: 'primary' | 'tile', read: (
   } finally {
     if (pendingTurnOpenSeq === openSeq) {
       pendingTurnOpenSeq = null
+      relistIfRebased(compared)
     }
   }
 }

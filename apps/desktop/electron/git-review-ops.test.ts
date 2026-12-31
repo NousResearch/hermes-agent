@@ -1477,13 +1477,19 @@ test('the branch scope compares with the base branch of the pull request on this
   git('update-ref', 'refs/remotes/origin/release', 'HEAD')
   git('checkout', '-qb', 'feature')
   commit('feature.txt')
+  let duringLookup = () => {}
   ;(mockExecFile as unknown as { mockImplementation: (impl: unknown) => unknown }).mockImplementation(
-    (_bin: string, args: string[], _opts: object, callback: ExecFileCallback) =>
+    (_bin: string, args: string[], _opts: object, callback: ExecFileCallback) => {
+      if (args[0] === 'pr') {
+        duringLookup()
+      }
+
       callback(
         null,
         args[0] === 'pr' ? JSON.stringify({ baseRefName: 'release', number: 7, state: 'OPEN', url: 'https://example.com/pr/7' }) : '',
         ''
       )
+    }
   )
 
   const files = async (base: null | string) => (await reviewList(dir, 'branch', base, 'git')).files.map(file => file.path)
@@ -1499,6 +1505,11 @@ test('the branch scope compares with the base branch of the pull request on this
   assert.deepEqual(await files('unfetched...feature'), all)
   git('checkout', '-qb', 'other')
   assert.deepEqual(await files(compare), all)
+
+  // The same when the checkout moves while gh is still answering.
+  git('checkout', '-q', 'feature')
+  duringLookup = () => void git('checkout', '-q', 'other')
+  assert.deepEqual(await files((await reviewShipInfo(dir, 'gh', 'git')).pr?.compare ?? null), all)
 })
 
 // The rail polls while the agent may be committing in the same repository, and git rewrites the

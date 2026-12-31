@@ -2,7 +2,6 @@
 
 import os
 import subprocess
-import sys
 
 import pytest
 
@@ -11,11 +10,12 @@ from hermes_cli import web_git
 _FAKE_GH = """#!/bin/sh
 [ "$1 $2" = "auth status" ] && exit 0
 [ "$1 $2" = "pr view" ] || exit 1
+[ -f "$0.switch" ] && git checkout -q other
 echo '{"url": "https://example.com/pr/7", "state": "OPEN", "number": 7, "baseRefName": "release"}'
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in gh is a shell script")
+@pytest.mark.platforms("posix")  # the stand-in gh is a shell script
 def test_branch_scope_compares_with_the_pull_requests_base(tmp_path, monkeypatch):
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
@@ -56,3 +56,7 @@ def test_branch_scope_compares_with_the_pull_requests_base(tmp_path, monkeypatch
     # Another branch was checked out since: that branch's pull request says nothing about this one.
     git("checkout", "-qb", "other")
     assert files(compare) == ["feature.txt", "release.txt"]
+    # The same when the checkout moves while gh is still answering.
+    git("checkout", "-q", "feature")
+    (gh.parent / "gh.switch").touch()
+    assert files(web_git.review_ship_info(cwd)["pr"]["compare"]) == ["feature.txt", "release.txt"]

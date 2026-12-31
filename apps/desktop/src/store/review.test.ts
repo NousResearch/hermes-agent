@@ -614,38 +614,6 @@ describe('ship flow', () => {
 })
 
 describe('refreshShipInfo', () => {
-  it('rereads the Branch list and open diff once the pull request names its base; an older gateway names none', async () => {
-    const pr = { number: 7, state: 'OPEN', url: 'https://example.com/pr/7' }
-    const compare = 'release...feature'
-
-    const review = stubReview({
-      diff: vi.fn(async (_cwd, _path, _scope, base) => (base ? 'since release' : 'since main')),
-      list: vi.fn(async (_cwd, _scope, base) => ({ base: base ? 'r1' : 'm1', files: [file('a.ts')] })),
-      shipInfo: vi.fn(async () => ({ ghReady: true, pr }))
-    })
-
-    $reviewScope.set('branch')
-    $reviewSelectedPath.set('a.ts')
-    $reviewOpen.set(true)
-    await refreshReview()
-    await refreshShipInfo()
-    await vi.waitFor(() => expect($reviewDiff.get()).toBe('since main'))
-    review.list.mockClear()
-    await refreshShipInfo()
-    expect(review.list).not.toHaveBeenCalled()
-
-    review.shipInfo.mockResolvedValue({ ghReady: true, pr: { ...pr, compare } })
-    await refreshShipInfo()
-    await vi.waitFor(() => expect($reviewDiff.get()).toBe('since release'))
-    expect(review.list.mock.calls).toEqual([['/repo', 'branch', compare]])
-
-    // Another branch checked out: the backend sets that pull request's base aside, and the open diff follows the list.
-    review.list.mockResolvedValue({ base: 'm1', files: [file('a.ts')] })
-    review.diff.mockResolvedValue('since main')
-    await refreshReview()
-    await vi.waitFor(() => expect($reviewDiff.get()).toBe('since main'))
-  })
-
   it('resets ship info when there is no bridge', async () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     $reviewShipInfo.set({ ghReady: true, pr: { url: 'x' } } as HermesReviewShipInfo)

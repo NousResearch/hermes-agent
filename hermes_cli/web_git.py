@@ -687,11 +687,12 @@ def review_ship_info(cwd: str) -> dict:
     # login gh uses for THIS repository works.
     if not any(_gh(cwd, args)[0] for args in (["auth", "status"], ["repo", "view", "--json", "url"])):
         return {"ghReady": False, "pr": None}
+    branch = _current_branch(cwd)  # before gh answers: the checkout may move meanwhile
     pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number,baseRefName"])
     if pr and pr.get("url"):
         info = {"url": pr["url"], "state": pr.get("state"), "number": pr.get("number")}
         if pr.get("baseRefName"):
-            info["compare"] = f"{pr['baseRefName']}...{_current_branch(cwd)}"
+            info["compare"] = f"{pr['baseRefName']}...{branch}"
         return {"ghReady": True, "pr": info}
     return {"ghReady": True, "pr": None}
 

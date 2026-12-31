@@ -976,6 +976,8 @@ async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
     return { ghReady: false, pr: null }
   }
 
+  // Before gh answers: the checkout may move meanwhile.
+  const branch = await currentBranch(gitFor(cwd, gitBin))
   const view = await runGh(['pr', 'view', '--json', 'url,state,number,baseRefName'], cwd, ghBin)
 
   if (!view.ok) {
@@ -990,7 +992,7 @@ async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
       return { ghReady: true, pr: null }
     }
 
-    const compare = pr.baseRefName ? `${pr.baseRefName}...${await currentBranch(gitFor(cwd, gitBin))}` : undefined
+    const compare = pr.baseRefName ? `${pr.baseRefName}...${branch}` : undefined
 
     return { ghReady: true, pr: { url: pr.url, state: pr.state, number: pr.number, compare } }
   } catch {

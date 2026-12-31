@@ -115,7 +115,9 @@ def _pruned_skill_reload_notice(compressed: list) -> str:
     """Reload notice for skills whose bodies were pruned, or ``""``.
     Scans ``[SKILL_PRUNED: ...]`` markers in the post-compression transcript; first-seen order, deduplicated,
     capped at ``_MAX_PRUNED_SKILL_MARKERS``."""
-    from agent.compaction.context_compressor import _MAX_PRUNED_SKILL_MARKERS, _extract_pruned_skill_names
+    from agent.compaction.context_compressor import _MAX_PRUNED_SKILL_MARKERS
+    from agent.compaction.skills import _loadable_skill_names
+    from agent.compaction.stubs import _extract_pruned_skill_names
     names: list = []
     for message in compressed:
         if not isinstance(message, dict):
@@ -123,6 +125,9 @@ def _pruned_skill_reload_notice(compressed: list) -> str:
         for name in _extract_pruned_skill_names(_message_text(message)):
             if name not in names:
                 names.append(name)
+    # One availability snapshot for the whole transcript: dropped markers stay dropped on later
+    # compactions instead of being re-emitted turn after turn (#131487). Discovery failure fails open.
+    names = _loadable_skill_names(names)
     del names[_MAX_PRUNED_SKILL_MARKERS:]
     if not names:
         return ""

@@ -57,6 +57,7 @@ from agent.compaction.skills import (
     _build_recovery_footer,
     _build_verbatim_user_section,
     _collect_ghosted_skill_names,
+    _loadable_skill_names,
     _reinject_pruned_skill_markers,
     _strip_recovery_footer,
     carried_sections,
@@ -1012,13 +1013,13 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # skills from the raw turn contents and re-inject deterministically, exactly like the LLM-summary
         # path.
         # The previous summary's markers too: its snapshot above may be cut, and lean drops its code-built sections.
-        _pruned_names = list(dict.fromkeys(
-            _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")))
-        del _pruned_names[_MAX_PRUNED_SKILL_MARKERS:]
+        _pruned_validated = _loadable_skill_names(list(dict.fromkeys(
+            _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or ""))))
+        _pruned_names = _pruned_validated[:_MAX_PRUNED_SKILL_MARKERS]
         summary = self._with_summary_prefix(_redact_compaction_text(body.strip()))
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
-        summary = _reinject_pruned_skill_markers(summary, _pruned_names)
+        summary = _reinject_pruned_skill_markers(summary, _pruned_names, valid_names=set(_pruned_validated))
         return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize))
 
     # The in-flight user row compress() restates after this summary, bound only while compress() writes
@@ -1297,9 +1298,10 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         summary_budget = self._compute_summary_budget(turns_to_summarize)
         # Ghost-skill defense: LLMs paraphrase [SKILL_PRUNED] markers away; collect the names
         # deterministically BEFORE the call (from the turn LIST, not the bounded text), re-inject after.
-        _pruned_skill_names = list(dict.fromkeys(
+        _pruned_validated = _loadable_skill_names(list(dict.fromkeys(
             _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")
-        ))[:_MAX_PRUNED_SKILL_MARKERS]
+        )))
+        _pruned_skill_names = _pruned_validated[:_MAX_PRUNED_SKILL_MARKERS]
         # Oversized input is bounded, never split into a second request: lean mode even-samples it, legacy mode
         # keeps its head and tail.
         lean = self.tail_mode == "lean"
@@ -1343,7 +1345,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             # Ground the snapshot first: it replaces that whole section, so a marker deduped into it would be lost.
             summary = self._ground_historical_task_snapshot(
                 summary, [m for m in self._section_turns(turns_to_summarize) if not is_before_summary(m)])
-            summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
+            summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names, valid_names=set(_pruned_validated))
             summary = self._augment_summary_lean(summary, self._section_turns(turns_to_summarize))
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state:

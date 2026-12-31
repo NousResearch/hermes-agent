@@ -596,6 +596,74 @@ async def test_profile_command_reports_source_stamped_profile(monkeypatch, tmp_p
     assert f"**Home:** `{expected_home}`" in result
 
 
+_CUSTOM_RELAY = "http://127.0.0.1:9/v1"
+_CUSTOM_CONFIG = {"providers": {"wolverine": {"api": _CUSTOM_RELAY, "key_env": "WOLVERINE_KEY"}}}
+
+
+def _custom_session_entry() -> SessionEntry:
+    return SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-custom",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_named_custom_provider_a_live_agent_runs():
+    """#179686: ``custom`` is the billing class every named entry reports; /status names the
+    ``custom:<name>`` entry the live agent actually runs on, as /model does."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner._running_agents[session_entry.session_key] = SimpleNamespace(
+        model="wolverine-30b", provider="custom", requested_provider="custom:wolverine",
+        base_url=_CUSTOM_RELAY, context_compressor=_engine(1_000, 32_768), interrupt=MagicMock(),
+    )
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config",
+        return_value={"model": {"default": "wolverine-30b", "provider": "custom:wolverine"}},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_named_custom_entry_a_cold_row_records():
+    """No resident agent and no resolvable next turn: the SessionDB row's billing endpoint names
+    the entry its bare ``custom`` billing provider came from."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="wolverine-30b", billing_provider="custom", billing_base_url=_CUSTOM_RELAY,
+    )
+    runner._status_next_turn_route = MagicMock(return_value=("", ""))
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_named_custom_entry_beyond_the_recorded_route():
+    """A stale recorded route is replaced by the route the next turn resolves — and that route
+    names its entry too, not the shared ``custom`` class."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="wolverine-30b", billing_provider="custom", billing_base_url=_CUSTOM_RELAY,
+    )
+    runtime = {"provider": "custom", "requested_provider": "custom:wolverine", "base_url": _CUSTOM_RELAY}
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_CUSTOM_CONFIG), patch(
+        "gateway.run._load_gateway_config",
+        return_value={"model": {"default": "wolverine-30b", "provider": "custom", "base_url": _CUSTOM_RELAY}},
+    ), patch("gateway.run._resolve_runtime_agent_kwargs", return_value=runtime):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
+
+
 # ── /context command tests ────────────────────────────────────────────────
 
 

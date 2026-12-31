@@ -1,14 +1,19 @@
 /**
- * Unit tests for the Hyprland window provider. The socket itself needs a live
- * compositor, so what is covered here is everything that decides whether the
- * answer is right once the bytes arrive: which instance we talk to, and the two
- * corrections that turn `j/clients` into a front-to-back list of the windows
- * actually on screen.
+ * Unit tests for the Hyprland window provider. A live compositor is not needed:
+ * what is covered here is everything that decides whether the answer is right:
+ * which instance we talk to, how its bytes are decoded, and the two corrections
+ * that turn `j/clients` into a front-to-back list of the windows actually on
+ * screen.
  */
+
+import fs from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { hyprlandSocketPath, parseHyprlandClients } from './hyprland'
+import { hyprlandRequest, hyprlandSocketPath, parseHyprlandClients } from './hyprland'
 
 const SELF_PID = 42
 
@@ -42,6 +47,26 @@ describe('hyprlandSocketPath', () => {
     const path = hyprlandSocketPath({ HYPRLAND_INSTANCE_SIGNATURE: 'abc123' }, 1000)
 
     expect(path).toBe('/run/user/1000/hypr/abc123/.socket.sock')
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('hyprlandRequest', () => {
+  it('keeps a window title whole when one character arrives in two reads', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hypr-'))
+    const answer = Buffer.from('你好')
+
+    const server = net.createServer(socket => {
+      socket.write(answer.subarray(0, 1))
+      setTimeout(() => socket.end(answer.subarray(1)), 200)
+    })
+
+    try {
+      await new Promise<void>(resolve => server.listen(path.join(dir, 's'), resolve))
+      expect(await hyprlandRequest(path.join(dir, 's'), 'j/clients')).toBe('你好')
+    } finally {
+      server.close()
+      fs.rmSync(dir, { force: true, recursive: true })
+    }
   })
 })
 

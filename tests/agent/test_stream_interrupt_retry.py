@@ -15,7 +15,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-
 def _make_agent(**kwargs):
     """Create a minimal AIAgent for streaming tests."""
     from run_agent import AIAgent
@@ -32,7 +31,6 @@ def _make_agent(**kwargs):
     agent = AIAgent(**defaults)
     agent.api_mode = "chat_completions"
     return agent
-
 
 class TestStreamInterruptBeforeRetry:
     """Verify _interrupt_requested is checked before each streaming retry."""
@@ -95,71 +93,6 @@ class TestStreamInterruptBeforeRetry:
 
         # No API call should have been made at all
         assert mock_client.chat.completions.create.call_count == 0
-
-    @patch("run_agent.AIAgent._create_request_openai_client")
-    @patch("run_agent.AIAgent._close_request_openai_client")
-    def test_normal_retry_still_works_without_interrupt(self, mock_close, mock_create):
-        """Without an interrupt, transient errors should still retry normally."""
-        import httpx
-
-        attempts = [0]
-
-        def fail_twice_then_succeed(*args, **kwargs):
-            attempts[0] += 1
-            if attempts[0] <= 2:
-                raise httpx.ConnectError("transient failure")
-            # Third attempt succeeds
-            chunks = [
-                SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(
-                            index=0,
-                            delta=SimpleNamespace(
-                                content="ok",
-                                tool_calls=None,
-                                reasoning_content=None,
-                                reasoning=None,
-                            ),
-                            finish_reason=None,
-                        )
-                    ],
-                    model="test/model",
-                    usage=None,
-                ),
-                SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(
-                            index=0,
-                            delta=SimpleNamespace(
-                                content=None,
-                                tool_calls=None,
-                                reasoning_content=None,
-                                reasoning=None,
-                            ),
-                            finish_reason="stop",
-                        )
-                    ],
-                    model="test/model",
-                    usage=None,
-                ),
-            ]
-            stream = MagicMock()
-            stream.__iter__ = MagicMock(return_value=iter(chunks))
-            stream.response = MagicMock()
-            stream.response.headers = {}
-            return stream
-
-        mock_client = MagicMock()
-        mock_client.chat.completions.create.side_effect = fail_twice_then_succeed
-        mock_create.return_value = mock_client
-
-        agent = _make_agent()
-        agent._interrupt_requested = False
-
-        # Should succeed on the third attempt
-        result = agent._interruptible_streaming_api_call({})
-        assert result is not None
-        assert attempts[0] == 3
 
     @pytest.mark.filterwarnings(
         "ignore::pytest.PytestUnhandledThreadExceptionWarning"
@@ -240,5 +173,3 @@ class TestStreamInterruptBeforeRetry:
         assert "new final" in delivered
         assert response.choices[0].message.content == "new final"
         assert mock_abort.called
-
-

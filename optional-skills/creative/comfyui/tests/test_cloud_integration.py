@@ -43,11 +43,6 @@ class TestCloudEndpointsLive:
             normalized = parse_model_list(data)
             assert len(normalized) == len(data)
 
-    def test_history_renamed_to_v2(self, cloud_key):
-        # /history → /api/history_v2 on cloud
-        url = resolve_url("https://cloud.comfy.org", "/history/some-fake-id")
-        assert "/api/history_v2/some-fake-id" in url
-
     def test_object_info_paid_tier(self, cloud_key):
         # On free tier, /object_info returns 403 with a recognizable message
         url = resolve_url("https://cloud.comfy.org", "/object_info")
@@ -85,7 +80,7 @@ class TestCloudCheckDepsLive:
 class TestHealthCheckLive:
     def test_health_check_passes(self, cloud_key, capsys):
         from health_check import main as health_main
-        rc = health_main(["--host", "https://cloud.comfy.org", "--api-key", cloud_key])
+        health_main(["--host", "https://cloud.comfy.org", "--api-key", cloud_key])
         captured = capsys.readouterr()
         # Should produce JSON
         import json

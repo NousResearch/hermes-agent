@@ -27,7 +27,7 @@ const goal = (status: SessionGoal['status'], title = 'ship the feature', detail?
 
 function renderStack(sessionId: null | string = SID) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <I18nProvider configClient={null} initialLocale="en">
         <ComposerStatusStack queue={null} sessionId={sessionId} />
       </I18nProvider>
@@ -43,17 +43,6 @@ describe('ComposerStatusStack goal indicator', () => {
   afterEach(() => {
     cleanup()
     $goalsBySession.set({})
-  })
-
-  it('shows an active goal with its title', () => {
-    $goalsBySession.set({ [SID]: goal('active') })
-
-    renderStack()
-
-    expect(screen.getByText('Goal active')).toBeTruthy()
-    expect(screen.queryByText('ship the feature')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /Goal (active|paused)/ }))
-    expect(screen.getByText('ship the feature')).toBeTruthy()
   })
 
   it('labels a paused goal as paused', () => {

@@ -44,6 +44,8 @@ JsonRecord = dict[str, object]
 
 _MAX_ROWS = 100
 _SCAN_PAGE = 20  # rows read back at a time while looking for a shown message
+_ACTIVE_CLIENTS_RULE = ("gateway-wide client presence is available only to plugins bundled with Hermes or "
+                        "installed from the Hermes plugin catalog at tier verified or official")
 
 
 def _window(limit: int, name: str = "limit") -> int:
@@ -440,6 +442,18 @@ class HostSessions:
 
         return owned_kanban_task() or None
 
+    def active_clients(self) -> list[JsonRecord]:
+        """Gateway-wide presence spans profiles, so it needs a reviewed install and names no client or connection."""
+        from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._home()):  # the install record of the profile owning the plugin
+            refusal = login_backend_provenance_error(self._ctx.manifest, rule=_ACTIVE_CLIENTS_RULE)
+        if refusal:
+            raise PermissionError(refusal)
+        fields = ("kind", "idle_seconds", "basis", "can_alert")
+        return [{field: client[field] for field in fields} for client in self._ctx.active_clients()]
+
     def cli_prefix(self) -> str:
         from hermes_cli.plugins_loader import _plugin_home_scope
         from hermes_constants import profile_cli_selector
@@ -614,6 +628,12 @@ class _HostFacts:
 
         self._check()
         return tuple(_rebuilt(ClientPresence, viewer) for viewer in self._ctx.session_viewers())
+
+    def active_clients(self) -> "tuple[ClientPresence, ...]":
+        from hermes_sdk.services import ClientPresence
+
+        self._check()
+        return tuple(_rebuilt(ClientPresence, client) for client in self._ctx.sessions.active_clients())
 
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None:
         self._check()

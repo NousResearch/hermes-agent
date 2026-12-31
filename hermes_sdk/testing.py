@@ -286,6 +286,9 @@ class _FakeFacts:
     def viewers(self) -> tuple[ClientPresence, ...]:
         return tuple(self._read().viewers)
 
+    def active_clients(self) -> tuple[ClientPresence, ...]:
+        return tuple(self._read().active_clients)
+
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None:
         platforms = self._read().webhook_delivery_platforms
         return None if platforms is None else tuple(platforms)
@@ -318,6 +321,7 @@ class FakeSession(_Guarded):
         webhook_delivery_platforms: Sequence[str] | None = None,
         delegated_child: bool = False,
         kanban_task_id: str | None = None,
+        active_clients: Sequence[ClientPresence] = (),
     ) -> None:
         super().__init__()
         self.session_id = session_id
@@ -334,6 +338,7 @@ class FakeSession(_Guarded):
         self.webhook_delivery_platforms = webhook_delivery_platforms
         self.delegated_child = delegated_child
         self.kanban_task_id = kanban_task_id
+        self.active_clients = active_clients
         self.posts: dict[str, str] = {}
         """Posted messages by ID, with edits applied."""
         self.injected: list[str] = []

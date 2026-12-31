@@ -1683,6 +1683,23 @@ SessionService.viewers: tuple[ClientPresence, ...]
 
 See [`ClientPresence`](./services.md#client-presence).
 
+### SessionService.active_clients [#session-service-active-clients]
+
+Every client connected to this gateway now, whichever session or profile it shows.
+
+Tells whether the user is active anywhere. Each entry has only `kind`, `idle_seconds`, `basis`
+and `can_alert`: `name` and `connection_id` stay empty. Empty in a delegated child and outside a
+gateway.
+
+Raises `PermissionError` unless the plugin is bundled with Hermes or installed from the Hermes
+plugin catalog at tier verified or official.
+
+```python
+SessionService.active_clients: tuple[ClientPresence, ...]
+```
+
+See [`ClientPresence`](./services.md#client-presence).
+
 ### SessionService.webhook_delivery_platforms [#session-service-webhook-delivery-platforms]
 
 Where a webhook turn already delivers its reply, empty when it is only logged. `None` for a
@@ -1931,7 +1948,7 @@ ClientInfo(name: str | None = None, version: str | None = None, kind: str | None
 
 ## ClientPresence [#client-presence]
 
-One client connection showing the calling session. Reported by the client, not verified.
+One live client connection. Reported by the client, not verified.
 
 `from hermes_sdk.services import ClientPresence`
 

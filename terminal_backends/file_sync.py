@@ -179,10 +179,11 @@ def iter_sync_files(container_base: str = "/root/.hermes") -> list[SyncEntry]:
     files = [
         SyncEntry(entry["host_path"], entry["container_path"].replace("/root/.hermes", container_base, 1))
         for entry in get_credential_file_mounts()]
+    own_skills = f"{container_base.rstrip('/')}/skills/"
     files += [
         SyncEntry(entry["host_path"], entry["container_path"], entry["skill_path"],
                   # Absent while a process still holds the credential_files module of the release it started with.
-                  entry.get("upload_only", False))
+                  entry.get("upload_only", not entry["container_path"].startswith(own_skills)))
         for entry in iter_skills_files(container_base=container_base)]
     files += [
         SyncEntry(entry["host_path"], entry["container_path"])

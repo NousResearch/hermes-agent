@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from terminal_backends import credential_files
 from terminal_backends.file_sync import (
     FileSyncManager,
     SyncEntry,
@@ -327,9 +328,14 @@ class TestSyncBackNewRemoteFile:
         assert (skill / ".git").read_bytes() == b"host"
         assert (skill / "Node_Modules" / "note.txt").read_bytes() == b"host"
 
-    def test_external_and_project_skills_are_not_written_back(self, tmp_path, monkeypatch, caplog):
+    @pytest.mark.parametrize("marked", [True, False], ids=["current-entries", "entries-of-an-older-release"])
+    def test_external_and_project_skills_are_not_written_back(self, tmp_path, monkeypatch, caplog, marked):
         """#158498: a remote copy, edited or stale, never replaces a file of a shared or repository skill
-        directory and adds none; the profile's own skills still sync back."""
+        directory and adds none; the profile's own skills still sync back. The same holds when the process
+        loaded ``credential_files`` before an update, whose entries carry no ``upload_only``."""
+        if not marked:
+            monkeypatch.setattr(credential_files, "iter_skills_files", lambda *a, _real=credential_files.iter_skills_files, **kw: [
+                {k: v for k, v in entry.items() if k != "upload_only"} for entry in _real(*a, **kw)])
         home, external, repo = tmp_path / ".hermes", tmp_path / "team-skills", tmp_path / "repo"
         own = _skills_dir(tmp_path, monkeypatch) / "own" / "SKILL.md"
         shared, vendored = external / "x" / "SKILL.md", repo / ".hermes" / "skills" / "y" / "SKILL.md"

@@ -1447,10 +1447,6 @@ async function watchDiskPluginSource(desktop: NonNullable<Window['hermesDesktop'
 
 /** Whether a package's folder holds another copy than the one loaded from it. */
 async function hasNewCopy(desktop: NonNullable<Window['hermesDesktop']>, record: DiskPlugin): Promise<boolean> {
-  if (!record.marker) {
-    return false
-  }
-
   const marker = (await readFolderFiles(desktop, record.dir, [PACKAGE_MARKER]))?.[0]
 
   return typeof marker === 'string' && marker !== record.marker

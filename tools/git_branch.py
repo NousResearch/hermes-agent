@@ -9,8 +9,7 @@ import json
 import os
 import re
 import shlex
-import shutil
-from typing import Dict, List, Optional
+from typing import Optional
 
 
 # Branch/ref names are validated before they become part of the shell command sent
@@ -49,7 +48,9 @@ def _run_git(args: list[str], cwd: Optional[str] = None, task_id: Optional[str] 
         return {"success": False, "error": f"Terminal backend unavailable: {e}", "returncode": None}
     try:
         command = shlex.join(["git", *args])
-        raw = terminal_tool(command, workdir=cwd or os.getcwd(), timeout=30, task_id=task_id)
+        # Leave an omitted cwd as None so terminal_tool can apply the session/task
+        # directory selection instead of being overridden by the Hermes host cwd.
+        raw = terminal_tool(command, workdir=cwd, timeout=30, task_id=task_id)
         data = json.loads(raw) if isinstance(raw, str) else raw
     except Exception as e:
         return {"success": False, "error": str(e), "returncode": None}
@@ -86,7 +87,7 @@ def git_branch(
     Returns:
         JSON string with operation results
     """
-    repo_root = cwd or os.getcwd()
+    repo_root = cwd  # None means "use the configured backend's session working directory"
 
     if operation == "list":
         result = _run_git(["branch", "-a"], repo_root, task_id=task_id)
@@ -174,7 +175,10 @@ def git_branch(
         ref_error = _validate_ref(branch_name, "branch_name")
         if ref_error:
             return json.dumps({"success": False, "error": ref_error})
-        result = _run_git(["checkout", branch_name], repo_root, task_id=task_id)
+        # `git switch` is unambiguous: `git checkout <name>` would restore a tracked
+        # file matching a missing branch name (and discard unstaged edits) while
+        # reporting a successful switch.
+        result = _run_git(["switch", branch_name], repo_root, task_id=task_id)
         if result["success"]:
             return json.dumps({
                 "success": True,
@@ -195,8 +199,15 @@ def git_branch(
 
 
 def check_git_branch_requirements() -> bool:
-    """Git branch tool requires git; commands run in the configured terminal backend."""
-    return shutil.which("git") is not None
+    """Availability check against the configured execution backend, not the Hermes host."""
+    try:
+        from tools.terminal_tool import terminal_tool
+
+        raw = terminal_tool("git --version", timeout=10)
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        return data.get("exit_code") == 0 and not data.get("error")
+    except Exception:
+        return False
 
 
 GIT_BRANCH_SCHEMA = {

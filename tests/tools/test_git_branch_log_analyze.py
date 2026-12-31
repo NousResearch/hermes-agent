@@ -72,7 +72,7 @@ class TestGitBranchBackendRouting:
         from tools.git_branch import git_branch
         cases = [
             ("create", {"branch_name": "feature-x", "start_point": "main"}, "git checkout -b feature-x main"),
-            ("switch", {"branch_name": "feature-x"}, "git checkout feature-x"),
+            ("switch", {"branch_name": "feature-x"}, "git switch feature-x"),
             ("delete", {"branch_name": "feature-x"}, "git branch -d feature-x"),
             ("delete", {"branch_name": "feature-x", "force": True}, "git branch -D feature-x"),
         ]
@@ -81,6 +81,28 @@ class TestGitBranchBackendRouting:
             result = json.loads(git_branch(operation=op, **kwargs))
             assert result["success"] is True, (op, result)
             assert calls and calls[0]["command"] == expected_cmd
+            # Omitted cwd must stay None so the backend/session directory is used.
+            assert calls[0]["workdir"] is None
+
+    def test_availability_check_uses_execution_backend(self, monkeypatch):
+        import tools.terminal_tool as terminal_mod
+        from tools.git_branch import check_git_branch_requirements
+
+        calls = []
+
+        def fake_terminal(command, **kwargs):
+            calls.append((command, kwargs))
+            return json.dumps({"output": "git version 2.55", "exit_code": 0, "error": None})
+
+        monkeypatch.setattr(terminal_mod, "terminal_tool", fake_terminal)
+        assert check_git_branch_requirements() is True
+        assert calls and calls[0][0] == "git --version"
+
+        monkeypatch.setattr(
+            terminal_mod, "terminal_tool",
+            lambda command, **kwargs: json.dumps({"output": "", "exit_code": 127, "error": "git: not found"}),
+        )
+        assert check_git_branch_requirements() is False
 
     def test_force_delete_routes_to_approval_gate_denial(self, monkeypatch):
         """git branch -D is decided by the terminal approval path, not a host subprocess."""
@@ -281,3 +303,172 @@ class TestLogAnalyzeLevelParsing:
         assert by_level.get("INFO") == 2
         assert by_level.get("ERROR") == 1
         assert "ALL" not in by_level
+
+
+class TestGitBranchRealRepo:
+    def test_switch_missing_branch_matching_tracked_file_does_not_restore_file(self, tmp_path):
+        """`git switch` refuses a missing branch even when a tracked file has that name."""
+        import shutil
+        import subprocess
+
+        if shutil.which("git") is None:
+            pytest.skip("git not available")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            subprocess.run(
+                ["git", "-C", str(repo), *args], check=False, capture_output=True, text=True,
+            )
+
+        git("init", "-q")
+        git("config", "user.email", "test@example.com")
+        git("config", "user.name", "Test")
+        (repo / "feature-x").write_text("committed content\n")
+        git("add", "feature-x")
+        git("commit", "-q", "-m", "init")
+        (repo / "feature-x").write_text("UNSTAGED EDIT MUST SURVIVE\n")
+
+        from tools.git_branch import git_branch
+
+        result = json.loads(git_branch(operation="switch", branch_name="feature-x", cwd=str(repo)))
+        assert result["success"] is False
+        assert "reference" in result["error"].lower() or "switch" in result["error"].lower()
+        # `git checkout feature-x` would have restored the committed content and discarded this edit.
+        assert (repo / "feature-x").read_text() == "UNSTAGED EDIT MUST SURVIVE\n"
+
+
+class TestLogAnalyzeBackendAndLevels:
+    def test_schema_level_enum_and_warn_warning_alias(self, tmp_path):
+        from tools.log_analyze import LOG_ANALYZE_SCHEMA, log_analyze
+
+        enum = LOG_ANALYZE_SCHEMA["parameters"]["properties"]["level"]["enum"]
+        for lvl in ("DEBUG", "INFO", "WARN", "WARNING", "ERROR", "CRITICAL", "FATAL", "ALL"):
+            assert lvl in enum
+        p = tmp_path / "levels.log"
+        p.write_text(
+            "2026-01-01 WARN short\n"
+            "2026-01-01 WARNING long\n"
+            "2026-01-01 CRITICAL bad\n"
+            "2026-01-01 FATAL worse\n"
+            "2026-01-01 DEBUG fine\n"
+        )
+        warn = json.loads(log_analyze(str(p), level="WARN"))
+        assert warn["filtered_count"] == 2
+        warning = json.loads(log_analyze(str(p), level="WARNING"))
+        assert warning["filtered_count"] == 2
+        assert json.loads(log_analyze(str(p), level="CRITICAL"))["filtered_count"] == 1
+        assert json.loads(log_analyze(str(p), level="FATAL"))["filtered_count"] == 1
+        assert json.loads(log_analyze(str(p), level="DEBUG"))["filtered_count"] == 1
+
+    def test_task_relative_path_uses_task_resolution(self, tmp_path, monkeypatch):
+        import terminal_backends.workspace_paths as wp
+        from tools.log_analyze import log_analyze
+
+        task_root = tmp_path / "tasklogs"
+        task_root.mkdir()
+        (task_root / "app.log").write_text("2026-01-01 INFO relative-ok\n")
+        cwd_dir = tmp_path / "cwd"
+        cwd_dir.mkdir()
+        monkeypatch.chdir(cwd_dir)
+        calls = []
+
+        def fake_resolve(filepath, task_id="default"):
+            calls.append((filepath, task_id))
+            if filepath == "app.log" and task_id == "task-log":
+                return task_root / "app.log"
+            raise AssertionError(f"unexpected resolve {filepath!r} for {task_id!r}")
+
+        monkeypatch.setattr(wp, "_resolve_path_for_task", fake_resolve)
+        data = json.loads(log_analyze("app.log", level="INFO", task_id="task-log"))
+        assert data["success"] is True
+        assert data["filtered_count"] == 1
+        assert data["lines"] == ["2026-01-01 INFO relative-ok"]
+        assert calls == [("app.log", "task-log")]
+
+    def test_non_host_backend_reads_through_file_ops(self, tmp_path, monkeypatch):
+        import tools.builtin.files.tool as file_tool
+        from tools.builtin.files.models import ReadResult
+        from tools.log_analyze import log_analyze
+
+        class FakeOps:
+            def __init__(self):
+                self.calls = []
+
+            def read_file_raw(self, path):
+                self.calls.append(path)
+                return ReadResult(
+                    content="2026-01-01 ERROR remote-line\n2026-01-01 INFO remote-ok\n",
+                    file_size=60,
+                )
+
+        ops = FakeOps()
+        monkeypatch.setattr(file_tool, "_file_ops_uses_host_paths", lambda fo: False)
+        monkeypatch.setattr(file_tool, "_get_file_ops", lambda task_id="default": ops)
+        data = json.loads(log_analyze("remote.log", level="ERROR", task_id="container-1"))
+        assert data["success"] is True
+        assert data["filtered_count"] == 1
+        assert data["lines"] == ["2026-01-01 ERROR remote-line"]
+        assert data["backend"] == "FakeOps"
+        assert len(ops.calls) == 1 and ops.calls[0].endswith("remote.log")
+
+    def test_streams_lines_and_retains_only_limit(self, tmp_path):
+        from tools.log_analyze import log_analyze
+
+        p = tmp_path / "big.log"
+        p.write_text("".join(f"2026-01-01 INFO line {i}\n" for i in range(1000)))
+        data = json.loads(log_analyze(str(p), level="INFO", limit=5, statistics=True))
+        assert data["success"] is True
+        assert data["total_lines"] == 1000
+        assert data["filtered_count"] == 1000
+        assert data["returned_count"] == 5
+        assert len(data["lines"]) == 5
+        assert data["statistics"]["total"] == 1000
+        assert data["statistics"]["by_level"]["INFO"] == 1000
+
+
+class TestRegistryDiscovery:
+    def test_fresh_registry_discovers_and_dispatches_git_branch_log_analyze(self, tmp_path):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        log_file = tmp_path / "app.log"
+        log_file.write_text("2026-01-01 INFO discovered-line\n")
+        home = tmp_path / "hermes_home"
+        home.mkdir()
+        repo_root = Path(__file__).resolve().parents[2]
+        env = dict(os.environ)
+        env["HERMES_HOME"] = str(home)
+        code = f'''
+import json, sys
+import tools.registry as reg
+assert "tools.git_branch" not in sys.modules
+assert "tools.log_analyze" not in sys.modules
+imported = reg.discover_builtin_tools()
+assert "tools.git_branch" in imported and "tools.log_analyze" in imported
+for name, toolset in (("git_branch", "git"), ("log_analyze", "monitoring")):
+    entry = reg.registry.get_entry(name)
+    assert entry is not None and entry.toolset == toolset, (name, entry)
+# Dispatch both handlers without importing either implementation in this script.
+bogus = json.loads(reg.registry.dispatch("git_branch", {{"operation": "bogus"}}))
+assert bogus["success"] is False and "Unknown operation" in bogus["error"], bogus
+analyzed = json.loads(reg.registry.dispatch(
+    "log_analyze", {{"file_path": {str(log_file)!r}, "level": "INFO"}},
+))
+assert analyzed["success"] is True and analyzed["filtered_count"] == 1, analyzed
+print("ok")
+'''
+        proc = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(repo_root), env=env,
+            capture_output=True, text=True, timeout=240, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:] + proc.stdout[-2000:]
+        assert "ok" in proc.stdout
+
+    def test_git_and_monitoring_in_configurable_and_default_off_lists(self):
+        import tools.toolsets as ts
+        configurable = {entry[0] for entry in ts.CONFIGURABLE_TOOLSETS}
+        assert {"git", "monitoring"} <= configurable
+        assert {"git", "monitoring"} <= ts._DEFAULT_OFF_TOOLSETS

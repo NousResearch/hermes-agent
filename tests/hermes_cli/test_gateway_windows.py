@@ -5,11 +5,12 @@ import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from xml.sax.saxutils import escape
 
 import pytest
 
 from hermes_cli import gateway
-from hermes_cli import gateway_windows
+from hermes_cli import gateway_migrate_backends_windows, gateway_windows
 from hermes_cli import setup
 
 
@@ -46,19 +47,29 @@ def test_exec_schtasks_decodes_ansi_output_under_utf8_mode(monkeypatch):
 @pytest.mark.platforms("windows")
 def test_registered_task_launchers_reads_each_hermes_task_action(monkeypatch):
     """The install probe's view of the Scheduled Tasks: the launcher each ``Hermes_Gateway*`` task
-    starts, as the task XML this module writes names it, and a pre-``wscript`` task's ``.cmd``."""
-    launcher = r"C:\Users\Ann Lee\custom hermes\gateway-service\Hermes_Gateway_work.vbs"
-    legacy = r"C:\Users\ann\h2\gateway-service\Hermes_Gateway.cmd"
+    starts (current ``.launcher.json`` plus legacy ``.vbs`` and ``.cmd`` tasks)."""
+    launcher = r"C:\Users\Ann Lee\custom hermes\gateway-service\Hermes_Gateway_work.launcher.json"
+    legacy_vbs = r"C:\Users\ann\h1\gateway-service\Hermes_Gateway_old.vbs"
+    legacy_cmd = r"C:\Users\ann\h2\gateway-service\Hermes_Gateway.cmd"
     current = gateway_windows._build_scheduled_task_xml("Hermes_Gateway_work", Path(launcher), "PC\\ann")
-    older = current.replace("<Command>wscript.exe</Command>", f"<Command>{legacy}</Command>").replace(
-        f'//B //Nologo "{launcher}"', "")
+    older_vbs = (
+        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        '<Actions><Exec><Command>wscript.exe</Command>'
+        f'<Arguments>//B //Nologo "{legacy_vbs}"</Arguments></Exec></Actions></Task>'
+    )
+    older_cmd = (
+        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        f'<Actions><Exec><Command>{legacy_cmd}</Command><Arguments></Arguments></Exec></Actions></Task>'
+    )
     listing = ('\r\n"\\Microsoft\\Windows\\Defrag\\ScheduledDefrag","N/A","Ready"\r\n'
-               '"\\Hermes_Gateway_work","N/A","Ready"\r\n"\\Hermes_Gateway","N/A","Running"\r\n')
-    xml = {"Hermes_Gateway_work": current, "Hermes_Gateway": older}
+               '"\\Hermes_Gateway_work","N/A","Ready"\r\n'
+               '"\\Hermes_Gateway_old","N/A","Ready"\r\n'
+               '"\\Hermes_Gateway","N/A","Running"\r\n')
+    xml = {"Hermes_Gateway_work": current, "Hermes_Gateway_old": older_vbs, "Hermes_Gateway": older_cmd}
     monkeypatch.setattr(gateway_windows, "_exec_schtasks",
                         lambda args, timeout=None: (0, listing if "/FO" in args else xml[args[2]], ""))
 
-    assert gateway_windows.registered_task_launchers() == [launcher, legacy]
+    assert gateway_windows.registered_task_launchers() == [launcher, legacy_vbs, legacy_cmd]
 
 
 @pytest.mark.platforms("windows")
@@ -312,7 +323,8 @@ def test_elevated_gateway_command_uses_hidden_console_python(monkeypatch):
 
 
 def test_install_scheduled_task_recreates_instead_of_change(monkeypatch, tmp_path):
-    """Install must delete+create so stale minute-repeat task settings are not preserved.
+    """Install replaces the whole definition so stale minute-repeat task settings are not preserved,
+    in one step: a refused or failed write must leave the registration that works today in place.
 
     Host-agnostic on purpose: ``_install_scheduled_task`` only renders the task
     XML and shells out through ``_exec_schtasks`` (mocked here as the genuine
@@ -326,8 +338,6 @@ def test_install_scheduled_task_recreates_instead_of_change(monkeypatch, tmp_pat
 
     def fake_schtasks(args):
         calls.append(tuple(args))
-        if args[0] == "/Delete":
-            return (0, "SUCCESS", "")
         if args[0] == "/Create":
             xml_path = Path(args[args.index("/XML") + 1])
             xml_seen["text"] = xml_path.read_text(encoding="utf-16")
@@ -339,10 +349,9 @@ def test_install_scheduled_task_recreates_instead_of_change(monkeypatch, tmp_pat
 
     assert ok is True
     assert "/Change" not in [arg for call in calls for arg in call]
-    assert calls[0][:4] == ("/Delete", "/F", "/TN", "Hermes_Gateway_alice")
-    assert calls[1][0] == "/Create"
-    assert "/XML" in calls[1]
-    assert "/SC" not in calls[1]
+    assert [call[0] for call in calls] == ["/Create"]
+    assert "/F" in calls[0] and "/XML" in calls[0]
+    assert "/SC" not in calls[0]
     assert "<Delay>PT30S</Delay>" in xml_seen["text"]
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml_seen["text"]
     assert "<StopOnIdleEnd>false</StopOnIdleEnd>" in xml_seen["text"]
@@ -351,39 +360,41 @@ def test_install_scheduled_task_recreates_instead_of_change(monkeypatch, tmp_pat
     assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in xml_seen["text"]
     assert "<RestartOnFailure>" in xml_seen["text"]
     assert "<Count>999</Count>" in xml_seen["text"]
-    # Scheduled Task launches the console-less .vbs via wscript.exe, never cmd.exe
-    # (issue #45599 fix A: no console -> no logon CTRL_CLOSE_EVENT / 0xC000013A).
-    assert "<Command>wscript.exe</Command>" in xml_seen["text"]
-    assert "//B //Nologo" in xml_seen["text"]
-    assert "Hermes_Gateway_alice.vbs" in xml_seen["text"]
-    assert "cmd.exe" not in xml_seen["text"]
+    # Scheduled Task launches the console-less GUI pythonw.exe -I gateway_windows_launcher.py,
+    # never cmd.exe or wscript.exe (#45599, #107197).
+    assert "pythonw.exe</Command>" in xml_seen["text"]
+    assert "gateway_windows_launcher.py" in xml_seen["text"]
+    assert "Hermes_Gateway_alice.launcher.json" in xml_seen["text"]
+    assert "wscript.exe" not in xml_seen["text"].lower()
+    assert ".vbs" not in xml_seen["text"].lower()
+    assert "cmd.exe" not in xml_seen["text"].lower()
 
 
-def test_gateway_vbs_script_is_console_less(monkeypatch):
-    """The .vbs launcher must avoid cmd.exe entirely and Run pythonw hidden
-    (issue #45599 fix A: no console -> no logon CTRL_CLOSE_EVENT / 0xC000013A)."""
+def test_gateway_launcher_spec_is_console_less_and_wsh_free(monkeypatch):
+    """The launcher spec carries UTF-8 JSON (no VBScript/cmd.exe/wscript) for the GUI launcher."""
+    import json
+
     monkeypatch.setattr(
         gateway_windows,
         "_resolve_detached_python",
-        lambda exe: (r"C:\venv\Scripts\pythonw.exe", Path(r"C:\venv"), []),
+        lambda exe: (r"C:\venv\Scripts\python.exe", Path(r"C:\venv"), []),
     )
-    content = gateway_windows._build_gateway_vbs_script(
+    raw = gateway_windows._build_gateway_launcher_spec(
         r"C:\venv\Scripts\python.exe",
         r"C:\Hermes",
         r"C:\Hermes",
         "--profile work",
     )
-    assert "cmd.exe" not in content.lower()
-    assert 'CreateObject("WScript.Shell")' in content
-    assert "pythonw.exe" in content
-    assert "hermes_cli.main" in content
-    assert "gateway run" in content
-    assert ", 0, True)" in content  # hidden window; waits, so the task sees the gateway's exit (#146976)
-    assert content.rstrip().endswith("WScript.Quit code")
-    for var in ("HERMES_HOME", "PYTHONIOENCODING", "HERMES_GATEWAY_DETACHED", "VIRTUAL_ENV", "PYTHONPATH"):
-        assert var in content
-    assert "--profile" in content and "work" in content
-    assert content.endswith("\r\n")
+    data = json.loads(raw)
+    assert "cmd.exe" not in raw.lower()
+    assert "wscript" not in raw.lower()
+    assert data["version"] == 1
+    assert data["hermes_home"] == r"C:\Hermes"
+    assert data["working_dir"] == r"C:\Hermes"
+    assert data["argv"] == [r"C:\venv\Scripts\python.exe", "-m", "hermes_cli.main", "--profile", "work", "gateway", "run"]
+    for var in ("HERMES_HOME", "PYTHONIOENCODING", "HERMES_GATEWAY_DETACHED", "VIRTUAL_ENV"):
+        assert var in data["env"]
+    assert data["pythonpath"]
 
 
 def test_atomic_write_leaves_no_staging_file_when_swap_fails(monkeypatch, tmp_path):
@@ -473,19 +484,41 @@ def test_uninstall_and_reinstall_sweep_stale_startup_staging_file(monkeypatch, t
     assert not staging.exists()
 
 
+def _legacy_startup_vbs(script: Path) -> str:
+    return f'target = "{script.with_suffix(".vbs")}"\r\n'
+
+
+def _stub_write_shortcut(monkeypatch):
+    from tests.hermes_cli.test_gateway_migrate_backends_windows import _lnk
+
+    def fake_write(path: Path, *, target: str, arguments: str = "", **_kw) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(_lnk(target, arguments))
+        return path
+
+    monkeypatch.setattr(gateway_windows, "write_shortcut", fake_write)
+
+
 def _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path):
-    """A Startup folder holding both the .vbs fallback and the pre-#45610 .cmd launcher."""
+    """A Startup folder holding the current .lnk plus legacy .vbs and .cmd launchers."""
+    from tests.hermes_cli.test_gateway_migrate_backends_windows import _lnk
+
     startup = tmp_path / "Startup"
     startup.mkdir(parents=True)
     script = tmp_path / "gateway-service" / "Hermes_Gateway_alice.cmd"
-    vbs, cmd = startup / "Hermes_Gateway_alice.vbs", startup / "Hermes_Gateway_alice.cmd"
-    vbs.write_text(gateway_windows._build_startup_launcher(script), encoding="utf-8")
+    lnk = startup / "Hermes_Gateway_alice.lnk"
+    vbs = startup / "Hermes_Gateway_alice.vbs"
+    cmd = startup / "Hermes_Gateway_alice.cmd"
+    spec = gateway_windows.launcher_spec_path(script)
+    lnk.write_bytes(_lnk(r"C:\venv\Scripts\pythonw.exe", f'--startup "{spec}"'))
+    vbs.write_text(_legacy_startup_vbs(script), encoding="utf-8")
     cmd.write_text("@echo off", encoding="utf-8")
     monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway_alice")
-    monkeypatch.setattr(gateway_windows, "get_startup_entry_path", lambda: vbs)
+    monkeypatch.setattr(gateway_windows, "get_startup_entry_path", lambda: lnk)
     monkeypatch.setattr(gateway_windows, "_legacy_startup_entry_path", lambda: cmd)
     monkeypatch.setattr(gateway_windows, "_write_task_script", lambda: script)
+    _stub_write_shortcut(monkeypatch)
     return startup, script
 
 
@@ -512,47 +545,56 @@ def test_reconcile_leaves_one_autostart_mechanism(monkeypatch, tmp_path):
     registered = {"task": True}
     monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: registered["task"])
 
-    assert len(gateway_windows.redundant_autostart_entries()) == 2
+    assert len(gateway_windows.redundant_autostart_entries()) == 3
     done, warnings = gateway_windows.reconcile_autostart_launchers()
-    assert (len(done), warnings) == (2, [])
+    assert (len(done), warnings) == (3, [])
     assert gateway_windows.redundant_autostart_entries() == []
     assert list(startup.iterdir()) == []
 
-    # No task: the .vbs fallback is the mechanism, a leftover legacy .cmd beside it is the duplicate.
+    # No task: the .lnk fallback is the mechanism; leftover legacy .vbs/.cmd beside it are duplicates.
     registered["task"] = False
     _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path / "no-task")
-    assert [p.suffix for p in gateway_windows.redundant_autostart_entries()] == [".cmd"]
+    assert sorted(p.suffix for p in gateway_windows.redundant_autostart_entries()) == [".cmd", ".vbs"]
     gateway_windows.reconcile_autostart_launchers()
     assert gateway_windows.redundant_autostart_entries() == []
-    assert [p.name for p in (tmp_path / "no-task" / "Startup").iterdir()] == ["Hermes_Gateway_alice.vbs"]
+    assert [p.name for p in (tmp_path / "no-task" / "Startup").iterdir()] == ["Hermes_Gateway_alice.lnk"]
 
 
-def test_reconcile_rewrites_an_older_startup_entry_as_utf16(monkeypatch, tmp_path):
-    """wscript.exe reads a BOM-less .vbs in the ANSI code page: an older UTF-8 Startup entry chaining a
-    non-ASCII path quits silently at logon (FileExists on the garbled target is false). The update
-    reconcile rewrites it as UTF-16 with a BOM."""
-    import codecs
+def test_reconcile_migrates_legacy_vbs_startup_entry_to_lnk(monkeypatch, tmp_path):
+    """A pre-GUI-launcher Startup ``.vbs`` entry is migrated to a ``.lnk`` shortcut on reconcile,
+    preserving non-ASCII paths and removing the legacy ``.vbs`` and ``.decide.vbs`` files."""
+    from hermes_cli.gateway_migrate_backends_windows import lnk_command
+
     startup, script = _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path / "Usuário 方舟")
+    (startup / "Hermes_Gateway_alice.lnk").unlink()
     (startup / "Hermes_Gateway_alice.cmd").unlink()
+    script.parent.mkdir(parents=True, exist_ok=True)
+    legacy_vbs = script.with_suffix(".vbs")
+    legacy_decide = script.with_name("Hermes_Gateway_alice.decide.vbs")
+    legacy_vbs.write_text("legacy", encoding="utf-16")
+    legacy_decide.write_text("legacy", encoding="utf-16")
     monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: False)
     monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: script)
 
-    assert gateway_windows.reconcile_autostart_launchers() == ([], [])
-    raw = (startup / "Hermes_Gateway_alice.vbs").read_bytes()
-    assert raw.startswith(codecs.BOM_UTF16_LE)
-    assert raw.decode("utf-16") == gateway_windows._build_startup_launcher(script)
-    assert sorted(p.name for p in startup.iterdir()) == ["Hermes_Gateway_alice.vbs"]
+    done, warnings = gateway_windows.reconcile_autostart_launchers()
+    assert warnings == [] and done
+    assert sorted(p.name for p in startup.iterdir()) == ["Hermes_Gateway_alice.lnk"]
+    parsed = lnk_command((startup / "Hermes_Gateway_alice.lnk").read_bytes())
+    assert parsed is not None and "--startup" in parsed
+    assert str(gateway_windows.launcher_spec_path(script)) in parsed
+    assert not legacy_vbs.exists() and not legacy_decide.exists()
 
 
 def test_reconcile_warns_when_legacy_entry_cannot_be_removed(monkeypatch, tmp_path):
-    """#80569: no task, legacy .cmd locked. The .vbs gets written but the .cmd survives, so both fire
+    """#80569: no task, legacy .cmd locked. The .lnk gets written but the .cmd survives, so both fire
     at logon; reconcile must warn instead of reporting a migration, and doctor --fix must not count it."""
     import sys
     from hermes_cli import doctor_platform
     from hermes_cli.doctor_report import Finding
 
     startup, _script = _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path)
-    (startup / "Hermes_Gateway_alice.vbs").unlink()   # legacy-only install
+    (startup / "Hermes_Gateway_alice.lnk").unlink()   # legacy-only install
+    (startup / "Hermes_Gateway_alice.vbs").unlink()
     monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: False)
     real_unlink = Path.unlink
 
@@ -565,13 +607,71 @@ def test_reconcile_warns_when_legacy_entry_cannot_be_removed(monkeypatch, tmp_pa
 
     done, warnings = gateway_windows.reconcile_autostart_launchers()
     assert done == [] and len(warnings) == 1 and "Hermes_Gateway_alice.cmd" in warnings[0]
-    assert sorted(p.name for p in startup.iterdir()) == ["Hermes_Gateway_alice.cmd", "Hermes_Gateway_alice.vbs"]
+    assert sorted(p.name for p in startup.iterdir()) == ["Hermes_Gateway_alice.cmd", "Hermes_Gateway_alice.lnk"]
     assert [p.suffix for p in gateway_windows.redundant_autostart_entries()] == [".cmd"]
 
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(gateway_migrate_backends_windows, "_foreign_startup_entries", lambda _home: iter(()))
     f = Finding()
     doctor_platform._check_windows_gateway_autostart(True, f)
     assert f.fixed == 0 and len(f.manual_issues) == 1
+
+
+@pytest.mark.parametrize("cmd_home, kept", [("other", True), ("mine", False)])
+def test_doctor_keeps_another_homes_login_item_and_clears_a_dead_leftover(monkeypatch, tmp_path, cmd_home, kept):
+    """The unreadable ``.lnk`` in front must not hide whose home the legacy ``.cmd`` behind it runs."""
+    import sys
+    from hermes_cli import doctor_platform
+    from hermes_cli.doctor_report import Finding
+
+    startup, _script = _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path)
+    (startup / "Hermes_Gateway_alice.lnk").write_bytes(b"not a shortcut")
+    (startup / "Hermes_Gateway_alice.vbs").unlink()
+    (startup / "Hermes_Gateway_alice.cmd").write_text(f'set "HERMES_HOME={tmp_path / cmd_home}"\r\n', encoding="utf-8")
+    before = sorted(p.name for p in startup.iterdir())
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path / "mine")
+    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_task", lambda _home: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    f = Finding()
+    doctor_platform._check_windows_gateway_autostart(True, f)
+
+    assert sorted(p.name for p in startup.iterdir()) == (before if kept else [])
+    assert bool(f.manual_issues) is kept
+
+
+@pytest.mark.parametrize("denied_suffix", [".lnk", ".launcher.json"])
+def test_doctor_keeps_a_login_item_windows_does_not_let_it_read(monkeypatch, tmp_path, denied_suffix):
+    import sys
+    from hermes_cli import doctor_platform, gateway_runtime_service_identity as identity
+    from hermes_cli.doctor_report import Finding
+    from tests.hermes_cli.test_gateway_migrate_backends_windows import _lnk
+
+    startup, _script = _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path)
+    for entry in startup.iterdir():
+        entry.unlink()
+    (startup / "Hermes_Gateway_alice.lnk").write_bytes(_lnk(r"C:\hermes\pythonw.exe", r'--startup "C:\svc\alice.launcher.json"'))
+    before = sorted(p.name for p in startup.iterdir())
+    read = identity.read_definition
+
+    def denied(path):
+        if str(path).endswith(denied_suffix):
+            raise PermissionError(13, "Access is denied", str(path))
+        return read(path)
+
+    monkeypatch.setattr(identity, "read_definition", denied)
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path / "mine")
+    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_task", lambda _home: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    f = Finding()
+    doctor_platform._check_windows_gateway_autostart(True, f)
+
+    assert sorted(p.name for p in startup.iterdir()) == before
+    assert f.manual_issues
 
 
 def test_status_names_and_uninstall_removes_pre_suffix_launchers(monkeypatch, tmp_path, capsys):
@@ -582,7 +682,7 @@ def test_status_names_and_uninstall_removes_pre_suffix_launchers(monkeypatch, tm
     (home / "gateway-service").mkdir(parents=True)
     startup.mkdir()
     legacy_vbs = startup / "Hermes_Gateway.vbs"
-    legacy_vbs.write_text(gateway_windows._build_startup_launcher(home / "gateway-service" / "Hermes_Gateway.cmd"), encoding="utf-8")
+    legacy_vbs.write_text(_legacy_startup_vbs(home / "gateway-service" / "Hermes_Gateway.cmd"), encoding="utf-8")
     legacy_pair = home / "gateway-service" / "Hermes_Gateway.cmd"
     legacy_pair.write_text("legacy", encoding="utf-8")
     schtasks_calls = []
@@ -632,7 +732,7 @@ def test_secondary_profile_leaves_default_profiles_bare_launchers_alone(monkeypa
     (default_home / "gateway-service").mkdir(parents=True)
     startup.mkdir()
     default_vbs = startup / "Hermes_Gateway.vbs"
-    default_vbs.write_text(gateway_windows._build_startup_launcher(default_home / "gateway-service" / "Hermes_Gateway.cmd"), encoding="utf-8")
+    default_vbs.write_text(_legacy_startup_vbs(default_home / "gateway-service" / "Hermes_Gateway.cmd"), encoding="utf-8")
     task_xml = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", default_home / "gateway-service" / "Hermes_Gateway.vbs", None)
     schtasks_calls = []
 
@@ -692,6 +792,7 @@ def test_scheduled_task_drift_names_missing_hardening_leaves(monkeypatch):
     drift = gateway_windows.compare_scheduled_task_drift(_PRE_HARDENING_TASK_XML, template)
     assert drift == [
         "missing: RestartOnFailure, LogonTrigger Delay",
+        "launcher command differs",
         "launcher arguments differs",
         "version 1.3 vs 1.4",
     ]
@@ -760,9 +861,43 @@ def test_scheduled_task_drift_flags_an_s4u_principal():
     assert gateway_windows.compare_scheduled_task_drift(no_logon, template) == []
 
 
+@pytest.mark.parametrize("enabled, launcher_home, replaced", [
+    ("true", "R&D", True), ("false", "R&D", False), ("true", "other", False)])
+def test_automatic_repair_replaces_only_this_homes_enabled_task(monkeypatch, tmp_path, enabled, launcher_home, replaced):
+    """``gateway start`` repairs every legacy task; the template enables it, and the task name does not say
+    whose home it runs."""
+    home = tmp_path / "R&D"
+    svc = home / "gateway-service"
+    svc.mkdir(parents=True)
+    vbs = svc / "Hermes_Gateway.vbs"
+    vbs.write_text(f'env.Item("HERMES_HOME") = "{tmp_path / launcher_home}"\r\n', encoding="utf-16")
+    xml = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", svc / "Hermes_Gateway.cmd", r"PC\me")
+    command, arguments = xml.split("<Command>")[1].split("</Command>")[0], xml.split("<Arguments>")[1].split("</Arguments>")[0]
+    xml = xml.replace(command, "wscript.exe").replace(arguments, f'//B //Nologo "{escape(str(vbs))}"')
+    head, settings = xml.split("<AllowStartOnDemand>")
+    xml = head + "<AllowStartOnDemand>" + settings.replace("<Enabled>true", f"<Enabled>{enabled}")
+    created = []
+
+    def fake_schtasks(args, timeout=None):
+        if "/Create" in args:
+            created.append(args)
+        return (0, xml if "/XML" in args else "", "")
+
+    monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
+    monkeypatch.setattr(gateway_windows, "_exec_schtasks", fake_schtasks)
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: home)
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: svc / "Hermes_Gateway.cmd")
+    monkeypatch.setattr(gateway_windows, "_resolve_task_user", lambda: r"PC\me")
+
+    assert gateway_windows.reconcile_scheduled_task("Hermes_Gateway") is replaced
+    assert bool(created) is replaced
+    assert vbs.exists() is not replaced
+
+
 def test_reconcile_scheduled_task_reregisters_only_on_drift(monkeypatch, tmp_path):
     """The Windows sibling of ``refresh_systemd_unit_if_needed`` (#113670): a pre-hardening
-    registration is deleted and re-created from the current template (so ``RestartOnFailure`` and the
+    registration is replaced from the current template (so ``RestartOnFailure`` and the
     logon ``Delay`` reach existing installs), while an aligned one is left alone."""
     script_path = tmp_path / "gateway.cmd"
     launcher = script_path.with_suffix(".vbs")
@@ -783,9 +918,12 @@ def test_reconcile_scheduled_task_reregisters_only_on_drift(monkeypatch, tmp_pat
     monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: script_path)
     monkeypatch.setattr(gateway_windows, "_resolve_task_user", lambda: r"PC\me")
     monkeypatch.setattr("builtins.print", lambda *a, **k: None)
+    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_task", lambda _home: None)
+    monkeypatch.setattr(gateway_migrate_backends_windows, "task_state", lambda _name: "enabled")
+    monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
 
     assert gateway_windows.reconcile_scheduled_task("Hermes_Gateway") is True
-    assert [c[0] for c in calls if c[0] in ("/Delete", "/Create")] == ["/Delete", "/Create"]
+    assert [c[0] for c in calls if c[0] in ("/Delete", "/Create")] == ["/Create"]
     assert "<RestartOnFailure>" in registered["xml"]
     assert gateway_windows.compare_scheduled_task_drift(registered["xml"], template) == []
 

@@ -46,6 +46,20 @@ def test_every_caller_imports_without_the_resolver(tmp_path):
     assert child.stdout.split()[-1:] == ["imported"], child.stderr[-2000:]
 
 
+@pytest.mark.parametrize("resolver", ["missing", "earlier"])
+def test_windows_gateway_commands_load_without_the_vbscript_check(tmp_path, resolver):
+    """An unknown answer keeps an installed .vbs login item, as before the check existed."""
+    held = "None" if resolver == "missing" else "types.ModuleType(name)"
+    code = (f"import sys, types\nname = {_RESOLVER!r}\nsys.modules[name] = {held}\n"
+            "if sys.modules[name]: sys.modules[name].system_tool = str\n"
+            "import hermes_cli.gateway_windows\nfrom hermes_cli import gateway_windows_store\n"
+            "print(gateway_windows_store.vbs_runtime_available())")
+    child = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2],
+                           env={**os.environ, "HERMES_HOME": str(tmp_path)}, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120, check=False)
+    assert child.stdout.split()[-1:] == ["True"], child.stderr[-2000:]
+
+
 def test_tools_run_by_name_without_the_resolver(no_resolver):
     from hermes_cli import clipboard, update_cmd_windows
     from hermes_cli.bundle_migration import services

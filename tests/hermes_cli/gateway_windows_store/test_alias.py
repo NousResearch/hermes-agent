@@ -16,8 +16,10 @@ from hermes_cli.gateway_windows_store import (
 from tests.hermes_cli.gateway_windows_store.packaged import (
     ALIASES,
     PER_PACKAGE,
+    PER_PACKAGE_GATEWAY,
     PYTHON,
     SHARED,
+    SHARED_GATEWAY,
 )
 
 pytestmark = pytest.mark.platforms("any")
@@ -25,16 +27,16 @@ pytestmark = pytest.mark.platforms("any")
 _READ_ALIAS_NAME = gateway_windows_store._alias_name
 
 
-@pytest.mark.parametrize("found", [{PER_PACKAGE}, {PER_PACKAGE, SHARED}])
+@pytest.mark.parametrize("found", [{PER_PACKAGE_GATEWAY}, {PER_PACKAGE_GATEWAY, SHARED_GATEWAY}])
 def test_a_store_install_runs_its_per_package_alias(store, found):
     store.present.update(found)
-    assert logon_program(PYTHON) == LogonProgram((PER_PACKAGE,), requires=PER_PACKAGE)
+    assert logon_program(PYTHON) == LogonProgram((PER_PACKAGE,), requires=PER_PACKAGE_GATEWAY)
 
 
 def test_the_shared_alias_is_never_used(store):
     """The Store build and the direct-download build declare the same alias name, and the shared path
     starts whichever package claimed it last: a launcher running it could later start another build."""
-    store.present.add(SHARED)
+    store.present.update({SHARED, SHARED_GATEWAY})
     with pytest.raises(AliasUnavailable):
         logon_program(PYTHON)
 

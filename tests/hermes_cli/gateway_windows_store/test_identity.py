@@ -2,22 +2,25 @@
 
 The sign-in launcher runs ``<alias> [--profile X] gateway run``; nothing else is newly accepted.
 """
+import json
+
 import pytest
 
 import gateway.status as gateway_status
 from hermes_cli import gateway, gateway_windows, gateway_windows_store
 from hermes_cli.gateway_runtime_service_identity import (
     Unverified,
-    _vbs_identity,
-    launcher_alias_guard,
+    launcher_spec_identity,
     verify_gateway_argv,
 )
 from tests.hermes_cli.gateway_windows_store.packaged import (
     ALIASES,
     PER_PACKAGE,
+    PER_PACKAGE_GATEWAY,
     SHARED,
+    SHARED_GATEWAY,
     as_unpackaged,
-    vbs_lines,
+    spec_data,
 )
 
 pytestmark = pytest.mark.platforms("any")
@@ -59,32 +62,25 @@ def test_off_a_store_install_no_alias_path_is_accepted(store, monkeypatch):
 
 
 def test_the_identity_check_accepts_only_the_alias_check_for_the_program_it_runs(store):
-    store.present.add(PER_PACKAGE)
-    lines = vbs_lines(store.home)
-    guard = next(index for index, line in enumerate(lines) if line.startswith("If Not CreateObject"))
-    assert _vbs_identity("\r\n".join(lines))[1][0] == PER_PACKAGE
-    other = lines[:guard] + [lines[guard].replace(PER_PACKAGE, SHARED)] + lines[guard + 1:]
+    store.present.add(PER_PACKAGE_GATEWAY)
+    data = spec_data(store.home)
+    configured, argv, requires = launcher_spec_identity(json.dumps(data).encode("utf-8"))
+    assert configured == str(store.home) and argv[0] == PER_PACKAGE and requires == PER_PACKAGE_GATEWAY
+    other = {**data, "requires": SHARED_GATEWAY}
     with pytest.raises(Unverified) as refused:
-        _vbs_identity("\r\n".join(other))
-    assert "another program than the one it runs" in refused.value.check
-    moved = lines[:guard] + lines[guard + 1:guard + 2] + [lines[guard]] + lines[guard + 2:]  # after the Run line
-    with pytest.raises(Unverified) as refused:
-        _vbs_identity("\r\n".join(moved))
-    assert "is not the installer's" in refused.value.check
-    twice = lines[:guard] + [lines[guard]] + lines[guard:]
-    with pytest.raises(Unverified) as refused:
-        _vbs_identity("\r\n".join(twice))
-    assert "is not the installer's" in refused.value.check
+        launcher_spec_identity(json.dumps(other).encode("utf-8"))
+    assert "not this install's gateway app execution alias" in refused.value.check
 
 
 def test_the_alias_check_is_refused_on_any_other_program(store, monkeypatch):
-    """An ordinary install's launcher never carries the line; one that does is not the installer's."""
+    """An ordinary install's launcher never carries ``requires``; one that does is rejected."""
     as_unpackaged(monkeypatch)
     python = r"C:\Users\Sam\AppData\Local\hermes\hermes-agent\venv\Scripts\python.exe"
-    lines = gateway_windows._render_launchers((python, str(store.home), str(store.home), ""),
-                                              store.home / "Hermes_Gateway.cmd")[1][1].splitlines()
-    run = next(index for index, line in enumerate(lines) if line.startswith("code = sh.Run("))
-    guarded = lines[:run] + [launcher_alias_guard(python)] + lines[run:]
+    raw = gateway_windows._render_launchers((python, str(store.home), str(store.home), ""),
+                                            store.home / "Hermes_Gateway.cmd")[1][1]
+    data = json.loads(raw)
+    assert "requires" not in data
+    data["requires"] = python
     with pytest.raises(Unverified) as refused:
-        _vbs_identity("\r\n".join(guarded))
-    assert "not this install's app execution alias" in refused.value.check
+        launcher_spec_identity(json.dumps(data).encode("utf-8"))
+    assert "not this install's gateway app execution alias" in refused.value.check

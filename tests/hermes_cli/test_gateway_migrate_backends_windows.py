@@ -752,12 +752,29 @@ def test_a_store_install_whose_launcher_runs_the_alias_moves(store, tmp_path):
 
 
 def test_an_installed_launcher_decides_over_the_one_the_move_would_write(store, tmp_path, monkeypatch):
-    from hermes_cli import gateway_runtime_service_identity as ident
+    from hermes_cli import gateway_windows_store as ident
     store["python"] = _ALIAS
     (tmp_path / "gateway-service").mkdir()
     (tmp_path / "gateway-service" / "Hermes_Gateway.vbs").write_text("x")
     monkeypatch.setattr(ident, "_vbs_identity", lambda text: (str(tmp_path), [_PAYLOAD_PY, "-m", "hermes_cli.main"]))
     assert "Microsoft Store" in gw.store_autostart_blocker(tmp_path)
+
+
+def test_the_registered_launcher_decides_over_an_unused_repaired_spec(store, tmp_path, monkeypatch):
+    """Ensure writes a repaired spec beside a legacy ``.vbs`` but leaves the task on the ``.vbs``."""
+    from hermes_cli import gateway_windows_store as ws
+    svc = tmp_path / "gateway-service"
+    svc.mkdir()
+    vbs, spec = svc / "Hermes_Gateway.vbs", svc / "Hermes_Gateway.launcher.json"
+    programs = {vbs: _PAYLOAD_PY, spec: _ALIAS}
+    vbs.write_text("x")
+    spec.write_text("{}")
+    monkeypatch.setattr(ws, "_read_launcher_file", lambda path: (path, str(tmp_path), programs[path]))
+    registered = [vbs]
+    monkeypatch.setattr(ws, "_registered_launcher_info", lambda _home, _name: (registered[0], None))
+    assert "Microsoft Store" in gw.store_autostart_blocker(tmp_path)
+    registered[0] = spec
+    assert gw.store_autostart_blocker(tmp_path) is None
 
 
 @pytest.mark.parametrize("failure", ["unsealed", "raises"])

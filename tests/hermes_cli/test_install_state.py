@@ -178,13 +178,20 @@ def test_a_gateway_started_by_a_scheduled_task_or_the_startup_fallback_names_its
         monkeypatch.setattr(gateway_windows, "_launcher_settings", lambda: (sys.executable, str(home), str(home), ""))
         return gateway_windows._write_task_script()
 
+    from tests.hermes_cli.test_gateway_migrate_backends_windows import _lnk
+
     monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
+    monkeypatch.setattr(
+        gateway_windows,
+        "write_shortcut",
+        lambda path, *, target, arguments="", **_kw: path.parent.mkdir(parents=True, exist_ok=True) or path.write_bytes(_lnk(target, arguments)),
+    )
     by_task, by_startup = tmp_path / "task home 方舟", tmp_path / "startup home Usuário"
-    startup = tmp_path / "Startup" / "Hermes_Gateway.vbs"
+    startup = tmp_path / "Startup" / "Hermes_Gateway.lnk"
     monkeypatch.setattr(gateway_windows, "get_startup_entry_path", lambda: startup)
     monkeypatch.setattr(gateway_windows, "_legacy_startup_entry_path", lambda: startup.with_suffix(".cmd"))
     gateway_windows._install_startup_entry(launcher(by_startup))
-    task_launcher = launcher(by_task).with_suffix(".vbs")
+    task_launcher = gateway_windows.launcher_spec_path(launcher(by_task))
     monkeypatch.setattr(known_dirs, "gateway_service_definition_globs", lambda: (str(startup.parent / "Hermes_Gateway*"),))
     monkeypatch.setattr(gateway_windows, "registered_task_launchers", lambda: [str(task_launcher)], raising=False)
 

@@ -526,7 +526,7 @@ def _read_process_cmdline(pid: int) -> Optional[str]:
 
 
 @lru_cache(maxsize=4096)  # a spawn-intent scan looks up every token; an LRU smaller than one scan never hits
-def _gateway_command_subcommand(command: str | None) -> str | None:
+def _gateway_command_subcommand(command: str | None, *, spawn_intent: bool = False) -> str | None:
     """Hermes gateway lifecycle subcommand from a command line, or None. No loose substring matches
     (``"gateway" in cmdline`` also matched ``gateway status`` / ``python -m tui_gateway``): needs a
     Hermes entrypoint plus the ``gateway`` subcommand, or a gateway-dedicated entrypoint. Tokenizes
@@ -559,22 +559,20 @@ def _gateway_command_subcommand(command: str | None) -> str | None:
     # inside one JXA script string; the gateway itself is its child and is matched on its own command line.
     if basenames[0] == "osascript":
         return None
-    # Gateway-dedicated entrypoints carry no subcommand to inspect (``python -m gateway.run`` is the
-    # module spelling of the same script: its PID record renders argv as ``gateway/run.py``, and a
-    # liveness probe that read the live ``-m`` cmdline as "not a gateway" made every fixture-launched
-    # standalone owner invisible to the multiplex preflight).
+    # Gateway-dedicated entrypoints carry no subcommand to inspect. ``python -m gateway.run`` is the same
+    # script: its PID record says ``gateway/run.py``, and the multiplex preflight must see it live too.
     if any(t == "gateway/run.py" or t.endswith("/gateway/run.py") for t in tokens):
         return "run"
     if any(tokens[i] == "-m" and tokens[i + 1] == "gateway.run" for i in range(len(tokens) - 1)):
         return "run"
-    # Atomic Hermes' bundled desktop runner shares HERMES_HOME with the CLI; without this,
-    # `gateway run --replace` does not recognise it as a running gateway, skips the
-    # terminate-and-scoped-lock-handoff path, and collides with its still-held scoped locks
-    # (e.g. the Discord bot-token lock). See #22418.
+    # Atomic Hermes' bundled desktop runner shares HERMES_HOME with the CLI; without this, `gateway run
+    # --replace` skips the terminate-and-handoff path and collides with its held scoped locks (#22418).
     if any(b == "desktop-gateway.py" for b in basenames):
         return "run"
     if any(b in ("hermes-gateway", "hermes-gateway.exe") for b in basenames):
-        return "run"
+        # Given a launcher spec it is the Store sign-in launcher: it only waits for the gateway it started,
+        # and its argv does not say whose profile that is.
+        return None if tokens[-1].endswith(".launcher.json") and not spawn_intent else "run"
     joined = " ".join(tokens)
     if "hermes_cli.main" not in joined and "hermes_cli/main.py" not in joined and cli_launcher_names().isdisjoint(basenames):
         return None
@@ -601,7 +599,7 @@ def gateway_spawn_intent_subcommand(command: str | None) -> str | None:
     Still no substring matching: the wrapper is peeled token-wise and each remaining suffix is
     handed to the same canonical matcher.
     """
-    direct = _gateway_command_subcommand(command)
+    direct = _gateway_command_subcommand(command, spawn_intent=True)
     if direct is not None or not command:
         return direct
     try:
@@ -616,7 +614,7 @@ def gateway_spawn_intent_subcommand(command: str | None) -> str | None:
     # the embedded argv starts at an unknown offset (the watcher prefixes it with the old PID).
     start = flag_index + 2
     for i in range(start, len(cased_tokens)):
-        nested = _gateway_command_subcommand(" ".join(raw_tokens[i:]))
+        nested = _gateway_command_subcommand(" ".join(raw_tokens[i:]), spawn_intent=True)
         if nested is not None:
             return nested
     return None

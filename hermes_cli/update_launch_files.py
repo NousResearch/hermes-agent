@@ -114,8 +114,31 @@ def _refresh_unloaded_launchd_plist() -> None:
 
 
 def _refresh_windows_launcher_scripts() -> None:
-    from hermes_cli import gateway_windows
+    from hermes_cli import gateway_migrate_backends_windows as migrate_win
+    from hermes_cli import gateway_windows, gateway_windows_store
 
-    if gateway_windows.is_installed() and gateway_windows.launcher_script_drift():
+    if not gateway_windows.is_installed():
+        return
+    home = gateway_windows._hermes_home()
+    if gateway_windows_store.runs_store_launcher(home, gateway_windows.get_task_name()):
+        print("  ℹ Kept the Microsoft Store app's gateway login item (replace it with: hermes gateway install)")
+        return
+    task_foreign = migrate_win.foreign_task(home)
+    # Verify Startup ownership before task reconciliation removes the shared legacy .vbs launcher.
+    startup_foreign = migrate_win.foreign_startup_entry(home)
+    if gateway_windows.launcher_script_drift():
         script = gateway_windows._write_task_script()
         print(f"  ↻ Updated the {script.stem} gateway launcher scripts")
+    task_starts = True
+    if gateway_windows.is_task_registered() and task_foreign is None:
+        task_name = gateway_windows.get_task_name()
+        gateway_windows.reconcile_scheduled_task(task_name)
+        task_starts = (migrate_win.task_state(task_name) == "enabled"
+                       and gateway_windows_store.registered_task_can_start(home, task_name))
+    # Beside a task that does not start at sign-in, a Startup entry may be the one that works.
+    if task_foreign is None and startup_foreign is None and task_starts:
+        done, warnings = gateway_windows.reconcile_autostart_launchers()
+        for msg in done:
+            print(f"  ✓ {msg}")
+        for msg in warnings:
+            print(f"  ⚠ {msg}")

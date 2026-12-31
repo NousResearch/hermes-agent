@@ -351,11 +351,12 @@ export function stageChannelManifest(desktopDir, request) {
   const file = path.join(desktopDir, 'build/msix-manifest.xml')
   const template = fs.readFileSync(path.join(desktopDir, 'assets/msix-manifest.xml'), 'utf8')
   const payload = JSON.parse(fs.readFileSync(path.join(desktopDir, 'build/agent-payload/manifest.json'), 'utf8'))
-  const { appExecutionAliasApplications } = require(path.join(desktopDir, 'scripts/before-build.mjs'))
+  const { appExecutionAliasApplications, appendGuiAliasApplications } = require(path.join(desktopDir, 'scripts/before-build.mjs'))
   const applications = appExecutionAliasApplications(payload.launchers, request.identity)
   if (template.split('${version}').length !== 2) throw new Error('Channel MSIX template must have one version macro')
-  fs.writeFileSync(file, template.replace('${version}', request.windowsVersion)
-    .replace('</Applications>', `${applications}\n  </Applications>`), 'utf8')
+  const withCli = template.replace('${version}', request.windowsVersion)
+    .replace('</Applications>', `${applications}\n  </Applications>`)
+  fs.writeFileSync(file, appendGuiAliasApplications(withCli, payload.guiLaunchers || [], request.identity), 'utf8')
   // The legacy hook emits one multi-alias extension when artifact/app names agree.
   // Channels always use separate applications for distinct CLI entrypoints.
   const extensions = path.join(desktopDir, 'build/msix-extensions.xml')

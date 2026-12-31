@@ -26,13 +26,14 @@ the Startup-folder login item ``hermes gateway install`` writes without administ
 from __future__ import annotations
 
 import contextlib
+import html
 import functools
 import logging
 import os
 import re
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Optional
 
@@ -432,11 +433,20 @@ def lnk_command(raw: bytes) -> Optional[list[str]]:
         pos, target = 0x4C, None
         if flags & 0x01:  # HasLinkTargetIDList
             pos += 2 + struct.unpack_from("<H", raw, pos)[0]
-        if flags & 0x02:  # HasLinkInfo: LocalBasePath (ANSI, NUL-terminated) when VolumeIDAndLocalBasePath
-            size, _hsize, info_flags, _vol, base = struct.unpack_from("<IIIII", raw, pos)
+        if flags & 0x02:  # HasLinkInfo: prefer Unicode LocalBasePath when header >= 0x24
+            size, hsize, info_flags, _vol, base = struct.unpack_from("<IIIII", raw, pos)
             if info_flags & 0x01:
-                end = raw.index(b"\x00", pos + base)
-                target = raw[pos + base:end].decode("mbcs" if os.name == "nt" else "latin-1", "replace")
+                if hsize >= 0x24:
+                    ubase = struct.unpack_from("<I", raw, pos + 0x1C)[0]
+                    start = pos + ubase
+                    uend = next(
+                        (i for i in range(start, pos + size - 1, 2) if raw[i:i + 2] == b"\x00\x00"),
+                        pos + size,
+                    )
+                    target = raw[start:uend].decode("utf-16-le", "replace")
+                else:
+                    end = raw.index(b"\x00", pos + base)
+                    target = raw[pos + base:end].decode("mbcs" if os.name == "nt" else "latin-1", "replace")
             pos += size
         unicode, strings = bool(flags & 0x80), {}
         for bit, name in ((0x04, "name"), (0x08, "relative"), (0x10, "workdir"), (0x20, "args"), (0x40, "icon")):
@@ -779,15 +789,16 @@ def in_package_folder(path: str) -> bool:
 
 
 def _launcher_interpreter(home: Path) -> Optional[str]:
-    """The interpreter this home's gateway sign-in launcher runs: the installed ``.vbs`` launcher's, else the
-    one ``hermes gateway install`` (and this move) would write into it."""
+    """The program this home's gateway sign-in launcher runs: the one the installed task or Startup entry
+    starts, else a launcher file on disk, else the one ``hermes gateway install`` would write into it."""
     from hermes_cli import gateway_windows as w
-    from hermes_cli.gateway_runtime_service_identity import Unverified, _vbs_identity, launcher_text, read_definition
-    vbs = Path(home) / "gateway-service" / f"{w._sanitize_filename(w.get_task_name())}.vbs"
-    with contextlib.suppress(OSError, ValueError, Unverified):
-        _configured, argv = _vbs_identity(launcher_text(read_definition(vbs)))
-        if argv:
-            return argv[0]
+    from hermes_cli.gateway_windows_store import _launcher_identity, _registered_launcher_info
+
+    name = w.get_task_name()
+    registered, _command = _registered_launcher_info(Path(home), name)
+    found = _launcher_identity(Path(home), name, launcher_path=registered)
+    if found is not None and found[2]:
+        return found[2]
     with contextlib.suppress(Exception):
         return w._resolve_detached_python(w._launcher_settings(Path(home))[0])[0]
     return None
@@ -1068,10 +1079,10 @@ def _launcher_paths() -> list[Path]:
     the dry run reads this)."""
     from hermes_cli import gateway_windows as w
     script = w._hermes_home() / "gateway-service" / f"{w._sanitize_filename(w.get_task_name())}.cmd"
-    return [w.get_startup_entry_path(), script, script.with_suffix(".vbs")]
+    return [w.get_startup_entry_path(), script, w.launcher_spec_path(script)]
 
 
-_TASK_COMMAND = re.compile(r"<Command>\s*\"?([^\"<]+?\.(?:vbs|cmd))\"?\s*</Command>", re.IGNORECASE)
+_TASK_COMMAND = re.compile(r"<Command>\s*\"?([^\"<]+?\.(?:launcher\.json|vbs|cmd))\"?\s*</Command>", re.IGNORECASE)
 
 
 def foreign_task(home) -> Optional[str]:
@@ -1084,25 +1095,55 @@ def foreign_task(home) -> Optional[str]:
     xml = w._query_scheduled_task_xml(w.get_task_name())
     if not xml:
         return "cannot be read (Task Scheduler did not return its definition), so whose home it runs is unknown"
+    xml = html.unescape(xml)  # a path with "&" is registered as "&amp;"
     return _foreign_definition(xml, home, _TASK_COMMAND.findall(xml))
 
 
 def foreign_startup_entry(home) -> Optional[str]:
     """:func:`foreign_task` for the Startup-folder login item, which is named after the profile only too."""
+    return next(_foreign_startup_entries(home), None)
+
+
+def _foreign_startup_entries(home) -> Iterator[str]:
     from hermes_cli import gateway_windows as w
     from hermes_cli.gateway_runtime_service_identity import Unverified, launcher_text, read_definition
     from hermes_cli.gateway_service_owner import service_definition_homes
-    for entry in (w.get_startup_entry_path(), w._legacy_startup_entry_path()):
+    for entry in (w.get_startup_entry_path(), *w._legacy_startup_entry_paths()):
         if not entry.exists():
             continue
         try:
-            definition = launcher_text(read_definition(entry))
-        except (OSError, ValueError, Unverified):
-            return f"{entry} cannot be read, so whose home it runs is unknown"
+            raw = read_definition(entry)
+            if entry.suffix.lower() == ".lnk":
+                cmd = lnk_command(raw)
+                if cmd is None:
+                    raise ValueError("unreadable shell link")
+                definition = " ".join(f'"{part}"' for part in cmd)
+            else:
+                definition = launcher_text(raw)
+        except (OSError, ValueError, Unverified) as exc:
+            yield f"{entry} {_unreadable(exc)}, so whose home it runs is unknown"
+            continue
         # a legacy .cmd entry sets HERMES_HOME itself; a task's XML is no launcher and names none
         if (why := _foreign_definition(definition, home, homes=service_definition_homes(definition))) is not None:
-            return f"{entry} {why}"
-    return None
+            yield f"{entry} {why}"
+
+
+def other_home_autostart(home) -> Optional[str]:
+    """Which registration runs, or may run, another home, else None. Unlike the checks above, a missing or
+    broken launcher does not count: ``doctor --fix`` must still clear a leftover entry whose launcher is
+    gone. One Windows denies access to does: it may work."""
+    from hermes_cli import gateway_windows as w
+    task = foreign_task(home)
+    reasons = [*([f"Scheduled Task {w.get_task_name()} {task}"] if task else []), *_foreign_startup_entries(home)]
+    return next((why for why in reasons if _OTHER_HOME in why or _DENIED in why), None)
+
+
+_OTHER_HOME = "runs HERMES_HOME="
+_DENIED = "cannot be read (access denied)"
+
+
+def _unreadable(exc: Exception) -> str:
+    return _DENIED if isinstance(exc, PermissionError) else "cannot be read"
 
 
 def _foreign_definition(definition: str, home, commands: Iterable[str] = (),
@@ -1116,14 +1157,14 @@ def _foreign_definition(definition: str, home, commands: Iterable[str] = (),
     for launcher in launchers:
         try:
             homes += service_definition_homes(launcher_text(read_definition(Path(launcher))))
-        except (OSError, ValueError, Unverified):
-            return f"starts {launcher}, which cannot be read, so whose home it runs is unknown"
+        except (OSError, ValueError, Unverified) as exc:
+            return f"starts {launcher}, which {_unreadable(exc)}, so whose home it runs is unknown"
     if not homes:
         return "starts a launcher that names no HERMES_HOME, so whose home it runs is unknown"
     mine = _resolve(home)
     for other in homes:
         if mine is None or _resolve(other.strip().strip('"')) != mine:
-            return f"runs HERMES_HOME={other.strip()}"
+            return f"{_OTHER_HOME}{other.strip()}"
     return None
 
 

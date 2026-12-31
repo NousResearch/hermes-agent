@@ -533,6 +533,11 @@ def _check_windows_gateway_autostart(should_fix: bool, f: Finding) -> None:
             check_warn("Redundant gateway login item", f"({path})")
         f.issues.append("Remove duplicate Windows gateway autostart entries: hermes doctor --fix")
         return
+    from hermes_cli.gateway_migrate_backends_windows import other_home_autostart
+    if (why := other_home_autostart(gateway_windows._hermes_home())) is not None:
+        check_warn("Kept both gateway login items: one belongs, or may belong, to another Hermes home", f"({why})")
+        f.manual_issues.append("Remove the gateway login item you do not use by hand (Task Scheduler or shell:startup)")
+        return
     done, warnings = gateway_windows.reconcile_autostart_launchers()
     for message in done:
         check_ok(message)

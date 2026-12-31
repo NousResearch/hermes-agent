@@ -69,7 +69,7 @@ def remove_windows_task() -> bool:
             print(f"✓ Removed Scheduled Task {task_name!r}")
         else:
             print(f"⚠ Scheduled Task {task_name!r} remains (schtasks code {code}): {err.strip()}")
-    for path in (gw.get_startup_entry_path(), gw._legacy_startup_entry_path()):
+    for path in (gw.get_startup_entry_path(), *gw._legacy_startup_entry_paths()):
         try:
             path.unlink()
         except FileNotFoundError:

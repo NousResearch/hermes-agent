@@ -75,7 +75,8 @@ def mint_one(bin_dir, shebang_python, wrapper_text, spec):
     writes a python-versioned twin (hermes-3.14.exe) — the payload ships
     exactly one name per entry, so the twin is removed."""
     maker = make_maker(bin_dir, shebang_python, wrapper_text)
-    filenames = maker.make(f"{spec['name']} = {spec['module']}:{spec['func']}")
+    options = {"gui": True} if spec.get("gui") else None
+    filenames = maker.make(f"{spec['name']} = {spec['module']}:{spec['func']}", options=options)
     plain = os.path.join(bin_dir, f"{spec['name']}.exe")
     if os.path.abspath(plain) not in (os.path.abspath(f) for f in filenames):
         raise SystemExit(f"distlib did not write {plain}: {filenames}")

@@ -1,22 +1,25 @@
 """The Startup-folder login item relaunches a gateway that exits 75 (#156780).
 
-The Scheduled Task fallback writes a Startup-folder ``.vbs`` that chained the home's launcher once and
-returned. Nothing then restarted a gateway that exited 75 (loop-liveness watchdog, lost host lock), so
-it stayed down until the next logon. The chainer now relaunches 75 under a rolling cap every logon
-shares, gives up when ``hermes gateway stop`` ran, and stays off an install a live update owns.
+The Scheduled Task fallback writes a Startup-folder ``.lnk`` shortcut that launches the
+windowless GUI launcher (``pythonw.exe -I gateway_windows_launcher.py --startup``) over
+``<task>.launcher.json``. It relaunches exit 75 under a rolling cap every logon shares,
+gives up when ``hermes gateway stop`` ran, and stays off an install a live update owns.
 
-Both tests drive the production ``_install_startup_entry`` under a temp APPDATA and run the entry it
-wrote with the real wscript.exe, so on origin/main they exercise the old entry.
+Both tests drive the production ``_install_startup_entry`` under a temp APPDATA and run the
+entry it wrote with the real ``pythonw.exe`` (parsed from the ``.lnk``; zero VBScript/WSH).
 """
 
+import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
 from hermes_cli import gateway_windows, update_lock
+from hermes_cli.gateway_migrate_backends_windows import lnk_command
 from tests.waiting import wait_until
 
 
@@ -29,35 +32,47 @@ def _fast(monkeypatch, delay_ms: int) -> None:
     monkeypatch.setattr(startup, "UPDATE_POLL_MS", 200, raising=False)
 
 
-def _install_entry(tmp_path, monkeypatch, exits_75: int, before_exit: str = "") -> tuple[Path, Path]:
-    """The production entry for a temp home, chaining a stub launcher that logs each run and quits
-    75 for its first ``exits_75`` runs, 0 after (running ``before_exit`` VBS first)."""
+def _install_entry(
+    tmp_path, monkeypatch, exits_75: int, copy_marker: tuple[Path, Path] | None = None
+) -> tuple[Path, Path, Path]:
+    """The production entry for a temp home, pointing ``.launcher.json`` at a Python stub that
+    logs each run and exits 75 for its first ``exits_75`` runs, 0 after."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     home = tmp_path / "hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    script_path = gateway_windows._write_task_script()  # the launchers an install writes, then a stub gateway
+    script_path = gateway_windows._write_task_script()
     runs = tmp_path / "runs.log"
-    q = gateway_windows._quote_vbs_string
-    stub = "\r\n".join([
-        'Set fso = CreateObject("Scripting.FileSystemObject")',
-        "n = 0",
-        f"If fso.FileExists({q(str(runs))}) Then",
-        f"  Set r = fso.OpenTextFile({q(str(runs))}, 1)",
-        "  Do Until r.AtEndOfStream",
-        "    r.ReadLine",
-        "    n = n + 1",
-        "  Loop",
-        "  r.Close",
-        "End If",
-        f"Set f = fso.OpenTextFile({q(str(runs))}, 8, True)",
-        'f.WriteLine "run"',
-        "f.Close",
-        before_exit,
-        f"If n < {exits_75} Then WScript.Quit 75 Else WScript.Quit 0",
-    ]) + "\r\n"
-    script_path.with_suffix(".vbs").write_text(stub, encoding="utf-16", newline="")
-    return gateway_windows._install_startup_entry(script_path), runs
+    broken_flag = tmp_path / "broken-decision.flag"
+    stub = tmp_path / "stub_gateway.py"
+    copy_code = (
+        f"    shutil.copyfile({str(copy_marker[0])!r}, {str(copy_marker[1])!r})\n"
+        if copy_marker
+        else ""
+    )
+    stub.write_text(
+        "import os, pathlib, shutil, subprocess, sys\n"
+        "if len(sys.argv) >= 3 and sys.argv[2] == 'relaunch-decision':\n"
+        f"    if pathlib.Path({str(broken_flag)!r}).exists():\n"
+        "        sys.exit(0)\n"
+        "    raise SystemExit(subprocess.run([sys.executable, '-m', 'hermes_cli.main', *sys.argv[1:]], check=False).returncode)\n"
+        f"runs = pathlib.Path({str(runs)!r})\n"
+        "n = len(runs.read_text(encoding='ascii').splitlines()) if runs.exists() else 0\n"
+        "with runs.open('a', encoding='ascii') as fh:\n"
+        "    fh.write('run\\n')\n"
+        f"if True:\n{copy_code or '    pass' + chr(10)}"
+        f"sys.exit(75 if n < {exits_75} else 0)\n",
+        encoding="utf-8",
+    )
+    spec = gateway_windows.launcher_spec_path(script_path)
+    data = json.loads(spec.read_text(encoding="utf-8"))
+    data["argv"] = [sys.executable, str(stub), "gateway", "run"]
+    spec.write_text(json.dumps(data), encoding="utf-8")
+    entry = gateway_windows._install_startup_entry(script_path)
+    assert entry.suffix.lower() == ".lnk"
+    assert not list(entry.parent.glob("*.vbs"))
+    assert not list(script_path.parent.glob("*.vbs"))
+    return entry, runs, broken_flag
 
 
 def _runs(log: Path) -> list[str]:
@@ -65,8 +80,9 @@ def _runs(log: Path) -> list[str]:
 
 
 def _chainer(entry: Path) -> subprocess.Popen:
-    wscript = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wscript.exe"
-    return subprocess.Popen([str(wscript), "//B", "//Nologo", str(entry)], stdin=subprocess.DEVNULL)
+    cmd = lnk_command(entry.read_bytes())
+    assert cmd is not None and Path(cmd[0]).name.lower() == "pythonw.exe" and "--startup" in cmd
+    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
 
 
 _UNKNOWN_READS = ("absent", "unreadable", "directory", "damaged")
@@ -153,11 +169,11 @@ def _marker_body(ct_offset: float) -> str:
 def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
         tmp_path, monkeypatch, exits_75, logons, damage, runs_expected, codes):
     _fast(monkeypatch, 200)
-    entry, runs = _install_entry(tmp_path, monkeypatch, exits_75)
+    entry, runs, broken_flag = _install_entry(tmp_path, monkeypatch, exits_75)
     script = gateway_windows.get_task_script_path()
     ledger = script.with_suffix(".relaunches")
     if damage == "broken decision launcher":
-        script.with_name(script.stem + ".decide.vbs").write_text("this is not VBScript\r\n", encoding="utf-16")
+        broken_flag.write_text("1", encoding="ascii")
     elif damage is not None and damage != "clock forward":
         ledger.write_text(damage, encoding="ascii", newline="")  # the rows as written, CRLF and all
 
@@ -191,12 +207,10 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
     assert update_lock.judge_marker(stale.encode())[0] == "dead"  # pid reused since the claim
     source = tmp_path / "marker.src"
     source.write_text(live, encoding="ascii", newline="")
-    q = gateway_windows._quote_vbs_string
     root_marker = tmp_path / "hermes" / ".hermes-update-in-progress"
-    entry, runs = _install_entry(
+    entry, runs, _broken = _install_entry(
         tmp_path, monkeypatch, exits_75=0 if case.endswith("update-at-logon") and "stale" not in case else 1,
-        before_exit=(f'CreateObject("Scripting.FileSystemObject").CopyFile {q(str(source))}, {q(str(root_marker))}'
-                     if case == "update-during-run" else ""))
+        copy_marker=(source, root_marker) if case == "update-during-run" else None)
     marker = update_lock.update_marker_path()
     assert marker == root_marker  # the entry watches the marker the updater writes for this home
     generation = gateway_windows.get_task_script_path().with_suffix(".relaunch-generation")

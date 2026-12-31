@@ -281,3 +281,21 @@ class TestGetServicePidsAllProfiles:
             pids = gateway_mod._get_service_pids(all_profiles=True)
 
         assert pids == {123}
+
+
+@pytest.mark.platforms("linux")
+def test_the_default_profile_does_not_claim_another_profiles_store_launcher(monkeypatch):
+    """The default profile's start said "already running" and its stop ended the work profile's gateway."""
+    import hermes_cli.dashboard_procs as procs
+
+    exe = r"C:\Hermes\bin"
+    listing = [(101, rf'"{exe}\hermes-gateway.exe" --startup "C:\work\Hermes_Gateway_work.launcher.json"'),
+               (102, rf'"{exe}\hermes.exe" --profile work gateway run')]
+    monkeypatch.setattr(gateway_mod, "_iter_proc_cmdlines", lambda _exclude: iter(listing))
+    monkeypatch.setattr(gateway_mod, "_profile_arg", lambda _home: "")
+    monkeypatch.setattr(gateway_mod, "_home_owns_bare_service_name", lambda _home: True)
+    monkeypatch.setattr(procs, "_hermes_home_for_pid", lambda _pid: None)
+    monkeypatch.setattr("hermes_cli.gateway_migrate_guards.pid_is_other_users", lambda _pid: False)
+
+    assert gateway_mod._scan_gateway_pids(set()) == []
+    assert gateway_mod._scan_gateway_pids(set(), all_profiles=True) == [102]

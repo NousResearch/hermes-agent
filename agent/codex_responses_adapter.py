@@ -1798,6 +1798,8 @@ def _normalize_codex_response(
     # Repeating ``deadline: "24h"`` does not renew a passed Persistent cutoff: the turn ends instead.
     deadline_exceeded = ending.kind is StreamEndKind.DEADLINE_EXCEEDED
     output = getattr(response, "output", None)
+    if response_status in {"failed", "cancelled"}:
+        raise RuntimeError(_format_responses_error(getattr(response, "error", None), response_status))
     if not isinstance(output, list) or not output:
         # Codex can deliver the whole answer via stream events with an empty output.
         out_text = getattr(response, "output_text", None)
@@ -1813,8 +1815,6 @@ def _normalize_codex_response(
         response.output = output = [
             SimpleNamespace(type="message", role="assistant", status="completed", content=content),
         ]
-    if ending.kind in (StreamEndKind.FAILED, StreamEndKind.CANCELLED):
-        raise RuntimeError(_format_responses_error(getattr(response, "error", None), ending.kind.value))
     scan = _OutputScan(response_status)
     scan.scan(output, issuer_kind, issuer_model)
     tool_calls, reasoning_parts = scan.tool_calls, scan.reasoning_parts

@@ -760,6 +760,12 @@ button.portal-section-title:hover {
   );
 }
 
+/* A long list draws only the rows in view, and those cannot hold the scroll position. Left on, the
+   browser would hold on to whatever sits below the list and skip past the chats Show more adds. */
+.portal-sidebar [data-slot='agent-section'] .portal-section-scroll:has([data-slot='windowed-rows']) {
+  overflow-anchor: none;
+}
+
 /* ── Rows: pinned chats, group chats and machines (item 16292:15532 / 16292:15572) ────────────── */
 
 .portal-session-list {
@@ -2603,6 +2609,8 @@ button.portal-section-title:hover {
 }
 
 .portal-project-item {
+  /* Show less scrolls back here: stop below the machine heading that sticks to the top. */
+  scroll-margin-top: var(--portal-sidebar-machine-head);
   position: relative;
   display: flex;
   align-items: center;

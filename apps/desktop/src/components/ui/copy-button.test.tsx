@@ -159,6 +159,75 @@ describe('CopyButton feedback', () => {
     expect(button.ownerDocument.activeElement).toBe(button)
   })
 
+  it('keeps a live code fence busy and reports the real write through later tokens', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    const writeClipboard = vi.fn(() => pending.promise)
+    vi.stubGlobal('hermesDesktop', { writeClipboard })
+    const fence = (code: string) => (
+      <SyntaxHighlighter
+        code={code}
+        components={{
+          Code: ({ node: _node, ...props }) => <code {...props} />,
+          Pre: ({ node: _node, ...props }) => <pre {...props} />
+        }}
+        defer
+        language="bash"
+      />
+    )
+    const { rerender } = render(fence('echo a'))
+    const button = screen.getByRole('button', { name: 'Copy code' })
+    fireEvent.click(button)
+    rerender(fence('echo abc'))
+    expect(button.dataset.copyFeedback).toBe('copying')
+    await act(async () => pending.resolve(true))
+    rerender(fence('echo abcdef'))
+    expect(button.dataset.copyFeedback).toBe('copied')
+    expect(writeClipboard.mock.calls).toEqual([['echo a']])
+  })
+
+  it('a second click can copy a longer live reply while unchanged clicks share one write', async () => {
+    const first = Promise.withResolvers<boolean>()
+    const second = Promise.withResolvers<boolean>()
+    const writeClipboard = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    vi.stubGlobal('hermesDesktop', { writeClipboard })
+    let reply = 'partial'
+    const copied = vi.fn()
+    render(<CopyButton text={() => reply} onCopied={copied} />)
+    const button = screen.getByRole('button', { name: 'Copy' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    reply = 'partial complete'
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(writeClipboard.mock.calls).toEqual([['partial'], ['partial complete']])
+    await act(async () => first.resolve(true))
+    expect(button.dataset.copyFeedback).toBe('copying')
+    await act(async () => second.resolve(true))
+    expect(button.dataset.copyFeedback).toBe('copied')
+    expect(copied).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])('a different failed button does not hide an earlier write result (%s)', async success => {
+    const first = Promise.withResolvers<boolean>()
+    const writeClipboard = vi.fn().mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('denied'))
+    vi.stubGlobal('hermesDesktop', { writeClipboard })
+    const copied = vi.fn()
+    const error = vi.fn()
+    render(
+      <>
+        <CopyButton label="first" text="A" onCopied={copied} onCopyError={error} />
+        <CopyButton label="second" text="B" />
+      </>
+    )
+    const button = screen.getByRole('button', { name: 'first' })
+    fireEvent.click(button)
+    await act(async () => screen.getByRole('button', { name: 'second' }).click())
+    await act(async () => first.resolve(success))
+    expect(button.dataset.copyFeedback).toBe(success ? 'copied' : 'error')
+    expect(copied).toHaveBeenCalledTimes(success ? 1 : 0)
+    expect(error).toHaveBeenCalledTimes(success ? 0 : 1)
+  })
+
   it('keeps a slow retry pending past the last success timer and reports a rejected payload', async () => {
     vi.useFakeTimers()
     const retry = Promise.withResolvers<string>()

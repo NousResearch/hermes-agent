@@ -86,3 +86,28 @@ describe('LogTail layout', () => {
     expect(body.className).not.toContain('min-w-max')
   })
 })
+
+it('keeps copy feedback while the log grows and resets it when the source changes', async () => {
+  const pending = Promise.withResolvers<boolean>()
+  const writeClipboard = vi.fn(() => pending.promise)
+  vi.stubGlobal('hermesDesktop', { writeClipboard })
+  const pane = (source: string, lines: string[]) => (
+    <I18nProvider configClient={null}>
+      <LogTail emptyLabel="No logs" lines={lines} sourceKey={['server', source]} />
+    </I18nProvider>
+  )
+  try {
+    const { rerender } = render(pane('agent', ['start']))
+    const button = screen.getByRole('button', { name: 'Copy' })
+    fireEvent.click(button)
+    rerender(pane('agent', ['start', 'ready']))
+    expect(button.dataset.copyFeedback).toBe('copying')
+    await act(async () => pending.resolve(true))
+    expect(button.dataset.copyFeedback).toBe('copied')
+    rerender(pane('stdio', ['start', 'ready']))
+    expect(button.dataset.copyFeedback).toBeUndefined()
+    expect(writeClipboard.mock.calls).toEqual([['start']])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

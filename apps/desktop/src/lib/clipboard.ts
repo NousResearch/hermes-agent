@@ -44,45 +44,39 @@ export function copyTextThroughSelection(text: string): boolean {
   }
 }
 
-// A slow tool-output fetch and a rejected IPC write can both resume after
-// another Copy, even from a different button. Only the latest intent may
-// start a write or retry it through the native fallback.
-let latestCopy = 0
+// A click reserves its place, but it can only supersede an older copy
+// after it produces text. A slow fetch must never overwrite a newer write.
+let sequence = 0
+let latestWrite = 0
 
 export function beginClipboardCopy() {
-  const request = ++latestCopy
+  const id = ++sequence
 
-  return () => request === latestCopy
+  return { id, isCurrent: () => id >= latestWrite }
 }
 
 export async function copyClipboardPayload(
   text: string | (() => Promise<string> | string),
-  isCurrent = beginClipboardCopy()
+  request = beginClipboardCopy()
 ): Promise<boolean> {
-  try {
-    // Keep synchronous payloads inside the browser's activating click.
-    const payload = typeof text === 'function' ? text() : text
-    const value = typeof payload === 'string' ? payload : await payload
+  // Keep synchronous payloads inside the browser's activating click.
+  const payload = typeof text === 'function' ? text() : text
+  const value = typeof payload === 'string' ? payload : await payload
 
-    if (!value || !isCurrent()) {
-      return false
-    }
-
-    await writeText(value, isCurrent)
-
-    return isCurrent()
-  } catch (error) {
-    if (!isCurrent()) {
-      return false
-    }
-
-    throw error
+  if (!value || !request.isCurrent()) {
+    return false
   }
+
+  latestWrite = request.id
+  await writeText(value, request.isCurrent)
+
+  return true
 }
 
 export async function writeClipboardText(text: string) {
-  if (text) {
-    await writeText(text, beginClipboardCopy())
+  // A fulfilled writeText promise is the caller's confirmation of a write.
+  if (!(await copyClipboardPayload(text))) {
+    throw new Error('No text to copy')
   }
 }
 
@@ -109,7 +103,7 @@ async function writeText(text: string, isCurrent: () => boolean) {
       }
     }
     if (!isCurrent()) {
-      return
+      throw new DOMException('A newer copy superseded this clipboard write', 'AbortError')
     }
   }
 

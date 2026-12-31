@@ -69,7 +69,11 @@ function useCopyFeedback({
   // until the click or remount the focused button when its content changes.
   const key = copyKey ?? (typeof text === 'string' ? text : undefined)
   const [feedback, setFeedback] = React.useState<CopyFeedback | null>(null)
-  const pending = React.useRef<{ key: CopyKey | undefined; isCurrent: () => boolean } | null>(null)
+  const pending = React.useRef<{
+    key: CopyKey | undefined
+    intent: ReturnType<typeof beginClipboardCopy>
+    value?: string
+  } | null>(null)
   const status = feedback && sameCopyKey(feedback.key, key) ? feedback.status : 'idle'
 
   React.useEffect(() => {
@@ -95,16 +99,30 @@ function useCopyFeedback({
         event?.stopPropagation()
       }
 
-      if (pending.current?.isCurrent() && sameCopyKey(pending.current.key, key)) {
+      const previous = pending.current
+      const repeat = previous !== null && previous.intent.isCurrent() && sameCopyKey(previous.key, key)
+
+      // An async fetch for this item is already running. Live text, on the
+      // other hand, can grow without a render, so compare it at click time.
+      if (repeat && previous.value === undefined) {
         return
       }
 
-      const request = { key, isCurrent: beginClipboardCopy() }
+      const request: NonNullable<typeof pending.current> = { key, intent: beginClipboardCopy() }
       pending.current = request
-      setFeedback({ key, status: 'copying' })
-
       try {
-        const copied = await copyClipboardPayload(text, request.isCurrent)
+        const payload = typeof text === 'function' ? text() : text
+        if (repeat && previous.value === payload) {
+          pending.current = previous
+
+          return
+        }
+        if (typeof payload === 'string') {
+          request.value = payload
+        }
+
+        setFeedback({ key, status: 'copying' })
+        const copied = await copyClipboardPayload(() => payload, request.intent)
 
         if (pending.current !== request) {
           return

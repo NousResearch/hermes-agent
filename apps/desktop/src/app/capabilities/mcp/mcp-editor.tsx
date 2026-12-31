@@ -93,7 +93,7 @@ export function McpLogPane({ server }: McpLogPaneProps) {
       id="mcp-logs"
       title={<span className="text-[0.68rem] font-normal text-muted-foreground/60">{server ?? m.allServers}</span>}
     >
-      <LogTail emptyLabel={m.noOutput} lines={lines} search={search} />
+      <LogTail emptyLabel={m.noOutput} lines={lines} search={search} sourceKey={[server, source]} />
     </DetailPane>
   )
 }

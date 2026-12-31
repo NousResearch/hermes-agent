@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createBrowserClipboardBridge } from './browser-clipboard'
-import { installClipboardShim, writeClipboardText } from './clipboard'
+import { copyClipboardPayload, installClipboardShim, writeClipboardText } from './clipboard'
 import { copySvgAsPng } from './svg-image'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
@@ -59,10 +59,40 @@ describe('writeClipboardText', () => {
     const old = writeClipboardText('old')
     await writeClipboardText('new')
     first.resolve(false)
-    await old
+    await expect(old).rejects.toMatchObject({ name: 'AbortError' })
 
     expect(writeClipboard.mock.calls).toEqual([['old'], ['new']])
     expect(nativeWrite).not.toHaveBeenCalled()
+  })
+
+  it.each(['empty', 'unavailable'])('a later %s copy cannot discard a pending fetch or fallback', async mode => {
+    const payload = Promise.withResolvers<string>()
+    const ipc = Promise.withResolvers<boolean>()
+    const writeClipboard = vi.fn(() => ipc.promise)
+    const native = vi.fn().mockResolvedValue(undefined)
+    installClipboard(native)
+    desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
+    async function skip() {
+      if (mode === 'empty') {
+        expect(await copyClipboardPayload('')).toBe(false)
+      } else {
+        await expect(
+          copyClipboardPayload(async () => {
+            throw new Error('missing')
+          })
+        ).rejects.toThrow('missing')
+      }
+    }
+
+    const old = copyClipboardPayload(() => payload.promise)
+    await skip()
+    payload.resolve('first')
+    await Promise.resolve()
+    expect(writeClipboard).toHaveBeenCalledWith('first')
+    await skip()
+    ipc.resolve(false)
+    expect(await old).toBe(true)
+    expect(native.mock.calls).toEqual([['first']])
   })
 
   it('writes through Electron IPC first, so a copy from an unfocused document still lands', async () => {

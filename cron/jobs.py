@@ -2156,6 +2156,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
         # left unclaimed — pause/resume/edit must not resurrect a slot from before the edit.
         updated.pop("pending_slot", None)
     _fill_missing_next_run(updated)
+    if not updated.get("next_run_at"):
+        updated.pop(after_trigger.HANDED_OFF, None)  # a dropped run takes its hand-off with it
     if shown_next_run and updated.get("next_run_at") != shown_next_run and effective_job_state(updated) != "paused":
         updated["next_run_at"] = shown_next_run
         updated.pop("pending_slot", None)

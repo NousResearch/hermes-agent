@@ -165,12 +165,12 @@ def hand_off_context(job: dict[str, Any], read_answer: Callable[[Path], str]) ->
     ending = _hand_off(job)
     if ending is None:
         return None
-    from cron.jobs import get_cron_output_dir
+    from cron.jobs import _job_output_dir
     name = " ".join(str(ending.get("name")).split())
     why = f'This run was started because the job "{name}" {"finished" if ending.get("ok") else "failed"}.'
     report = ""
     if ending.get("output"):
-        path = get_cron_output_dir() / str(ending["job_id"]) / Path(str(ending["output"])).name
+        path = _job_output_dir(ending["job_id"]) / Path(str(ending["output"])).name
         try:
             report = read_answer(path)
         except OSError as exc:

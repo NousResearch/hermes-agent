@@ -45,8 +45,9 @@ def _parse_wake_gate(script_output: str) -> bool:
 
 
 def _prepend_context_block(prompt: str, heading: str, intro: str, body: str) -> str:
-    """Prefix ``prompt`` with a fenced ``## heading`` data block."""
-    return f"## {heading}\n{intro}\n\n```\n{body}\n```\n\n{prompt}"
+    """Prefix ``prompt`` with a ``## heading`` data block whose fence is longer than any in ``body``."""
+    fence = "`" * max(3, 1 + max(map(len, re.findall("`+", body)), default=0))
+    return f"## {heading}\n{intro}\n\n{fence}\n{body}\n{fence}\n\n{prompt}"
 
 
 def _job_skill_names(job: dict) -> list[str]:
@@ -223,8 +224,7 @@ def _inject_latest_outputs(job: dict, prompt: str) -> tuple[str, bool]:
     context_from = context_sources(job)
     if not context_from:
         return prompt, False
-    from cron.jobs import get_cron_output_dir
-    output_dir = get_cron_output_dir()
+    from cron.jobs import _job_output_dir
     injected = False
     # All sources together stay near one tool result, however many the job reads from.
     limit = max(_MIN_CONTEXT_CHARS, DEFAULT_RESULT_SIZE_CHARS // max(1, len(context_from)))
@@ -233,8 +233,9 @@ def _inject_latest_outputs(job: dict, prompt: str) -> tuple[str, bool]:
         if isinstance(source_job_id, str) and source_job_id.strip().lower() == "self":
             source_job_id = str(job.get("id") or "")
         is_self = source_job_id == job.get("id")
-        # Traversal guard — valid job IDs are hex strings.
-        if not source_job_id or not all(c in "0123456789abcdef" for c in source_job_id):
+        try:
+            source_dir = _job_output_dir(source_job_id)  # refuses anything but one path component
+        except ValueError:
             logger.warning(
                 "context_from: skipping invalid job_id %r for job_id=%r name=%r%s",
                 source_job_id, job.get("id"), job.get("name"),
@@ -243,7 +244,7 @@ def _inject_latest_outputs(job: dict, prompt: str) -> tuple[str, bool]:
             continue
         try:
             output_files = sorted(
-                (output_dir / source_job_id).glob("*.md"), key=lambda f: f.stat().st_mtime,
+                source_dir.glob("*.md"), key=lambda f: f.stat().st_mtime,
                 reverse=True,
             )
             latest_output = ""

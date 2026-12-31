@@ -20,6 +20,7 @@ import { arraysEqual } from '@/lib/storage'
 import {
   $bindings,
   $capture,
+  $captureRefused,
   beginCapture,
   bindingsFor,
   clearBinding,
@@ -428,6 +429,7 @@ function KeybindRow({ action }: { action: KeybindActionMeta }) {
   const k = t.keybinds
   const bindings = useStore($bindings)
   const capture = useStore($capture)
+  const refused = useStore($captureRefused)
 
   // bindingsFor resolves stored overrides for late-registered (contributed)
   // actions too — $bindings only carries built-ins, so a raw lookup would show
@@ -442,7 +444,7 @@ function KeybindRow({ action }: { action: KeybindActionMeta }) {
     .find(Boolean)
 
   return (
-    <div className="group flex items-center gap-2.5 rounded-lg px-2.5 py-1 transition-colors hover:bg-(--chrome-action-hover)">
+    <div className="group flex flex-wrap items-center gap-x-2.5 rounded-lg px-2.5 py-1 transition-colors hover:bg-(--chrome-action-hover)">
       <span className="min-w-0 flex-1 truncate text-[0.82rem] text-foreground/90">{label}</span>
 
       {conflict && (
@@ -504,6 +506,15 @@ function KeybindRow({ action }: { action: KeybindActionMeta }) {
             <Codicon name="discard" size="0.8125rem" />
           </Button>
         </Tip>
+      )}
+
+      {capturing && refused && (
+        <div
+          className="mt-1 basis-full text-[length:var(--conversation-caption-font-size)] text-ds-warning/90"
+          role="alert"
+        >
+          {k.composerComboRefused}
+        </div>
       )}
     </div>
   )

@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
 import { isMacPlatform } from '@/lib/platform'
-import { $bindings, $capture } from '@/store/keybinds'
+import { $bindings, $capture, clearBinding, setBinding } from '@/store/keybinds'
 
 import { group, split } from './model'
 import { $activeTreeGroup, $hoveredTreeGroup, $layoutTree } from './store'
@@ -93,6 +93,9 @@ it('reveals only the shortcut target after a hold and clears on release, blur or
   act(() => $bindings.set({ ...originalBindings, 'view.tabSlot.1': [] }))
   expect(container.querySelector('[data-tab-key-hint]')).toBeNull()
   act(() => $bindings.set(originalBindings))
+  act(() => setBinding('composer.steer', ['mod+1']))
+  expect(container.querySelector('[data-tab-key-hint]')).not.toBeNull()
+  act(() => clearBinding('composer.steer'))
 
   act(() => modifier(false))
   expect($heldTabModifier.get()).toBe(false)

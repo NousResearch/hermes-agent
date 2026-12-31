@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode } from 'react'
 
 import { $registryVersion } from '@/contrib/registry'
+import { dispatchableActions } from '@/lib/keybinds/composer-owned'
 import { $comboIndex } from '@/store/keybinds'
 
 import { $layoutEditMode } from '../edit-mode'
@@ -32,7 +33,11 @@ function HeldTabKeyHint({ groupId, slot }: { groupId: string; slot: number }) {
   useStore($registryVersion)
   const bindings = useStore($comboIndex)
 
-  if (slot > 9 || bindings.get(`mod+${slot}`)?.[0] !== `view.tabSlot.${slot}` || treeTabSlotTarget()?.id !== groupId) {
+  if (
+    slot > 9 ||
+    dispatchableActions(bindings.get(`mod+${slot}`) ?? [], false)[0] !== `view.tabSlot.${slot}` ||
+    treeTabSlotTarget()?.id !== groupId
+  ) {
     return null
   }
 

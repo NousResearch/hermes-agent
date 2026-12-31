@@ -671,6 +671,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     pressKey: string
     set: string
     conflictWith: (label: string) => string
+    composerComboRefused: string
     categories: Record<string, string>
     actions: Record<string, string>
   }

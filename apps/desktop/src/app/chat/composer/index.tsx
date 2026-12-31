@@ -25,6 +25,7 @@ import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
+import { isSendQueuedShortcut } from '@/lib/keybinds/chords'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -55,6 +56,7 @@ import { useTheme } from '@/themes'
 
 import { type ChatConnectionStatus, composerConnectionUnusable } from '../connection-status'
 
+import { handleBusyShortcut } from './busy-shortcuts'
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
@@ -805,7 +807,7 @@ export const ChatBar = memo(function ChatBar({
     notice: connection?.notice, loading: t.assistant.thread.loadingSession, title: t.settings.quickEntry.sendFailed
   })
 
-  const { dropHeldEnter, queueDraft, steerDraft, submitDraft } = useComposerSubmit({
+  const { dropHeldEnter, queueDraft, steerDraft, submitDraft, submitDraftAs } = useComposerSubmit({
     busyInputMode,
     compacting,
     activeQueueSessionKey,
@@ -1173,7 +1175,7 @@ export const ChatBar = memo(function ChatBar({
 
     // Cmd/Ctrl+Shift+K drains the next queued message. Plain Cmd/Ctrl+K is
     // reserved for the global command palette.
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'k') {
+    if (isSendQueuedShortcut(event)) {
       event.preventDefault()
 
       if (canDrainQueuedShortcut(busy, composerControlsDisabled)) {
@@ -1364,24 +1366,10 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
-    // a text-only draft, so both live-turn actions stay reachable by keyboard.
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
-      event.preventDefault()
+    // Queue, Steer and Redirect shortcuts (Cmd/Ctrl+Enter queues by default). Plain Enter follows the policy.
+    const shortcuts = { busy, composerControlsDisabled, draftRef, editorRef, queueDraft, setComposerText, submitDraftAs }
 
-      if (busy && !composerControlsDisabled) {
-        // As with plain Enter, source the just-typed content from the DOM so a
-        // fast keypress cannot queue a stale draft.
-        const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-
-        if (editorText !== draftRef.current) {
-          draftRef.current = editorText
-          setComposerText(editorText)
-        }
-
-        queueDraft()
-      }
-
+    if (handleBusyShortcut(event, shortcuts)) {
       return
     }
 

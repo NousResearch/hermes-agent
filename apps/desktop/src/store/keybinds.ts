@@ -11,6 +11,13 @@ import {
 } from '@/lib/keybinds/actions'
 import { followBrowserWindowKind } from '@/lib/keybinds/app-window'
 import { canonicalizeCombo } from '@/lib/keybinds/combo'
+import {
+  composerComboAllowed,
+  composerOwnedWinner,
+  dispatchableActions,
+  fixedComposerClashes,
+  isComposerOwned
+} from '@/lib/keybinds/composer-owned'
 import { persistStore } from '@/lib/persist-store'
 import { arraysEqual, persistString, storedString, type WriteOptions } from '@/lib/storage'
 
@@ -122,7 +129,9 @@ function keepOffUserChords(id: string, combos: string[]): boolean {
   }
 
   const bindings = $bindings.get()
-  const taken = combos.some(combo => conflictsFor(id, combo, bindings).some(other => explicitIds.has(other)))
+  const taken = combos.some(combo =>
+    dispatchableActions(conflictsFor(id, combo, bindings), false).some(other => explicitIds.has(other))
+  )
 
   if (taken) {
     explicitIds.add(id)
@@ -191,10 +200,14 @@ export const $comboIndex = computed([$bindings, $registryVersion], bindings => {
  *  another action goes to that one, unless it is layered (`passthrough`). */
 export function reachableCombo(actionId: string): string | undefined {
   return bindingsFor(actionId).find(combo => {
-    const ids = $comboIndex.get().get(canonicalizeCombo(combo)) ?? []
+    const key = canonicalizeCombo(combo)
+    const ids = $comboIndex.get().get(key) ?? []
 
-    return !ids
-      .slice(0, Math.max(0, ids.indexOf(actionId)))
+    if (isComposerOwned(actionId)) {
+      return composerOwnedWinner(key, ids) === actionId
+    }
+
+    return !dispatchableActions(ids.slice(0, Math.max(0, ids.indexOf(actionId))), false)
       .some(id => isUserChord(id, combo) && keybindActionAvailable(id) && !keybindAction(id)?.passthrough)
   })
 }
@@ -202,7 +215,7 @@ export function reachableCombo(actionId: string): string | undefined {
 export function setBinding(actionId: string, combos: string[]): void {
   const action = keybindAction(actionId)
 
-  if (!action) {
+  if (!action || (action.ownedBy && !combos.every(composerComboAllowed))) {
     return
   }
 
@@ -253,7 +266,7 @@ export function conflictsFor(actionId: string, combo: string, bindings = $bindin
   // being proposed for this action) is involved.
   const proposed = explicitIds.has(actionId) || !bindingsFor(actionId, bindings).includes(combo)
 
-  return actions
+  const clashes = actions
     .filter((action, index) => {
       const userSide = proposed || explicitIds.has(action.id)
 
@@ -270,6 +283,8 @@ export function conflictsFor(actionId: string, combo: string, bindings = $bindin
       return !earlier?.passthrough
     })
     .map(action => action.id)
+
+  return [...clashes, ...fixedComposerClashes(actionId, combo)]
 }
 
 // ── Capture ─────────────────────────────────────────────────────────────────
@@ -278,7 +293,11 @@ export function conflictsFor(actionId: string, combo: string, bindings = $bindin
 
 export const $capture = atom<string | null>(null)
 
+/** The last key pressed while capturing was refused; capture stays open. */
+export const $captureRefused = atom(false)
+
 export function beginCapture(actionId: string): void {
+  $captureRefused.set(false)
   $capture.set(actionId)
 }
 
@@ -301,6 +320,12 @@ export function captureStep(key: string, combo: string | null): CaptureStep {
   }
 
   if (!combo) {
+    return { type: 'wait' }
+  }
+
+  if (isComposerOwned($capture.get() ?? '') && !composerComboAllowed(combo)) {
+    $captureRefused.set(true)
+
     return { type: 'wait' }
   }
 

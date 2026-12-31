@@ -110,6 +110,9 @@ export interface KeybindActionMeta {
   defaults: readonly string[]
   /** Its defaults in every kind of browser window, when `defaults` follows the window. */
   everyDefault?: readonly string[]
+  /** Handled by the focused message box itself. The global dispatcher never runs it; inside that box
+   *  it leaves the chord alone when this action comes first, and everywhere else skips it. */
+  ownedBy?: 'composer'
   /** Display label for CONTRIBUTED actions (built-ins use i18n). */
   label?: string
   /**
@@ -198,6 +201,11 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // ── Composer ─────────────────────────────────────────────────────────────
   // Soft `/` / Enter focus (gated); other printables type-to-focus unbound.
   { id: 'composer.focus', category: 'composer', defaults: ['/', 'enter'] },
+  // What one message does while a turn runs, whatever `display.busy_input_mode` says. Plain Enter
+  // stays the send key and follows that setting (app/chat/composer/busy-shortcuts.ts).
+  { id: 'composer.queue', category: 'composer', defaults: ['mod+enter'], ownedBy: 'composer' },
+  { id: 'composer.steer', category: 'composer', defaults: [], ownedBy: 'composer' },
+  { id: 'composer.interrupt', category: 'composer', defaults: [], ownedBy: 'composer' },
   // ⌘⇧M — "m" for model; the convention chat apps converged on (LibreChat,
   // Open WebUI, and Cherry Studio all ship the same chord). Opens the pill's
   // live dropdown on the pane under the pointer, else the active composer.
@@ -541,8 +549,6 @@ export interface KeybindReadonly {
 export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
   { id: 'composer.send', category: 'composer', keys: ['enter'] },
   { id: 'composer.newline', category: 'composer', keys: ['shift+enter'] },
-  { id: 'composer.steer', category: 'composer', keys: ['enter'] },
-  { id: 'composer.queue', category: 'composer', keys: ['mod+enter'] },
   { id: 'composer.sendQueued', category: 'composer', keys: ['mod+shift+k'] },
   { id: 'composer.mention', category: 'composer', keys: ['@'] },
   { id: 'composer.slash', category: 'composer', keys: ['/'] },

@@ -65,10 +65,12 @@ export const jaOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
+    composerComboRefused: 'Cmd、Ctrl、Alt のいずれかを他のキーと組み合わせてください。Enter、Shift+Enter、文字入力キーは予約されています。',
     categories: {
       editor: 'ファイルエディター（固定キー）'
     },
     actions: {
+      'composer.interrupt': '現在の実行をリダイレクト',
       'browser.reload': 'ブラウザーのページ: 再読み込み',
       'browser.hardReload': 'ブラウザーのページ: キャッシュを使わず再読み込み',
       'browser.address': 'ブラウザーのページ: アドレス欄へ移動',

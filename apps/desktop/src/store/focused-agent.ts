@@ -39,7 +39,6 @@ import {
   sessionMatchesStoredId
 } from './session'
 import { $focusedStoredSessionId, isSameChat } from './session-focus'
-import type { SessionOwnerScope } from './session-request-router'
 
 export interface FocusedAgentOwner {
   connectionId: string
@@ -58,8 +57,9 @@ interface ChatClaim {
 }
 
 /** Whose chat this is by its owner hint, else its rows in whichever list holds it (recents, routines,
- *  messaging, hidden). Null when nothing names anybody. */
-function claimOf(chat: string): ChatClaim | null {
+ *  messaging, hidden). A row without a machine claims the chat for the one the window talks to. Null when
+ *  nothing names anybody. */
+function claimOf(chat: string, windowMachine: string): ChatClaim | null {
   const hints = getSessionOwnerHints(chat)
 
   if (hints.length) {
@@ -68,32 +68,35 @@ function claimOf(chat: string): ChatClaim | null {
     return { owner: hints.length === 1 ? { connectionId, profile: normalizeProfileKey(profile) } : null, profile: null }
   }
 
-  const owners = new Map<string, FocusedAgentOwner>()
-  const untagged = new Set<SessionOwnerScope>()
+  const claims = new Map<string, FocusedAgentOwner>()
+  let tagged = false
 
   for (const row of ownerLookupSessionRows().filter(candidate => sessionMatchesStoredId(candidate, chat))) {
     const connectionId = String(row.connection_id || '').trim()
-    const profile = normalizeProfileKey(row.profile)
+    const known = connectionId ? { connectionId, profile: row.profile } : knownSessionOwner([row], chat)
+    const owner = typeof known === 'string' ? { connectionId: windowMachine, profile: known } : known
 
-    if (connectionId) {
-      owners.set(`${connectionId}::${profile}`, { connectionId, profile })
-    } else {
-      untagged.add(knownSessionOwner([row], chat))
+    if (owner) {
+      const claim = { connectionId: owner.connectionId, profile: normalizeProfileKey(owner.profile) }
+      claims.set(`${claim.connectionId}::${claim.profile}`, claim)
+      tagged ||= Boolean(connectionId)
     }
   }
 
-  untagged.delete(undefined)
-
-  if (!owners.size && !untagged.size) {
+  if (!claims.size) {
     return null
   }
 
-  const [name] = untagged
+  const [claim] = claims.values()
 
-  return {
-    owner: owners.size === 1 ? [...owners.values()][0] : null,
-    profile: !owners.size && untagged.size === 1 && typeof name === 'string' ? normalizeProfileKey(name) : null
+  if (claims.size > 1) {
+    return { owner: null, profile: null }
   }
+
+  // Rows that name no machine themselves are no proof of one: `owner` stays null for them.
+  return tagged
+    ? { owner: claim, profile: null }
+    : { owner: null, profile: claim.connectionId === windowMachine ? claim.profile : null }
 }
 
 let front: { chat: string; claim: ChatClaim | null; machine: string } | null = null
@@ -123,8 +126,9 @@ const $focusedClaim = computed(
       return null
     }
 
-    const claim = claimOf(chat)
-    const machine = ambient.connectionId || windowConnectionId(connection)
+    const shown = windowConnectionId(connection)
+    const claim = claimOf(chat, shown)
+    const machine = ambient.connectionId || shown
 
     if (!front || !isSameChat(front.chat, chat)) {
       front = { chat, claim, machine }

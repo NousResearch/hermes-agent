@@ -118,8 +118,7 @@ interface ClosedTake {
  *  reply's own tail heard by a take that opened right after it finished playing over speakers. */
 export function takenWords({ forced, result, take, takeEndedAt, transcript }: ClosedTake): string {
   const nobody =
-    transcript &&
-    ((!forced && heardNobody(transcript, result, take)) || heardOwnReply(transcript, result, takeEndedAt))
+    transcript && ((!forced && heardNobody(transcript, result, take)) || heardOwnReply(transcript, result, takeEndedAt))
 
   return nobody ? '' : transcript
 }

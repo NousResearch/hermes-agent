@@ -17,7 +17,7 @@ Three steps prepare what the summary model sees, in call order:
    The request carries no ``tools`` param; pairing is repaired so every call has exactly one result.
 
 The mixins read their limits from the compressor class (``_SUMMARY_INPUT_MAX_CHARS``,
-``_SAMPLED_INPUT_SLICES``, ``_ANTI_THRASH_RECOVERY_SECONDS``) so subclasses and tests can
+``_SAMPLED_INPUT_SLICES``, ``_SUMMARY_MODEL_RETRY_SECONDS``) so subclasses and tests can
 override them.
 """
 
@@ -79,8 +79,9 @@ _RESULT_NOT_SHOWN = "[result not shown here]"
 class PreLlmSkipMixin:
     """Decides, before the summary call, whether compress() should skip the summary model."""
 
+    _SUMMARY_MODEL_RETRY_SECONDS = 300.0
+
     if TYPE_CHECKING:
-        _ANTI_THRASH_RECOVERY_SECONDS: float
         _fallback_compression_streak: int
         _fallback_probe_at: float
         _ineffective_compression_count: int
@@ -128,8 +129,8 @@ class PreLlmSkipMixin:
                     self._fallback_compression_streak,
                 )
             return False
-        if not self._fallback_probe_at or self._fallback_probe_at - now > self._ANTI_THRASH_RECOVERY_SECONDS:
-            self._set_fallback_probe_at(now + self._ANTI_THRASH_RECOVERY_SECONDS)
+        if not self._fallback_probe_at or self._fallback_probe_at - now > self._SUMMARY_MODEL_RETRY_SECONDS:
+            self._set_fallback_probe_at(now + self._SUMMARY_MODEL_RETRY_SECONDS)
         self._last_feasibility_skip = True
         telemetry["failure_class"] = "summary_model_benched"
         if not self.quiet_mode:

@@ -10,7 +10,7 @@ def worker_store(holder, scope, outbox):
 
     # What the current owner's ``worker.adopt`` answer advertises about these receipts.
     return RuntimeSessionStore(lambda method, **p: mutate_worker_execution(holder, **p), scope, outbox,
-                               {'compaction_prompt': True})
+                               {'compaction_prompt': True, 'compression_breaker': True})
 
 
 def setup_store(persistence, tmp_path):

@@ -43,7 +43,7 @@ from agent.compaction.attempt import (
     resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset, summary_view,
     demote_stale_tail_tools, lean_tail_budget, is_demoted_stub, elide_keeping_skill_safety_rule,
     with_skill_safety_rule, without_skill_safety_rule, _caller_attempt_is_current,
-    _raise_if_stale_attempt,
+    _compressor_attempt_serial_lock, _raise_if_stale_attempt, _WorkerBreaker,
 )
 from agent.compaction.media import (
     _MAX_KEEP_TOOL_IMAGES,
@@ -557,7 +557,7 @@ class ContextCompressor(
         self.get_active_compression_failure_cooldown()
         if not same_session:
             self._forget_recovery_probe()
-        self._load_breaker_state()
+        self._load_breaker_state(binding=True)
         self._load_fallback_probe_at()
         self._load_consecutive_overload_aborts()
         self._load_proactive_prune_rearm_tokens()
@@ -591,9 +591,11 @@ class ContextCompressor(
                 previous_fallback_streak = _parent(
                     "get_compression_fallback_streak", "compression parent fallback streak", previous_fallback_streak,
                 )
-                previous_ineffective_count = _parent(
-                    "get_compression_ineffective_count", "compression parent ineffective count", previous_ineffective_count,
-                )
+                # An older worker owner cannot have persisted this turn's strikes.
+                if not class_provides(session_db, _WorkerBreaker):
+                    previous_ineffective_count = _parent(
+                        "get_compression_ineffective_count", "compression parent ineffective count", previous_ineffective_count,
+                    )
             previous_overload_aborts = _parent(
                 "get_compression_overload_streak", "compression parent overload streak", previous_overload_aborts,
             )
@@ -1168,7 +1170,9 @@ class ContextCompressor(
         """True when compression should run now (anti-thrash included; see :meth:`should_compress_info` for the reason)."""
         return self.should_compress_info(prompt_tokens, ignore_cooldown=ignore_cooldown)[0]
 
-    def should_compress_info(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> tuple[bool, str | None]:
+    def should_compress_info(
+        self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False, claim_probe: bool = True,
+    ) -> tuple[bool, str | None]:
         """Return ``(should_compress, reason)``.
         ``reason`` is None unless blocked: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``,
         ``"recovery_probe:<s>"``, ``"ineffective"``, or ``"rapid_refill"``. Callers surface a warning when non-None."""
@@ -1176,7 +1180,8 @@ class ContextCompressor(
         if tokens < self.threshold_tokens:
             return False, None
         self._refill_watch.note_over_threshold(tokens, self.threshold_tokens, self.context_length)
-        if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
+        options = {} if claim_probe else {"claim_probe": False}
+        if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown, **options):
             # The reason is read after the verdict; a latch that lapsed in between (a backoff expiring now)
             # names no reason, and no latch blocks any more. Admit instead of reporting an unrecognised
             # block, which the verdict owner must treat as fatal.
@@ -1246,15 +1251,17 @@ class ContextCompressor(
             except Exception as exc:
                 logger.debug("compression %s refresh failed: %s", label, exc)
 
-    def _automatic_compression_blocked(self, *, ignore_cooldown: bool = False) -> bool:
+    def _automatic_compression_blocked(self, *, ignore_cooldown: bool = False, claim_probe: bool = True) -> bool:
         """Whether auto-compaction is in cooldown or tripped; ``ignore_cooldown`` skips only the summary-failure cooldown."""
-        if not self._automatic_compression_blocked_locally(ignore_cooldown=ignore_cooldown):
-            return False
-        # Blocked locally: durable rows may have been cleared by another agent, so refresh before honouring.
-        self._refresh_durable_guards()
-        return self._automatic_compression_blocked_locally(ignore_cooldown=ignore_cooldown)
+        # The worker already holds this lock across admission and token capture.
+        with contextlib.nullcontext() if claim_probe else _compressor_attempt_serial_lock(self):
+            if not self._automatic_compression_blocked_locally(ignore_cooldown=ignore_cooldown, claim_probe=claim_probe):
+                return False
+            # Blocked locally: durable rows may have been cleared by another agent, so refresh before honouring.
+            self._refresh_durable_guards()
+            return self._automatic_compression_blocked_locally(ignore_cooldown=ignore_cooldown, claim_probe=claim_probe)
 
-    def _automatic_compression_blocked_locally(self, *, ignore_cooldown: bool = False) -> bool:
+    def _automatic_compression_blocked_locally(self, *, ignore_cooldown: bool = False, claim_probe: bool = True) -> bool:
         """Evaluate the automatic-compaction gate on in-memory state via ``agent.compaction.guard``."""
         now = time.time()
         decision = self._session_guard_decision(
@@ -1263,7 +1270,7 @@ class ContextCompressor(
         if self._owns_anti_thrash_probe:
             return not decision.allow or not self._validate_recovery_probe(now)
         if decision.probe_released or decision.reason == "ineffective":
-            claimed = self._claim_recovery_probe(now=now, bypass_deadline=ignore_cooldown)
+            claimed = self._claim_recovery_probe(now=now, bypass_deadline=ignore_cooldown, preview=not claim_probe)
             if claimed is not None:
                 return not claimed
         if decision.new_recovery_deadline is not None:

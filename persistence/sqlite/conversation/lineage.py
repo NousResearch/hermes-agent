@@ -152,12 +152,12 @@ class SQLiteLineageRepository:
             )
 
     def claim_compression_recovery_probe(
-        self, session_id: SessionId, *, now: float, recovery_seconds: float, bypass_deadline: bool = False
+        self, session_id: SessionId, *, now: float, recovery_seconds: float, bypass_deadline: bool = False, preview: bool = False
     ) -> dict[str, Any]:
         holder = self._store.holder()
         with refusals(holder, session_id):
             return claim_compression_recovery_probe(
-                holder, session_id, now=now, recovery_seconds=recovery_seconds, bypass_deadline=bypass_deadline,
+                holder, session_id, now=now, recovery_seconds=recovery_seconds, bypass_deadline=bypass_deadline, preview=preview,
             )
 
     def release_compression_recovery_probe(

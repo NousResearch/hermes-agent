@@ -20,6 +20,7 @@ from persistence.conversation.sessions import (
     END_REASON_ORPHANED_COMPRESSION,
     SessionLineageKind,
     SessionRecord,
+    parse_model_config,
 )
 from persistence.core.identity import MessageId
 
@@ -55,6 +56,11 @@ _ORPHAN_FINALIZE_AGE_SECONDS = 7 * 86400.0
 _UNSET_CREATED = (None, "", "unknown", "local")
 # model_config keys that belong to the whole conversation: a rotation carries them onto the child.
 _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch")
+# Mirror agent.compaction.guard.is_tripped. Fallbacks only bench the summary model.
+_INEFFECTIVE_BREAKER_STRIKES = 2
+_LEGACY_RECOVERY_AT = "_compression_anti_thrash_recovery_at"
+_PROBE_UNTIL = "_compression_anti_thrash_probe_until"
+_PROBE_TOKEN = "_compression_anti_thrash_probe_token"
 
 
 def _sessions_table(backend: InMemoryBackend, scope: ProfileScope) -> dict[str, dict[str, Any]]:
@@ -112,6 +118,23 @@ def _breaker_time(value: Any) -> float:
         return max(0.0, float(value or 0.0))
     except (TypeError, ValueError, OverflowError):
         return 0.0
+
+
+def _store_recovery_markers(
+    row: dict[str, Any], config: dict[str, Any], *, recovery_at: Optional[float],
+    probe_until: float = 0.0, probe_token: str = "",
+) -> None:
+    """Write the recovery fields, merging the already decoded config."""
+    config.pop(_LEGACY_RECOVERY_AT, None)
+    for key, value in ((_PROBE_UNTIL, probe_until), (_PROBE_TOKEN, probe_token)):
+        if value:
+            config[key] = value
+        else:
+            config.pop(key, None)
+    row.update(
+        compression_recovery_deadline=recovery_at,
+        model_config=config, model_config_stored=bool(config),
+    )
 
 
 class InMemoryLineageRepository:
@@ -520,14 +543,20 @@ class InMemoryLineageRepository:
         return self.get_compression_breaker_state(session_id)["recovery_at"]
 
     def set_compression_recovery_deadline(self, session_id: SessionId, deadline: Optional[float]) -> None:
+        if not session_id:
+            return
+        try:
+            normalized = max(0.0, float(deadline or 0.0))
+        except (TypeError, ValueError):
+            normalized = 0.0
         scope = self._backend.scope
         row = self._row(scope, session_id)
         if row is None:
             return
-        config = dict(row["model_config"]) if isinstance(row.get("model_config"), dict) else {}
-        config.pop("_compression_anti_thrash_recovery_at", None)
+        config = parse_model_config(row["model_config"])
+        config.pop(_LEGACY_RECOVERY_AT, None)
         row.update(
-            compression_recovery_deadline=_breaker_time(deadline) or None,
+            compression_recovery_deadline=normalized or None,
             model_config=config, model_config_stored=bool(config),
         )
 
@@ -537,16 +566,16 @@ class InMemoryLineageRepository:
         empty = {"ineffective_count": 0, "fallback_streak": 0, "recovery_at": 0.0, "probe_until": 0.0, "probe_token": ""}
         if row is None:
             return empty
-        config = row["model_config"] if isinstance(row.get("model_config"), dict) else {}
+        config = parse_model_config(row["model_config"])
         recovery = row.get("compression_recovery_deadline")
         if recovery is None:
-            recovery = config.get("_compression_anti_thrash_recovery_at")
+            recovery = config.get(_LEGACY_RECOVERY_AT)
         return {
             "ineffective_count": _counter(row, "compression_ineffective_count"),
             "fallback_streak": _counter(row, "compression_fallback_streak"),
             "recovery_at": _breaker_time(recovery),
-            "probe_until": _breaker_time(config.get("_compression_anti_thrash_probe_until")),
-            "probe_token": str(config.get("_compression_anti_thrash_probe_token") or ""),
+            "probe_until": _breaker_time(config.get(_PROBE_UNTIL)),
+            "probe_token": str(config.get(_PROBE_TOKEN) or ""),
         }
 
     def set_compression_breaker_state(
@@ -560,56 +589,67 @@ class InMemoryLineageRepository:
         probe_token: str = "",
         expected_probe_token: Optional[str] = None,
     ) -> bool:
+        if not session_id:
+            return False
+        ineffective_count = max(0, int(ineffective_count))
+        if fallback_streak is not None:
+            fallback_streak = max(0, int(fallback_streak))
+        recovery_at = max(0.0, float(recovery_at))
+        probe_until = max(0.0, float(probe_until))
+        probe_token = str(probe_token or "")
+
         scope = self._backend.scope
         row = self._row(scope, session_id)
         if row is None:
             return False
-        cfg = dict(row["model_config"]) if isinstance(row.get("model_config"), dict) else {}
-        if expected_probe_token is not None and str(cfg.get("_compression_anti_thrash_probe_token") or "") != expected_probe_token:
-            return False
-        cfg.pop("_compression_anti_thrash_recovery_at", None)
-        for key, value in (
-            ("_compression_anti_thrash_probe_until", max(0.0, float(probe_until)) or None),
-            ("_compression_anti_thrash_probe_token", str(probe_token or "") or None),
-        ):
-            if value is None:
-                cfg.pop(key, None)
-            else:
-                cfg[key] = value
-        if fallback_streak is not None:
-            row["compression_fallback_streak"] = max(0, int(fallback_streak))
-        row.update(
-            compression_ineffective_count=max(0, int(ineffective_count)),
-            compression_recovery_deadline=max(0.0, float(recovery_at)) or None,
-            model_config=cfg, model_config_stored=bool(cfg),
+        config = parse_model_config(row["model_config"])
+        if expected_probe_token is not None:
+            stored_token = ""
+            if _counter(row, "compression_ineffective_count") >= _INEFFECTIVE_BREAKER_STRIKES:
+                stored_token = str(config.get(_PROBE_TOKEN) or "")
+            if stored_token != expected_probe_token:
+                return False
+            if expected_probe_token and _breaker_time(config.get(_PROBE_UNTIL)) <= time.time():
+                return False
+
+        _store_recovery_markers(
+            row, config, recovery_at=recovery_at or None, probe_until=probe_until, probe_token=probe_token,
         )
+        row["compression_ineffective_count"] = ineffective_count
+        if fallback_streak is not None:
+            row["compression_fallback_streak"] = fallback_streak
         return True
 
     def claim_compression_recovery_probe(
-        self, session_id: SessionId, *, now: float, recovery_seconds: float, bypass_deadline: bool = False
+        self, session_id: SessionId, *, now: float, recovery_seconds: float, bypass_deadline: bool = False, preview: bool = False
     ) -> dict[str, Any]:
+        now = float(now)
+        upper_bound = now + max(1.0, float(recovery_seconds))
         scope = self._backend.scope
         row = self._row(scope, session_id)
         if row is None:
             return {"claimed": False, "missing": True}
         state = self.get_compression_breaker_state(session_id)
-        now = float(now)
-        upper_bound = now + max(1.0, float(recovery_seconds))
         recovery_at = min(state["recovery_at"], upper_bound)
         probe_until = min(state["probe_until"], upper_bound)
         probe_token = state["probe_token"]
         claimed = False
-        if max(state["ineffective_count"], state["fallback_streak"]) < 2:
+        if state["ineffective_count"] < _INEFFECTIVE_BREAKER_STRIKES:
             recovery_at, probe_until, probe_token = 0.0, 0.0, ""
         elif probe_until <= now:
             if bypass_deadline or probe_until > 0.0 or 0.0 < recovery_at <= now:
+                if preview:
+                    return {**state, "missing": False, "claimed": False, "eligible": True}
                 claimed = True
                 recovery_at, probe_until, probe_token = 0.0, upper_bound, uuid.uuid4().hex
             elif recovery_at <= 0.0:
                 recovery_at, probe_until, probe_token = upper_bound, 0.0, ""
         next_state = dict(state, recovery_at=recovery_at, probe_until=probe_until, probe_token=probe_token)
-        if state != next_state or "_compression_anti_thrash_recovery_at" in (row.get("model_config") or {}):
-            self.set_compression_breaker_state(session_id, **next_state)
+        config = parse_model_config(row["model_config"])
+        if state != next_state or _LEGACY_RECOVERY_AT in config:
+            _store_recovery_markers(
+                row, config, recovery_at=recovery_at or None, probe_until=probe_until, probe_token=probe_token,
+            )
         return {"claimed": claimed, "missing": False, **next_state}
 
     def release_compression_recovery_probe(
@@ -619,13 +659,11 @@ class InMemoryLineageRepository:
         row = self._row(scope, session_id)
         if row is None or not probe_token:
             return False
-        state = self.get_compression_breaker_state(session_id)
-        if state["probe_token"] != str(probe_token):
+        config = parse_model_config(row["model_config"])
+        if str(config.get(_PROBE_TOKEN) or "") != str(probe_token):
             return False
-        return self.set_compression_breaker_state(
-            session_id, ineffective_count=state["ineffective_count"], fallback_streak=state["fallback_streak"],
-            recovery_at=float(now), probe_until=0.0, probe_token="",
-        )
+        _store_recovery_markers(row, config, recovery_at=float(now))
+        return True
 
     def copy_compression_breaker_state(self, parent_session_id: SessionId, child_session_id: SessionId) -> bool:
         scope = self._backend.scope
@@ -642,7 +680,7 @@ class InMemoryLineageRepository:
         return (
             state["probe_token"] == probe_token
             and state["probe_until"] > float(now)
-            and max(state["ineffective_count"], state["fallback_streak"]) >= 2
+            and state["ineffective_count"] >= _INEFFECTIVE_BREAKER_STRIKES
         )
 
 

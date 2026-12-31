@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 import psutil
 
@@ -21,8 +22,9 @@ def main():
     scope = dict(profile_id=str(home), session_id=command['session_id'], execution_id='compression-worker',
                  generation=0, pid=os.getpid(), birth=worker_birth(psutil.Process()), secret='private-compression-worker')
     registered = rpc('worker.register', **scope, kind='compute')
+    adopted = rpc('worker.adopt', **scope)
     scope['epoch'] = registered['owner_epoch']
-    store = RuntimeSessionStore(rpc, scope, home / 'worker-outboxes' / 'compression-worker')
+    store = RuntimeSessionStore(rpc, scope, home / 'worker-outboxes' / 'compression-worker', adopted)
     from run_agent import AIAgent
     agent = AIAgent(model='worker-model', provider='custom', base_url=command['url'], api_key='loopback-only',
         session_db=store, session_id=scope['session_id'], enabled_toolsets=[], skip_context_files=True,
@@ -58,6 +60,11 @@ def main():
         assert store.get_compression_lock_holder(agent.session_id) == 'live-holder'
         store.release_compression_lock(agent.session_id, 'live-holder')
         parent = agent.session_id
+        compressor = agent.context_compressor
+        compressor._record_ineffective_compression_verdict(2)
+        assert compressor.should_compress(compressor.threshold_tokens + 1, ignore_cooldown=True)
+        claim = store.get_compression_breaker_state(parent)
+        assert claim['ineffective_count'] == 2 and claim['probe_token']
         assert store.try_acquire_compression_lock(parent, 'rotation-holder')
         watermark = store.get_active_message_watermark(parent)
         store.append_messages_batch(parent, [{'role': 'user', 'content': 'CONCURRENT_TAIL',
@@ -76,6 +83,11 @@ def main():
         store.rpc = rpc
         store.retry_pending()
         assert store.scope['session_id'] == 'worker-rotated-child'
+        child = store.scope['session_id']
+        assert store.validate_compression_recovery_probe(child, probe_token=claim['probe_token'], now=time.time())
+        assert store.set_compression_breaker_state(child, ineffective_count=0, fallback_streak=None,
+            recovery_at=0.0, expected_probe_token=claim['probe_token'])
+        assert not store.get_compression_breaker_state(child)['probe_token']
         history = store.get_messages_as_conversation('worker-rotated-child', include_row_ids=True)
         assert [m['content'] for m in history] == ['ROTATED_SUMMARY', 'CONCURRENT_TAIL']
         assert history[-1]['api_content'] == ' exact wire tail '

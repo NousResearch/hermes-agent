@@ -222,6 +222,60 @@ def test_compression_count_lands_on_the_lineage_counter(backend, scope_a):
     _call(store, epoch, 2, "set_compression_count", count=0)
     assert store.lineage.compression_count(SESSION) == 0
 
+
+def test_compression_breaker_receipts_share_the_lineage_snapshot(backend, scope_a):
+    store, epoch = _setup(backend, scope_a)
+
+    def breaker(sequence, action, **payload):
+        return _call(store, epoch, sequence, "persist_operation",
+                     operation=f"compression.breaker.{action}", payload=payload)["value"]
+
+    lineage = store.lineage
+    now, ttl = time.time(), 900.0
+    snapshot = dict(ineffective_count=2, fallback_streak=3, recovery_at=now, probe_until=0.0, probe_token="")
+    assert breaker(1, "set", ineffective_count=2, fallback_streak=3, recovery_at=now, expected_probe_token="") is True
+    assert breaker(2, "get") == lineage.get_compression_breaker_state(SESSION) == snapshot
+    claim = breaker(3, "claim", now=now, recovery_seconds=ttl)
+    assert claim["claimed"] is True
+    first = claim["probe_token"]
+    assert first and breaker(4, "validate", now=now, probe_token=first) is True
+    assert breaker(5, "claim", now=now, recovery_seconds=ttl, bypass_deadline=True)["claimed"] is False
+    assert breaker(6, "release", now=now, probe_token=first) is True
+    replacement = breaker(7, "claim", now=now, recovery_seconds=ttl)
+    assert replacement["claimed"] is True
+    second = replacement["probe_token"]
+    assert second and second != first
+    assert breaker(8, "validate", now=now, probe_token=first) is False
+    assert breaker(9, "release", now=now, probe_token=first) is False
+    assert breaker(10, "set", ineffective_count=0, fallback_streak=None, expected_probe_token=first) is False
+    assert breaker(3, "claim", now=now, recovery_seconds=ttl) == claim
+    assert breaker(11, "get") == lineage.get_compression_breaker_state(SESSION) == dict(
+        snapshot, recovery_at=0.0, probe_until=now + ttl, probe_token=second,
+    )
+    assert breaker(12, "set", ineffective_count=0, fallback_streak=None, expected_probe_token=second) is True
+    assert breaker(13, "get") == lineage.get_compression_breaker_state(SESSION) == dict(snapshot, ineffective_count=0, recovery_at=0.0)
+
+
+def test_compression_breaker_rejects_malformed_payloads_without_consuming_sequence(backend, scope_a):
+    store, epoch = _setup(backend, scope_a)
+    original = store.lineage.get_compression_breaker_state(SESSION)
+    reset = dict(ineffective_count=0, fallback_streak=None, expected_probe_token=None)
+    for action, payload in (
+        ("get", {"session_id": SESSION}),
+        ("set", dict(reset, probe_token="forged")),
+        ("set", dict(reset, ineffective_count=True)),
+        ("set", dict(reset, fallback_streak=1 << 63)),
+        ("set", {"ineffective_count": 0, "fallback_streak": None}),
+        ("claim", {"now": T0, "recovery_seconds": 900, "bypass_deadline": 1}),
+        ("release", {"now": T0, "probe_token": None}),
+    ):
+        with refused("invalid_params"):
+            _call(store, epoch, 1, "persist_operation", operation=f"compression.breaker.{action}", payload=payload)
+    assert store.lineage.get_compression_breaker_state(SESSION) == original
+    assert last_sequence(backend, scope_a, epoch) == 0
+    assert _call(store, epoch, 1, "persist_operation", operation="compression.breaker.set", payload=reset) == {"value": True}
+
+
 def test_compression_watermark_reads_the_active_watermark_and_replays_it(backend, scope_a):
     store, epoch = _setup(backend, scope_a)
     assert _call(store, epoch, 1, "compression_watermark") == 0

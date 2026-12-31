@@ -201,6 +201,10 @@ def test_publication_moves_the_conversation_and_the_worker_in_one_receipt(backen
     _seed_rows(store, "late")
     store.state_meta.set(f"goal:{SESSION}", GOAL)
     _lease(store)
+    assert store.lineage.set_compression_breaker_state(
+        SESSION, ineffective_count=2, fallback_streak=1, probe_until=STAMP + 900, probe_token="active-probe",
+    )
+    breaker = store.lineage.get_compression_breaker_state(SESSION)
     publication = _publication(model="m", system_prompt="PREFIX", watermark=mark)
     result = _publish(store, epoch, generation, 1, publication)
     child_rows = store.messages.read_transcript(CHILD)
@@ -209,6 +213,7 @@ def test_publication_moves_the_conversation_and_the_worker_in_one_receipt(backen
     parent, child = store.sessions.get(SESSION), store.sessions.get(CHILD)
     assert (parent.end_reason, child.ended_at) == (END_REASON_COMPRESSION, None)
     assert (child.parent_session_id, child.cwd, child.source, child.runtime_generation) == (SESSION, "/work", "contract", generation)
+    assert store.lineage.get_compression_breaker_state(CHILD) == breaker
     # A continuation, not a fork: it contends for its parent's turn-lease conversation.
     assert store.coordination.try_acquire_turn_lease(session_id=SESSION, holder="turn-a", ttl_seconds=300.0) is True
     assert store.coordination.try_acquire_turn_lease(session_id=CHILD, holder="turn-b", ttl_seconds=300.0) is False

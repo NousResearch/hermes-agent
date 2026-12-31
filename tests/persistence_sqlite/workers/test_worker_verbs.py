@@ -73,12 +73,25 @@ def _store_claimed(store: Any, epoch: int) -> None:
 
 def _store_compression_lock(store: Any, epoch: int) -> None:
     _store_messages(store, epoch)
+    _store_breaker_probe(store, epoch)
     store.coordination.try_acquire_compression_lock(session_id=SESSION, holder=LOCK, ttl_seconds=600)
 
 
 def _store_compressed(store: Any, epoch: int) -> None:
     store.holder()._execute_write(lambda conn: conn.execute(
         "UPDATE sessions SET ended_at=?, end_reason='compression' WHERE id=?", (NOW - 30, SESSION)))
+
+
+def _store_tripped_breaker(store: Any, epoch: int) -> None:
+    assert store.lineage.set_compression_breaker_state(
+        SESSION, ineffective_count=2, fallback_streak=1, recovery_at=NOW,
+    )
+
+
+def _store_breaker_probe(store: Any, epoch: int) -> None:
+    assert store.lineage.set_compression_breaker_state(
+        SESSION, ineffective_count=2, fallback_streak=1, probe_until=NOW + 900, probe_token="probe",
+    )
 
 
 PUBLICATION = WorkerCompressionPublication(child_session_id=SessionId(CHILD), source="cli",
@@ -103,6 +116,10 @@ class Case:
 
 def _w(verb: str, **kwargs: Any) -> Callable[[Any, dict[str, Any]], Any]:
     return lambda store, idn: getattr(store.worker_executions, verb)(**idn, **kwargs)
+
+
+def _breaker(action: str, **payload: Any) -> Callable[[Any, dict[str, Any]], Any]:
+    return _w("persist_operation", operation=f"compression.breaker.{action}", payload=payload)
 
 
 def _ledger(verb: str, **kwargs: Any) -> Callable[[Any, dict[str, Any]], Any]:
@@ -134,6 +151,12 @@ CASES = [
     Case("set_compression_ineffective_count", _w("set_compression_ineffective_count", count=2)),
     Case("set_compression_count", _w("set_compression_count", count=4)),
     Case("set_compression_recovery_deadline", _w("set_compression_recovery_deadline", deadline=-5.0)),
+    Case("compression_breaker_get", _breaker("get")),
+    Case("compression_breaker_set", _breaker("set", ineffective_count=0, fallback_streak=None, expected_probe_token="probe"),
+         store_seed=_store_breaker_probe),
+    Case("compression_breaker_claim", _breaker("claim", now=NOW, recovery_seconds=900), store_seed=_store_tripped_breaker),
+    Case("compression_breaker_validate", _breaker("validate", now=NOW, probe_token="probe"), store_seed=_store_breaker_probe),
+    Case("compression_breaker_release", _breaker("release", now=NOW, probe_token="probe"), store_seed=_store_breaker_probe),
     Case("compression_watermark", _w("compression_watermark"), store_seed=_store_messages),
     Case("dispatch_delegation",
          lambda store, idn: store.worker_executions.dispatch_delegation(

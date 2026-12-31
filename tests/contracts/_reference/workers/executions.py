@@ -13,6 +13,7 @@ from typing import Any, Mapping
 from persistence.core.errors import FenceStale, StaleFenceKind, UnknownExecution
 from persistence.core.fences import AuthorityEpoch, ExecutionGeneration
 from persistence.core.identity import JsonValue, SessionId
+from persistence.workers.compression import BREAKER_METHODS
 from persistence.workers.executions import WorkerExecutionId, WorkerExecutionRecord, WorkerKind, WorkerMainUsage, WorkerAuxiliaryUsage, WorkerStatus, WorkerTurnLease
 from typing import Unpack
 
@@ -165,6 +166,7 @@ OPERATION_HANDLERS: dict[str, receipt.Handler] = {
     "compression.cooldown.record": compression._cooldown_record,
     "compression.cooldown.restore": compression._cooldown_restore,
     "compression.cooldown.clear": compression._cooldown_clear,
+    **{operation: compression._breaker(operation) for operation in BREAKER_METHODS},
     "compression.fallback": compression._counter("compression_fallback_streak"),
     "compression.ineffective": compression._counter("compression_ineffective_count"),
     "compression.count": compression._counter("compression_count"),

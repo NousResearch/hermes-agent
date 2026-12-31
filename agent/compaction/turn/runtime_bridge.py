@@ -502,6 +502,7 @@ class RuntimeSessionCompressionMixin:
 
     if TYPE_CHECKING:
         # RuntimeSessionStore owns the transport, journal lock and receipt operations.
+        compression_breaker: bool
         compaction_prompt: bool
         rpc: Callable[..., dict]
         scope: dict[str, Any]
@@ -671,6 +672,36 @@ class RuntimeSessionCompressionMixin:
     def set_compression_fallback_streak(self, session_id, streak):
         self._session(session_id)
         self._apply('compression.fallback', {'value': max(0, int(streak))})
+
+    def owner_takes_compression_breaker(self):
+        return self.compression_breaker and getattr(self.rpc, 'successor_epoch', None) in (None, self.scope.get('epoch'))
+
+    def _breaker_receipt(self, session_id, action, **payload):
+        from agent.runtime_session_store import WorkerRPCRefused
+        with self.lock:
+            self._session(session_id)
+            # An unsupported verb in the retry journal would block even execution.finish.
+            if not self.owner_takes_compression_breaker():
+                raise WorkerRPCRefused('compression_breaker_unsupported')
+            return self._apply('compression.breaker.' + action, payload)['value']
+
+    def get_compression_breaker_state(self, session_id):
+        return self._breaker_receipt(session_id, 'get')
+
+    def set_compression_breaker_state(self, session_id, *, ineffective_count, fallback_streak, recovery_at,
+                                      expected_probe_token):
+        return self._breaker_receipt(session_id, 'set', ineffective_count=ineffective_count,
+            fallback_streak=fallback_streak, recovery_at=recovery_at, expected_probe_token=expected_probe_token)
+
+    def claim_compression_recovery_probe(self, session_id, *, now, recovery_seconds, bypass_deadline=False, preview=False):
+        return self._breaker_receipt(session_id, 'claim', now=now, recovery_seconds=recovery_seconds,
+                                     bypass_deadline=bypass_deadline, preview=preview)
+
+    def validate_compression_recovery_probe(self, session_id, *, probe_token, now):
+        return self._breaker_receipt(session_id, 'validate', probe_token=probe_token, now=now)
+
+    def release_compression_recovery_probe(self, session_id, *, probe_token, now):
+        return self._breaker_receipt(session_id, 'release', probe_token=probe_token, now=now)
 
     def set_compression_ineffective_count(self, session_id, count):
         self._session(session_id)

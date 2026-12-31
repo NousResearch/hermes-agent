@@ -332,11 +332,15 @@ class EngineAdmission:
 
     def _read(self) -> tuple[bool, str | None]:
         from agent.compaction.summary import accepts_keyword_argument
+        from agent.compaction.context_compressor import ContextCompressor
 
         engine, tokens = self._engine, self._tokens
         # ``should_compress_info`` is optional and its signature is not guaranteed (a subclass may override it
         # without ``ignore_cooldown``): checked on its own, by signature, whatever the engine's class.
         info = getattr(engine, "should_compress_info", None)
+        if (callable(info) and accepts_keyword_argument(info, "claim_probe", explicit=True)
+                and (self._overflow or getattr(engine.should_compress, "__func__", None) is ContextCompressor.should_compress)):
+            return _admission_pair(info(tokens, ignore_cooldown=self._overflow, claim_probe=False))
         if self._overflow:
             if callable(info) and accepts_keyword_argument(info, "ignore_cooldown"):
                 return _admission_pair(info(tokens, ignore_cooldown=True))
@@ -357,16 +361,18 @@ def overflow_latch_admission(engine: Any) -> Callable[[], tuple[bool, str | None
     """The engine's own latch reading for provider-overflow recovery (past the elective cooldown), refreshed from
     its durable rows before it blocks; None for an engine that keeps no latches (the session reads its own).
 
-    Returned as a callable the verdict takes only once nothing before the latches decided: reading can spend
-    the breaker's probation probe, so a disabled agent or an engine that is not asked never loses it. A latch
-    that lapsed between the two reads names no reason and admits: never a fatal block."""
+    The built-in engine leaves the probe claim to the worker. A latch that lapsed between the two reads
+    names no reason and admits: never a fatal block."""
+    from agent.compaction.summary import accepts_keyword_argument
+
     blocked = getattr(engine, "_automatic_compression_blocked", None)
     reason_of = getattr(engine, "_compression_block_reason", None)
     if not (callable(blocked) and callable(reason_of)):
         return None
+    options = {"claim_probe": False} if accepts_keyword_argument(blocked, "claim_probe", explicit=True) else {}
 
     def read() -> tuple[bool, str | None]:
-        if not blocked(ignore_cooldown=True):
+        if not blocked(ignore_cooldown=True, **options):
             return True, None
         reason = reason_of(ignore_cooldown=True)
         return (False, reason) if isinstance(reason, str) and reason else (True, None)

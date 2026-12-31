@@ -29,7 +29,7 @@ def test_summary_probe_recovers_across_worker_rebuilds(worker, monkeypatch, prob
     compressor.record_completed_compaction(used_fallback=True)
 
     assert compressor._fallback_streak_skip({})
-    deadline = clock.now + compressor._ANTI_THRASH_RECOVERY_SECONDS
+    deadline = clock.now + 300.0
     assert get_session_model_config_value(holder, "owned", "_fallback_probe_at") == deadline
     assert store.failure is None
 
@@ -54,7 +54,7 @@ def test_summary_probe_recovers_across_worker_rebuilds(worker, monkeypatch, prob
         probing.record_completed_compaction(used_fallback=probe_falls_back)
         after_probe = _compressor(resumed)
         assert after_probe._fallback_streak_skip({}) is probe_falls_back
-        next_deadline = clock.now + compressor._ANTI_THRASH_RECOVERY_SECONDS if probe_falls_back else None
+        next_deadline = clock.now + 300.0 if probe_falls_back else None
         assert get_session_model_config_value(holder, "owned", "_fallback_probe_at") == next_deadline
         clock.now += 1
         assert _compressor(resumed)._fallback_streak_skip({}) is probe_falls_back

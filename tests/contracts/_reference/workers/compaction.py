@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import DB_PERSISTED_MARKER_KEY, HeldCoverage, HeldMessage, NewMessage, Watermark
+from persistence.core.errors import CompressionPublishRefused
 from persistence.core.fences import AuthorityEpoch, ExecutionGeneration
 from persistence.core.identity import MessageId, SessionId
 from persistence.workers.compaction import WorkerArchiveResult, WorkerCompaction, WorkerCompressionPublication, WorkerPublishResult
@@ -194,6 +195,8 @@ def _publish(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
         watermark_ceiling=None if ceiling is None else MessageId(ceiling),
         excluded_tail_ids=None if excluded is None else tuple(MessageId(i) for i in excluded),
         excluded_tail_uids=None if excluded_uids is None else tuple(excluded_uids))
+    if not step.store.lineage.copy_compression_breaker_state(SessionId(sid), SessionId(child)):
+        raise CompressionPublishRefused(SessionId(sid), "compression breaker copy failed")
     advance_local_target(step.store, step.scope, step.authority, step.tables, sid, child)
     _move_automation(step.tables.setdefault("state_meta", {}), sid, child)
     session_runtime(step.authority, child)["generation"] = worker["generation"]

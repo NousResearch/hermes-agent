@@ -32,9 +32,13 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
 from unittest.mock import patch
 
+import pytest
+
 from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction import conversation_compression
 from agent.compaction.conversation_compression import compress_context
-from agent.compaction.persistence.locks import CompressionCommitFence
+from agent.compaction.persistence.locks import CompressionCommitFence, run_compress_context_with_progress_timeout
+from agent.compaction.turn.admission import EngineAdmission, overflow_latch_admission
 from persistence_assembly import open_persistence, profile_scope
 from tests.agent.test_compression_supersession_split import _build_agent
 from tests.fixtures.storage_seed import seed_session
@@ -686,6 +690,9 @@ class TestAtomicRecoveryProbe:
             for index in range(40)
         ]
         with patch("agent.compaction.context_compressor.time.time", return_value=base + 901.0), ThreadPoolExecutor(max_workers=1) as pool:
+            admission = EngineAdmission(agent.context_compressor, 500_000, overflow=False)
+            assert admission() == (True, None)
+            assert db.lineage.get_compression_breaker_state("probe-cancel")["probe_token"] == ""
             future = pool.submit(compress_context, agent, messages, "sys", approx_tokens=500_000, commit_fence=fence)
             assert entered.wait(3.0)
             assert fence._cancelled_probe_release is not None
@@ -704,6 +711,114 @@ class TestAtomicRecoveryProbe:
         with patch("agent.compaction.context_compressor.time.time", return_value=base + 902.0):
             fresh.bind_session_state(db, "probe-cancel", persistence=db)
             assert fresh.should_compress(fresh.threshold_tokens + 1) is True
+
+    def test_cancelled_attempt_cannot_release_a_replacement_probe(self, tmp_path):
+        sid = "probe-replaced"
+        db, agent = _build_agent(tmp_path, sid)
+        db.lineage.set_compression_breaker_state(sid, ineffective_count=2, fallback_streak=0, recovery_at=1000.0)
+        agent.context_compressor.bind_session_state(db, sid, persistence=db)
+        messages = [{"role": "user", "content": "history"}]
+        old_entered, old_resume = Event(), Event()
+        new_entered, new_resume = Event(), Event()
+        old_fence = CompressionCommitFence()
+
+        def old_snapshot():
+            old_entered.set()
+            assert old_resume.wait(5.0)
+            return True
+
+        def new_snapshot():
+            new_entered.set()
+            assert new_resume.wait(5.0)
+            return False
+
+        with patch("agent.compaction.context_compressor.time.time", return_value=1001.0), ThreadPoolExecutor(max_workers=2) as pool:
+            old = pool.submit(compress_context, agent, list(messages), "sys", approx_tokens=500_000,
+                              commit_fence=old_fence, snapshot_is_current=old_snapshot)
+            try:
+                assert old_entered.wait(5.0)
+                old_token = db.lineage.get_compression_breaker_state(sid)["probe_token"]
+                assert old_token
+                owner = db.coordination.get_compression_lock_holder(session_id=sid)
+                assert owner
+                contender, _ = compress_context(agent, list(messages), "sys", approx_tokens=500_000)
+                assert contender == messages
+                assert agent._compression_skipped_due_to_lock == owner
+                assert db.lineage.get_compression_breaker_state(sid)["probe_token"] == old_token
+                assert old_fence.try_cancel_before_commit() is True
+                old_fence.release_cancelled_compression_lock()
+                new = pool.submit(compress_context, agent, list(messages), "sys", approx_tokens=500_000,
+                                  snapshot_is_current=new_snapshot)
+                assert new_entered.wait(5.0)
+                replacement = db.lineage.get_compression_breaker_state(sid)["probe_token"]
+                assert replacement and replacement != old_token
+                old_resume.set()
+                assert old.result(timeout=5.0)[0] == messages
+                assert db.lineage.get_compression_breaker_state(sid)["probe_token"] == replacement
+            finally:
+                old_resume.set()
+                new_resume.set()
+            assert new.result(timeout=5.0)[0] == messages
+        assert db.lineage.get_compression_breaker_state(sid)["probe_token"] == ""
+
+    @pytest.mark.parametrize("abort", ["lock_contention", "unread_rows", "already_cancelled"])
+    def test_early_abort_allows_immediate_probe_reclaim(self, tmp_path, abort):
+        sid = "probe-contended"
+        db, agent = _build_agent(tmp_path, sid)
+        db.lineage.set_compression_breaker_state(sid, ineffective_count=2, fallback_streak=0, recovery_at=1000.0)
+        agent.context_compressor.bind_session_state(db, sid, persistence=db)
+        messages = [{"role": "user", "content": "history"}]
+        fence = None
+        with patch("agent.compaction.context_compressor.time.time", return_value=1001.0):
+            if abort == "lock_contention":
+                assert db.coordination.try_acquire_compression_lock(session_id=sid, holder="rival", ttl_seconds=300.0)
+            elif abort == "unread_rows":
+                compressor = agent.context_compressor
+                assert compressor.should_compress(compressor.threshold_tokens + 1)
+                agent._compaction_put_off = True
+            else:
+                compressor = agent.context_compressor
+                assert EngineAdmission(compressor, compressor.threshold_tokens + 1, overflow=False)() == (True, None)
+                fence = CompressionCommitFence()
+                assert fence.try_cancel_before_commit() is True
+            returned, _ = compress_context(agent, messages, "sys", approx_tokens=500_000, commit_fence=fence)
+            assert returned == messages
+            if abort == "lock_contention":
+                assert agent._compression_skipped_due_to_lock == "rival"
+                assert db.coordination.get_compression_lock_holder(session_id=sid) == "rival"
+                db.coordination.release_compression_lock(session_id=sid, holder="rival")
+            elif abort == "already_cancelled":
+                assert db.lineage.get_compression_breaker_state(sid)["recovery_at"] == 1000.0
+
+            fresh = _compressor()
+            fresh.bind_session_state(db, sid, persistence=db)
+            assert fresh.should_compress(fresh.threshold_tokens + 1)
+
+    @pytest.mark.parametrize("overflow", [False, True])
+    def test_pool_saturation_leaves_probe_available(self, tmp_path, overflow):
+        sid = "probe-saturated"
+        db, agent = _build_agent(tmp_path, sid)
+        db.lineage.set_compression_breaker_state(sid, ineffective_count=2, fallback_streak=0, recovery_at=1000.0)
+        compressor = agent.context_compressor
+        compressor.bind_session_state(db, sid, persistence=db)
+        messages = [{"role": "user", "content": "history"}]
+        admission = (overflow_latch_admission(compressor) if overflow
+                     else EngineAdmission(compressor, compressor.threshold_tokens + 1, overflow=False))
+
+        def forbidden_worker(_fence):
+            pytest.fail("saturated pool ran a refused worker")
+
+        with (patch("agent.compaction.context_compressor.time.time", return_value=1001.0),
+              patch.object(conversation_compression, "_try_admit_compression_job", return_value=False)):
+            assert admission() == (True, None)
+            returned, _ = run_compress_context_with_progress_timeout(
+                worker=forbidden_worker, messages=messages, system_prompt_fallback="sys",
+                idle_timeout_seconds=10.0, total_ceiling_seconds=10.0, on_timeout=lambda *_: None,
+            )
+            assert returned is messages
+            fresh = _compressor()
+            fresh.bind_session_state(db, sid, persistence=db)
+            assert fresh.should_compress(fresh.threshold_tokens + 1)
 
 
 def test_recovery_owner_survives_guard_refresh_and_loses_a_replaced_claim(tmp_path):

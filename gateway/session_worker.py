@@ -122,6 +122,7 @@ async def worker_request(connection, ref, params, *, operation):
             epoch=authority.epoch, **scope, adoption_secret=claim)) | {
                 'dispatch_receipts': True, 'publish_excluded_tail_ids': True,
                 'compaction_prompt': True, 'turn_clock': True, 'compression_count': True,
+                'compression_breaker': True,
             }
     result = await authority_persistence(authority).aio.call(
         persist_tracked, authority_persistence(authority), _flight_key(authority.profile_id, params, params['sequence']),

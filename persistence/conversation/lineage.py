@@ -112,13 +112,16 @@ class LineageRepository(Protocol):
         expected_probe_token: Optional[str] = None,
     ) -> bool:
         """Write atomically, preserving the independent summary-model streak when fallback_streak is None.
-        When supplied, match the stored token first (empty means no token)."""
+        For a tripped session, an empty expected token requires no stored token. A nonempty expected
+        token must match a live claim on a tripped session. An ordinary write to an untripped session
+        ignores any leftover probe markers."""
         ...
 
     def claim_compression_recovery_probe(
-        self, session_id: SessionId, *, now: float, recovery_seconds: float, bypass_deadline: bool = False
+        self, session_id: SessionId, *, now: float, recovery_seconds: float, bypass_deadline: bool = False, preview: bool = False
     ) -> dict[str, Any]:
-        """Atomically claim at most one bounded half-open probe for a tripped session. Bypass only the recovery clock when requested."""
+        """Atomically claim at most one bounded half-open probe for a tripped session. Bypass only the recovery clock when requested.
+        A preview arms or clamps deadlines but reports an eligible probe without assigning an owner."""
         ...
 
     def release_compression_recovery_probe(

@@ -25,7 +25,6 @@ import time
 import uuid
 import threading
 from datetime import datetime
-from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
@@ -50,7 +49,7 @@ from agent.compaction.protocols import AttemptOwner, CooldownEngine, NoticeSink,
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.attempt import (
     DurableStateMixin, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_GENERATION,
-    _claim_compressor_attempt, _mark_compressor_working_attempt, _raise_if_stale_attempt,
+    _claim_compressor_attempt, _compressor_attempt_serial_lock, _mark_compressor_working_attempt, _raise_if_stale_attempt,
     _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner,
     _restore_compressor_attempt_state,
 )
@@ -355,26 +354,36 @@ def _refresh_persisted_compression_guards(compressor: Any, *, include_cooldown: 
 
 
 def _register_probe_release(
-    compressor: Any, fence: Optional[CompressionCommitFence], attempt: _Attempt,
-) -> Callable[[], None] | None:
-    builtin = _builtin_compressor(compressor)
-    if builtin is None or not builtin._owns_anti_thrash_probe:
-        return None
-    token = attempt.probe_token = builtin._anti_thrash_probe_token
-    if fence is None:
-        return None
+    fence: Optional[CompressionCommitFence], release: Callable[[], None] | None,
+) -> None:
     # A fence loaded before a Hermes update has no probe hook.
     register = getattr(type(fence), "register_cancelled_recovery_probe_release", None)
-    if not token or register is None:
-        return None
-    release = partial(builtin.release_anti_thrash_recovery_probe, probe_token=token)
-    register(fence, release)
-    return release
+    if release is not None and register is not None:
+        register(fence, release)
+
+
+def _capture_probe_release(builtin: Any, attempt: _Attempt) -> None:
+    if attempt.probe_token or builtin is None or not builtin._owns_anti_thrash_probe:
+        return
+    token = builtin._anti_thrash_probe_token
+    if not token or token == getattr(builtin, "_registered_recovery_probe_token", ""):
+        return
+    # Even on a shared compressor, this token belongs to the first attempt
+    # that admitted it. A lock sit-out must never release the holder's probe.
+    builtin._registered_recovery_probe_token = attempt.probe_token = token
+
+    def release() -> None:
+        with _compressor_attempt_serial_lock(builtin):
+            builtin.release_anti_thrash_recovery_probe(probe_token=token)
+
+    attempt.probe_release = release
 
 
 def _clear_probe_release(fence: Optional[CompressionCommitFence], release: Callable[[], None] | None) -> None:
     if fence is not None and release is not None:
-        fence.clear_cancelled_recovery_probe_release(release)
+        clear = getattr(type(fence), "clear_cancelled_recovery_probe_release", None)
+        if clear is not None:
+            clear(fence, release)
 
 
 def _existing_system_prompt(agent: Any, system_message: Optional[str]) -> str:
@@ -407,7 +416,9 @@ def compression_skipped_due_to_lock(agent: Any) -> bool:
     return _sig is True or isinstance(_sig, str)
 
 
-def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, include_cooldown: bool = True) -> Optional[str]:
+def _automatic_compression_gate_blocks(
+    agent: Any, bypass_cooldown: bool, *, include_cooldown: bool = True, probe_token: str = "",
+) -> Optional[str]:
     """Publish and return the block reason, if any. Bypassing cooldown never bypasses unread rows."""
     if vars(agent).get("_compaction_put_off") is True:
         agent._compression_blocked_transient = UNREAD_ROWS_BLOCK
@@ -416,6 +427,14 @@ def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, inc
     _refresh_persisted_compression_guards(compressor, include_cooldown=include_cooldown)
     if not isinstance(compressor, CooldownEngine):  # engines without the breaker are never blocked
         return None
+    if probe_token:
+        # The probe was already admitted. Recheck the latches without a gate
+        # that can claim another probe after the original one expires.
+        reason = (compressor._compression_block_reason(ignore_cooldown=bypass_cooldown)
+                  if _probe_is_current(compressor, probe_token) else "recovery_probe")
+        if reason:
+            _mark_compression_blocked_transient(agent, compressor, reason)
+        return reason
     blocked = compressor._automatic_compression_blocked
     ignore = bypass_cooldown and accepts_keyword_argument(blocked, "ignore_cooldown")
     if not (blocked(ignore_cooldown=True) if ignore else blocked()):
@@ -432,6 +451,37 @@ def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, inc
     reason = reason if isinstance(reason, str) and reason else "unknown"
     _mark_compression_blocked_transient(agent, compressor, reason)
     return reason
+
+
+def _check_gate_and_register_probe(
+    agent: Any, fence: Optional[CompressionCommitFence], attempt: _Attempt, *, force: bool,
+    bypass_cooldown: bool, under_lease: bool = False,
+) -> Optional[str]:
+    """Capture the admitted token before another local attempt can evaluate the gate."""
+    compressor = agent.context_compressor
+    builtin = _builtin_compressor(compressor)
+    with _compressor_attempt_serial_lock(builtin) if builtin is not None else contextlib.nullcontext():
+        if fence is not None and fence.is_cancelled:
+            return "commit_fence_cancelled"
+        already_captured = bool(attempt.probe_token)
+        # Turn admission may have claimed a probe before the worker entered.
+        _capture_probe_release(builtin, attempt)
+        reason = None if force else _automatic_compression_gate_blocks(
+            agent, bypass_cooldown, include_cooldown=not under_lease, probe_token=attempt.probe_token,
+        )
+        _capture_probe_release(builtin, attempt)
+        if (not force and under_lease and not reason and builtin is not None and builtin._owns_anti_thrash_probe
+                and builtin._anti_thrash_probe_token != attempt.probe_token):
+            reason = "recovery_probe"
+            _mark_compression_blocked_transient(agent, compressor, reason)
+    if not already_captured:
+        _register_probe_release(fence, attempt.probe_release)
+    return reason
+
+
+def _probe_is_current(compressor: Any, token: str) -> bool:
+    return (compressor is not None and compressor._owns_anti_thrash_probe
+            and compressor._anti_thrash_probe_token == token and compressor._validate_recovery_probe(time.time()))
 
 
 def compression_blocked_transiently(agent: Any) -> bool:
@@ -1444,6 +1494,7 @@ class _Attempt:
     # when a stall fallback begins while this attempt is still unwinding.
     seed: dict[str, Any]
     probe_token: str = ""
+    probe_release: Callable[[], None] | None = None
     durable_cooldown_authoritative: Optional[bool] = None
     durable_cooldown_state: Optional[dict[str, Any]] = None
     selected_in_place: bool = False  # this attempt's selected candidate is the engine's own in-place list
@@ -1454,9 +1505,9 @@ class _Attempt:
             return False
         if compressor is None:
             return True
-        if (compressor._owns_anti_thrash_probe and compressor._anti_thrash_probe_token == self.probe_token
-                and compressor._validate_recovery_probe(time.time())):
-            return False
+        with _compressor_attempt_serial_lock(compressor):
+            if _probe_is_current(compressor, self.probe_token):
+                return False
         # Undo uncommitted summary bookkeeping. The replacement owns the
         # breaker and cooldown now, so never replay those from our snapshot.
         guards = {"_ineffective_compression_count", "_anti_thrash_recovery_deadline", "_fallback_compression_streak",
@@ -1574,6 +1625,36 @@ def _forget_reads_if_adopted(agent: Any, task_id: Any, held: list, adopted: list
     return adopted
 
 
+def _emit_gate_skip(agent: Any, attempt: _Attempt, approx_tokens: Optional[int], reason: str) -> None:
+    if reason == "commit_fence_cancelled":
+        _emit_aborted_attempt_telemetry(agent, attempt.started_at, reason, attempt.seed)
+    else:
+        _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, reason)
+
+
+def _summary_admitted_under_lease(
+    agent: Any, *, attempt: _Attempt, commit_fence: Optional[CompressionCommitFence],
+    approx_tokens: Optional[int], force: bool, bypass_cooldown: bool,
+) -> bool:
+    """Recheck durable guards and capture the cooldown state required for rollback."""
+    attempt.durable_cooldown_authoritative, attempt.durable_cooldown_state = (
+        _capture_authoritative_cooldown_under_lease(agent.context_compressor, attempt.snapshot)
+    )
+    if attempt.durable_cooldown_authoritative is False:
+        # A manual attempt could clear an unknown newer row before cancellation restores it.
+        _emit_bypassed_attempt_telemetry(
+            agent, attempt.started_at, commit_status="aborted", failure_class="cooldown_state_unreadable",
+            approx_tokens=approx_tokens, attempt_seed=attempt.seed,
+        )
+        return False
+    reason = _check_gate_and_register_probe(
+        agent, commit_fence, attempt, force=force, bypass_cooldown=bypass_cooldown, under_lease=True,
+    )
+    if reason:
+        _emit_gate_skip(agent, attempt, approx_tokens, reason)
+    return reason is None
+
+
 def compress_context(
     agent: Any, messages: list, system_message: str, *, approx_tokens: Optional[int] = None,
     task_id: str = "default", focus_topic: Optional[str] = None, force: bool = False,
@@ -1634,14 +1715,14 @@ def compress_context(
             task_id=task_id, force=force,
         )
 
-    # All automatic entrypoints honor compressor cooldown/breaker state; hygiene's
-    # fresh AIAgent loads the persisted streak via bind_session_state() first.
-    if not force and (block_reason := _automatic_compression_gate_blocks(agent, bypass_cooldown)):
-        _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, block_reason)
-        return messages, _existing_system_prompt(agent, system_message)
-
-    release_probe = _register_probe_release(agent.context_compressor, commit_fence, attempt)
+    keep_probe = False
     try:
+        block_reason = _check_gate_and_register_probe(
+            agent, commit_fence, attempt, force=force, bypass_cooldown=bypass_cooldown,
+        )
+        if block_reason:
+            _emit_gate_skip(agent, attempt, approx_tokens, block_reason)
+            return messages, _existing_system_prompt(agent, system_message)
         _pre_msg_count = len(messages)
         # Announce BEFORE the lazy feasibility probe: its live catalog / provider lookups are
         # network-bound (connect timeouts stack up through proxies), and until this status lands
@@ -1691,31 +1772,12 @@ def compress_context(
             adopted = _forget_reads_if_adopted(agent, task_id, messages, release_to_committed_history(agent, lease, messages))
             return adopted, _existing_system_prompt(agent, system_message)
 
-        # Snapshot durable cooldown only once we own the lease. Runs for force=True
-        # too but skips the automatic breaker gate: manual compression retries now.
-        attempt.durable_cooldown_authoritative, attempt.durable_cooldown_state = (
-            _capture_authoritative_cooldown_under_lease(agent.context_compressor, attempt.snapshot)
-        )
-        if attempt.durable_cooldown_authoritative is False:
-            # Durable cooldown read failed under a built-in compressor: force=True could
-            # clear an unknown newer row before cancellation could restore it. Abort.
+        if not _summary_admitted_under_lease(
+            agent, attempt=attempt, commit_fence=commit_fence, approx_tokens=approx_tokens,
+            force=force, bypass_cooldown=bypass_cooldown,
+        ):
             lease.release()
-            _emit_bypassed_attempt_telemetry(
-                agent, attempt.started_at, commit_status="aborted", failure_class="cooldown_state_unreadable",
-                approx_tokens=approx_tokens, attempt_seed=attempt.seed,
-            )
             return messages, _existing_system_prompt(agent, system_message)
-
-        # Another path may have compacted this session in place since construction;
-        # re-read breaker state under the lock, not the bind_session_state() snapshot.
-        block_reason = None if force else _automatic_compression_gate_blocks(agent, bypass_cooldown, include_cooldown=False)
-        if block_reason:
-            lease.release()
-            _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, block_reason)
-            return messages, _existing_system_prompt(agent, system_message)
-
-        # The durable recheck may claim a fresh probe after the first decision.
-        release_probe = _register_probe_release(agent.context_compressor, commit_fence, attempt) or release_probe
 
         # Stop and timeout must cancel the commit fence and free the pool slot even if the provider
         # stream outlives this call (#23975). Use the explicit event, not racy message fields.
@@ -1815,6 +1877,7 @@ def compress_context(
                 # todo fold / user-anchor rows above keep their own class and are not carried.
                 carried_messages=reinserted_reply,
             )
+            keep_probe = commit.compacted_in_place or commit.split_status == "not_applicable"
             new_system_prompt = request_state.settle(commit.rolled_back, new_system_prompt, system_message)
             compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
             split_status = commit.split_status
@@ -1864,7 +1927,9 @@ def compress_context(
                 if _commit_fence_entered:
                     commit_fence.finish_commit()
     finally:
-        _clear_probe_release(commit_fence, release_probe)
+        _clear_probe_release(commit_fence, attempt.probe_release)
+        if attempt.probe_release is not None and not keep_probe:
+            attempt.probe_release()
 
 
 __all__ = [

@@ -724,6 +724,11 @@ class _RecoveryDeadlineWriter(Protocol):
     def set_compression_recovery_deadline(self, session_id: str, deadline: float) -> Any: ...
 
 
+@runtime_checkable
+class _WorkerBreaker(Protocol):
+    def owner_takes_compression_breaker(self) -> bool: ...
+
+
 def _legacy(role: type, verb: Callable[[Any], Any]) -> Callable[[Any], Any]:
     """``verb`` of a legacy session store whose class implements ``role``; None for any other store."""
     return lambda session_db: verb(session_db) if class_provides(session_db, role) else None
@@ -967,7 +972,10 @@ class DurableStateMixin:
         if deadline == self._anti_thrash_recovery_deadline:
             return
         self._anti_thrash_recovery_deadline = deadline
-        self._durable_write("set_compression_recovery_deadline", "compression recovery deadline", deadline)
+        if class_provides(self._session_db, _WorkerBreaker):
+            self._persist_breaker_state()
+        else:
+            self._durable_write("set_compression_recovery_deadline", "compression recovery deadline", deadline)
 
     def _forget_recovery_probe(self) -> None:
         self._anti_thrash_probe_until = 0.0
@@ -986,17 +994,28 @@ class DurableStateMixin:
         if self._owns_anti_thrash_probe:
             self._ineffective_compression_count = 1
 
-    def _load_breaker_state(self, *, load_streak: bool = True) -> None:
+    def _breaker_lineage(self) -> Any:
+        """Use the owner's receipt stream when the worker has only a read-only handle."""
+        store = self._store_interface()
+        if store is not None:
+            return store.lineage
+        return self._session_db if class_provides(self._session_db, _WorkerBreaker) else None
+
+    def _load_breaker_state(self, *, load_streak: bool = True, binding: bool = False) -> None:
         """Read one snapshot. An admission-only refresh leaves the local summary-model streak alone."""
         try:
-            store = self._store_interface()
-            if store is not None and self._session_id:
+            lineage = self._breaker_lineage()
+            if lineage is not None and self._session_id:
                 token = self._anti_thrash_probe_token if self._owns_anti_thrash_probe else ""
-                state = store.lineage.get_compression_breaker_state(self._session_id)
+                state = lineage.get_compression_breaker_state(self._session_id)
                 self._adopt_breaker_state(state, owned_token=token, load_streak=load_streak)
                 return
         except Exception as exc:  # health: allow BLE001 -- an unavailable store may still support scalar reads
             _durable_logger.debug("compression breaker-state lookup failed: %s", exc, exc_info=True)
+            # Older owners can seed a binding. Later scalar reads would erase
+            # local strikes the owner couldn't persist or undo a refused claim.
+            if not binding and class_provides(self._session_db, _WorkerBreaker):
+                return
         if load_streak:
             self._load_fallback_compression_streak()
         self._load_ineffective_compression_count()
@@ -1007,13 +1026,13 @@ class DurableStateMixin:
         if not self._session_id:
             return
         try:
-            store = self._store_interface()
-            if store is None:
+            lineage = self._breaker_lineage()
+            if lineage is None:
                 self._persist_ineffective_compression_count()
                 self._durable_write("set_compression_recovery_deadline", "compression recovery deadline",
                                     self._anti_thrash_recovery_deadline)
                 return
-            if not store.lineage.set_compression_breaker_state(
+            if not lineage.set_compression_breaker_state(
                 self._session_id, ineffective_count=self._ineffective_compression_count,
                 fallback_streak=fallback_streak, recovery_at=self._anti_thrash_recovery_deadline,
                 expected_probe_token=expected_token,
@@ -1027,34 +1046,37 @@ class DurableStateMixin:
 
         try:
             store = writer_interface(persistence, session_db)
-            return store is not None and store.lineage.copy_compression_breaker_state(parent, child)
+            if store is not None:
+                return store.lineage.copy_compression_breaker_state(parent, child)
+            # A managed owner copies the claim inside compression.publish, before reassigning the worker.
+            return class_provides(session_db, _WorkerBreaker) and session_db.owner_takes_compression_breaker()
         except Exception as exc:  # health: allow BLE001 -- preserve the legacy carry if the rotation copy failed
             _durable_logger.debug("compression breaker rotation copy failed: %s", exc, exc_info=True)
             return False
 
-    def _claim_recovery_probe(self, *, now: float, bypass_deadline: bool) -> bool | None:
+    def _claim_recovery_probe(self, *, now: float, bypass_deadline: bool, preview: bool = False) -> bool | None:
         """None means the session uses the local guard. A failed transaction never grants a probe."""
         try:
-            store = self._store_interface()
-            if not self._session_id or store is None:
+            lineage = self._breaker_lineage()
+            if not self._session_id or lineage is None:
                 return None
-            state = store.lineage.claim_compression_recovery_probe(
+            state = lineage.claim_compression_recovery_probe(
                 self._session_id, now=now, recovery_seconds=self._ANTI_THRASH_RECOVERY_SECONDS,
-                bypass_deadline=bypass_deadline,
+                bypass_deadline=bypass_deadline, preview=preview,
             )
             if state["missing"]:
                 return None
             claimed = state["claimed"]
             self._adopt_breaker_state(state, owned_token=state["probe_token"] if claimed else "", load_streak=False)
-            return claimed
+            return state.get("eligible", False) if preview else claimed
         except Exception as exc:  # health: allow BLE001 -- a failed claim is a refusal
             _durable_logger.warning("Compression recovery claim failed: %s", exc, exc_info=True)
             return False
 
     def _validate_recovery_probe(self, now: float) -> bool:
         try:
-            store = self._store_interface()
-            if store is not None and store.lineage.validate_compression_recovery_probe(
+            lineage = self._breaker_lineage()
+            if lineage is not None and lineage.validate_compression_recovery_probe(
                 self._session_id, probe_token=self._anti_thrash_probe_token, now=now,
             ):
                 return True
@@ -1070,10 +1092,10 @@ class DurableStateMixin:
         if not self._owns_anti_thrash_probe or not token or token != self._anti_thrash_probe_token:
             return False
         try:
-            store = self._store_interface()
-            if store is None:
+            lineage = self._breaker_lineage()
+            if lineage is None:
                 return False
-            released = store.lineage.release_compression_recovery_probe(self._session_id, probe_token=token, now=time.time())
+            released = lineage.release_compression_recovery_probe(self._session_id, probe_token=token, now=time.time())
             if token == self._anti_thrash_probe_token:
                 self._owns_anti_thrash_probe = False
                 self._load_breaker_state()

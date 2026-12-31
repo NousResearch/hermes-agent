@@ -102,9 +102,10 @@ class SQLiteSessionBindingRepository:
         with refused():
             return [SessionId(sid) for sid in _local.local_session_ids(self._store.holder())]
 
-    def acp_session_ids(self) -> list[SessionId]:
+    def acp_session_targets(self) -> list[tuple[SessionId, SessionId]]:
         with refused():
-            return [SessionId(sid) for sid in _local.acp_candidate_ids(self._store.holder())]
+            return [(SessionId(sid), SessionId(target))
+                    for sid, target in _local.acp_receipt_targets(self._store.holder())]
 
     def list_lineages(self) -> list[LocalLineage]:
         with refused():

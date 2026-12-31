@@ -413,21 +413,29 @@ def local_session_ids(holder):
             'SELECT key FROM state_meta WHERE key LIKE ?', (POLICY_PREFIX + '%',))]
 
 
-def acp_candidate_ids(holder):
-    """Ids that can hold an ACP policy receipt, read from the indexed ``sessions`` table.
+# The ACP sessions an idle sweep ends, with the target each receipt names, in one read: the indexed
+# ``sessions`` rows narrow the join to ACP candidates (a receipt with ``policy.source='acp'`` creates its
+# row as ``source='acp'``; a peer refresh relabels that row ``source='local'`` with ``created_source='acp'``
+# and leaves the receipt's policy alone, ``session_policy.STORED_AS_LOCAL``; a row written before
+# ``created_source`` existed says nothing either way, so an OPEN one holding a receipt is a candidate too
+# and closed legacy history is never read). The receipt's own policy and ``entry.session_id`` then decide,
+# so every other surface's receipt blob is never read or parsed (#180415).
+_ACP_RECEIPT_TARGETS_SQL = (
+    f"SELECT m.key, {local_policy_target_expr('m.value')} FROM sessions s JOIN state_meta m "
+    "ON m.key = ? || s.id "
+    "WHERE (CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.policy.source') END) = 'acp' "
+    "AND (s.source = 'acp' OR (s.source = 'local' AND (s.created_source = 'acp' OR ("
+    "s.created_source IS NULL AND s.ended_at IS NULL AND EXISTS ("
+    "SELECT 1 FROM state_meta k WHERE k.key = ? || s.id)))))")
 
-    A receipt with ``policy.source='acp'`` creates its row as ``source='acp'``, and a peer refresh
-    relabels it ``source='local'`` with ``created_source='acp'`` (``session_policy.STORED_AS_LOCAL``).
-    A row stored before ``created_source`` was written (``source='local'``, NULL ``created_source``) says
-    nothing either way, so an OPEN one that holds a receipt is a candidate too: its receipt decides, and
-    closed legacy history is never read.
-    A candidate is only a lookup key: the caller still judges the receipt's own policy."""
+
+def acp_receipt_targets(holder):
+    """``(logical_id, target_id)`` of every ACP policy receipt, in one read: a receipt another source
+    turned out to hold, an undecodable one and one naming no target are skipped."""
     from ..conversation._store.local import POLICY_PREFIX
     with holder._read_ctx() as conn:
-        return [row[0] for row in conn.execute(
-            "SELECT id FROM sessions WHERE source='acp' OR (source='local' AND (created_source='acp' OR ("
-            "created_source IS NULL AND ended_at IS NULL"
-            " AND EXISTS (SELECT 1 FROM state_meta WHERE key = ? || sessions.id))))", (POLICY_PREFIX,))]
+        rows = conn.execute(_ACP_RECEIPT_TARGETS_SQL, (POLICY_PREFIX, POLICY_PREFIX)).fetchall()
+    return [(row[0][len(POLICY_PREFIX):], row[1]) for row in rows if row[1]]
 
 
 def local_lineages(holder):

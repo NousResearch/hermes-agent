@@ -54,10 +54,12 @@ async def test_last_viewer_or_shutdown_ends_only_idle_acp_sessions(tmp_path, mon
         gui, gui_row = create('gui', 'desktop')
         busy, busy_row = create('acp', 'busy-editor')
         _unseen, unseen_row = create('acp', 'unseen-editor')
-        first, second = viewer(), viewer()
+        viewed, viewed_row = create('acp', 'viewed-editor')
+        first, second, watching = viewer(), viewer(), viewer()
         for connection in (first, second):
             await resume(connection, acp)
             await resume(connection, gui)
+        await resume(watching, viewed)
         await resume(first, busy)
         authority._schedule = lambda ref: None
         await authority.submit(first.actor, Submission('queued', busy, {'text': 'later'}, 'queue'))
@@ -70,10 +72,21 @@ async def test_last_viewer_or_shutdown_ends_only_idle_acp_sessions(tmp_path, mon
         assert ended(gui_row) == (False, None), 'only ACP sessions end on disconnect'
         assert ended(busy_row) == (False, None)
 
-        # Gateway shutdown ends the ACP sessions nobody is viewing (never attached this run included).
+        # Gateway shutdown ends the ACP sessions nobody is viewing (never attached this run included), off
+        # one receipt read per session: the sweep reads each ACP receipt once with its target instead.
+        repository, original, reads = type(db.bindings), type(db.bindings).receipt, []
+
+        def counting(store_self, session_id):
+            reads.append(str(session_id))
+            return original(store_self, session_id)
+        monkeypatch.setattr(repository, 'receipt', counting)
         await settle_gateway_runtime(runner)
+        assert reads == [], 'the shut-down sweep reads no receipt per session'
         assert ended(unseen_row) == (True, 'acp_disconnect')
+        assert ended(viewed_row)[0] is False, 'a viewer still holds the ACP session'
         assert ended(busy_row) == (False, None) and ended(gui_row) == (False, None)
+        await watching.close()
+        assert ended(viewed_row) == (True, 'acp_disconnect')
     finally:
         store.close_all_db_handles()
 
@@ -131,10 +144,11 @@ async def test_acp_session_left_mid_turn_ends_once_its_fifo_drains(tmp_path, mon
 
 @pytest.mark.asyncio
 async def test_gateway_stop_sweeps_acp_sessions_off_the_loop_reading_only_acp_receipts(tmp_path, monkeypatch):
-    """#145396: the stop's ACP sweep read every local receipt (cron, kanban, CLI...) inline on the event
-    loop. Through ``settle_gateway_runtime`` it now reads only ACP candidates' receipts, on a worker
-    thread: an ACP row, one a peer refresh relabelled ``local``/``acp``, and an open legacy ``local`` row
-    with no ``created_source`` all end; CLI receipts are never read and their rows stay open."""
+    """#145396, #180415: the stop's ACP sweep read every local receipt (cron, kanban, CLI...) inline on the
+    event loop, then one receipt per session. Through ``settle_gateway_runtime`` it now makes one store
+    read on a worker thread: the ACP candidates' receipts with the targets they name. An ACP row, one a
+    peer refresh relabelled ``local``/``acp``, and an open legacy ``local`` row with no ``created_source``
+    all end; CLI receipts are never read, no receipt is read per session, and their rows stay open."""
     import threading
     from gateway import run
     from gateway.config import GatewayConfig
@@ -162,19 +176,25 @@ async def test_gateway_stop_sweeps_acp_sessions_off_the_loop_reading_only_acp_re
         holder._execute_write(lambda conn, sid=refs[rid].session_id, created=created: conn.execute(
             "UPDATE sessions SET source='local', created_source=? WHERE id=?", (created, sid)))
     rows = {rid: db.bindings.receipt(ref.session_id).entry['session_id'] for rid, ref in refs.items()}
-    real_receipt, reads = _local.local_receipt, []
+    real_targets, real_receipt, reads, per_session = _local.acp_receipt_targets, _local.local_receipt, [], []
 
-    def watching(holder, session_id):
-        reads.append((str(session_id), threading.current_thread() is threading.main_thread()))
+    def watching_targets(holder):
+        reads.append(threading.current_thread() is threading.main_thread())
+        return real_targets(holder)
+
+    def watching_receipt(holder, session_id):
+        per_session.append(str(session_id))
         return real_receipt(holder, session_id)
 
-    monkeypatch.setattr(_local, 'local_receipt', watching)
+    monkeypatch.setattr(_local, 'acp_receipt_targets', watching_targets)
+    monkeypatch.setattr(_local, 'local_receipt', watching_receipt)
     try:
         await settle_gateway_runtime(runner)
         for rid in acp_ids:
             row = session_row(db, rows[rid])
             assert (row['ended_at'] is not None, row['end_reason']) == (True, 'acp_disconnect'), rid
         assert session_row(db, rows['cron-0'])['ended_at'] is None
-        assert sorted(reads) == sorted((str(refs[rid].session_id), False) for rid in acp_ids), reads
+        assert reads == [False], 'one store read, off the event loop'
+        assert per_session == [], 'no receipt read per session'
     finally:
         store.close_all_db_handles()

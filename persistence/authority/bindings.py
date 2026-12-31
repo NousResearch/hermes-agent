@@ -309,8 +309,8 @@ class SessionBindingRepository(Protocol):
         """Every id holding a creation receipt, in store order."""
         ...
 
-    def acp_session_ids(self) -> list[SessionId]:
-        """Ids that can hold an ACP policy receipt, read from the indexed ``sessions`` table: rows created as ``source='acp'`` and rows a peer refresh relabelled ``source='local'`` that keep ``created_source='acp'``, and open legacy ``source='local'`` rows with no ``created_source`` that hold a receipt. A candidate is only a lookup key; the receipt's own policy still decides."""
+    def acp_session_targets(self) -> list[tuple[SessionId, SessionId]]:
+        """``(logical_id, target_id)`` of every ACP policy receipt, in one read: rows stored as ``source='acp'``, rows a peer refresh relabelled ``source='local'`` with ``created_source='acp'``, and open legacy ``source='local'`` rows with no ``created_source`` that hold a receipt. The receipt's own ``policy.source`` decides, its ``entry['session_id']`` is the target, and a receipt without one is skipped."""
         ...
 
     def list_lineages(self) -> list[LocalLineage]:

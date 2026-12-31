@@ -665,6 +665,7 @@ def _make_agent(
         return synthetic
     from agent.onboarding_session import onboarding_toolsets
     from hermes_cli.config import cfg_get
+    from hermes_cli.runtime_provider_custom import runtime_credential_source
     from run_agent import AIAgent
     # MCP discovery runs in a daemon thread (a dead server can't freeze the shell); the agent snapshots its tool
     # list once, so briefly wait for in-flight discovery. Dashboard /api/ws uses mcp_startup; TUI stdio uses entry.
@@ -691,6 +692,7 @@ def _make_agent(
             base_url=runtime.get("base_url"), api_key=runtime.get("api_key"), api_mode=runtime.get("api_mode"),
             acp_command=runtime.get("command"), acp_args=runtime.get("args"),
             credential_pool=runtime.get("credential_pool"), quiet_mode=True,
+            credential_source=runtime_credential_source(runtime),
             verbose_logging=False,  # DEBUG agent logging; independent of tool_progress_mode
             reasoning_config=(
                 reasoning_config_override if reasoning_config_override is not None else _load_reasoning_config(str(model or ""))),

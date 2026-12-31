@@ -47,7 +47,8 @@ const copy: Record<BundledLocale, RoutineAskCopy> = {
     ],
     noModel: 'Es ist noch kein Modell verbunden, daher kann Hermes das nicht lesen. Dein Text bleibt hier.',
     connectModel: 'Modell verbinden',
-    offline: machine => `${machine} ist nicht verbunden. Dein Text bleibt hier: Drücke erneut die Eingabetaste, sobald die Verbindung wieder da ist.`,
+    offline: machine =>
+      `${machine} ist nicht verbunden. Dein Text bleibt hier: Drücke erneut die Eingabetaste, sobald die Verbindung wieder da ist.`,
     request: text => `Richte eine Routine ein: ${text}`,
     openRoutine: 'Routine öffnen'
   },
@@ -77,7 +78,8 @@ const copy: Record<BundledLocale, RoutineAskCopy> = {
     ],
     noModel: 'Aucun modèle n’est encore connecté, Hermes ne peut donc pas lire ceci. Votre texte reste ici.',
     connectModel: 'Connecter un modèle',
-    offline: machine => `${machine} n’est pas connecté. Votre texte reste ici : appuyez de nouveau sur Entrée une fois la connexion rétablie.`,
+    offline: machine =>
+      `${machine} n’est pas connecté. Votre texte reste ici : appuyez de nouveau sur Entrée une fois la connexion rétablie.`,
     request: text => `Crée une routine : ${text}`,
     openRoutine: 'Ouvrir la routine'
   },
@@ -92,7 +94,8 @@ const copy: Record<BundledLocale, RoutineAskCopy> = {
     ],
     noModel: 'まだモデルが接続されていないため、Hermes はこれを読めません。入力した内容はここに残ります。',
     connectModel: 'モデルを接続',
-    offline: machine => `${machine}に接続されていません。入力した内容はここに残ります。接続が戻ったらもう一度 Enter を押してください。`,
+    offline: machine =>
+      `${machine}に接続されていません。入力した内容はここに残ります。接続が戻ったらもう一度 Enter を押してください。`,
     request: text => `ルーティンを設定して：${text}`,
     openRoutine: 'ルーティンを開く'
   },
@@ -107,7 +110,8 @@ const copy: Record<BundledLocale, RoutineAskCopy> = {
     ],
     noModel: 'Модель ещё не подключена, поэтому Hermes не может это прочитать. Текст останется здесь.',
     connectModel: 'Подключить модель',
-    offline: machine => `${machine}: нет подключения. Текст останется здесь. Нажмите Enter ещё раз, когда связь восстановится.`,
+    offline: machine =>
+      `${machine}: нет подключения. Текст останется здесь. Нажмите Enter ещё раз, когда связь восстановится.`,
     request: text => `Настрой регулярную задачу: ${text}`,
     openRoutine: 'Открыть задачу'
   },

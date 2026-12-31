@@ -922,7 +922,11 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
     expect(rerun.messages[0]).toEqual({ ...old[0], timestamp: rerun.turnStartedAt! / 1000 })
     expect(old[0].timestamp).toBe(100)
 
-    const live = { ...rerun, messages: [...rerun.messages, row('a2', 'assistant', 'partial', { pending: true })], streamId: 'a2' }
+    const live = {
+      ...rerun,
+      messages: [...rerun.messages, row('a2', 'assistant', 'partial', { pending: true })],
+      streamId: 'a2'
+    }
     const length = (state: typeof live) => stoppedTurnState(state).messages.at(-1)!.durationS
 
     expect(length({ ...live, turnStartedAt: Date.now() - 5_000 })).toBe(5)
@@ -931,10 +935,23 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
   })
 
   it('the reply a refresh replaces keeps the length its row shows (#178248)', () => {
-    const call = { args: {}, completedAt: 150, result: 'ok', timestamp: 105, toolCallId: 'c1', toolName: 'terminal', type: 'tool-call' }
+    const call = {
+      args: {},
+      completedAt: 150,
+      result: 'ok',
+      timestamp: 105,
+      toolCallId: 'c1',
+      toolName: 'terminal',
+      type: 'tool-call'
+    }
     const stored = [
       row('u1', 'user', 'first', { rowId: 11, timestamp: 100 }),
-      row('a1', 'assistant', '', { completedAt: 160, parts: [call as never, textPart('old reply')], rowId: 12, timestamp: 150 })
+      row('a1', 'assistant', '', {
+        completedAt: 160,
+        parts: [call as never, textPart('old reply')],
+        rowId: 12,
+        timestamp: 150
+      })
     ]
 
     const shown = (messages: ChatMessage[]) =>
@@ -1169,8 +1186,7 @@ describe('failed-turn notice retry payload', () => {
       'a1'
     )!
 
-  const submitCall = (request: Mock) =>
-    request.mock.calls.find(([method]) => method === 'prompt.submit')
+  const submitCall = (request: Mock) => request.mock.calls.find(([method]) => method === 'prompt.submit')
 
   it('stages a legacy image in the pending queue and keeps it out of attachments', async () => {
     const plan = failedTurnPlan()

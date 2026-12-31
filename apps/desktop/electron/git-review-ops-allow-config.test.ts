@@ -27,7 +27,8 @@ it("authorizes the app's own git settings and nothing else", async () => {
   fs.writeFileSync(path.join(dir, 'notes.md'), 'one\n')
 
   const warned = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined)
-  const unlisted = () => warned.mock.calls.map(([message]) => String(message)).filter(text => text.includes('simple-git'))
+  const unlisted = () =>
+    warned.mock.calls.map(([message]) => String(message)).filter(text => text.includes('simple-git'))
 
   await reviewStage(dir, 'notes.md', 'git')
   await reviewCommit(dir, 'Add notes', false, 'git')

@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it } from 'vitest'
 
-import { DEFAULT_MODEL_PICKER_FILTER_STATE, initialModelPickerFilterState, rememberModelPickerSort } from '../filter-state'
+import {
+  DEFAULT_MODEL_PICKER_FILTER_STATE,
+  initialModelPickerFilterState,
+  rememberModelPickerSort
+} from '../filter-state'
 
 beforeEach(() => {
   localStorage.clear()

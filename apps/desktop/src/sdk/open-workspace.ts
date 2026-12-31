@@ -13,11 +13,7 @@ import { contributionById, registry } from '@/contrib/registry'
 import type { PluginWorkspaceOptions } from '@/contrib/types'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $portalShell } from '@/store/shell-variant'
-import {
-  prepareRegisteredToolPanel,
-  registerToolPanelPane,
-  unregisterToolPanelPane
-} from '@/store/tool-panel-panes'
+import { prepareRegisteredToolPanel, registerToolPanelPane, unregisterToolPanelPane } from '@/store/tool-panel-panes'
 
 /** Rename an open workspace's tab where it is: nothing is fronted, focused or drawn anew. */
 export function setWorkspaceTitle(paneId: string, title: string): void {

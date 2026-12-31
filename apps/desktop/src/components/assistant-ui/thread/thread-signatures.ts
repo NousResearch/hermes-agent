@@ -20,9 +20,9 @@ function memoizeByMessages<T extends object>(compute: (messages: readonly T[]) =
   }
 }
 
-export const memoizedStructuralSignature = memoizeByMessages<Parameters<typeof responseMessageRole>[0] & { id: string }>(
-  messages => messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n')
-)
+export const memoizedStructuralSignature = memoizeByMessages<
+  Parameters<typeof responseMessageRole>[0] & { id: string }
+>(messages => messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n'))
 
 export const memoizedWeightSignature = memoizeByMessages<{ content: Parameters<typeof messagePaintWeight>[0] }>(
   messages => messages.map(message => messagePaintWeight(message.content)).join(',')

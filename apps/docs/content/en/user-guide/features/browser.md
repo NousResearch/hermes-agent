@@ -137,7 +137,10 @@ and it works on headless servers with no desktop browser at all.
    downloads it (about 200 MB, gated by `security.allow_lazy_installs`) into
    Hermes's writable tools store (`~/.hermes/tools` on macOS/Linux,
    `%LOCALAPPDATA%\hermes\tools` on Windows). On Windows that download is
-   signed with the app's certificate, so Smart App Control allows it.
+   signed with the app's certificate, so Smart App Control allows it. When a
+   release has no signed download for its Chromium version yet, the Windows
+   desktop app ships Chromium instead, signed with the app, and source installs
+   get an unsigned build that Smart App Control can block.
 3. `/etc/hermes/chromium-executable-path` in the official Docker image.
 4. A system `chromium` / `chromium-browser` on `PATH` (Android/Termux, and
    platforms the package manager has no Chromium build for).

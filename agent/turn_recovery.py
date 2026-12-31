@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.compaction.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
 from agent.audio_eviction_policy import recover_audio_too_large
+from agent.image_count_limit import recover_image_count_rejection
 from agent.image_replay import recover_replay_too_large
 from agent.native_video import recover_video_refused
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
@@ -266,29 +267,6 @@ def _strip_request_images_and_retry(agent: Any, api_messages: Any) -> bool:
     if strip_request_images(agent, api_messages):
         _vlines(agent, "⚠️  Provider rejected a corrupted image — stripped images from the retry payload and retrying...")
         return True
-    return False
-
-
-def _recover_image_payload_rejection(
-    agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, api_messages: Any
-) -> bool:
-    """Corrupt-image and image-COUNT rejections: strip from the per-call copy only (history keeps
-    the images), retry. Corrupt bytes lose every image; a count ceiling is learned per route and only
-    the oldest images go, on this attempt and on every later request (``agent.image_count_limit``)."""
-    if classified.reason == FailoverReason.image_corrupt:
-        if _strip_request_images_and_retry(agent, api_messages):
-            return True
-        logger.info("image-corrupt recovery: no image parts found to strip; surfacing original error.")
-    elif classified.reason == FailoverReason.too_many_images and not _retry.too_many_images_retry_attempted:
-        from agent.image_count_limit import image_count_limit_from_error, learn_image_count_limit
-
-        removed, limit = learn_image_count_limit(agent, api_error, api_messages)
-        # An unstated ceiling is guessed lower on every rejection; each retry drops an image, so this ends.
-        _retry.too_many_images_retry_attempted = not removed or image_count_limit_from_error(api_error) is not None
-        if removed:
-            _vlines(agent, f"📐 Provider accepts at most {limit} images per request — omitted {removed} older image(s) and retrying...")
-            return True
-        logger.info("too-many-images recovery: nothing older to retire; surfacing original error.")
     return False
 
 
@@ -833,7 +811,9 @@ def recover_after_classification(
     if classified.reason == FailoverReason.reasoning_mandatory and _recover_reasoning_rejection(agent, api_error, _retry):
         return True, recovered_with_pool
 
-    if _recover_image_payload_rejection(agent, api_error, classified, _retry, api_messages):
+    # Provider rejected the image bytes or their count: only the per-call copy loses images, history keeps them.
+    if (classified.reason == FailoverReason.image_corrupt and _strip_request_images_and_retry(agent, api_messages)) or (
+            classified.reason == FailoverReason.too_many_images and recover_image_count_rejection(agent, api_error, _retry, api_messages)):
         return True, recovered_with_pool
 
     # Anthropic OAuth subscription rejected the 1M-context beta: disable it for this

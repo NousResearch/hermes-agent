@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.conversation_loop import _get_continuation_prompt
-from agent.image_count_limit import apply_learned_image_count_limit, image_count_limit_from_error, learn_image_count_limit
-from agent.turn_recovery import _recover_image_payload_rejection
+from agent.image_count_limit import (
+    apply_learned_image_count_limit, image_count_limit_from_error, learn_image_count_limit, recover_image_count_rejection,
+)
 from agent.turn_retry_state import TurnRetryState
 
 
@@ -98,7 +99,7 @@ def test_count_rejection_is_learned_and_keeps_the_latest_upload():
     # Hermes's own continuation prompt is not the user's newest message: the upload stays, not the screenshot.
     attempt = _conversation(0) + [{"role": "user", "content": _get_continuation_prompt(False)}]
     apply_learned_image_count_limit(single, attempt)
-    assert _image_urls(attempt) == ["upload"] and "another capture would be omitted" in str(attempt)
+    assert _image_urls(attempt) == ["upload"] and "Screenshot omitted" in str(attempt)
 
     # No stated ceiling: the guess never goes below the newest message, so the old image is retired
     # instead of the turn failing (route accepts 3, newest upload carries 3, one older image).
@@ -112,8 +113,34 @@ def test_count_rejection_is_learned_and_keeps_the_latest_upload():
         provider="gw3", model="vlm", log_prefix="", _vprint=lambda *_a, **_k: None), TurnRetryState(), _conversation(14)
     err = _ApiError("too much media")
     while len(_image_urls(attempt)) > 1:
-        assert _recover_image_payload_rejection(turn, err, classify_api_error(err, provider="custom"), retry, attempt)
+        assert recover_image_count_rejection(turn, err, retry, attempt)
     assert _image_urls(attempt) == ["upload"]
+
+
+def test_requests_only_grow_while_uploads_and_screenshots_alternate():
+    """A row changes at most once, when its image has to go: everything else in the cached prefix stays byte-identical."""
+    def upload(tag):
+        return [{"role": "user", "content": [{"type": "text", "text": tag}, _img(tag)]}, {"role": "assistant", "content": "ok"}]
+
+    def shot(tag):
+        return [{"role": "user", "content": "look"}, *_conversation(1)[1:2],
+                {"role": "tool", "tool_call_id": "c0", "content": [{"type": "text", "text": "shot"}, _img(tag)]}]
+
+    text = [{"role": "user", "content": "and now?"}, {"role": "assistant", "content": "ok"}]
+    mid_turn = [_img("s0")]  # a capture while the upload is still the newest message
+    for limit in (1, 2, 3):
+        agent = SimpleNamespace(provider="gw", model="vlm", _image_count_limits={("gw", "vlm"): limit})
+        history, sent = [], []
+        for step in (upload("u0"), [*_conversation(1)[1:2], {"role": "tool", "tool_call_id": "c0", "content": mid_turn}],
+                     text, upload("u1"), shot("s1"), text, upload("u2"), text, shot("s2"), upload("u3")):
+            history = history + step
+            attempt = list(history)
+            apply_learned_image_count_limit(agent, attempt)
+            assert len(_image_urls(attempt)) <= limit
+            for i, row in enumerate(sent):
+                if row != attempt[i]:
+                    assert _image_urls([row]) and not _image_urls([attempt[i]]), (limit, row, attempt[i])
+            sent = attempt
 
 
 # (body, ceiling the body states) from local engines and hosted gateways. None = no ceiling stated

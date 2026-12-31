@@ -203,6 +203,33 @@ def auth_adapter():
     return _make_adapter(api_key="sk-secret")
 
 
+@pytest.mark.parametrize(("mode", "resolved", "expected"), [
+    ("native", ("gpt-vision", {"provider": "openai"}), (True, {"provider": "openai", "model": "gpt-vision"})),
+    ("text", ("text-only", {"provider": "custom"}), (False, {"provider": "custom", "model": "text-only"})),
+    ("native", RuntimeError("no credentials"), (True, None)),
+], ids=["vision model", "non-vision model", "runtime unresolved"])
+def test_media_url_routing_judges_the_runtime_the_run_will_use(adapter, mode, resolved, expected):
+    """``media_urls`` go native only when the request's own model takes images; an unresolvable
+    runtime attaches as sent so the run reports the real provider error."""
+    from gateway.platforms.api_server_media_parts import image_input_runtime
+
+    resolve = MagicMock(side_effect=resolved) if isinstance(resolved, Exception) else MagicMock(return_value=resolved)
+    config = {"agent": {"image_input_mode": "auto"}}
+    route, overrides = {"model": "routed"}, {"requested_model": "m", "requested_provider": "p"}
+    with patch("gateway.platforms.api_server_request_options.resolve_agent_runtime", resolve), \
+         patch("agent.image_routing.decide_image_input_mode", return_value=mode) as decide, \
+         patch("hermes_cli.config.load_config", return_value=config):
+        assert image_input_runtime(adapter, route=route, overrides=overrides, session_key="sess") == expected
+    resolve.assert_called_once_with(
+        adapter, session_id="sess", gateway_session_key="sess", route=route,
+        requested_model="m", requested_provider="p")
+    if expected[1] is None:
+        decide.assert_not_called()
+    else:
+        decide.assert_called_once_with(
+            expected[1]["provider"], expected[1]["model"], config, requested_provider="p")
+
+
 # ---------------------------------------------------------------------------
 # POST /v1/runs — start a run
 # ---------------------------------------------------------------------------

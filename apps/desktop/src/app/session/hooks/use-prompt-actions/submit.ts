@@ -66,6 +66,7 @@ import { routeTargetFromToken, sessionContextDrift } from '../session-context-dr
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actions/utils'
 
+import { withFailedSendCard } from './failed-send-card'
 import {
   adoptPreparedSubmission,
   journalPreparedSubmission,
@@ -85,7 +86,6 @@ import {
   acquireSubmitInFlight,
   agentOnlyTextParam,
   type GatewayRequest,
-  inlineErrorMessage,
   isAdmittedSubmissionConflict,
   isDefiniteSendRefusal,
   isForwardedReceipt,
@@ -94,7 +94,6 @@ import {
   isSessionBusyError,
   isTargetSessionBusy,
   MachineAwayError,
-  ownershipErrorSurface,
   refusalDroppedImages,
   releaseSubmitInFlight,
   reportUncertainDelivery,
@@ -234,33 +233,6 @@ function answerRefusedSend(options: SubmitTextOptions | undefined, answer: { rol
     answer.rollBack()
   } else {
     answer.card()
-  }
-}
-
-/** A refused send answered in the thread: the error card after the user's bubble, the turn idle. */
-function withFailedSendCard(state: ClientSessionState, err: unknown, fallback: string): ClientSessionState {
-  const occurredAt = Date.now() / 1000
-
-  const card: ChatMessage = {
-    id: `assistant-error-${Date.now()}`,
-    role: 'assistant',
-    parts: [],
-    error: inlineErrorMessage(err, fallback) || fallback,
-    ...ownershipErrorSurface(err),
-    branchGroupId: state.pendingBranchGroup ?? undefined,
-    completedAt: occurredAt,
-    timestamp: occurredAt
-  }
-
-  return {
-    ...state,
-    messages: [...state.messages, card],
-    busy: false,
-    awaitingResponse: false,
-    pendingBranchGroup: null,
-    sawAssistantPayload: true,
-    // The failed submit's clock seed dies with the turn it never got.
-    turnStartedAt: null
   }
 }
 

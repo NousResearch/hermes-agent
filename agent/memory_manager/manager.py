@@ -100,6 +100,28 @@ def _accepts_require_checkpoint(fn: Callable[..., Any]) -> bool:
     return _has_var_kwargs(params) or kind in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
 
 
+def _provider_declares(fn: Callable[..., Any], keyword: str) -> bool:
+    """True only when ``fn``'s signature explicitly declares ``keyword``. A bare ``**kwargs``
+    or an unreadable signature is NO: additive optional metadata is new surface, and only
+    an explicit declaration proves the provider honours it — an unrelated provider whose
+    method happens to take ``**kwargs`` must stay exactly unchanged."""
+    params = _signature_params(fn)
+    return params is not None and keyword in params
+
+
+# The host-confirmed recall is a NAMED-provider contract, not a signature one: only the
+# provider registered under this exact identity may bind echo-stripping to the injected-
+# recall confirmation. A separately configured provider that happens to declare the keyword
+# (an independent Honcho, a lookalike) keeps its legacy sync byte-for-byte.
+_MEMEMOSYNE_PROVIDER_NAME = "mnemosyne"
+
+
+def _chat_voice_kwargs(fn: Callable[..., Any], chat_voice_mode: bool) -> dict[str, bool]:
+    """The per-turn chat-voice flag for one provider hook: rides only to callables that
+    explicitly declare ``chat_voice_mode``; anything else gets its historical call form."""
+    return {"chat_voice_mode": chat_voice_mode} if _provider_declares(fn, "chat_voice_mode") else {}
+
+
 # -- Provider egress scrubbing -----------------------------------------------
 
 def _scrub(text: str, *, urls: bool = True) -> str:
@@ -477,8 +499,20 @@ class MemoryManager:
     # providers get just the user's instruction (None for a bare invocation).
     _strip_skill_scaffolding = staticmethod(extract_user_instruction_from_skill_message)
 
-    def prefetch_all(self, query: str, *, session_id: str = "") -> str:
-        """Merge non-empty prefetch context from all providers (failures are non-fatal)."""
+    def prefetch_all(self, query: str, *, session_id: str = "", chat_voice_mode: bool = False,
+                     provenance: Optional[dict[str, str]] = None) -> str:
+        """Merge non-empty prefetch context from all providers (failures are non-fatal).
+
+        ``chat_voice_mode`` is the per-turn chat-voice flag stashed at the turn's admission
+        boundary; it reaches only providers whose ``prefetch`` explicitly declares it.
+        Every other provider — separately configured Honcho/Hindsight, builtin and unrelated
+        declaring or bare-kwargs providers included — runs exactly as before.
+
+        ``provenance`` (optional) is a caller-owned dict this call fills with each provider's
+        own contribution to the merged text: the value AFTER any timeout/spill, and absent
+        (read as ``""``) when the provider made no call — fork-suppressed, trivial or refused —
+        timed out or raised. The merged return is byte-identical with or without it, and
+        nothing is kept on the manager, so a late result can never overwrite this turn's trace."""
         self._prefetch.reset()
         if self._fork_turn_hooks_suppressed():
             return ""
@@ -492,8 +526,16 @@ class MemoryManager:
             return ""
         self._catch_up()
         clean_query = _redact_for_provider(clean_query)
+        contributions: dict[str, str] = {} if provenance is None else provenance
+
+        def _prefetch_and_trace(provider: MemoryProvider) -> str:
+            part = self._prefetch_provider(provider, clean_query, session_id=session_id,
+                                           chat_voice_mode=chat_voice_mode)
+            contributions[provider.name] = part or ""
+            return part
+
         parts = self._each_provider(
-            "prefetch failed (non-fatal)", lambda p: self._prefetch_provider(p, clean_query, session_id=session_id),
+            "prefetch failed (non-fatal)", _prefetch_and_trace,
         )
         self._log_recall_outcomes()
         return "\n\n".join(p for p in parts if p and p.strip())
@@ -521,9 +563,14 @@ class MemoryManager:
         if outcomes := self._prefetch.outcomes:
             logger.info("Memory recall outcome: %s", ", ".join(f"{name}={code.value}" for name, code in outcomes.items()))
 
-    def _prefetch_provider(self, provider: MemoryProvider, query: str, *, session_id: str = "") -> str:
-        """One provider's recall for ``query``, its outcome recorded (``prefetch.ProviderPrefetch``)."""
-        return self._prefetch.run(provider, query, session_id=session_id, key=self._registry_key(provider))
+    def _prefetch_provider(self, provider: MemoryProvider, query: str, *, session_id: str = "",
+                           chat_voice_mode: bool = False) -> str:
+        """One provider's recall for ``query``, its outcome recorded (``prefetch.ProviderPrefetch``).
+
+        The per-turn chat-voice flag rides only to providers whose ``prefetch`` explicitly
+        declares it; anything else gets its historical call form."""
+        return self._prefetch.run(provider, query, session_id=session_id, key=self._registry_key(provider),
+                                  provider_kwargs=_chat_voice_kwargs(provider.prefetch, chat_voice_mode))
 
     def describe_recall(self) -> str:
         """Deterministic recall indicator line (e.g. ``"🧠 Provider — recalled 3 memories"``); ``""`` if none.
@@ -538,8 +585,12 @@ class MemoryManager:
             segments.append(f"{status.glyph} {status.provider_label} — {detail}")
         return "  ".join(segments)
 
-    def queue_prefetch_all(self, query: str, *, session_id: str = "") -> None:
-        """Queue background prefetch on all providers for the next turn (see ``sync_all``)."""
+    def queue_prefetch_all(self, query: str, *, session_id: str = "", chat_voice_mode: bool = False) -> None:
+        """Queue background prefetch on all providers for the next turn (see ``sync_all``).
+
+        ``chat_voice_mode`` reaches only providers whose ``queue_prefetch`` explicitly
+        declares it; any other provider keeps its legacy queue. The flag is bound at call
+        time, so the background callback carries this turn's value."""
         if self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_followups():
             return
         providers = list(self._providers)
@@ -549,7 +600,9 @@ class MemoryManager:
         clean_query = _redact_for_provider(clean_query)
         self._submit_background(lambda: self._each_provider(
             "queue_prefetch failed (non-fatal)",
-            lambda p: self._call_unless_stalled(p, lambda: p.queue_prefetch(clean_query, session_id=session_id)),
+            lambda p: self._call_unless_stalled(
+                p, lambda: p.queue_prefetch(clean_query, session_id=session_id,
+                                            **_chat_voice_kwargs(p.queue_prefetch, chat_voice_mode))),
             providers=providers,
         ), kind="prefetch")
 
@@ -561,12 +614,21 @@ class MemoryManager:
 
     def sync_all(self, user_content: str, assistant_content: str, *, session_id: str = "",
                  messages: Optional[list[dict[str, Any]]] = None,
-                 turn_author: Optional[dict[str, Any]] = None) -> None:
+                 turn_author: Optional[dict[str, Any]] = None,
+                 injected_recall: Optional[str] = None) -> None:
         """Sync a completed turn to all providers on the background worker.
 
         Never inline: a provider's ``sync_turn`` may block for minutes, which kept ``run_conversation``
         open after the user saw the response. The single worker also serializes writes (turn N before N+1).
         ``turn_author`` reaches only providers whose ``sync_turn`` accepts it.
+
+        ``injected_recall`` is the host-confirmed recall text actually injected for the
+        admitted turn — ``""`` when nothing was. It is a NAMED-provider contract: only
+        the exact registered ``mnemosyne`` identity whose ``sync_turn`` explicitly declares the
+        keyword may bind echo-stripping to that confirmation; any other provider — a declaring
+        lookalike, a bare ``**kwargs`` or an uninspectable signature included — never receives it.
+        ``None`` (an older host) forwards nothing; the value is bound at call time, so the
+        background callback carries this turn's confirmation, never a later turn's.
 
         Everything forwarded is provider egress: turn strings AND the ``messages`` transcript slice
         (tool outputs included) go through ``_redact_for_provider`` so secrets are never archived
@@ -597,6 +659,13 @@ class MemoryManager:
                 for keyword, value in optional_kwargs.items():
                     if value is not None and self._provider_sync_accepts(provider, keyword):
                         kwargs[keyword] = value
+                # The sync confirmation is a NAMED-provider contract, not a signature one: only the
+                # exact registered mnemosyne identity with an explicitly declared receiving seam may
+                # bind echo-stripping to it. Any other provider — a declaring lookalike, a bare
+                # **kwargs or an uninspectable signature included — gets the omission (legacy).
+                if (injected_recall is not None and provider.name == _MEMEMOSYNE_PROVIDER_NAME
+                        and _provider_declares(provider.sync_turn, "injected_recall")):
+                    kwargs["injected_recall"] = injected_recall
                 self._call_unless_stalled(provider, lambda: provider.sync_turn(user, assistant, **kwargs))
 
             self._each_provider("sync_turn failed", _sync, level=logging.WARNING, providers=providers)

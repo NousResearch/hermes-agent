@@ -994,10 +994,20 @@ class AIAgent(
             turn_author = getattr(self, "_turn_author", None)
             if turn_author is not None:
                 sync_kwargs["turn_author"] = turn_author
+            # The host-confirmed recall actually injected for this admitted turn ("" =
+            # nothing injected); the named-Mnemosyne contract binds echo-stripping to that
+            # proof. Absent (an older turn flow) -> not forwarded, legacy stripping.
+            injected_recall = getattr(self, "_turn_injected_recall", None)
+            if injected_recall is not None:
+                sync_kwargs["injected_recall"] = injected_recall
             self._memory_manager.sync_all(user_text, response_text, **sync_kwargs)
             # Sibling of the build_turn_context() prefetch gate: don't key recall on zero-signal prompts.
             if not is_trivial_prompt(user_text):
-                self._memory_manager.queue_prefetch_all(user_text, session_id=self.session_id or "")
+                # The per-turn chat-voice flag (stashed at the turn's admission boundary) rides
+                # to declaring providers' speculative queue — bound to this admitted occurrence.
+                self._memory_manager.queue_prefetch_all(
+                    user_text, session_id=self.session_id or "",
+                    chat_voice_mode=bool(getattr(self, "_turn_chat_voice_mode", False)))
         except Exception:
             pass
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 import types
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
@@ -345,7 +345,11 @@ def test_prefetch_runs_for_substantive_user_message():
     agent, mm = _agent_with_memory_manager()
     query = "what did we decide about the deploy pipeline?"
     ctx = _build(agent, user_message=query)
-    mm.prefetch_all.assert_called_once_with(query, session_id=agent.session_id)
+    # The call site carries this turn's chat-voice flag (False here — a text turn, no
+    # ``_voice_turn_pending``) plus the per-turn provenance collector the per-admission
+    # confirmation is traced from.
+    mm.prefetch_all.assert_called_once_with(query, session_id=agent.session_id,
+                                            chat_voice_mode=False, provenance=ANY)
     assert ctx.ext_prefetch_cache == "REMEMBERED CONTEXT"
 
 

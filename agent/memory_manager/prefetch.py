@@ -39,24 +39,30 @@ class ProviderPrefetch:
         """Forget the last turn; with ``outcome``, record it for every name (a turn that asked no provider)."""
         self.outcomes = dict.fromkeys(names, outcome) if outcome is not None else {}
 
-    def run(self, provider: MemoryProvider, query: str, *, session_id: str, key: tuple[str, str]) -> str:
-        """The recall ``provider`` returns for ``query`` (``""`` when nothing), with its outcome recorded."""
+    def run(self, provider: MemoryProvider, query: str, *, session_id: str, key: tuple[str, str],
+            provider_kwargs: Optional[dict[str, Any]] = None) -> str:
+        """The recall ``provider`` returns for ``query`` (``""`` when nothing), with its outcome recorded.
+
+        ``provider_kwargs`` carries the per-turn additive metadata the manager proved this provider's
+        ``prefetch`` explicitly declares (the chat-voice flag); ``None`` keeps the historical call form."""
         self.outcomes[provider.name] = RecallOutcome.FAILED
-        outcome, result = self._call(provider, query, session_id=session_id, key=key)
+        outcome, result = self._call(provider, query, session_id=session_id, key=key,
+                                     provider_kwargs=provider_kwargs)
         self.outcomes[provider.name] = outcome
         return result
 
     def _call(self, provider: MemoryProvider, query: str, *, session_id: str,
-              key: tuple[str, str]) -> tuple[RecallOutcome, str]:
+              key: tuple[str, str], provider_kwargs: Optional[dict[str, Any]] = None) -> tuple[RecallOutcome, str]:
+        extra = provider_kwargs or {}
         if provider.name == "builtin":
-            result = provider.prefetch(query, session_id=session_id) or ""
+            result = provider.prefetch(query, session_id=session_id, **extra) or ""
             return (RecallOutcome.RECALLED if result.strip() else RecallOutcome.NO_MATCH), result
 
         result_box: dict[str, Any] = {}
 
         def _run() -> None:
             try:
-                result_box["value"] = provider.prefetch(query, session_id=session_id) or ""
+                result_box["value"] = provider.prefetch(query, session_id=session_id, **extra) or ""
             except Exception as exc:  # health: allow BLE001 -- plugin boundary: any provider error goes to the caller thread, which re-raises it
                 result_box["error"] = exc
             finally:

@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypeGuard, TypeVar
 
+from .admission import AdmissionSource
 from .contract import (
     CompactionEnded,
     CompactionStarted,
@@ -15,6 +16,7 @@ from .contract import (
     OwnerRole,
     StockCounts,
     StockOperations,
+    TurnFinalized,
     TurnSnapshot,
     message_snapshot,
     row_snapshot,
@@ -203,16 +205,34 @@ def _is_engine(engine: object) -> TypeGuard[ContextEngine]:
 
 def observe_turn(engine: object, messages: Sequence[Mapping[str, object]], usage: Mapping[str, object] | None,
                  *, turn_id: str | None = None, task_id: str | None = None, api_call_count: int = 0,
-                 interrupted: bool = False, failed: bool = False, turn_exit_reason: str | None = None) -> None:
+                 interrupted: bool = False, failed: bool = False, turn_exit_reason: str | None = None,
+                 saved: bool | None = None, vetoed: bool = False, completed: bool = False,
+                 late_user_stop: bool = False) -> None:
     if not _is_engine(engine) or type(engine).on_turn_snapshot is ContextEngine.on_turn_snapshot:
         return
     try:
         engine.on_turn_snapshot(TurnSnapshot(
             message_snapshot(messages), None if usage is None else row_snapshot(usage),
             turn_id, task_id, api_call_count, interrupted, failed, turn_exit_reason,
+            saved, vetoed, completed, late_user_stop,
         ))
     except Exception:
         logger.warning("context engine failed to observe the completed turn", exc_info=True)
+
+
+def confirm_turn_finalization(engine: object, *, turn_id: str | None = None, eligible: bool = False,
+                              settled_user_stop: bool = False,
+                              admission: AdmissionSource | None = None) -> None:
+    """Deliver the post-settlement authoritative eligibility: same fail-open,
+    pay-nothing-unless-overridden shape as ``observe_turn``. ``admission`` carries the
+    trusted per-admission metadata of the confirmed turn when the host proved it; ``None`` keeps
+    the historical event shape exactly."""
+    if not _is_engine(engine) or type(engine).on_turn_finalized is ContextEngine.on_turn_finalized:
+        return
+    try:
+        engine.on_turn_finalized(TurnFinalized(turn_id, eligible, settled_user_stop, admission))
+    except Exception:
+        logger.warning("context engine failed to confirm the finalized turn", exc_info=True)
 
 
 @dataclass(frozen=True, slots=True)

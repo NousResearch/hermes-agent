@@ -48,6 +48,17 @@ def _close_turn(agent: Any, lease: Any, *, admitted: bool) -> None:
             lease.join_threads()
             lease.clear_interrupt()  # refresher interrupt between stop and join; AFTER join
     finally:
+        # All-exit cleanup: the projected trusted admission capture never outlives
+        # the turn it was bound to. ``finalize_turn`` consumes its own copy during the loop;
+        # this covers EVERY other exit (preflight-timeout early return, interrupt exit,
+        # exception), and the clear sits in its OWN finally so it still runs when the lease
+        # teardown itself raises (the cleanup-failure path) — a later unbound or reused
+        # finalization on this agent can never re-emit a previous admission's record, and the
+        # final event additionally requires the active admission scope witness
+        # (``bound_admission_source``), so a stale projection is never proof. The next
+        # execution re-arms through ``arm_surface_turn`` unconditionally, so a retry rebinds
+        # the same durable record when the authority rebinds.
+        agent._admission_source = None
         with suppress(Exception):
             unbind_execution_thread(agent)
         try:
@@ -82,54 +93,68 @@ class TurnFacadeMixin:
         *, hold_silence_reply: bool = False,
     ) -> dict[str, Any]:
         """Forwarder — see ``agent.conversation_loop.run_conversation``."""
-        # An agent built before a plugin began running its profile elsewhere (a cached gateway or
-        # dashboard session agent) runs no further turn on this host: same refusal as ``__init__``.
-        from hermes_cli.profiles_run_elsewhere import require_home_runs_here
-        require_home_runs_here()
-        # A review shares this session_id for cache parity: fence review startup or interrupt
-        # an admitted request and await its exit before opening live-turn instrumentation.
-        # Foreground priority is retained if the review does not acknowledge within the bounded deadline
-        # (#84423).
-        from agent.background_review import cancel_background_review_for_live_turn
+        # All-exit cleanup: a pre-try refusal (the home-runs-here fence, the
+        # review-startup fence) or a setup failure here happens BEFORE the main try below, so
+        # its finally cannot cover it — a stale projected admission capture must never outlive
+        # the turn it was bound to on ANY exit of this method. The clear is on the FAILURE
+        # path only: the success path must not touch the projection the runner armed for this
+        # very turn (``arm_surface_turn`` runs before ``run_conversation``). The next
+        # execution re-arms through ``arm_surface_turn`` unconditionally, and the final event
+        # reads through the active admission scope witness (``bound_admission_source``), so a
+        # stale projection is never proof even if a cleanup path ever misses.
+        try:
+            # An agent built before a plugin began running its profile elsewhere (a cached gateway or
+            # dashboard session agent) runs no further turn on this host: same refusal as ``__init__``.
+            from hermes_cli.profiles_run_elsewhere import require_home_runs_here
+            require_home_runs_here()
+            # A review shares this session_id for cache parity: fence review startup or interrupt
+            # an admitted request and await its exit before opening live-turn instrumentation.
+            # Foreground priority is retained if the review does not acknowledge within the bounded deadline
+            # (#84423).
+            from agent.background_review import cancel_background_review_for_live_turn
 
-        cancel_background_review_for_live_turn(self)
+            cancel_background_review_for_live_turn(self)
 
-        from agent import relay_runtime
-        from agent.agent_init_session import agent_interface
-        from agent.aux_accounting import reset_accounting_context, set_accounting_context
-        from agent.auxiliary_client import scoped_runtime_main
-        from agent.conversation_loop import run_conversation
-        from agent.message_metadata import data_use_requirement
-        from agent.portal_tags import (
-            reset_affinity_scope, reset_conversation_context, set_affinity_scope,
-            set_conversation_context,
-        )
-        from agent.prompt_cache_scope import declared_conversation_scope_safe
-        from agent.relay_cwd import resolve_relay_scope_cwds
-        from agent.review_idle_queue import QUEUE as _review_queue
-        from agent.session_activity import start_turn_clock
-        from agent.subagent_lifecycle import bind_subagent_parent
-        from agent.interrupt_scope import track_in_interrupt_scope
-        from agent.turn_facade_lease import admit_durable_turn_lease, carry_unadmitted_user_message
-        from hermes_cli.observability.relay_shared_metrics import (
-            finish_task_run, relay_turn_outcome, start_task_run,
-        )
-        from tools.connectors.data_use import bind_session_data_use
+            from agent import relay_runtime
+            from agent.agent_init_session import agent_interface
+            from agent.aux_accounting import reset_accounting_context, set_accounting_context
+            from agent.auxiliary_client import scoped_runtime_main
+            from agent.conversation_loop import run_conversation
+            from agent.message_metadata import data_use_requirement
+            from agent.portal_tags import (
+                reset_affinity_scope, reset_conversation_context, set_affinity_scope,
+                set_conversation_context,
+            )
+            from agent.prompt_cache_scope import declared_conversation_scope_safe
+            from agent.relay_cwd import resolve_relay_scope_cwds
+            from agent.review_idle_queue import QUEUE as _review_queue
+            from agent.session_activity import start_turn_clock
+            from agent.subagent_lifecycle import bind_subagent_parent
+            from agent.interrupt_scope import track_in_interrupt_scope
+            from agent.turn_facade_lease import admit_durable_turn_lease, carry_unadmitted_user_message
+            from hermes_cli.observability.relay_shared_metrics import (
+                finish_task_run, relay_turn_outcome, start_task_run,
+            )
+            from tools.connectors.data_use import bind_session_data_use
 
-        effective_task_id = task_id or str(uuid.uuid4())
-        session_id = str(getattr(self, "session_id", None) or "")
-        task_context = {
-            "session_id": session_id,
-            "task_id": effective_task_id,
-            "platform": getattr(self, "platform", None) or "",
-        }
-        relay_turn_id = f"{session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
-        self._relay_pending_turn_id = relay_turn_id
-        relay_parent_session_id = (
-            str(getattr(self, "_parent_session_id", None) or "")
-            if task_context["platform"] == "subagent"
-            else ""
-        )
+            effective_task_id = task_id or str(uuid.uuid4())
+            session_id = str(getattr(self, "session_id", None) or "")
+            task_context = {
+                "session_id": session_id,
+                "task_id": effective_task_id,
+                "platform": getattr(self, "platform", None) or "",
+            }
+            relay_turn_id = f"{session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
+            self._relay_pending_turn_id = relay_turn_id
+            relay_parent_session_id = (
+                str(getattr(self, "_parent_session_id", None) or "")
+                if task_context["platform"] == "subagent"
+                else ""
+            )
+        except BaseException:
+            # Failure-only clear: the pre-try exit leaves no stale projection behind.
+            self._admission_source = None
+            raise
         relay_lease = relay_turn = lease = None
         # Scope tokens start None: early returns leave the try before the set_*() calls and
         # the finally resets each one unconditionally.

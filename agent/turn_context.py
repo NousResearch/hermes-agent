@@ -771,6 +771,19 @@ def _bind_turn_identity(
     return effective_task_id, turn_id
 
 
+def _stash_turn_trusted_admission(agent: Any, turn_id: str) -> None:
+    """Host adapter supply: this admitted turn's ``trusted_admission`` payload for the
+    producer contract, captured at the admission boundary — after the turn identity is bound,
+    before ``begin_voice_turn_route`` consumes ``_voice_turn_pending``. Assigned
+    unconditionally every turn: a reused agent never carries an earlier payload;
+    absent/unknown/unproven stashes ``None`` (legacy inline). Derives ONLY from the bound
+    capture + this turn's id — never message text, profile or env; finalization clears it."""
+    from agent.context_engine.admission import trusted_admission_payload
+    from gateway.session_admission_source import bound_admission_source
+
+    agent._turn_trusted_admission = trusted_admission_payload(bound_admission_source(agent), turn_id)
+
+
 # Per-turn agent state reset at turn start (retry counters, guardrail halt, file-mutation
 # verifier). ``_turns_since_memory`` / ``_iters_since_skill`` are deliberately NOT reset.
 _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
@@ -1255,17 +1268,25 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
 
 def _memory_turn_start_and_prefetch(
     agent: Any, original_user_message: Any, turn_author: Optional[dict[str, Any]], previous_message: str,
-) -> str:
+) -> tuple[str, str]:
     """Notify memory providers of the new turn, then prefetch external memory once
     before the tool loop (skipped on trivial prompts with no semantic signal).
-    Returns the FULL recall, kept for the whole turn: every request judges what of it to send
-    (``request_recall``), so a same-turn compaction that drops an earlier copy re-sends it.
-    ``""`` when nothing was recalled."""
+    Returns ``(merged_prefetch, own_contribution)``: the FULL recall, kept for the whole turn
+    (every request judges what of it to send, ``request_recall``, so a same-turn compaction that
+    drops an earlier copy re-sends it; ``""`` when nothing was recalled) and the named Mnemosyne
+    provider's OWN traced contribution to it (``""`` when it was skipped, vetoed, trivial, timed
+    out, failed or is not registered) — the only text this admission may carry as that provider's
+    injected-recall confirmation."""
+    from agent.memory_manager.manager import _MEMEMOSYNE_PROVIDER_NAME
+
     if not agent._memory_manager:
-        return ""
+        return "", ""
     _query = _memory_query_text(original_user_message)
     # The author rides along so a provider can attribute THIS turn, not whoever opened the session.
     _author = turn_author if isinstance(turn_author, dict) else {}
+    # The per-turn chat-voice flag stashed by build_turn_context at the admission boundary;
+    # the prefetch delivers the very value to declaring providers.
+    _chat_voice_mode = bool(getattr(agent, "_turn_chat_voice_mode", False))
     with suppress(Exception):
         agent._memory_manager.on_turn_start(
             agent._user_turn_count, _query,
@@ -1275,12 +1296,19 @@ def _memory_turn_start_and_prefetch(
             previous_message=previous_message,
         )
     ext_prefetch_cache = ""
+    _provenance: dict[str, str] = {}
     with suppress(Exception):
         if is_trivial_prompt(_query):
             agent._memory_manager.skip_prefetch()
         else:
-            ext_prefetch_cache = agent._memory_manager.prefetch_all(_query, session_id=agent.session_id) or ""
-    return ext_prefetch_cache
+            ext_prefetch_cache = agent._memory_manager.prefetch_all(
+                _query, session_id=agent.session_id, chat_voice_mode=_chat_voice_mode,
+                provenance=_provenance) or ""
+    # The merged cache is NOT per-provider — carrying it would hand another
+    # provider's fragment to Mnemosyne as its own recall. Only the traced Mnemosyne
+    # contribution is the confirmation; absent means nothing of its own was injected.
+    _own_contribution = _provenance.get(_MEMEMOSYNE_PROVIDER_NAME, "")
+    return ext_prefetch_cache, _own_contribution
 
 
 def _record_voice_transcript(agent: Any, msg: dict[str, Any]) -> None:
@@ -1573,6 +1601,12 @@ def build_turn_context(
     # Reset first: a cached gateway agent must never carry the previous turn's bot author into a human turn.
     turn_author = parse_turn_author(turn_author)
     agent._turn_author = turn_author
+    # Per-turn chat-voice flag for memory plugins: derived from the voice-turn signal at this
+    # turn's admission boundary, BEFORE anything consumes ``_voice_turn_pending``
+    # (``begin_voice_turn_route``). A separate per-turn chat signal, independent of the
+    # trusted admission's ``source_mode``. Assigned unconditionally every turn (like
+    # ``_turn_author``): a reused agent never carries an earlier turn's flag.
+    agent._turn_chat_voice_mode = bool(getattr(agent, "_voice_turn_pending", False))
 
     # A session an older build rotated: adopt its live continuation (or reopen an orphan) before binding log/turn
     # ids or copying client history, so everything in this turn belongs to the canonical tip.
@@ -1618,6 +1652,9 @@ def build_turn_context(
         persist_user_timestamp, persist_user_platform_id,
     )
     _reset_per_turn_agent_state(agent)
+    # The trusted-admission supply for the producer contract, captured at this
+    # turn's admission boundary — before anything consumes _voice_turn_pending.
+    _stash_turn_trusted_admission(agent, turn_id)
 
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")
@@ -1756,8 +1793,17 @@ def build_turn_context(
 
     _bind_interrupt_scope(agent)
     # A vetoed prompt never leaves the host: no external-memory prefetch, no titling call.
-    ext_prefetch_cache = "" if plugin_block_message else _memory_turn_start_and_prefetch(
-        agent, original_user_message, turn_author, previous_user_message)
+    if plugin_block_message:
+        ext_prefetch_cache, _own_recall = "", ""
+    else:
+        ext_prefetch_cache, _own_recall = _memory_turn_start_and_prefetch(
+            agent, original_user_message, turn_author, previous_user_message)
+    # The per-admission echo-strip confirmation the provider binds to:
+    # only the named Mnemosyne's OWN traced contribution to this turn's injected context
+    # ("" = nothing of its own was injected, so a timed-out/failed recall or ANOTHER
+    # provider's fragment can never strip retained paragraphs). Assigned every turn from
+    # this admission's trace, never from the merged cache or a provider's own candidate.
+    agent._turn_injected_recall = _own_recall
     # What the first request sends of it: judged on the prefix build_api_messages will replay.
     turn_recall = TurnRecall()
     _current_row = messages[current_turn_user_idx] if 0 <= current_turn_user_idx < len(messages) else None

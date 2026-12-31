@@ -1,3 +1,10 @@
+from .admission import (
+    ADMISSION_SOURCE_VERSION,
+    AdmissionSource,
+    SourceMode,
+    effective_source_mode,
+    with_route_identity,
+)
 from .contract import (
     MEMORY_CONTEXT_MAX_CHARS,
     CompactionEnded,
@@ -9,6 +16,7 @@ from .contract import (
     MessageView,
     OwnerRole,
     SnapshotValue,
+    TurnFinalized,
     TurnSnapshot,
     automatic_compaction_status_message,
     message_snapshot,
@@ -17,7 +25,9 @@ from .contract import (
 )
 
 __all__ = [
+    "ADMISSION_SOURCE_VERSION",
     "MEMORY_CONTEXT_MAX_CHARS",
+    "AdmissionSource",
     "CompactionEnded",
     "CompactionProgressText",
     "CompactionStarted",
@@ -27,9 +37,13 @@ __all__ = [
     "MessageView",
     "OwnerRole",
     "SnapshotValue",
+    "SourceMode",
+    "TurnFinalized",
     "TurnSnapshot",
     "automatic_compaction_status_message",
+    "effective_source_mode",
     "message_snapshot",
     "row_snapshot",
     "sanitize_memory_context",
+    "with_route_identity",
 ]

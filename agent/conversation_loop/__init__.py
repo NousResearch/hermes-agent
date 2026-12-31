@@ -10,7 +10,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field, fields
+from dataclasses import fields
 from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
@@ -40,7 +40,8 @@ from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTi
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent import turn_retry_receipt
-from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
+from agent.conversation_loop.loop_state import _LoopState
+from agent.turn_retry_state import TurnRetryState
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
@@ -48,7 +49,6 @@ from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, per
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn.deferral import resume_after_compaction, resume_deferred_preflight
-from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
 from agent.turn_trace_fact import begin_turn_trace, end_turn_trace
 from agent.turn_final_response import finish_text_response
@@ -1297,6 +1297,23 @@ def _redecorate_prompt_cache_for_provider(
     return messages, prepared, planned_tools
 
 
+def _engine_hook_declares(engine: Any, hook_name: str, *names: str) -> bool:
+    """True only when the engine's own hook ``hook_name`` explicitly declares every name in
+    ``names`` as a keyword parameter.
+
+    ``**kwargs`` does NOT count as declared: the additive optional metadata (``trusted_admission``
+    / ``chat_voice_mode`` on ``select_context``, ``turn_status``/``turn_saved`` on
+    ``on_turn_complete``) rides only to engines that spell it in their signature, so legacy
+    overrides keep receiving exactly their historical keyword set. An uninspectable callable
+    counts as not declaring it (fail-open to the historical call form)."""
+    try:
+        parameters = inspect.signature(getattr(engine, hook_name)).parameters
+    except (TypeError, ValueError):
+        return False
+    declared = {p.name for p in parameters.values() if p.kind is not inspect.Parameter.POSITIONAL_ONLY}
+    return all(name in declared for name in names)
+
+
 def _apply_context_engine_selection(
     agent: Any, api_messages: list[dict[str, Any]], conversation_messages: list[dict[str, Any]],
     incoming_message: Optional[dict[str, Any]], *, logger: Any,
@@ -1308,6 +1325,24 @@ def _apply_context_engine_selection(
         return api_messages
 
     session_label = getattr(agent, "session_id", None) or "-"
+    # Producer contract: deliver this turn's admission-boundary payload
+    # (``agent._turn_trusted_admission``, per-turn supply — never a global cross-turn flag)
+    # only when it is present AND the engine declares it; an absent/unknown admission keeps
+    # the historical call form (legacy inline path).
+    admission = getattr(agent, "_turn_trusted_admission", None)
+    admission_kwargs = (
+        {"trusted_admission": admission}
+        if admission is not None and _engine_hook_declares(engine, "select_context", "trusted_admission")
+        else {}
+    )
+    # Per-turn chat-voice flag (``agent._turn_chat_voice_mode``, stashed at the admission
+    # boundary): delivered only to engines that explicitly declare the parameter on their own
+    # ``select_context``; legacy overrides keep receiving exactly their historical keyword set.
+    voice_kwargs = (
+        {"chat_voice_mode": bool(getattr(agent, "_turn_chat_voice_mode", False))}
+        if _engine_hook_declares(engine, "select_context", "chat_voice_mode")
+        else {}
+    )
     # Structural clones: the engine must not be able to write through nested
     # containers into persisted history; only the request list is acted on (#80498).
     try:
@@ -1322,6 +1357,8 @@ def _apply_context_engine_selection(
                 if isinstance(incoming_message, dict) else incoming_message
             ),
             budget_tokens=getattr(engine, "context_length", 0) or 0,
+            **admission_kwargs,
+            **voice_kwargs,
         )
     except Exception:
         logger.warning(
@@ -1348,21 +1385,52 @@ def _apply_context_engine_selection(
 
 
 def _notify_context_engine_turn_complete(
-    agent: Any, messages: list[dict[str, Any]], *, usage: Optional[dict[str, Any]] = None, logger: Any, **meta: Any
+    agent: Any, messages: list[dict[str, Any]], *, usage: Optional[dict[str, Any]] = None, logger: Any,
+    saved: bool | None = None, vetoed: bool = False, completed: bool = False,
+    late_user_stop: bool = False, **meta: Any
 ) -> None:
     """Notify the active context engine that a user turn has finished (fail-open; the engine
-    gets a copy so it cannot mutate the persisted transcript)."""
+    gets a copy so it cannot mutate the persisted transcript).
+
+    ``saved``/``vetoed``/``completed``/``late_user_stop`` carry the actual durable post-persist
+    outcome to the host snapshot path only; they stay OUT of ``**meta`` so the legacy
+    ``on_turn_complete`` hook keeps receiving exactly its historical keyword set
+    (exact-signature third-party overrides must not break). The derived
+    ``turn_status``/``turn_saved`` ride likewise only to engines that declare them."""
     engine = getattr(agent, "context_compressor", None)
     from agent.context_engine.host import observe_turn
     observe_turn(engine, messages, usage, turn_id=meta.get("turn_id"), task_id=meta.get("task_id"),
                  api_call_count=meta.get("api_call_count", 0), interrupted=meta.get("interrupted", False),
-                 failed=meta.get("failed", False), turn_exit_reason=meta.get("turn_exit_reason"))
+                 failed=meta.get("failed", False), turn_exit_reason=meta.get("turn_exit_reason"),
+                 saved=saved, vetoed=vetoed, completed=completed, late_user_stop=late_user_stop)
     if not engine_overrides_hook(engine, "on_turn_complete"):
         return
+    # Host outcome flags → the producer's durable-success signal. Priority
+    # failed → interrupted → cancelled → completed; no outcome flag set → None.
+    if meta.get("failed", False):
+        turn_status: Optional[str] = "failed"
+    elif meta.get("interrupted", False) or late_user_stop:
+        turn_status = "interrupted"
+    elif vetoed:
+        turn_status = "cancelled"
+    elif completed:
+        turn_status = "completed"
+    else:
+        turn_status = None
+    # Strict saved bool: only a literal ``True`` proves the durable write; ``None`` or any
+    # other value stays ``False`` (the producer schedules a job only on completed + saved).
+    turn_saved = saved is True
+    outcome_kwargs = (
+        {"turn_status": turn_status, "turn_saved": turn_saved}
+        if _engine_hook_declares(engine, "on_turn_complete", "turn_status", "turn_saved")
+        else {}
+    )
     try:
         # Structural clones: dict(m) would let a hook write into nested containers of the
         # persisted transcript (#80498).
-        engine.on_turn_complete([_clone_message_for_send(m) for m in messages], usage=usage, **meta)
+        engine.on_turn_complete(
+            [_clone_message_for_send(m) for m in messages], usage=usage, **meta, **outcome_kwargs
+        )
     except Exception:
         logger.warning(
             "Context engine on_turn_complete hook failed (session=%s)",
@@ -1387,98 +1455,6 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
         failure_reason="context_overflow", failure_retryable=False,
         **({} if exc.unsent_row_id is None else {"refused_turn_boundary_row_id": exc.unsent_row_id}),
     )
-
-
-@dataclass
-class _LoopState:
-    """Every local the turn loop threads through the phase helpers in ``agent/turn_*.py``.
-
-    Helpers take the loop locals they need as keyword arguments named like these fields and
-    return a verdict whose non-``action``/``result`` fields carry the same names;
-    :func:`_run_phase` passes and copies them back by name, so a new helper input/output
-    needs a field here and nothing else. Per-iteration slots are rebound by the phases
-    before any later phase reads them, exactly as the former inline locals were."""
-
-    # Fixed for the turn.
-    user_message: Any
-    system_message: Any
-    original_user_message: Any
-    conversation_history: Any
-    effective_task_id: Any
-    turn_id: Any
-    _should_review_memory: Any
-    _plugin_user_context: Any
-    _ext_prefetch_cache: Any
-    _spoken_reply_note: Any
-    # Turn-scoped state (rebound by the phases).
-    messages: Any
-    active_system_prompt: Any
-    current_turn_user_idx: Any
-    _preflight_compression_blocked: Any
-    # Compression attempt cap shared by the pre-API gate, 413 handlers and post-tool compaction:
-    # a consecutive-ineffective-attempt backstop, rearmed only after a provider response
-    # reports a prompt below threshold.
-    max_compression_attempts: Any
-    api_call_count: int = 0
-    final_response: Any = None
-    interrupted: bool = False
-    failed: bool = False
-    codex_ack_continuations: int = 0
-    length_continue_retries: int = 0
-    # Backstop for the refunding restarts (redirect / rebuilt-for-fallback). Unlike
-    # ``retry_count`` (rebound to 0 each iteration) this survives across iterations until a
-    # response arrives, so a runaway interrupt/redirect that keeps re-arming a restart flag
-    # cannot refund the iteration budget forever and hold the turn lease indefinitely.
-    restart_count: int = 0
-    _outer_error_count: int = 0  # outer-loop exceptions this turn (#92450), see _MAX_OUTER_LOOP_ERRORS
-    truncated_tool_call_retries: int = 0
-    truncated_response_parts: list[tuple[str, bool]] = field(default_factory=list)
-    compression_attempts: int = 0
-    _last_preflight_pressure: Optional[int] = None
-    # A provider overflow outweighs the rough-estimate calibration that defers preflight after
-    # compaction: stays armed until the rebuilt request is below the threshold.
-    _provider_overflow_recovery_pending: bool = False
-    # A compression host-timeout ended the turn; finalize reuses the gateway context-recovery
-    # contract (error/partial/compression_exhausted) (#98722).
-    _compression_timeout_exhausted: bool = False
-    _turn_exit_reason: str = "unknown"  # diagnostic: why the loop ended
-    # Answer held back by a verification gate (best user-facing result if the continuation
-    # exhausts the budget) and whether it was streamed as interim; ``_response_was_previewed``
-    # is set ONLY if it becomes the final response (#65919).
-    _pending_verification_response: Any = None
-    _pending_verification_response_previewed: bool = False
-    # MoA guidance retained across a pre-API compression, rebased next iteration (no second fan-out).
-    pending_moa_prepared_request: Any = None
-    # Failed requests on the current route this turn (on_session_end ``failure_attempts``).
-    route_attempts: RouteAttemptTally = field(default_factory=RouteAttemptTally)
-    # Pauses elective in-turn compaction after repeated summaries that bought only re-reads (#163542).
-    turn_compaction_guard: TurnCompactionGuard = field(default_factory=TurnCompactionGuard)
-    # Per-iteration slots.
-    request_logger: Any = None
-    api_messages: Any = None
-    tools_for_api: Any = None
-    _moa_prepared_request: Any = None
-    approx_tokens: Any = None
-    request_pressure_tokens: Any = None
-    total_chars: Any = None
-    thinking_spinner: Any = None
-    api_start_time: Any = None
-    retry_count: int = 0
-    max_retries: Any = None
-    _retry: Any = None
-    finish_reason: str = "stop"
-    response: Any = None  # None when every retry failed
-    api_kwargs: Any = None  # None until built; read by the except handlers
-    api_request_id: Any = None
-    _original_api_kwargs: Any = None
-    _llm_middleware_trace: Any = None
-    api_duration: Any = None
-    assistant_message: Any = None
-    _iteration_budget_charged: bool = False
-    _iteration_start: tuple[int, bool] = (0, False)  # call count and grace flag before it (``turn.deferral``)
-    # The turn's recall-visibility state: the live builder always seeds TurnContext.turn_recall (_CTX_FIELDS).
-    # Last and optional so a keyword builder that predates it keeps working: None judges each request afresh.
-    _turn_recall: Any = None
 
 
 # _LoopState fields seeded from TurnContext (same name minus the leading underscore).

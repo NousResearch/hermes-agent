@@ -163,8 +163,6 @@ platforms:
     quote_header: "On {date}, {name} <{address}> wrote:" # optional, placeholders: {date} {name} {address}
 ```
 
-or set `EMAIL_QUOTE_ORIGINAL=true` (and optionally `EMAIL_QUOTE_MAX_CHARS`) in `~/.hermes/.env`. The environment variables take precedence over `config.yaml`.
-
 - The quote is added to the turn's final reply to the received email (the reply the gateway marks as the final response for that turn). It is never added to cron jobs or other proactive messages, and an email that arrived without a `Message-ID` header is not quoted.
 - Progress, status, approval and busy-acknowledgement messages are never quoted, only the final reply is.
 - Senders who are not authorized are never quoted, including the pairing code or decline reply sent with `unauthorized_dm_behavior: pair` / `decline`.
@@ -259,5 +257,3 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 | `EMAIL_SMTP_SECURITY` | No | `tls` on port 465, else `starttls` | SMTP connection security: `tls`, `starttls` or `plain` |
 | `EMAIL_IMAP_TLS_VERIFY` | No | `true` | Verify the IMAP server certificate; disable only for loopback bridges |
 | `EMAIL_SMTP_TLS_VERIFY` | No | `true` | Verify the SMTP server certificate; disable only for loopback bridges |
-| `EMAIL_QUOTE_ORIGINAL` | No | `false` | Quote the received email below the reply |
-| `EMAIL_QUOTE_MAX_CHARS` | No | `10000` | Maximum length of the quoted block |

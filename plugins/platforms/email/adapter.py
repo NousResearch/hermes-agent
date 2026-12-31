@@ -471,6 +471,21 @@ def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool 
     return attachments
 
 
+def _quote_limit(value: Any) -> int:
+    """``quote_max_chars`` as a positive integer; anything else warns and falls back to the default."""
+    if value is None:
+        return _DEFAULT_QUOTE_MAX_CHARS
+    try:
+        limit = int(str(value).strip())
+    except ValueError:
+        limit = 0
+    if limit <= 0:
+        logger.warning("platforms.email.quote_max_chars must be a positive integer, got %r; using %d",
+                       value, _DEFAULT_QUOTE_MAX_CHARS)
+        return _DEFAULT_QUOTE_MAX_CHARS
+    return limit
+
+
 def _format_quote_date(raw: str) -> str:
     """Human-readable ``Date:`` value; the raw header when unparseable, '' when missing."""
     if not (raw := (raw or "").strip()):
@@ -576,9 +591,8 @@ class EmailAdapter(BasePlatformAdapter):
         # Pin Authentication-Results to the operator's receiving MTA. With sender auth on, an absent pin fails
         # closed for EVERY sender rather than trusting a sender-supplied result header; connect() warns once per account.
         self._authserv_id = (extra.get("authserv_id", "") or _get_secret("EMAIL_AUTHSERV_ID", "")).strip().lower()
-        # Quote the inbound mail under the turn's final reply to it (default off; env wins over config.yaml).
-        self._quote_original = _esecret_bool("EMAIL_QUOTE_ORIGINAL", is_truthy_value(extra.get("quote_original"), default=False))
-        self._quote_max_chars = _esecret_int("EMAIL_QUOTE_MAX_CHARS", coerce_port(extra.get("quote_max_chars"), _DEFAULT_QUOTE_MAX_CHARS))
+        self._quote_original = is_truthy_value(extra.get("quote_original"), default=False)
+        self._quote_max_chars = _quote_limit(extra.get("quote_max_chars"))
         self._quote_header = str(extra.get("quote_header") or _DEFAULT_QUOTE_HEADER)
         # Originals by Message-ID: only a send that replies to that id quotes, so cron and other proactive
         # mail (no reply_to) never does. Only populated while quoting is on.

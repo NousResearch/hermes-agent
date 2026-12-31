@@ -1,10 +1,12 @@
-"""Tests for quoting the inbound email under replies (platforms.email.quote_original / EMAIL_QUOTE_ORIGINAL)."""
+"""Tests for quoting the inbound email under replies (platforms.email.quote_original)."""
 
 import asyncio
 import os
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
+
+from tests.waiting import async_wait_until
 
 _BASE_ENV = {
     "EMAIL_ADDRESS": "hermes@test.com",
@@ -14,11 +16,11 @@ _BASE_ENV = {
 }
 
 
-def _make_adapter(extra=None, env=None):
+def _make_adapter(extra=None):
     from gateway.config import PlatformConfig
     from plugins.platforms.email.adapter import EmailAdapter
 
-    with patch.dict(os.environ, {**_BASE_ENV, **(env or {})}):
+    with patch.dict(os.environ, _BASE_ENV):
         return EmailAdapter(PlatformConfig(enabled=True, extra=extra or {}))
 
 
@@ -130,24 +132,17 @@ class TestQuoteOriginal(unittest.TestCase):
             adapter._send_email("user@test.com", "The answer.", "<orig-1@test.com>", final=True)
         self.assertIn("> please help.", smtp.bodies[0])
 
-    def test_flag_via_env_without_config(self):
-        adapter = _make_adapter(env={"EMAIL_QUOTE_ORIGINAL": "true"})
-        self.assertTrue(adapter._quote_original)
-        _dispatch(adapter, _msg_data())
-        with _SmtpCapture() as smtp:
-            adapter._send_email("user@test.com", "The answer.", "<orig-1@test.com>", final=True)
-        self.assertIn("> Hello Hermes,", smtp.bodies[0])
-
-    def test_env_wins_over_config(self):
-        adapter = _make_adapter(extra={"quote_original": True}, env={"EMAIL_QUOTE_ORIGINAL": "false"})
-        self.assertFalse(adapter._quote_original)
-
     def test_quote_max_chars(self):
         adapter = _make_adapter(extra={"quote_original": True, "quote_max_chars": len("> line 1\n> [...]")})
         _dispatch(adapter, _msg_data(body="line 1\nline 2\nline 3"))
         with _SmtpCapture() as smtp:
             adapter._send_email("user@test.com", "Answer", "<orig-1@test.com>", final=True)
         self.assertTrue(smtp.bodies[0].endswith("\n> line 1\n> [...]"))
+        for nonsense in ("lots", 0, -5, 1.5):
+            with self.assertLogs("plugins.platforms.email.adapter", "WARNING") as logs:
+                adapter = _make_adapter(extra={"quote_max_chars": nonsense})
+            self.assertEqual(adapter._quote_max_chars, 10_000)
+            self.assertIn("quote_max_chars", logs.output[0])
 
     def test_quote_shrinks_to_max_message_length_and_reply_is_untouched(self):
         from plugins.platforms.email.adapter import MAX_MESSAGE_LENGTH
@@ -207,6 +202,21 @@ class TestQuoteOriginal(unittest.TestCase):
         with _SmtpCapture() as smtp:
             adapter._send_email("user@test.com", "Reply", None, final=True)
         self.assertEqual(smtp.bodies, ["Reply"])
+
+    def test_final_reply_from_the_base_adapter_is_quoted(self):
+        adapter = _make_adapter(extra={"quote_original": True})
+
+        async def _turn(smtp):
+            adapter.set_message_handler(AsyncMock(return_value="The answer."))
+            await adapter._dispatch_message(_msg_data())
+            await async_wait_until(lambda: smtp.bodies, what="final reply sent")
+            await adapter.cancel_background_tasks()
+
+        with _SmtpCapture() as smtp:
+            asyncio.run(_turn(smtp))
+        self.assertTrue(smtp.bodies[0].startswith("The answer.\n\nOn "))
+        self.assertIn("> please help.", smtp.bodies[0])
+        self.assertEqual(smtp.last["In-Reply-To"], "<orig-1@test.com>")
 
     def test_cron_delivery_during_an_open_turn_does_not_quote(self):
         """Cron mail carries notify but no reply id; the turn's own reply still gets the quote afterwards."""
@@ -343,7 +353,7 @@ class TestQuoteOriginal(unittest.TestCase):
         from plugins.platforms.email.adapter import _standalone_send
 
         server = MagicMock()
-        with patch.dict(os.environ, {**_BASE_ENV, "EMAIL_QUOTE_ORIGINAL": "true"}), \
+        with patch.dict(os.environ, _BASE_ENV), \
                 patch("smtplib.SMTP", return_value=server):
             result = asyncio.run(_standalone_send(PlatformConfig(enabled=True, extra={"quote_original": True}),
                                                   "user@test.com", "Notification"))

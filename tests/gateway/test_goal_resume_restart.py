@@ -289,12 +289,14 @@ class _WaitAdapter:
         self._active_sessions = {}
         self._message_handler = object()  # an adapter that can start a turn for an idle chat
         self.handled = []
+        self.events = []
 
     async def send(self, *_args, **_kwargs):
         return None
 
     async def handle_message(self, event):
         self.handled.append(event.text)
+        self.events.append(event)
 
 
 class _WaitStore:
@@ -413,6 +415,10 @@ class TestIdleParkedGoalWake:
         await GatewayRunner._parked_goal_wakeup(runner, None, set())
 
         assert adapter.handled and adapter.handled[0].startswith(_CONTINUATION)
+        event = adapter.events[0]
+        # An automation turn (as a /loop tick and a heartbeat wake are), never a human reply.
+        assert event.internal is True
+        assert event.metadata["gateway_session_key"] == _WAIT_KEY
         assert adapter._pending_messages == {}
         assert _goal_state().waiting_until == 0.0
 

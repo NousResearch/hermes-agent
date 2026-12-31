@@ -172,12 +172,16 @@ class GatewayGoalsWakeupMixin:
             return False  # a local chat's viewers own its turns: never a classic turn beside them
         if not getattr(adapter, "_message_handler", None):
             return False  # nothing on this adapter can start a turn for an idle chat
-        if self._wake_busy(session_key, adapter):
-            return False  # a turn started meanwhile: its own post-turn judgment owns the boundary
         if not await self._authorize_source_prepared(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 source, lambda: self._revived_sender_authorized(source, "goal", sid)):  # ty: ignore[missing-attribute]
             return False
-        event = self._synthetic_prompt_event(source, prompt)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if self._wake_busy(session_key, adapter):
+            return False  # a turn started meanwhile: its own post-turn judgment owns the boundary
+        # Internal like a /loop tick and a heartbeat wake: an automation turn, never a human reply (an
+        # authority would refuse it as one, and the judge must not read it as the user's answer).
+        event = self._synthetic_prompt_event(source, prompt, internal=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         event._goal_round = round_key
+        if session_key:
+            event.metadata["gateway_session_key"] = session_key
         await adapter.handle_message(event)
         return True

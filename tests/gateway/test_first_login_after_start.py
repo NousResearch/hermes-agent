@@ -403,6 +403,95 @@ async def test_one_bots_login_runs_no_chat_of_a_bot_that_cannot_send_yet(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_a_retried_chat_recovery_uses_the_bot_that_reconnected_meanwhile(tmp_path, monkeypatch):
+    """A store error in the first pass; the bot is gone at the first retry and back, as a new adapter, at the
+    next. Stubbed: the model turn, the send, the retry delays."""
+    from gateway import run_runtime
+    from gateway.platforms.base import SendResult as Sent
+    from gateway.run_first_login import after_first_login, note_first_login_owed
+    from tests.gateway.test_command_bypass_active_session import _StubAdapter
+    from tests.gateway.test_startup_native_owner_scope import _restarted
+
+    real, passes = run_runtime._native_recovery_bindings, []
+
+    def flaky(*args):
+        passes.append(1)
+        if len(passes) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args)
+
+    async with _restarted(tmp_path, monkeypatch) as (runner, _homes, adapters, _saved):
+        ran, sent, waits, old = [], [], [], adapters["default"]
+        bots, new = runner.adapters, _StubAdapter(old.config, Platform.TELEGRAM)
+
+        async def turn(event):
+            ran.append(event.text)
+            return f"answer to {event.text}"
+
+        async def send(chat_id, content, **_kwargs):
+            sent.append((chat_id, content))
+            return Sent(success=True, message_id="1")
+
+        async def nothing(*_args, **_kwargs):
+            return []
+
+        class Clock:
+            """``asyncio`` for the retry loop: each delay is one step of the bot's reconnect."""
+            create_task = staticmethod(asyncio.create_task)
+
+            @staticmethod
+            async def sleep(delay):
+                waits.append(delay)
+                if len(waits) == 1:
+                    del bots[Platform.TELEGRAM]
+                elif len(waits) == 2:
+                    bots[Platform.TELEGRAM] = new
+
+        monkeypatch.setattr(new, "send", send)
+        new.gateway_runner = runner
+        runner._wire_adapter_handlers(new)
+        monkeypatch.setattr(run_runtime, "_native_recovery_bindings", flaky)
+        monkeypatch.setattr(session_native_recovery_routes, "asyncio", Clock)
+        monkeypatch.setattr(runner, "_handle_message", turn)
+        monkeypatch.setattr(runner, "_claim_pending_obligations", nothing)
+        monkeypatch.setattr("gateway.run_first_login.send_start_warnings", nothing)
+        runner._start_warned = [None]
+        note_first_login_owed(runner, None, Platform.TELEGRAM)
+        runner._running = True  # the retries end with the gateway
+        after_first_login(runner, None, Platform.TELEGRAM, old)
+        await async_wait_until(lambda: "default-follower" in ran and len(sent) >= 2)
+        await asyncio.sleep(0.5)  # health: allow HX013 -- the second agent's own retry must repeat nothing
+        assert sent == [("default-allowed", "answer to default-allowed"),
+                        ("default-allowed", "answer to default-follower")]
+        assert ran == ["default-allowed", "default-follower"]
+        assert len(waits) >= 2
+
+
+@pytest.mark.asyncio
+async def test_a_bot_replaced_just_before_the_claim_still_gets_its_reply_and_warnings(runner, monkeypatch):
+    bot, claim, claims = Platform(BOT), runner._claim_pending_obligations, []
+
+    async def replaced_first(only=None):
+        claims.append(only)
+        if only is not None and claims.count(only) == len([c for c in claims if c is not None]) == 1:
+            replacement = _Bot(runner.config.platforms[bot])
+            replacement._mark_connected()
+            runner.adapters[bot] = replacement
+        return await claim(only=only)
+
+    _Bot.refuse_logins = 1
+    monkeypatch.setattr(runner, "_claim_pending_obligations", replaced_first)
+    try:
+        assert await runner.start() is True
+        await _retry_login(runner)
+        await async_wait_until(lambda: _delivered()["OWED-REPLY"] and _delivered()["Session database"]
+                               and _delivered()["Cron store"])
+        assert [_delivered()[kind] for kind in ("OWED-REPLY", "Session database", "Cron store")] == [1, 1, 1]
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.asyncio
 async def test_a_bot_first_logged_in_by_a_settings_change_gets_what_waited(runner):
     _Bot.refuse_logins = 1
     try:

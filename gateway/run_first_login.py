@@ -145,11 +145,29 @@ async def _deliver(runner: Any, profile: Optional[str], platform: str, adapter: 
         return
     runner._first_login_owed[profile, platform] = 0
 
+    def current() -> Any:
+        bot = _adapter(runner, profile, platform)
+        return None if bot is None or bot.send_path_degraded else bot
+
+    async def ready() -> Any:
+        """The bot's adapter of the moment: it may reconnect between two steps."""
+        until = time.monotonic() + FIRST_LOGIN_WAIT_SECONDS
+        while (bot := current()) is None and time.monotonic() < until:
+            await asyncio.sleep(0.5)
+        return bot
+
     async def replies() -> None:
-        await runner._redeliver_claimed_obligations(await runner._claim_pending_obligations(only=adapter))
-    steps = [("owed replies", replies), ("queued chats", lambda: recover_after_late_connection(runner, only=adapter))]
+        while (bot := await ready()) is not None:
+            await runner._redeliver_claimed_obligations(await runner._claim_pending_obligations(only=bot))
+            if _adapter(runner, profile, platform) is bot:
+                return  # else it was replaced, maybe before the claim; what was claimed is not claimed again
+
+    async def warnings() -> None:
+        if (bot := await ready()) is not None:
+            await send_start_warnings(runner, only=bot)
+    steps = [("owed replies", replies), ("queued chats", lambda: recover_after_late_connection(runner, current=current))]
     if adapter not in runner._start_warned:
-        steps.append(("start warnings", lambda: send_start_warnings(runner, only=adapter)))
+        steps.append(("start warnings", warnings))
     for name, step in steps:
         try:
             await step()

@@ -22,6 +22,7 @@ const PAGE_REQUESTS = [
   "GET /api/portal",
   "GET /api/hermes/update/check",
   "GET /api/gateway/migrate/plan",
+  "GET /api/ops/context-budget",
 ];
 const PLAN = "GET /api/gateway/migrate/backends/plan";
 

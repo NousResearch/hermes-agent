@@ -24,6 +24,20 @@ _NAMES_ONLY_LINE_RE = re.compile(r"^  .+ \[names only\]: (?P<names>.+)$")
 # Cap the human-readable "Skills by size" table; ``--json`` always has them all.
 _SKILLS_TABLE_LIMIT = 20
 
+# Top skills the bloat summary keeps in ``--json`` / the dashboard card (the CLI table above shows more).
+_SKILLS_SUMMARY_LIMIT = 10
+
+# Display order and labels of the context-budget categories. Every category is always
+# reported, zero included: a hidden zero row reads as "not configured" and the point of
+# this report is that users finally SEE what the prompt carries.
+_CONTEXT_CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("system_prompt", "System prompt"),
+    ("tool_definitions", "Tool schemas"),
+    ("memory", "Memory"),
+    ("skills", "Skills index"),
+    ("conversation", "Conversation"),
+)
+
 
 def _bytes(s: str) -> int:
     return len(s.encode("utf-8"))
@@ -146,10 +160,121 @@ def _compute_toolsets_breakdown(tools: list[Any]) -> list[dict[str, Any]]:
     return sorted(groups.values(), key=lambda g: (-g["json_bytes"], g["toolset"]))
 
 
+def _estimate_tokens(text: str) -> int:
+    """Token ESTIMATE for a text (agent.model_metadata.estimate_tokens_rough: ~UTF-8 bytes / 4,
+    CJK ~1 per char). No tokenizer is available offline, so every token number here is an estimate."""
+    from agent.model_metadata import estimate_tokens_rough
+    return estimate_tokens_rough(text)
+
+
+def _share(tokens: int, context_length: int) -> Optional[float]:
+    """Percent of the model window, or None when the window is unknown (never a fake 0%)."""
+    return round(tokens / context_length * 100, 1) if context_length else None
+
+
+def context_budget(*, system_prompt: str, tool_schemas: list[Any], memory: str, skills_index: str,
+                   conversation: list[dict[str, Any]], context_length: int = 0) -> dict[str, Any]:
+    """Token estimates by category for one session's prompt, and each one's share of the window.
+
+    All token counts are ESTIMATES (``estimated`` is always True): the provider's tokenizer is not
+    available offline. ``static_tokens`` is everything re-sent every turn (system prompt, tool
+    schemas, memory, skills index) without the conversation.
+    """
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    tokens_by_id = {
+        "system_prompt": _estimate_tokens(system_prompt),
+        "tool_definitions": _estimate_tokens(json.dumps(tool_schemas, ensure_ascii=False) if tool_schemas else ""),
+        "memory": _estimate_tokens(memory),
+        "skills": _estimate_tokens(skills_index),
+        "conversation": estimate_messages_tokens_rough(conversation) if conversation else 0,
+    }
+    categories = [
+        {"id": category_id, "label": label, "tokens": tokens_by_id[category_id],
+         "percent_of_window": _share(tokens_by_id[category_id], context_length)}
+        for category_id, label in _CONTEXT_CATEGORIES
+    ]
+    total = sum(tokens_by_id.values())
+    static = total - tokens_by_id["conversation"]
+    return {
+        "estimated": True,
+        "context_length": context_length,
+        "categories": categories,
+        "total_tokens": total,
+        "static_tokens": static,
+        "percent_of_window": _share(total, context_length),
+        "static_percent_of_window": _share(static, context_length),
+        "top_contributors": sorted((c for c in categories if c["tokens"] > 0),
+                                   key=lambda c: -c["tokens"])[:3],
+    }
+
+
+def _skill_md_sizes_by_path() -> dict[str, int]:
+    """Installed skills as {SKILL.md path: on-disk bytes}. Keyed by path, so a skill whose
+    frontmatter name differs from its directory name is still counted once."""
+    sizes: dict[str, int] = {}
+    for path in _skill_md_paths_by_name().values():
+        try:
+            sizes[str(path)] = path.stat().st_size
+        except OSError:
+            continue
+    return sizes
+
+
+def skills_summary(skills_breakdown: list[dict[str, Any]], installed_sizes: dict[str, int]) -> dict[str, Any]:
+    """Skills bloat at a glance: how many skills are installed vs loaded into this session's
+    index, how much SKILL.md they occupy on disk, and the largest ones.
+
+    ``loaded_count`` is the number of skills the always-on ``<available_skills>`` index carries
+    (the loader's only per-session exposure); a skill read on demand costs its SKILL.md bytes on
+    top of that.
+    """
+    loaded = {str(entry.get("name") or "") for entry in skills_breakdown if entry.get("name")}
+    return {
+        "installed_count": len(installed_sizes),
+        "loaded_count": len(loaded),
+        "total_skill_md_bytes": sum(installed_sizes.values()),
+        "index_bytes": sum(int(entry.get("index_line_bytes") or 0) for entry in skills_breakdown),
+        "top": [
+            {"name": entry.get("name", ""), "skill_md_bytes": entry.get("skill_md_bytes"),
+             "index_line_bytes": int(entry.get("index_line_bytes") or 0)}
+            for entry in skills_breakdown[:_SKILLS_SUMMARY_LIMIT]
+        ],
+    }
+
+
+def inspect_context_length(agent: Any) -> int:
+    """The model window for the report, resolved WITHOUT a network probe (prompt-size is offline).
+
+    Order: the compressor's already-resolved window, the agent's config override
+    (``model.context_length`` scoped to this runtime), then this profile's config override.
+    0 means unknown; the report then omits shares instead of inventing a denominator.
+    """
+    comp = getattr(agent, "context_compressor", None)
+    resolved = getattr(comp, "_resolved_context_length", None) if comp is not None else None
+    if isinstance(resolved, int) and resolved > 0:
+        return resolved
+    configured = getattr(agent, "_config_context_length", None)
+    if isinstance(configured, int) and configured > 0:
+        return configured
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config() or {}
+        model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+        override = (model_cfg or {}).get("context_length")
+        if isinstance(override, (int, float)) and int(override) > 0:
+            return int(override)
+    except Exception:
+        pass
+    return 0
+
+
 def compute_prompt_breakdown(platform: str = "cli") -> dict[str, Any]:
     """Prompt-size measurements for a fresh session: ``system_prompt``, ``skills_index``,
-    ``memory``, ``user_profile``, ``tools``, ``sections`` (the three prompt tiers), and the
-    largest-first ``skills_breakdown`` / ``toolsets_breakdown`` ("what should I disable?").
+    ``memory``, ``user_profile``, ``tools``, ``sections`` (the three prompt tiers), the
+    largest-first ``skills_breakdown`` / ``toolsets_breakdown`` ("what should I disable?"),
+    the token-estimate ``context`` budget (by category, share of the model window) and the
+    ``skills_summary`` bloat counts.
     """
     from agent.system_prompt import build_system_prompt, build_system_prompt_parts
 
@@ -177,11 +302,18 @@ def compute_prompt_breakdown(platform: str = "cli") -> dict[str, Any]:
             pass
 
     tools = getattr(agent, "tools", None) or []
+    skills_breakdown = _compute_skills_breakdown(skills_index)
     sections: list[tuple[str, int, int]] = [
         (label, len(text), _bytes(text))
         for label, text in (("stable (identity/guidance/skills)", stable), ("context (AGENTS.md/cwd files)", context),
                             ("volatile (memory/profile/timestamp)", volatile))
     ]
+    # Category budget: the full prompt minus the blocks already counted on their own rows
+    # (skills index, memory, user profile), so no byte is counted twice.
+    system_only = full
+    for block in (skills_index, memory_block, user_block):
+        if block:
+            system_only = system_only.replace(block, "")
     return {
         "platform": platform,
         "model": getattr(agent, "model", "") or "",
@@ -191,8 +323,14 @@ def compute_prompt_breakdown(platform: str = "cli") -> dict[str, Any]:
         "user_profile": _size(user_block),
         "tools": {"count": len(tools), "json_bytes": _bytes(json.dumps(tools, ensure_ascii=False))},
         "sections": sections,
-        "skills_breakdown": _compute_skills_breakdown(skills_index),
+        "skills_breakdown": skills_breakdown,
         "toolsets_breakdown": _compute_toolsets_breakdown(tools),
+        "context": context_budget(
+            system_prompt=system_only.strip(), tool_schemas=tools,
+            memory="\n\n".join(b for b in (memory_block, user_block) if b),
+            skills_index=skills_index, conversation=[], context_length=inspect_context_length(agent),
+        ),
+        "skills_summary": skills_summary(skills_breakdown, _skill_md_sizes_by_path()),
     }
 
 
@@ -210,6 +348,37 @@ def render_breakdown(data: dict[str, Any]) -> str:
         lines.append(f"    {label:<19}: {byts:>8,} B  ({_fmt_kb(byts)})")
     lines += ["", "  Prompt tiers:"] + [f"    {label:<36}: {byts:>8,} B  ({_fmt_kb(byts)})" for label, _chars, byts in data["sections"]]
     lines += ["", f"  Tool schemas         : {tools['json_bytes']:>8,} B  ({_fmt_kb(tools['json_bytes'])}, {tools['count']} tools)"]
+
+    # Category budget in tokens. Every number is an estimate (no tokenizer offline): say so
+    # once in the header rather than repeating "~" on each row.
+    if ctx := data.get("context") or {}:
+        lines += ["", "  Context budget (token ESTIMATES: UTF-8 bytes / 4, CJK ~1 per char):"]
+        categories = ctx.get("categories") or []
+        width = max((len(str(c.get("label") or "")) for c in categories), default=0)
+        for cat in categories:
+            pct = cat.get("percent_of_window")
+            share = f"{pct:>5.1f}% of window" if pct is not None else ""
+            lines.append(f"    {cat.get('label') or cat.get('id')!s:<{width}} : {int(cat.get('tokens') or 0):>9,} tok  {share}")
+        static_pct = ctx.get("static_percent_of_window")
+        static_share = f"{static_pct:>5.1f}% of window" if static_pct is not None else ""
+        lines.append(f"    {'Static overhead':<{width}} : {int(ctx.get('static_tokens') or 0):>9,} tok  {static_share}")
+        if not ctx.get("context_length"):
+            lines.append("    (context window unknown: set model.context_length, or run on a configured model, to see the share)")
+
+    # Skills bloat: installed vs loaded, on-disk total, largest first (the table above lists more).
+    if summary := data.get("skills_summary") or {}:
+        installed, loaded = int(summary.get("installed_count") or 0), int(summary.get("loaded_count") or 0)
+        lines += ["", f"  Skills bloat: {installed} installed, {loaded} loaded in this session's index, "
+                      f"{_fmt_kb(int(summary.get('total_skill_md_bytes') or 0))} of SKILL.md on disk "
+                      f"({int(summary.get('index_bytes') or 0):,} B in the always-on index)"]
+        if installed > loaded:
+            lines.append(f"    {installed - loaded} installed skill(s) are not in the index (check posture/config); each is still disk bloat")
+        if top := summary.get("top") or []:
+            lines.append("    Top 10 by SKILL.md size:")
+            for entry in top:
+                md = entry.get("skill_md_bytes")
+                md_str = f"{md:>8,} B" if md is not None else f"{'n/a':>10}"
+                lines.append(f"      {str(entry.get('name') or '')[:40]:<40} {md_str}  {int(entry.get('index_line_bytes') or 0):>8,} B index")
 
     if toolsets := data.get("toolsets_breakdown") or []:
         lines += ["", "  Toolsets by size (tool-schema JSON, largest first):", f"    {'toolset':<22} {'tools':>5}  {'schema':>10}"]

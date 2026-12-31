@@ -31,6 +31,13 @@ from urllib3.exceptions import IncompleteRead, ProtocolError, ReadTimeoutError
 from urllib3.exceptions import SSLError as Urllib3SSLError
 
 from agent import auxiliary_client as aux
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, aux_interrupt_protection
+from agent.auxiliary_watchdog.progress import (
+    _aux_provider_response,
+    _aux_thread_local_hook,
+    aux_progress_hook,
+    aux_stream_deadline,
+)
 from agent import bedrock_adapter
 from agent.errors import EmptyStreamError
 from hermes_cli.config_store import ConfigStore
@@ -178,9 +185,9 @@ class Ticks:
 
     def scope(self) -> contextlib.ExitStack:
         stack = contextlib.ExitStack()
-        stack.enter_context(aux.aux_progress_hook(lambda: self.progress.append(threading.get_ident())))
-        stack.enter_context(aux._aux_thread_local_hook(
-            aux._aux_provider_response, lambda: self.timing.append(threading.get_ident())))
+        stack.enter_context(aux_progress_hook(lambda: self.progress.append(threading.get_ident())))
+        stack.enter_context(_aux_thread_local_hook(
+            _aux_provider_response, lambda: self.timing.append(threading.get_ident())))
         return stack
 
 
@@ -226,9 +233,9 @@ def test_host_deadline_or_cancel_stops_the_stream_at_that_frame(wire, frames, da
     ticks = Ticks()
     expired = lambda: stream.pulled > stop_at  # frame ``stop_at`` has been read
     deadline = (lambda: 0.0 if expired() else None) if mode == "deadline" else None
-    expected = TimeoutError if mode == "deadline" else aux.AuxiliaryExplicitCancellation
-    with (ticks.scope(), aux.aux_stream_deadline(deadline),
-          aux.aux_interrupt_protection(cancel_check=expired if mode == "cancel" else None),
+    expected = TimeoutError if mode == "deadline" else AuxiliaryExplicitCancellation
+    with (ticks.scope(), aux_stream_deadline(deadline),
+          aux_interrupt_protection(cancel_check=expired if mode == "cancel" else None),
           pytest.raises(expected)):
         bedrock_adapter.call_converse(REGION, NOVA, MESSAGES, read_timeout=300,
                                       on_progress=aux._bedrock_aux_progress)
@@ -370,9 +377,9 @@ def test_no_converse_fallback_after_the_host_gave_up(wire, denial, mode):
     wire.reset(lambda *_: denial)
     wire.on_call = gave_up.set
     deadline = (lambda: 0.0 if gave_up.is_set() else None) if mode == "deadline" else None
-    expected = TimeoutError if mode == "deadline" else aux.AuxiliaryExplicitCancellation
-    with (aux.aux_stream_deadline(deadline), pytest.raises(expected),
-          aux.aux_interrupt_protection(cancel_check=gave_up.is_set if mode == "cancel" else None)):
+    expected = TimeoutError if mode == "deadline" else AuxiliaryExplicitCancellation
+    with (aux_stream_deadline(deadline), pytest.raises(expected),
+          aux_interrupt_protection(cancel_check=gave_up.is_set if mode == "cancel" else None)):
         bedrock_adapter.call_converse(REGION, NOVA, MESSAGES, read_timeout=300, on_progress=aux._bedrock_aux_progress)
     assert [op for op, *_ in wire.calls] == ["ConverseStream"]
 
@@ -438,7 +445,7 @@ def test_expired_host_deadline_sends_no_retry_or_fallback(bedrock_aux, mode):
         gave_up = threading.Event()
         stream = Stream([SUMMARY[0], *tail], on_pull=lambda i: gave_up.set() if i >= 1 else None)
         bedrock_aux.reset(lambda *_: (200, {"stream": stream}))
-        with aux.aux_stream_deadline(lambda: 0.0 if gave_up.is_set() else None), pytest.raises(expected):
+        with aux_stream_deadline(lambda: 0.0 if gave_up.is_set() else None), pytest.raises(expected):
             if mode == "sync":
                 aux.call_llm("compression", messages=MESSAGES)
             else:
@@ -455,7 +462,7 @@ def test_deadline_passing_during_retry_backoff_sends_no_retry(bedrock_aux):
         [SUMMARY[0], fault_frame("serviceUnavailableException")])}))
     sent_at: list[float] = []
     bedrock_aux.on_call = lambda: sent_at.append(time.monotonic())
-    with aux.aux_stream_deadline(lambda: sent_at[0] + 0.3 if sent_at else None), pytest.raises(EventStreamError):
+    with aux_stream_deadline(lambda: sent_at[0] + 0.3 if sent_at else None), pytest.raises(EventStreamError):
         aux.call_llm("compression", messages=MESSAGES)
     assert time.monotonic() >= sent_at[0] + 0.3
     assert [(op, model_id) for op, _t, _b, model_id in bedrock_aux.calls] == [("ConverseStream", NOVA)]
@@ -480,7 +487,7 @@ def test_deadline_reached_inside_a_fallback_starts_no_further_entry(bedrock_aux,
                 return 200, {"stream": Stream(SUMMARY, on_pull=lambda i: gave_up.set() if i >= 1 else None)}
             return 200, {"stream": Stream([SUMMARY[0], fault_frame("serviceUnavailableException")])}
         bedrock_aux.reset(responder)
-        with aux.aux_stream_deadline(lambda: 0.0 if gave_up.is_set() else None), pytest.raises(
+        with aux_stream_deadline(lambda: 0.0 if gave_up.is_set() else None), pytest.raises(
                 (TimeoutError, EventStreamError)):
             if mode == "sync":
                 aux.call_llm("compression", messages=MESSAGES)
@@ -521,7 +528,7 @@ def test_ladder_driver_sends_no_step_after_the_host_deadline(kinds, expire_after
     requests_before_expiry = [k for k in kinds if k != "wait"][:expire_after]
     deadline = lambda: 0.0 if len(performed) >= len(requests_before_expiry) else None
     outcome: object
-    with aux.aux_stream_deadline(deadline):
+    with aux_stream_deadline(deadline):
         try:
             outcome = (aux._drive_ladder(ladder(), perform) if mode == "sync"
                        else asyncio.run(aux._drive_ladder_async(ladder(), perform_async)))

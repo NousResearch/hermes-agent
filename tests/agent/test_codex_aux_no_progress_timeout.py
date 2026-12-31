@@ -74,7 +74,7 @@ class TestNoProgressFailFast:
         adapter = _make_adapter(_zombie())
         start = time.monotonic()
         with (
-            patch("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.3),
+            patch("agent.auxiliary_watchdog.progress._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.3),
             patch("agent.codex_runtime._consume_codex_event_stream", _consume),
             pytest.raises(TimeoutError, match="no-progress timeout"),
         ):
@@ -97,7 +97,7 @@ class TestNoProgressFailFast:
 
         adapter = _make_adapter(_slow_but_alive())
         with (
-            patch("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.4),
+            patch("agent.auxiliary_watchdog.progress._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.4),
             patch("agent.codex_runtime._consume_codex_event_stream", _consume),
         ):
             response = adapter.create(
@@ -118,7 +118,7 @@ class TestNoProgressFailFast:
         adapter = _make_adapter(_stalls_after_two_tokens())
         start = time.monotonic()
         with (
-            patch("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.3),
+            patch("agent.auxiliary_watchdog.progress._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.3),
             patch("agent.codex_runtime._consume_codex_event_stream", _consume),
             pytest.raises(TimeoutError, match="stalled: no new output"),
         ):
@@ -139,8 +139,8 @@ class TestNoProgressFailFast:
 
         adapter = _make_adapter(_dripper())
         with (
-            patch("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 5.0),
-            patch("agent.auxiliary_client._aux_stream_total_ceiling",
+            patch("agent.auxiliary_watchdog.progress._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 5.0),
+            patch("agent.auxiliary_watchdog.codex._aux_stream_total_ceiling",
                   return_value=0.3),
             patch("agent.codex_runtime._consume_codex_event_stream", _consume),
             pytest.raises(TimeoutError, match="hard ceiling"),
@@ -171,7 +171,7 @@ class TestNoProgressFailFast:
         owner_result: dict = {}
         try:
             with (
-                patch("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.3),
+                patch("agent.auxiliary_watchdog.progress._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.3),
                 patch("agent.auxiliary_client._evict_cached_client_instance"),
             ):
                 def _run():
@@ -294,7 +294,7 @@ def test_deadline_hit_is_not_judged_by_the_error_the_stream_then_raised():
                               body={"code": 401, "message": "invalid"})
 
     with (
-        patch("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.1),
+        patch("agent.auxiliary_watchdog.progress._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.1),
         patch("agent.codex_runtime._consume_codex_event_stream", _consume_then_401),
         pytest.raises(TimeoutError) as caught,
     ):

@@ -43,7 +43,7 @@ def test_same_turn_fallback_retry_is_not_gated_by_the_primary_stall_backoff(tmp_
     from pathlib import Path
 
     import agent.compaction.conversation_compression as cc
-    from agent.auxiliary_client import AuxiliaryExplicitCancellation
+    from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation
 
     session_id = "STALL_FALLBACK_SAME_TURN"
     db = storage_handle(Path(tmp_path))

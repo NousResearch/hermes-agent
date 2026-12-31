@@ -296,7 +296,7 @@ def _compress(cc: Any, messages: list[dict[str, Any]], *, deadline: Any = None, 
               **kwargs: Any) -> list[dict[str, Any]]:
     """``cc.compress`` under a host's progress and prompt-reading hooks and a backstop deadline (a broken wait
     then ends at the deadline instead of the aux timeout)."""
-    from agent.auxiliary_client import aux_progress_hook, aux_stream_deadline
+    from agent.auxiliary_watchdog.progress import aux_progress_hook, aux_stream_deadline
     from agent.local_prompt_progress import prompt_reading_hook
 
     backstop = time.monotonic() + 25.0
@@ -682,7 +682,7 @@ def _quiet_threads() -> tuple[list[Any], Callable[[], None]]:
 @example(ending="session-reset")
 @given(ending=st.sampled_from(["deadline", "host-cancel", "session-reset"]))
 def test_p10_wait_ends_at_the_deadline_on_a_host_cancel_or_a_session_boundary(r2b_llm, ending):
-    from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection
+    from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, aux_interrupt_protection
 
     srv, _home = r2b_llm
     with _agent(srv) as (agent, _store, summariser):
@@ -791,7 +791,7 @@ class _ReadingServer:
 def test_p11_prompt_reading_in_the_pass_extends_the_deadline_the_wait_honours(r2b_llm, chunks):
     """Each progress chunk arrives before the current deadline and pushes it back by its reading time; the pass
     answers well after the deadline the wait started with."""
-    from agent.auxiliary_client import aux_progress_hook, aux_stream_deadline
+    from agent.auxiliary_watchdog.progress import aux_progress_hook, aux_stream_deadline
     from agent.auxiliary_task_config import session_auxiliary_scope
     from agent.local_prompt_progress import prompt_reading_hook
 
@@ -1099,7 +1099,7 @@ def test_p17_plain_manual_compress_splices_the_prepared_summary(r2b_llm, args, r
             thread.join(20)
             assert state._entry is not None
         with _when_waiting(state, _release(summariser.hold) if running else (lambda _p: None)):
-            from agent.auxiliary_client import aux_progress_hook
+            from agent.auxiliary_watchdog.progress import aux_progress_hook
 
             with aux_progress_hook(lambda: None):
                 result = compress_now(agent, history, parse_compress_args(args), system_message="")

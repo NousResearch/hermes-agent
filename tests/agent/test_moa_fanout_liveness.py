@@ -79,7 +79,7 @@ _SLOTS = [
 
 def _tick_current_aux_progress():
     """Simulate one substantive stream chunk: tick the thread-local aux progress hook."""
-    from agent.auxiliary_client import _aux_progress
+    from agent.auxiliary_watchdog.progress import _aux_progress
 
     hook = getattr(_aux_progress, "hook", None)
     if callable(hook):

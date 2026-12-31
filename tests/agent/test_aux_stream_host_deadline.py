@@ -36,6 +36,12 @@ from types import SimpleNamespace
 import pytest
 
 from agent import auxiliary_client as aux
+from agent.auxiliary_watchdog.interrupt import aux_interrupt_protection
+from agent.auxiliary_watchdog.progress import (
+    _current_aux_stream_deadline,
+    aux_progress_hook,
+    aux_stream_deadline,
+)
 from agent.compaction.conversation_compression import (
     CompressionCommitFence,
 )
@@ -112,7 +118,7 @@ def test_commit_fence_publishes_its_shared_deadline(monkeypatch):
 def test_streamed_summary_stops_at_an_elapsed_host_deadline():
     """A host that already gave up must not leave the worker streaming on."""
     stream = _Stream(count=50)
-    with aux.aux_stream_deadline(time.monotonic() - 1.0):
+    with aux_stream_deadline(time.monotonic() - 1.0):
         with pytest.raises(TimeoutError) as excinfo:
             aux._aggregate_chat_stream(stream, model="m", total_ceiling=2400.0)
 
@@ -127,7 +133,7 @@ def test_streamed_summary_stops_at_an_elapsed_host_deadline():
 
 def test_streamed_summary_runs_to_completion_under_a_live_host_deadline():
     stream = _Stream(count=5)
-    with aux.aux_stream_deadline(time.monotonic() + 600.0):
+    with aux_stream_deadline(time.monotonic() + 600.0):
         response = aux._aggregate_chat_stream(
             stream, model="m", total_ceiling=2400.0
         )
@@ -143,7 +149,7 @@ def test_no_host_deadline_keeps_the_historical_ceiling_behaviour():
     assert stream.yielded == 5
 
     # An installed-then-exited scope must not leak into the next call.
-    with aux.aux_stream_deadline(time.monotonic() - 1.0):
+    with aux_stream_deadline(time.monotonic() - 1.0):
         pass
     stream2 = _Stream(count=3)
     assert (
@@ -157,7 +163,7 @@ def test_no_host_deadline_keeps_the_historical_ceiling_behaviour():
 def test_none_deadline_is_a_no_op_passthrough():
     """Callers wire the scope unconditionally; a fenceless call must not break."""
     stream = _Stream(count=3)
-    with aux.aux_stream_deadline(None):
+    with aux_stream_deadline(None):
         response = aux._aggregate_chat_stream(
             stream, model="m", total_ceiling=2400.0
         )
@@ -174,9 +180,9 @@ def test_nested_none_inherits_rather_than_escaping_the_host_deadline():
     """
     outer = time.monotonic() - 1.0
     stream = _Stream(count=50)
-    with aux.aux_stream_deadline(outer):
-        with aux.aux_stream_deadline(None):
-            assert aux._current_aux_stream_deadline() == outer
+    with aux_stream_deadline(outer):
+        with aux_stream_deadline(None):
+            assert _current_aux_stream_deadline() == outer
             with pytest.raises(TimeoutError):
                 aux._aggregate_chat_stream(stream, model="m", total_ceiling=2400.0)
     assert stream.yielded == 1
@@ -184,12 +190,12 @@ def test_nested_none_inherits_rather_than_escaping_the_host_deadline():
 
 def test_deadline_scope_restores_the_previous_value():
     outer = time.monotonic() + 900.0
-    with aux.aux_stream_deadline(outer):
-        assert aux._current_aux_stream_deadline() == outer
-        with aux.aux_stream_deadline(time.monotonic() + 10.0):
-            assert aux._current_aux_stream_deadline() != outer
-        assert aux._current_aux_stream_deadline() == outer
-    assert aux._current_aux_stream_deadline() is None
+    with aux_stream_deadline(outer):
+        assert _current_aux_stream_deadline() == outer
+        with aux_stream_deadline(time.monotonic() + 10.0):
+            assert _current_aux_stream_deadline() != outer
+        assert _current_aux_stream_deadline() == outer
+    assert _current_aux_stream_deadline() is None
 
 
 def test_async_stream_mirror_honours_the_host_deadline():
@@ -197,7 +203,7 @@ def test_async_stream_mirror_honours_the_host_deadline():
     stream = _AsyncStream(count=50)
 
     async def _run():
-        with aux.aux_stream_deadline(time.monotonic() - 1.0):
+        with aux_stream_deadline(time.monotonic() - 1.0):
             return await aux._aggregate_chat_stream_async(
                 stream, model="m", total_ceiling=2400.0
             )
@@ -220,15 +226,15 @@ def test_protected_provider_daemon_inherits_the_host_deadline():
     seen: dict[str, object] = {}
 
     def _callback(_kwargs):
-        seen["deadline"] = aux._current_aux_stream_deadline()
+        seen["deadline"] = _current_aux_stream_deadline()
         seen["thread"] = threading.current_thread().name
         return "ok"
 
     deadline = time.monotonic() + 42.0
     cancel_event = threading.Event()
-    with aux.aux_progress_hook(lambda: None), aux.aux_interrupt_protection(
+    with aux_progress_hook(lambda: None), aux_interrupt_protection(
         cancel_event=cancel_event
-    ), aux.aux_stream_deadline(deadline):
+    ), aux_stream_deadline(deadline):
         assert aux._run_protected_sync_provider_call(_callback, {}) == "ok"
 
     assert seen["thread"] != threading.current_thread().name

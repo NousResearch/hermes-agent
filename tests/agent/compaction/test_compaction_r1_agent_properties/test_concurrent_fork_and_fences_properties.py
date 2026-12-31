@@ -85,7 +85,7 @@ import pytest
 from hypothesis import Phase, example, given, settings, strategies as st
 
 from agent import auxiliary_client as aux
-from agent.auxiliary_client import AuxiliaryExplicitCancellation
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
 from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 from agent.compaction.conversation_compression import (
     COMPACTION_DONE_STATUS,
@@ -666,14 +666,14 @@ def _stop_script(mode: str, agent: Any, gate: dict[str, threading.Event], seen: 
     def script(engine: Any, current: list) -> list:
         if mode == "abort":
             agent.hard_interrupt("stop during the summary")
-            seen["cancel_requested"] = aux._aux_interrupt_cancel_requested()
+            seen["cancel_requested"] = _aux_interrupt_cancel_requested()
             current[0]["content"] = "must be rolled back"  # the engine's in-place edit lands on the worker's copy
             raise AuxiliaryExplicitCancellation()
         if mode == "unrelated_interrupted_error":
             current[0]["content"] = "must be rolled back"
             raise InterruptedError("provider syscall interrupted")
         if mode == "soft_interrupt":
-            seen["cancel_requested"] = aux._aux_interrupt_cancel_requested()
+            seen["cancel_requested"] = _aux_interrupt_cancel_requested()
             return copy.deepcopy(current)
         if mode == "late_stop":  # the provider succeeded (state mutated), then the stop lands before return
             for name in (*_STATE_FIELDS, *_COOLDOWN_FIELDS):

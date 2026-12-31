@@ -99,7 +99,7 @@ class SummaryModel:
         self._lock = threading.Lock()
 
     def __call__(self, messages: Any, prompt_started_at: float, data_use: Any = frozenset()) -> str:
-        from agent.auxiliary_client import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
+        from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
 
         on_pass = threading.current_thread().name == "compaction-prepare"
         gate = self.gate
@@ -252,7 +252,7 @@ class PreparedLifecycle(RuleBasedStateMachine):
 
     @rule()
     def compress(self) -> None:
-        from agent.auxiliary_client import aux_progress_hook
+        from agent.auxiliary_watchdog.progress import aux_progress_hook
 
         inline_before, pass_before = self.model.count("inline"), self.model.count("pass")
         splice = self.held is not None and self.valid and not self.stopped
@@ -285,7 +285,7 @@ class PreparedLifecycle(RuleBasedStateMachine):
     def compress_fresh(self, kind: str) -> None:
         kwargs = {"focus": {"focus_topic": "the auth bug"}, "here": {"fresh_summary": True},
                   "overflow": {"bypass_cooldown": True}, "memory": {"memory_context": "provider note"}}[kind]
-        from agent.auxiliary_client import aux_progress_hook
+        from agent.auxiliary_watchdog.progress import aux_progress_hook
 
         inline_before = self.model.count("inline")
         with _released_once_waited(self.state._pending, self.model.gate), aux_progress_hook(lambda: None):

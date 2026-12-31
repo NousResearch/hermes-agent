@@ -7,6 +7,7 @@ import pytest
 pytest.importorskip("nemo_relay")
 
 from agent import auxiliary_client, relay_llm, relay_runtime
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
 from hermes_cli.observability.shared_metrics_contract import MODEL_ROUTE_METRIC
 from hermes_cli.observability.shared_metrics_subscriber import SharedMetricsSubscriber
@@ -339,7 +340,7 @@ def test_auxiliary_model_routes_carry_classified_error_class(relay_turn, tmp_pat
 
 
 @pytest.mark.parametrize("abort", [
-    auxiliary_client.AuxiliaryExplicitCancellation(), InterruptedError("aux stream interrupted"), KeyboardInterrupt(),
+    AuxiliaryExplicitCancellation(), InterruptedError("aux stream interrupted"), KeyboardInterrupt(),
 ])
 def test_aborted_auxiliary_call_is_cancelled_not_failed(relay_turn, tmp_path, abort):
     """A Hermes abort (/stop, interrupt, Ctrl+C) mid aux call is not a provider failure."""

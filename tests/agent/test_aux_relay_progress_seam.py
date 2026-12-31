@@ -8,6 +8,7 @@ import asyncio
 from types import SimpleNamespace
 
 from agent import auxiliary_client as aux
+from agent.auxiliary_watchdog.progress import aux_progress_hook
 
 
 def _chunk(text):
@@ -42,7 +43,7 @@ class _AsyncClient(_SyncClient):
 
 def test_relay_default_callback_streams_and_ticks_hook_sync_and_async():
     ticks = []
-    with aux.aux_progress_hook(lambda: ticks.append(1)):
+    with aux_progress_hook(lambda: ticks.append(1)):
         sync_client = _SyncClient()
         resp = aux._relay_sync_completion(sync_client, {"model": "m", "messages": []})
         assert sync_client.wire == [True]
@@ -78,7 +79,7 @@ def test_async_midstream_failure_is_not_retried_non_streaming():
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="plain"))])
 
     client = _Client()
-    with aux.aux_progress_hook(lambda: None):
+    with aux_progress_hook(lambda: None):
         try:
             asyncio.run(aux._acreate_with_progress(client, {"model": "m", "messages": []}))
         except ValueError:

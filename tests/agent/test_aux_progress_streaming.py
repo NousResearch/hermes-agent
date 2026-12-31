@@ -23,12 +23,15 @@ from agent.auxiliary_client import (
     _aggregate_chat_stream,
     _aggregate_chat_stream_async,
     _anthropic_event_has_content,
-    _aux_dispatch,
-    _aux_thread_local_hook,
     _create_with_progress,
     _create_with_progress_once,
-    _notify_aux_progress,
     _provider_requires_stream,
+)
+from agent.auxiliary_watchdog.progress import (
+    _aux_dispatch,
+    _aux_provider_response,
+    _aux_thread_local_hook,
+    _notify_aux_progress,
     aux_progress_hook,
 )
 from agent.codex_runtime import _codex_event_has_content
@@ -326,7 +329,7 @@ class TestAggregateChatStream:
 
         gates = {name: threading.Event() for name in ("release", "a", "b", "b_started", "usage")}
         server = self._sse_server(gates)
-        monkeypatch.setattr("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 3.0)
+        monkeypatch.setattr("agent.auxiliary_watchdog.progress._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 3.0)
         monkeypatch.setattr("agent.auxiliary_client._get_task_no_progress_timeout",
                             lambda task: 0.4 if task == "compression" else None)
         # Loopback stands in for a remote endpoint: the first-token window applies to non-local ones.
@@ -696,11 +699,6 @@ class TestContentBearingProgress:
         #96707 gating: the provider-response (time_to_first_progress_ms)
         hook must fire on the FIRST frame of any kind (transport liveness),
         not only on the first token."""
-        from agent.auxiliary_client import (
-            _aux_provider_response,
-            _aux_thread_local_hook,
-        )
-
         responses: list = []
         keepalive = SimpleNamespace(id=None, model=None, choices=[], usage=None)
         accumulator = _ChatStreamAccumulator()

@@ -474,7 +474,7 @@ class BoundarySummarizer(ContextCompressor):
 
     def _generate_summary(self, turns_to_summarize, focus_topic=None, memory_context="", bypass_cooldown=False):
         if threading.current_thread().name == "compaction-prepare" and self.gate is not None:
-            from agent.auxiliary_client import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
+            from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
 
             wait_until(lambda: self.gate.is_set() or _aux_interrupt_cancel_requested(), what="pass released")
             if not self.gate.is_set():
@@ -608,7 +608,7 @@ def _held_pass(origin: str) -> tuple[ContextCompressor, threading.Thread]:
 
 
 def _wait_timeout(origin: str, _llm: FakeLLMServer) -> None:
-    from agent.auxiliary_client import aux_stream_deadline
+    from agent.auxiliary_watchdog.progress import aux_stream_deadline
 
     slow, running = _held_pass(origin)
     with aux_stream_deadline(time.monotonic() + 0.2):
@@ -645,7 +645,7 @@ def _boundary_wakes_waiter(origin: str, _llm: FakeLLMServer) -> None:
 
 
 def _boundary_after_publish(origin: str, _llm: FakeLLMServer) -> None:
-    from agent.auxiliary_client import aux_interrupt_protection
+    from agent.auxiliary_watchdog.interrupt import aux_interrupt_protection
 
     raced, running = _held_pass(origin)
     state, fired = raced.prepared_compaction, []

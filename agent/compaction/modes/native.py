@@ -787,7 +787,7 @@ def try_native_manual_compaction(
 
     # Keep heavy runtime imports lazy so importing conversation_compression never pulls
     # Codex/memory/transport modules into minimal bootstrap/updater environments.
-    from agent.auxiliary_client import AuxiliaryExplicitCancellation
+    from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation
 
     try:
         route = _resolve_native_manual_route(agent, force=force, focus_topic=focus_topic)
@@ -879,7 +879,8 @@ class CheckpointRequest:
     def send(self) -> Optional[list[dict[str, Any]]]:
         """The stamped checkpoint items, or None when the server returned none. Honours this thread's auxiliary
         cancel source and progress hook; raises ``AuxiliaryExplicitCancellation`` once cancelled."""
-        from agent.auxiliary_client import AuxiliaryExplicitCancellation, _close_quietly, _CodexStreamGuard
+        from agent.auxiliary_watchdog.codex import _CodexStreamGuard, _close_quietly
+        from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation
         from agent.codex_runtime import _consume_codex_event_stream
         from agent.memory_provider import spawn_context_thread
         from agent.sdk_transform_bypass import bypass_sdk_request_transform

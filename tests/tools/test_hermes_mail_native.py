@@ -99,7 +99,23 @@ def test_maps_network_failure_to_unavailable() -> None:
 
 
 def test_tui_gateway_registers_hermes_mail_contracts() -> None:
+    import types
+
+    from tui_gateway import methods_hermes_mail
     from tui_gateway.contracts import METHODS
 
     assert "hermes_mail.status" in METHODS
     assert "hermes_mail.control" in METHODS
+
+    registered: dict[str, object] = {}
+    fake_server = types.SimpleNamespace(
+        _LONG_HANDLERS=frozenset(),
+        _ok=lambda rid, r: (rid, r),
+        _err=lambda *a: a,
+        register_method=lambda name, fn: registered.__setitem__(name, fn),
+    )
+    methods_hermes_mail.register(fake_server)
+    assert "hermes_mail.status" in registered
+    assert "hermes_mail.control" in registered
+    assert "hermes_mail.status" in fake_server._LONG_HANDLERS
+    assert "hermes_mail.control" in fake_server._LONG_HANDLERS

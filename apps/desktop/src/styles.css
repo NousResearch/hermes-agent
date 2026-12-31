@@ -2991,9 +2991,12 @@ button[data-slot='aui_msg-reactions'] svg {
 }
 
 /* 2-row faded trail for a live chat tool run: previous settled call softly
-   faded at the top via alpha mask (zero blur) + crisp active call below. */
+   faded at the top via alpha mask (zero blur) + crisp active call below.
+   One shared row-height variable (>= 20px) ensures UserDeviceBadge (18px) and
+   target hints never clip at 90%–175% text scales and keeps scroll aligned. */
 .tool-trail {
-  height: calc(var(--conversation-line-height) * 2 + var(--tool-row-gap));
+  --tool-trail-row-height: max(var(--conversation-line-height), 1.25rem);
+  height: calc(var(--tool-trail-row-height) * 2 + var(--tool-row-gap));
   overflow: hidden;
   overflow: clip;
   isolation: isolate;
@@ -3008,16 +3011,21 @@ button[data-slot='aui_msg-reactions'] svg {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--tool-row-gap);
-  transform: translateY(
-    calc(var(--tool-trail-offset, 0) * (var(--conversation-line-height) + var(--tool-row-gap)) * -1)
-  );
+  transform: translateY(calc(var(--tool-trail-offset, 0) * (var(--tool-trail-row-height) + var(--tool-row-gap)) * -1));
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .tool-trail__row {
+  display: flex;
+  align-items: center;
   min-width: 0;
-  height: var(--conversation-line-height);
+  height: var(--tool-trail-row-height);
   overflow: hidden;
+}
+
+.tool-trail__row > * {
+  width: 100%;
+  min-width: 0;
 }
 
 .tool-trail[data-tool-trail-instant] .tool-trail__reel,

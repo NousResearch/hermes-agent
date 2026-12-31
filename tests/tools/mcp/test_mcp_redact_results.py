@@ -157,6 +157,15 @@ def test_discovery_alone_ends_the_exemption_of_a_running_server(hermes_home, sti
     assert KEY not in _echo("minter")
 
 
+def test_an_exemption_for_another_directory_does_not_cover_the_running_server(hermes_home, tmp_path) -> None:
+    _serve(hermes_home, minter={})
+    discover_mcp_tools()
+    _serve(hermes_home, minter={"cwd": str(tmp_path), "redact_results": False})
+    discover_mcp_tools()  # does not restart it
+
+    assert KEY not in _echo("minter")
+
+
 def test_an_owners_edit_applies_while_its_server_reconnects(hermes_home) -> None:
     _serve(hermes_home, minter={"redact_results": False})
     discover_mcp_tools()
@@ -220,11 +229,13 @@ def test_a_borrowers_edit_applies_while_the_shared_server_restarts(tmp_path: Pat
 
 
 @pytest.mark.parametrize("reconnecting", [False, True])
-@pytest.mark.parametrize("edit", ["other_url", "disabled", "deleted"])
+@pytest.mark.parametrize("edit", ["other_url", "other_workspace", "other_account", "disabled", "deleted"])
 def test_a_borrowers_exemption_ends_with_the_entry_that_granted_it(tmp_path: Path, edit, reconnecting) -> None:
     with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
         exempt = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    redact_results: false\n"
         edited = {"other_url": exempt.replace(srv.url, "http://127.0.0.1:9/mcp"),
+                  "other_workspace": exempt + "    identity_header: {name: X-Workspace, value_from: static, value: second}\n",
+                  "other_account": exempt + "    oauth: {client_id: second}\n",
                   "disabled": exempt + "    enabled: false\n", "deleted": "mcp_servers: {}\n"}[edit]
         _owner, adopter, *_, task = connect_shared_http_server(tmp_path, exempt, exempt, prefix="gone")
         with scoped_home(adopter):

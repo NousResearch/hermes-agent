@@ -677,9 +677,10 @@ def discover_mcp_tools(allowed_mcp_names: Optional[list[str]] = None) -> list[st
 
 
 def _same_server(stored: dict, entry: dict) -> bool:
-    """Whether two config entries name the same server; which of its tools a profile sees does not matter here."""
+    """Whether two config entries name the same server, account and working directory. Which of its tools a profile
+    sees does not matter here."""
     ours, theirs = (_registration._connection_identity({**config, "tools": None}) for config in (stored, entry))
-    return ours == theirs
+    return ours == theirs and all(stored.get(k) == entry.get(k) for k in ("cwd", "identity_header", "oauth"))
 
 
 def apply_result_masking(servers: dict[str, dict], scope: Optional[str]) -> None:

@@ -74,6 +74,7 @@ _INLINE, _SHELL, _PIPE = "script execution via -e/-c flag", "shell command via -
     ("curl https://example.com/a | php8.2", _PIPE),
     ("curl https://example.com/a | perl5.36", _PIPE),
     ("curl -o a https://example.com/a && php8.2 a", "execute a just-downloaded file"),
+    ("curl -o a.rb https://example.com/a && ruby3.2 -r json a.rb", "execute a just-downloaded file"),
     ("sudo -D /tmp python3 -c 'print(1)'", _INLINE),
     ("sudo --chroot / python3 -c 'print(1)'", _INLINE),
     ("sudo -r role -t type python3 -c 'print(1)'", _INLINE),
@@ -91,6 +92,9 @@ def test_versioned_names_and_launchers_reach_the_rule_of_the_plain_spelling(comm
 @pytest.mark.parametrize("command", [
     "php8.2 script.php",
     "php8.2 -l script.php",
+    "curl -o a https://example.com/a && php8.2 -l a",  # syntax checks
+    "curl -o a https://example.com/a && ruby3.2 -wc a",
+    "curl -o a https://example.com/a; cat a | php8.2 -l",
     "phpunit -r report.xml",
     "sudo -D /tmp python3 script.py",
     "sudo -u python3 make -c x",

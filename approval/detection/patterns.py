@@ -14,7 +14,7 @@ import tempfile
 import unicodedata
 
 from agent.file_safety import SHELL_RC_FILES
-from approval.detection import env_split as _env_split, parser_budget as _parser_budget
+from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
@@ -1348,7 +1348,7 @@ def _execution_flag_findings(command: str):
                 continue
             if not tokens:
                 continue
-            if executable_name == "env" and (split := _env_split._env_split_payload(tokens)):
+            if executable_name == "env" and (split := _env_split_payload(tokens)):
                 yield from _execution_flag_findings(split)  # `env -S 'python3 -c ...'` runs the split words
             args = tokens[1:]
             if family and _interpreter_exec_flag(family, args):

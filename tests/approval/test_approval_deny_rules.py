@@ -84,6 +84,8 @@ def test_deny_follows_executable_identity(deny_config, clean_env, monkeypatch):
         "chrt --fifo 20 /usr/bin/sudo -n id -u",
         "taskset --cpu-list 0 /usr/bin/sudo -n id -u",
         "chroot --userspec root:root /srv /usr/bin/sudo -n id -u",
+        "doas -u root /usr/bin/sudo -n id -u",
+        "unshare -r --wd /srv /usr/bin/sudo -n id -u",
         "true && /usr/bin/sudo -n id -u; echo ok",
         "echo ok | /usr/bin/sudo -n id -u", "(/usr/bin/sudo -n id -u)",
         'echo "$(/usr/bin/sudo -n id -u)"',

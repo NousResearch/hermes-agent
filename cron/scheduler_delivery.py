@@ -1176,6 +1176,7 @@ class _TargetDelivery:
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
     shared_routes: bool = False
+    destination_source: Optional[str] = None
     completes_run: bool = False  # the run's only destination, nothing else lost: its text is the whole delivery
 
     @property
@@ -1320,6 +1321,9 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         if thread_id:
             media_metadata["thread_id"] = thread_id
 
+    # DeliveryTarget.is_explicit is true even for replies. Preserve how cron chose the address.
+    if t.destination_source:
+        route_metadata["cron_destination_source"] = t.destination_source
     _origin.stamp_origin_discriminators(t, route_metadata, media_metadata)
     if t.is_relay and t.shared_routes:
         # Replies belong to the job owner, not the last profile to use this chat.
@@ -1765,6 +1769,7 @@ def _prepare_target_delivery(
         thread_id=thread_id, transport=transport, pconfig=pconfig, runtime_adapter=runtime_adapter,
         target_adapters=target_adapters, config=config, loop=loop, notify_delivery=notify_delivery,
         shared_routes=isinstance(adapters, _preflight.SharedRouteAdapters),
+        destination_source=target.get("_resolved_from"),
         origin=origin, origin_target=origin_target, origin_user_id=origin_user_id,
         is_dm_target=is_dm_target, mirror_text=mirror_text, mirror_this_target=mirror_this_target,
         in_channel_surface=in_channel_surface, inchannel_continuable=inchannel_continuable,

@@ -171,6 +171,44 @@ class TestSend:
         return NtfyAdapter(PlatformConfig(enabled=True, extra=extra))
 
 
+    @pytest.mark.parametrize("deliver, home, expected", [
+        ("ntfy:alerts", None, "alerts"),
+        ("ntfy:hermes-in", None, "hermes-in"),
+        ("ntfy", "daily", "daily"),
+        ("ntfy", "hermes-in", "hermes-in"),
+        ("origin", "daily", "hermes-out"),
+        ("ntfy", None, "hermes-out"),
+    ])
+    def test_live_cron_topic(self, monkeypatch, deliver, home, expected):
+        from cron import scheduler_delivery as cron
+        from gateway.config import GatewayConfig, HomeChannel, Platform
+        from gateway.delivery import DeliveryRouter, DeliveryTarget
+
+        monkeypatch.setenv("NTFY_TOPIC", "hermes-in")
+        if home:
+            monkeypatch.setenv("NTFY_HOME_CHANNEL", home)
+        else:
+            monkeypatch.delenv("NTFY_HOME_CHANNEL", raising=False)
+        platform = Platform("ntfy")
+        adapter = self._make_adapter(publish_topic="hermes-out")
+        adapter._http_client = AsyncMock()
+        adapter._http_client.post.return_value = MagicMock(status_code=200)
+        adapter.config.home_channel = HomeChannel(platform=platform, **_env_enablement()["home_channel"])
+        config = GatewayConfig(platforms={platform: adapter.config})
+        monkeypatch.setattr("gateway.config.load_gateway_config", lambda: config)
+        job = {"id": "test", "deliver": deliver, "origin": {"platform": "ntfy", "chat_id": "hermes-in"}}
+        target, = cron._resolve_delivery_targets(job)
+        adapters = {platform: adapter}
+        delivery = cron._prepare_target_delivery(
+            job, target, adapters=adapters, loop=None, config=config, notify_delivery=True,
+            mirror_enabled=False, mirror_text="", delivery_errors=[])
+        assert delivery is not None
+        _, metadata, _ = cron._live_route_metadata(delivery)
+        route = DeliveryTarget(platform=platform, chat_id=delivery.chat_id, is_explicit=True)
+        _run(DeliveryRouter(config, adapters)._deliver_to_platform(route, "hello", metadata))
+        adapter._http_client.post.assert_awaited_once()
+        assert adapter._http_client.post.call_args.args[0].endswith(f"/{expected}")
+
     def test_send_posts_to_publish_topic(self):
         adapter = self._make_adapter(topic="hermes-in", publish_topic="hermes-out")
 

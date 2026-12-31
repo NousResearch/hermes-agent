@@ -274,8 +274,17 @@ class NtfyAdapter(BasePlatformAdapter):
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
     ) -> SendResult:
-        """Publish a message to the configured publish topic."""
-        publish_topic = (metadata or {}).get("publish_topic") or self._publish_topic or chat_id
+        """Honor addressed cron sends while keeping replies on the outgoing topic."""
+        metadata = metadata or {}
+        source = metadata.get("cron_destination_source")
+        addressed = source == "explicit"
+        if source in ("home", "origin_fallback"):
+            # Env enablement seeds an unset home with the inbound subscription topic.
+            addressed = chat_id != self._topic or chat_id == _get_scoped_secret(
+                "NTFY_HOME_CHANNEL", "").strip()
+        publish_topic = (
+            metadata.get("publish_topic") or (chat_id if addressed else None)
+            or self._publish_topic or chat_id)
         if not self._http_client:
             return SendResult(success=False, error="HTTP client not initialized")
         headers = _publish_headers(self._token, bool((self.config.extra or {}).get("markdown", False)))

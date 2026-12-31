@@ -4660,6 +4660,11 @@ export const frOverrides = {
       noChanges: 'Aucune modification',
       notRepo: 'Pas un dépôt git',
       noDiff: 'Aucune différence à afficher',
+      noDiffBecause: {
+        failed: 'Impossible de charger les modifications.',
+        outside: 'Ce fichier se trouve en dehors du dossier qui peut être affiché ici.',
+        refused: 'Ce fichier est protégé et ne peut pas être affiché ici.'
+      },
       scopeUncommitted: 'Non validé',
       scopeBranch: 'Branche',
       scopeLastTurn: 'Dernier tour',

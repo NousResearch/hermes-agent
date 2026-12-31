@@ -404,6 +404,11 @@ export const arChat = {
       noChanges: 'لا توجد تغييرات',
       notRepo: 'ليس مستودع git',
       noDiff: 'لا يوجد فرق لعرضه',
+      noDiffBecause: {
+        failed: 'تعذّر تحميل التغييرات.',
+        outside: 'يقع هذا الملف خارج المجلد المسموح بعرضه هنا.',
+        refused: 'هذا الملف محمي ولا يمكن عرضه هنا.'
+      },
       scopeUncommitted: 'غير مُودَع',
       scopeBranch: 'فرع',
       scopeLastTurn: 'آخر دور',

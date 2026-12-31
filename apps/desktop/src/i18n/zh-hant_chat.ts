@@ -421,6 +421,11 @@ export const zhHantChat = {
       noChanges: '沒有變更',
       notRepo: '不是 Git 儲存庫',
       noDiff: '沒有可顯示的差異',
+      noDiffBecause: {
+        failed: '無法載入變更。',
+        outside: '此檔案不在允許顯示的資料夾內。',
+        refused: '此檔案受保護，無法在此顯示。'
+      },
       scopeUncommitted: '未提交',
       scopeBranch: '分支',
       scopeLastTurn: '上一輪',

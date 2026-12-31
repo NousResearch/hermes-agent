@@ -4643,6 +4643,11 @@ export const esOverrides = {
       noChanges: 'Sin cambios',
       notRepo: 'No es un repositorio Git',
       noDiff: 'No hay diferencias que mostrar',
+      noDiffBecause: {
+        failed: 'No se pudieron cargar los cambios.',
+        outside: 'Este archivo está fuera de la carpeta que se puede mostrar aquí.',
+        refused: 'Este archivo está protegido y no se puede mostrar aquí.'
+      },
       scopeUncommitted: 'Sin confirmar',
       scopeBranch: 'Rama',
       scopeLastTurn: 'Último turno',

@@ -3241,6 +3241,11 @@ export const jaOverrides = {
       noChanges: '変更なし',
       notRepo: 'Git リポジトリではありません',
       noDiff: '表示する差分がありません',
+      noDiffBecause: {
+        failed: '変更を読み込めませんでした。',
+        outside: 'このファイルは、ここで表示できるフォルダーの外にあります。',
+        refused: 'このファイルは保護されているため、ここでは表示できません。'
+      },
       scopeUncommitted: '未コミット',
       scopeBranch: 'ブランチ',
       scopeLastTurn: '前のターン',

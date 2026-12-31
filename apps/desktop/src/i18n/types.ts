@@ -3583,6 +3583,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noChanges: string
       notRepo: string
       noDiff: string
+      noDiffBecause: Record<'failed' | 'outside' | 'refused', string>
       scopeUncommitted: string
       scopeBranch: string
       scopeLastTurn: string

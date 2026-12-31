@@ -1,0 +1,19 @@
+name: orbit-adaptive
+title: Orbit Adaptive Mode
+repo: https://github.com/DanilKulikovCEO/hermes-desktop-plugins
+subdir: orbit-adaptive
+sha: "d285e8c5fc214195d64f4a80432dec28ef84619d"
+version: "2.1.0"
+maintainer: DanilKulikovCEO
+tier: community
+category: desktop
+requires_hermes: ">=1.0.8"
+description: "Choose per-message response styles and measure focused-chat token deltas with TokenLens. Disclosure — Reads draft text and focused usage counters. When enabled, a style hint can accompany your prompt to the configured model. Explicit effort actions write the active session reasoning setting and can affect cost."
+docs_url: https://github.com/DanilKulikovCEO/hermes-desktop-plugins/blob/d285e8c5fc214195d64f4a80432dec28ef84619d/orbit-adaptive/README.md
+screenshots:
+  - https://raw.githubusercontent.com/DanilKulikovCEO/hermes-desktop-plugins/d285e8c5fc214195d64f4a80432dec28ef84619d/orbit-adaptive/preview.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

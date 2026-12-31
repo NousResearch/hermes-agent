@@ -1719,7 +1719,7 @@ def resolve_dispatch_caps(max_spawn: Optional[int] = None) -> dict:
     return {"max_spawn": max_spawn,
             "max_in_progress": resolve_max_in_progress(_positive_int(cfg.get("max_in_progress"), 0) or None),
             "max_in_progress_per_profile": _positive_int(cfg.get("max_in_progress_per_profile"), 0) or None,
-            "default_assignee": a.strip() or None if isinstance(a := cfg.get("default_assignee"), str) else None}
+            "default_assignee": str(cfg.get("default_assignee") or "").strip() or None}  # YAML loads id 2024 as an int
 
 
 def count_running_tasks(conn: sqlite3.Connection) -> int:

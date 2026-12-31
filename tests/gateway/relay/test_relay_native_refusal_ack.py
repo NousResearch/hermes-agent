@@ -125,3 +125,86 @@ async def test_a_platform_announced_in_another_letter_case_is_not_refused():
         await transport._handle_frame(json.dumps({'type': 'passthrough_forward', 'forward': {
             'platform': platform, 'path': '/interactions'}}))
     assert handled == [('discord', '/new'), ('discord', '/interactions')]
+
+
+@pytest.mark.parametrize('retry', [False, True])
+@pytest.mark.asyncio
+async def test_an_unnamed_descriptor_never_acks_a_buffered_inbound(retry, tmp_path, monkeypatch):
+    """A descriptor naming no platform registers nothing, so the connector's next
+    buffered inbound would be refused (permission_denied) and ACKed away — the
+    message lost. The dial must die BEFORE that drain instead, leaving the buffer
+    unacked for the reconnect's named handshake to replay once.
+
+    ``retry`` toggles whether the connector already pushed that buffered frame on
+    the unnamed dial (a redelivery of an earlier attempt) or only after a named
+    handshake: neither may produce a dial-1 ACK or a duplicate turn."""
+    websockets = pytest.importorskip('websockets')
+    from gateway.relay.adapter import RelayAdapter
+    from gateway.relay.descriptor import CapabilityDescriptor
+    from gateway.relay.ws_transport import WebSocketRelayTransport
+
+    descriptor = CapabilityDescriptor(1, 'telegram', 'Fixture', 4096, False, True, False, 'plain', 'chars')
+    buffered = {'text': 'buffered hello', 'message_id': 'b1',
+                'source': {'platform': 'telegram', 'chat_id': 'relay-chat', 'chat_type': 'dm', 'user_id': 'relay-user'}}
+    buffered_line = json.dumps({'type': 'inbound', 'event': buffered, 'bufferId': 'buf-1'})
+    received: dict[int, list[dict]] = {}
+    dials = 0
+
+    async def connector(ws):
+        nonlocal dials
+        dials += 1
+        dial = dials
+        received[dial] = []
+        await ws.recv()  # hello
+        if dial == 1:
+            lines = [json.dumps({'type': 'descriptor', 'descriptor': None})]
+            if retry:
+                # Same chunk: the reader must stop at the unnamed descriptor and
+                # never reach this buffered frame.
+                lines.append(buffered_line)
+            await ws.send('\n'.join(lines) + '\n')
+        else:
+            await ws.send(json.dumps({'type': 'descriptor', 'descriptor': json.loads(descriptor.to_json())}) + '\n')
+            await ws.send(buffered_line + '\n')
+        try:
+            async for line in ws:
+                frame = json.loads(line)
+                received[dial].append(frame)
+                if frame['type'] == 'outbound':
+                    await ws.send(json.dumps({'type': 'outbound_result', 'requestId': frame['requestId'],
+                                              'result': {'success': True, 'message_id': 'sent'}}) + '\n')
+        except websockets.exceptions.ConnectionClosed:
+            pass
+
+    turns = []
+
+    async def turn(event, *_args, **_kwargs):
+        turns.append(event.text)
+        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
+        return 'ok'
+
+    async with websockets.serve(connector, '127.0.0.1', 0) as relay:
+        transport = WebSocketRelayTransport(
+            f'ws://127.0.0.1:{relay.sockets[0].getsockname()[1]}/relay', 'telegram', 'fixture-bot',
+            gateway_id='fixture-gateway', upgrade_secret='fixture-secret', reconnect=True, reconnect_backoff_s=.05)
+        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions'))
+        monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+        authority = await initialize_session_authority(runner, profile_id='default', instance_id='relay-unnamed')
+        adapter = RelayAdapter(PlatformConfig(enabled=True), descriptor, transport)
+        adapter.gateway_runner = runner
+        runner.adapters[Platform.RELAY] = adapter
+        runner._wire_adapter_handlers(adapter)
+
+        def acks(dial: int) -> list[str]:
+            return [frame['bufferId'] for frame in received.get(dial, ()) if frame.get('type') == 'inbound_ack']
+
+        try:
+            assert await adapter.connect()
+            await async_wait_until(lambda: turns == ['buffered hello'] and acks(2) == ['buf-1'],
+                                   timeout=20, what='the buffered frame replayed once on the named dial')
+            assert dials == 2, 'the unnamed descriptor did not end the first dial'
+            assert acks(1) == [], 'the unnamed dial ACKed a buffered frame (lost message)'
+            assert turns == ['buffered hello'], 'the buffered frame was delivered twice'
+        finally:
+            await adapter.disconnect()
+            close_stores_under(authority.persistence.scope.profile_dir)

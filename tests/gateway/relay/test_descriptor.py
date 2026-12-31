@@ -98,6 +98,8 @@ def _placeholder() -> CapabilityDescriptor:
         '{"max_message_length": 1e309}',  # JSON parses this as float("inf")
         '{"max_message_length": Infinity}',
         '{"max_message_length": NaN}',
+        pytest.param('{"max_message_length": ' + "9" * 5000 + "}", id="digit-bomb"),
+        pytest.param("[" * 100_000 + "]" * 100_000, id="nested-bomb"),
     ],
 )
 def test_from_json_never_raises_on_an_unusable_frame(payload):
@@ -113,6 +115,13 @@ def test_from_json_never_raises_on_an_unusable_frame(payload):
 @pytest.mark.parametrize("payload", ["{}", "null", "[]", "3", "", "not json"])
 def test_from_json_falls_back_to_the_placeholder_descriptor(payload):
     assert CapabilityDescriptor.from_json(payload) == _placeholder()
+
+
+def test_from_json_survives_parser_limits():
+    """A 5000-digit integer trips int(str)'s digit limit and a deep array blows the
+    parser's stack; both are ValueError/RecursionError, not a failed handshake."""
+    assert CapabilityDescriptor.from_json('{"max_message_length": ' + "9" * 5000 + "}") == _placeholder()
+    assert CapabilityDescriptor.from_json("[" * 100_000 + "]" * 100_000) == _placeholder()
 
 
 @pytest.mark.parametrize("payload", ["1e309", "1e999", "Infinity", "-Infinity", "NaN"])

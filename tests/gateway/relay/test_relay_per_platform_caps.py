@@ -155,61 +155,75 @@ async def test_adapter_resolves_per_chat_limits_from_inbound_platform():
 # ─────────────────── transport trust boundary: bad descriptor frames ───────────────────
 
 
+_OMITTED = object()
+
+
+def _unnamed_frame(descriptor: Any) -> str:
+    frame: dict[str, Any] = {"type": "descriptor"}
+    if descriptor is not _OMITTED:
+        frame["descriptor"] = descriptor
+    return json.dumps(frame)
+
+
 @pytest.mark.parametrize(
     "payload",
     [
-        None,
-        [],
-        123,
-        "x",
-        {},
-        {"platform": None},
-        {"platform": 123, "contract_version": "bad", "supports_edit": "yes"},
-        {"max_message_length": "no limit"},
-        {"max_message_length": 1e309},  # serializes as Infinity: int() overflows
-        {"max_message_length": float("inf")},
+        pytest.param(_OMITTED, id="omitted"),
+        pytest.param(None, id="null"),
+        pytest.param(1e309, id="infinity"),
+        pytest.param([], id="list"),
+        pytest.param("x", id="string"),
+        pytest.param({}, id="empty-object"),
+        pytest.param({"platform": ""}, id="empty-platform"),
+        pytest.param({"contract_version": "bad", "supports_edit": "yes"}, id="no-platform"),
+        pytest.param({"platform": 123, "contract_version": "bad"}, id="wrong-typed-platform"),
+        pytest.param({"platform": None, "max_message_length": 2000}, id="null-platform"),
     ],
 )
 @pytest.mark.asyncio
-async def test_transport_survives_a_malformed_descriptor_payload(payload):
-    """A hostile ``descriptor`` value must degrade to a placeholder profile: an
-    exception here escapes ``_on_descriptor`` into the read loop and kills the
-    connection mid-handshake."""
+async def test_an_unnamed_descriptor_is_not_a_handshake(payload):
+    """A descriptor naming no platform registers nothing, so the connector's next
+    (buffered) inbound would be refused AND acked away. It must instead end this
+    dial — leaving the buffer unacked for the next, named handshake to replay."""
     t = _make_transport()
     t._descriptor_ready = asyncio.get_running_loop().create_future()
-    await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": payload}))
+    with pytest.raises(ConnectionError, match="relay descriptor names no platform"):
+        await t._handle_frame(_unnamed_frame(payload))
 
-    degraded = t._descriptor_ready.result()
-    assert degraded.platform == ""
-    assert degraded.max_message_length == 4096
-    # Nothing was named, so no per-platform capability surface registered.
+    assert not t._descriptor_ready.done()
+    assert t._handshake_succeeded is False
     assert t._descriptors_by_platform == {}
-    assert await t.handshake() == degraded
+    assert t._descriptor is None
 
 
 @pytest.mark.parametrize("length", [1e309, float("inf"), float("nan")])
 @pytest.mark.asyncio
-async def test_transport_survives_a_non_finite_max_message_length(length):
+async def test_a_named_descriptor_with_a_non_finite_length_still_degrades(length):
     """``1e309``/``Infinity`` parse as an unbounded float; ``int()`` on it raises
     OverflowError, which must degrade to 4096 instead of escaping the reader."""
     t = _make_transport()
     t._descriptor_ready = asyncio.get_running_loop().create_future()
     await t._handle_frame(
-        json.dumps({"type": "descriptor", "descriptor": {"max_message_length": length}})
+        json.dumps({"type": "descriptor", "descriptor": {"platform": "discord", "max_message_length": length}})
     )
     assert t._descriptor_ready.result().max_message_length == 4096
+    assert t._descriptors_by_platform["discord"].max_message_length == 4096
 
 
-@pytest.mark.asyncio
-async def test_transport_survives_a_descriptor_frame_with_no_payload():
-    t = _make_transport()
-    t._descriptor_ready = asyncio.get_running_loop().create_future()
-    await t._handle_frame(json.dumps({"type": "descriptor"}))
-
-    assert t._descriptor_ready.result().platform == ""
-
-
-@pytest.mark.parametrize("line", ["[]", "3", '"x"', "not json", '{"type": []}'])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[]",
+        "3",
+        '"x"',
+        "not json",
+        '{"type": []}',
+        # A 5000-digit integer trips int(str)'s digit limit (ValueError).
+        pytest.param('{"type": "descriptor", "descriptor": ' + "9" * 5000 + "}", id="digit-bomb"),
+        # A deeply nested array trips the JSON parser's stack (RecursionError).
+        pytest.param("[" * 100_000 + "]" * 100_000, id="nested-bomb"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_handle_frame_ignores_frames_that_are_not_objects(line):
     """Frames that name no handler are dropped, not raised: the reader survives."""

@@ -1189,7 +1189,9 @@ class WebSocketRelayTransport:
     async def _handle_frame(self, line: str) -> None:
         try:
             frame = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # ValueError covers JSONDecodeError and a 4300+ digit int; RecursionError
+            # a pathologically nested frame. Neither may end the read loop.
             logger.warning("relay: skipping malformed frame")
             return
         # A frame that is not an object, or whose type is not a string, names no
@@ -1205,10 +1207,17 @@ class WebSocketRelayTransport:
     async def _on_descriptor(self, frame: dict[str, Any]) -> None:
         descriptor = CapabilityDescriptor.from_json(json.dumps(frame.get("descriptor", {})))
         platform = descriptor.platform
+        if not platform:
+            # Not a handshake: nothing is registered, so admission would refuse the
+            # frames the connector drains next AND ack them away as permission_denied.
+            # End this reader before that drain; the next dial's named descriptor
+            # replays the unacked buffer.
+            if self._ws is not None:
+                await self._ws.close()
+            raise ConnectionError("relay descriptor names no platform")
         newly_ready = self._bot_id_for(platform) is not None and platform not in self._descriptors_by_platform
         # One descriptor per hello'd identity, keyed by platform for per-chat caps.
-        if descriptor.platform:
-            self._descriptors_by_platform[descriptor.platform] = descriptor
+        self._descriptors_by_platform[platform] = descriptor
         # The FIRST descriptor of this generation is the session default; later
         # arrivals must NOT overwrite it (else last-writer-wins across platforms).
         if self._descriptor is None:

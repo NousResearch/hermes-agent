@@ -121,7 +121,9 @@ def _claimed(data: str) -> dict[str, Any]:
     """The frame's payload; {} when it is not a JSON object at all."""
     try:
         raw = json.loads(data)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
+        # ValueError covers a 4300+ digit int (and JSONDecodeError); RecursionError
+        # a pathologically nested payload. Neither may break the handshake.
         return {}
     return raw if isinstance(raw, dict) else {}
 

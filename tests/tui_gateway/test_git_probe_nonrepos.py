@@ -124,14 +124,18 @@ def test_uncertain_lookup_defers_to_git(tmp_path, calls, monkeypatch):
 
 
 @pytest.mark.platforms("posix")
-def test_real_git_init_after_negative_is_delegated(tmp_path, calls, monkeypatch):
+@pytest.mark.parametrize("refresh", ["invalidate", "expiry"])
+def test_real_git_init_after_negative_is_delegated(tmp_path, calls, monkeypatch, refresh):
     _hide_ancestor_markers(monkeypatch, tmp_path)
+    if refresh == "expiry":
+        monkeypatch.setattr(git_probe, "_NEG_TTL", 0)
     work = tmp_path / "work"
     work.mkdir()
     assert git_probe.repo_root(str(work)) == ""
     assert calls == []
     _git("init", "-q", "-b", "main", str(work))
-    git_probe.invalidate()
+    if refresh == "invalidate":
+        git_probe.invalidate()
     assert git_probe.repo_root(str(work)) == "delegated"
     assert len(calls) == 1
 

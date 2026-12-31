@@ -718,3 +718,36 @@ describe('redesigned toolbar (HADESK-624)', () => {
     expect(onUpdateAll).toHaveBeenCalledOnce()
   })
 })
+
+it.each(['skills', 'plugins'] as const)('the %s detail waits for a linked entry, then closes with it', async kind => {
+  const [other, linked] = parseCatalog(
+    kind,
+    ['alpha', 'beta'].map(name => ({ category: 'memory', description: '', identifier: name, name, source: 'official' }))
+  )
+
+  queryClient.setQueryData(['public-catalog', kind], [other])
+
+  const view = (installedEntries: CatalogEntry[]) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <PageSearchShell onSearchChange={() => {}} searchPlaceholder="Search catalog" searchValue="">
+          <CatalogBrowser
+            installedEntries={installedEntries}
+            isInstalled={entry => entry.id === linked.id}
+            kind={kind}
+            onInstall={() => {}}
+            selectedEntryId={linked.id}
+          />
+        </PageSearchShell>
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const { rerender } = render(view([]))
+  rerender(view([linked]))
+  expect(await screen.findByRole('dialog', { name: 'beta' })).toBeTruthy()
+
+  rerender(view([]))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByRole('button', { name: 'alpha' })).toBeTruthy()
+})

@@ -1263,8 +1263,26 @@ function useSkillCategoryGrouping(
   return { grouping, resolveCategoryValues, chooseCategoryValue }
 }
 
-function isSelectedPluginMissing(kind: CatalogKind, selectedId: string | null, resolvedEntry: CatalogEntry | undefined) {
-  return kind === 'plugins' && selectedId !== null && selectedId !== resolvedEntry?.id
+/** Closes the detail dialog when the entry it shows leaves the list (uninstalled, archived): the selection would
+ *  otherwise fall through to the first row. One that has not arrived yet (a link opened before the list) is waited for. */
+function useCloseWhenGone(
+  detail: { inDialog: boolean; open: boolean },
+  selectedId: string | null,
+  selected: CatalogEntry | undefined,
+  close: () => void
+) {
+  const openId = detail.inDialog && detail.open ? selectedId : null
+  const listed = selected?.id === selectedId
+  const [shownId, setShownId] = useState<string | null>(null)
+  const next = listed ? openId : openId === shownId ? shownId : null
+
+  if (next !== shownId) {
+    setShownId(next)
+  }
+
+  if (openId !== null && openId === shownId && !listed) {
+    close()
+  }
 }
 
 /** True when clearing detailOpen actually hides the detail surface (dialogs or <sm single-column Classic list). */
@@ -1539,9 +1557,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const selected = (selectedId ? visibleById.get(selectedId) : undefined) ?? filtered[0]
   const related = detailRelated(filtered, selected, !cardView || detailOpen)
-  if (inDialog && detailOpen && isSelectedPluginMissing(kind, selectedId, selected)) {
-    setDetailOpen(false)
-  }
+  useCloseWhenGone({ inDialog, open: detailOpen }, selectedId, selected, () => setDetailOpen(false))
 
   useDetailExitOnChange(selected?.id, onDetailExit)
 

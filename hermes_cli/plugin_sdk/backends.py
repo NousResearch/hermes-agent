@@ -304,12 +304,17 @@ class HostBackends:
                 choices.append(TaskChoice(name, tuple(values), description if isinstance(description, str) else ""))
         return tuple(choices)
 
-    def config(self, name: str, *, family: str = "delegation") -> dict[str, "Json"]:
+    def config(self, name: str, *, family: str = "delegation", effective: bool = False) -> dict[str, "Json"]:
         from hermes_cli.config import read_user_config_raw
+        from hermes_cli.config_effective import load_user_config_raw_last_good
+        from hermes_cli.managed_scope import apply_managed_overlay
 
         spec, key = self._own(name, family)
         with self._scope():
-            value = _at(read_user_config_raw(), spec.path(key))
+            # `${VAR}`s stay as written: a tool may edit this block, so expanding one would hand it any secret it names.
+            tree = (apply_managed_overlay(load_user_config_raw_last_good(), expand=False) if effective
+                    else read_user_config_raw())
+            value = _at(tree, spec.path(key))
         return deepcopy(value) if isinstance(value, dict) else {}
 
     def replace_config(self, name: str, expected: Mapping[str, "Json"], block: Mapping[str, "Json"], *,
@@ -406,8 +411,8 @@ class PluginBackends:
     def task_choices(self, family: str = "delegation") -> tuple["TaskChoice", ...]:
         return tuple(_choice(row) for row in self._ctx.backends.task_choices(family))
 
-    def config(self, name: str, *, family: str = "delegation") -> Mapping[str, "Json"]:
-        return self._ctx.backends.config(name, family=family)
+    def config(self, name: str, *, family: str = "delegation", effective: bool = False) -> Mapping[str, "Json"]:
+        return self._ctx.backends.config(name, family=family, effective=effective)
 
     def update_config(self, name: str, change: Callable[[dict[str, "Json"]], None], *,
                       family: str = "delegation", select: bool = False) -> None:
@@ -446,9 +451,9 @@ class _Backends:
         self._check()
         return self._inner.task_choices(family)
 
-    def config(self, name: str, *, family: str = "delegation"):
+    def config(self, name: str, *, family: str = "delegation", effective: bool = False):
         self._check()
-        return self._inner.config(name, family=family)
+        return self._inner.config(name, family=family, effective=effective)
 
     def update_config(self, name: str, change, *, family: str = "delegation", select: bool = False) -> None:
         self._check()

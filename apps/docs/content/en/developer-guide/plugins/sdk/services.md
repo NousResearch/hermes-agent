@@ -129,8 +129,12 @@ See [`TaskChoice`](./services.md#task-choice).
 The settings block of backend *name*, one this plugin registered, as config.yaml has it
 now; empty when unset.
 
+`effective=True` answers the values to run with: the same block with the administrator's
+pinned values applied. `${VAR}` references stay as written in both forms. Use it to run the
+backend, and `update_config` to edit, which always works on the user's own block.
+
 ```python
-Backends.config(name: str, *, family: str = 'delegation') -> Mapping[str, Json]
+Backends.config(name: str, *, family: str = 'delegation', effective: bool = False) -> Mapping[str, Json]
 ```
 
 See [`Json`](./hook-types.md#json).

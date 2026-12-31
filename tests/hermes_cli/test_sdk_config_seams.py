@@ -26,6 +26,7 @@ from hermes_cli.plugins_context import PluginContext
 from hermes_cli.web_server_plugin_profiles import run_hosted_request
 from hermes_cli.plugins_discovery import scan_directory
 from hermes_cli.plugins_manifest import parse_manifest_file
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from hermes_sdk.testing import FakeSecrets
 from plugins.config_backends import remote
 from plugins.config_backends.remote import credentials as remote_credentials
@@ -780,6 +781,62 @@ def test_managed_values_refuse_the_change(kit, tmp_path: Path, monkeypatch: pyte
     assert call(("backends.update_config", ["voice-kit", {"voice": "v"}], {"family": "tts"})) == [None]
     monkeypatch.setattr("hermes_cli.config.is_managed", lambda: True)
     assert call(("backends.select", ["web", "voice-kit"], {})) == ["PermissionError"]
+
+
+def test_effective_settings_carry_the_administrators_pins(
+    kit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home, call = kit
+    mine = {"model": "mine", "voice": "${KIT_KEY}", "aliases": {"a": "1", "b": "2"}}
+    pins = {"model": "pinned", "speed": 2, "style": "${KIT_KEY}", "aliases": {"b": "9"}}
+    merged = {"model": "pinned", "voice": "${KIT_KEY}", "speed": 2, "style": "${KIT_KEY}", "aliases": {"a": "1", "b": "9"}}
+    blocks = {**{family: (section, "voice-kit") for family, (section, _) in _SELECTIONS.items()},
+              "delegation": ("delegation", "routes")}
+
+    def config(settings: dict) -> dict:
+        block = json.dumps(settings)  # one copy each, or the file would hold YAML aliases
+        return {section: {"backends": {name: json.loads(block)}} if section == "delegation" else {name: json.loads(block)}
+                for section, name in blocks.values()}
+
+    def read(effective: bool, tool: bool = False) -> list:
+        options = {"effective": True} if effective else {}
+        return call(*(("backends.config", [name], {"family": family, **options})
+                      for family, (_, name) in blocks.items()), tool=tool)
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("KIT_KEY", "S3CRET")
+    _edit_config(home, lambda stored: stored.update(config(mine)))
+    assert read(True) == [mine] * 5  # nothing is pinned
+    (managed / "config.yaml").write_text(yaml.safe_dump(config(pins)))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    for tool in (False, True):
+        assert read(False, tool) == [mine] * 5
+        assert read(True, tool) == [merged] * 5
+    assert call(("backends.config", ["rival"], {"family": "tts", "effective": True})) == ["ValueError"]
+
+    # An edit starts from the user's own block, so no pin is copied into their file.
+    assert call(("backends.update_config", ["voice-kit", {"voice": "v"}], {"family": "tts"})) == [None]
+    assert _stored(home)["tts"]["voice-kit"] == {**mine, "voice": "v"}
+    _edit_config(home, lambda stored: stored["tts"].pop("voice-kit"))
+    assert call(("backends.config", ["voice-kit"], {"family": "tts"}),
+                ("backends.config", ["voice-kit"], {"family": "tts", "effective": True})) == [{}, pins]
+
+
+def test_effective_settings_come_from_the_owning_profile_and_survive_a_torn_file(kit, tmp_path: Path) -> None:
+    home, call = kit
+    read = ("backends.config", ["voice-kit"], {"family": "tts", "effective": True})
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "config.yaml").write_text("tts: {voice-kit: {model: other}}\n")
+    token = set_hermes_home_override(str(other))
+    try:
+        assert call(read) == [{"model": "t1"}]
+    finally:
+        reset_hermes_home_override(token)
+    # Like Hermes' own reads, a file caught mid-write answers its last good content.
+    (home / "config.yaml").write_text("tts: {voice-kit: {model: ")
+    assert call(read) == [{"model": "t1"}]
 
 
 def _select_both_ways(family: str, name: str = "voice-kit") -> list[tuple]:

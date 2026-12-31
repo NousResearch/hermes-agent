@@ -148,6 +148,29 @@ def _hold_for_children(environment: Path) -> None:
         _HELD[environment] = lease_directory(environment)
 
 
+def _selection_generation(record: object) -> str | None:
+    """The ``generations/<name>`` a ``selected.json`` record selects, if it selects one.
+
+    Only the shape the publisher writes is read: a chunk of a record, a hand-edit or a
+    foreign file must never select a path outside the store, nor reach a caller as a
+    ``KeyError``.
+    """
+    if not isinstance(record, dict):
+        return None
+    generation = record.get("generation")
+    if not isinstance(generation, str) or "\\" in generation or "\0" in generation:
+        return None
+    parts = Path(generation).parts
+    if len(parts) != 2 or parts[0] != "generations" or parts[1] in {".", ".."}:
+        return None
+    return generation
+
+
+def _invalid_selection(selected: Path) -> InstallError:
+    return InstallError("pm-runtime", f"invalid runtime selection: {selected}",
+                        "reinstall this application")
+
+
 def prepare_runtime(uv: Path, python: Path, root: Path, *, offline: bool = False,
                     project: Path | None = None, bootstrap: bool = True,
                     cache: Path | None = None) -> Path:
@@ -166,13 +189,22 @@ def prepare_runtime(uv: Path, python: Path, root: Path, *, offline: bool = False
     with _prepare_lock(root, timeout=None):
         selected = root / "selected.json"
         try:
-            fact = json.loads(selected.read_text(encoding="utf-8"))
+            fact = json.loads(selected.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
-            fact = {}
+            fact = {}  # no selection yet: a fresh install
+        except PermissionError:
+            raise  # the launchers turn this into the "state dir is not writable" message
+        except (OSError, ValueError) as exc:
+            raise _invalid_selection(selected) from exc
+        if not isinstance(fact, dict):
+            raise _invalid_selection(selected)
+        generation = _selection_generation(fact)
         # Records from before canonicalization spell the path as launched; for a
         # home under a symlink (/home -> /var/home) that is still this interpreter.
         if fact.get("inputs") in (identity, _inputs(project, python, as_spelled=True)):
-            environment = root / fact["generation"]
+            if generation is None:
+                raise _invalid_selection(selected)
+            environment = root / generation
             if (environment / "pm-runtime.json").is_file() and not _validate(_python(environment), env):
                 _hold_for_children(environment)
                 return _python(environment)
@@ -220,9 +252,17 @@ def collect_runtime_generations(root: Path) -> list[Path]:
         if not held:
             return removed  # a stage is in flight; maintenance skips rather than queues
         try:
-            selected = json.loads((root / "selected.json").read_text(encoding="utf-8-sig")).get("generation", "")
+            record = json.loads((root / "selected.json").read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
-            selected = ""
+            record = {}
+        except (OSError, ValueError):
+            record = None  # unreadable: nothing says which generation is live
+        # A record we cannot read may name any generation, so it stops the prune
+        # instead of being read as no selection at all.
+        selected = _selection_generation(record)
+        if not isinstance(record, dict) or (record and selected is None):
+            return removed
+        selected = selected or ""
         for generation in sorted(generations.iterdir()):
             if not generation.is_dir() or generation.is_symlink() or generation == root / selected:
                 continue

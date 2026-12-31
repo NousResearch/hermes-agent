@@ -1,8 +1,9 @@
 /**
  * The Kanban board page — mounted at `/kanban` (a ROUTES_AREA contribution) in
- * the workspace pane. The desktop port of the dashboard board: one compact
- * header row (count, filter kebab, search, settings, new task — the board
- * SWITCHER lives in the titlebar, see board-switcher.tsx), columns in
+ * the workspace pane or a split route tile. The desktop port of the dashboard
+ * board: one compact header row (count, board switcher, filter kebab, search,
+ * settings, new task — on the full page the switcher is projected into the
+ * page header instead, see WorkspacePageHeaderControl), columns in
  * BOARD_COLUMNS order, drag-to-move (optimistic, workflow-checked),
  * primary-modifier-click multi-select with a floating bulk bar, right-click
  * actions, and the detail drawer. Dispatch nudges ride every write (see api.ts).
@@ -18,7 +19,6 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuTrigger,
-  Contribute,
   Dialog,
   DialogContent,
   DialogFooter,
@@ -33,6 +33,8 @@ import {
   formatModifierToken,
   host,
   Input,
+  isSubmitEnter,
+  KanbanCardBadges,
   Loader,
   SearchField,
   Select,
@@ -43,12 +45,12 @@ import {
   Switch,
   Textarea,
   Tip,
-  TITLEBAR_AREAS,
   useGrabScroll,
   useMutation,
   useQuery,
   useQueryClient,
-  useValue
+  useValue,
+  WorkspacePageHeaderControl
 } from '@hermes/plugin-sdk'
 import {
   type CSSProperties,
@@ -65,19 +67,24 @@ import {
   $collapsedLanes,
   $introDismissed,
   $lanesByProfile,
+  boardEditKey,
   boardKey,
-  BOARDS_KEY,
+  boardsKey,
   bulkTasks,
   createTask,
   deleteTask,
   estimateNew,
-  fetchBoard,
   fetchBoards,
   fetchProfiles,
   patchTask,
-  PROFILES_KEY
+  profilesKey,
+  rereadBoards,
+  taskKey,
+  undoEdit,
+  useKanbanScope
 } from './api'
 import { BoardSwitcher } from './board-switcher'
+import { useBoard, useCardFilter } from './card-filter'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
 import { OrchestrationPanel } from './orchestration'
@@ -94,6 +101,7 @@ import {
   FIELD_LABEL,
   isLockedTarget,
   lockedReason,
+  PriorityGlyph,
   RunClock,
   shortId,
   useDefaultAssignee,
@@ -197,24 +205,29 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
       )}
       {arc === 'stale' && (
         <Tip label={k.arcStale}>
-          <span className="shrink-0 cursor-help font-medium text-amber-500">{k.noHeartbeat}</span>
+          <span className="shrink-0 cursor-help font-medium text-ds-warning">{k.noHeartbeat}</span>
+        </Tip>
+      )}
+      {task.status === 'blocked' && task.block_kind && (
+        // #124391: say WHY the card is blocked — the kind arrives on every
+        // card payload; without it every blocked card reads identically.
+        <Tip label={k.blockKindTip(task.block_kind)}>
+          <span className="inline-flex shrink-0 cursor-help items-center gap-1 text-destructive">
+            <Codicon name="debug-breakpoint-data-unverified" size="0.7rem" />
+            {task.block_kind}
+          </span>
         </Tip>
       )}
       {unassignedReady && !fallback && (
         <Tip label={k.wontRunTip}>
-          <span className="inline-flex shrink-0 cursor-help items-center gap-1 text-amber-500">
+          <span className="inline-flex shrink-0 cursor-help items-center gap-1 text-ds-warning">
             <Codicon name="debug-disconnect" size="0.7rem" />
             {k.wontRun}
           </span>
         </Tip>
       )}
       <div className="ml-auto flex min-w-0 shrink items-center gap-2">
-        {typeof task.priority === 'number' && task.priority > 0 && (
-          <span className="inline-flex items-center gap-0.5 text-amber-500">
-            <Codicon name="arrow-up" size="0.7rem" />
-            {task.priority}
-          </span>
-        )}
+        {typeof task.priority === 'number' && task.priority > 0 && <PriorityGlyph priority={task.priority} />}
         {task.progress && task.progress.total > 0 && (
           <Meta icon="checklist">
             {task.progress.done}/{task.progress.total}
@@ -244,7 +257,8 @@ function Card({
   onOpen,
   onToggleSelect,
   selected,
-  task
+  task,
+  tenants
 }: {
   columns: string[]
   onDelete: (id: string) => void
@@ -253,6 +267,7 @@ function Card({
   onToggleSelect: (id: string) => void
   selected: boolean
   task: KanbanTask
+  tenants: readonly string[]
 }) {
   const k = useKanban()
   const [dragging, setDragging] = useState(false)
@@ -294,6 +309,7 @@ function Card({
           {(arc === 'running' || arc === 'stale') && !dragging && !selected && (
             <span aria-hidden className={cn('kanban-arc', arc === 'stale' && 'kanban-arc--stale')} />
           )}
+          <KanbanCardBadges card={task} tenants={tenants} />
           <span className="line-clamp-2 text-[0.8125rem] font-medium leading-snug text-foreground">
             {task.title || task.id}
           </span>
@@ -344,7 +360,8 @@ function Column({
   onOpen,
   onToggle,
   onToggleSelect,
-  selected
+  selected,
+  tenants
 }: {
   collapsed: boolean
   column: { name: string; tasks: KanbanTask[] }
@@ -357,6 +374,7 @@ function Column({
   onToggle: () => void
   onToggleSelect: (id: string) => void
   selected: ReadonlySet<string>
+  tenants: readonly string[]
 }) {
   const k = useKanban()
   const [over, setOver] = useState(false)
@@ -480,6 +498,7 @@ function Column({
                     onToggleSelect={onToggleSelect}
                     selected={selected.has(task.id)}
                     task={task}
+                    tenants={tenants}
                   />
                 ))}
               </div>
@@ -494,6 +513,7 @@ function Column({
                 onToggleSelect={onToggleSelect}
                 selected={selected.has(task.id)}
                 task={task}
+                tenants={tenants}
               />
             ))}
         {/* Jira-style lane add — dashed, faded in on lane hover. Opacity (not
@@ -534,6 +554,42 @@ function Field({ children, label }: { children: ReactNode; label: string }) {
   )
 }
 
+/** Picks the parent card. The list is every card on the board, and a closed Select still mounts its
+ *  options, so they mount only while the field is in use: focus covers type-ahead on the closed field,
+ *  open covers the list. The chosen card stays mounted to be shown. */
+function ParentField({
+  onChange,
+  parents,
+  value
+}: {
+  onChange: (id: string) => void
+  parents: Array<{ id: string; title: string }>
+  value: string
+}) {
+  const k = useKanban()
+  const [focused, setFocused] = useState(false)
+  const [open, setOpen] = useState(false)
+  const options = focused || open ? parents : parents.filter(option => option.id === value)
+
+  return (
+    <Field label={k.parent}>
+      <Select onOpenChange={setOpen} onValueChange={v => onChange(v === NO_PARENT ? '' : v)} value={value || NO_PARENT}>
+        <SelectTrigger onBlur={() => setFocused(false)} onFocus={() => setFocused(true)}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={NO_PARENT}>{k.noParent}</SelectItem>
+          {options.map(option => (
+            <SelectItem key={option.id} value={option.id}>
+              {option.title || option.id}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+}
+
 function NewTaskDialog({
   onClose,
   parents,
@@ -545,7 +601,8 @@ function NewTaskDialog({
 }) {
   const k = useKanban()
   const qc = useQueryClient()
-  const { data: roster } = useQuery({ queryKey: PROFILES_KEY, queryFn: fetchProfiles, staleTime: 60_000 })
+  const scope = useKanbanScope()
+  const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
   // Title-only creates must RUN: "auto" resolves to the orchestration default
   // (ultimately the active profile), applied at create time. Never silently
   // unassigned — parking a card is the explicit choice, not the default.
@@ -556,7 +613,7 @@ function NewTaskDialog({
   // dir) unless the operator overrides it below. Set the board default in the
   // board switcher's "Board settings…".
   const selectedSlug = useValue($boardSlug)
-  const { data: boards } = useQuery({ queryKey: BOARDS_KEY, queryFn: fetchBoards, staleTime: 30_000 })
+  const { data: boards } = useQuery({ queryKey: boardsKey(scope), queryFn: fetchBoards, staleTime: 30_000 })
   const currentBoard = boards?.boards.find(b => b.slug === (selectedSlug || boards.current))
   const boardDefaultKind = currentBoard?.default_workspace_kind || 'scratch'
   const boardDefaultDir = currentBoard?.default_workdir || ''
@@ -656,7 +713,7 @@ function NewTaskDialog({
         host.notify({ kind: 'warning', message: warning })
       }
 
-      await qc.invalidateQueries({ queryKey: ['kanban', 'board'] })
+      await rereadBoards(scope)
       onClose()
     } catch (err) {
       setError(errText(err))
@@ -683,7 +740,7 @@ function NewTaskDialog({
             autoFocus
             onChange={event => setTitle(event.target.value)}
             onKeyDown={event => {
-              if (event.key === 'Enter') {
+              if (isSubmitEnter(event)) {
                 event.preventDefault()
                 void submit()
               }
@@ -760,23 +817,7 @@ function NewTaskDialog({
             <span className="text-[0.625rem] text-(--ui-text-quaternary)">{k.modelHint}</span>
           </Field>
 
-          {parents.length > 0 && (
-            <Field label={k.parent}>
-              <Select onValueChange={v => setParent(v === NO_PARENT ? '' : v)} value={parent || NO_PARENT}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NO_PARENT}>{k.noParent}</SelectItem>
-                  {parents.map(option => (
-                    <SelectItem key={option.id} value={option.id}>
-                      {option.title || option.id}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          )}
+          {parents.length > 0 && <ParentField onChange={setParent} parents={parents} value={parent} />}
 
           <label className="flex cursor-pointer items-center gap-2 text-[0.75rem] text-(--ui-text-secondary)">
             <Switch aria-label={k.goalMode} checked={goalMode} onCheckedChange={setGoalMode} size="xs" />
@@ -964,10 +1005,11 @@ function SelectionBar({
 }) {
   const k = useKanban()
   const qc = useQueryClient()
-  const { data: roster } = useQuery({ queryKey: PROFILES_KEY, queryFn: fetchProfiles, staleTime: 60_000 })
+  const scope = useKanbanScope()
+  const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
 
   const finish = (failed: Array<{ error?: string; id: string }>) => {
-    void qc.invalidateQueries({ queryKey: ['kanban', 'board'] })
+    void rereadBoards(scope)
 
     if (failed.length > 0) {
       host.notify({
@@ -1082,21 +1124,16 @@ function SelectionBar({
 export function KanbanBoardPage() {
   const k = useKanban()
   const qc = useQueryClient()
+  const scope = useKanbanScope()
   const slug = useValue($boardSlug)
   const [archived, setArchived] = useState(false)
 
-  // Live updates ride the events socket (bindApi); this interval is only the
-  // slow heartbeat for socketless paths (OAuth remotes, dropped connections).
-  const { data: board, error } = useQuery({
-    queryFn: () => fetchBoard(archived),
-    queryKey: boardKey(slug, archived),
-    refetchInterval: 60_000
-  })
+  const [search, setSearch] = useState('')
+  const { data: board, error } = useBoard(archived, search)
 
   const [openId, setOpenId] = useState<null | string>(null)
   const [addStatus, setAddStatus] = useState<null | string>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [search, setSearch] = useState('')
   const [tenant, setTenant] = useState('')
   const [assignee, setAssignee] = useState('')
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
@@ -1167,69 +1204,55 @@ export function KanbanBoardPage() {
     [board]
   )
 
-  // Client-side filters, mirroring the dashboard (search over title/body/id).
-  const filtered = useMemo(() => {
-    if (!board) {
-      return null
-    }
-
-    const q = search.trim().toLowerCase()
-
-    const keep = (task: KanbanTask) =>
-      (!q || `${task.title} ${task.body ?? ''} ${task.id}`.toLowerCase().includes(q)) &&
-      (!tenant || task.tenant === tenant) &&
-      (!assignee || task.assignee === assignee)
-
-    return { ...board, columns: board.columns.map(col => ({ ...col, tasks: col.tasks.filter(keep) })) }
-  }, [board, search, tenant, assignee])
+  const filtered = useCardFilter(board, { assignee, search, tenant })
 
   const total = filtered?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0
 
+  // The view an edit belongs to. In its mutation key too, so an edit still being saved when the user switches
+  // away finishes, or rolls back, on the board it was made on.
+  const view = boardKey(scope, slug, archived)
+
   const moveMut = useMutation({
+    mutationKey: boardEditKey(view),
     mutationFn: ({ id, status }: { id: string; status: string }) => patchTask(id, { status }),
     onMutate: async ({ id, status }) => {
-      await qc.cancelQueries({ queryKey: boardKey(slug, archived) })
-      const previous = qc.getQueryData<KanbanBoard>(boardKey(slug, archived))
+      await qc.cancelQueries({ queryKey: view })
+      const previous = qc.getQueryData<KanbanBoard>(view)
 
       if (previous) {
-        qc.setQueryData(boardKey(slug, archived), moveCard(previous, id, status))
+        qc.setQueryData(view, moveCard(previous, id, status))
       }
 
       return { previous }
     },
     onError: (err, _vars, context) => {
-      if (context?.previous) {
-        qc.setQueryData(boardKey(slug, archived), context.previous)
-      }
-
+      undoEdit(view, context?.previous)
       host.notify({ kind: 'error', message: errText(err) })
     },
     onSettled: (_data, _err, vars) => {
-      void qc.invalidateQueries({ queryKey: ['kanban', 'board'] })
-      void qc.invalidateQueries({ queryKey: ['kanban', 'task', slug, vars.id] })
+      void rereadBoards(scope, view)
+      void qc.invalidateQueries({ queryKey: taskKey(scope, slug, vars.id) })
     }
   })
 
   const deleteMut = useMutation({
+    mutationKey: boardEditKey(view),
     mutationFn: (id: string) => deleteTask(id),
     onMutate: async id => {
-      await qc.cancelQueries({ queryKey: boardKey(slug, archived) })
-      const previous = qc.getQueryData<KanbanBoard>(boardKey(slug, archived))
+      await qc.cancelQueries({ queryKey: view })
+      const previous = qc.getQueryData<KanbanBoard>(view)
 
       if (previous) {
-        qc.setQueryData(boardKey(slug, archived), removeCard(previous, id))
+        qc.setQueryData(view, removeCard(previous, id))
       }
 
       return { previous }
     },
     onError: (err, _id, context) => {
-      if (context?.previous) {
-        qc.setQueryData(boardKey(slug, archived), context.previous)
-      }
-
+      undoEdit(view, context?.previous)
       host.notify({ kind: 'error', message: errText(err) })
     },
-    onSettled: () => void qc.invalidateQueries({ queryKey: ['kanban', 'board'] })
+    onSettled: () => void rereadBoards(scope, view)
   })
 
   const onMove = (id: string, status: string) => {
@@ -1322,16 +1345,16 @@ export function KanbanBoardPage() {
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-(--ui-surface-background)">
-      {/* Page-owned titlebar chrome: exists exactly while this page is mounted. */}
-      <Contribute area={TITLEBAR_AREAS.center} id="kanban:board-switcher">
-        <BoardSwitcher />
-      </Contribute>
-
       <header className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2">
         <h1 className="text-sm font-semibold text-foreground">{k.title}</h1>
         <span className="rounded-full bg-(--ui-bg-quaternary) px-1.5 py-px text-[0.625rem] tabular-nums text-(--ui-text-tertiary)">
           {total}
         </span>
+        {/* The full page projects this into its page header; a split tile has
+            none, so the switcher stays here in the row. */}
+        <WorkspacePageHeaderControl id="kanban:board-switcher">
+          <BoardSwitcher />
+        </WorkspacePageHeaderControl>
         {board && (
           <FilterMenu
             archived={archived}
@@ -1367,7 +1390,7 @@ export function KanbanBoardPage() {
 
       {board && <Intro />}
 
-      {errorMessage && !board ? (
+      {errorMessage && !filtered ? (
         <div className="grid flex-1 place-items-center">
           <ErrorState title={errorMessage} />
         </div>
@@ -1409,6 +1432,7 @@ export function KanbanBoardPage() {
                 onToggle={() => toggleLane(col.name, auto)}
                 onToggleSelect={toggleSelect}
                 selected={selected}
+                tenants={filtered.tenants}
               />
             )
           })}

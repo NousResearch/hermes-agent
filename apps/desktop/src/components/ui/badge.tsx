@@ -13,6 +13,7 @@ const badgeVariants = cva(
       variant: {
         default: 'bg-primary/10 text-primary',
         muted: 'bg-muted text-muted-foreground',
+        success: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300',
         warn: 'bg-amber-500/10 text-amber-600 dark:text-amber-300',
         destructive: 'bg-destructive/10 text-destructive',
         outline: 'border border-(--ui-stroke-secondary) text-muted-foreground',
@@ -36,7 +37,17 @@ export interface BadgeProps extends React.ComponentProps<'span'>, VariantProps<t
 export function Badge({ asChild = false, className, size, variant, ...props }: BadgeProps) {
   const Comp = asChild ? Slot.Root : 'span'
 
-  return <Comp className={cn(badgeVariants({ size, variant }), className)} data-slot="badge" {...props} />
+  // `data-variant` is the redesign's hook (portal-controls.css): it repaints the tones through the
+  // slot, so the classes above stay the classic look. No `data-size`: with both, an `asChild` button
+  // would match the Button rules keyed on `[data-size][data-variant]`.
+  return (
+    <Comp
+      className={cn(badgeVariants({ size, variant }), className)}
+      data-slot="badge"
+      data-variant={variant ?? 'default'}
+      {...props}
+    />
+  )
 }
 
 export { badgeVariants }

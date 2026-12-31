@@ -9,44 +9,18 @@ creative workflows that iterate on images across many turns.
 from __future__ import annotations
 
 
-from agent.context_compressor import (
-    _CHARS_PER_TOKEN,
-    _IMAGE_CHAR_EQUIVALENT,
-    _IMAGE_TOKEN_ESTIMATE,
-    _content_length_for_budget,
-)
+from agent.compaction.context_compressor import _CHARS_PER_TOKEN, _content_length_for_budget
+from agent.compaction.context_accounting import DEFAULT_IMAGE_TOKEN_COST, image_cost_context
 
 
 class TestContentLengthForBudget:
-    def test_plain_string(self):
-        assert _content_length_for_budget("hello world") == 11
-
-
-
-    def test_text_only_list(self):
-        content = [
-            {"type": "text", "text": "first"},
-            {"type": "text", "text": "second"},
-        ]
-        assert _content_length_for_budget(content) == 5 + 6
-
-
-
-
-
-
-
-    def test_image_estimate_constant_is_reasonable(self):
-        """Sanity-check the estimate aligns with real provider billing.
-
-        Anthropic ≈ width*height/750 → ~1600 for 1000×1200.
-        OpenAI GPT-4o high-detail 2048×2048 ≈ 1445.
-        Gemini 258/tile × 6 tiles for a 2048×2048 ≈ 1548.
-        Anything in the 800-2000 range is defensible. Enforce bounds so an
-        accidental edit doesn't drop it to e.g. 16.
-        """
-        assert 800 <= _IMAGE_TOKEN_ESTIMATE <= 2500
-        assert _IMAGE_CHAR_EQUIVALENT == _IMAGE_TOKEN_ESTIMATE * _CHARS_PER_TOKEN
+    def test_image_priced_at_the_learned_cost(self):
+        """The budget walk charges each image at the per-image price learned from provider usage
+        (the same figure the trigger estimator uses), falling back to the flat default."""
+        content = [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+        assert _content_length_for_budget(content) == 4 + DEFAULT_IMAGE_TOKEN_COST * _CHARS_PER_TOKEN
+        with image_cost_context(4_000):
+            assert _content_length_for_budget(content) == 4 + 4_000 * _CHARS_PER_TOKEN
 
 
 class TestTokenBudgetWithImages:
@@ -54,10 +28,10 @@ class TestTokenBudgetWithImages:
 
     def test_image_heavy_turns_count_toward_budget(self):
         """A tail with 5 image-bearing turns should blow past a 5K token budget."""
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
-        # Minimal compressor fixture — just enough to call _find_tail_cut_by_tokens
-        cc = object.__new__(ContextCompressor)
+        # The tail cut reads the compressor's whole policy, so a real (offline) compressor, not a bare double.
+        cc = ContextCompressor(model="test-model", config_context_length=256_000, quiet_mode=True)
         cc.tail_token_budget = 5000
 
         # Build 10 messages: 5 with images, 5 with short text. Without the

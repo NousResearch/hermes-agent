@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 
 import {
   clearTranscriptTails,
   dropTranscriptTail,
+  dropTranscriptTailEverywhere,
   loadTranscriptTail,
   saveTranscriptTail
 } from './transcript-tail-cache'
@@ -21,16 +23,6 @@ afterEach(() => {
 })
 
 describe('transcript tail cache', () => {
-  it('round-trips a session tail keyed by stored id', () => {
-    saveTranscriptTail('sess-a', [msg('1'), msg('2')])
-
-    const loaded = loadTranscriptTail('sess-a')
-
-    expect(loaded).toHaveLength(2)
-    expect(loaded?.[0].id).toBe('1')
-    expect(loadTranscriptTail('sess-other')).toBeNull()
-  })
-
   it('persists only the bounded tail of a long transcript', () => {
     const long = Array.from({ length: 200 }, (_, index) => msg(`m${index}`))
     saveTranscriptTail('sess-long', long)
@@ -42,15 +34,25 @@ describe('transcript tail cache', () => {
     expect(loaded?.[39].id).toBe('m199')
   })
 
-  it('falls back to a shorter tail rather than caching an oversized entry', () => {
-    // ~40 x 30KB ≈ 1.2MB > 256KB cap; 8 x 30KB ≈ 240KB fits.
-    const heavy = Array.from({ length: 40 }, (_, index) => msg(`h${index}`, 30_000))
-    saveTranscriptTail('sess-heavy', heavy)
+  it('keeps the largest complete suffix when fewer than eight heavy messages fit', () => {
+    // The old fixed 8-message retry discarded this otherwise cacheable tail:
+    // 3 x 100KB is oversized, while the newest 2 messages fit under the cap.
+    const heavy = Array.from({ length: 3 }, (_, index) => msg(`short-heavy-${index}`, 100_000))
+    saveTranscriptTail('sess-short-heavy', heavy)
 
-    const loaded = loadTranscriptTail('sess-heavy')
+    const loaded = loadTranscriptTail('sess-short-heavy')
 
-    expect(loaded).toHaveLength(8)
-    expect(loaded?.[7].id).toBe('h39')
+    expect(loaded).toHaveLength(2)
+    expect(loaded?.map(message => message.id)).toEqual(['short-heavy-1', 'short-heavy-2'])
+  })
+
+  it('retains an intermediate suffix larger than the old eight-message fallback', () => {
+    const heavy = Array.from({ length: 40 }, (_, index) => msg(`medium-${index}`, 20_000))
+    const scope = { connectionId: 'remote', profile: 'work' }
+    saveTranscriptTail('sess-medium', heavy, scope)
+
+    expect(loadTranscriptTail('sess-medium', scope)).toEqual(heavy.slice(-13))
+    expect(loadTranscriptTail('sess-medium', { ...scope, profile: 'default' })).toBeNull()
   })
 
   it('ignores empty saves and blank ids', () => {
@@ -62,10 +64,10 @@ describe('transcript tail cache', () => {
   })
 
   it('self-evicts a corrupt entry instead of returning garbage', () => {
-    window.localStorage.setItem('hermes.transcript-tail.v1:sess-bad', '{not json')
+    window.localStorage.setItem('hermes.transcript-tail.v2:sess-bad', '{not json')
 
     expect(loadTranscriptTail('sess-bad')).toBeNull()
-    expect(window.localStorage.getItem('hermes.transcript-tail.v1:sess-bad')).toBeNull()
+    expect(window.localStorage.getItem('hermes.transcript-tail.v2:sess-bad')).toBeNull()
   })
 
   it('drops a deleted session and wipes everything on a gateway re-home', () => {
@@ -92,6 +94,40 @@ describe('transcript tail cache', () => {
     expect(loadTranscriptTail('sess-54')).not.toBeNull()
   })
 
+  const prefix = 'hermes.transcript-tail.v2:'
+  const indexKey = 'hermes.transcript-tail.v2-index'
+  const totalLimit = 1536 * 1024
+  const footprint = () =>
+    Object.keys(window.localStorage)
+      .filter(key => key.startsWith(prefix) || key === indexKey)
+      .reduce((total, key) => total + key.length + (window.localStorage.getItem(key)?.length ?? 0), 0)
+
+  it('evicts old tails by total stored size before reaching the entry count cap', () => {
+    const unrelated = 'hermes.desktop.preparedSubmissions.v2:example'
+    window.localStorage.setItem(unrelated, 'keep')
+    for (let i = 0; i < 8; i += 1) {
+      saveTranscriptTail(`budget-${i}`, [msg(`tail-${i}`, 250_000)], 'work')
+    }
+    expect(footprint()).toBeLessThanOrEqual(totalLimit)
+    expect(loadTranscriptTail('budget-0', 'work')).toBeNull()
+    expect(loadTranscriptTail('budget-1', 'work')).toBeNull()
+    expect(loadTranscriptTail('budget-2', 'work')?.[0].id).toBe('tail-2')
+    expect(loadTranscriptTail('budget-7', 'work')?.[0].id).toBe('tail-7')
+    expect(loadTranscriptTail('budget-7', 'other')).toBeNull()
+    expect(window.localStorage.getItem(unrelated)).toBe('keep')
+  })
+
+  it('charges tails left behind by a failed index write', () => {
+    for (let i = 0; i < 6; i += 1) {
+      saveTranscriptTail(`indexed-${i}`, [msg(`tail-${i}`, 250_000)])
+    }
+    window.localStorage.setItem(prefix + 'orphan', JSON.stringify({ messages: [msg('orphan', 250_000)], savedAt: 1 }))
+    saveTranscriptTail('indexed-2', [msg('newest', 250_000)])
+    expect(footprint()).toBeLessThanOrEqual(totalLimit)
+    expect(loadTranscriptTail('orphan')).toBeNull()
+    expect(loadTranscriptTail('indexed-0')?.[0].id).toBe('tail-0')
+  })
+
   it('repairs a poisoned persisted tail carrying a duplicate toolCallId (#87857)', () => {
     // A tail written by an older build can hold one message with two tool-call
     // parts sharing an id. This path paints DIRECTLY into the view and the same
@@ -110,7 +146,7 @@ describe('transcript tail cache', () => {
       savedAt: Date.now()
     }
 
-    window.localStorage.setItem('hermes.transcript-tail.v1:sess-poisoned', JSON.stringify(poisoned))
+    window.localStorage.setItem('hermes.transcript-tail.v2:sess-poisoned', JSON.stringify(poisoned))
 
     const loaded = loadTranscriptTail('sess-poisoned')
 
@@ -123,5 +159,89 @@ describe('transcript tail cache', () => {
     expect(ids).toHaveLength(2)
     expect(new Set(ids).size).toBe(2)
     expect(ids[0]).toBe('call-b')
+  })
+
+  // ── Profile scoping (#94828) ─────────────────────────────────────────────
+  // Stored session ids are only unique WITHIN a profile's state.db, and
+  // localStorage survives profile switches in the same window. An unscoped
+  // key lets profile A's tail be painted against profile B's backend — the
+  // view then retries a session id that does not exist there ("session not
+  // found") on every wake. The durable cache must carry the same
+  // {connectionId, profile} scope as its in-memory twin (transcript-tail.ts).
+  describe('profile scoping (#94828)', () => {
+    it('never returns a tail cached under another profile', () => {
+      saveTranscriptTail('sess-x', [msg('a')], { profile: 'ai-energy' })
+
+      expect(loadTranscriptTail('sess-x', { profile: 'ai-energy' })).toHaveLength(1)
+      expect(loadTranscriptTail('sess-x', { profile: 'default' })).toBeNull()
+      expect(loadTranscriptTail('sess-x')).toBeNull()
+    })
+
+    it('keeps same-id tails on different connections distinct', () => {
+      saveTranscriptTail('sess-y', [msg('local-row')], { connectionId: 'local', profile: 'default' })
+      saveTranscriptTail('sess-y', [msg('remote-row')], { connectionId: 'conn:mimir', profile: 'default' })
+
+      expect(loadTranscriptTail('sess-y', { connectionId: 'local', profile: 'default' })?.[0].id).toBe('local-row')
+      expect(loadTranscriptTail('sess-y', { connectionId: 'conn:mimir', profile: 'default' })?.[0].id).toBe(
+        'remote-row'
+      )
+    })
+
+    it('accepts a plain-profile string scope like the in-memory twin', () => {
+      saveTranscriptTail('sess-s', [msg('s')], 'rwa-africa')
+
+      expect(loadTranscriptTail('sess-s', 'rwa-africa')).toHaveLength(1)
+      expect(loadTranscriptTail('sess-s', 'other')).toBeNull()
+    })
+
+    it('drops only the scoped entry when a scope is given', () => {
+      saveTranscriptTail('sess-d', [msg('p1-row')], { profile: 'p1' })
+      saveTranscriptTail('sess-d', [msg('p2-row')], { profile: 'p2' })
+
+      dropTranscriptTail('sess-d', { profile: 'p1' })
+
+      expect(loadTranscriptTail('sess-d', { profile: 'p1' })).toBeNull()
+      expect(loadTranscriptTail('sess-d', { profile: 'p2' })).not.toBeNull()
+    })
+
+    it('delete-path everywhere-drop clears every scope of the id even when scopes drifted', () => {
+      // Save under a routed scope (connectionId present); the delete path
+      // derives its scope from the removed row, which may lack the tag —
+      // the everywhere-drop must still clear the entry (#94914 defect 1).
+      saveTranscriptTail('sess-gone', [msg('routed-row')], { connectionId: 'homelab', profile: 'ops' })
+      saveTranscriptTail('sess-gone', [msg('local-row')], { profile: 'ops' })
+      saveTranscriptTail('sess-kept', [msg('other-row')], { profile: 'ops' })
+
+      dropTranscriptTailEverywhere('sess-gone')
+
+      expect(loadTranscriptTail('sess-gone', { connectionId: 'homelab', profile: 'ops' })).toBeNull()
+      expect(loadTranscriptTail('sess-gone', { profile: 'ops' })).toBeNull()
+      expect(loadTranscriptTail('sess-kept', { profile: 'ops' })).not.toBeNull()
+    })
+
+    it('purges pre-scoping v1 entries so a stale tail can never paint again', async () => {
+      const stale = {
+        messages: [{ id: 'old', parts: [{ text: 'x', type: 'text' }], role: 'assistant' }],
+        savedAt: Date.now()
+      }
+
+      window.localStorage.setItem('hermes.transcript-tail.v1:sess-legacy', JSON.stringify(stale))
+      window.localStorage.setItem('hermes.transcript-tail.v1-index', JSON.stringify(['sess-legacy']))
+
+      // Fresh module instance: the sweep runs once per window, and earlier
+      // tests in this file have already touched storage.
+      vi.resetModules()
+
+      try {
+        const fresh = await import('./transcript-tail-cache')
+
+        expect(fresh.loadTranscriptTail('sess-legacy')).toBeNull()
+        expect(fresh.loadTranscriptTail('sess-legacy', { profile: 'ai-energy' })).toBeNull()
+        expect(window.localStorage.getItem('hermes.transcript-tail.v1:sess-legacy')).toBeNull()
+        expect(window.localStorage.getItem('hermes.transcript-tail.v1-index')).toBeNull()
+      } finally {
+        vi.resetModules()
+      }
+    })
   })
 })

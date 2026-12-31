@@ -1,10 +1,13 @@
 /**
- * Workspace scoping for contributions.
- *
- * Pure presentation-ownership helpers: which workspace surface (sessions vs
- * bots) a contribution belongs to, and — within the bots surface — which exact
- * bot it belongs to. Owner keys are opaque exact strings supplied by callers;
+ * Which workspace surface the window is looking at — sessions, or one exact
+ * bot inside Bot Mode. Owner keys are opaque exact strings supplied by callers;
  * this module never parses profile names or infers connections.
+ *
+ * This is a SIGNAL, not a filter: consumers adapt to it — the `+` routes a new
+ * session at the selected bot's profile — but nothing here decides whether a
+ * pane renders. Scoping panes by workspace is how the main zone came to vanish
+ * when Bot Mode's last chat closed; bot chats are ordinary tabs in the main
+ * strip, beside session tabs.
  *
  * No persistence here by design: the remembered active-pane map is window-local
  * memory so a switch away and back can restore where the user was, without any
@@ -12,6 +15,8 @@
  */
 
 import { atom, batch } from 'nanostores'
+
+import { Codecs, persistentAtom } from '@/lib/persisted'
 
 import type { WorkspaceMode } from '../../contrib/types'
 
@@ -33,13 +38,132 @@ export interface WorkspaceSessionRoute {
   targetProfile?: string
 }
 
-/** What the shared `+` / session.newTab command means in this workspace. */
+/** Where the shared `+` / session.newTab command should aim in this workspace.
+ *  `blocked` states why this owner has no route of its own (a group chat, an
+ *  orphaned roster row) — it never disables the `+`, which falls back to an
+ *  ordinary session: bot chats and session tabs share the one main strip. */
 export type WorkspaceNewSessionTarget =
   { kind: 'blocked'; message: string } | { kind: 'route'; route: WorkspaceSessionRoute }
 
-/** Sessions uses its established ambient behavior (`null`). Bots publishes an
- *  exact route or a concise reason that a generic session is unavailable. */
+/** Sessions uses its established ambient behavior (`null`). */
 export const $workspaceNewSessionTarget = atom<WorkspaceNewSessionTarget | null>(null)
+
+/** Display name per exact owner key, published by the workspace that owns the
+ *  key (Bot Mode: the roster's display name). Presentation only — never a
+ *  session title, which for a canonical Bot Chat is an identity the backend
+ *  resolves by name and must stay exactly as stored. Remembered, so tabs restored
+ *  at launch carry their owner's name before the roster answers (or when its
+ *  machine is offline and never does). */
+export const $workspaceOwnerLabels = persistentAtom<Readonly<Record<string, string>>>(
+  'hermes.desktop.workspaceOwnerLabels.v1',
+  {},
+  Codecs.stringRecord
+)
+
+export function setWorkspaceOwnerLabel(ownerKey: string, label: string): void {
+  if ($workspaceOwnerLabels.get()[ownerKey] !== label) {
+    $workspaceOwnerLabels.set({ ...$workspaceOwnerLabels.get(), [ownerKey]: label })
+  }
+}
+
+/** Every stored id of each owner's own chat, published and remembered beside its label. */
+export const $workspaceOwnerChats = persistentAtom<Readonly<Record<string, readonly string[]>>>(
+  'hermes.desktop.workspaceOwnerChats.v1',
+  {},
+  Codecs.json(value =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).filter(
+            (entry): entry is [string, string[]] => Array.isArray(entry[1]) && entry[1].every(id => typeof id === 'string')
+          )
+        )
+      : {}
+  )
+)
+
+/** Owners published since launch. The rest are remembered: one that was renamed or
+ *  deleted since gives up its chat to the owner that claims it now. */
+const publishedOwners = new Set<string>()
+
+export function setWorkspaceOwnerChats(ownerKey: string, storedSessionIds: readonly string[]): void {
+  publishedOwners.add(ownerKey)
+  const all = $workspaceOwnerChats.get()
+  const next: Record<string, readonly string[]> = { ...all, [ownerKey]: storedSessionIds }
+
+  for (const [key, ids] of Object.entries(all)) {
+    if (!publishedOwners.has(key) && ids.some(id => storedSessionIds.includes(id))) {
+      delete next[key]
+    }
+  }
+
+  const current = all[ownerKey] ?? []
+  const unchanged =
+    current.length === storedSessionIds.length && current.every((id, index) => id === storedSessionIds[index])
+
+  if (!unchanged || Object.keys(next).length < Object.keys(all).length) {
+    $workspaceOwnerChats.set(next)
+  }
+}
+
+/** A renamed owner's remembered name and chats move to its new key; a deleted one's (`to` null) are dropped. */
+export function moveWorkspaceOwner(from: string, to: null | string): void {
+  const move = <T>(all: Readonly<Record<string, T>>): Readonly<Record<string, T>> => {
+    const { [from]: moved, ...rest } = all
+
+    return moved === undefined ? all : to && !(to in rest) ? { ...rest, [to]: moved } : rest
+  }
+
+  publishedOwners.delete(from)
+  $workspaceOwnerLabels.set(move($workspaceOwnerLabels.get()))
+  $workspaceOwnerChats.set(move($workspaceOwnerChats.get()))
+}
+
+/** The owner whose own chat this stored id is. Two machines can hold the same id, so a tab that knows
+ *  its owner answers for that owner only, and one that does not (restored at boot) needs a sole claim. */
+function ownerOfChat(storedSessionId: string, ownerKey: string | undefined): string | null {
+  const chats = $workspaceOwnerChats.get()
+
+  const owners = (ownerKey ? [ownerKey] : Object.keys(chats)).filter(key => chats[key]?.includes(storedSessionId))
+
+  return owners.length === 1 ? owners[0] : null
+}
+
+/** The caption a workspace-owned tab shows: its owner's label when the chat is
+ *  the owner's own one, whatever title its row carries (a reset or an older
+ *  compaction leaves the canonical name on another row), or while the stored
+ *  row still carries only the placeholder its opener registered — every bot's
+ *  canonical chat is stored under the same name, so the tab reads the bot's
+ *  (#99152). Any other title (a `+` side thread, a Sessions tab) is untouched. */
+export function workspaceOwnerTitle(
+  title: string,
+  scope: { workspaceMode?: WorkspaceMode; workspaceOwnerKey?: string; workspaceTabTitle?: string } | undefined,
+  storedSessionId?: null | string
+): string {
+  const scopeOwner = scope?.workspaceMode === 'bots' ? scope.workspaceOwnerKey : undefined
+  const chatOwner = storedSessionId ? ownerOfChat(storedSessionId, scopeOwner) : null
+
+  if (chatOwner) {
+    return $workspaceOwnerLabels.get()[chatOwner] ?? title
+  }
+
+  if (scope?.workspaceMode !== 'bots' || !scope.workspaceOwnerKey || title !== scope.workspaceTabTitle) {
+    return title
+  }
+
+  return $workspaceOwnerLabels.get()[scope.workspaceOwnerKey] ?? title
+}
+
+/** May the user rename this session? A canonical Bot Chat's exact title is its
+ *  identity — Bot Mode re-resolves it by name on every open and the backend's
+ *  #95397 guard refuses a user rename — so surfaces that show one must not
+ *  offer the verb (the write can never reach the caption it names). Only a bot
+ *  workspace's OWN canonical tab is non-renameable; a plain session that merely
+ *  happens to be open in Bot Mode keeps the verb. */
+export function workspaceSessionRenameable(
+  scope: { workspaceMode?: WorkspaceMode; workspaceTabTitle?: string } | undefined
+): boolean {
+  return !(scope?.workspaceMode === 'bots' && scope.workspaceTabTitle)
+}
 
 /** One key for window-local active-pane memory. Owner keys stay opaque. */
 export function workspaceScopeKey(mode: WorkspaceMode, ownerKey: string | null): string {
@@ -71,9 +195,9 @@ function sameNewSessionTarget(a: WorkspaceNewSessionTarget | null, b: WorkspaceN
   return false
 }
 
-/** Publish one coherent presentation and creation scope without an
- *  intermediate mixed frame. Sessions always retains its existing ambient
- *  new-session behavior; alternate workspaces must state their intent. */
+/** Publish one coherent surface and creation scope without an intermediate
+ *  mixed frame. Sessions always retains its existing ambient new-session
+ *  behavior; alternate workspaces must state their intent. */
 export function setWorkspaceScope(
   mode: WorkspaceMode,
   ownerKey: string | null = null,
@@ -97,78 +221,6 @@ export function setWorkspaceScope(
   })
 
   return true
-}
-
-/**
- * The slice of {@link Contribution} metadata that scopes it to a workspace.
- * A contribution with neither field set is global: it participates in every
- * workspace, preserving pre-existing behavior.
- */
-export interface WorkspaceScope {
-  /** Surface this contribution belongs to. Omit for global visibility. */
-  workspaceMode?: WorkspaceMode
-  /** Exact opaque owner key within the `'bots'` surface. Ignored otherwise. */
-  workspaceOwnerKey?: string
-}
-
-/**
- * Whether a contribution participates in the given workspace.
- *
- * - Unscoped/global (no `workspaceMode`) => always participates.
- * - Scoped with a mode mismatch => does not participate.
- * - Sessions match => participates.
- * - Bots match => participates only when the owner key is non-empty and equals
- *   the current owner key (exact string equality).
- *
- * Defaults reflect the un-switched window state when omitted.
- */
-export function contributesToWorkspace(
-  scope: WorkspaceScope | undefined,
-  mode: WorkspaceMode = $workspaceMode.get(),
-  ownerKey: string | null = $workspaceOwnerKey.get()
-): boolean {
-  const { workspaceMode, workspaceOwnerKey } = scope ?? {}
-
-  if (workspaceMode == null) {
-    return true
-  }
-
-  if (workspaceMode !== mode) {
-    return false
-  }
-
-  if (workspaceMode === 'sessions') {
-    return true
-  }
-
-  return Boolean(workspaceOwnerKey) && workspaceOwnerKey === ownerKey
-}
-
-/**
- * Filter contributions down to those participating in the given workspace,
- * preserving input order.
- *
- * Preserves reference identity on a no-op (every contribution participates),
- * so callers can hand the result straight to React without a wasted re-render.
- */
-export function filterContributionsForWorkspace<T extends WorkspaceScope>(
-  contributions: readonly T[],
-  mode: WorkspaceMode,
-  ownerKey: string | null
-): readonly T[] {
-  let filtered: T[] | null = null
-
-  for (let i = 0; i < contributions.length; i += 1) {
-    if (contributesToWorkspace(contributions[i], mode, ownerKey)) {
-      filtered?.push(contributions[i])
-
-      continue
-    }
-
-    filtered ??= contributions.slice(0, i)
-  }
-
-  return filtered ?? contributions
 }
 
 /**
@@ -208,6 +260,15 @@ export function forgetRememberedPane(paneId: string): void {
   for (const [ownerKey, rememberedPaneId] of rememberedActivePanes) {
     if (rememberedPaneId === paneId) {
       rememberedActivePanes.delete(ownerKey)
+    }
+  }
+}
+
+/** A remembered pane whose id changed is still the pane its owners come back to. */
+export function replaceRememberedPane(from: string, to: string): void {
+  for (const [ownerKey, paneId] of rememberedActivePanes) {
+    if (paneId === from) {
+      rememberedActivePanes.set(ownerKey, to)
     }
   }
 }

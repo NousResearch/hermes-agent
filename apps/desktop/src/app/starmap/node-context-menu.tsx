@@ -1,10 +1,18 @@
 import { useRef, useState } from 'react'
 
 import { ArchiveSkillConfirmDialog, fireOptimistic } from '@/app/learning/archive-skill-confirm-dialog'
-import { CodeEditor } from '@/components/chat/code-editor'
+import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
+import { useDiscardQuestion } from '@/components/chat/discard-changes'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { deleteLearningNode, editLearningNode, getLearningNode } from '@/hermes'
 import { notifyError } from '@/store/notifications'
 import { evictStarmapNode, loadStarmapGraph } from '@/store/starmap'
@@ -29,6 +37,7 @@ interface EditState {
   content: string
   id: string
   label: string
+  original: string
 }
 
 /** Right-click actions for a star-map node: edit (modal) or delete (confirm). */
@@ -53,6 +62,16 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
     setError(null)
   })
 
+  const editorApi = useRef<CodeEditorApi | null>(null)
+
+  const { question, requestClose } = useDiscardQuestion({
+    active: editing !== null,
+    editorApi,
+    isDirty: () => editing !== null && editing.content !== editing.original,
+    label: editing?.label ?? '',
+    onDiscard: () => setEditing(null)
+  })
+
   const noun = target?.kind === 'memory' ? 'memory' : 'skill'
 
   const openEdit = async () => {
@@ -71,7 +90,7 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
         return
       }
 
-      setEditing({ content: detail.content, id: target.id, label: target.label })
+      setEditing({ content: detail.content, id: target.id, label: target.label, original: detail.content })
       onClose()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -109,39 +128,46 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
   return (
     <>
       {menuOpen ? (
-        <>
-          <div className="fixed inset-0 z-50" onClick={onClose} onContextMenu={e => e.preventDefault()} />
-          {/* Styled to DropdownMenuContent/Item scale (rounded-lg card, p-1,
-              text-xs rows) — the hand-rolled fixed positioning stays because
-              the target is a canvas point, not a DOM anchor. */}
-          <div
-            className="fixed z-50 min-w-36 rounded-lg border border-(--ui-stroke-secondary) bg-[color-mix(in_srgb,var(--ui-bg-elevated)_96%,transparent)] p-1 shadow-md backdrop-blur-md"
-            style={{ left: target.x, top: target.y }}
-          >
-            <div className="truncate px-2 py-1 text-[0.68rem] text-muted-foreground">{target.label}</div>
-            <button
-              className="block w-full cursor-pointer rounded-md px-2 py-1 text-left text-xs hover:bg-(--ui-control-active-background) hover:text-foreground disabled:opacity-50"
+        <DropdownMenu onOpenChange={open => !open && onClose()} open>
+          <DropdownMenuTrigger asChild>
+            {/* A zero-size anchor at the canvas click point, as AppContextMenu
+                does: Radix positions against it like a real trigger and flips or
+                shifts the menu back inside the viewport near the window edges,
+                so the destructive row can never be clipped off-window. */}
+            <span
+              aria-hidden
+              style={{
+                left: `calc(${target.x}px / var(--browser-ui-scale, 1))`,
+                position: 'fixed',
+                top: `calc(${target.y}px / var(--browser-ui-scale, 1))`
+              }}
+            />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" onCloseAutoFocus={e => e.preventDefault()} side="bottom">
+            <DropdownMenuLabel className="truncate text-[0.68rem] font-normal text-muted-foreground">
+              {target.label}
+            </DropdownMenuLabel>
+            <DropdownMenuItem
               disabled={loading}
-              onClick={() => void openEdit()}
-              type="button"
+              onSelect={e => {
+                // Keep the menu up while the node content loads; openEdit closes it.
+                e.preventDefault()
+                void openEdit()
+              }}
             >
               Edit {noun}…
-            </button>
-            <button
-              className="block w-full cursor-pointer rounded-md px-2 py-1 text-left text-xs text-destructive hover:bg-destructive/10"
-              onClick={() => {
-                setDeleting({ id: target.id, kind: target.kind, label: target.label })
-                onClose()
-              }}
-              type="button"
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => setDeleting({ id: target.id, kind: target.kind, label: target.label })}
+              variant="destructive"
             >
               {target.kind === 'skill' ? 'Archive skill' : 'Delete memory'}
-            </button>
-          </div>
-        </>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       ) : null}
 
-      <Dialog onOpenChange={value => !value && !saving && setEditing(null)} open={Boolean(editing)}>
+      <Dialog onOpenChange={value => !value && !saving && requestClose()} open={Boolean(editing)}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>Edit {editing?.label}</DialogTitle>
@@ -149,11 +175,12 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
           <div className="h-80">
             {editing && (
               <CodeEditor
+                apiRef={editorApi}
                 filePath={noun === 'skill' ? 'SKILL.md' : 'memory.md'}
                 framed
                 initialValue={editing.content}
                 key={editing.id}
-                onCancel={() => !saving && setEditing(null)}
+                onCancel={() => !saving && requestClose()}
                 onChange={content => setEditing(prev => (prev ? { ...prev, content } : prev))}
                 onSave={() => void save()}
               />
@@ -161,13 +188,14 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
           </div>
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
           <DialogFooter>
-            <Button disabled={saving} onClick={() => setEditing(null)} type="button" variant="ghost">
+            <Button disabled={saving} onClick={requestClose} type="button" variant="ghost">
               Cancel
             </Button>
             <Button disabled={saving} onClick={() => void save()}>
               {saving ? 'Saving…' : 'Save'}
             </Button>
           </DialogFooter>
+          {question}
         </DialogContent>
       </Dialog>
 

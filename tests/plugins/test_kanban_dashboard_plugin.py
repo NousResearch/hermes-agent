@@ -1417,3 +1417,51 @@ def test_ws_events_for_archived_board_does_not_recreate_it(tmp_path, monkeypatch
         "/api/plugins/kanban/events?token=secret-xyz&board=alive"
     ) as ws:
         assert ws is not None
+
+
+# ---------------------------------------------------------------------------
+# Triage tasks without a gateway dispatcher (regression for #90277)
+# ---------------------------------------------------------------------------
+
+def test_triage_without_gateway_warns_on_create_and_nudge(client):
+    """Regression for #90277: only the gateway dispatcher auto-decomposes triage tasks, so with
+    no gateway both creating a triage card and pressing "Nudge dispatcher" must say why the card
+    will not move instead of silently doing nothing."""
+    created = client.post("/api/plugins/kanban/tasks", json={"title": "idea", "triage": True}).json()
+    assert created["task"]["status"] == "triage"
+    assert "triage" in created.get("warning", "")
+
+    nudge = client.post("/api/plugins/kanban/dispatch")
+    assert nudge.status_code == 200, nudge.text
+    assert "triage" in nudge.json().get("warning", "")
+
+
+def test_nudge_does_not_warn_when_triage_is_manual(client, kanban_home):
+    """With ``kanban.auto_decompose`` off, triage waits for a human by design: no warning."""
+    (kanban_home / "config.yaml").write_text("kanban:\n  auto_decompose: false\n", encoding="utf-8")
+    client.post("/api/plugins/kanban/tasks", json={"title": "idea", "triage": True})
+
+    nudge = client.post("/api/plugins/kanban/dispatch")
+    assert nudge.status_code == 200, nudge.text
+    assert "warning" not in nudge.json()
+
+
+def test_dispatch_warnings_after_board_refresh(client):
+    """Drive the shipped page callbacks with the real create response, not bundle text checks."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    payload = {"title": "Sample", "triage": True}
+    created = client.post("/api/plugins/kanban/tasks", json=payload)
+    assert created.status_code == 200, created.text
+    result = created.json()
+    assert result["warning"] and result["task"]["status"] == "triage"
+    board = client.get("/api/plugins/kanban/board").json()
+    assert any(t["id"] == result["task"]["id"] for col in board["columns"] for t in col["tasks"])
+    bundle = Path(__file__).resolve().parents[2] / "plugins/kanban/dashboard/dist/index.js"
+    probe = Path(__file__).parent / "fixtures" / "kanban_dispatch_warning_probe.js"
+    run = subprocess.run(
+        [node, str(probe), str(bundle)], input=json.dumps({"payload": payload, "created": result, "board": board}),
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr

@@ -623,10 +623,15 @@ def execute(frame, channel, controls_in=None):
             def send_clarify_context(text, *, already_streamed=False):
                 if not text or already_streamed:
                     return
-                streamed = (getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
-                if streamed and text.startswith(streamed):
-                    text = text[len(streamed):]
-                elif streamed or getattr(agent, "_stream_needs_break", False):
+                from agent.stream_delivery import strip_shown_block_prefix
+
+                streamed = (getattr(agent, "_current_streamed_assistant_text", "") or "").strip("\r\n")
+                if streamed.strip():
+                    remaining = strip_shown_block_prefix(text, [streamed])
+                    if not remaining.strip():
+                        return
+                    text = "\n\n" + remaining
+                elif getattr(agent, "_stream_needs_break", False):
                     text = "\n\n" + text
                 if text:
                     channel.send("delta", text=text)

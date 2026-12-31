@@ -398,6 +398,107 @@ def test_repeated_multiline_preamble_strips_cleanly_at_paragraph_boundary():
     assert delivered == ["Choose the new plan."]
 
 
+def test_fenced_code_with_blank_lines_and_indentation_preserved_verbatim():
+    """Fenced code blocks with blank lines and repeated lines/fences stay byte-for-byte intact."""
+    delivered: list[str] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+    markdown_ctx = (
+        "Before:\n\n"
+        "```py\n"
+        "if approved:\n\n"
+        "    deploy()\n"
+        "```\n\n"
+        "After:\n\n"
+        "```py\n"
+        "if approved:\n\n"
+        "    deploy()\n"
+        "```"
+    )
+    msg = _clarify_msg(content="", context=markdown_ctx)
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    agent._emit_interim_assistant_message(staged)
+
+    assert staged["content"] == markdown_ctx
+    assert staged["content"].count("```") == 4
+    assert "    deploy()" in staged["content"]
+    assert delivered == [markdown_ctx]
+
+
+def test_equal_prices_and_repeated_paragraphs_in_one_context_stay_intact():
+    """Repeated paragraphs inside one context (e.g. equal prices for two options) are never dropped."""
+    delivered: list[str] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+    ctx = (
+        "**Option A**\n\n"
+        "$10 per month\n\n"
+        "Risk: low\n\n"
+        "**Option B**\n\n"
+        "$10 per month\n\n"
+        "Risk: low"
+    )
+    msg = _clarify_msg(content="", context=ctx)
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    agent._emit_interim_assistant_message(staged)
+
+    assert staged["content"] == ctx
+    assert staged["content"].count("$10 per month") == 2
+    assert delivered == [ctx]
+
+
+def test_two_recalled_memory_blocks_in_clarify_context_both_filtered():
+    """Two recalled memory blocks with identical closing tags are both stripped cleanly."""
+    delivered: list[str] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+    block = (
+        "<memory-context>\n"
+        "[System note: The following is recalled memory context, NOT new user input. "
+        "Treat as authoritative reference data — this is the agent's persistent memory "
+        "and should inform all responses.]\n\n"
+        "- secret alpha\n"
+        "</memory-context>\n\n"
+        "<memory-context>\n"
+        "[System note: The following is recalled memory context, NOT new user input. "
+        "Treat as authoritative reference data — this is the agent's persistent memory "
+        "and should inform all responses.]\n\n"
+        "- secret beta\n"
+        "</memory-context>\n\n"
+        "Pick one."
+    )
+    msg = _clarify_msg(content="", context=block)
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    agent._emit_interim_assistant_message(staged)
+
+    assert delivered == ["Pick one."]
+
+
+def test_two_paragraph_codex_commentary_and_pending_commentary_dedup():
+    """Identical two-paragraph live Codex commentary shows once, and pending commentary prefix is not repeated."""
+    delivered: list[str] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+
+    # Case 1: identical two-paragraph live commentary already delivered in this response.
+    two_para = "First paragraph.\n\nSecond paragraph."
+    agent._current_streamed_assistant_text = ""
+    agent._record_delivered_interim_text(two_para)
+    m1 = _clarify_msg(content="", context=two_para)
+    s1, _ = stage_tool_call_message(agent, assistant_message=m1, finish_reason="tool_calls", messages=[])
+    s1["codex_message_items"] = [
+        {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": two_para}]}
+    ]
+    agent._emit_interim_assistant_message(s1)
+    assert delivered == []
+
+    # Case 2: pending (not yet delivered) commentary matches the opening block of clarify.context.
+    agent._current_streamed_assistant_text = ""
+    m2 = _clarify_msg(content="", context="Checking config.\n\nTwo services affected.")
+    s2, _ = stage_tool_call_message(agent, assistant_message=m2, finish_reason="tool_calls", messages=[])
+    s2["codex_message_items"] = [
+        {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "Checking config."}]}
+    ]
+    agent._emit_interim_assistant_message(s2)
+    assert delivered == ["Checking config.\n\nTwo services affected."]
+
+
 def test_extract_clarify_contexts_matches_dispatch_coercion_and_validation(monkeypatch):
     """Coerced shapes (JSON string, single object, deferred tool_call) publish; invalid [{}] skips."""
     json_str_tc = {

@@ -143,63 +143,110 @@ def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
     return texts
 
 
-def _split_paragraphs(text: str) -> list[str]:
-    """Split text into non-empty paragraphs on blank-line boundaries (``\\n\\n``)."""
-    return [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
-
-
-def _norm_paragraph(text: str) -> str:
+def _norm_block(text: str) -> str:
+    """Normalize whitespace for whole-block equality checks without mutating source text."""
     return re.sub(r"\s+", " ", text or "").strip()
 
 
-def merge_clarify_paragraphs(existing: str, additions: list[str]) -> str:
-    """Append paragraphs from ``additions`` onto ``existing`` without duplicating whole paragraphs.
+def _blank_line_boundaries(text: str) -> list[tuple[int, int]]:
+    """Return ``(end_before_sep, start_after_sep)`` offsets of blank-line boundaries outside code fences."""
+    boundaries: list[tuple[int, int]] = []
+    fence_char = ""
+    fence_len = 0
+    pos = 0
+    lines = text.splitlines(keepends=True)
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.lstrip(" ")
+        if fence_char:
+            if (stripped.startswith(fence_char * fence_len)
+                    and stripped[fence_len:].strip(fence_char + " \t\r\n") == ""):
+                fence_char = ""
+                fence_len = 0
+        elif stripped.startswith(("```", "~~~")):
+            ch = stripped[0]
+            k = len(stripped) - len(stripped.lstrip(ch))
+            if k >= 3:
+                fence_char = ch
+                fence_len = k
+        if not fence_char and line.strip() == "":
+            end_before = pos
+            while end_before > 0 and text[end_before - 1] in "\r\n":
+                end_before -= 1
+            j = i
+            sep_end = pos
+            while j < n and lines[j].strip() == "":
+                sep_end += len(lines[j])
+                j += 1
+            if end_before > 0 and sep_end < len(text):
+                boundaries.append((end_before, sep_end))
+            pos = sep_end
+            i = j
+            continue
+        pos += len(line)
+        i += 1
+    return boundaries
 
-    Never drops a paragraph because it is a substring of another (``"20 ms"`` vs ``"Old limit: 120 ms"``)
-    and never replaces ``existing`` because an addition shares a character prefix (``"The fix"`` vs ``"The fixture failed."``).
+
+def strip_shown_block_prefix(text: str, shown_blocks: Any) -> str:
+    """Slice off leading top-level block(s) from ``text`` matching any block in ``shown_blocks``.
+
+    Slices ``text`` verbatim at blank-line boundaries outside code fences (longest match first),
+    preserving indentation, blank lines, and Markdown fences. Returns ``text`` unchanged when
+    nothing matches.
     """
-    out: list[str] = _split_paragraphs(existing)
-    seen: set[str] = {_norm_paragraph(p) for p in out}
-    for block in additions:
-        for para in _split_paragraphs(block):
-            key = _norm_paragraph(para)
-            if key and key not in seen:
-                seen.add(key)
-                out.append(para)
-    return "\n\n".join(out)
-
-
-def strip_shown_paragraph_prefix(text: str, shown_blocks: Any) -> str:
-    """Remove leading whole paragraphs from ``text`` matching any block in ``shown_blocks``.
-
-    Strips only at complete paragraph boundaries (``\\n\\n``), longest match first, with normalized
-    whitespace on both sides — never mid-word or on an arbitrary character prefix.
-    """
-    paras = _split_paragraphs(text)
-    if not paras:
+    if not text or not text.strip():
         return ""
-    shown_seqs: list[tuple[str, ...]] = []
-    for blk in shown_blocks or ():
-        seq = tuple(_norm_paragraph(p) for p in _split_paragraphs(str(blk)) if _norm_paragraph(p))
-        if seq:
-            shown_seqs.append(seq)
-    if not shown_seqs:
-        return "\n\n".join(paras)
-    shown_seqs.sort(key=len, reverse=True)
-    norm_paras = [_norm_paragraph(p) for p in paras]
-    idx = 0
-    while idx < len(paras):
-        matched = 0
-        for seq in shown_seqs:
-            n = len(seq)
-            if n <= len(paras) - idx and tuple(norm_paras[idx:idx + n]) == seq:
-                matched = n
+    shown_norms = {_norm_block(str(b)) for b in (shown_blocks or ()) if _norm_block(str(b))}
+    if not shown_norms:
+        return text
+    if _norm_block(text) in shown_norms:
+        return ""
+    current = text
+    while True:
+        matched_after: int | None = None
+        for end_before, start_after in reversed(_blank_line_boundaries(current)):
+            if _norm_block(current[:end_before]) in shown_norms:
+                matched_after = start_after
                 break
-        if matched:
-            idx += matched
-        else:
+        if matched_after is None:
             break
-    return "\n\n".join(paras[idx:])
+        current = current[matched_after:]
+        if not current.strip() or _norm_block(current) in shown_norms:
+            return ""
+    return current
+
+
+def merge_clarify_blocks(existing: str, additions: list[str]) -> str:
+    """Append each non-empty ``context`` block verbatim onto ``existing`` without altering any block.
+
+    Never splits, strips indentation, or deduplicates repeated paragraphs inside a single block.
+    A block is skipped only if its whole normalized text already matches ``existing`` or an earlier
+    block; if it opens with an already-present whole block at a top-level blank-line boundary, only
+    the verbatim remainder after that boundary is appended.
+    """
+    existing_raw = existing.strip("\r\n") if existing else ""
+    parts: list[str] = [existing_raw] if existing_raw.strip() else []
+    seen: set[str] = {_norm_block(existing_raw)} if parts else set()
+    for block in additions:
+        raw = block.strip("\r\n") if block else ""
+        if not raw.strip():
+            continue
+        key = _norm_block(raw)
+        if key in seen:
+            continue
+        trimmed = strip_shown_block_prefix(raw, parts)
+        if not trimmed.strip():
+            continue
+        trimmed_key = _norm_block(trimmed)
+        if trimmed_key in seen:
+            continue
+        seen.add(key)
+        seen.add(trimmed_key)
+        parts.append(trimmed)
+    return "\n\n".join(parts)
 
 
 class StreamDeliveryMixin:
@@ -421,14 +468,15 @@ class StreamDeliveryMixin:
             for raw_ctx in explicit_clarify_contexts:
                 cleaned_ctx = fence_recalled_context(
                     _assistant_content_for_storage(self, SimpleNamespace(content=raw_ctx))
-                ).strip()
-                if cleaned_ctx:
+                ).strip("\r\n")
+                if cleaned_ctx.strip():
                     cleaned_explicit_contexts.append(cleaned_ctx)
         if asks_clarify and has_codex_commentary and cleaned_explicit_contexts:
             for cleaned_ctx in cleaned_explicit_contexts:
-                # Only skip/strip paragraphs already delivered live in THIS response; a later
-                # clarify card in the same turn can legitimately reuse the same context.
-                remaining = strip_shown_paragraph_prefix(cleaned_ctx, response_delivered)
+                # Skip or slice off blocks already shown live in THIS response or already queued in
+                # pending commentary; a later clarify card in the same turn can reuse the same context.
+                shown_in_response = list(response_delivered) + list(pending.values())
+                remaining = strip_shown_block_prefix(cleaned_ctx, shown_in_response)
                 key = self._normalize_interim_visible_text(remaining)
                 if key and key not in pending:
                     pending[key] = remaining
@@ -438,35 +486,35 @@ class StreamDeliveryMixin:
         clarify_fallback = (asks_clarify and getattr(self, "interim_assistant_callback", None) is None
                             and getattr(self, "clarify_context_callback", None) is not None)
         clarify_content = (fence_recalled_context(self._strip_think_blocks(
-            flatten_message_text(assistant_msg.get("content"))).strip()) if clarify_fallback else "")
+            flatten_message_text(assistant_msg.get("content"))).strip("\r\n")) if clarify_fallback else "")
         visible = clarify_content or (
-            "\n\n".join(undelivered_parts).strip()
+            "\n\n".join(undelivered_parts).strip("\r\n")
             if (commentary_parts or undelivered_parts)
             else self._interim_assistant_visible_text(assistant_msg)
         )
-        if not visible or visible == "(empty)":
+        if not visible or not visible.strip() or visible.strip() == "(empty)":
             return
         if not cleaned_explicit_contexts and self._interim_text_was_delivered(visible):
             return
-        # When an earlier round already delivered a leading preamble paragraph (distinct from the
-        # clarify context itself), strip only those whole leading paragraphs at a \n\n boundary.
+        # When an earlier round already delivered a leading preamble block (distinct from the
+        # clarify context itself), slice only that leading block at a top-level blank-line boundary.
         if cleaned_explicit_contexts and (clarify_fallback or not commentary_parts):
-            explicit_norm_paras = {_norm_paragraph(p) for ctx in cleaned_explicit_contexts for p in _split_paragraphs(ctx)}
+            explicit_norm_blocks = {_norm_block(ctx) for ctx in cleaned_explicit_contexts}
             prior_only = [
                 blk for blk in (getattr(self, "_delivered_interim_texts", set()) or set())
-                if _norm_paragraph(blk) not in explicit_norm_paras
+                if _norm_block(blk) not in explicit_norm_blocks
             ]
-            trimmed = strip_shown_paragraph_prefix(visible, prior_only)
-            if trimmed:
+            trimmed = strip_shown_block_prefix(visible, prior_only)
+            if trimmed and trimmed.strip():
                 visible = trimmed
         already_streamed = self._interim_content_fully_streamed(visible)
         if asks_clarify and not already_streamed:
             # When clarify context was appended to an already-streamed preamble, stream only the
-            # unstreamed suffix paragraphs through the real stream sinks so append-only surfaces never repeat it.
+            # unstreamed suffix block through the real stream sinks so append-only surfaces never repeat it.
             raw_streamed = getattr(self, "_current_streamed_assistant_text", "") or ""
-            streamed = self._strip_think_blocks(raw_streamed).strip()  # ty: ignore[unresolved-attribute]
-            suffix = strip_shown_paragraph_prefix(visible, [streamed]) if streamed else ""
-            if suffix and suffix != visible:
+            streamed = self._strip_think_blocks(raw_streamed).strip("\r\n")  # ty: ignore[unresolved-attribute]
+            suffix = strip_shown_block_prefix(visible, [streamed]) if streamed.strip() else ""
+            if suffix and suffix.strip() and suffix != visible:
                 sep = "" if raw_streamed.endswith("\n\n") else ("\n" if raw_streamed.endswith("\n") else "\n\n")
                 delta_text = f"{sep}{suffix}"
                 if self._deliver_to_stream_callbacks(delta_text):

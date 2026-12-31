@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from agent import turn_tool_tally
 from agent.message_metadata import append_message
-from agent.stream_delivery import merge_clarify_paragraphs, withhold_held_row
+from agent.stream_delivery import merge_clarify_blocks, withhold_held_row
 from session_rules.turns import coalesce_tool_call_id
 from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
@@ -332,12 +332,12 @@ def stage_tool_call_message(
         valid_tcs = [tc for tc in assistant_message.tool_calls if id(tc) not in excluded_ids]
         raw_contexts = extract_clarify_contexts(valid_tcs)
         if raw_contexts:
-            existing_clean = flatten_message_text(assistant_msg.get("content")).strip()
+            existing_clean = flatten_message_text(assistant_msg.get("content")).strip("\r\n")
             cleaned_contexts = [
                 c for raw_ctx in raw_contexts
                 if (c := _assistant_content_for_storage(agent, SimpleNamespace(content=raw_ctx)))
             ]
-            combined = merge_clarify_paragraphs(existing_clean, cleaned_contexts)
+            combined = merge_clarify_blocks(existing_clean, cleaned_contexts)
             if combined != existing_clean:
                 assistant_msg["content"] = combined
                 withhold_held_row(agent, assistant_msg)

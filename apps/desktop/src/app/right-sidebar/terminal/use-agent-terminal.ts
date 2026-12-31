@@ -82,7 +82,7 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
       fontWeightBold: 'bold',
       letterSpacing: 0,
       lineHeight: 1.12,
-      linkHandler: terminalLinkHandler,
+      linkHandler: terminalLinkHandler(),
       minimumContrastRatio: 4.5,
       scrollback: 1000,
       theme: surfaceTheme()

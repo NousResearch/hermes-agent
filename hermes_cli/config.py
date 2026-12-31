@@ -204,8 +204,7 @@ _EXTRA_ENV_KEYS = frozenset({
     "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME",
     "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET",
     "BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD", "BLUEBUBBLES_HOME_CHANNEL", "BLUEBUBBLES_HOME_CHANNEL_NAME",
-    "IRC_SERVER", "IRC_PORT", "IRC_NICKNAME", "IRC_CHANNEL", "IRC_USE_TLS", "IRC_SERVER_PASSWORD",
-    "IRC_NICKSERV_PASSWORD", "TERMINAL_ENV", "TERMINAL_SSH_KEY", "TERMINAL_SSH_PORT",
+    "TERMINAL_ENV", "TERMINAL_SSH_KEY", "TERMINAL_SSH_PORT",
     # Deprecated (replaced by display.tool_progress) but STILL READ by the gateway as a
     # back-compat fallback. The boolean HERMES_TOOL_PROGRESS variant is unsupported (its only
     # consumer, the v3->4 migration, is below the v12 support floor); doctor flags it as ignored.
@@ -1027,8 +1026,8 @@ def _validate_fallback_model(fb: Any, issues: list[ConfigIssue]) -> None:
                         suffix=" — fallback will be disabled")
 
 
-def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[ConfigIssue]:
-    """Validate config.yaml structure and return detected issues (accepts a pre-loaded dict).
+def validate_config_structure(config: Optional[dict[str, Any]] = None, *, hooks: bool = True) -> list[ConfigIssue]:
+    """Validate config.yaml structure and return detected issues (accepts a pre-loaded dict; ``hooks=False``: not ``hooks:``).
     Catches common YAML mistakes that otherwise surface as confusing runtime errors."""
     if config is None:
         try:
@@ -1039,10 +1038,10 @@ def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[C
 
     from hermes_cli.config_schema import validate_registered_sections
     from hermes_cli.config_value_checks import (
-        _validate_quoted_containers, _validate_timezone, _validate_voice)
+        _validate_hooks, _validate_quoted_containers, _validate_timezone, _validate_voice)
     issues: list[ConfigIssue] = []
-    _validate_voice(config, issues)
-    _validate_timezone(config, issues)
+    for check in (_validate_voice, _validate_timezone, *([_validate_hooks] if hooks else [])):
+        check(config, issues)
     issues.extend(validate_registered_sections(config))
     cp = config.get("custom_providers")
     fb = config.get("fallback_model")

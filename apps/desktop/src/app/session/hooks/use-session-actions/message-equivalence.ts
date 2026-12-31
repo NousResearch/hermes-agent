@@ -38,6 +38,7 @@ const COMPARED_FIELDS = [
   'asyncResultKind',
   'legacyProcessNotice',
   'noticeKind',
+  'processNotice',
   'pluginCard',
   'id',
   'role',

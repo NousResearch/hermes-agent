@@ -12,10 +12,12 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
+from agent.dsml_markup import strip_dsml_markup
 from agent.interrupt_control import note_model_response
 from agent.provider_projection import splice_provider_projection
 from agent.reasoning_carriers import typed_block_reasoning
 from agent.reasoning_promotion import is_signed_thinking_block
+from agent.stream_ending import REASONING_DEADLINE_EXCEEDED
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
@@ -24,8 +26,6 @@ from agent.turn_truncation import (
 )
 
 logger = logging.getLogger("agent.conversation_loop")
-
-from agent.codex_responses_adapter import REASONING_DEADLINE_EXCEEDED
 
 PERSISTENT_DEADLINE_EXPIRED_NOTICE = (
     "⏱️ GPT-6.3 Astra's Persistent reasoning deadline (24h) expired before the model finished this turn. "
@@ -195,7 +195,7 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
     """Relay the model's output to the progress callback: a subagent sends its first line to the
     parent display; a top-level agent with a structured callback gets ``reasoning.available``
     carrying extracted reasoning only — never the visible reply (#132477)."""
-    _think_text = _REASONING_TAG_RE.sub('', (content or "").strip()).strip()
+    _think_text = _REASONING_TAG_RE.sub('', strip_dsml_markup(content or "").strip()).strip()
     first_line = _think_text.split('\n')[0][:80] if _think_text else ""
 
     if getattr(agent, '_delegate_depth', 0) > 0:

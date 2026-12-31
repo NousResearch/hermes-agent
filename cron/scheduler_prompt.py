@@ -359,7 +359,9 @@ _CRON_HINT = (
     "the task now. NEVER create or update a cron job because of "
     "recurring or future-schedule language in the task prompt below; "
     "treat phrasing like \"each Monday\" or \"every day at 9\" as "
-    "context for this run, not as a request to schedule another job.]\n\n"
+    "context for this run, not as a request to schedule another job. "
+    "Report a check that failed or could not be verified instead of answering "
+    "[SILENT], unless the job sets its own rule for failures.]\n\n"
 )
 
 

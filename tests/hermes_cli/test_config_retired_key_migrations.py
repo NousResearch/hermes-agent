@@ -158,6 +158,7 @@ _NOT_TRIGGERED_HERE = {
     57: "matches delegation.max_iterations 250; v36's trigger is 50",
     61: "matches voice.gpt_live.model gpt-live-1.1; v59's trigger is gpt-live-1",
     66: "records homes that ran a Labs platform leaving core",
+    68: "as 66, for IRC",
 }
 
 

@@ -9,7 +9,7 @@
  * desktop's selection never flips the server-wide current-board pointer.
  *
  * Every query key and the persisted board selection are scoped by the ACTIVE
- * CONNECTION (`host.state.connectionId`): a board lives on ONE gateway, so a
+ * CONNECTION `ctx.rest` reaches (`restMachine`): a board lives on ONE gateway, so a
  * connection switch must be a clean cache miss (the hermes-bots roster
  * pattern), and each gateway remembers its own selected board instead of
  * pinning a slug the next gateway 404s on.
@@ -158,24 +158,30 @@ function boardSnapshotPath(slug: string): string {
   return slug ? `/board?board=${encodeURIComponent(slug)}` : '/board'
 }
 
-/** Cache-scope id for the active connection — the segment every query key
+/** Cache-scope id for the connection `ctx.rest` reaches — the segment every query key
  *  embeds. `'local'` covers the pre-descriptor null; the SDK atom already
  *  reports 'local' for the local pool. For NON-rendering code (mutations,
  *  socket frames); rendering components use `useKanbanScope` so the keys they
  *  build during render recompute when the connection changes. */
 export function kanbanConnectionScope(): string {
-  return host.state.connectionId.get() ?? LOCAL_SCOPE
+  return restMachine(host.state.connectionId.get())
 }
 
 export function useKanbanScope(): string {
-  return useValue(host.state.connectionId) ?? LOCAL_SCOPE
+  return restMachine(useValue(host.state.connectionId), useValue(host.state.focusedSessionOwner))
+}
+
+/** The machine `ctx.rest` reaches: that of the chat in front, else the window's. A chat on another machine
+ *  shows that machine's boards, so they are filed under it and never under the window's. */
+function restMachine(window: null | string, owner = host.state.focusedSessionOwner.get()): string {
+  return owner?.connectionId || window || LOCAL_SCOPE
 }
 
 /** Where a request issued NOW is routed, as a cache scope. The request tag
  *  moves before the connection descriptor publishes, and React re-keys the
  *  observers later still — so between the two an observer can sit on the
  *  outgoing scope's key while a fetch would land on the incoming backend. */
-const routedScope = (): string => host.activeConnectionId() ?? LOCAL_SCOPE
+const routedScope = (): string => restMachine(host.activeConnectionId())
 
 /** `enabled` for every kanban query: only fetch while the key's scope is the
  *  routed one. A switch's app-wide invalidation then leaves the outgoing
@@ -446,26 +452,31 @@ export function bindApi(
   unsubs.push($boardSlug.listen(slug => storage.set(slugStorageKey(), slug)))
   open($boardSlug.get())
   unsubs.push($boardSlug.listen(open))
-  unsubs.push(
-    host.state.connectionId.listen((next, prev) => {
-      // Query keys embed the scope, so the new connection is already a cache
-      // miss; only the LIVE bindings (socket, slug) follow it. The boot-time
-      // null → 'local' publish is the same scope, not a switch. A changed slug
-      // reopens the socket through the $boardSlug listener above; an unchanged
-      // slug still needs a dial because the backend behind it changed.
-      if ((next ?? LOCAL_SCOPE) === (prev ?? LOCAL_SCOPE)) {
-        return
-      }
+  let shownScope = kanbanConnectionScope()
 
-      restorePins()
-      const previous = $boardSlug.get()
-      $boardSlug.set(storage.get(slugStorageKey(), ''))
+  const rescope = () => {
+    const next = kanbanConnectionScope()
 
-      if ($boardSlug.get() === previous) {
-        open(previous)
-      }
-    })
-  )
+    // Query keys embed the scope, so the new connection is already a cache
+    // miss; only the LIVE bindings (socket, slug) follow it. The boot-time
+    // null → 'local' publish is the same scope, not a switch. A changed slug
+    // reopens the socket through the $boardSlug listener above; an unchanged
+    // slug still needs a dial because the backend behind it changed.
+    if (next === shownScope) {
+      return
+    }
+
+    shownScope = next
+    restorePins()
+    const previous = $boardSlug.get()
+    $boardSlug.set(storage.get(slugStorageKey(), ''))
+
+    if ($boardSlug.get() === previous) {
+      open(previous)
+    }
+  }
+
+  unsubs.push(host.state.connectionId.listen(rescope), host.state.focusedSessionOwner.listen(rescope))
 
   return () => {
     socketGeneration += 1

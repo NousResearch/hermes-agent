@@ -1937,6 +1937,7 @@ from gateway.session import (
 # DeliveryRouter's private-chat reply-anchor requirement. Compute the routed metadata ONCE so both the text
 # send (via DeliveryRouter) and the media send agree.
 from gateway.delivery import DeliveryRouter
+from gateway.telegram_identity import conversation_key
 from gateway.turn_lease import SessionTurnLeaseRegistry
 from gateway.session_state import SessionState, legacy_dict_property
 from gateway.authz_mixin import GatewayAuthorizationMixin
@@ -2052,17 +2053,18 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
     ``resolve_runtime_provider()`` may fall back to env vars; behavioral config is config.yaml only.
     An ``AuthError`` from the primary walks the configured fallback chain through the shared
     ``resolve_runtime_with_fallback`` (the gateway keeps no resolver loop of its own). ``target_model``: a provider-less override's."""
-    from hermes_cli.runtime_provider import (
-        resolve_runtime_with_fallback, format_runtime_provider_error, _get_model_config)
+    from hermes_cli.model_switch_providers import default_alias_request
+    from hermes_cli.runtime_provider import _get_model_config, format_runtime_provider_error, resolve_runtime_with_fallback
 
-    # Capture primary provider/model from config before the try block so we
-    # can include it in the fallback notice if the primary fails (#74349).
+    # A ``model.default`` alias runs its own model, endpoint and key; an explicit *target_model* is never one.
+    config = _load_gateway_config()
+    alias = (not target_model and default_alias_request(config)) or {}
+    # The primary the fallback notice names if it fails (#74349).
     _model_cfg = _get_model_config()
-    _primary_model = (target_model or _model_cfg.get("default") or "").strip()
-    _primary_provider = (_model_cfg.get("provider") or "").strip()
-
+    _primary_model = (target_model or alias.get("target_model") or _model_cfg.get("default") or "").strip()
+    _primary_provider = (alias.get("requested") or _model_cfg.get("provider") or "").strip()
     try:
-        runtime, fallback_entry = resolve_runtime_with_fallback(_load_gateway_config(), target_model=_primary_model or None)
+        runtime, fallback_entry = resolve_runtime_with_fallback(config, **(alias or {"target_model": _primary_model or None}))
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
 
@@ -2077,11 +2079,9 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
                     fallback_entry.get("model") or "default")}
 
     capabilities = runtime.get("capabilities")
-    capabilities = (
-        {k: v for k, v in capabilities.items() if isinstance(k, str) and isinstance(v, bool)}
-        if isinstance(capabilities, dict) else {})
-
-    return {**_runtime_agent_kwargs(runtime), "capabilities": capabilities}
+    capabilities = ({k: v for k, v in capabilities.items() if isinstance(k, str) and isinstance(v, bool)}
+                    if isinstance(capabilities, dict) else {})
+    return {**_runtime_agent_kwargs(runtime), "capabilities": capabilities, **({"model": _primary_model} if alias else {})}
 
 
 def _runtime_agent_kwargs(runtime: dict) -> dict:
@@ -2130,9 +2130,8 @@ def _resolve_gateway_model_context(
     def _read_config() -> None:
         nonlocal config_context_length, provider, base_url, custom_providers
         nonlocal configured_model, configured_provider, configured_base_url
-        data = _load_gateway_config()
-        if not data:
-            return
+        from hermes_cli.model_switch_providers import expand_default_alias
+        data = expand_default_alias(_load_gateway_config())
         model_cfg = data.get("model", {})
         if isinstance(model_cfg, dict):
             configured_model = model_cfg.get("default") or model_cfg.get("model")
@@ -2149,7 +2148,7 @@ def _resolve_gateway_model_context(
             custom_providers = data.get("custom_providers")
 
     def _read_runtime() -> None:
-        nonlocal provider, base_url, api_key
+        nonlocal provider, base_url, api_key, resolved_model
         if route and (route.get("base_url") or route.get("_runtime_resolved")):
             # A session route with its own endpoint (a /model switch), or provider-specific runtime
             # already resolved by the caller, replaces the default runtime read. A persisted route
@@ -2162,6 +2161,7 @@ def _resolve_gateway_model_context(
         provider = runtime.get("provider") or provider
         base_url = runtime.get("base_url") or base_url
         api_key = runtime.get("api_key")
+        resolved_model = model or ("_fallback_notice" not in runtime and runtime.get("model")) or resolved_model  # default alias
 
     def _pin_still_applies() -> bool:
         # Drop a configured context_length pin when the effective route no longer matches (or on error).
@@ -3290,9 +3290,8 @@ class GatewayRunner(
                 except Exception:
                     _profile = None
         from gateway.session_dm_threads import dm_thread_key_source, telegram_extra_for
-        return build_session_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db),
-            group_sessions_per_user=getattr(config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(config, "thread_sessions_per_user", False), profile=_profile)
+        return conversation_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db), (), lambda src: build_session_key(
+            src, getattr(config, "group_sessions_per_user", True), getattr(config, "thread_sessions_per_user", False), _profile))
 
     # Telegram General topic in forum-enabled private chats: clients omit message_thread_id or send "1"; both = root.
     _TELEGRAM_GENERAL_TOPIC_IDS = frozenset({"", "1"})

@@ -153,7 +153,7 @@ def build_models_payload(
         probe_current_custom_provider=probe_current_custom_provider, for_picker=for_picker,
         excluded_providers=ctx.excluded_providers or [],
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
-        **({"incomplete_catalogs": incomplete_catalogs} if incomplete_catalogs is not None else {}),
+        **({"incomplete_catalogs": incomplete_catalogs} if incomplete_catalogs is not None else {}),  # ty: ignore[invalid-argument-type]
     )
 
     rows, local_row = inject_local_runtime_row(rows, ctx)

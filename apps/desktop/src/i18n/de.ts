@@ -417,6 +417,7 @@ export const deOverrides = {
     send: 'Senden',
     set: 'Setzen',
     skip: 'Überspringen',
+    suggestions: 'Vorschläge',
     update: 'Aktualisieren',
     tryHint: term => `Versuchen Sie „${term}“`,
     on: 'An',
@@ -784,6 +785,10 @@ export const deOverrides = {
       'composer.help': 'Schnellhilfe',
       'composer.history': 'Popover / Verlauf durchblättern',
       'composer.cancel': 'Popover schließen · Lauf abbrechen',
+      'browser.reload': 'Browser-Seite: neu laden',
+      'browser.hardReload': 'Browser-Seite: ohne Cache neu laden',
+      'browser.address': 'Browser-Seite: zum Adressfeld',
+      'browser.print': 'Browser-Seite: als PDF drucken',
       'editor.save': 'Datei speichern',
       'editor.comment': 'Zeilen ein-/auskommentieren',
       'editor.indent': 'Zeilen einrücken',
@@ -1144,6 +1149,9 @@ export const deOverrides = {
       hideThreadTimelineDesc: 'Blendet die Navigationsbalken am rechten Rand jeder Unterhaltung aus.',
       reasoningCollapsedTitle: 'Gedanken standardmäßig einklappen',
       reasoningCollapsedDesc: 'Gestreamte Gedankengänge verfügbar halten, ohne sie aufzuklappen, bis Sie sie öffnen.',
+      turnWorkFoldTitle: 'Beendete Turns in einer Zeile zusammenklappen',
+      turnWorkFoldDesc:
+        'Wenn ein Turn endet, werden seine Werkzeugzeilen und die Notizen dazwischen zu einer Zeile „Gearbeitet“ zusammengeklappt. Aus lassen, um das Arbeitsprotokoll in der Unterhaltung zu behalten.',
       uiScaleTitle: 'UI-Skalierung',
       uiScaleDesc: (percent: number) =>
         `Skaliert Text und Bedienelemente in der gesamten App. Cmd/Ctrl mit +, - und 0 funktioniert ebenfalls. Aktuell: ${percent}%.`,
@@ -2923,6 +2931,12 @@ export const deOverrides = {
       noFindings: 'Keine Sicherheitsbefunde.',
       installStarted: name => `${name} wird installiert...`,
       uninstallStarted: name => `${name} wird deinstalliert...`,
+      uninstallConfirmTitle: name => `${name} entfernen?`,
+      uninstallConfirmBody: name =>
+        `${name} wird von diesem Agenten entfernt. Du kannst es später erneut aus dem Skill-Hub installieren.`,
+      updateOneUnsupported:
+        'Das Hermes, auf dem dieser Agent läuft, ist zu alt, um einen einzelnen Skill zu aktualisieren. Verwende „Installierte aktualisieren“ oder aktualisiere dieses Hermes.',
+      updateSkillStarted: name => `${name} wird aktualisiert...`,
       updateStarted: 'Installierte Skills werden aktualisiert...',
       actionFailed: 'Skill-Aktion fehlgeschlagen',
       installBlockedTitle: name => `${name} konnte nicht installiert werden`,
@@ -4587,6 +4601,8 @@ export const deOverrides = {
       continuationBusy:
         'Ziel fortgesetzt — Session ist beschäftigt; stoppe zuerst die aktuelle Antwort (Stopp-Button oder Esc), um fortzufahren',
       controlUnavailable: msg => `Session-Steuerung nicht verfügbar: ${msg}`,
+      mustUsePlatform: platform => `Das ist ein ${platform}-Chat. Verwenden Sie dafür ${platform}.`,
+      cannotControl: 'Dieser Chat lässt sich von hier aus nicht steuern.',
       dismissError: 'Fehler verwerfen',
       add: 'Hinzufügen'
     },
@@ -5324,8 +5340,12 @@ export const deOverrides = {
       'Dieser Gateway bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.',
     terminalGatewayTooOldBody: 'Das Hermes auf diesem Gateway ist zu alt für Remote-Terminals. Aktualisiere Hermes dort und öffne dann ein neues Terminal.',
     terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
+    terminalPasteRefused:
+      'Dein Browser hat das Einfügen blockiert. Drücke Umschalt+Einfg oder erlaube das Einfügen in den Browsereinstellungen und versuche es erneut.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell beendet (${code ? `Exit-Code ${code}` : `Signal ${signal}`}). Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.`,
     addToChat: 'Zum Chat hinzufügen'
   },
   preview: {
@@ -5488,6 +5508,8 @@ export const deOverrides = {
     },
     page: {
       copyPageUrl: 'Seiten-URL kopieren',
+      print: 'Als PDF drucken…',
+      saveAs: 'Seite speichern unter…',
       inspectElement: 'Element untersuchen'
     }
   },

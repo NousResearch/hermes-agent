@@ -411,8 +411,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     /** Accessible name of a busy indicator (spinner, loader). */
     loadingStatus: string
     notSet: string
-    /** Accessible name of a command list's results. */
-    suggestions: string
     refresh: string
     remove: string
     replace: string
@@ -421,6 +419,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     send: string
     set: string
     skip: string
+    /** Read by screen readers only: the name of a list of completions beside a text field. */
+    suggestions: string
     update: string
     tryHint: (term: string) => string
     on: string
@@ -902,6 +902,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideThreadTimelineDesc: string
       reasoningCollapsedTitle: string
       reasoningCollapsedDesc: string
+      turnWorkFoldTitle: string
+      turnWorkFoldDesc: string
       chatTextScaleTitle: string
       chatTextScaleDesc: string
       uiScaleTitle: string
@@ -2230,6 +2232,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noFindings: string
       installStarted: (name: string) => string
       uninstallStarted: (name: string) => string
+      uninstallConfirmTitle: (name: string) => string
+      uninstallConfirmBody: (name: string) => string
+      updateOneUnsupported: string
+      updateSkillStarted: (name: string) => string
       updateStarted: string
       actionFailed: string
       installBlockedTitle: (name: string) => string
@@ -3558,6 +3564,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       continuationQueued: string
       continuationBusy: string
       controlUnavailable: (msg: string) => string
+      mustUsePlatform: (platform: string) => string
+      cannotControl: string
       dismissError: string
       add: string
     }
@@ -4282,15 +4290,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       siteSignInSubmit: string
       siteSignInPopup: string
       leaveTitle: string
+      commentsAdded: (count: number, chat: string) => string
       leaveAsk: {
         back: string
+        chat: string
         close: string
         forward: string
+        move: string
         open: (address: string) => string
         reload: string
       }
       leaveConfirm: string
       leaveGone: string
+      printPart: string
+      printFailed: string
       leaveStay: string
       permissionAsk: Record<'both' | 'camera' | 'microphone', string>
       permissionAllow: string
@@ -4325,6 +4338,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       resetZoom: (percent: number) => string
       goBack: string
       goForward: string
+      expand: string
+      restoreSize: string
       reload: string
       address: string
       addressPlaceholder: string
@@ -4492,6 +4507,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     page: {
       copyPageUrl: string
+      print: string
+      saveAs: string
       inspectElement: string
     }
   }

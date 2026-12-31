@@ -68,6 +68,7 @@ import {
   migratePreviewTabsForProfile,
   rekeyPreviewTabsSession
 } from './preview'
+import { type ClosedPageChat, reopenClosedPage } from './preview-closed-page'
 import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
@@ -115,7 +116,7 @@ import {
   setTurnStartedAt
 } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
-import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
+import { $focusedStoredSessionId, frontMainIfSelected, noteChatContinuation, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
 import { noteUserSessionOpen } from './session-open-intent'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
@@ -1375,6 +1376,7 @@ export function rekeySessionTile(
 
   const visibleTiles = $sessionTiles.get()
   const visibleTile = visibleTiles.find(t => t.storedSessionId === previousStoredSessionId)
+  noteChatContinuation(previousStoredSessionId, nextStoredSessionId, runtimeSessionId, visibleTiles)
 
   const owner =
     (runtimeSessionId ? knownOwnerForSession(runtimeSessionId) : undefined) ??
@@ -1403,10 +1405,6 @@ export function rekeySessionTile(
   const candidateBuckets = Object.entries(tilesByProfile).filter(([, tiles]) =>
     tiles.some(t => t.storedSessionId === previousStoredSessionId)
   )
-
-  if (candidateBuckets.length === 0) {
-    return
-  }
 
   const resolvedProfile = ownerProfileKey(owner)
 
@@ -2569,11 +2567,9 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   $agentRenamed.set(rename)
 }
 
-/** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it
- *  was, then focus it. Adoption alone is silent (won't steal the active tab),
- *  so a tile restore fronts its pane explicitly. Skips tiles that are live
- *  again (reopened / now the primary). */
-export function reopenLastClosedTile(): void {
+/** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it was, then focus it. Adoption
+ *  alone is silent, so a tile fronts its pane explicitly. Skips tiles that are live again. `goTo` fronts a chat. */
+export function reopenLastClosedTile(goTo: (chat: ClosedPageChat) => boolean = () => false): void {
   reopenLastClosedTab(tile => {
     const { storedSessionId } = tile
 
@@ -2594,7 +2590,7 @@ export function reopenLastClosedTile(): void {
     focusOpenSession(storedSessionId)
 
     return true
-  })
+  }, page => reopenClosedPage(page, goTo))
 }
 
 // ---------------------------------------------------------------------------

@@ -197,6 +197,7 @@ def _launch_home(runner):
 def _native_store(conn, tickets):
     """The runner's ticket store when *conn* may redeem a private grant here, else None."""
     from gateway.drain_control import restart_wait_read
+    from gateway.early_attach import is_open as early_attach_open
     from gateway.session_authorities import all_authorities
     runner = getattr(conn.app.state, 'gateway_runner', None)
     descriptor = getattr(runner, 'session_runtime_descriptor', {})
@@ -205,7 +206,7 @@ def _native_store(conn, tickets):
     peer = conn.scope.get('hermes.gateway_socket_peer')
     if (len(tickets) != 1 or 'origin' in conn.headers or not peer
             or peer[0] not in {'127.0.0.1', '::1'}
-            or descriptor.get('state') != 'ready'
+            or (descriptor.get('state') != 'ready' and not early_attach_open(runner))
             # A restart's after-turn wait still serves the reads that open a parked prompt (#139041).
             # A websocket scope has no method, so a socket upgrade never matches that GET allowlist.
             or (getattr(runner, '_draining', True)

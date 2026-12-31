@@ -874,12 +874,14 @@ def _start_detached_resumes(runner, authority):
                 schedule_unverified_checks(authority)
 
 
+SESSION_CAPABILITIES = ('session-authority-v1', 'durable-admission-v1', 'event-replay-v1')
+
+
 def publish_gateway_runtime_ready(runner):
     descriptor = runner.session_runtime_descriptor
     if runner.session_api.task.done() or not runner._running or runner._draining:
         raise RuntimeError('gateway stopped before session API readiness')
-    descriptor.update(state='ready', capabilities=[
-        'session-authority-v1', 'durable-admission-v1', 'event-replay-v1'])
+    descriptor.update(state='ready', capabilities=list(SESSION_CAPABILITIES))
     from gateway.session_hosted_service import start_ready_hosted_services
     start_ready_hosted_services(runner)
     for authority in _authorities(runner):

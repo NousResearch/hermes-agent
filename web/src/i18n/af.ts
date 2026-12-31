@@ -92,6 +92,31 @@ export const af: Translations = {
     webUi: "Web UI",
   },
 
+  claudeNav: {
+    newChat: "Nuwe klets",
+    search: "Soek",
+    searchPlaceholder: "Soek gesprekke…",
+    searchEmpty: "Geen passende gesprekke nie",
+    searchFailed: "Soek het misluk",
+    projects: "Projekte",
+    library: "Biblioteek",
+    scheduled: "Geskeduleer",
+    plugins: "Inproppe",
+    more: "Meer",
+    chats: "Gesprekke",
+    pinned: "Vasgepen",
+    today: "Vandag",
+    yesterday: "Gister",
+    previous7: "Afgelope 7 dae",
+    previous30: "Afgelope 30 dae",
+    older: "Ouer",
+    untitled: "Gesprek sonder titel",
+    noChats: "Nog geen gesprekke nie",
+    noProjects: "Geen projekte gevind nie",
+    projectNewChat: "Nuwe klets in {name}",
+    loading: "Laai…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "Aktiewe geheueverskaffer",

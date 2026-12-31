@@ -91,6 +91,31 @@ export const zh: Translations = {
     webUi: "管理面板",
   },
 
+  claudeNav: {
+    newChat: "新建对话",
+    search: "搜索",
+    searchPlaceholder: "搜索对话…",
+    searchEmpty: "没有匹配的对话",
+    searchFailed: "搜索失败",
+    projects: "项目",
+    library: "资料库",
+    scheduled: "已计划",
+    plugins: "插件",
+    more: "更多",
+    chats: "对话",
+    pinned: "已置顶",
+    today: "今天",
+    yesterday: "昨天",
+    previous7: "过去 7 天",
+    previous30: "过去 30 天",
+    older: "更早",
+    untitled: "未命名对话",
+    noChats: "暂无对话",
+    noProjects: "未找到项目",
+    projectNewChat: "在 {name} 中新建对话",
+    loading: "加载中…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "当前记忆提供方",

@@ -143,6 +143,31 @@ export const en: Translations = {
     dashboardMovingLater: "Later",
   },
 
+  claudeNav: {
+    newChat: "New chat",
+    search: "Search",
+    searchPlaceholder: "Search chats…",
+    searchEmpty: "No matching chats",
+    searchFailed: "Search failed",
+    projects: "Projects",
+    library: "Library",
+    scheduled: "Scheduled",
+    plugins: "Plugins",
+    more: "More",
+    chats: "Chats",
+    pinned: "Pinned",
+    today: "Today",
+    yesterday: "Yesterday",
+    previous7: "Previous 7 days",
+    previous30: "Previous 30 days",
+    older: "Older",
+    untitled: "Untitled chat",
+    noChats: "No chats yet",
+    noProjects: "No projects found",
+    projectNewChat: "New chat in {name}",
+    loading: "Loading…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "Active memory provider",

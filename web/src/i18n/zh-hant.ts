@@ -92,6 +92,31 @@ export const zhHant: Translations = {
     webUi: "管理面板",
   },
 
+  claudeNav: {
+    newChat: "新增對話",
+    search: "搜尋",
+    searchPlaceholder: "搜尋對話…",
+    searchEmpty: "沒有符合的對話",
+    searchFailed: "搜尋失敗",
+    projects: "專案",
+    library: "資料庫",
+    scheduled: "已排程",
+    plugins: "外掛",
+    more: "更多",
+    chats: "對話",
+    pinned: "已置頂",
+    today: "今天",
+    yesterday: "昨天",
+    previous7: "過去 7 天",
+    previous30: "過去 30 天",
+    older: "更早",
+    untitled: "未命名對話",
+    noChats: "尚無對話",
+    noProjects: "找不到專案",
+    projectNewChat: "在 {name} 中新增對話",
+    loading: "載入中…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "目前記憶提供者",

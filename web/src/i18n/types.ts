@@ -157,6 +157,32 @@ export interface Translations {
     dashboardMovingLater?: string;
   };
 
+  // Claude-style sidebar: new chat, search, projects, and chats as threads.
+  claudeNav: {
+    newChat: string;
+    search: string;
+    searchPlaceholder: string;
+    searchEmpty: string;
+    searchFailed: string;
+    projects: string;
+    library: string;
+    scheduled: string;
+    plugins: string;
+    more: string;
+    chats: string;
+    pinned: string;
+    today: string;
+    yesterday: string;
+    previous7: string;
+    previous30: string;
+    older: string;
+    untitled: string;
+    noChats: string;
+    noProjects: string;
+    projectNewChat: string;
+    loading: string;
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: string;

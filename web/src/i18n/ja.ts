@@ -92,6 +92,31 @@ export const ja: Translations = {
     webUi: "Web UI",
   },
 
+  claudeNav: {
+    newChat: "新しいチャット",
+    search: "検索",
+    searchPlaceholder: "チャットを検索…",
+    searchEmpty: "一致するチャットはありません",
+    searchFailed: "検索に失敗しました",
+    projects: "プロジェクト",
+    library: "ライブラリ",
+    scheduled: "スケジュール",
+    plugins: "プラグイン",
+    more: "その他",
+    chats: "チャット",
+    pinned: "ピン留め",
+    today: "今日",
+    yesterday: "昨日",
+    previous7: "過去7日間",
+    previous30: "過去30日間",
+    older: "それ以前",
+    untitled: "無題のチャット",
+    noChats: "チャットはまだありません",
+    noProjects: "プロジェクトが見つかりません",
+    projectNewChat: "{name} で新しいチャット",
+    loading: "読み込み中…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "有効なメモリプロバイダー",

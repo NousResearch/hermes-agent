@@ -206,7 +206,7 @@ class _Recovery(OverflowVerdict):
         ``fail_on_timeout`` a host timeout (recovery spent its wait budget with no
         committed summary) ends the turn failed, since re-sending would hit the same
         overflow. A Stop that arrived during the pass wins over every verdict here."""
-        from agent.compaction.conversation_compression import conversation_history_after_compression
+        from agent.compaction.transcript_anchors import conversation_history_after_compression
         from agent.compaction.turn.preflight_flow import _pass_noop_signal, overflow_noop_deferral_reason
         from agent.conversation_loop import _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _compression_deferred_result
 

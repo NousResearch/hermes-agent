@@ -573,6 +573,40 @@ describe('countDiffLineStats', () => {
   })
 })
 
+describe('buildToolView result count badges', () => {
+  it('leaves execute_code output sizes out of the count badge', () => {
+    const view = buildToolView(
+      part({
+        args: { code: "print('a')\nprint('b')" },
+        result: {
+          stdout: 'a\nb\n',
+          stdout_bytes_captured: 4,
+          stdout_bytes_omitted: 0,
+          stdout_bytes_total: 4,
+          stdout_truncated: false
+        },
+        toolName: 'execute_code'
+      }),
+      ''
+    )
+
+    expect(view.countLabel).toBeUndefined()
+  })
+
+  it('keeps a real result count badge', () => {
+    const view = buildToolView(
+      part({
+        args: { query: 'hermes' },
+        result: { web: [{ title: 'Hermes docs', url: 'https://example.com/docs' }] },
+        toolName: 'web_search'
+      }),
+      ''
+    )
+
+    expect(view.countLabel).toBe('1 result')
+  })
+})
+
 describe('buildToolView memory status', () => {
   const memory = (overrides: Partial<Parameters<typeof part>[0]> = {}) =>
     buildToolView(part({ toolName: 'memory', ...overrides }), '')
@@ -603,6 +637,42 @@ describe('buildToolView memory status', () => {
 
     expect(view.status).toBe('warning')
     expect(view.subtitle).toContain('Memory is full')
+  })
+})
+
+// The image card owns every successful generation; a refused or malformed
+// result lands on the generic row, whose title must not claim a picture was
+// made (#175987).
+describe('buildToolView image_generate title', () => {
+  const image = (overrides: Partial<Parameters<typeof part>[0]> = {}) =>
+    buildToolView(part({ toolName: 'image_generate', ...overrides }), '')
+
+  it('reads a refused generation as failed, never as done', () => {
+    const failures = [
+      { result: { error: 'OpenAI image generation failed: Error code: 401 - Incorrect API key provided' } },
+      {
+        result: JSON.stringify({
+          error: 'OpenAI image generation failed: Error code: 401 - Incorrect API key provided'
+        })
+      },
+      { isError: true, result: 'OpenAI image generation failed' }
+    ]
+
+    for (const failure of failures) {
+      expect(image(failure)).toMatchObject({ status: 'error', title: 'Failed to generate image' })
+      expect(image(failure).title).not.toBe('Generated image')
+    }
+  })
+
+  it('keeps "Generated image" for a landed result', () => {
+    expect(image({ result: { image_path: '/tmp/cat.png' } })).toMatchObject({
+      status: 'success',
+      title: 'Generated image'
+    })
+  })
+
+  it('reads "Generating image" while the call is still out', () => {
+    expect(image({ result: undefined })).toMatchObject({ status: 'running', title: 'Generating image' })
   })
 })
 

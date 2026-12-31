@@ -100,6 +100,19 @@ class TestGenerateSummaryTruncationGuard:
         # The partial text must never be stored for iterative updates.
         assert c._previous_summary is None or "cut o" not in (c._previous_summary or "")
 
+    @pytest.mark.parametrize("reason", ["aborted", "insufficient_system_resource", "network-error", "network_error"])
+    def test_summary_the_provider_aborted_never_replaces_history(self, fake_llm, reason):
+        """Partial text under a provider-failure ending is refused like any invalid summary: history is kept."""
+        c = ContextCompressor(
+            model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2, abort_on_summary_failure=False,
+            config_context_length=100_000)
+        msgs = _msgs()
+        fake_llm.push_aux(Text("partial summary that got cut o", finish_reason=reason))
+        assert c.compress(msgs, current_tokens=999999, force=True) == msgs
+        assert c._last_compress_aborted is True
+        assert c._last_summary_fallback_used is False
+        assert c._previous_summary is None
+
     def test_length_stop_falls_back_to_main_model_once(self, fake_llm):
         """With a distinct aux summary model, a length stop retries once on
         the main model (which may have a larger output budget) and succeeds."""

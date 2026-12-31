@@ -26,6 +26,7 @@ import { type ReactNode, useEffect } from 'react'
 
 import { useLayoutEditHotkey } from '../../edit-mode'
 import { publishWorkspaceGeometry } from '../../geometry'
+import { watchWindowControlsReserve } from '../../window-controls-reserve'
 import type { LayoutNode } from '../model'
 import { $layoutTree, trackActiveTreeGroup } from '../store'
 import { useTabKeyHints } from '../tab-key-hint-state'
@@ -56,6 +57,8 @@ export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree 
   // Publish --workspace-left/right so chrome (titlebar title) aligns to the
   // main pane's geometry in plain CSS.
   useEffect(publishWorkspaceGeometry, [])
+  // Keep every top zone's controls out from under the self-drawn window buttons.
+  useEffect(watchWindowControlsReserve, [])
 
   return (
     <div className="portal-layout-tree relative flex min-h-0 min-w-0 flex-1" data-slot="layout-tree">

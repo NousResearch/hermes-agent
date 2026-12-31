@@ -5,6 +5,40 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   embeddedPreviewHint: 'Some sites block embedded previews. Open the original page in a browser tab.',
   appFailedToBoot: 'Preview app failed to boot',
   serverNotFound: 'Server not found',
+  siteSignInTitle: 'Sign in to this site',
+  siteSignInBody:
+    'This site is asking for a user name and password. The request comes from the site, not from Hermes.',
+  siteSignInUser: 'User name',
+  siteSignInPassword: 'Password',
+  siteSignInRetry: 'The site did not accept that user name and password. Try again.',
+  siteSignInSubmit: 'Sign in',
+  permissionAsk: {
+    camera: 'This site wants to use your camera.',
+    microphone: 'This site wants to use your microphone.',
+    both: 'This site wants to use your camera and microphone.'
+  },
+  permissionAllow: 'Allow',
+  permissionBlock: 'Block',
+  permissionLasts: 'Allow lasts for this site until you quit the app.',
+  permissionSystemRefused:
+    "This computer does not let Hermes use the camera or microphone. Allow it in the system's privacy settings, then reload the page.",
+  captureAway: {
+    camera: (site: string) => `${site} can use your camera`,
+    microphone: (site: string) => `${site} can use your microphone`,
+    both: (site: string) => `${site} can use your camera and microphone`
+  },
+  captureShow: 'Show page',
+  captureEnd: 'Stop',
+  captureStop: {
+    camera: 'This page can use your camera. Click to stop it and reload the page.',
+    microphone: 'This page can use your microphone. Click to stop it and reload the page.',
+    both: 'This page can use your camera and microphone. Click to stop it and reload the page.'
+  },
+  certificateTitle: "This site's certificate is not trusted",
+  certificateBody: "Nothing on this computer vouches for this site's identity, so the page was not opened.",
+  certificateLocalBody:
+    'Nothing on this computer vouches for this certificate. That is common for a server on your own computer or network. Open it only if you know the server; this lasts until you quit the app.',
+  certificateOpenAnyway: 'Open anyway',
   remoteLoopback:
     'This address points at the machine running your agent, not this one. The browser pane loads pages locally, so a remote dev server needs a port forward or a reachable hostname.',
   failedToLoad: 'Preview failed to load',
@@ -20,11 +54,20 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   showConsole: 'Show preview console',
   hideDevTools: 'Hide preview DevTools',
   openDevTools: 'Open preview DevTools',
+  zoom: 'Zoom',
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
+  resetZoom: (percent: number) => `Reset zoom (${percent}%)`,
   goBack: 'Back',
   goForward: 'Forward',
   reload: 'Reload page',
   address: 'Address',
-  addressPlaceholder: 'Enter address',
+  addressPlaceholder: 'Search or enter address',
+  stopLoading: 'Stop loading',
+  searchWeb: text => `Search the web for “${text}”`,
+  recentPages: 'Recent pages',
+  clearRecentPages: 'Clear all',
+  removeRecentPage: page => `Remove ${page}`,
   blankPageBody: 'Type an address above to browse, or ask Hermes to open a page.',
   finishedRestarting: message => `Hermes finished restarting the preview server${message ? `: ${message}` : ''}`,
   failedRestarting: message => `Server restart failed: ${message}`,

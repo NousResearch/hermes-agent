@@ -4,6 +4,7 @@ type SshHostState = {
   sshPort: number | null
   sshKeyPath: string
   sshRemoteHermesPath: string
+  sshRemoteProfile: string
 }
 
 type ResolvedSshHost = {
@@ -23,7 +24,9 @@ function selectSshHost<T extends SshHostState>(state: T, host: string): T {
     sshUser: '',
     sshPort: null,
     sshKeyPath: '',
-    sshRemoteHermesPath: ''
+    sshRemoteHermesPath: '',
+    // The form has no profile field. A pin loaded from the old host must not follow a new one.
+    sshRemoteProfile: ''
   }
 }
 

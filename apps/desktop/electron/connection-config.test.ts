@@ -20,6 +20,7 @@ import {
   authModeFromStatus,
   buildGatewayWsUrl,
   buildGatewayWsUrlWithTicket,
+  buildSshBlock,
   cookiesHaveLiveSession,
   cookiesHaveSession,
   gatewayTicketFailure,
@@ -253,6 +254,20 @@ test('profileRemoteOverride drops invalid or reserved remote profile mappings', 
       ?.remoteProfile,
     undefined
   )
+})
+
+test('buildSshBlock distinguishes a cleared SSH port from an omitted one', () => {
+  const saved = { mode: 'ssh', host: 'first', port: 2222, remoteProfile: 'research' }
+  const cleared = { sshPort: null, sshRemoteProfile: '' }
+
+  assert.deepEqual(buildSshBlock({ sshHost: 'second', ...cleared }, saved), { mode: 'ssh', host: 'second' })
+  assert.deepEqual(buildSshBlock({ sshHost: 'second:2200', ...cleared }, saved), {
+    mode: 'ssh',
+    host: 'second',
+    port: 2200
+  })
+  assert.deepEqual(buildSshBlock({ sshPort: null }, saved), { mode: 'ssh', host: 'first', remoteProfile: 'research' })
+  assert.deepEqual(buildSshBlock({}, saved), saved)
 })
 
 test('normalizeSshConfig rejects unsafe remote profile mappings', () => {

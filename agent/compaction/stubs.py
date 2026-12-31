@@ -28,9 +28,12 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 from agent.compaction.host_views import prompt_cache_event
 from agent.compaction.protocols import ArchiveCompactor, PrunedRowRewriter, SessionBound, class_provides
 from agent.compaction.turn_state_access import turn_state_of
-from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
+from agent.compaction.attempt import _raise_if_stale_attempt, is_demoted_stub, without_skill_safety_rule
 from session_rules.recovery import tool_may_have_side_effect
 from session_rules.tool_outcomes import is_unfinished_tool_result
+
+if TYPE_CHECKING:
+    from agent.compaction.context_compressor import ContextCompressor
 
 # The elision-marker half is imported by light, widely used modules (tools/calls.py, the LSP reporter,
 # platform adapters, CLI helpers), so the heavy dependencies (message metadata, tool-result archives,
@@ -596,6 +599,35 @@ def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], te
     return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or "", msg.get("effect_disposition")))
 
 
+def prune_short_transcript(
+    compressor: ContextCompressor, messages: list[dict[str, Any]], telemetry: dict[str, Any], minimum: int,
+) -> list[dict[str, Any]]:
+    """Below the summary floor, return a recoverable prune for the caller's normal fenced commit.
+    If a second pass finds nothing left to reclaim, it arms transient structural backoff without a strike.
+    """
+    plan, count = compressor._plan_summary_free_prune(messages, allow_oversized_head=True)
+    if count:
+        _raise_if_stale_attempt(compressor)
+        cc = _cc()
+        before = sum(cc._estimate_msg_budget_tokens(m) for m in messages)
+        pruned, count, _, after = compressor._archive_prune(
+            messages, plan, count, before=before, min_reclaim=1, current_tokens=None,
+        )
+        if count:
+            # Restored rows may still belong to the live transcript.
+            candidate = [dict(row) for row in pruned]
+            cc._strip_persistence_markers(candidate)
+            _raise_if_stale_attempt(compressor)
+            compressor._last_compression_made_progress = True
+            compressor._last_compression_savings_pct = 100 * (before - after) / before
+            telemetry.update(method="deterministic_prune", tool_results_pruned=count)
+            return candidate
+    compressor._structural_no_op_result(
+        telemetry, "insufficient_messages", f"only {len(messages)} messages (need > {minimum})", len(messages),
+    )
+    return messages
+
+
 class ProactivePruneMixin:
     """``ContextCompressor`` mixin: the deterministic, no-LLM tool-result prune and its commit."""
 
@@ -748,13 +780,7 @@ class ProactivePruneMixin:
         same request reaches the summary pass."""
         if self._session_db is None or not self._session_id:  # the originals would live nowhere else
             return messages, 0
-        pruned_msgs, pruned_count = self._prune_outside_protected_head(
-            messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
-            allow_oversized_head=False,
-        )
-        frozen = {*signed_replay_span(messages), *_cc()._pending_tool_round(messages)}
-        pruned_msgs, restored = keep_frozen_rows(messages, pruned_msgs, frozen)
-        pruned_count = max(0, pruned_count - restored)
+        pruned_msgs, pruned_count = self._plan_summary_free_prune(messages, allow_oversized_head=False)
         if not pruned_count:
             return messages, 0
         _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens
@@ -765,6 +791,39 @@ class ProactivePruneMixin:
             account_as_cold=False,
         )
 
+    def _plan_summary_free_prune(
+        self, messages: list[dict[str, Any]], *, allow_oversized_head: bool,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Without a summary, neither a signed prefix nor unread results can be replaced."""
+        pruned_msgs, pruned_count = self._prune_outside_protected_head(
+            messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
+            allow_oversized_head=allow_oversized_head,
+        )
+        frozen = {*signed_replay_span(messages), *_cc()._pending_tool_round(messages)}
+        pruned_msgs, restored = keep_frozen_rows(messages, pruned_msgs, frozen)
+        return pruned_msgs, max(0, pruned_count - restored)
+
+    def _archive_prune(
+        self, messages: list[dict[str, Any]], pruned_msgs: list[dict[str, Any]], pruned_count: int, *, before: int,
+        min_reclaim: int, current_tokens: int | None,
+    ) -> tuple[list[dict[str, Any]], int, list[str], int]:
+        """Return the recoverable rows, count, new archives and final size including pointers."""
+        # No information loss: every shortened result's original goes to disk first and its stub names the
+        # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
+        from tools.results import archive_pruned_originals, discard_archives
+        from agent.compaction.attempt import with_pruned_row_skill_safety_rule
+        _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens
+        pruned_msgs, archives, unarchived = archive_pruned_originals(messages, pruned_msgs, self._session_id)
+        pruned_msgs = with_pruned_row_skill_safety_rule(messages, pruned_msgs)
+        pruned_count -= unarchived
+        after = sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs)
+        reclaimed = max(0, before - after)
+        if not pruned_count or reclaimed < min_reclaim:
+            discard_archives(archives)
+            self._warn_reclamation_no_op("prune:archive_write_failed" if unarchived else "prune:reclaim_below_minimum", current_tokens, before=before)
+            return messages, 0, [], before
+        return pruned_msgs, pruned_count, archives, after
+
     def _commit_prune(
         self, messages: list[dict[str, Any]], pruned_msgs: list[dict[str, Any]], pruned_count: int, *, before: int,
         min_reclaim: int, current_tokens: int | None, accept: Optional[Callable[[list[dict[str, Any]]], bool]],
@@ -773,22 +832,16 @@ class ProactivePruneMixin:
         """Archive every shortened original, re-check the reclaim and ``accept`` on what is left, then commit the
         rows durably (in place, else through the fenced compaction commit). The INPUT object as ``(messages, 0)``
         whenever nothing was written."""
-        # No information loss: every shortened result's original goes to disk first and its stub names the
-        # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
-        from tools.results import archive_pruned_originals, discard_archives
-        from agent.compaction.attempt import with_pruned_row_skill_safety_rule
-        _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens
+        from tools.results import discard_archives
+
+        pruned_msgs, pruned_count, archives, after = self._archive_prune(
+            messages, pruned_msgs, pruned_count, before=before, min_reclaim=min_reclaim, current_tokens=current_tokens,
+        )
+        if not pruned_count:
+            return messages, 0
         session_db, session_id = self._session_db, self._session_id
         gate = self.proactive_prune_min_reclaim_tokens
-        pruned_msgs, archives, unarchived = archive_pruned_originals(messages, pruned_msgs, session_id)
-        pruned_msgs = with_pruned_row_skill_safety_rule(messages, pruned_msgs)
-        pruned_count -= unarchived
-        after = sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs)
-        reclaimed = max(0, before - after)
-        if not pruned_count or reclaimed < min_reclaim:
-            discard_archives(archives)
-            self._warn_reclamation_no_op("prune:archive_write_failed" if unarchived else "prune:reclaim_below_minimum", current_tokens, before=before)
-            return messages, 0
+        reclaimed = before - after
         if accept is not None:
             try:
                 accepted = bool(accept(pruned_msgs))

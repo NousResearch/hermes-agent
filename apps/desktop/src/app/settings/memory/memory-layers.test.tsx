@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
 import { getMemoryProviderConfig, getMemoryStatus, saveMemoryProviderConfig } from '@/hermes'
+import { $pendingMemoryDialog, closePendingMemoryDialog } from '@/store/pending-memory'
 import type { MemoryProviderConfig, MemoryProviderStatus, MemoryStatusResponse } from '@/types/hermes'
 
 vi.mock('@/hermes', async importOriginal => ({
@@ -76,6 +77,7 @@ function row(title: string): HTMLElement {
 
 afterEach(() => {
   cleanup()
+  closePendingMemoryDialog()
   vi.clearAllMocks()
 })
 
@@ -99,6 +101,26 @@ describe('memory layers', () => {
     const layers = await screen.findByTestId('memory-layers')
     expect(within(layers).getByText('None — built-in memory only')).toBeTruthy()
     expect(within(layers).queryByText('byterover')).toBeNull()
+  })
+
+  it('shows no readiness for a selected provider the backend has not loaded yet', async () => {
+    const listed = (readiness: MemoryProviderStatus): MemoryStatusResponse => {
+      const answer = status('', { retaindb: readiness })
+
+      return { ...answer, providers: answer.providers.map(entry => ({ ...entry, not_loaded: true })) }
+    }
+
+    vi.mocked(getMemoryStatus).mockResolvedValue(listed('needs_config'))
+    render(<MemoryLayersPanel provider="retaindb" />)
+
+    await screen.findByText('Active memory provider')
+    expect(within(row('Selected memory provider')).getByText('retaindb')).toBeTruthy()
+    expect(within(row('Selected memory provider')).queryByText('needs setup')).toBeNull()
+
+    vi.mocked(getMemoryStatus).mockResolvedValue(listed('unavailable'))
+    const { refreshMemoryStatus } = await import('@/store/memory-status')
+    act(() => refreshMemoryStatus())
+    expect(await within(row('Selected memory provider')).findByText('unavailable')).toBeTruthy()
   })
 
   // Review on #145574: the unsaved Settings draft was labelled active even
@@ -157,6 +179,19 @@ describe('memory layers', () => {
     expect(within(row('Built-in layer')).getByText('USER.md only')).toBeTruthy()
     expect(within(row('Active memory provider')).queryByText(/adds its own recall/)).toBeNull()
     expect(within(row('Active memory provider')).getByText(/no recall until it is ready/)).toBeTruthy()
+  })
+
+  it('offers the pending-memory review when writes are waiting', async () => {
+    vi.mocked(getMemoryStatus).mockResolvedValue({ ...status(''), pending_count: 2 })
+    render(<MemoryLayersPanel provider="" />)
+
+    const review = await within(await waitFor(() => row('Pending memory changes'))).findByRole('button', {
+      name: 'Review'
+    })
+    expect(within(row('Pending memory changes')).getByText('2 changes waiting for review.')).toBeTruthy()
+
+    fireEvent.click(review)
+    expect($pendingMemoryDialog.get().open).toBe(true)
   })
 
   // Review on #145574: `Default` is a backend built-in sentinel but rendered

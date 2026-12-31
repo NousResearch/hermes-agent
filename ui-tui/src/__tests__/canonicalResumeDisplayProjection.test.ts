@@ -1,5 +1,5 @@
 import { canonicalRequest, canonicalResult } from '@hermes/shared/gateway-canonical'
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import { lastTurnRewind } from '../app/slash/canonicalSessionCommands.js'
 import { toTranscriptMessages } from '../domain/messages.js'
@@ -46,4 +46,20 @@ it('renders display_messages and keeps the stored rows for rewind targeting', ()
   expect(text).toContain('notes.txt')
   // Controls still see the stored rows: /undo targets the steer row by its durable id.
   expect(lastTurnRewind(snapshot)).toEqual({ target_message_id: 5 })
+})
+
+describe('a delivered background result in a resumed transcript', () => {
+  it('is a notice, not the user\'s own message (#173689)', () => {
+    const row = { display_kind: 'internal_notification', role: 'user', text: 'Rain at noon.' }
+
+    expect(
+      toTranscriptMessages([{ ...row, display_metadata: { display_text: 'Cronjob "news" output', presentation: 'notice' } }])
+    ).toEqual([
+      { kind: 'event', role: 'system', text: 'Cronjob "news" output' },
+      { role: 'system', text: 'Rain at noon.' }
+    ])
+    expect(toTranscriptMessages([{ ...row, display_metadata: { presentation: 'user' } }])).toMatchObject([
+      { role: 'user', text: 'Rain at noon.' }
+    ])
+  })
 })

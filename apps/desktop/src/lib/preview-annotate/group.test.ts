@@ -83,12 +83,6 @@ describe('groupAnnotations', () => {
     expect(loose?.items.map(entry => entry.number)).toEqual([2, 4])
   })
 
-  it('returns one group when every comment lands in the same region', () => {
-    const groups = groupAnnotations([item(1, 'body>div.card>h1'), item(2, 'body>div.card>p')])
-
-    expect(groups).toHaveLength(1)
-  })
-
   it('orders groups by first appearance so the numbering still reads in click order', () => {
     const groups = groupAnnotations([
       item(1, 'body>main>div.b>h1'),

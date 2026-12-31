@@ -44,6 +44,8 @@ import type {
   PluginUpdateTranslations
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
+import type { PromptCacheCopy } from './types_prompt_cache'
+import type { ReviewContextCopy } from './types_review_context'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
@@ -51,14 +53,16 @@ import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
+import type { VersionHistoryTranslations } from './types_version_history'
 
-/** The locales compiled into the app (`TRANSLATIONS`). */
+/** The locales whose catalogs the app bundles: English in the boot graph, the
+ *  rest code-split behind `loadBundledCatalog` (`./catalog`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
 
 /** Any language id the app can render: a bundled locale, or one a plugin /
  *  the backend registered at runtime (`registerAppLocale`). Lowercase
  *  BCP-47-ish (`pl`, `pt-br`). Resolve strings through the registry, never
- *  by indexing `TRANSLATIONS` directly. */
+ *  by indexing a bundled catalog directly. */
 export type Locale = string
 
 /** One error-card entry: a short title and one plain sentence. Either may
@@ -70,6 +74,8 @@ export interface ErrorCardCopy {
    *  otherwise tells the user to retry. */
   bodyNoRetry?: string | ((provider: string, model: string) => string)
 }
+
+export type CronRowAction = 'create' | 'pause' | 'remove' | 'resume' | 'update'
 
 export type ToolTitleKey =
   | 'browser_click'
@@ -98,6 +104,8 @@ export type ToolTitleKey =
 
 interface ToolTitleCopy {
   done: string
+  /** The row's title when its own status is an error (never the completed wording). */
+  failed?: string
   pending: string
   pendingAction: string
 }
@@ -445,7 +453,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   boot: BootTranslations
 
   notifications: {
-    sharedProfileWarning: string
     region: string
     hide: string
     show: string
@@ -492,11 +499,18 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       gatewayAuthFailed: string
       methodNotAllowed: string
       microphonePermission: string
+      tooLarge: string
       errorPage: (status: null | number) => string
       openaiRejectedApiKey: string
       openaiTtsNeedsKey: string
       codeSkewRestartRequired: string
       rpcOutOfSync: string
+      gatewayNoReply: string
+      gatewayDisconnected: string
+      gatewayConnectionChanged: string
+      gatewayNotConnected: string
+      gatewayUnreachable: string
+      gatewayRestarting: string
       restartHermesFailed: string
     }
     actions: {
@@ -504,6 +518,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       openKeys: string
       openGateways: string
       openMaintenance: string
+      undoArchive: string
     }
     voice: {
       configureSpeechToText: string
@@ -513,6 +528,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** A live call moved off the subscription onto the API key. */
       authFallbackQuota: (engine: string, account: string, vendor: string) => string
       authFallbackRefused: (engine: string, account: string, vendor: string) => string
+      /** The plan (`fromKey` false) or the API key could not take the call (refused it, ran out, or
+       *  was unavailable or unreachable; the notice detail says which) and Auto moved it to Nous. */
+      authFallbackToNous: (engine: string, account: string, vendor: string, fromKey: boolean) => string
       /** A chosen engine's subscription call was refused and nothing took over. */
       subscriptionRefused: (engine: string, account: string, vendor: string, hasKey: boolean) => string
       useApiKey: (vendor: string) => string
@@ -525,6 +543,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       microphoneStartFailed: string
       microphoneUnsupported: string
       noMicrophone: string
+      chosenMicrophoneMissing: (name: string) => string
       noSpeechDetected: string
       playbackFailed: string
       ackCode: string
@@ -534,6 +553,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       ackWeb: string
       promptApproval: (what: string) => string
       promptChoices: (list: string) => string
+      promptNotChosen: string
       fullAnswerInChat: string
       /** Progress lines: plain words for where the task is, never a tool's name. Each kind has a
        *  second line (`…Later`) for the next one, so the same words never come twice in a row. */
@@ -548,6 +568,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       speechFailed: (provider: string) => string
       speechKeyRejected: (provider: string) => string
       speechProviderUnknown: string
+      speechUnavailable: string
       recordingFailed: string
       sayStopToEnd: (phrase: string) => string
       transcriptionFailed: string
@@ -576,6 +597,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       accessReadWriteBody: (folder: string) => string
       networkTitle: string
       networkTitleNamed: (session: string) => string
+      scheduleTitle: string
+      scheduleTitleNamed: (session: string) => string
+      scheduleEditTitle: string
+      scheduleEditTitleNamed: (session: string) => string
+      spendTitle: string
+      spendTitleNamed: (session: string) => string
       allowAction: string
       denyAction: string
       inputTitle: string
@@ -817,6 +844,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       saving: string
       updated: string
       keepSecretPlaceholder: string
+      editOutdated: string
       editUnsupported: string
       otpField: string
       otpPlaceholder: string
@@ -920,6 +948,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       }
       backdropTitle: string
       backdropDesc: string
+      edgeHoverRevealTitle: string
+      edgeHoverRevealDesc: string
+      composerAutopredictTitle: string
+      composerAutopredictDesc: string
       userBubbleTitle: string
       userBubbleDesc: string
       textDirectionTitle: string
@@ -1138,6 +1170,28 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       active: string
       takenBy: string
       invalidShortcut: string
+      ask: string
+      disconnected: string
+      sendTo: string
+      targetSession: string
+      currentChat: string
+      newSession: string
+      captureExpired: string
+      unconfirmed: string
+      sendFailed: string
+      wrongChat: string
+      attachWindow: string
+      windowSearch: string
+      windowNone: string
+      windowRemove: string
+      windowCaptureFailed: string
+      windowExpired: string
+      windowPermission: string
+      windowOwnerUnavailable: string
+      windowX11FrameUnavailable: string
+      windowX11Unavailable: string
+      windowListFailed: string
+      windowReattach: string
     }
     credentials: {
       pasteKey: string
@@ -1190,7 +1244,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllConfirmTitle: string
       updateAllConfirmDesc: string
       updateSkippedCloud: string
+      updateSkippedRunningWork: string
       updateSkippedTargetChanged: string
+      updateUpToDate: string
+      updateAvailableShort: string
+      updateAllNothing: string
+      /** Update all lists an instance it could not check, and leaves it alone. */
+      updateAllUnknown: string
       kindLocal: string
       kindRemote: string
       kindCloud: string
@@ -1300,6 +1360,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       connectedTo: (baseUrl: string, version?: string) => string
       reachableTitle: string
       signedOutTitle: string
+      signOutUnconfirmed: string
       signedOutMessage: string
       failedLoad: string
       signInFailed: string
@@ -1336,6 +1397,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sshErrHostKey: string
       sshErrNotInstalled: string
       sshErrPlatform: string
+      sshRetryPaused: (seconds: number) => string
       sshErrTimeout: string
       sshErrUpdateRequired: string
       sshErrInteractiveAuth: string
@@ -1393,6 +1455,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       authenticatedTitle: string
       authenticatedMessage: (server: string, count: number) => string
       authenticate: string
+      signInKept: (server: string) => string
+      keepSignIn: string
+      signedOut: (server: string) => string
       noOutput: string
       deepLinkTitle: string
       deepLinkDescription: string
@@ -1422,6 +1487,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       installing: string
       installFailed: string
       hardwareTitle: string
+      hardwareTitleOn: (machine: string) => string
+      installDetailOn: (machine: string) => string
+      quickstartDetailOn: (model: string, size: string, machine: string) => string
+      quickstartDetailReadyOn: (model: string, machine: string) => string
       hardwareLoading: string
       vram: (label: string) => string
       ram: (label: string) => string
@@ -1768,6 +1837,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     providers: {
       connectAccount: string
+      signInCheckFailed: string
       haveApiKey: string
       intro: string
       connected: string
@@ -1935,16 +2005,35 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         /** Shown instead when that machine's default Chromium has never been launched (no profile yet). */
         unavailableNoProfile: string
         reimportSignins: string
+        /** In place of the re-import action while an import runs (it starts a browser, so it takes seconds). */
+        importingSignins: string
         signinsImportedTitle: string
         signinsImported: (count: number) => string
         signinsRemote: string
         signinsFailed: string
+        picker: {
+          browserLabel: string
+          browserDescription: string
+          profileLabel: string
+          profileDescription: string
+          systemDefault: string
+          systemDefaultNamed: (browser: string) => string
+          lastUsed: string
+          lastUsedNamed: (profile: string) => string
+          notInstalled: string
+          noProfile: string
+          noAccess: string
+          noAccessHelp: (browser: string) => string
+          failedLoad: string
+          browsingAs: (target: string) => string
+        }
         prompt: {
           title: string
           body: string
           bulletSnapshot: string
           bulletLiveProfile: string
           bulletLocal: string
+          bulletTarget: (target: string) => string
           dontShowAgain: string
           notNow: string
           enable: string
@@ -2200,6 +2289,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     steerQueued: string
     stopRequested: string
     requestRejected: string
+    requestUnconfirmed: string
+    steerUnavailable: string
+    stopUnavailable: string
     delegation: (index: number) => string
     workers: (count: number) => string
     workersActive: (count: number) => string
@@ -2343,8 +2435,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     statSessions: string
     statApiCalls: string
     statTokens: string
-    statCost: string
-    actualCost: (cost: string) => string
     loadingUsage: string
     noUsage: (period: number) => string
     retry: string
@@ -2644,6 +2734,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     exportProfile: string
     exportMenu: string
     imported: string
+    /** Title over the config.yaml settings an import did not keep. */
+    importLeftOut: string
     exported: string
     failedImport: string
     failedExport: string
@@ -2969,7 +3061,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updated: string
       created: string
       tokens: string
-      cost: string
       manual: string
       preview: string
       pr: string
@@ -3002,6 +3093,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     noMatch: (query: string) => string
     results: string
     pinned: string
+    resizePinned: string
+    hidePinnedDetails: string
+    showPinnedDetails: string
     sessions: string
     terminal: string
     files: string
@@ -3039,6 +3133,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     row: {
       pin: string
       unpin: string
+      /** Toast title when a pin the user made never reached the gateway. Classic says "session";
+       *  the redesign overlay replaces it with "chat". */
+      pinFailed: string
+      unpinFailed: string
       markUnread: string
       markRead: string
       unreadFailed: string
@@ -3069,8 +3167,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       statusNeedsInput: string
       statusDelegatingSimple: (count: number) => string
       statusDelegatingAdvanced: (count: number) => string
-      statusBackgroundSimple: string
-      statusBackgroundAdvanced: string
       popoverWorkingSimple: (count: number) => string
       popoverWorkingAdvanced: (count: number) => string
       popoverDelegatingSimple: (count: number) => string
@@ -3124,8 +3220,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     switchProfileFailed: (profile: string) => string
     willSendTo: (profile: string) => string
     placeholderStarting: string
+    placeholderPreparingPlugins: string
     placeholderReconnecting: string
     placeholderFollowUp: string
+    /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */
+    useSuggestion: string
     browseAllSessions: string
     newSessionPlaceholders: readonly string[]
     followUpPlaceholders: readonly string[]
@@ -3163,17 +3262,32 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessDescription: string
     voiceAccessUse: (engine: string) => string
     voiceAccessAuto: string
+    /** Auto on an engine with a Nous route: the plan first, then the key, then the Nous account. */
+    voiceAccessAutoNous: string
     voiceAccessSubscriptionOnly: string
     voiceAccessApiKeyOnly: (vendor: string) => string
+    /** GPT-Live on the user's paid Nous credits (the Nous tool gateway). */
+    voiceAccessNousOnly: string
     voiceAccessSignedIn: (account: string) => string
     voiceAccessNotSignedIn: (account: string) => string
     voiceAccessNoSubscription: (engine: string, vendor: string) => string
     voiceAccessKeyAdded: (vendor: string) => string
     voiceAccessKeyMissing: (vendor: string) => string
+    /** `held`: a paid Nous account can run this engine on its credits. */
+    voiceAccessNous: (held: boolean) => string
+    /** An expired Nous login the next call refreshes. */
+    voiceAccessNousRefresh: string
     voiceAccessAddKey: string
     /** `fallsBack`: an API key will take over when the plan refuses or runs out. */
-    voiceAccessNextSubscription: (account: string, fallsBack: boolean) => string
+    voiceAccessNextSubscription: (account: string) => string
+    /** Auto with more than one credential held: `steps` (joined by `voiceAccessThen`) in order, each used when the one before can't take the call. */
+    voiceAccessNextChain: (steps: string) => string
+    voiceAccessThen: (before: string, after: string) => string
+    voiceAccessStepPlan: (account: string) => string
+    voiceAccessStepApiKey: (vendor: string) => string
+    voiceAccessStepNous: string
     voiceAccessNextApiKey: (vendor: string) => string
+    voiceAccessNextNous: string
     voiceAccessNextNone: string
     /** The profile holds the other credential, but the choice excludes it. */
     voiceAccessNextPinned: string
@@ -3213,6 +3327,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     attach: string
     queued: (count: number) => string
     queuedPaused: (count: number) => string
+    queuedOffline: (count: number) => string
+    queueUnconfirmedNote: string
+    queueNotSentNote: string
+    queuedAutomatic: (count: number) => string
+    queueAutomaticNote: string
     attachmentOnly: string
     emptyTurn: string
     hiddenQueued: string
@@ -3230,16 +3349,38 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueSteer: string
     queueDelete: string
     queueLostNote: string
+    workerChecking: string
+    workerPaused: string
+    workerStillPaused: string
+    workerCheckAgain: string
+    workerInspect: string
+    workerLeavePaused: string
+    workerCheckFailed: string
+    workerNoProgress: string
+    workerReadFailed: string
     restoreImageDraft: string
     queueCancelFailed: string
+    steerAnsweredTitle: string
+    steerAnsweredBody: string
+    steerUnansweredTitle: string
+    steerUnansweredBody: string
+    steerUnknownTitle: string
+    steerUnknownBody: string
+    steerRanSeparatelyTitle: string
+    steerRanSeparatelyBody: string
+    steerRanSeparatelyFailedTitle: string
+    steerRanSeparatelyFailedBody: string
     queueLostDiscard: string
     queueLostDiscardTip: string
     queueResume: string
     queueResumeTip: string
     queueStuckTitle: string
     queueStuckBody: string
+    queueUnsavedTitle: string
+    queueUnsavedBody: string
     queueDroppedTitle: string
     queueDroppedBody: string
+    imageAttachmentLimit: (limit: number) => string
     terminalSelectionMissingTitle: string
     terminalSelectionMissingBody: string
     queuedTerminalSelectionExpiredBody: string
@@ -3272,6 +3413,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   } & PortalComposerCopy
 
   statusStack: {
+    rosterDelayed: (seconds: number) => string
     hideStack: string
     showStack: string
     agents: string
@@ -3298,6 +3440,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       goalDoneTurns: (turns: number) => string
       goalTurn: (turn: number) => string
       goalActions: string
+      copyGoal: string
+      editGoal: string
+      stopGoal: string
       viewDetails: string
       addCriterion: string
       addCriterionDialogTitle: string
@@ -3305,6 +3450,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       criterionLabel: string
       pauseGoal: string
       resumeGoal: string
+      continueGoal: (turns: number) => string
       resumeNow: string
       clearGoal: string
       clearGoalConfirmTitle: string
@@ -3320,6 +3466,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noCriteria: string
       goalDetailsTitle: string
       objectiveLabel: string
+      goalChangedReopen: string
       contractOutcome: string
       contractVerification: string
       contractConstraints: string
@@ -3352,6 +3499,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stopLoopConfirmTitle: string
       stopLoopConfirmBody: string
       dismissLoop: string
+      dismissGoal: string
+      goalIdleHours: (hours: number) => string
+      goalIdleDays: (days: number) => string
       loopPromptLabel: string
       loopCadenceLabel: string
       loopUntilLabel: string
@@ -3402,7 +3552,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       revert: string
       revertAll: string
       revertConfirm: string
+      revertFolderConfirm: string
       revertAllConfirm: string
+      revertAllCount: (count: number, newFolders: number) => string
+      listTruncated: (shown: number, total: number) => string
       staged: string
       noChanges: string
       notRepo: string
@@ -3434,7 +3587,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sessionBranchesTitle: string
       mainLane: string
       worktrees: string
-    }
+    } & ReviewContextCopy
   }
 
   updates: {
@@ -3590,6 +3743,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     viewDocs: string
     installTo: string
     retryAfterRun: string
+    chooseCloudAgents: string
+    runLocally: string
+    fullDesktopDownload: string
+    remoteAccessOff: string
+    changeCloudAccount: string
     setupChoiceTitle: string
     setupChoiceDesc: string
     setupChoiceDescLocal: string
@@ -3816,6 +3974,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       xhigh: string
       max: string
       ultra: string
+      persistent: string
       /** The CLI's `/reasoning` clamp note, e.g. "sends Max on this route". */
       sendsOnRoute: (level: string) => string
       updateFailed: string
@@ -3844,6 +4003,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       messagingPlatforms: string
       machineStatus: (machine: string, status: string) => string
       address: string
+      /** The machine name's tooltip on a Hermes Cloud machine. */
+      cloudMachine: string
       deviceActions: (device: string) => string
       expandAgentsFor: (device: string) => string
       collapseAgentsFor: (device: string) => string
@@ -3871,6 +4032,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       offDescription: string
       unread: string
       unreadDescription: string
+      managedDescription: string
+      notSaved: string
+      yoloDescription: string
+      unchangedTitle: string
+      unchangedMessage: (mode: string) => string
+      updateFailed: (mode: string) => string
     }
     statusbar: {
       unknown: string
@@ -3913,11 +4080,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       toggleApprovalMode: string
       toggleBackendVersion: string
       toggleCacheHitRate: string
-      promptCacheLive: string
-      promptCacheCold: string
-      promptCacheLiveTitle: (until: string) => string
-      promptCacheColdTitle: string
-      togglePromptCache: string
+      promptCache: PromptCacheCopy
       toggleCommandCenter: string
       toggleContextUsage: string
       toggleRunningTimer: string
@@ -3957,6 +4120,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         toggle: string
       }
       contextUsagePanel: {
+        allowance: {
+          failed: (when: string) => string
+          freshChat: string
+          lastRead: (ago: string) => string
+          resetsIn: (when: string) => string
+          throttled: (when: string) => string
+          title: string
+          unavailable: string
+          used: (percent: string) => string
+        }
         categories: {
           conversation: string
           mcp: string
@@ -4027,6 +4200,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     largeBody: (label: string, size: string) => string
     previewAnyway: string
     truncated: string
+    notUtf8: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string
     edit: string
@@ -4036,6 +4210,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     saveScopeChanged: string
     diskChangedTitle: string
     diskChangedBody: string
+    diskChangedKeepBoth: string
+    keepBoth: string
     overwrite: string
     discardReload: string
     console: {
@@ -4062,6 +4238,37 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       embeddedPreviewHint: string
       appFailedToBoot: string
       serverNotFound: string
+      siteSignInTitle: string
+      siteSignInBody: string
+      siteSignInUser: string
+      siteSignInPassword: string
+      siteSignInRetry: string
+      siteSignInSubmit: string
+      siteSignInPopup: string
+      leaveTitle: string
+      leaveAsk: {
+        back: string
+        close: string
+        forward: string
+        open: (address: string) => string
+        reload: string
+      }
+      leaveConfirm: string
+      leaveGone: string
+      leaveStay: string
+      permissionAsk: Record<'both' | 'camera' | 'microphone', string>
+      permissionAllow: string
+      permissionBlock: string
+      permissionLasts: string
+      permissionSystemRefused: string
+      captureAway: Record<'both' | 'camera' | 'microphone', (site: string) => string>
+      captureShow: string
+      captureEnd: string
+      captureStop: Record<'both' | 'camera' | 'microphone', string>
+      certificateTitle: string
+      certificateBody: string
+      certificateLocalBody: string
+      certificateOpenAnyway: string
       remoteLoopback: string
       failedToLoad: string
       tryAgain: string
@@ -4076,11 +4283,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showConsole: string
       hideDevTools: string
       openDevTools: string
+      zoom: string
+      zoomIn: string
+      zoomOut: string
+      resetZoom: (percent: number) => string
       goBack: string
       goForward: string
       reload: string
       address: string
       addressPlaceholder: string
+      stopLoading: string
+      searchWeb: (text: string) => string
+      recentPages: string
+      clearRecentPages: string
+      removeRecentPage: (page: string) => string
       blankPageBody: string
       finishedRestarting: (message?: string) => string
       failedRestarting: (message: string) => string
@@ -4120,6 +4336,36 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       vaultLoadFailed: string
       vaultPageNotReady: string
     }
+    /** The Markdown preview's Export menu (one approved snapshot to Markdown, Word and PDF). */
+    reportExport: {
+      button: string
+      tip: string
+      title: string
+      snapshotNote: string
+      checking: string
+      formats: { md: string; docx: string; pdf: string }
+      reasons: {
+        documents_env_missing: string
+        python_docx_missing: string
+        needs_word: string
+        libreoffice_missing: string
+        remote_workspace: string
+        not_written: string
+      }
+      unsupported: string
+      preflightFailed: string
+      exportAction: (count: number) => string
+      exporting: string
+      doneTitle: string
+      doneMessage: (files: string, folder: string) => string
+      skipped: (items: string) => string
+      unverified: (formats: string) => string
+      openPdf: string
+      openCopy: string
+      showInFolder: string
+      failedTitle: string
+    }
+    versionHistory: VersionHistoryTranslations
   }
 
   interfaceMode: {
@@ -4144,6 +4390,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     zoneMenuLabel: (title: string) => string
     lastTabKeptTitle: string
     resizePanes: string
+    closePane: string
     lastTabKeptBody: string
     toggleStripTab: (title: string) => string
     minimize: string
@@ -4222,12 +4469,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       processingPrompt: string
       waitingForModel: (model: string) => string
       waitingForResponse: string
-      waitingFirstToken: (model: string) => string
+      waitingForNetwork: (host: string) => string
       waitingSlowModel: (model: string) => string
       waitingSlowResponse: string
       stillThinking: string
       reviewingToolOutput: string
       continuingWithModel: (model: string) => string
+      finishingUp: string
       resumeWhenBackgroundDone: (count: number) => string
       thinking: string
       thought: string
@@ -4235,6 +4483,26 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       thoughtFor: (duration: string) => string
       worked: string
       workedFor: (duration: string) => string
+      work: {
+        authorized: (name: string) => string
+        checkedConnections: string
+        checking: string
+        complete: string
+        connected: (name: string) => string
+        couldNotConnect: (name: string) => string
+        disabled: (name: string) => string
+        dispatched: string
+        enabled: (name: string) => string
+        failed: string
+        installed: (name: string) => string
+        openTask: (goal: string) => string
+        reconnected: (name: string) => string
+        removed: (name: string) => string
+        renamed: (name: string) => string
+        skipped: (name: string) => string
+        tasksComplete: (count: number) => string
+        tasksFinished: (done: number, total: number) => string
+      }
       turnDuration: (duration: string) => string
       reviewGroup: (count: number) => string
       today: (time: string) => string
@@ -4244,6 +4512,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       moreActions: string
       branchNewChat: string
       react: string
+      /** Reply / quote-reply to an earlier message (HADESK-838). */
+      reply: string
+      replyingTo: (author: string) => string
+      replyTargetUser: string
+      replyTargetAgent: string
+      cancelReply: string
       dismissError: string
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
       responseContinuing: string
@@ -4305,6 +4579,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       errorChooseModelLink: string
       errorRetryAtResetShort: (time: string) => string
       errorRateLimitResetBody: (provider: string, time: string) => string
+      /** A rate limit that names its reset (Retry-After / resets_at) is a usage quota, not a busy moment. */
+      errorRateLimitQuotaTitle: (provider: string) => string
+      /** Quota card once its named reset has already passed: Retry works now. */
+      errorRateLimitQuotaResetBody: (provider: string) => string
+      /** One muted line for an error a later reply in the same chat already got past (history, not a live card). */
+      errorResolvedNote: (title: string) => string
       /** Stands in for the provider name when the descriptor carries none. */
       errorGenericProvider: string
       /** Global toast title for a mid-turn gateway `error` event. */
@@ -4338,6 +4618,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       errorSignInAgain: (provider: string) => string
       /** Free-tier refusals: opens the free sign-in dialog (signing in is free and lifts the refusal). */
       errorSignInFreeTier: string
+      /** A message sent before any provider was set up; `action` opens provider setup. */
+      errorProviderMissing: { action: string; body: string; title: string }
       errorConnectProvider: string
       /** Explains WHY the turn failed for an OAuth 401 — the raw body
        *  ("HTTP 401: User not found.") doesn't say "sign in again". */
@@ -4380,6 +4662,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     themePicker: ThemePickerCopy
     catalogInstall: CatalogInstallTranslations
     mcpSetup: {
+      signInGatewayOld: string
+      signInNoAddress: string
+      signInDeclined: string
+      signInTimedOut: string
       installTitle: string
       updateTitle: string
       enableTitle: string
@@ -4424,6 +4710,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyPath: string
       failedCalls: (count: number) => string
       notRecordedCalls: (count: number) => string
+      drafting: {
+        browser: string
+        command: string
+        delegate: string
+        edit: string
+        lookup: string
+        other: string
+        page: string
+        search: string
+      }
       skillActivity: {
         loading: string
         loaded: string
@@ -4444,12 +4740,24 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       failedOne: string
       failedMany: (count: number) => string
       statusRunning: string
+      /** Delegate card summary: settled children of the call, out of all of them. */
+      delegateDone: (done: number, total: number) => string
+      delegateRunning: (count: number) => string
+      /** Children not started yet or not being watched. */
+      delegateWaiting: (count: number) => string
+      delegateCancelled: (count: number) => string
       statusError: string
       statusRecovered: string
       statusDone: string
       /** Over-budget / rejected memory write title — not "Saved to memory". */
       resultUnavailable: string
       resultInterrupted: string
+      /** A failed app (connector) call that was sent with no answer showing how it ended (`OUTCOME_UNKNOWN`). */
+      connectorOutcome: {
+        unknown: string
+        /** One sentence in the expanded row: what the outcome means for the app. */
+        unknownDetail: string
+      }
       memoryWriteNoted: string
       previewSummary: (size: string) => string
       previewSummaryUnknown: string
@@ -4457,6 +4765,40 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       loadingFullOutput: string
       loadFullOutputFailed: string
       retryLoadFullOutput: string
+      inputLabel: string
+      outputLabel: string
+      noOutput: string
+      copyInput: string
+      inputTruncated: (shown: number, total: number) => string
+      usingIntegration: (service: string) => string
+      usedIntegration: (service: string) => string
+      usedIntegrationsTwo: (first: string, second: string) => string
+      usedIntegrationsMore: (first: string, second: string, extra: number) => string
+      nativeTitles: Record<
+        | 'delegate_task'
+        | 'desktop_project'
+        | 'kanban_attach'
+        | 'kanban_attach_url'
+        | 'kanban_attachments'
+        | 'kanban_block'
+        | 'kanban_comment'
+        | 'kanban_complete'
+        | 'kanban_create'
+        | 'kanban_heartbeat'
+        | 'kanban_link'
+        | 'kanban_list'
+        | 'kanban_request_changes'
+        | 'kanban_request_review'
+        | 'kanban_schedule'
+        | 'kanban_show'
+        | 'kanban_unblock'
+        | 'manage_connections'
+        | 'session_search'
+        | 'skill_manage'
+        | 'skill_view'
+        | 'skills_list',
+        { done: string; pending: string }
+      >
       actions: {
         read: string
         reading: string
@@ -4469,6 +4811,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         running: string
         ranCode: string
         runningCode: string
+        blocked: string
       }
       prefixes: {
         browser: string
@@ -4481,6 +4824,19 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         prefixedDone: (prefix: string, action: string) => string
         runningPrefixedTool: (prefix: string, action: string) => string
         runningTool: (action: string) => string
+      }
+      /** The cron tool's row, direct or through the tool_call bridge: one label for both. */
+      cronRow: {
+        savedNotScheduled: string
+        running: string
+        /** A job the user unticked on a batched schedule card: neutral, never a failure. */
+        leftOut: (name: string) => string
+        leftOutUnnamed: string
+        proposed: (name: string) => string
+        proposedUnnamed: string
+        done: Record<CronRowAction, (name: string) => string>
+        /** The same, when the result names no job. */
+        unnamed: Record<CronRowAction, string>
       }
       titles: Record<ToolTitleKey, ToolTitleCopy>
     }
@@ -4536,7 +4892,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     emptySlashCommand: string
     slashCommandIgnoredTitle: string
     slashCommandIgnoredBody: string
-    steerAttachmentsIgnoredBody: string
     desktopCommands: string
     skillCommandsAvailable: (count: number) => string
     warningLine: (message: string) => string
@@ -4551,8 +4906,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     newChatsProfile: (name: string) => string
     setProfileFailed: string
     sttDisabled: string
+    sttCheckFailed: string
     stopFailed: string
     stopRetry: string
+    stopHoldNotStored: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string
@@ -4560,6 +4917,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string
     readOnlyTranscriptSendBlocked: string
+    machineUnreachable: (machine: string) => string
+    chatUpdatesPaused: string
+    chatReconnecting: string
+    sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string
     poolSlotTimeoutBody: string

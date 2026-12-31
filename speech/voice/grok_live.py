@@ -20,6 +20,7 @@ SuperGrok / X Premium+ sign-in as a realtime credential from #154117 (GianlucaMi
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import urllib.error
@@ -151,7 +152,7 @@ def _realtime_ws_url(base_url: str, model: str) -> str:
     return f"{root}/realtime?model={model}"
 
 
-def _mint_client_secret(cred: LiveCredential) -> dict[str, Any]:
+def _mint_client_secret(cred: LiveCredential, timeout_s: float) -> dict[str, Any]:
     """``POST /realtime/client_secrets``; raises ``VendorRefusal`` with xAI's status and body."""
     req = urllib.request.Request(
         f"{cred.base_url.rstrip('/')}/realtime/client_secrets",
@@ -160,19 +161,21 @@ def _mint_client_secret(cred: LiveCredential) -> dict[str, Any]:
         headers={"Authorization": f"Bearer {cred.bearer}", "Content-Type": "application/json"},
     )
     try:
-        with open_credentialed_url(req, timeout=HTTP_TIMEOUT) as resp:
+        with open_credentialed_url(req, timeout=timeout_s) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise live_auth.VendorRefusal(exc.code, exc.read().decode("utf-8", "replace")[:400]) from exc
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:  # no HTTP answer: DNS, TLS, timeout
+        raise live_auth.VendorUnreachable(str(getattr(exc, "reason", None) or exc)) from exc
 
 
-def _mint_signed_in(cred: LiveCredential) -> tuple[dict[str, Any], LiveCredential]:
+def _mint_signed_in(cred: LiveCredential, timeout_s: float) -> tuple[dict[str, Any], LiveCredential]:
     """Mint with ``cred``; a sign-in answered 401/403 is refreshed once and retried (a token xAI
     revoked before its expiry looks fresh to the pool, so only a forced refresh replaces it).
     A 400 is a bad bearer, not a stale one, and goes straight to the caller. From Jaaneek's
     realtime token RPC in #163685."""
     try:
-        return _mint_client_secret(cred), cred
+        return _mint_client_secret(cred, timeout_s), cred
     except live_auth.VendorRefusal as exc:
         if cred.kind != live_auth.KIND_SUBSCRIPTION or exc.status not in (401, 403):
             raise
@@ -183,7 +186,7 @@ def _mint_signed_in(cred: LiveCredential) -> tuple[dict[str, Any], LiveCredentia
         if fresh.get("provider") != "xai-oauth" or not token or token == cred.bearer:
             raise
         retried = replace(cred, bearer=token)
-        return _mint_client_secret(retried), retried
+        return _mint_client_secret(retried, timeout_s), retried
 
 
 def create_grok_session(voice: dict[str, Any], history: Optional[list[Any]] = None) -> dict[str, Any]:
@@ -199,7 +202,8 @@ def create_grok_session(voice: dict[str, Any], history: Optional[list[Any]] = No
         raise MissingLiveCredential(f"Grok Voice needs an xAI credential: {reason}")
     model = str(section.get("model") or DEFAULT_GROK_LIVE_MODEL)
     (payload, cred), fallback = live_auth.open_with_fallback(
-        ACCESS, preference, candidates, _mint_signed_in, api_key_exists=key is not None)
+        ACCESS, preference, candidates, _mint_signed_in, api_key_exists=key is not None,
+        attempt_cap_s=HTTP_TIMEOUT)
     raw_secret = payload.get("client_secret")
     secret: dict[str, Any] = raw_secret if isinstance(raw_secret, dict) else {}
     token = str(payload.get("value") or secret.get("value") or "").strip()

@@ -42,7 +42,7 @@ export interface SharedMic {
   release: () => void
 }
 
-const PRE_ROLL_MS = 1_000
+export const PRE_ROLL_MS = 1_000
 /** Talk-over frames are read at speech rate; nothing is sent anywhere. */
 const TALK_FRAME_RATE = 16_000
 
@@ -63,6 +63,12 @@ function toPcm16(input: Float32Array): ArrayBuffer {
   }
 
   return pcm.buffer
+}
+
+function captureEnded(stream: MediaStream): boolean {
+  const tracks = stream.getAudioTracks?.() ?? []
+
+  return tracks.length > 0 && tracks.every(track => track.readyState === 'ended')
 }
 
 function trackEchoCancellation(stream: MediaStream): boolean {
@@ -207,8 +213,10 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
     stream,
     sampleRate,
     echoCancellation: trackEchoCancellation(stream),
+    // A capture the OS ended (device switch, another app took the mic) is as
+    // dead as a failed meter: the next take must open a fresh stream.
     get failed() {
-      return failed
+      return failed || captureEnded(stream)
     },
     audioTimeMs: () => (context?.currentTime ?? 0) * 1_000,
     onLevel: subscribe(levelListeners),

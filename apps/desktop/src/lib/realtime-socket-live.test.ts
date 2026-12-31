@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $bargeInEnabled } from '@/store/voice-prefs'
+
 import { heardPrefix, RealtimeSocketLiveSession } from './realtime-socket-live'
 import { openRealtimeMic } from './realtime-socket-mic'
 import { RealtimePlayback } from './realtime-socket-playback'
@@ -273,6 +275,18 @@ afterEach(() => {
 })
 
 describe('RealtimeSocketLiveSession (Grok Voice)', () => {
+  it('ignores inherited and non-string event names before handling a valid event', async () => {
+    installApi()
+    const { session, socket } = await connect()
+
+    socket.receive({ type: '__proto__' })
+    socket.receive({ type: ['session.updated'] })
+    expect(forced(socket)).toEqual([])
+    socket.receive({ type: 'session.updated' })
+    expect(forced(socket)).toEqual(['Hey, what can I do?'])
+    session.close()
+  })
+
   it('dials with the minted token and sends the server-built session.update first', async () => {
     const api = installApi()
     const { session, socket } = await connect()
@@ -810,7 +824,15 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       const speakers = await legs(0.1)
       expect(Math.max(...speakers.peaks)).toBe(0)
       expect(speakers.audible).toBe(true)
+
+      // Opting out of local interruption must not suppress speech sent to Grok.
+      $bargeInEnabled.set(false)
+      const uninterrupted = await legs(0)
+      expect(uninterrupted.audible).toBe(true)
+      expect(uninterrupted.peaks.length).toBeGreaterThan(0)
+      expect(Math.min(...uninterrupted.peaks)).toBeGreaterThan(6_000)
     } finally {
+      $bargeInEnabled.set(true)
       vi.useRealTimers()
     }
   })

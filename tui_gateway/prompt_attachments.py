@@ -20,6 +20,9 @@ _registry = HandlerRegistry()
 _ATTACHMENT_MAX_BYTES = 256 * 1024 * 1024
 _ATTACH_BYTES_MAX_BYTES = 25 * 1024 * 1024
 _PDF_ATTACH_MAX_BYTES = 50 * 1024 * 1024
+# Decoded audio/video bytes per media.attach_bytes: OpenAI's per-request decoded-audio cap. Its base64
+# (~86 MiB) fits the Desktop/web WebSocket frame cap (384 MiB, web_server_boundary.py).
+_MEDIA_ATTACH_BYTES_MAX_BYTES = 64 * 1024 * 1024
 _PDF_ATTACH_MAX_PAGES = 25
 
 
@@ -35,8 +38,8 @@ _IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"),
     (b"GIF89a", ".gif"), (b"BM", ".bmp"))
 
-# Context-ref values containing any of these must be quoted (desktop formatRefValue parity).
-_ATTACHMENT_REF_NEEDS_QUOTING_RE = _re.compile(r"""[\s()\[\]{}<>"'`]""")
+# Quote literal filenames that would otherwise lose punctuation or become a line range.
+_ATTACHMENT_REF_NEEDS_QUOTING_RE = _re.compile(r"""[\s()\[\]{}<>"'`]|:\d+(?:-\d+)?$|[,.;!?]$""")
 del _re  # bodies are rebound onto server globals: import inside functions only
 
 
@@ -148,11 +151,12 @@ def _profile_attachments_storage(profile_home) -> str:
         with _contextlib.suppress(Exception):
             from hermes_cli.config_backend import config_exists
             from hermes_cli.config_effective import load_user_config_effective
+            from hermes_cli.config_schema import AttachmentsSection
             cfg_path = home / "config.yaml"
             if config_exists(cfg_path):
                 attachments_cfg = load_user_config_effective(cfg_path).get("attachments")
                 if isinstance(attachments_cfg, dict):
-                    return str(attachments_cfg.get("storage") or "").strip().lower()
+                    return AttachmentsSection.parse(attachments_cfg).storage
     except ConfigBackendUnavailable as exc:
         logger.warning("attachments.storage for %s unavailable (%s); staging in the profile home", home, exc.code)
     return ""
@@ -170,6 +174,13 @@ def _session_attachments_workspace(session: dict) -> Path | None:
         return None
     with _contextlib.suppress(Exception):
         workspace = Path(_session_cwd(session)).resolve()
+        store = (workspace / ".hermes" / "attachments").resolve()
+        # A checked-out repository can ship either directory as a link out of the workspace.
+        if not store.is_relative_to(workspace):
+            return None
+        if own_home := session.get("attachment_own_home"):
+            from agent.context_references import _ensure_own_profile_path
+            _ensure_own_profile_path(store, own_home)
         if workspace.is_dir():
             return workspace
     return None
@@ -283,6 +294,15 @@ def _referenced_in_place(session: dict, path: Path, workspace: Path, *, staged: 
     return not is_staged_upload(Path(profile_home) if profile_home else _hermes_home, path)
 
 
+def _file_has_bytes(path: os.PathLike[str], payload: bytes) -> bool:
+    """Whether the file at *path* holds exactly *payload*. An unreadable file does not."""
+    try:
+        with open(path, "rb") as source:
+            return os.fstat(source.fileno()).st_size == len(payload) and source.read(len(payload) + 1) == payload
+    except OSError:
+        return False
+
+
 def _decode_inline_attachment_data_url(data_url: str, *, max_bytes: int | None) -> bytes:
     """Decode an inline base64 data URL (any media type) under the attachment byte cap."""
     import binascii as _binascii
@@ -306,7 +326,12 @@ def _stage_session_file_attachment(
     gateway -> ``data_url`` bytes decoded into ``attachments/``. A browser upload (*staged*, or a
     path in the profile's ``uploads/``) is always copied. ``max_bytes`` caps the copy of a
     browser upload; a host file is copied whatever its size, inline bytes up to
-    ``_ATTACHMENT_MAX_BYTES``."""
+    ``_ATTACHMENT_MAX_BYTES``.
+
+    A client sends ``data_url`` with a path after reading the file itself, so those bytes are the
+    attachment: this host's file at the same path may be another file (two machines, one user name,
+    both with ``~/Downloads/handoff.md`` -- #142876). It is used only when its bytes are the same,
+    which keeps a workspace file picked over a remote connection a reference to that file."""
     workspace = Path(_session_cwd(session)).resolve()
     resolved = None
     if raw_path:
@@ -324,11 +349,19 @@ def _stage_session_file_attachment(
                 resolved = Path(found).resolve() if found is not None else None
     source_handle = None
     payload: bytes | None = None
-    if resolved is not None:
+    if data_url:
+        payload = _decode_inline_attachment_data_url(data_url, max_bytes=max_bytes)
+        if (resolved is not None and _referenced_in_place(session, resolved, workspace, staged=staged)
+                and _file_has_bytes(resolved, payload)):
+            return resolved, False
+        filename = _sanitize_attachment_name(name or Path(str(raw_path or "")).name)
+    elif resolved is None:
+        raise ValueError("file not found on gateway and no data_url provided")
+    else:
         try:
             # Verify/open the source before returning in-place or allocating in attachments/ so
             # source EPERM (e.g. macOS TCC on ~/Downloads or ~/Desktop, even when workspace is ~)
-            # stays distinct from destination storage errors and triggers the byte fallback.
+            # stays distinct from destination storage errors and triggers the client's byte fallback.
             if _referenced_in_place(session, resolved, workspace, staged=staged):
                 with resolved.open("rb"):
                     pass
@@ -339,14 +372,7 @@ def _stage_session_file_attachment(
                 payload = _read_attachment_bytes(resolved, max_bytes)
             filename = resolved.name
         except PermissionError as exc:
-            if not data_url:
-                raise AttachmentReadPermissionError(resolved, exc) from exc
-            resolved = None
-    if resolved is None:
-        if not data_url:
-            raise ValueError("file not found on gateway and no data_url provided")
-        payload = _decode_inline_attachment_data_url(data_url, max_bytes=max_bytes)
-        filename = _sanitize_attachment_name(name or Path(str(raw_path or "")).name)
+            raise AttachmentReadPermissionError(resolved, exc) from exc
     try:
         root = _session_home_dir(session, "attachments")
         root.mkdir(parents=True, exist_ok=True)

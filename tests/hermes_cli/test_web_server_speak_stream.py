@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import time
+from pathlib import Path
+from unittest.mock import MagicMock
 from urllib.parse import urlencode
 
 import pytest
@@ -35,6 +38,91 @@ def stream_client(monkeypatch, _isolate_hermes_home):
 
 def _url(token: str | None = None) -> str:
     return f"/api/audio/speak-stream?{urlencode({'token': token or web_server._SESSION_TOKEN})}"
+
+
+def _managed_openai_stream(monkeypatch, config: str = ""):
+    """Select Nous TTS on a mocked managed route; returns (route, OpenAI mock, create mock, response)."""
+    from speech.synthesis import openai_compatible
+
+    monkeypatch.delenv("VOICE_TOOLS_OPENAI_KEY", raising=False)
+    Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
+        "tts:\n  provider: nous\n" + config, encoding="utf-8"
+    )
+    route = ("managed", "https://audio.example/v1", True)
+    monkeypatch.setattr(openai_compatible, "_managed_openai_audio_route", lambda: route)
+    client = MagicMock()
+    monkeypatch.setattr("openai.OpenAI", client)
+    create = client.return_value.audio.speech.with_streaming_response.create
+    response = create.return_value.__enter__.return_value
+    response.headers = {}
+    response.iter_bytes.return_value = [b"\x01\x02"]
+    return route, client, create, response
+
+
+def _speak(stream_client, *sentences: str) -> dict:
+    with stream_client.websocket_connect(_url()) as conn:
+        for i, text in enumerate(sentences):
+            conn.send_json({"text": text, "done": i == len(sentences) - 1})
+        start = conn.receive_json()
+        assert start["type"] == "start"
+        audio = b""
+        while True:
+            frame = conn.receive()
+            if frame.get("bytes") is not None:
+                audio += frame["bytes"]
+            elif json.loads(frame["text"]) == {"type": "end"}:
+                break
+        assert audio == b"\x01\x02" * len(sentences)
+    return start
+
+
+@pytest.mark.parametrize("direct_key", [None, "personal"])
+def test_nous_speak_stream_uses_only_the_managed_route(stream_client, monkeypatch, direct_key):
+    from speech.synthesis import openai_compatible
+    from speech.voice.client_config import resolve_client_voice_config
+
+    monkeypatch.setenv("OPENAI_API_KEY", direct_key or "")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://personal.example/v1")
+    route, client, create, _ = _managed_openai_stream(monkeypatch, "  openai:\n    model: custom-voice\n")
+    assert resolve_client_voice_config()["tts"]["mode"] == "relay"
+
+    _speak(stream_client, "Hello there.")
+
+    client.assert_called_once_with(api_key=route[0], base_url=route[1])
+    assert create.call_args.kwargs["model"] == openai_compatible.DEFAULT_OPENAI_MODEL
+
+
+def test_nous_speak_stream_sends_one_idempotency_key_per_sentence(stream_client, monkeypatch):
+    _, _, create, _ = _managed_openai_stream(monkeypatch)
+
+    _speak(stream_client, "The first sentence is long enough to stand alone. ",
+           "The second sentence is also long enough to stand alone.")
+
+    keys = [c.kwargs.get("extra_headers", {}).get("x-idempotency-key") for c in create.call_args_list]
+    assert len(keys) == 2 and all(keys) and keys[0] != keys[1]
+
+
+@pytest.mark.parametrize(("config", "speed"), [
+    ("  speed: 1.75\n", 1.75),
+    ("  speed: 1.75\n  openai:\n    speed: 1.5\n", 1.5),
+    ("  speed: 0.1\n", 0.25),
+    ("  speed: 6\n", 4.0),
+    ("", None),
+])
+def test_nous_speak_stream_keeps_the_configured_speed(stream_client, monkeypatch, config, speed):
+    _, _, create, _ = _managed_openai_stream(monkeypatch, config)
+
+    _speak(stream_client, "Hello there.")
+
+    assert create.call_args.kwargs.get("speed") == speed
+
+
+@pytest.mark.parametrize(("headers", "rate"), [({}, 24000), ({"x-audio-sample-rate": "32000"}, 32000)])
+def test_nous_speak_stream_ignores_a_custom_servers_sample_rate(stream_client, monkeypatch, headers, rate):
+    _, _, _, response = _managed_openai_stream(monkeypatch, "  openai:\n    pcm_sample_rate: 44100\n")
+    response.headers = headers
+
+    assert _speak(stream_client, "Hello there.")["sample_rate"] == rate
 
 
 class _FakeStreamer:

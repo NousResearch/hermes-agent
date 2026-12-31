@@ -47,11 +47,13 @@ import { PageHero } from '../redesign/page-hero'
 import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { useMarkedRoutines } from '../routines/routine-dismissal'
 import { routineIssue } from '../routines/routine-model'
-import { selectRoutine } from '../routines/routines-store'
+import { refOf, selectRoutine } from '../routines/routines-store'
 import { getNested, toolsetDisplayLabel } from '../settings/helpers'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
+import { useAgentChatOpening, useMachineOffline } from './agent-chat'
 import { type AgentChoiceSheet, agentPageHref } from './agent-page-route'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
@@ -63,6 +65,7 @@ import { agentOverviewQueries } from './overview-queries'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { agentCapabilityCounts } from './settings-counts'
 import { agentConnectionsHref, agentSettingsFullHref } from './settings-routes'
+import { useAgentUserDevice, UserDeviceSwitch } from './user-device-setting'
 
 interface AgentOverviewProps {
   onClose: () => void
@@ -88,7 +91,8 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const switchProfiles = useMachineSwitchProfiles(owner)
   const connected = useStore($gatewayState) === 'open'
   const gateway = useAgentMachineLabel(owner)
-  const offline = useAgentMachineOffline(owner)
+  const offline = useMachineOffline()(owner.connectionId)
+  const opening = useAgentChatOpening(owner)
 
   const config = useHermesConfigRecord(owner)
   const skills = useSkillsQuery(owner)
@@ -97,6 +101,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const connectors = useConnectorsCount(owner, true, true)
   const plugins = usePluginsCount(owner)
   const jobs = useQuery(agentOverviewQueries.routines(owner))
+  const routines = useMarkedRoutines(jobs.data, owner)
   const messaging = useQuery(agentOverviewQueries.messaging(owner))
 
   const configValue = (path: string) => {
@@ -117,14 +122,14 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const attention = attentionRows({
     configReady: Boolean(config.data),
     disconnected: c.disconnected,
-    jobs: jobs.data,
+    jobs: routines,
     messaging: messaging.data,
     model: configValue('model.default') || configValue('model'),
     onFixProviders: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'providers' })),
     onOpenMessaging: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'messaging' })),
     onOpenRoutine: job => {
       onClose()
-      selectRoutine({ id: job.id, profile: job.profile ?? owner.profile })
+      selectRoutine(refOf({ connection_id: owner.connectionId, id: job.id, profile: job.profile ?? owner.profile }))
       void navigate(CRON_ROUTE)
     },
     copy
@@ -133,7 +138,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const connectedPlatforms = (messaging.data?.platforms ?? [])
     .filter(platform => platform.configured && platform.enabled && platformStatusTone(platform) !== 'bad')
     .map(platform => platform.name)
-  const failing = (jobs.data ?? []).filter(job => routineIssue(job) !== null)
+  const failing = (routines ?? []).filter(job => routineIssue(job) !== null)
   const tokenUsage = usage[owner.profile]?.tokens
 
   const open = (choice: AgentChoiceSheet) =>
@@ -227,7 +232,13 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         actions={
           <>
             {!machineOffline && (
-              <button className="agent-open-chat" onClick={onOpenChat} type="button">
+              <button
+                aria-busy={opening || undefined}
+                className="agent-open-chat"
+                disabled={opening}
+                onClick={onOpenChat}
+                type="button"
+              >
                 {c.openChat}
               </button>
             )}
@@ -381,6 +392,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             description: copy.websiteLoginsDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'browser' }))
           })}
+          <ThisComputerRow owner={owner} />
         </Section>
 
         <Section title={copy.howItWorksOnItsOwn}>
@@ -523,6 +535,22 @@ export function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owne
   )
 }
 
+/** Whether this agent, on another machine, may run commands and use apps on this one: a switch right on
+ *  the Overview (the same setting as Safety ▸ This computer). Nothing for an agent on this computer. */
+function ThisComputerRow({ owner }: { owner: AgentRouteOwner }) {
+  const { t } = useI18n()
+  const copy = t.settings.gateway.userDevice
+  const device = useAgentUserDevice(owner)
+
+  return device ? (
+    <OverviewRow
+      control={<UserDeviceSwitch device={device} label={copy.section} />}
+      description={device.notAsked ? copy.notAsked : device.describe(copy.overviewDescription)}
+      title={copy.section}
+    />
+  ) : null
+}
+
 function Section({ alert, title, children }: { alert?: boolean; title: string; children: ReactNode }) {
   return (
     <PageSection className="agent-overview-section" role={alert ? 'alert' : undefined} title={title}>
@@ -533,6 +561,8 @@ function Section({ alert, title, children }: { alert?: boolean; title: string; c
 
 interface OverviewRowProps {
   title: string
+  /** A control the row holds itself (a switch): the row is then not a button. */
+  control?: ReactNode
   description?: string
   /** The machine is offline: the row is its label alone and opens nothing. */
   offline?: boolean
@@ -552,6 +582,7 @@ interface OverviewRowProps {
  *  open (machine offline, or its value failed to load) is a plain row: a Retry button cannot sit
  *  inside the row's own button. */
 function OverviewRow({
+  control,
   description,
   offline,
   onClick,
@@ -585,6 +616,7 @@ function OverviewRow({
         data-two-line={secondLine ? '' : undefined}
       >
         {text}
+        {control}
         {!offline && onRetry && (
           <>
             <span className="agent-overview-row-value">{copy.couldNotLoad}</span>
@@ -735,26 +767,6 @@ function needsSetupReason(tools: ToolsetInfo[] | undefined, copy: AgentOverviewC
   )
 
   return waiting.length ? copy.needsSetupSummary(toolsetDisplayLabel(waiting[0]), waiting.length - 1) : undefined
-}
-
-/** Whether the agent's machine is offline: this window's own machine by its gateway, another by
- *  the roster's last reach. A machine the roster only wakes on demand, or one waiting on sign-in,
- *  is not offline. `'selected'` names this window's machine so Retry also re-dials it. */
-function useAgentMachineOffline(owner: AgentRouteOwner): 'other' | 'selected' | false {
-  const roster = useStore($fleetRoster)
-  const active = useStore($activeConnectionId)
-  const gatewayState = useStore($gatewayState)
-  const key = machineOrderKey(owner.connectionId)
-
-  if (key === machineOrderKey(active)) {
-    return gatewayState === 'closed' || gatewayState === 'error' ? 'selected' : false
-  }
-
-  const source = roster?.sources.find(candidate => machineOrderKey(candidate.connectionId) === key)
-
-  return source && !source.reachable && source.error !== 'connect-on-demand' && !source.needsSignIn
-    ? 'other'
-    : false
 }
 
 /** Profiles available to switch between on the viewed agent's own machine: this window's live

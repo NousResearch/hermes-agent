@@ -17,6 +17,7 @@
  *    and the future seam for per-plugin capability grants.
  *  - `ui.*` — the design language, so plugin UI looks native by default.
  */
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { computed, type ReadableAtom } from 'nanostores'
 
 import { capabilityScoped, getApiRequestConnection } from '@/api/client'
@@ -37,15 +38,19 @@ import {
   $workspaceMode,
   $workspaceOwnerKey,
   setWorkspaceScope as publishWorkspaceScope,
+  setWorkspaceOwnerChats,
   setWorkspaceOwnerLabel,
   type WorkspaceNewSessionTarget
 } from '@/components/pane-shell/workspace-scope'
 import { onGatewayEvent } from '@/contrib/events'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
-import { traceIdentityChange } from '@/lib/identity-trace'
+import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
+import { safeConnectionId, traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
+import { stableRecord } from '@/lib/stable-array'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
+import { frontFor, type OpenWatch, watchOpen } from '@/store/fronted-chat'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -96,6 +101,7 @@ import {
 } from '@/store/session-states'
 import { runGatewayRestart } from '@/store/system-actions'
 import { redialWindowMachineForUserOpen } from '@/store/window-machine-redial'
+import { publishWorkspaceAgent } from '@/store/workspace-agent'
 import type { PaginatedSessions, UsageStats } from '@/types/hermes'
 
 import type { SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
@@ -159,7 +165,10 @@ const $focusedAwaitingResponse = focusedTurnFlag(
  *  (`@/store/focused-agent`, ENGINEERING.md § Plugin scoping). */
 export type PluginFocusedSessionOwner = FocusedAgentOwner
 
-/** Runtime session id → mid-turn. Not gateway socket state. */
+/** Runtime session id → mid-turn. Not gateway socket state. `$sessionStates` republishes per
+ *  streamed delta, so keep the reference until a flag flips. */
+let busyBySession: Readonly<Record<string, boolean>> = {}
+
 const $busyBySession = computed($sessionStates, states => {
   const map: Record<string, boolean> = {}
 
@@ -167,7 +176,7 @@ const $busyBySession = computed($sessionStates, states => {
     map[id] = Boolean(state.busy)
   }
 
-  return map
+  return (busyBySession = stableRecord(busyBySession, map))
 })
 
 /** Live usage of the FOCUSED session, projected out of the streamed session
@@ -247,6 +256,8 @@ export interface PluginOpenSessionOptions {
    *  itself because only this SDK layer sees $resumeExhaustedSessionId. */
   retryHydrationTimeoutOnce?: boolean
   tabTitle?: string
+  /** From `prepareUserOpen`, when the click came before this call. */
+  watch?: OpenWatch
 }
 
 export interface PluginNewChatOptions {
@@ -693,6 +704,11 @@ export const host = {
    *  profile/agent swaps. */
   activeConnectionId: (): null | string => activeGatewayConnectionId(),
 
+  /** True when this is a browser-hosted Webapp tab served BY a Hermes Cloud agent: its own
+   *  (`local`) agents are then Hermes Cloud machines the platform manages, even though the
+   *  roster tags them `local`. False in native Desktop and on a self-hosted Webapp. */
+  servedByHermesCloud: (): boolean => servedByHermesCloud(),
+
   /** The registered connection list (labels, kinds, primary) — token bytes
    *  never included. Rejects on Desktop builds without the registry. */
   connections: async () => {
@@ -705,7 +721,9 @@ export const host = {
     const registryPayload = await bridge.list()
     const rows = Array.isArray(registryPayload?.connections) ? registryPayload.connections : []
 
-    return rows.map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
+    return rows
+      .filter(connection => !isAgentToolsOnlyConnection(connection))
+      .map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
   },
 
   /** The union agent roster across every registered connection: one row per
@@ -743,9 +761,14 @@ export const host = {
     ensureGatewayAgent(connectionId ?? null, (profile ?? '').trim() || 'default'),
 
   /** Before a user-initiated open (row click, Open chat) of an agent: redial the window's own
-   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`). */
-  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> =>
-    redialWindowMachineForUserOpen(connectionId),
+   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`).
+   *  Pass the result to `openSession` as `watch`: it knows whether the user moved on since the click. */
+  prepareUserOpen: async (connectionId: null | string | undefined): Promise<OpenWatch> => {
+    const watch = watchOpen()
+    await redialWindowMachineForUserOpen(connectionId)
+
+    return watch
+  },
 
   /** Session-list mutations (pin, reorder, colour) — see `./sessions`. */
   sessions: sessionsHost,
@@ -766,6 +789,7 @@ export const host = {
    *  also scope chrome onto that profile and collapse the sidebar. */
   openSession: async (storedSessionId: string, options: PluginOpenSessionOptions = {}): Promise<void> => {
     const generation = ++openSessionGeneration
+    const watch = options.refreshInPlace ? null : (options.watch ?? watchOpen())
 
     // A new wake owns the syncing affordance — a lingering badge from an
     // earlier paint-first wake must not survive into this one.
@@ -968,14 +992,16 @@ export const host = {
           }
 
           if (options.workspaceMode === 'bots') {
-            openSession(storedSessionId, navigate, intent, {
-              ownerRoute: ownerRoute ?? undefined,
-              workspaceMode: 'bots',
-              workspaceOwnerKey: options.workspaceOwnerKey,
-              ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
-            })
+            frontFor(watch, () =>
+              openSession(storedSessionId, navigate, intent, {
+                ownerRoute: ownerRoute ?? undefined,
+                workspaceMode: 'bots',
+                workspaceOwnerKey: options.workspaceOwnerKey,
+                ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
+              })
+            )
           } else {
-            openSession(storedSessionId, navigate, intent)
+            frontFor(watch, () => openSession(storedSessionId, navigate, intent))
           }
 
           // Judge the main surface AFTER the open: on a cold start the persisted
@@ -1114,6 +1140,15 @@ export const host = {
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
 
+  /** Say which agent New chat starts while the workspace in pane `paneId`
+   *  (`plugin-workspace:<id>`) is the conversation in front: the button, the
+   *  shortcut and the command palette. Publish it from the mounted view, only
+   *  while the view is on screen, and call the returned function to withdraw
+   *  it. With nothing published, New chat follows the chat viewed last.
+   *  Feature-detect on older desktops
+   *  (`typeof host.publishWorkspaceAgent === 'function'`). */
+  publishWorkspaceAgent,
+
   /** Toggle the Portal Overview side-panel tab (fronts Overview if closed, behind another tab, or
    *  switching from another split pane; hides the panel only when Overview is already active for
    *  `targetPaneId`). */
@@ -1123,6 +1158,10 @@ export const host = {
    *  chat's STORED title is an identity the backend resolves by name; this is
    *  the caption shown for it. Feature-detect on older desktops. */
   setWorkspaceOwnerLabel,
+
+  /** Every stored id of a workspace owner's own chat, so its tab keeps the owner's name under any of
+   *  them. Feature-detect on older desktops. */
+  setWorkspaceOwnerChats,
 
   /** Switch the visible main-pane workspace without unregistering retained panes. */
   setWorkspaceScope: (
@@ -1238,6 +1277,11 @@ export const host = {
 
   /** One-shot system status snapshot (platforms, versions, …). */
   status: async () => getStatus(),
+
+  /** This installation's bot-relay identity (a scoped hash, never the installation id), or "" on a shell
+   *  that predates the door: the gateway tells apart Desktops that each call their machine `local`. */
+  relayOwnerId: async (): Promise<string> =>
+    String((await window.hermesDesktop?.relayOwnerId?.().catch(() => '')) || ''),
 
   /** Credential-free routes, optionally limited to one captured connection.
    *  Identity is (connectionId, profile); endpoint/auth details stay in Electron. */
@@ -1403,6 +1447,8 @@ export const host = {
   /** Change-only desktop.log line for multi-connection identity diagnostics
    *  (`[category win=…] tag detail`). Call as `host.traceIdentityChange?.(…)`. */
   traceIdentityChange,
+  /** Log-safe registry id for route diagnostics. Legacy ids can contain credentials. */
+  safeConnectionId,
 
   composer: composerHost,
 
@@ -1418,6 +1464,8 @@ export const host = {
 // -- react bridge -------------------------------------------------------------
 
 export type { DesktopSettingKey, DesktopSettingValues } from './settings'
+/** Unread marks and hidden chats' read state; see `./unread`. */
+export * from './unread'
 
 // -- ui: the design language --------------------------------------------------
 
@@ -1582,6 +1630,8 @@ export type { TitlebarTool } from '@/app/shell/titlebar-controls'
 export { MessageTextContent } from '@/components/assistant-ui/markdown-text'
 export { type ToolRecord, ToolRecordRows } from '@/components/assistant-ui/tool/record-rows'
 export { composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
+/** "File changed on disk": Overwrite or Discard & reload, for a save that found newer text. */
+export { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 /** The oversized Collapse lettering an empty chat is titled with — core writes
  *  "HERMES AGENT" with it, a `chat.empty` contribution writes its own name. */
 export { Wordmark } from '@/components/chat/wordmark'
@@ -1728,6 +1778,7 @@ export {
   useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'
+export { type FirstStrongDirection, firstStrongDirection } from '@/lib/bidi'
 /** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
 export { onBrowserZoomSettled } from '@/lib/browser-zoom'
 /** THE way to run a decorative rAF animation (avatars, shimmer, sprites):
@@ -1848,24 +1899,13 @@ export {
 } from '@/store/portal-agent-avatar'
 export { openPreview } from '@/store/preview'
 export { defaultAgentDisplayName, setProfileColor } from '@/store/profile'
+/** Reports a mounted view of a gateway-run group chat, so its bots' preview requests find this window. */
+export { trackRoomView } from '@/store/room-views'
 /** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
  *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
  *  resolves its owner through this scope (or the roster's `canonical_session`),
  *  never through the stored title alone. */
 export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } from '@/store/session-states'
-/** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
- *  learns out-of-band that a session produced something the user hasn't seen
- *  (a roster poll's activity watermark, say) writes HERE rather than keeping
- *  its own unread map — core's dot only paints what this store claims, and a
- *  parallel map means a second badge that drifts. Works for sessions core
- *  cannot see: a hidden session is never in the session list, so the backend
- *  watermark can never claim it, but the transient marker resolves to the id
- *  you pass. Key every call by the SAME stored id you hand the dot.
- *  `markSessionUnreadFinished` lights it, `ackStoredSessionId` clears it when
- *  the user opens the session, `forgetSessionUnread` drops it when the session
- *  is gone. Pass the owning profile — a hidden session has no row to read it
- *  from, and the persisted half is bucketed per profile. */
-export { ackStoredSessionId, forgetSessionUnread, markSessionUnreadFinished } from '@/store/session-unread'
 export { usePortalShell } from '@/store/shell-variant'
 /** `sidebarNav.prefs`: hide / re-order the sidebar's nav rows by CONTRIBUTING a
  *  preference (union of hides, `capabilities` never hidden; the first order

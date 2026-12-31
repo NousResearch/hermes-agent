@@ -5,6 +5,10 @@ sidebar_label: Subagent lifecycle API
 
 # Public Subagent Lifecycle API
 
+:::caution[Not covered by the Python SDK yet]
+`hermes_sdk` does not cover `agent.subagent_lifecycle` yet. The catalog deadline applies to plugins that use it too: starting January 31, 2027, plugin catalog CI rejects Python plugins that do not use the [Python SDK](./plugins/sdk-guide.md). If your plugin needs this API, [ask for a seam now](./plugins/sdk-guide.md#outside-the-current-sdk).
+:::
+
 Plugins can launch and supervise fresh Hermes child sessions without importing
 `agent.subagents.spawn`, gateway internals, TUI state, or `AIAgent` fields.
 The service resolves its parent from the current agent turn, so it works in

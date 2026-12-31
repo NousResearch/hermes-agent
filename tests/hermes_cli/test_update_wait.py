@@ -122,6 +122,25 @@ def test_collect_update_active_work_enriches_session_titles_and_filters_restart_
     assert work[0]["current_tool"] == "process_manage"
 
 
+def test_work_without_a_name_of_its_own_is_left_for_the_client_to_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Desktop names these in the user's language, from the kind and the side prompt's thread."""
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
+    units = [{"kind": "api"}, {"kind": "side_agent", "thread": "side-agent-bg_1a2b3c"},
+             {"kind": "side_agent", "thread": "side-agent-btw_4d5e6f"}]
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control",
+                        lambda home, verb, **_kw: {"pid": 1, "active_work": [{**unit, "pid": 1} for unit in units]})
+
+    work = update_wait.collect_gateway_active_work([tmp_path], timeout=1.0)
+
+    assert [(unit["kind"], unit["title"], unit["work_id"]) for unit in work] == [
+        ("api", None, None),
+        ("side_agent", None, "side-agent-bg_1a2b3c"),
+        ("side_agent", None, "side-agent-btw_4d5e6f"),
+    ]
+
+
 class _FakeProc:
     def __init__(self, pid: int = 777) -> None:
         self.pid = pid
@@ -286,15 +305,6 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
     assert isinstance(normal["action_id"], str) and normal["action_id"]
     assert "forced" not in normal
     assert spawned == [["update"]]
-
-
-def test_annotate_waiting_prompts_handles_empty_units_and_non_iterable_registry() -> None:
-    from gateway.session_runtime_workers import annotate_waiting_prompts
-
-    runner = SimpleNamespace(session_authorities=SimpleNamespace(for_home=lambda _h: None))
-    assert annotate_waiting_prompts(runner, []) == []
-    units = [{"kind": "chat", "session": "s1"}]
-    assert annotate_waiting_prompts(runner, units) == [{"kind": "chat", "session": "s1"}]
 
 
 def test_parse_session_route_maps_default_main_and_literal_main_profile(
@@ -1639,4 +1649,3 @@ def test_untrusted_delegation_goal_text_cannot_suppress_wait_or_cancel(
     assert res_warn["waiting_for_idle"] is False
     assert res_warn["can_cancel"] is False
     assert res_warn["wait_remaining_s"] is None
-

@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@/lib/chat-messages'
-import { withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
+import { withStringText, withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
 
 // ── Durable transcript-tail cache (#89206 "feels instant" layer) ────────────
 // The in-memory warm cache (sessionStateByRuntimeIdRef) makes same-window
@@ -16,7 +16,7 @@ import { withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
 //   - TAIL ONLY (last TAIL_MESSAGES), size-capped per entry. Keep the largest
 //     suffix of whole messages that fits; skip the save if even the newest
 //     message alone cannot fit (never truncate a message mid-parts).
-//   - LRU across MAX_ENTRIES sessions; corrupt entries self-evict.
+//   - Oldest saves evicted by total storage footprint and entry count; corrupt entries self-evict.
 //   - Same trust domain as state.db on the same disk — no new exposure.
 //   - Keyed by stored session id (durable identity), never runtime id,
 //     SCOPED by the owning {connectionId, profile} (#94828). Stored ids are
@@ -38,6 +38,9 @@ const TAIL_MESSAGES = 40
 // Preserve the existing serialized-string limit (UTF-16 code units).
 const MAX_ENTRY_LENGTH = 256 * 1024
 const MAX_ENTRIES = 50
+// The entire origin also stores drafts and send journals. Budget this display
+// cache conservatively, in key + value UTF-16 code units including its index.
+const MAX_TOTAL_LENGTH = 1536 * 1024
 
 /** Owning scope of an entry — same shape the REST layer threads through
  *  `getLatestSessionMessages(id, scope)` and the in-memory twin stores in
@@ -148,23 +151,65 @@ function writeIndex(store: Storage, ids: string[]): void {
   }
 }
 
-function touchIndex(store: Storage, suffix: string): void {
-  const ids = readIndex(store).filter(id => id !== suffix)
-  ids.push(suffix)
+/** Include actual stored keys, not just the best-effort index: a failed
+ * index write can leave a tail that still uses storage after a restart. */
+function storedTailKeys(store: Storage): string[] {
+  const keys: string[] = []
 
-  while (ids.length > MAX_ENTRIES) {
-    const evicted = ids.shift()
+  for (let i = 0; i < store.length; i += 1) {
+    const key = store.key(i)
 
-    if (evicted) {
-      try {
-        store.removeItem(PREFIX + evicted)
-      } catch {
-        // best effort
-      }
+    if (key?.startsWith(PREFIX)) {
+      keys.push(key)
     }
   }
 
-  writeIndex(store, ids)
+  return keys
+}
+
+function indexEntryLength(suffix: string): number {
+  return JSON.stringify(suffix).length + 1 // trailing comma, except for the final entry
+}
+
+function persistTail(store: Storage, suffix: string, serialized: string): void {
+  const key = PREFIX + suffix
+  // One extra code unit for the array brackets after charging each entry a comma.
+  const footprint = key.length + serialized.length + indexEntryLength(suffix) + INDEX_KEY.length + 1
+
+  if (footprint > MAX_TOTAL_LENGTH) {
+    return
+  }
+
+  const lengths = new Map<string, number>()
+  let total = footprint
+
+  for (const existing of storedTailKeys(store)) {
+    if (existing !== key) {
+      const id = existing.slice(PREFIX.length)
+      const length = existing.length + (store.getItem(existing)?.length ?? 0) + indexEntryLength(id)
+      lengths.set(id, length)
+      total += length
+    }
+  }
+
+  const indexed = new Set(readIndex(store).filter(id => lengths.has(id)))
+  // Unindexed tails have no reliable recency; evict them before indexed ones.
+  const unindexed = Array.from(lengths.keys()).filter(id => !indexed.has(id))
+  const oldestFirst = [...unindexed, ...indexed]
+  let evictCount = 0
+
+  for (const id of oldestFirst) {
+    if (total <= MAX_TOTAL_LENGTH && lengths.size + 1 - evictCount <= MAX_ENTRIES) {
+      break
+    }
+
+    store.removeItem(PREFIX + id)
+    total -= lengths.get(id) ?? 0
+    evictCount += 1
+  }
+
+  store.setItem(key, serialized)
+  writeIndex(store, [...oldestFirst.slice(evictCount), suffix])
 }
 
 /** Keep fitting tails on the single-serialization path; search only oversized
@@ -225,14 +270,12 @@ export function saveTranscriptTail(
   const suffix = entrySuffix(id, scope)
 
   try {
-    store.setItem(PREFIX + suffix, serialized)
-    touchIndex(store, suffix)
+    persistTail(store, suffix, serialized)
   } catch {
     // Quota exceeded — evict everything and retry once (small cache >> stale cache).
     try {
       clearTranscriptTails()
-      store.setItem(PREFIX + suffix, serialized)
-      touchIndex(store, suffix)
+      persistTail(store, suffix, serialized)
     } catch {
       // Storage genuinely unavailable; instant paint just won't happen.
     }
@@ -274,7 +317,13 @@ export function loadTranscriptTail(storedSessionId: string, scope?: TranscriptTa
     // poisoned entry is re-read identically on every launch — the "one pane
     // permanently broken" shape of #87857. Renaming at read keeps already-
     // affected installs from crash-looping forever on upgraded builds.
-    return parsed.messages.map(withUniqueToolCallIdsWithinMessage)
+    // The same read makes every text and reasoning part's `text` a string.
+    return parsed.messages.map(message => {
+      const unique = withUniqueToolCallIdsWithinMessage(message)
+      const parts = withStringText(unique.parts)
+
+      return parts === unique.parts ? unique : { ...unique, parts }
+    })
   } catch {
     try {
       store.removeItem(PREFIX + entrySuffix(id, scope))
@@ -362,8 +411,8 @@ export function dropTranscriptTailEverywhere(storedSessionId: string): void {
 /** Re-key every cached tail owned by `oldProfile` under `newProfile` (profile
  *  rename; the sessions still exist, only their owner's name changed). Entries
  *  stay unreachable under the old name by construction, so without this a
- *  rename costs a cold paint for every open chat. Local connection only. Best effort. */
-export function migrateTranscriptTailsForProfile(oldProfile: string, newProfile: string): void {
+ *  rename costs a cold paint for every open chat. Only on the machine it was renamed on. Best effort. */
+export function migrateTranscriptTailsForProfile(oldProfile: string, newProfile: string, machine = 'local'): void {
   const store = storage()
   const from = oldProfile.trim() || 'default'
   const to = newProfile.trim() || 'default'
@@ -389,9 +438,8 @@ export function migrateTranscriptTailsForProfile(oldProfile: string, newProfile:
 
     const [connectionId, , storedId] = parsed as [string, string, string]
 
-    // Local-connection state only (same rule as migrateTilesForProfile): a same-named
-    // profile on a remote connection was not renamed.
-    if ((String(connectionId ?? '').trim() || 'local') !== 'local') {
+    // A same-named profile on another connection was not renamed.
+    if ((String(connectionId ?? '').trim() || 'local') !== machine) {
       continue
     }
 
@@ -422,15 +470,11 @@ export function clearTranscriptTails(): void {
     return
   }
 
-  for (const id of readIndex(store)) {
-    try {
-      store.removeItem(PREFIX + id)
-    } catch {
-      // best effort
-    }
-  }
-
   try {
+    for (const key of storedTailKeys(store)) {
+      store.removeItem(key)
+    }
+
     store.removeItem(INDEX_KEY)
   } catch {
     // best effort

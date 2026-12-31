@@ -141,13 +141,11 @@ unavailable; WSL is an alternative, not a requirement of the current design.
 
 ### Optional dependency limits
 
-- Matrix's native encrypted adapter is Linux-only; use a supported proxy route
-  or a Linux backend on Windows.
 - Native Windows ARM64 excludes the `google-chat` SDK extra and
   the openWakeWord engine. Sherpa supports native Windows ARM64 and is the
   automatic wake-word default on that target.
-- Local Faster-Whisper STT is excluded on native Windows ARM64. Use a cloud
-  or command-based STT provider. Porcupine remains a wake-engine alternative.
+- Local speech-to-text (TinyASR) runs natively on Windows ARM64. Of the optional Whisper
+  models only `base` is available there. Porcupine remains a wake-engine alternative.
 
 The platform markers in `pyproject.toml` define the packaged dependency set.
 A general gateway or voice feature claim does not override those markers.
@@ -190,6 +188,8 @@ Windows looks for a bare program name (`git`, `rg`, `node`, `powershell`) in the
 Hermes's entry points (the CLI, gateway, TUI and desktop backend) import `hermes_bootstrap` first, which defines `NoDefaultCurrentDirectoryInExePath` in the process environment; the standalone update check sets the same variable (the OS checks only that the variable exists, not its value). That removes only the **implicit** current-directory lookup: an explicit path (`.\tools\foo.exe`) and a relative entry you put on `PATH` yourself (`.`) still work. On Python 3.11, in processes started through those entry points, `shutil.which()` skips the implicit entry for a bare program name looked up as an executable, as Python 3.12+ does when the variable is set; the standalone update check sets only the variable.
 
 Child processes inherit the variable, including MCP stdio servers. bash (Hermes's terminal tool) never searched the current folder for its own lookups, so nothing changes there. Inside `cmd.exe` children, including npm/npx lifecycle scripts, a program in the current folder must be called as `.\foo`, not `foo`, if its folder is not already on `PATH`; the tools npm puts in `node_modules\.bin` are on `PATH` and keep working.
+
+Most Windows tools Hermes runs for its own work (PowerShell for the clipboard, `taskkill`, `icacls` and similar) are started by their full path in the Windows system folder, so a same-named program elsewhere on `PATH` is not picked up. A few are still looked up by name, including the ones the gateway uses to list its processes and manage its Scheduled Task.
 
 ## The editor (`Ctrl-X Ctrl-E`, `/edit`)
 
@@ -243,6 +243,8 @@ What happens under the hood:
 
 Flags used when spawning: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`.
 
+On a terminal, `hermes gateway install` asks two questions, both defaulting to yes: start the gateway now, and start it automatically at login. Answer them ahead of time with `--start-now` / `--no-start-now` and `--start-on-login` / `--no-start-on-login`, or with `HERMES_GATEWAY_INSTALL_START_NOW` / `HERMES_GATEWAY_INSTALL_START_ON_LOGIN` set to `1` or `0`; without a terminal the defaults apply. `--start-on-login --no-start-now` registers login start without starting the gateway now. `--no-start-on-login` registers nothing: it only starts the gateway in the background (or, together with `--no-start-now`, does nothing and suggests `hermes gateway run`).
+
 ### Manage
 
 ```powershell
@@ -263,10 +265,10 @@ Services require admin rights to install and tie the gateway's lifecycle to mach
 
 ## Moving a dashboard backend to the gateway [#moving-a-dashboard-backend-to-the-gateway]
 
-Hermes never sets up `hermes dashboard` or `hermes serve` to start by itself, so a dashboard that runs at sign-in on Windows is a Task Scheduler task or a Startup-folder entry you made. It is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve its address instead. Automatic migration is not available on Windows: this command exits 6, changes nothing and prints the steps for the backend it found, one command per line, each valid as typed in PowerShell or Command Prompt (with `--detach` too, which starts nothing here). When it exits 3 instead, something blocks the move and it prints no steps: fix what it names and run it again.
+Hermes never sets up `hermes dashboard` or `hermes serve` to start by itself, so a dashboard that runs at sign-in on Windows is a Task Scheduler task or a Startup-folder entry you made. It is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve its address instead. Automatic migration is not available on Windows. The preview exits 6, changes nothing and prints the steps for the backend it found, one command per line, each valid as typed in PowerShell or Command Prompt. When it exits 3 instead, something blocks the move and it prints no steps: fix what it names and run it again.
 
 ```powershell
-hermes gateway migrate --backends --apply
+hermes gateway migrate --backends
 ```
 
 Run them one at a time, in the order printed; lines that start with `#` tell you what to do instead of being run. Every `hermes` command names the agent (`hermes -p default ...` for the default one), so an agent chosen with `hermes profile use` does not redirect it. Under a Hermes root other than the standard one, every `hermes` line also sets it (`$env:HERMES_HOME='C:\Teams\hermes'; hermes -p work ...`) and the steps start with `# these lines set HERMES_HOME for this Hermes root: run them in PowerShell, not Command Prompt`: those steps are PowerShell only. For a Task Scheduler task named `Hermes Dashboard` that runs `hermes dashboard --no-open --host 0.0.0.0 --port 9119` in the default agent, they are:

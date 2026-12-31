@@ -35,8 +35,8 @@ the commands itself, so no host process does, whichever command asks (``hermes h
 silently loses the approval ContextVars (gateway sessions then auto-approve dangerous commands)
 and the CLI callbacks (``prompt_dangerous_approval`` cannot reach the user, GHSA-qg5c-hvr5-hjgr).
 Call :func:`propagate_context_to_thread` **on the parent thread** (it snapshots at call time) and
-use the result as the worker target; callbacks are installed for the worker's lifetime and
-always cleared on exit.
+use the result as the worker target; callbacks are installed for the target's run and the running
+thread's own are put back on exit.
 
 **Coroutines.** ``run_async`` runs a coroutine from sync code on a loop that stays open (never
 ``asyncio.run`` per call): cached httpx/AsyncOpenAI clients stay bound to a live loop, so their GC
@@ -59,6 +59,7 @@ import concurrent.futures
 import contextlib
 import contextvars
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -83,6 +84,15 @@ if _DEBUG_INTERRUPT:
 # Interrupted thread idents + optional user-safe cause (never the user's message text).
 _interrupted_threads: set[int] = set()
 _interrupt_reasons: dict[int, str] = {}
+# Interrupted threads whose turn was explicitly stopped. A later soft interrupt keeps the mark; only
+# clearing the interrupt drops it.
+_hard_stopped_threads: set[int] = set()
+# A running script's tool calls execute on an RPC thread no stop is aimed at, and can outlive the script's
+# own thread. An explicit stop of thread T also sets T's latch here, which those calls carry in their context.
+_script_stops: dict[int, threading.Event] = {}
+_script_stopped: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "hermes_script_stopped", default=None,
+)
 # Threads asked to YIELD: hand a long-running foreground command to the background
 # instead of killing it, so a mid-turn user message is not parked behind it.
 _yield_threads: set[int] = set()
@@ -93,11 +103,93 @@ _lock = threading.Lock()
 acting_for_tid: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "hermes_interrupt_acting_for_tid", default=None,
 )
+# Set once the runner gives up on the running tool call (deadline, Stop) and reports something else in
+# its place. Unlike the interrupt bit, which the next turn clears, it stays set for a worker that
+# finishes later, so state meaning "the model saw this" can be tied to the call that produced it.
+call_abandoned: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "hermes_tool_call_abandoned", default=None,
+)
 
 
-def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | None = None) -> None:
+@contextlib.contextmanager
+def bound_call_abandoned(event: threading.Event) -> Generator[None]:
+    """Make *event* the running call's ``call_abandoned`` for the block."""
+    token = call_abandoned.set(event)
+    try:
+        yield
+    finally:
+        call_abandoned.reset(token)
+
+
+class CallEnded(RuntimeError):
+    """The tool call was stopped or given up on while its plugin was asking the user, so nothing may start for it."""
+
+
+class _DispatchedCall:
+    """The tool call a plugin's question belongs to. Contexts copied from the call (``asyncio.to_thread``, a deadline
+    worker, the plugin host's request thread) share this object, so a question asked there still knows its call."""
+
+    def __init__(self) -> None:
+        outer, terminal_tool = _dispatched_call.get(), sys.modules.get("tools.terminal_tool")
+        self.thread_id = threading.get_ident()
+        self.over = threading.Event()  # the dispatch returned
+        self.question_dropped = threading.Event()  # a question outlived the call
+        # The callback of the thread that dispatches; a nested dispatch on a thread without one keeps its caller's.
+        self.approval_callback = terminal_tool._get_approval_callback() if terminal_tool else None
+        if self.approval_callback is None and outer is not None and not outer.over.is_set():
+            self.approval_callback = outer.approval_callback
+
+    def ended(self) -> bool:
+        gone = call_abandoned.get()
+        return self.over.is_set() or (gone is not None and gone.is_set()) or is_thread_interrupted(self.thread_id)
+
+
+_dispatched_call: contextvars.ContextVar[_DispatchedCall | None] = contextvars.ContextVar(
+    "hermes_dispatched_call", default=None,
+)
+# Bound only while a plugin's question is open: ``is_interrupted`` then also answers for the call that asks.
+_asking_for: contextvars.ContextVar[_DispatchedCall | None] = contextvars.ContextVar("hermes_asking_for", default=None)
+
+
+@contextlib.contextmanager
+def bound_dispatched_call() -> Generator[None]:
+    """Mark the block as one tool call's dispatch."""
+    call = _DispatchedCall()
+    token = _dispatched_call.set(call)
+    try:
+        yield
+    finally:
+        call.over.set()
+        _dispatched_call.reset(token)
+
+
+@contextlib.contextmanager
+def asking_for_dispatched_call() -> Generator[Callable | None]:
+    """While a plugin asks the user something for the running tool call: every wait in the block ends with that call.
+    Yields the approval callback of the thread the call was dispatched on (``None`` outside a call)."""
+    call = _dispatched_call.get()
+    token = _asking_for.set(call)
+    try:
+        yield None if call is None or call.over.is_set() else call.approval_callback
+    finally:
+        _asking_for.reset(token)
+        if call is not None and call.ended():
+            call.question_dropped.set()
+
+
+def refuse_after_dropped_question() -> None:
+    """Raise :class:`CallEnded` when the running call ended during a plugin's question: a sandbox must not start a
+    command nobody is waiting for. Other launches of an interrupted call are untouched."""
+    call = _dispatched_call.get()
+    if call is not None and call.question_dropped.is_set() and call.ended():
+        raise CallEnded("the call was stopped while a question was open")
+
+
+def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | None = None,
+                  hard: bool = False) -> None:
     """Set or clear the interrupt for *thread_id* (default: current thread); ``reason`` is
-    an optional user-safe cause. Clearing also drops a pending yield request."""
+    an optional user-safe cause; ``hard`` marks an explicit stop, which an approval given before it
+    does not outrank. Clearing also drops a pending yield request."""
     tid = thread_id if thread_id is not None else threading.current_thread().ident
     if tid is None:
         return
@@ -109,6 +201,11 @@ def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | N
             _interrupt_reasons.pop(tid, None)
         if not active:
             _yield_threads.discard(tid)
+            _hard_stopped_threads.discard(tid)
+        elif hard:
+            _hard_stopped_threads.add(tid)
+            if (latch := _script_stops.get(tid)) is not None:
+                latch.set()
         _snapshot = set(_interrupted_threads) if _DEBUG_INTERRUPT else None
     if _DEBUG_INTERRUPT:
         _interrupt_trace.info(
@@ -118,6 +215,12 @@ def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | N
 
 
 def is_interrupted() -> bool:
+    # A nested terminal wait runs on the script's RPC thread, not the stopped worker.
+    latch = _script_stopped.get()
+    if latch is not None and latch.is_set():
+        return True
+    if (asking := _asking_for.get()) is not None and asking.ended():
+        return True
     return is_thread_interrupted(threading.current_thread().ident) or is_thread_interrupted(acting_for_tid.get())
 
 
@@ -175,13 +278,64 @@ def get_interrupt_reason() -> str | None:
         return _interrupt_reasons.get(threading.current_thread().ident)
 
 
-def clear_current_thread_interrupt() -> None:
-    """Clear any interrupt bit on the CURRENT thread: gives a user-approved command a clean
+@contextlib.contextmanager
+def script_stop_scope() -> Generator[None]:
+    """Let the tool calls of the script this thread runs see an explicit stop of this thread."""
+    tid, latch = threading.get_ident(), threading.Event()
+    with _lock:
+        _script_stops[tid] = latch
+        if tid in _hard_stopped_threads:
+            latch.set()
+    token = _script_stopped.set(latch)
+    try:
+        yield
+    finally:
+        _script_stopped.reset(token)
+        with _lock:
+            _script_stops.pop(tid, None)
+
+
+def outside_script_stop(fn: Callable, *args, **kwargs):
+    """Run Hermes' own plumbing for a stopped script: the stop ends the script's tool calls, not the
+    commands that carry their replies."""
+    latch, owner = _script_stopped.set(None), acting_for_tid.set(None)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        acting_for_tid.reset(owner)
+        _script_stopped.reset(latch)
+
+
+def _hard_stopped_locked() -> bool:
+    latch = _script_stopped.get()
+    if latch is not None and latch.is_set():
+        return True
+    return not _hard_stopped_threads.isdisjoint((threading.current_thread().ident, acting_for_tid.get()))
+
+
+def hard_stop_pending() -> bool:
+    """Whether an explicit stop is pending for the current thread (or the one it acts for)."""
+    with _lock:
+        return _hard_stopped_locked()
+
+
+def clear_current_thread_interrupt() -> bool:
+    """Clear a stale interrupt bit on the CURRENT thread: gives a user-approved command a clean
     slate right before it spawns its child, so a stale bit that landed during the blocking
     approval-wait cannot SIGINT the just-approved run. A *genuine* interrupt arriving after
     this call re-sets the bit and is still observed by the executor's poll loop. Call
-    directly on the executing thread."""
-    set_interrupt(False)
+    directly on the executing thread.
+
+    An explicit stop is never stale: it stays set and this returns ``False``, and the caller must
+    not start the approved work."""
+    tid = threading.current_thread().ident
+    with _lock:
+        if _hard_stopped_locked():
+            return False
+        _interrupted_threads.discard(tid)
+        _interrupt_reasons.pop(tid, None)
+        _yield_threads.discard(tid)
+    return True
 
 
 # --- Hosted scope ---
@@ -305,9 +459,7 @@ def prompt_callback_accessors():
             (vault_unlock.get_save_login_prompt_callback, vault_unlock.set_save_login_prompt_callback),
             (vault_unlock.get_code_prompt_callback, vault_unlock.set_code_prompt_callback),
             # The unlock owner: a manager unlocked on a worker must still be released with its session.
-            (vault_unlock.get_current_session_id, vault_unlock.set_current_session_id),
-            # A background fork's dispatch-side tool whitelist: without it a parallel batch escapes it.
-            (_get_tool_whitelist, _set_tool_whitelist))
+            (vault_unlock.get_current_session_id, vault_unlock.set_current_session_id))
 
 
 def _get_tool_whitelist():
@@ -343,41 +495,53 @@ def capture_thread_callbacks() -> tuple:
         return ()
 
 
-def propagate_context_to_thread(target: Callable) -> Callable:
-    """Wrap *target* to run with the *current* thread's ContextVars and per-thread prompt callbacks
-    (approval, sudo, password-manager unlock).
+@contextlib.contextmanager
+def _installed_thread_state(whitelist: Optional[tuple], prompts: tuple) -> Generator[None]:
+    """Run the body under *whitelist* and *prompts* (``(getter, setter, callback)`` triples), then put back
+    what this thread had: it may be the capturing thread itself (an inline run) or serve other calls next."""
+    own_whitelist = _get_tool_whitelist()
+    _set_tool_whitelist(whitelist)
+    previous = []
+    try:
+        try:
+            for getter, setter, cb in prompts:
+                previous.append((setter, getter()))
+                setter(cb)
+        except Exception:
+            logger.debug("Failed to install propagated approval/sudo callbacks; "
+                         "dangerous-command approval will fail closed", exc_info=True)
+        yield
+    finally:
+        for setter, cb in previous:
+            try:
+                setter(cb)
+            except Exception:
+                logger.debug("Failed to restore the thread's approval/sudo callbacks", exc_info=True)
+        _set_tool_whitelist(own_whitelist)
 
-    Fail-closed: if callback installation raises they stay ``None`` — dangerous commands are then
-    denied by ``prompt_dangerous_approval`` and the gateway approval queue blocks.
+
+def propagate_context_to_thread(target: Callable) -> Callable:
+    """Wrap *target* to run with the *current* thread's ContextVars, per-thread prompt callbacks
+    (approval, sudo, password-manager unlock) and tool whitelist.
+
+    Fail-closed: if a callback cannot be carried, a worker with none of its own runs without it —
+    dangerous commands are then denied by ``prompt_dangerous_approval`` and the gateway approval queue
+    blocks. The whitelist is the opposite, none allows every tool, so it is carried on its own and
+    *target* does not run without it.
     """
     ctx = contextvars.copy_context()
-    # (setter, parent callback) pairs; None when the callback API could not be captured.
-    installs = None
+    # A background fork's dispatch-side tool whitelist: without it a parallel batch escapes it.
+    whitelist = _get_tool_whitelist()
+    prompts: tuple = ()
     try:
-        installs = tuple((setter, getter()) for getter, setter in prompt_callback_accessors())
+        prompts = tuple((getter, setter, getter()) for getter, setter in prompt_callback_accessors())
     except Exception:
         logger.debug("Could not capture parent approval/sudo callbacks", exc_info=True)
 
     def _runner(*args, **kwargs):
         def _inner():
-            if installs is None:
+            with _installed_thread_state(whitelist, prompts):
                 return target(*args, **kwargs)
-            try:
-                for setter, cb in installs:
-                    if cb is not None:
-                        setter(cb)
-            except Exception:
-                logger.debug("Failed to install propagated approval/sudo callbacks; "
-                             "dangerous-command approval will fail closed", exc_info=True)
-            try:
-                return target(*args, **kwargs)
-            finally:
-                try:
-                    for setter, _cb in installs:
-                        setter(None)
-                except Exception:
-                    logger.debug("Failed to clear propagated approval/sudo callbacks",
-                                 exc_info=True)
 
         return ctx.run(_inner)
 
@@ -546,3 +710,13 @@ class CallIds:
             "api_request_id": self.api_request_id or "",
             "conversation_id": self.conversation_id or "",
         }
+
+
+before_tool_handler: contextvars.ContextVar[Callable[[CallIds], None] | None] = contextvars.ContextVar(
+    "before_tool_handler", default=None,
+)
+
+
+class ToolNotStarted(RuntimeError):
+    """Raised by ``before_tool_handler`` to keep a handler from starting: an expected refusal the model
+    reads as the call's result, not a dispatch crash."""

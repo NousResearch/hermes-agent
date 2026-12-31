@@ -29,8 +29,10 @@ import {
   $disbandedGatewayRooms,
   bindGatewayGroupRoom,
   disbandGatewayGroupRoom,
+  distinctGatewayRooms,
   type GatewayGroupRoom,
-  useGatewayGroupRooms
+  useGatewayGroupRoomRead,
+  useOtherMachineRooms
 } from '@/plugins/hermes-bots/canonical-group-registry'
 import { CanonicalGroupRow } from '@/plugins/hermes-bots/canonical-group-row'
 import { CreateGroupChatDialog } from '@/plugins/hermes-bots/create-dialog'
@@ -44,6 +46,7 @@ import { $portalGroupChatsSectionOpen } from '@/store/agent-sidebar-preferences'
 import { confirm } from '@/store/confirm'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import { PortalSectionHeader } from './portal-section-header'
 
@@ -58,10 +61,12 @@ export interface GroupChatMatches {
  * room lives in the store of the agent that made it; this section is not one agent's, so it also
  * keeps the rooms it saw while another agent of this machine was the active one. A room's own agent
  * is the authority on it: once that agent's list no longer has it, or the agent itself is gone, it
- * goes. Agents never opened in this window list nothing here until they are.
+ * goes. Agents never opened in this window list nothing here until they are. The other machines' rooms
+ * are listed beside them, each on its own machine, whichever one the window is on.
  */
 function useSeenGatewayRooms(): GatewayGroupRoom[] {
-  const current = useGatewayGroupRooms()
+  const { rooms: current, unreadProfiles: unreadAgents } = useGatewayGroupRoomRead()
+  const elsewhere = useOtherMachineRooms()
   const connectionId = useValue(host.state.connectionId)
   const profile = useStore($activeGatewayProfile)
   const roster = useStore($lastRoster)
@@ -75,19 +80,24 @@ function useSeenGatewayRooms(): GatewayGroupRoom[] {
   // every render, and a subscriber would turn it into a loop.
   const earlier = $seenGroupRooms.get().filter(
     room =>
+      // A host-wide read lists every agent's rooms: one it left out is gone, unless that agent's
+      // rooms could not be read this time (then what was seen stays until a read reaches it).
+      (!unreadAgents || unreadAgents.includes(room.binding.profile)) &&
       room.binding.connectionId === connectionId &&
-      room.binding.profile !== profile &&
+      // The active agent's rooms come from the read, unless that agent is the one it missed.
+      (room.binding.profile !== profile || Boolean(unreadAgents?.includes(profile))) &&
       (!agents.size || agents.has(room.binding.profile)) &&
       !ids.has(room.room.room_id) &&
       !disbanded.has(room.key)
   )
 
   // Newest first, whichever agent is active: opening another agent does not reorder the rows.
-  const rooms = [...earlier, ...current].sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
+  const byRecency = (a: GatewayGroupRoom, b: GatewayGroupRoom) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key)
+  const rooms = [...earlier, ...current].sort(byRecency)
 
   useEffect(() => $seenGroupRooms.set(rooms))
 
-  return rooms
+  return elsewhere.length ? distinctGatewayRooms([...rooms, ...elsewhere]).sort(byRecency) : rooms
 }
 
 /** Bot Mode's hooks (the gateway room list polls): call only while that plugin is loaded. */
@@ -132,6 +142,7 @@ export function PortalNewGroupChatAction({ variant = 'plus' }: PortalNewGroupCha
 
   const onCreated: typeof openGroupChat = (...args) => {
     created.current = true
+    noteUserSessionOpen()
     openGroupChat(...args)
   }
 
@@ -298,13 +309,19 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
             <div className="portal-session-item" data-actions="" key={room.key}>
               <CanonicalGroupRow
                 active={active === room.key}
-                onOpen={() => openGroupChat(bindGatewayGroupRoom(room), 'key')}
+                onOpen={() => {
+                  noteUserSessionOpen()
+                  openGroupChat(bindGatewayGroupRoom(room), 'key')
+                }}
                 room={room}
               />
               <GroupChatRowActions
                 label={t.sidebar.row.sessionActions}
                 onDisband={() => requestDisband({ kind: 'canonical', room })}
-                onOpen={() => openGroupChat(bindGatewayGroupRoom(room), 'key')}
+                onOpen={() => {
+                  noteUserSessionOpen()
+                  openGroupChat(bindGatewayGroupRoom(room), 'key')
+                }}
               />
             </div>
           ))}
@@ -319,7 +336,10 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
                 label={t.sidebar.row.sessionActions}
                 members={members}
                 onDisband={() => requestDisband({ kind: 'legacy', members, name })}
-                onOpen={() => openGroupChat(name, 'name')}
+                onOpen={() => {
+                  noteUserSessionOpen()
+                  openGroupChat(name, 'name')
+                }}
               />
             )
           })}

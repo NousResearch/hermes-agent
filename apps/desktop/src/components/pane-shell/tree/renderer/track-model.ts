@@ -127,6 +127,10 @@ interface PaneChrome extends PaneSizing {
    *  the tab and the sidebar row render status/color from the ONE primitive
    *  (self-subscribing — it updates without the strip re-registering). */
   tabLead?: () => React.ReactNode
+  /** The SPOKEN twin of `tabLead`: a self-subscribing status node the strip
+   *  exposes as the tab's `aria-describedby`. Empty while the tab has nothing
+   *  to announce (an idle chat), which leaves it with the title alone. */
+  tabDescription?: () => React.ReactNode
   /** Mint another tab of THIS pane's kind — the strip's "+" while this pane is
    *  active. A Browser tab makes another Browser tab; a pane that is one of a
    *  kind (a file peek) leaves it absent and the strip falls back to the chat
@@ -335,9 +339,15 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
   }
 
   const visible = node.children.filter(child => !subtreeGone(child, ctx))
-  const sizes = visible.map(child => fixedTrackSize(child, axis, ctx))
 
-  if (node.orientation === axis) {
+  // Across the axis a minimized child is a strip as LONG as the run is wide: only a run with nothing
+  // else in it is itself the strip. Beside an open child it says nothing about the width (it used to
+  // size a column whose open zone declares none down to 28px).
+  const across = node.orientation !== axis
+  const open = across ? visible.filter(child => !(child.type === 'group' && child.minimized)) : visible
+  const sizes = (open.length > 0 ? open : visible).map(child => fixedTrackSize(child, axis, ctx))
+
+  if (!across) {
     if (sizes.length === 0 || sizes.some(size => size === null)) {
       return null
     }

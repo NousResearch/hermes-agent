@@ -233,33 +233,34 @@ Open WebUI 在首次启动后会将 OpenAI 兼容连接设置持久化到其自�
 
 ## 多用户设置与智能体 [#多用户设置与-profiles]
 
-要为每个用户运行独立的 Hermes 实例——各自拥有独立的配置、记忆和技能——请使用 [智能体](../profiles.md)。每个智能体在不同端口上运行自己的 API 服务器，并自动将智能体名称作为模型名称公告给 Open WebUI。
+要为每个用户提供独立的 Hermes 智能体——各自拥有独立的配置、记忆和技能——请使用 [智能体](../profiles.md)。一个 gateway 服务主机上的所有智能体：默认智能体的 API 服务器是唯一的监听端口，每个命名智能体通过该端口上自己的 `/p/<智能体>/v1` 前缀访问。每个智能体会将自己的名称作为模型名称公告给 Open WebUI。
 
 ### 1. 创建智能体并配置 API 服务器 [#1-创建-profiles-并配置-api-服务器]
 
-`API_SERVER_*` 是环境变量，而非 YAML 配置键，因此请将它们写入每个智能体的 `.env`。选择默认平台范围之外的端口（`8644` 是 webhook 适配器，`8645` 是 wecom-callback，`8646` 是 msgraph-webhook），例如 `8650+`：
+`API_SERVER_*` 是环境变量，而非 YAML 配置键，因此请将它们写入每个智能体的 `.env`。在**默认**智能体上启用 API 服务器（它拥有监听端口，默认 `8642`）。每个命名智能体只设置自己的 `API_SERVER_KEY`——不要在其中设置 `API_SERVER_ENABLED` 或 `API_SERVER_PORT`；该密钥只用于验证该智能体的前缀，不会启动第二个监听端口：
+
+首次配置时，为每个智能体生成独立的随机密钥。变量已存在时请替换原值，避免重复追加。请妥善保管这些文件。
 
 ```bash
+(
+set -e
+umask 077
 hermes profile create alice
-cat >> ~/.hermes/profiles/alice/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8650
-API_SERVER_KEY=alice-secret
-EOF
-
 hermes profile create bob
-cat >> ~/.hermes/profiles/bob/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8651
-API_SERVER_KEY=bob-secret
-EOF
+for file in ~/.hermes/.env ~/.hermes/profiles/{alice,bob}/.env; do
+  key=$(openssl rand -hex 32)
+  printf '\nAPI_SERVER_KEY=%s\n' "$key" >> "$file"
+done
+printf '\nAPI_SERVER_ENABLED=true\n' >> ~/.hermes/.env
+)
 ```
 
-### 2. 启动各 gateway
+### 2. 启动 gateway [#2-启动各-gateway]
+
+从默认智能体启动（或重启）主机上唯一的 gateway；它同时服务 `alice` 和 `bob`：
 
 ```bash
-hermes -p alice gateway &
-hermes -p bob gateway &
+hermes gateway restart
 ```
 
 ### 3. 在 Open WebUI 中添加连接
@@ -268,8 +269,8 @@ hermes -p bob gateway &
 
 | 连接 | URL | API Key |
 |-----------|-----|---------|
-| Alice | `http://host.docker.internal:8650/v1` | `alice-secret` |
-| Bob | `http://host.docker.internal:8651/v1` | `bob-secret` |
+| Alice | `http://host.docker.internal:8642/p/alice/v1` | `API_SERVER_KEY` 取自 `~/.hermes/profiles/alice/.env` |
+| Bob | `http://host.docker.internal:8642/p/bob/v1` | `API_SERVER_KEY` 取自 `~/.hermes/profiles/bob/.env` |
 
 模型下拉列表将显示 `alice` 和 `bob` 作为独立模型。你可以通过管理员面板将模型分配给 Open WebUI 用户，为每个用户提供其独立的 Hermes agent。
 

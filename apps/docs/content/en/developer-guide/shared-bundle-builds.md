@@ -437,7 +437,8 @@ install-and-chat smoke; canary feeds publish via `publish-linux-updater` only
 when both arches pass smoke, and opt-in stable claims persist
 `linux-evidence.json` under the same condition for post-publication feed
 reconciliation in
-`scripts/releases/sequencer.py`.
+`scripts/releases/sequencer.py`. Hermes Light builds on canary tags the same way,
+for all three platforms, and `publish-light` moves its feeds.
 
 Focused helper tests cannot establish all of these requirements:
 

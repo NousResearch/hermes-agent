@@ -10,6 +10,8 @@ import time
 from contextlib import suppress
 from typing import Any, Optional
 
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
@@ -179,19 +181,23 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
 class ClientLifecycleMixin:
     def _close_task_resources(self, task_id: str) -> None:
         """Release task resources without treating a shared environment as process ownership."""
-        from run_agent import _quietly, cleanup_browser, cleanup_vm
+        from run_agent import _quietly
 
         def kill_processes() -> None:
+            from terminal_backends.process_owner import started_in_profile
             from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
-            owners = getattr(self, "_process_owner_task_ids", ())
+            owners, home = getattr(self, "_process_owner_task_ids", ()), getattr(self, "_process_owner_home", "")
             for process in process_registry.list_sessions():
                 if process["owner_task_id"] in owners and process["status"] == "running":
                     # An explicitly persisted job (terminal persist_on_release=true) survives
                     # agent close — session end, compression, error recovery (#41225). The
                     # user can still stop it on purpose via process_manage kill.
                     if process.get("persist_on_release"):
+                        continue
+                    # An API client names its session, so another profile can have the same task ID.
+                    if home and not started_in_profile(process_registry.get(process["session_id"]), home):
                         continue
                     process_registry.kill_process(
                         process["session_id"], source="agent_close", consume_output=True,
@@ -377,6 +383,9 @@ class ClientLifecycleMixin:
                 )
                 return False
             self.client = new_client
+        # Drain and retire any replaced MoA facade before retiring its sockets.
+        from agent.moa_accounting import retire_moa_facade
+        retire_moa_facade(self, old_client, new_client)
         # Never hard-close the replaced shared client (another thread may still be unwinding on the old pool).
         # #70773: never hard-close the replaced shared client from here — the caller may not be the thread
         # whose request is still unwinding on the old pool (credential rotation and dead-connection cleanup
@@ -503,6 +512,8 @@ class ClientLifecycleMixin:
                 client.cancel()
                 return
             shutdown_count = self._force_close_tcp_sockets(client)
+            if codex_socket := vars(self).get("_codex_socket"):
+                shutdown_count += codex_socket.abort(client, reason)
             # Zero sockets shut down means the worker stays blocked — WARN, not success.
             # tcp_force_closed=0 means the stranger-thread abort found no sockets to shut down — the worker
             # stays blocked in recv and the provider keeps the slot (#72975). Surface that as WARNING so it
@@ -550,7 +561,9 @@ class ClientLifecycleMixin:
             self._close_openai_client(client, reason=reason, shared=False)
 
     def _close_cached_request_openai_client(self, *, reason: str) -> None:
-        """Teardown hook: really close the cached per-request wire client."""
+        """Teardown hook: really close the cached per-request wire client (and the Codex WebSocket)."""
+        if codex_socket := vars(self).get("_codex_socket"):
+            codex_socket.close()
         client, in_use = self._take_request_slot(_OPENAI_SLOT)
         if client is None:
             return
@@ -660,52 +673,79 @@ class ClientLifecycleMixin:
             self._reapply_route_client_config(route_changed=True)
         return self._replace_primary_openai_client(reason=reason)
 
+    @_credential_locked
     def _try_refresh_codex_client_credentials(self, *, force: bool = True) -> bool:
         if self.api_mode != "codex_responses" or self.provider not in {"openai-codex", "xai-oauth"}:
             return False
-        # No silent account swap: a non-singleton credential (manual pool entry, explicit api_key=) must not be
-        # replaced by the device_code singleton's tokens — the pool's reactive recovery owns that case.
+        # No silent account/workspace swap: a non-singleton credential (manual pool entry, explicit api_key=)
+        # must not be replaced by a different account/workspace's tokens.
+        provider_name = str(getattr(self, "provider", "") or "")
+
+        def _same_principal(new_tok: str, cur_tok: str) -> bool:
+            if provider_name == "openai-codex":
+                from agent.credential_pool.entries import _codex_principal_identity
+                id_new = _codex_principal_identity(new_tok)
+                id_cur = _codex_principal_identity(cur_tok)
+                return id_new is not None and id_new == id_cur
+            return provider_name == "xai-oauth" and _same_jwt_subject(new_tok, cur_tok)
+
         try:
             from hermes_cli import auth as _auth
             resolve = (
-                _auth.resolve_codex_runtime_credentials if self.provider == "openai-codex"
+                _auth.resolve_codex_runtime_credentials if provider_name == "openai-codex"
                 else _auth.resolve_xai_oauth_runtime_credentials
             )
             singleton_now = resolve(refresh_if_expiring=False)
         except Exception as exc:
-            logger.debug("%s singleton read failed: %s", self.provider, exc)
+            logger.debug("%s singleton read failed: %s", provider_name, exc)
             return False
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
-                # Same account, newer token: a sibling process rotated the shared grant while this
-                # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
-                # An already-expired singleton falls through to the forced refresh below.
+            if _same_principal(singleton_key, old_key):
                 if not _jwt_expired(singleton_key):
                     return self._adopt_openai_credentials(
                         singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
-                        reason="xai-oauth_same_account_adoption",
+                        reason=f"{provider_name}_same_account_adoption",
                     )
             else:
                 logger.debug(
                     "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                    "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
+                    "silent account swap. Reactive credential rotation should go through the pool.", provider_name,
                 )
                 return False
+        if not force:
+            return False
         try:
-            creds = resolve(force_refresh=force)
+            expected_tok = singleton_key or old_key
+            if expected_tok:
+                creds = resolve(force_refresh=True, expected_access_token=expected_tok)
+            else:
+                creds = resolve(force_refresh=True)
         except Exception as exc:
-            logger.debug("%s credential refresh failed: %s", self.provider, exc)
+            logger.debug("%s credential refresh failed: %s", provider_name, exc)
             return False
         api_key, base_url = creds.get("api_key"), creds.get("base_url")
         if not _valid_credential_pair(api_key, base_url):
             return False
-        # No NEW token minted (the resolver returns the same stale token when refresh fails) → False.
-        if old_key and api_key.strip() == old_key:
-            logger.debug("%s credential refresh returned the same token; refresh likely failed silently", self.provider)
+        new_key = str(api_key).strip()
+        if old_key and new_key == old_key:
+            logger.debug("%s credential refresh returned the same token; refresh likely failed silently", provider_name)
             return False
-        return self._adopt_openai_credentials(api_key, base_url, reason=f"{self.provider}_credential_refresh")
+        if old_key and not _same_principal(new_key, old_key):
+            # Opaque non-JWT xAI OAuth tokens carry no subject claim to compare;
+            # on an explicit forced refresh whose pre-read already matched old_key,
+            # allow adoption when neither token is a JWT with a subject claim.
+            opaque_xai_force = (
+                force
+                and provider_name == "xai-oauth"
+                and not _decode_jwt_claims(new_key).get("sub")
+                and not _decode_jwt_claims(old_key).get("sub")
+            )
+            if not opaque_xai_force:
+                logger.debug("%s refreshed token belongs to a different principal; keeping current credential", provider_name)
+                return False
+        return self._adopt_openai_credentials(new_key, str(base_url), reason=f"{provider_name}_credential_refresh")
 
     @_credential_locked
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
@@ -855,6 +895,9 @@ class ClientLifecycleMixin:
             # turn; .env is not this session's credential source, so neither a first look nor a later
             # edit may swap it out (#142362).
             return False
+        from gateway.session_policy import pinned_by_launch
+        if pinned_by_launch(self.base_url):
+            return False  # typed with --base-url: being the registry default does not make it the boot default
         prev = getattr(self, "_env_creds_seen", None)
         current_base = (self.base_url or "").strip().rstrip("/")
         unchanged = base_url == current_base and api_key == self.api_key
@@ -869,6 +912,7 @@ class ClientLifecycleMixin:
         # Adopt only while the session still runs on the registry default or the previously-seen env value.
         return (base_url, api_key) != prev and current_base in {default_base, prev[0]} and not unchanged
 
+    @_credential_locked
     def _try_refresh_env_client_credentials(self) -> bool:
         """Adopt ``~/.hermes/.env`` credential/base-url edits at the turn boundary (a Settings save updates ``.env``
         but a live worker keeps init-time values). Adoption rule: ``_should_adopt_env_credentials``.
@@ -1178,9 +1222,9 @@ class ClientLifecycleMixin:
         if self.api_mode in ("anthropic_messages", "bedrock_converse"):
             return
         from agent.auxiliary_client import _apply_user_default_headers as _merge_user_headers
-        merged = _merge_user_headers(self._client_kwargs.get("default_headers"))
-        if merged:
-            self._client_kwargs["default_headers"] = merged
+        kwargs = self._client_kwargs
+        if merged := _merge_user_headers(kwargs.get("default_headers"), kwargs.get("base_url")):
+            kwargs["default_headers"] = merged
 
     def _swap_credential(self, entry) -> bool:
         """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's

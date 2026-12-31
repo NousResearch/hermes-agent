@@ -24,7 +24,7 @@ from typing import Callable, Dict, Any, List, Optional
 
 import copy
 
-from agent.file_safety import get_write_denied_error, is_write_approval_required
+from agent.file_safety import get_safe_write_roots, get_write_denied_error, is_write_approval_required
 from hermes_constants import get_hermes_dir
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ from speech.command_provider import (
     BUILTIN_TTS_PROVIDERS, _configured_command_tts_output_path, _generate_command_tts,
     _get_command_tts_output_format, _is_command_tts_voice_compatible, _resolve_command_provider_config)
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
+from utils import is_truthy_value
 from speech.synthesis.delivery import (
     _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
@@ -140,6 +141,21 @@ def _default_output_dir() -> str:
     return str(get_hermes_dir("cache/audio", "audio_cache"))
 
 
+def tts_scratch_dir() -> str:
+    """Where Hermes's own synthesis (CLI/TUI voice replies, gateway auto-TTS, Discord acks) writes.
+
+    The profile's audio dir, not the OS temp dir: the tool refuses ``output_path`` outside
+    ``HERMES_WRITE_SAFE_ROOT`` (Docker sets it to the home, so ``/tmp`` broke auto-TTS, #80386),
+    and a fixed ``/tmp/hermes_voice`` is shared with every account on the host. A home outside
+    the safe root falls back to the first root's ``cache/hermes_voice``."""
+    scratch, roots = _default_output_dir(), get_safe_write_roots()
+    resolved = os.path.realpath(scratch)
+    if roots and not any(resolved == r or resolved.startswith(r + os.sep) for r in roots):
+        scratch = os.path.join(min(roots), "cache", "hermes_voice")
+    os.makedirs(scratch, exist_ok=True)
+    return scratch
+
+
 def _load_tts_config() -> dict[str, Any]:
     """Return the ``tts`` config section ({} when unavailable)."""
     try:
@@ -154,7 +170,11 @@ def _load_tts_config() -> dict[str, Any]:
 
 def _get_provider(tts_config: dict[str, Any]) -> str:
     """Configured provider or the free default (inference credentials never imply consent to paid
-    speech); ``nous`` is serviced by the OpenAI path through the managed openai-audio gateway."""
+    speech); ``nous`` is serviced by the OpenAI path through the managed openai-audio gateway.
+    Legacy ``use_gateway: true`` is that same managed selection whatever ``provider`` says, as
+    ``read_selection`` and the Nous status read it: synthesis must take the route status shows."""
+    if is_truthy_value(tts_config.get("use_gateway"), default=False):
+        return "openai"
     provider = (tts_config.get("provider") or DEFAULT_PROVIDER).lower().strip()
     return "openai" if provider == NOUS_MANAGED_PROVIDER else provider
 
@@ -252,6 +272,8 @@ def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[
         _run_edge_tts(text, file_str, tts_config)
     elif engine == "openai":
         _generate_openai_tts(text, file_str, tts_config, instructions=instructions)
+    elif engine == "gemini":
+        _generate_gemini_tts(text, file_str, tts_config, instructions=instructions)
     else:
         globals()[entry[2]](text, file_str, tts_config)
 
@@ -705,8 +727,8 @@ TTS_SCHEMA: dict[str, Any] = {
                 "description": (
                     "Optional voice-design guidance: tone, emotion, pacing, accent, "
                     "whispering, impressions (e.g. 'Speak in a cheerful, excited whisper'). "
-                    "Forwarded to the OpenAI backend (gpt-4o-mini-tts and OpenAI-compatible "
-                    "voice-design servers). Silently ignored by backends that don't support it."
+                    "Forwarded to OpenAI voice-design backends and Gemini 3.8 TTS. "
+                    "Silently ignored by backends that don't support it."
                 )
             }
         },

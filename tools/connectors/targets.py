@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import itertools
 import logging
 import re
+import shlex
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 from urllib.parse import urlparse
 
+from hermes_cli.config import validate_env_var_name_for_write
 from hermes_cli.mcp_config import validate_mcp_server_entry
 
 logger = logging.getLogger(__name__)
@@ -30,7 +33,7 @@ _ENV_KEY_RE = re.compile(ENV_KEY_PATTERN)
 _MCP_INSTALL_FIELDS = frozenset({"url", "command", "args", "cwd", "headers", "env", "env_keys", "auth"})
 _TARGET_FIELDS = frozenset({"name", "mcp", "alias", "to"}) | _MCP_INSTALL_FIELDS
 
-_VAR_REF_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SECRET_HEADER_RE = re.compile(
     r"^(?:(?:proxy-)?authorization|cookie|x-api-key|api-key|x-auth-token)$|token|secret|key|auth",
     re.IGNORECASE,
@@ -219,16 +222,100 @@ def parse_status_filter(args: Mapping[str, Any]) -> tuple[StatusFilter, Optional
     return StatusFilter(kind=kind, state=state, query=query), None
 
 
+def env_var_refs(values: Iterable[str]) -> list[str]:
+    """The ``.env`` names a user can set that *values* reference as ``${VAR}`` / ``${env:VAR}``, in
+    first-seen order, each once. Context vars (``${workspaceFolder}``), process vars the stdio child
+    inherits (``HOME``, ``PATH``) and names the env writer refuses are not secrets to ask for."""
+    from tools.mcp.transport import (  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+        _CONTEXT_VAR_RESOLVERS,
+        _ENV_VAR_PATTERN,
+        _SAFE_ENV_KEYS,
+        _SAFE_ENV_KEYS_CASE_INSENSITIVE,
+        _env_ref_name,
+    )
+
+    def settable(name: str) -> bool:
+        if not _ENV_KEY_RE.fullmatch(name) or name in _SAFE_ENV_KEYS or name.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE:
+            return False
+        try:
+            validate_env_var_name_for_write(name)
+        except ValueError:
+            return False
+        return True
+
+    names = (_env_ref_name(m.group(1)) for v in values for m in _ENV_VAR_PATTERN.finditer(v)
+             if m.group(1).strip() not in _CONTEXT_VAR_RESOLVERS)
+    return [name for name in dict.fromkeys(names) if settable(name)]
+
+
+def _is_mcp_remote_segment(segment: str) -> bool:
+    return segment.lower().split("@", 1)[0] == "mcp-remote"
+
+
+_QUERY_SEPARATORS = re.compile(r"[\s_-]+")
+
+
+def status_query_matches(query: Optional[str], *fields: str) -> bool:
+    """True when ``query`` matches any one of ``fields``, ignoring case, spaces, ``-`` and ``_``.
+
+    Every word of the query must appear in the same field with its separators removed, so
+    ``google drive`` finds ``googledrive`` and ``onedrive`` finds ``one_drive``. Fields are
+    checked one at a time: words never match across two fields. A query made only of
+    separators falls back to a literal substring match.
+    """
+    if not query:
+        return True
+    needle = query.lower()
+    tokens = [t for t in _QUERY_SEPARATORS.split(needle) if t]
+    for field in fields:
+        haystack = field.lower()
+        if not tokens:
+            if needle in haystack:
+                return True
+            continue
+        squashed = _QUERY_SEPARATORS.sub("", haystack)
+        if all(t in squashed for t in tokens):
+            return True
+    return False
+
+
 def _is_mcp_remote_token(token: str) -> bool:
-    base = token.strip().rsplit("/", 1)[-1].lower()
-    pkg = base.split("@", 1)[0] if not base.startswith("@") else base
-    return pkg == "mcp-remote" or pkg.endswith("/mcp-remote") or base.startswith("mcp-remote@")
+    """True when one argv token names mcp-remote: the bare package (``mcp-remote@1``), a bin path, a
+    ``github:owner/mcp-remote`` spec, or a script inside the package (``node_modules/mcp-remote/...``).
+    A directory merely named ``mcp-remote`` elsewhere (``~/code/mcp-remote/server.py``) is not it."""
+    token = token.strip()
+    if token.startswith(("http://", "https://")):
+        return _is_mcp_remote_segment(token.rstrip("/").rsplit("/", 1)[-1])
+    segments = re.split(r"[/\\]", token)
+    return _is_mcp_remote_segment(segments[-1]) or any(
+        prev.lower() == "node_modules" and _is_mcp_remote_segment(seg) for prev, seg in itertools.pairwise(segments))
+
+
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh"})
+_SHELL_SCRIPT_FLAG_RE = re.compile(r"(?:-[a-z]*c|/c|-command)", re.IGNORECASE)
+
+
+def _launch_tokens(command: str, args: tuple[str, ...]) -> list[str]:
+    """argv plus, when *command* is a shell, the words of its inline script (``sh -c 'npx -y
+    mcp-remote URL'``). Other arguments stay whole: a prompt that mentions mcp-remote is not a launch."""
+    tokens = [command, *args]
+    shell = re.split(r"[/\\]", command.strip())[-1].lower().removesuffix(".exe")
+    if shell not in _SHELLS:
+        return tokens
+    for flag, script in itertools.pairwise(args):
+        if _SHELL_SCRIPT_FLAG_RE.fullmatch(flag):
+            try:
+                tokens.extend(shlex.split(script))
+            except ValueError:
+                tokens.extend(script.split())
+    return tokens
 
 
 def _check_mcp_remote(command: str, args: tuple[str, ...]) -> Optional[str]:
-    if not (_is_mcp_remote_token(command) or any(_is_mcp_remote_token(a) for a in args)):
+    tokens = _launch_tokens(command, args)
+    if not any(_is_mcp_remote_token(t) for t in tokens):
         return None
-    url_hint = next((a for a in args if a.startswith(("http://", "https://"))), None)
+    url_hint = next((t for t in tokens if t.startswith(("http://", "https://"))), None)
     direct = f'Pass "url": "{url_hint}" directly instead.' if url_hint else 'Pass "url": "<server-url>" directly instead.'
     return (
         "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over "

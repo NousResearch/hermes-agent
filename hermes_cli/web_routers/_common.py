@@ -32,6 +32,34 @@ def client_error(text: Any) -> str:
     return redact_sensitive_text(str(text), force=True)
 
 
+# Fields of an OAuth exchange a server or library may echo. General redaction does not know the one-time
+# codes, and leaves a lower-case ``access_token=x`` alone in a text that also holds a URL. A plain word is what
+# is wrong with the field, not its value (``device_code: expired``, ``help?code=access_denied``), and ``...`` is a
+# placeholder in Hermes' own instructions. The request may be quoted as JSON, JSON inside JSON (``\"``), parsed
+# form data (``['x']``) or bytes. A backslash ends the value only before a quote: JSON may write ``/`` as ``\/``.
+_SIGN_IN_ASSIGN = r"""(?:\\*["'])?\s*[:=]\s*(?:\[\s*)?"""
+_SIGN_IN_VALUE = (
+    r"""(?!\.{3}(?![\w.+/=%~-])|(?-i:[A-Za-z][a-z]*(?:_[a-z]+)*)(?![\w+/=%~-]|\.\w|\\+/))"""
+    r"""(?:[^\s"'\\&,;)}\]]|\\+(?!["'\\]))+""")
+_SIGN_IN_VALUE_RE = re.compile(
+    r"""\b((?:access|refresh|id)_token|client_secret|device_code|device_auth_id|authorization_code|code_verifier"""
+    rf"""|(?<=[?&])code)((?>{_SIGN_IN_ASSIGN}(?:b?\\*["'])?)){_SIGN_IN_VALUE}""",
+    re.IGNORECASE)
+# Elsewhere ``code`` may as well be an error identifier or a status (``"code": "E1001"``, ``exit code: 1``): it is
+# the authorization code only when the text also quotes another field of the token request with its value, not when
+# it just names one (``redirect_uri does not match``).
+_TOKEN_REQUEST_RE = re.compile(
+    r"""\b(?:grant_type|redirect_uri|code_verifier)(?:\s*=|\\*["']\s*:|:\s*\\*["'])""", re.IGNORECASE)
+_REQUEST_CODE_RE = re.compile(
+    rf"""\b(code)((?>{_SIGN_IN_ASSIGN}b?\\*["']|=(?=[^\s&]{{1,2048}}&))){_SIGN_IN_VALUE}""", re.IGNORECASE)
+
+
+def sign_in_error(text: Any) -> str:
+    """:func:`client_error` for a provider sign-in: also hides the one-time codes and tokens of the exchange."""
+    shown = _SIGN_IN_VALUE_RE.sub(r"\1\2***", client_error(text))
+    return _REQUEST_CODE_RE.sub(r"\1\2***", shown) if _TOKEN_REQUEST_RE.search(shown) else shown
+
+
 @contextlib.contextmanager
 def config_write_scope(profile: Optional[str]):
     """Profile scope, then the config mutation lock — the write-path nesting
@@ -105,6 +133,33 @@ def config_refusal_http(exc: ConfigWriteError) -> Optional[HTTPException]:
     if exc.code == "config_version_conflict":
         return HTTPException(status_code=409, detail=str(exc))
     return None
+
+
+def config_write_allowed_or_409(action: str) -> None:
+    """Raise 409 when ``save_config`` would silently skip a managed (package-manager) config.
+
+    ``save_config`` logs its refusal to stderr and returns, so a route that does not check first
+    answers ``{"ok": true}`` for a write that never happened. 409, not 403: the Desktop transport
+    reads 403 as an auth rejection and answers with a re-login. Call before the read→mutate→save
+    span so a refusal never leaves a partial write behind."""
+    from hermes_cli.config import format_managed_message, is_managed
+
+    if is_managed():
+        raise HTTPException(status_code=409, detail=" ".join(format_managed_message(action).split()))
+
+
+def env_write_allowed_or_409(key: str, action: str) -> None:
+    """Raise 409 when the ``.env`` write lock forbids *key* (managed install or admin-pinned key).
+
+    ``save_env_value`` / ``remove_env_value`` print their refusal and return, which a caller cannot
+    tell from a successful write; routes ask first through ``config.require_env_writable`` (the same
+    lock ``PUT /api/env`` uses) and answer the refusal instead of ``{"ok": true}``."""
+    from hermes_cli.config import require_env_writable
+
+    try:
+        require_env_writable(key, action)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @contextlib.contextmanager

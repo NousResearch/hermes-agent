@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
-from .resume import read_with_retry as _resume_read_with_retry
+from .resume import read_with_retry as _resume_read_with_retry, resume_with_prefix as _resume_with_prefix
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -29,6 +29,11 @@ def _agent_build_wait_cap() -> float:
         if raw is not None and float(raw) > 0:
             return float(raw)
     return 600.0
+
+
+def _agent_init_timeout_message(waited: float) -> str:
+    """The retryable error a prompt gets when the deferred build outlived its wait."""
+    return f"agent initialization timed out after {int(waited)}s — your message was not sent; retry once the session is ready"
 
 
 def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
@@ -56,8 +61,7 @@ def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
             return None
         waited = time.monotonic() - start
         if waited >= cap:
-            return _err(rid, 5032, f"agent initialization timed out after {int(waited)}s — "
-                        "your message was not sent; retry once the session is ready")
+            return _err(rid, 5032, _agent_init_timeout_message(waited))
         build_thread = session.get("_agent_build_thread")
         if build_thread is not None and not build_thread.is_alive() and not ready.is_set():
             # _build's finally guarantees ready.set(); dead thread + unset ready = died hard.
@@ -135,7 +139,11 @@ def _wire_session_agent(sid: str, key: str, agent) -> bool:
 
 
 def _start_session_services(sid: str, key: str, current: dict) -> None:
-    """Start the notification poller (exactly one live per session) and fire the session-reset boundary hook."""
+    """Start the notification poller, not a conversation boundary.
+
+    Eager resume and deferred agent rebuilds both enter here with the same stored id.
+    Explicit /new owns reset hooks and its old/new session identities.
+    """
     with _sessions_lock:
         if (rec := _sessions.get(sid)) is not None:
             # An agent rebuild re-enters here for the SAME session: stop the previous poller before
@@ -144,7 +152,6 @@ def _start_session_services(sid: str, key: str, current: dict) -> None:
             if (old_stop := rec.get("_notif_stop")) is not None:
                 old_stop.set()
             rec["_notif_stop"] = _start_notification_poller(sid, rec)
-    _notify_session_boundary("on_session_reset", key, _session_source(current))
 
 
 def _await_resume_history(sid: str, current: dict) -> bool:
@@ -298,6 +305,11 @@ def _start_agent_build(sid: str, session: dict) -> None:
             from agent.auxiliary_unavailable import ProviderNotConfiguredError
             from agent.error_surface import build_error_surface_from_exception
             current["agent_error"] = str(e)
+            # The client shows only the message; without this line a backend serving several profiles
+            # keeps no trace of which profile's chat could not start, or why (#162590, #159884).
+            logger.warning("agent build failed sid=%s profile_home=%s: %s",  # ty: ignore[unresolved-reference]
+                           sid, profile_home or "<launch>", e,
+                           exc_info=not isinstance(e, ProviderNotConfiguredError))
             surface = None if isinstance(e, ProviderNotConfiguredError) else build_error_surface_from_exception(e)
             auth_or_provider_surface = surface if isinstance(surface, dict) and surface.get("layer") in ("auth", "provider") else None
             current["agent_error_surface"] = auth_or_provider_surface
@@ -450,8 +462,49 @@ def _with_checkpoints(session, fn):
 # ── Methods: session ─────────────────────────────────────────────────
 
 
-def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None) -> dict:
-    """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build."""
+def _stored_compression_usage(count: object) -> dict:
+    """``session.info``'s ``usage`` for a session with no agent bound yet: the committed-compaction count its stored
+    row carries (``sessions.compression_count``, #146153), the count the agent restores when it binds. Empty when the
+    row's count is unknown, so a client keeps treating the readout as unavailable."""
+    known = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    return {"usage": {"compressions": count}} if known else {}
+
+
+def _stored_token_count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _stored_resume_usage(row: dict | None) -> dict:
+    """``session.info``'s ``usage`` from a stored row, for a session with no agent bound: the compaction count plus
+    the row's token totals. A client treats any ``usage`` as the session's whole snapshot, so a count sent alone
+    would replace the totals it painted from the same row with zeros. Empty without a known count."""
+    snapshot = _stored_compression_usage((row or {}).get("compression_count"))
+    if snapshot:
+        incoming, outgoing = (_stored_token_count((row or {}).get(key)) for key in ("input_tokens", "output_tokens"))
+        snapshot["usage"].update(input=incoming, output=outgoing, total=incoming + outgoing)
+    return snapshot
+
+
+def _refresh_unbound_usage(session: dict, row: dict | None) -> None:
+    """A reattach to a record with no agent: keep the usage of the row this resume just read, which is current (a
+    watched child may have flushed its first row, or compacted again, since the record was built)."""
+    if session.get("agent") is None and row:
+        session["stored_usage"] = _stored_resume_usage(row)
+
+
+def _unbound_session_usage(session: dict) -> dict:
+    """``usage`` for a live record with no agent: the compute host's current snapshot when it mirrored one (newer
+    than any stored row), else the stored row's (``stored_usage``, refreshed on every reattach)."""
+    from tui_gateway.server import _session_usage_snapshot
+
+    live = _session_usage_snapshot(session)
+    return {"usage": live} if live else dict(session.get("stored_usage") or {})
+
+
+def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None,
+                      row: dict | None = None) -> dict:
+    """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build.
+    ``row`` is the resumed session's stored row: its ``compression_count`` is reported (``_stored_compression_usage``)."""
     if not model:
         model, default_provider = _session_default_route({"profile_home": _profile_home(profile)})
         provider = provider or default_provider
@@ -460,6 +513,7 @@ def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile:
         **_lazy_info_route({"profile_home": _profile_home(profile)}, {"model": model, "provider": provider} if model else {}),
         "tools": {}, "skills": {}, "lazy": True,
         "desktop_contract": DESKTOP_BACKEND_CONTRACT, "profile_name": _response_profile_name(profile),
+        **_stored_resume_usage(row),
     }
 
 
@@ -468,8 +522,9 @@ def _deferred_session_record(
     close_on_disconnect: bool = False, display_history_prefix: list | None = None,
     profile_home: Path | None = None, lazy: bool = False, model_override=None,
     resume_runtime_overrides: dict | None = None, todo_state: dict | None = None,
-    explicit_cwd: bool = False) -> dict:
-    """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent."""
+    explicit_cwd: bool = False, stored_row: dict | None = None) -> dict:
+    """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent.
+    ``stored_row``'s usage (``_stored_resume_usage``) is reported until the agent binds."""
     now = time.time()
     return {
         "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
@@ -482,7 +537,8 @@ def _deferred_session_record(
         "profile_home": str(profile_home) if profile_home is not None else None,
         "resume_runtime_overrides": resume_runtime_overrides, "resume_session_id": session_key,
         "running": False, "session_key": session_key, "show_reasoning": _load_show_reasoning(),
-        "slash_worker": None, "source": source, "tool_progress_mode": _load_tool_progress_mode(),
+        "slash_worker": None, "source": source, "stored_usage": _stored_resume_usage(stored_row),
+        "tool_progress_mode": _load_tool_progress_mode(),
         "tool_started_at": {}, "todo_state": todo_state,
         "transport": current_transport() or _stdio_transport,
         "auth_user_id": _transport_auth_user_id(current_transport()),
@@ -592,10 +648,7 @@ def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: 
     except Exception:
         logger.debug("resume lineage guard failed; loading full lineage", exc_info=True)
     if prefix_fits:
-        resume = persistence.messages.read_resume_conversations(stored_id)
-        prefix = persistence.lineage.ancestor_display_prefix(stored_id)
-        return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
-                [m.as_openai_message() for m in prefix])
+        return _resume_with_prefix(persistence, stored_id)
     raw_history = [m.as_openai_message() for m in persistence.messages.read_conversation(stored_id, tip)]
     return raw_history, raw_history, []
 
@@ -706,6 +759,8 @@ def _session_live_item(sid: str, session: dict, current_sid: str = "") -> dict:
         "model": str(getattr(agent, "model", "") or _resolve_model()), "preview": preview,
         "session_key": key, "started_at": float(session.get("created_at") or now), "status": status,
         "title": _session_live_title(session, key),
+        # A failed turn's in-flight snapshot is kept for replay after it ended: only a running turn has a clock.
+        "turn_started_at": _turn_started_at(session) if session.get("running") else None,  # ty: ignore[unresolved-reference]
     }
 
 
@@ -740,7 +795,13 @@ def _fallback_session_info(session: dict) -> dict:
     return {
         "cwd": cwd, "branch": git_probe.branch(cwd), "project": _project_info_for_cwd(cwd), "lazy": True,
         **_lazy_info_route(session, {}), "skills": {}, "tools": {}, "desktop_contract": DESKTOP_BACKEND_CONTRACT,
+        **_unbound_session_usage(session),
     }
+
+
+def _history_row_id(msg: dict) -> int | None:
+    row_id = msg.get("_row_id")
+    return row_id if isinstance(row_id, int) and not isinstance(row_id, bool) else None
 
 
 def _durable_ids(msg) -> set:
@@ -749,8 +810,8 @@ def _durable_ids(msg) -> set:
         return set()
     from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID
     ids = {("uid", uid) for uid in [msg.get(MESSAGE_UID), *(msg.get(ABSORBED_MESSAGE_UIDS) or ())] if isinstance(uid, str) and uid}
-    row_id = msg.get("_row_id")
-    return ids | ({("row", row_id)} if isinstance(row_id, int) and not isinstance(row_id, bool) else set())
+    row_id = _history_row_id(msg)
+    return ids | ({("row", row_id)} if row_id is not None else set())
 
 
 def _legacy_display_anchor(display: list[dict], memory: list[dict]) -> int:
@@ -769,6 +830,31 @@ def _legacy_display_anchor(display: list[dict], memory: list[dict]) -> int:
     return -1
 
 
+def _carried_text_key(msg: dict) -> tuple | None:
+    """A rotated copy can have a new physical row id. An edit can keep the same UID."""
+    from session_rules.turns import STEER_DISPLAY_KIND, message_uid_or_none
+    if not isinstance(msg, dict) or msg.get("role") not in ("user", "assistant"):
+        return None
+    uid = message_uid_or_none(msg)
+    if (not uid or not isinstance(msg.get("content"), str) or msg.get("tool_calls")
+            or msg.get("_compressed_summary") or msg.get("display_kind") == STEER_DISPLAY_KIND):
+        return None
+    return uid, msg["role"], msg.get("timestamp"), msg.get("display_kind"), msg["content"]
+
+
+def _carried_text_anchor(display: list[dict], memory: list[dict], displayed: set[tuple]) -> int:
+    """An in-place carry can be the newest insert even though progress follows it on screen."""
+    newest = 0
+    for row in display:
+        row_id = _history_row_id(row)
+        if row_id is None:
+            return -1  # Without a complete physical boundary the DB could be ahead.
+        newest = max(newest, row_id)
+    # New writers show the carried row itself; older split histories show its earlier original.
+    return max((i for i, msg in enumerate(memory) if isinstance(msg, dict)
+                and (_history_row_id(msg) or 0) >= newest and _carried_text_key(msg) in displayed), default=-1)
+
+
 def _reconcile_display_with_live(db_display: list[dict], in_memory: list[dict]) -> list[dict]:
     """Merge the persisted DISPLAY lineage with the in-memory live history: ``db_display`` is verbatim and
     candidate-inclusive (verification rows the model history collapses out) but can lag by a flush;
@@ -784,13 +870,19 @@ def _reconcile_display_with_live(db_display: list[dict], in_memory: list[dict]) 
 
     anchor_ids = _durable_ids(db_display[-1])
     last_shared = max((idx for idx, msg in enumerate(in_memory) if _durable_ids(msg) & anchor_ids), default=-1)
-    if last_shared == -1:
-        if anchor_ids and any(_durable_ids(msg) for msg in in_memory):
-            return db_display
+    if last_shared == -1 and (not anchor_ids or not any(_durable_ids(msg) for msg in in_memory)):
         last_shared = _legacy_display_anchor(db_display, in_memory)
+    if last_shared == len(in_memory) - 1:
+        return db_display
+    # Compaction can leave the prompt after the anchor in model order but before it in display order.
+    # Only skip exact carried copies, never a new send of the same text or a turn without an identity.
+    displayed = {key for msg in db_display if (key := _carried_text_key(msg)) is not None}
     if last_shared == -1:
-        return db_display  # DB tail not in memory (DB ahead, or diverged) — trust it over duplicating
-    return list(db_display) + list(in_memory[last_shared + 1 :])
+        last_shared = _carried_text_anchor(db_display, in_memory, displayed)
+        if last_shared == -1:
+            return db_display  # DB ahead or diverged
+    tail = in_memory[last_shared + 1 :]
+    return db_display + [msg for msg in tail if _carried_text_key(msg) not in displayed]
 
 
 def _live_visible_history(session: dict, db, in_memory_fallback: list[dict]) -> list[dict]:
@@ -814,8 +906,11 @@ def _live_visible_history(session: dict, db, in_memory_fallback: list[dict]) -> 
 
 def _live_session_payload(
     sid: str, session: dict, *, cols: int | None = None, touch: bool = False,
-    transport: Transport | None = None, omit_messages: bool = False, inline_images: bool = True) -> dict:
+    transport: Transport | None = None, omit_messages: bool = False, inline_images: bool = True,
+    stored_row: dict | None = None) -> dict:
+    """``stored_row``: the row a reattaching resume just read (``_refresh_unbound_usage``)."""
     with session["history_lock"]:
+        _refresh_unbound_usage(session, stored_row)
         if cols is not None:
             session["cols"] = cols
         if transport is not None:

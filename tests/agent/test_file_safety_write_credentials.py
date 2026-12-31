@@ -78,7 +78,8 @@ class TestProfileHomeProcessHome:
         import pwd
 
         real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        for rel in (".aws/credentials", ".ssh/id_ed25519", ".netrc", ".config/gh/hosts.yml"):
+        for rel in (".aws/credentials", ".ssh/id_ed25519", ".netrc", ".config/gh/hosts.yml",
+                    "AppData/Roaming/gcloud/credentials.db", "AppData/Roaming/GitHub CLI/hosts.yml", "AppData/Roaming/gnupg/x"):
             assert fs.is_write_denied(str(real_home / rel)), rel
             assert fs.is_write_denied(str(profile_home_env / "home" / rel)), rel
         assert fs.is_write_denied("~/.aws/credentials")

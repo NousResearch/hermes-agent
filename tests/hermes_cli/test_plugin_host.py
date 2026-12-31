@@ -17,6 +17,31 @@ from tests.hermes_cli.plugin_host_support import (
 )
 
 
+def test_on_demand_host_start_respects_the_crash_window(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli import plugin_host
+
+    _home_with_plugins(tmp_path, monkeypatch, {})
+    host = PluginManager()._plugin_host()
+    now = time.monotonic()
+    monkeypatch.setattr(plugin_host, "time", SimpleNamespace(monotonic=lambda: now))
+    try:
+        # A child that exits before hello. No plugins to reload, so only callers drive restarts.
+        with monkeypatch.context() as failed:
+            failed.setattr(plugin_host, "_HOST_MODULE", "missing_plugin_host_for_test")
+            for _ in range(plugin_host._RESTART_BUDGET + 1):
+                with pytest.raises(plugin_host.PluginHostUnavailable, match="failed to start"):
+                    host.ensure_started()
+        with pytest.raises(plugin_host.PluginHostUnavailable, match="restart"):
+            host.ensure_started()
+        assert host.pid is None
+        now += plugin_host._RESTART_WINDOW_SECS
+        host.ensure_started()
+        assert host.alive
+    finally:
+        host.shutdown()
+
+
 def test_post_api_hook_survives_non_record_model_dumps(tmp_path, monkeypatch):
     from pydantic import BaseModel, RootModel
 

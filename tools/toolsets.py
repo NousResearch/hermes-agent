@@ -147,6 +147,16 @@ TOOLSETS = {
     "context_engine": _ts("Runtime tools exposed by the active context engine"),
     "session_search": _ts("Search and recall past conversations with summarization", ["session_search"]),
     "connections": _ts("Remote connector discovery, execution, and account authorization", ["manage_connections"]),
+    "api": _ts(
+        "API integration: SSRF-safe public http(s) REST calls (rest_api_call; "
+        "opt-in, not in default toolset)",
+        ["rest_api_call"],
+    ),
+    "data": _ts(
+        "Data processing: task-aware CSV read/filter/aggregate/export (csv_process; "
+        "opt-in, not in default toolset)",
+        ["csv_process"],
+    ),
     "project": _ts("Desktop Projects — create/switch named workspaces (GUI sessions only)", ["desktop_project"]),
     "bot_room": _ts("Verified text-only Group Chat turn capabilities"),
 
@@ -721,6 +731,8 @@ PLATFORMS = {k: {"label": info.label, "default_toolset": info.default_toolset} f
 # --- Toolset Registry ---
 # Toolsets shown in the configurator: (toolset key in TOOLSETS, label, description).
 CONFIGURABLE_TOOLSETS = [
+    ("api",             "REST API Calls",                 "rest_api_call: SSRF-safe public http(s) requests"),
+    ("data",            "CSV Processing",                 "csv_process: task-aware CSV read/filter/aggregate/export"),
     ("web",             "🔍 Web Search & Scraping",    "web_search, web_extract"),
     ("browser",         "🌐 Browser Automation",       "navigate, click, type, scroll"),
     ("terminal",        "💻 Terminal & Processes",      "terminal, process"),
@@ -752,7 +764,7 @@ CONFIGURABLE_TOOLSETS = [
 # OFF by default for new installs (still in _HERMES_CORE_TOOLS; the checklist won't pre-select them). x_search
 # auto-enables when xAI creds exist; its check_fn still gates the schema. ``spotify`` and ``a2a`` are plugin
 # toolsets (catalog / bundled plugin) that stay opt-in once installed.
-_DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban"}
+_DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban", "api", "data"}
 
 # Configurable for resolution (saved lists, platform bundles) but never offered to users as a toggle:
 # ``context_engine`` carries the tools of the engine chosen in ``context.engine`` and is on whenever a

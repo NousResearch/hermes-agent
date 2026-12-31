@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { canonicalPromptParams } from '@/api/canonical-protocol'
 import { HermesGateway } from '@/api/client'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { APPROVAL_KEY_GRACE_MS, handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $gateway } from '@/store/gateway'
 import { respondToApprovalAction } from '@/store/native-notifications'
@@ -623,6 +624,27 @@ describe('PendingApprovalStack', () => {
     render(<PendingApprovalStack />)
     press('Escape')
     await waitFor(() => expect(denied).toHaveBeenCalledExactlyOnceWith({ choice: 'deny' }))
+  })
+
+  it('ignores an Enter that lands as the tab holding a waiting card comes to the front', async () => {
+    mockGateway()
+    const respond = liveApproval()
+    setRequest('first', undefined, { requestId: 'a', serverRequestId: 'srq-approval' })
+
+    const tab = (front: boolean) => (
+      <Runtime>
+        <PaneVisibleContext value={front}>
+          <PendingApprovalStack />
+        </PaneVisibleContext>
+      </Runtime>
+    )
+
+    const { rerender } = renderUi(tab(false))
+    passKeyGrace()
+    rerender(tab(true))
+    act(() => void handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true })))
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 300)))
+    expect(respond).not.toHaveBeenCalled()
   })
 
   it('a held Enter that drained a command card does not approve the job card behind it', async () => {

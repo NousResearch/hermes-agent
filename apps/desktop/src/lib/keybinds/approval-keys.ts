@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react'
 
 import { getActiveComposer } from '@/app/chat/composer/focus'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
-import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
+import { queryAllVisible, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 
 import { isEditableTarget } from './combo'
 import { composerFocusBlockedBySurface, isActivateOnEnterTarget } from './composer-focus-keys'
@@ -19,16 +19,17 @@ export function releaseApprovalKey(): void {
   heldStack = null
 }
 
-/** Ref for a chat's stack host. Times the stack going from empty to waiting, never each card,
- *  so a held Enter still drains the cards behind the first (#107073). */
+/** Ref for a chat's stack host. Times the stack coming on screen (its first card, or its tab brought to
+ *  the front), never each card, so a held Enter still drains the cards behind the first (#107073). */
 export function useApprovalStackClock(sessionId: null | string, waiting: boolean) {
   const ref = useRef<HTMLElement | null>(null)
+  const shown = usePaneVisible() && waiting
 
   useLayoutEffect(() => {
-    if (waiting && ref.current) {
+    if (shown && ref.current) {
       stackShownAt.set(ref.current, performance.now())
     }
-  }, [sessionId, waiting])
+  }, [sessionId, shown])
 
   return ref
 }

@@ -341,7 +341,7 @@ kanban_query(boards="all")
 
 The restriction is deliberate: a worker cannot read another board, and the guard fires before any board is opened. Parameter validation still runs first, so a malformed `limit` or `seed` is reported as a validation error for everyone.
 
-For a single-board ready list, `kanban_list` is still the cheaper choice. `kanban_query` pays off when the task spans boards, filters on unsatisfied parents, or needs a bounded graph around a seed. In the benchmark described in [Choosing a read tool](./kanban.md#kanban-query), each of the 12 questions asked for the exact set of task ids matching its condition; the query arm matched that set on 36/36 runs per model, against 16/36 (DeepSeek) and 12/36 (Qwen) for the existing tools, and cut median prompt tokens by 79.1% and 48.2% respectively. On the simple ready-list scenario, its extra schema surface cost about 7% to 8% more prompt tokens than `kanban_list`.
+For a single-board ready list, `kanban_list` is still the cheaper choice. `kanban_query` pays off when the task spans boards, filters on unsatisfied parents, or needs a bounded graph around a seed. In the benchmark summarized in [Choosing a read tool](./kanban.md#kanban-query), each question asked for the exact set of task ids matching its condition: the `kanban_query` arm matched the expected sets more reliably than the existing tools on multi-board and graph questions and used fewer prompt tokens, while on the simple ready-list scenario its extra schema surface cost more prompt tokens than `kanban_list`. The benchmark harness and raw results are not stored in this repository, so the exact figures are omitted.
 
 ## Structured handoff — why `summary` and `metadata` matter
 

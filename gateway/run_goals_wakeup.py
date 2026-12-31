@@ -112,6 +112,12 @@ class GatewayGoalsWakeupMixin:
             return False  # nothing is due: the wait may be spent by whoever asks next
         prompt, state = wake
         adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if adapter is None and source.platform == Platform.LOCAL and session_key:
+            # A restarted gateway registers the local adapter lazily: restoring the orphaned chat's
+            # route is what puts it in the map, so the wake is not deferred forever.
+            from gateway.session_local_recovery import restore_completion_route
+            restore_completion_route(self, session_key)
+            adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if adapter is None:
             if ("goal", sid) not in warned_no_route:
                 warned_no_route.add(("goal", sid))

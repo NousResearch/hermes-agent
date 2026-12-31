@@ -67,6 +67,7 @@ import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../ses
 
 import { mergeVisibleReorder } from './order'
 import {
+  AGENT_CHAT_STEP,
   capAgentChats,
   liftsFoldedUnread,
   MAX_FOLDED_UNREAD_KEEP,
@@ -194,8 +195,24 @@ function resolveSessionFold(
   return { collapsible, depth, foldable, hiddenCount, isExpanded, shown }
 }
 
-/** How many chats a list shows. An opened one reaches down to the lowest chat it showed before, wherever that stands
- *  now, so nothing that arrives, loads late or takes room elsewhere folds a shown chat away; `extra` stays what the
+/** Where the remembered chats end in today's order. One that sank until more than a step of other chats stand among
+ *  the remembered ones is left out, or it would open the list down to it. Chats above the first one only push. */
+function rememberedEnd(ids: readonly string[], remembered: ReadonlySet<string>): number {
+  let end = 0
+  let others = 0
+
+  for (const [index, id] of ids.entries()) {
+    if (remembered.has(id)) {
+      end = index + 1
+    } else if (end > 0 && (others += 1) > AGENT_CHAT_STEP) {
+      break
+    }
+  }
+
+  return end
+}
+
+/** How many chats a list shows. An opened one reaches down to the lowest chat it showed before (`rememberedEnd`), so nothing that arrives, loads late or takes room elsewhere folds a shown chat away; `extra` stays what the
  *  buttons made it. Another `view` keeps the number instead, and Show less forgets it. */
 function useListDepth(cap: SessionListCap | undefined, searching: boolean, ids: readonly string[]): number {
   const last = useRef<{ depth: number; extra: number; ids: ReadonlySet<string>; view?: string } | null>(null)
@@ -204,7 +221,7 @@ function useListDepth(cap: SessionListCap | undefined, searching: boolean, ids: 
   let depth = (cap?.limit ?? 0) + extra
 
   if (from && extra > 0) {
-    const reached = from.view === cap?.view ? ids.findLastIndex(id => from.ids.has(id)) + 1 : from.depth
+    const reached = from.view === cap?.view ? rememberedEnd(ids, from.ids) : from.depth
     depth = Math.max(depth, reached + Math.max(0, extra - from.extra))
   }
 

@@ -63,8 +63,12 @@ class Hook:
             return RouteResponse(401, "bad signature")
         compressed = request.headers.get("content-encoding") == "gzip"
         order = json.loads(gzip.decompress(request.body) if compressed else request.body)
-        if order.get("sleep"):
-            await asyncio.sleep(order["sleep"])
+        if order.get("wait"):
+            reader, writer = await asyncio.open_connection("127.0.0.1", order["wait"])
+            try:
+                await reader.read()
+            finally:
+                writer.close()
         if order.get("raise"):
             raise ValueError("private text")
         if order.get("fail"):
@@ -161,6 +165,25 @@ async def _connected(adapter, path="/hook"):
         await adapter.disconnect()
 
 
+@contextlib.asynccontextmanager
+async def _gate():
+    """A port that holds a handler sent ``{"wait": port}``, in this process or the plugin host. ``started`` is
+    set once the handler is there; ``release``, also set on exit, lets it go on."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(_reader, writer):
+        started.set()
+        await release.wait()
+        writer.close()
+
+    server = await asyncio.start_server(hold, "127.0.0.1", 0)
+    async with server:
+        try:
+            yield SimpleNamespace(port=server.sockets[0].getsockname()[1], started=started, release=release)
+        finally:
+            release.set()
+
+
 def test_the_transport_gets_plain_verified_input_on_its_own_port(hosted, tmp_path):
     async def run():
         adapter = _adapter()
@@ -214,14 +237,16 @@ def test_repeated_headers_are_joined(hosted):
 
 
 def test_a_failing_or_slow_handler_answers_without_leaking_its_error(hosted, monkeypatch, caplog):
-    monkeypatch.setattr(plugin_webhook, "HANDLER_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(plugin_webhook, "HANDLER_TIMEOUT_SECONDS", 2.0)
 
     async def run():
         async with _connected(_adapter()) as (client, url):
             async with client.post(url, **_signed({"raise": True})) as reply:
                 assert (reply.status, await reply.text()) == (500, "Internal error")
-            async with client.post(url, **_signed({"sleep": 3})) as reply:
-                assert reply.status == 503
+            async with _gate() as gate:
+                async with client.post(url, **_signed({"wait": gate.port})) as reply:
+                    assert reply.status == 503
+                assert gate.started.is_set()
             async with client.post(url, **_signed({})) as reply:
                 assert reply.status == 202
 
@@ -233,13 +258,15 @@ def test_disconnecting_answers_running_requests_at_once(hosted):
     async def run():
         adapter = _adapter()
         assert await adapter.connect()
-        async with ClientSession() as client:
+        slots = adapter._webhook._slots
+        async with ClientSession() as client, _gate() as gate:
             url = f"{adapter._bound_listener_base}/hook"
-            pending = asyncio.ensure_future(client.post(url, **_signed({"sleep": 4, "text": "late"})))
-            await async_wait_until(lambda: adapter._webhook._slots._value < plugin_webhook._MAX_RUNNING, timeout=5)
-            async with asyncio.timeout(3):
+            pending = asyncio.ensure_future(client.post(url, **_signed({"wait": gate.port, "text": "late"})))
+            async with asyncio.timeout(10):
+                await gate.started.wait()
                 await adapter.disconnect()
                 assert (await pending).status == 503
+        await async_wait_until(lambda: slots._value == plugin_webhook._MAX_RUNNING, what="the handler ended")
         assert adapter.received == []
 
     asyncio.run(run())

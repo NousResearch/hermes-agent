@@ -121,7 +121,8 @@ def test_a_venv_file_that_no_longer_matches_is_never_offered_to_uv(shipped, dama
 
 
 @pytest.mark.parametrize("field, value", [
-    (0, "9000"), (0, False), (0, -1), (2, None), (2, "venv/\0"), (4, []), (4, [88, "07000000", 208, "00" * 8, 20512, "!"]),
+    (0, "9000"), (0, False), (0, -1), (2, None), (2, "venv/\0"), (4, []),
+    (5, "!"),  # the original certificate's base64, inside the signable record
 ], ids=["text-size", "boolean-size", "negative-size", "no-source", "nul-source", "short-signable", "bad-base64"])
 def test_a_malformed_venv_file_record_leaves_the_seed_pending(shipped, field, value):
     root, _cache = shipped
@@ -129,16 +130,17 @@ def test_a_malformed_venv_file_record_leaves_the_seed_pending(shipped, field, va
     with zipfile.ZipFile(archive) as packed:
         members = {name: packed.read(name) for name in packed.namelist()}
     manifest = json.loads(members[VENV_FILES_NAME])
-    manifest["files"]["archive-v0/wheel/pkg/plain.pyd"][field] = value
+    record = manifest["files"]["archive-v0/wheel/pkg/plain.pyd"]
+    (record if field < len(record) else record[4])[field] = value
     members[VENV_FILES_NAME] = json.dumps(manifest).encode()
     with zipfile.ZipFile(archive, "w") as packed:
         for name, data in members.items():
             packed.writestr(name, data)
 
-    packages.uv_cache_seed_bytes()  # an estimate; it only must not raise
+    assert packages.uv_cache_seed_bytes() == 0
     packages.uv_cache_dir()
 
-    assert not [name for name in _machine_cache() if not name.startswith("archive-v0/")]
+    assert not _machine_cache()
     assert packages.uv_cache_full_seed_pending()
 
 

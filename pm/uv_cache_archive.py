@@ -100,6 +100,7 @@ class VenvFile:
             row, (int,), (str,), (str,), (str, type(None)), (list, type(None)))
         if size < 0:
             raise ValueError(f"negative size for {filename}")
+        _member_parts(source)
         return cls(filename, size, digest, source, member,
                    None if signable is None else _Signable.from_json(signable))
 

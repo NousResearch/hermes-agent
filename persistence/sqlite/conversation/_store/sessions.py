@@ -17,7 +17,7 @@ from persistence.sqlite._schema_ddl import (
 )
 from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
 from persistence.conversation.search import SenderScope
-from persistence.conversation.sessions import path_text, repo_root_text
+from persistence.conversation.sessions import path_text, repo_root_text, LOCAL_CHAT_PREFIX
 from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
@@ -141,11 +141,11 @@ _LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_ch
     SELECT 1 FROM _lin JOIN sessions _lin_s ON _lin_s.id = _lin.id WHERE _lin_s.message_count >= ?)))"""
 
 
-# A one-shot run a person made a chat of: pinned, titled by them, or continued with a second typed prompt.
-# A row the uid backfill has not reached yet has no uid, so it counts by its own rowid.
-_NOT_A_BARE_ONESHOT_SQL = """(s.source != 'oneshot' OR s.pinned = 1 OR s.title_source = 'user' OR (
-    SELECT COUNT(DISTINCT COALESCE(m.message_uid, m.rowid)) FROM messages m WHERE m.session_id = s.id AND m.role = 'user'
-      AND m.display_kind IS NULL AND m._compressed_summary = 0) > 1)"""
+# Leaves a one-shot run out only when its own row proves it bare (no message is read): the runtime created it (``local-``
+# id) and started one turn at most. A branch's count starts over, and a run from before the runtime (Oct 2026) has none.
+_NOT_A_BARE_ONESHOT_SQL = f"""(s.source != 'oneshot' OR s.pinned = 1 OR s.title_source = 'user'
+    OR s.runtime_generation > 1 OR (s.runtime_generation = 0 AND s.message_count > 0)
+    OR s.id NOT GLOB '{LOCAL_CHAT_PREFIX}*' OR {_sql_json_extract('s.model_config', '$._branched_from')} IS NOT NULL)"""
 
 
 def _session_filter_where(

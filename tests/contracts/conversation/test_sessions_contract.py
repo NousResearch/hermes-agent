@@ -35,6 +35,7 @@ from persistence.conversation.sessions import (
 from tests.contracts.conftest import require_capability
 from tests.contracts.conversation._session_probes import is_retired
 from tests.contracts._scopes import MEDIA_ROOT
+from tests.fixtures.storage_seed import seed_admission
 
 
 END_REASONS = ["cli_close", "custom_reason"]
@@ -831,17 +832,31 @@ def test_list_archived_and_hidden_switches(backend, scope_a):
 
 
 def test_list_oneshot_run_filter(backend, scope_a):
-    sessions, messages = backend.open(scope_a).sessions, backend.open(scope_a).messages
-    for sid in ("run", "pinned", "named", "continued"):
-        sessions.create(_new(sid, source="oneshot"))
-        messages.append(SessionId(sid), NewMessage(role="user", content="hi"))
-    sessions.set_auto_title(SessionId("run"), "Greeting", source=TitleSource.LLM)
-    sessions.set_pinned(SessionId("pinned"), True)
-    sessions.set_title(SessionId("named"), "my plan")
-    messages.append(SessionId("continued"), NewMessage(role="user", content="and then?"))
-    # CONTRACT: exclude_oneshot_runs leaves out a one-shot run unless a person pinned, titled or continued it; counts agree.
-    assert _ids(backend, scope_a, SessionQuery(exclude_oneshot_runs=True)) == {"pinned", "named", "continued"}
-    assert sessions.count_sessions(SessionCountQuery(exclude_oneshot_runs=True)) == 3
+    store = backend.open(scope_a)
+    sessions = store.sessions
+
+    def turn(sid, request_id="r1"):
+        store.messages.append(SessionId(sid), NewMessage(role="user", content=request_id))
+        seed_admission(store, sid, request_id, "terminal", "completed")
+
+    for sid in ("local-run", "local-pinned", "local-named", "local-continued", "local-branch", "20261010_before_runtime"):
+        config = {"_branched_from": "local-run"} if sid == "local-branch" else None
+        sessions.create(_new(sid, source="oneshot", model_config=config))
+        turn(sid)
+    sessions.create(_new("local-empty", source="oneshot"))
+    sessions.set_auto_title(SessionId("local-run"), "Greeting", source=TitleSource.LLM)
+    sessions.set_pinned(SessionId("local-pinned"), True)
+    sessions.set_title(SessionId("local-named"), "my plan")
+    turn("local-continued", "r2")
+    prompt = {"role": "user", "content": "hi"}
+    store.maintenance.import_sessions([
+        {"id": f"local-imported-{len(rows)}", "source": "oneshot", "started_at": 1_780_000_000.0, "messages": rows}
+        for rows in ([prompt], [prompt, prompt])])
+    # CONTRACT: exclude_oneshot_runs leaves out a run the runtime created and started one turn for at most. A run a person
+    # pinned, titled, continued or branched stays, as does one from before the runtime, whose row cannot tell; counts agree.
+    assert _ids(backend, scope_a, SessionQuery(exclude_oneshot_runs=True)) == {
+        "local-pinned", "local-named", "local-continued", "local-branch", "20261010_before_runtime", "local-imported-2"}
+    assert sessions.count_sessions(SessionCountQuery(exclude_oneshot_runs=True)) == 6
 
 
 def test_list_source_filters(backend, scope_a):

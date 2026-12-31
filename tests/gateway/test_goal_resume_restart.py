@@ -14,9 +14,13 @@ The TUI/Desktop ``command.dispatch`` boundary is covered in
 
 from __future__ import annotations
 
+import asyncio
 import queue
+import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -259,3 +263,193 @@ class TestGatewayResumeRestartsWork:
 
         assert "No goal to resume" in response
         assert adapter._pending_messages == {}
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Idle wake for a /goal waiting on a deadline alone (#180201)
+# ──────────────────────────────────────────────────────────────────────
+
+_WAIT_SID = "20260103_000000_goalwait"
+_WAIT_KEY = "agent:main:discord:channel:goal-wait"
+_WAIT_CHAT = "chat-goal-wait"
+_CONTINUATION = "[Continuing toward your standing goal]"
+
+
+def _wait_entry():
+    return SimpleNamespace(
+        origin=SessionSource(platform=Platform.DISCORD, chat_id=_WAIT_CHAT, chat_type="channel",
+                             user_id="uid:1"),
+        suspended=False, session_key=_WAIT_KEY, session_id=_WAIT_SID,
+    )
+
+
+class _WaitAdapter:
+    def __init__(self):
+        self._pending_messages = {}
+        self._active_sessions = {}
+
+    async def send(self, *_args, **_kwargs):
+        return None
+
+
+class _WaitStore:
+    """Routing index stand-in: the one session this goal's chat owns."""
+
+    def __init__(self, entry):
+        self.entry = entry
+
+    def lookup_by_session_id(self, sid):
+        return self.entry if sid == self.entry.session_id else None
+
+    def get_or_create_session(self, source, **_kwargs):
+        return self.entry
+
+
+def _wait_runner(*, viewers=None):
+    adapter = _WaitAdapter()
+    entry = _wait_entry()
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(
+        platforms={Platform.DISCORD: PlatformConfig(enabled=True, token="token")}
+    )
+    runner.session_store = _WaitStore(entry)
+    runner.session_authority = SimpleNamespace(viewer_automation=viewers or {})
+    runner.adapters = {Platform.DISCORD: adapter}
+    runner._running = True
+    runner._running_agents = {}
+
+    async def in_executor(func, *args):
+        return func(*args)
+
+    runner._run_in_executor_with_context = in_executor
+    runner._restored_source = lambda restored: restored.origin
+    runner._session_key_for_source = lambda _source: _WAIT_KEY
+    runner._delivery_adapter_for = lambda _source: adapter
+    runner._prime_revived_route = lambda *_args: None
+    runner._goal_judge_runtime = lambda *_args, **_kwargs: nullcontext()
+    return runner, adapter
+
+
+@pytest.fixture
+def wait_env(hermes_home):
+    """``hermes_home`` plus the open session row the routing index resolves the goal's chat to."""
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    goals._get_session_db().sessions.create(NewSession(session_id=SessionId(_WAIT_SID), source="discord"))
+    return hermes_home
+
+
+def _park_goal(until, text="ship the benchmark"):
+    mgr = goals.GoalManager(_WAIT_SID)
+    mgr.set(text)
+    mgr.wait_for_seconds(3600, reason="waiting on CI")
+    state = mgr.state
+    state.waiting_until = until
+    goals.save_goal(_WAIT_SID, state)
+
+
+def _goal_state():
+    return goals.GoalManager(_WAIT_SID).state
+
+
+class TestIdleWakeResumesAParkedGoal:
+    @pytest.mark.asyncio
+    async def test_the_idle_wakeup_watcher_resumes_an_expired_wait_exactly_once(self, wait_env, monkeypatch):
+        runner, adapter = _wait_runner()
+        _park_goal(time.time() - 1)
+        queued = []
+        real_queue = GatewayRunner._queue_goal_continuation
+
+        async def counted(source, prompt, state, stop_epoch):
+            queued.append(prompt)
+            await real_queue(runner, source, prompt, state, stop_epoch)
+
+        runner._queue_goal_continuation = counted
+        original_sleep = asyncio.sleep
+        passes = {"n": 0}
+
+        async def few_passes(delay):
+            passes["n"] += 1
+            if passes["n"] >= 3:
+                runner._running = False
+            return await original_sleep(0)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(asyncio, "sleep", few_passes)
+            await GatewayRunner._loop_wakeup_watcher(runner, interval=0)
+
+        assert len(queued) == 1, queued
+        assert queued[0].startswith(_CONTINUATION)
+        pending = adapter._pending_messages.get(_WAIT_KEY)
+        assert pending is not None, "the expired wait must enqueue one continuation with no viewer attached"
+        assert pending.text.startswith(_CONTINUATION)
+        assert _goal_state().waiting_until == 0.0  # the barrier was settled, not left to re-fire
+
+    @pytest.mark.asyncio
+    async def test_a_wait_that_has_not_expired_is_left_parked(self, wait_env):
+        runner, adapter = _wait_runner()
+        deadline = time.time() + 3600
+        _park_goal(deadline)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert adapter._pending_messages == {}
+        assert _goal_state().waiting_until == deadline
+
+    @pytest.mark.asyncio
+    async def test_a_turn_in_flight_keeps_the_wake_for_the_next_idle_scan(self, wait_env):
+        runner, adapter = _wait_runner()
+        _park_goal(time.time() - 1)
+        runner._running_agents[_WAIT_KEY] = object()
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+        assert adapter._pending_messages == {}
+        assert _goal_state().waiting_until  # still parked, for the scan that finds no turn running
+
+        del runner._running_agents[_WAIT_KEY]
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+        assert adapter._pending_messages[_WAIT_KEY].text.startswith(_CONTINUATION)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("drop", ["cleared", "replaced", "unparked"])
+    async def test_a_wake_is_dropped_when_the_goal_changed_after_the_scan(self, wait_env, monkeypatch, drop):
+        from hermes_cli.goals import list_parked_goals
+
+        runner, adapter = _wait_runner()
+        _park_goal(time.time() - 1)
+        scanned = list_parked_goals()  # what the tick listed, before the write below landed
+        assert [sid for sid, _state in scanned] == [_WAIT_SID]
+        mgr = goals.GoalManager(_WAIT_SID)
+        if drop == "cleared":
+            mgr.clear()
+        elif drop == "replaced":
+            mgr.set("a different objective")
+        else:
+            mgr.stop_waiting()  # /goal unwait, or the /goal resume that queues its own continuation
+        monkeypatch.setattr("hermes_cli.goals.list_parked_goals", lambda: scanned)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert adapter._pending_messages == {}
+
+    @pytest.mark.asyncio
+    async def test_an_attached_viewer_keeps_driving_its_own_goal(self, wait_env):
+        connection = SimpleNamespace(subscriptions={_WAIT_CHAT: object()})
+        runner, adapter = _wait_runner(viewers={_WAIT_CHAT: connection})
+        _park_goal(time.time() - 1)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert adapter._pending_messages == {}
+
+    def test_a_parked_goal_holds_an_idle_exiting_gateway(self, wait_env):
+        from gateway import run_idle_exit
+
+        assert run_idle_exit._store_gates_busy([wait_env]) is None
+        _park_goal(time.time() + 60)  # its wake is due here, not on the next start
+
+        assert run_idle_exit._store_gates_busy([wait_env]) == f"active goal in {wait_env}"
+
+        goals.GoalManager(_WAIT_SID).clear()
+        assert run_idle_exit._store_gates_busy([wait_env]) is None

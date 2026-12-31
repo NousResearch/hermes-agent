@@ -483,6 +483,17 @@ async def test_loop_wakeup_watcher_gates_profile_scope_on_active_loops(loop_env,
         await _run_one_tick()
         assert entered == [], f"cleared loop row must not open the gate; got {entered}"
 
+        # A parked /goal row opens the gate too: its deadline must be re-read with no loop at all.
+        work_db.state_meta.set("goal:sid-work-goal",
+                               goals.GoalState("ship", waiting_until=time.time() + 60).to_json())
+        await _run_one_tick()
+        assert entered == [work_home], f"profile with a parked goal must be scanned; got {entered}"
+        work_db.state_meta.set("goal:sid-work-goal",
+                               goals.GoalState("ship", status="done").to_json())
+        entered.clear()
+        await _run_one_tick()
+        assert entered == [], f"a finished goal row must not open the gate; got {entered}"
+
         # Fail OPEN: a store the probe cannot open is "unknown", never "idle" — the scan runs.
         monkeypatch.setattr("gateway.run_idle_gates._profile_session_db_probe", lambda _home: None)
         await _run_one_tick()

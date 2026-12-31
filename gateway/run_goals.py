@@ -21,6 +21,7 @@ from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
+from hermes_cli.goals import is_parked
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
@@ -728,17 +729,18 @@ class GatewayGoalsMixin:
             source = self._build_process_event_source({"session_key": session_key, **fields}) or source
         return source, session_key
 
-    def _orphaned_loop_source(self, sid: str, profile: Optional[str]) -> tuple[Any, Optional[str]]:
-        """``(source, session_key)`` of the open chat that owns ``sid``'s route-less loop, ``(None, None)`` while
+    def _unattended_source(self, sid: str, profile: Optional[str]) -> tuple[Any, Optional[str]]:
+        """``(source, session_key)`` of the open chat that owns ``sid``'s automation, ``(None, None)`` while
         it is not the gateway's. The routing entry's own restored origin and key are returned as they are, never
         rebuilt from route fields: a key carries more than a route does (Slack's ``scope_id``, a Discord
         auto-thread's prospective thread, a profile namespace), and a rebuilt one names a different chat.
 
         The classic CLI saves its ``/loop`` without a route (``GatewayLoopManager.set``) and fires it from its own
-        idle hook. Once that CLI is gone (a closed terminal, a reboot) nothing fired it again: every other viewer
-        showed it "due — waiting for idle" for good. The chat the routing index maps ``sid`` to owns it then, as
-        ``run_heartbeat_restore`` does for heartbeats; a viewer still driving it keeps it, and a session that has
-        ended (the CLI quit) keeps its loop dormant rather than waking a closed conversation.
+        idle hook, and re-reads a parked ``/goal``'s barrier there (``_maybe_resume_parked_goal``). Once that CLI is
+        gone (a closed terminal, a reboot) nothing fired either again: every other viewer showed the loop "due —
+        waiting for idle", and left the goal parked, for good. The chat the routing index maps ``sid`` to owns them
+        then, as ``run_heartbeat_restore`` does for heartbeats; a viewer still driving it keeps them, and a session
+        that has ended (the CLI quit) keeps its automation dormant rather than waking a closed conversation.
         """
         from gateway.session_authorities import active_authority
         from gateway.session_viewer_automation import viewer_driven
@@ -810,7 +812,7 @@ class GatewayGoalsMixin:
             source, session_key = self._loop_route_source(route, route.get("profile") or profile)
         else:  # route-less: the classic CLI's, ours only once no viewer drives it and its chat is open
             source, session_key = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                self._orphaned_loop_source, sid, profile)
+                self._unattended_source, sid, profile)
         if source is None:
             return
         platform_name = getattr(source.platform, "value", source.platform)
@@ -911,18 +913,80 @@ class GatewayGoalsMixin:
         # Viewers swap the countdown for "running now" (or re-anchor it after a slash tick settled).
         await self._publish_local_control(source)
 
-    async def _loop_wakeup_watcher(self, interval: float = 5.0) -> None:
-        """Fire due /loop wakeups for idle gateway sessions: a coarse ticker scans persisted loops
-        (SessionDB ``loop:*`` rows) and injects each due prompt via the synthetic-message path.
-        Deferrals: session running a turn (FIFO would race the live turn); active non-parked /goal
-        (goal owns the idle boundary); no routing metadata (one-time warning).
+    async def _parked_goal_wakeup(self, profile: Optional[str], warned_no_route: set) -> None:
+        """Resume the gateway-owned /goals whose wait barrier lifted while nothing else arrived.
 
-        Multiplex: one gateway-wide task, so ``list_active_loops`` alone reads only the launch home's
-        store — a ``/loop`` set from a secondary profile's chat would never fire. Every served
+        A barrier is otherwise re-read only when some turn's judge happens to run, so a goal whose deadline
+        passed with no viewer attached stayed parked for good (the classic CLI polls this boundary from its
+        own idle hook, ``_maybe_resume_parked_goal``). One manager per hit settles the barrier under the same
+        rules a turn does (a live delegation or an unexpired deadline holds it, the age cap lifts it); the
+        continuation then goes down the ordinary path, so a queued wake coalesces and a turn in flight keeps
+        its precedence."""
+        from hermes_cli.goals import list_parked_goals
+
+        for sid, _state in await self._run_in_executor_with_context(list_parked_goals):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            try:
+                await self._parked_goal_wake_one(sid, profile, warned_no_route)
+            except Exception as exc:  # health: allow BLE001 -- one unreadable goal must not stop the scan
+                logger.debug("goal wakeup for %s failed: %s", sid, exc)
+
+    async def _parked_goal_wake_one(self, sid: str, profile: Optional[str], warned_no_route: set) -> None:
+        """Inject the continuation that resumes ``sid``'s parked goal once its barrier is gone."""
+        from hermes_cli.goals import GoalManager
+
+        source, session_key = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            self._unattended_source, sid, profile)
+        if source is None:
+            return
+        if session_key and session_key in self._running_agents:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return  # a turn is in flight: its own post-turn judgment resumes the goal
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if adapter is None:
+            if ("goal", sid) not in warned_no_route:
+                warned_no_route.add(("goal", sid))
+                logger.debug("goal wakeup: no adapter for platform %r (session %s, profile %s)",
+                             getattr(source.platform, "value", source.platform), sid, profile)
+            return
+        from agent.estop import check_paused
+
+        # The wake's turn bypasses the inbound estop gate; leaving the barrier set keeps it parked.
+        if check_paused("goal", logger):
+            return
+
+        def resume():
+            """``(prompt, state)`` once the barrier is gone, else None. Off-loop: settling one is a write."""
+            mgr = GoalManager(session_id=sid, default_max_turns=self._goal_max_turns_from_config())
+            state = mgr.state
+            if state is None or state.status != "active" or not is_parked(state):
+                return None  # cancelled, replaced, or resumed by another writer since the scan
+            with mgr.unless_replaced():
+                if mgr.is_waiting(resuming=True):
+                    return None  # the barrier still holds: a live delegation, an unexpired deadline
+                prompt = mgr.next_continuation_prompt()
+            return None if mgr.superseded or not prompt else (prompt, mgr.state)
+
+        resumed = await self._run_in_executor_with_context(resume)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if resumed is None:
+            return
+        prompt, state = resumed
+        logger.info("goal wakeup — resuming %s after its wait lifted", sid)
+        self._prime_revived_route(adapter, source)  # a restarted gateway's egress routing is cold
+        await self._queue_goal_continuation(source, prompt, state, None)
+
+    async def _loop_wakeup_watcher(self, interval: float = 5.0) -> None:
+        """Fire the idle wakeups the gateway owns for its sessions: a coarse ticker scans persisted
+        loops (SessionDB ``loop:*`` rows) and injects each due prompt via the synthetic-message path,
+        then resumes a parked /goal whose wait barrier lifted (``goal:*`` rows; the classic CLI polls
+        that boundary in its own idle hook, ``_maybe_resume_parked_goal``). Deferrals: session running
+        a turn (FIFO would race the live turn); active non-parked /goal (goal owns the idle boundary);
+        a goal wake belongs to a turn already in flight; no routing metadata (one-time warning).
+
+        Multiplex: one gateway-wide task, so one list alone reads only the launch home's store — a
+        ``/loop`` or ``/goal`` set from a secondary profile's chat would never fire. Every served
         profile's store is scanned under its own runtime scope (same shape as ``_handoff_watcher``),
         and each hit is fired against that profile's adapters."""
         from gateway.run import _async_profile_runtime_scope, _resolve_handoff_watch_scopes
-        from gateway.run_idle_gates import profile_has_active_loop, scopes_with_work
+        from gateway.run_idle_gates import profile_has_idle_wakeup_work, scopes_with_work
         await asyncio.sleep(5)  # let platforms finish connecting
         warned_no_route: set = set()
 
@@ -937,9 +1001,11 @@ class GatewayGoalsMixin:
         async def _scan_one_store(profile_name: Optional[str]) -> None:
             from hermes_cli.loops import list_active_loops
 
-            # Warm once per scan: the scan reads every persisted loop and a cold cache would
-            # run the state.db init on the loop thread before the first read.
-            await self._warm_goals_session_db("loop wakeup")
+            # Warm once per scan: the scan reads every persisted loop and goal, and a cold cache
+            # would run the state.db init on the loop thread before the first read.
+            await self._warm_goals_session_db("idle wakeup")
+            # Goals first: one that resumes stops deferring this session's /loop tick.
+            await self._parked_goal_wakeup(profile_name, warned_no_route)
             # Off-loop too: the read is lock-free under WAL but convoys on the writer lock without it.
             active_loops = await self._run_in_executor_with_context(list_active_loops)
             now = time.time()
@@ -951,11 +1017,11 @@ class GatewayGoalsMixin:
                 # Multiplex resolution walks the filesystem off-loop; a stalled walk on the loop
                 # trips the loop-liveness watchdog (exit 75).
                 # Idle gate (run_idle_gates): skip the scope entry when the profile's store holds
-                # no active loop. The root scan (None) is unscoped and stays cheap.
+                # no active loop and no parked goal. The root scan (None) is unscoped and stays cheap.
                 for profile_name, profile_home in await scopes_with_work(
-                        self, await _resolve_handoff_watch_scopes(self), profile_has_active_loop):
+                        self, await _resolve_handoff_watch_scopes(self), profile_has_idle_wakeup_work):
                     async with _scope(profile_home):
                         await _scan_one_store(profile_name)
             except Exception as exc:
-                logger.debug("loop wakeup watcher error: %s", exc)
+                logger.debug("idle wakeup watcher error: %s", exc)
             await asyncio.sleep(interval)

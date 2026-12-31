@@ -1,4 +1,4 @@
-"""Idle gates for the gateway's per-profile pollers (heartbeat restore, handoff watcher, loop wakeup).
+"""Idle gates for the gateway's per-profile pollers (heartbeat restore, handoff watcher, idle wakeups).
 
 Entering ``_profile_runtime_scope`` costs a config.yaml load, a ``.env`` parse, secret hydration and a
 terminal-policy build; on a multiplex gateway the pollers paid that per profile per tick with nothing
@@ -79,6 +79,17 @@ def profile_has_active_loop(profile_home: Path) -> bool:
     from hermes_cli.loops import store_has_active_loop
 
     return _gate(profile_home, store_has_active_loop)
+
+
+def profile_has_parked_goal(profile_home: Path) -> bool:
+    from hermes_cli.goals import store_has_parked_goal
+
+    return _gate(profile_home, store_has_parked_goal)
+
+
+def profile_has_idle_wakeup_work(profile_home: Path) -> bool:
+    """A store the idle wakeup scan must enter at all: an active /loop or a /goal holding a wait barrier."""
+    return profile_has_active_loop(profile_home) or profile_has_parked_goal(profile_home)
 
 
 def profile_has_pending_handoff(profile_home: Path) -> bool:

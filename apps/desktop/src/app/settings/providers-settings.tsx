@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { profileScopeKey } from '@/api/client'
 import { runInTerminal, terminalReaches } from '@/app/right-sidebar/terminal/run-in-terminal'
+import { DiscardChangesDialog } from '@/components/chat/discard-changes'
 import {
   FEATURED_ID,
   FeaturedProviderRow,
@@ -69,6 +70,7 @@ import {
 } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
+import { hasUnsavedProviderEdits } from './unsaved-provider-edits'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
 type RemoveMode = 'disconnect' | 'sign_out'
@@ -689,12 +691,35 @@ function connectedRowModel(
   return { canDisconnect, hint, inherited: inheritedHint !== null, keyConfigured, showHint, subtitle, terminalDisconnect, Trail }
 }
 
-/** Shows the default profile's accounts, on the machine this page is for. */
-function useOpenDefaultProfileAccounts() {
+/** Shows the default profile's accounts, on the machine this page is for. A key or endpoint typed on this page and
+ *  not saved goes with the page, so that asks first. */
+function OpenDefaultProfileAccounts() {
+  const { t } = useI18n()
   const owner = useSettingsOwner()
+  const [asking, setAsking] = useState(false)
 
-  return () =>
+  const open = () =>
     owner ? requestRoute(pinnedProviderSettingsRoute({ ...owner, profile: 'default' })) : setSettingsScope('default')
+
+  return (
+    <>
+      <Button
+        className="text-[0.68rem] leading-4"
+        onClick={() => (hasUnsavedProviderEdits() ? setAsking(true) : open())}
+        size="inline"
+        type="button"
+        variant="textStrong"
+      >
+        {t.settings.providers.openDefaultProfile}
+      </Button>
+      <DiscardChangesDialog
+        label={t.settings.nav.providers}
+        onClose={() => setAsking(false)}
+        onDiscard={open}
+        open={asking}
+      />
+    </>
+  )
 }
 
 function ConnectedProviderRow({
@@ -721,8 +746,6 @@ function ConnectedProviderRow({
   const connectedEmail = connectedAccountEmail(provider)
   const { canDisconnect, hint, inherited, keyConfigured, showHint, subtitle, terminalDisconnect, Trail } =
     connectedRowModel(provider, canRunInTerminal, copy, t.onboarding, title)
-
-  const openDefaultProfile = useOpenDefaultProfileAccounts()
 
   const open = () => {
     if (terminalDisconnect) {
@@ -817,15 +840,7 @@ function ConnectedProviderRow({
       />
       {inherited && (
         <div className={cn('pb-2.5', !redesign && 'px-3')}>
-          <Button
-            className="text-[0.68rem] leading-4"
-            onClick={openDefaultProfile}
-            size="inline"
-            type="button"
-            variant="textStrong"
-          >
-            {copy.openDefaultProfile}
-          </Button>
+          <OpenDefaultProfileAccounts />
         </div>
       )}
       {provider.cli_login?.accounts ? (

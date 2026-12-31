@@ -13,7 +13,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional
+from typing import Callable, Optional
 
 from hermes_constants import get_hermes_home
 from hermes_cli.debug_redaction import redact_debug_support_text
@@ -733,7 +733,7 @@ def run_debug_delete(args):
 def run_debug(args):
     """Route debug subcommands (sweeping expired pastes opportunistically on every call)."""
     _best_effort_sweep_expired_pastes()
-    handler = {"share": run_debug_share, "delete": run_debug_delete}.get(
+    handler = {"share": run_debug_share, "delete": run_debug_delete, "verbose": run_debug_verbose}.get(
         getattr(args, "debug_command", None))
     if handler is None:
         print(_DEBUG_USAGE)
@@ -747,6 +747,7 @@ Usage: hermes debug <command>
 Commands:
   share    Upload an allowlisted debug summary to a public paste (full logs: --nous)
   delete   Delete a previously uploaded paste
+  verbose  Show verbose config, session, tools, and memory info
 
 Options (share):
   --lines N    Log lines per file in the --nous / --local report (default: 200)
@@ -757,4 +758,162 @@ Options (share):
   --no-redact  Disable secret redaction of --nous / --local logs (default: redact)
 
 Options (delete):
-  <url> ...    One or more paste URLs to delete"""
+  <url> ...    One or more paste URLs to delete
+
+Options (verbose):
+  --sections   Comma-separated sections: config,providers,tools,memory,session"""
+
+
+# ---------------------------------------------------------------------------
+# Verbose output for --verbose flag
+# ---------------------------------------------------------------------------
+
+_MISSING = object()
+
+
+def run_debug_verbose(args):
+    """Print verbose diagnostic report to stdout."""
+    sections_str = getattr(args, "sections", None)
+    if sections_str:
+        sections = [s.strip() for s in sections_str.split(",") if s.strip()]
+        invalid = [s for s in sections if s not in _VERBOSE_SECTION_RENDERERS]
+        if invalid:
+            print(f"Unknown sections: {', '.join(invalid)}")
+            print(f"Valid sections: {', '.join(_VERBOSE_SECTION_RENDERERS)}")
+            return
+    else:
+        sections = None
+    print(format_verbose(sections=sections))
+
+
+def format_verbose(sections: Optional[list[str]] = None) -> str:
+    """Generate structured verbose output for specified sections.
+
+    Args:
+        sections: List of sections to include (default: all, in renderer order).
+                  Options: config, providers, tools, memory, session.
+
+    Returns:
+        Formatted verbose report string.
+    """
+    if sections is None:
+        sections = list(_VERBOSE_SECTION_RENDERERS)
+    lines = ["=" * 60, "HERMES AGENT VERBOSE REPORT", "=" * 60, ""]
+    for section in sections:
+        renderer = _VERBOSE_SECTION_RENDERERS.get(section)
+        if renderer is not None:
+            lines.extend(renderer())
+    return "\n".join(lines)
+
+
+def _verbose_config() -> list[str]:
+    lines = ["── Config ──"]
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config()
+        keys = ["model.provider", "model.default", "display.skin", "terminal.backend", "plugins.enabled"]
+        for k in keys:
+            parts = k.split(".")
+            val = cfg
+            for p in parts:
+                if isinstance(val, dict) and p in val:
+                    val = val[p]
+                else:
+                    val = _MISSING
+                    break
+            if val is _MISSING:
+                lines.append(f"  {k}: (not set)")
+            elif isinstance(val, dict):
+                lines.append(f"  {k}: (mapping)")
+            else:
+                lines.append(f"  {k}: {val}")
+    except Exception as e:
+        lines.append(f"  (error reading config: {e})")
+    lines.append("")
+    return lines
+
+
+def _verbose_providers() -> list[str]:
+    lines = ["── Providers ──"]
+    try:
+        import os
+        providers = []
+        for env_var in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+                        "GOOGLE_API_KEY", "DEEPSEEK_API_KEY", "AWS_ACCESS_KEY_ID"]:
+            val = os.getenv(env_var, "")
+            status = "✓ configured" if val else "✗ not set"
+            providers.append(f"  {env_var}: {status}")
+        lines.extend(sorted(providers))
+    except Exception as e:
+        lines.append(f"  (error: {e})")
+    lines.append("")
+    return lines
+
+
+def _verbose_tools() -> list[str]:
+    lines = ["── Tools ──"]
+    try:
+        from tools.schemas import get_all_tool_names
+        tools = get_all_tool_names()
+        lines.append(f"  Total registered: {len(tools)}")
+        if tools:
+            names = ', '.join(sorted(tools)[:20])
+            lines.append(f"  Names: {names}")
+            if len(tools) > 20:
+                lines.append(f"  ... and {len(tools) - 20} more")
+    except Exception as e:
+        lines.append(f"  (error: {e})")
+    lines.append("")
+    return lines
+
+
+def _verbose_memory() -> list[str]:
+    lines = ["── Memory ──"]
+    try:
+        from tools.memory_tool import get_memory_dir
+        mem_dir = get_memory_dir()
+        if mem_dir.exists():
+            docs = sorted(
+                p.name for p in mem_dir.iterdir()
+                if p.is_file() and p.name.lower().endswith(".md")
+            )
+            lines.append(f"  Memory files: {len(docs)}")
+            if docs:
+                lines.append(f"  Documents: {', '.join(docs)}")
+        else:
+            lines.append("  No memory store found")
+    except Exception as e:
+        lines.append(f"  (error: {e})")
+    lines.append("")
+    return lines
+
+
+def _verbose_session() -> list[str]:
+    lines = ["── Session ──"]
+    try:
+        from hermes_constants import get_hermes_home
+        from persistence_assembly import open_persistence_reader
+        home = get_hermes_home()
+        if not (home / "state.db").exists():
+            lines.append("  Total sessions: 0 (no session store)")
+        else:
+            with open_persistence_reader(home) as store:
+                total = store.sessions.count_sessions()
+            lines.append(f"  Total sessions: {total}")
+    except Exception as e:
+        lines.append(f"  (error reading sessions: {e})")
+    lines.append("")
+    return lines
+
+
+# Ordered renderer mapping: single source of truth for default output, --sections validation,
+# and the derived VERBOSE_SECTIONS compatibility set.
+_VERBOSE_SECTION_RENDERERS: dict[str, Callable[[], list[str]]] = {
+    "config": _verbose_config,
+    "providers": _verbose_providers,
+    "tools": _verbose_tools,
+    "memory": _verbose_memory,
+    "session": _verbose_session,
+}
+
+VERBOSE_SECTIONS = frozenset(_VERBOSE_SECTION_RENDERERS)

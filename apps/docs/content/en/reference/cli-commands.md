@@ -1200,6 +1200,25 @@ hermes debug share --nous       # Upload a private diagnostics bundle for Nous s
 hermes debug share --local      # Print report to terminal (no upload)
 ```
 
+### `hermes debug verbose`
+
+```bash
+hermes debug verbose [--sections config,providers,tools,memory,session]
+```
+
+Print a structured diagnostic report covering resolved configuration, provider credential names, discovered tools, built-in memory documents, and the session count. All sections are shown by default, in the order above; `--sections` accepts a comma-separated subset. Unknown section names print an error and no report. This command is separate from the `--verbose` logging flag, which still controls DEBUG console logging.
+
+| Option | Description |
+|--------|-------------|
+| `--sections <list>` | Comma-separated sections to include: `config`, `providers`, `tools`, `memory`, `session` (default: all). |
+
+### Verbose examples
+
+```bash
+hermes debug verbose                                  # Full verbose diagnostic report
+hermes debug verbose --sections config,session        # Config and session count only
+```
+
 ## `hermes backup`
 
 ```bash

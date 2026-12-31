@@ -224,6 +224,16 @@ Default is 250 continuation turns (`goals.max_turns` in `config.yaml`). When the
 
 If you pause at 8/12, `/goal resume` keeps you at 8/12 with four turns left. At 12/12, resuming gives you another 12 turns. `/goal resume 5` explicitly starts a new five-turn round.
 
+### When the model gives no reply
+
+Sometimes a model ends a goal turn with nothing at all, even after the turn's own retries. There is nothing to judge, so the goal pauses after that one turn instead of paying for more of them, and tells you:
+
+```
+⏸ Goal paused — the model ended this turn without a reply. Use /goal resume to try again, /model to switch model, or /goal clear to stop.
+```
+
+Turns that failed or that you stopped keep their own handling, and a background notice the model had nothing to add to does not pause the goal.
+
 ### User messages always preempt
 
 Any real message you send while a goal is active takes priority over the continuation loop. On the CLI your message lands in `_pending_input` ahead of the queued continuation; on the gateway it goes through the adapter FIFO the same way. The judge runs again after your turn — so if your message happens to complete the goal, the judge will catch it and stop.

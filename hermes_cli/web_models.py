@@ -534,6 +534,10 @@ class SkillUninstallRequest(BaseModel):
     name: str
     profile: Optional[str] = None
 
+class SkillUpdateOneRequest(BaseModel):
+    name: str
+    profile: Optional[str] = None
+
 class SkillsUpdateRequest(BaseModel):
     profile: Optional[str] = None
 

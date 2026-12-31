@@ -1886,6 +1886,35 @@ test('all-profiles cron list merges one read per profile like the gateway', asyn
   assert.deepEqual(jobs.map(job => `${job.id}:${job.profile ?? job.name}`), ['shared:default', 'w:work', 'unknown:w-orphan', 'unknown:d-orphan'])
 })
 
+test('all-profiles cron list names the profile it could not read when asked', async () => {
+  const paths: string[] = []
+
+  const answer = await fetchAllProfilesAggregatePerProfile('/api/cron/jobs?profile=all&include_errors=true', ['work', 'broken'], async (profile, path) => {
+    paths.push(path)
+
+    if (profile === 'broken') {
+      throw new Error('denied')
+    }
+
+    return [{ id: 'w', profile }]
+  })
+
+  assert.deepEqual(answer, { jobs: [{ id: 'w', profile: 'work' }], errors: [{ profile: 'broken', error: 'denied' }] })
+  assert.deepEqual(paths.sort(), ['/api/cron/jobs?profile=broken', '/api/cron/jobs?profile=work'])
+})
+
+test('all-profiles cron list keeps each profile’s copy of one job id when asked', async () => {
+  const read = (query: string) =>
+    fetchAllProfilesAggregatePerProfile(`/api/cron/jobs?profile=all${query}`, ['default', 'copy'], async profile => [
+      { id: 'brief', is_default_profile: profile === 'default', profile }
+    ]) as Promise<any>
+
+  const { jobs } = await read('&include_errors=true')
+
+  assert.deepEqual(jobs.map((job: any) => job.profile), ['default', 'copy'])
+  assert.deepEqual((await read('')).map((job: any) => job.profile), ['default'])
+})
+
 test('the primary aggregate names this device only for a local backend', async () => {
   assert.equal(await primaryAggregateConnectionId(async () => ({ connectionId: 'butler', mode: 'remote' })), 'butler')
   assert.equal(await primaryAggregateConnectionId(async () => ({ mode: 'local' })), 'local')

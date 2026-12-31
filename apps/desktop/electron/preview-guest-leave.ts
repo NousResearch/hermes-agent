@@ -15,6 +15,9 @@ const HOLDING_ON_MS = 800
 
 const leaving = new WeakSet<WebContents>()
 
+/** Whether `guest`'s page is being ended for certain: it has no say, and nobody is asked. */
+export const isBeingReplaced = (guest: WebContents): boolean => leaving.has(guest)
+
 export function replaceAndReturn(guest: WebContents): void {
   if (leaving.has(guest)) {
     return

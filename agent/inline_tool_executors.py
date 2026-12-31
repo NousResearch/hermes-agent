@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import weakref
 from dataclasses import dataclass
 from enum import Enum
 from importlib import import_module
@@ -154,9 +156,55 @@ def _tool(
     return _exec
 
 
+# The in-app Browser bridge: one pane per chat, shared by its agent and its workers, so one request at a time.
+_PREVIEW_CALLBACKS = ("read_preview_callback", "drive_preview_callback")
+_PREVIEW_STOPPED = json.dumps({"success": False, "error": "Stopped before this reached the in-app browser; nothing was done."})
+# session id -> its pane's lock. Keyed by the chat, not by an agent, which a model switch rebuilds while workers
+# keep running; the entry lives as long as someone waits on it or holds it.
+_preview_locks: weakref.WeakValueDictionary[str, Any] = weakref.WeakValueDictionary()
+_preview_locks_guard = threading.Lock()
+
+
+def _preview_session(agent) -> str:
+    return getattr(agent, "_preview_session_id", None) or str(getattr(agent, "session_id", "") or "")
+
+
+def share_preview_bridge(parent, child) -> None:
+    """Give a worker the chat's in-app Browser bridge."""
+    child._preview_session_id = _preview_session(parent)
+    for attr in _PREVIEW_CALLBACKS:
+        setattr(child, attr, getattr(parent, attr, None))
+
+
+def _gui_callback(agent, callback_attr: str):
+    callback = getattr(agent, callback_attr, None)
+    if callback is None or callback_attr not in _PREVIEW_CALLBACKS:
+        return callback
+    from tools.context import browser_caller_stopped, call_abandoned, is_interrupted
+
+    def stopped() -> bool:
+        abandoned = call_abandoned.get()
+        return (bool(getattr(agent, "_interrupt_requested", False)) or is_interrupted()
+                or (abandoned is not None and abandoned.is_set()))
+
+    def one_at_a_time(*args, **kwargs):
+        with _preview_locks_guard:
+            lock = _preview_locks.setdefault(_preview_session(agent), threading.Lock())
+        while not lock.acquire(timeout=0.1):
+            if stopped():
+                return _PREVIEW_STOPPED
+        token = browser_caller_stopped.set(stopped)
+        try:
+            return _PREVIEW_STOPPED if stopped() else callback(*args, **kwargs)
+        finally:
+            browser_caller_stopped.reset(token)
+            lock.release()
+    return one_at_a_time
+
+
 def _callback_tool(module: str, func: str, callback_attr: str, *arg_specs: _ArgSpec) -> InlineToolExecutor:
-    """Executor for a GUI-callback tool: mapped args plus ``callback=getattr(agent, callback_attr, None)``."""
-    return _tool(module, func, *arg_specs, callback=lambda agent, ctx: getattr(agent, callback_attr, None))
+    """Executor for a GUI-callback tool: mapped args plus ``callback=_gui_callback(agent, callback_attr)``."""
+    return _tool(module, func, *arg_specs, callback=lambda agent, ctx: _gui_callback(agent, callback_attr))
 
 
 def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
@@ -281,7 +329,9 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     with _approval_observability(ids, "browser_vault"):
         return dispatch_registry("browser_vault", args, ids, {
             "task_id": ctx.effective_task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id,
-            "preview_callback": getattr(agent, "drive_preview_callback", None),
+            # Only the chat's own agent fills saved logins into the pane; a worker gets no credential path there.
+            "preview_callback": (None if getattr(agent, "_delegate_depth", 0)
+                                 else _gui_callback(agent, "drive_preview_callback")),
         })
 
 

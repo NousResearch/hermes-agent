@@ -8,7 +8,7 @@ projections put a verb that IS run back on that anchor:
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
   ``env -S`` / ``--split-string``, the ``-c`` / ``--command`` argument of ``su`` / ``runuser`` / ``script``, ``watch``,
-  the shell alias a ``git -c alias.x=!...`` calls, the command a ``tmux`` window or ``run-shell`` starts,
+  the shell alias a ``git -c alias.x=!...`` calls, the command a ``tmux`` window, ``run-shell`` or ``tmux -c`` starts,
   plus wrapper-peeled spellings of ``sh -c`` payloads, and the argv a ``find -exec`` / ``-execdir`` /
   ``-ok`` / ``-okdir`` action runs. Computed strings (``sh -c "$(...)"``, ``echo cmd | sh``) are out
   of reach for a static scan.
@@ -532,31 +532,48 @@ _TMUX_ALIASES = {"new": "new-session", "neww": "new-window", "splitw": "split-wi
                  "respawnw": "respawn-window", "run": "run-shell"}
 
 
+def _tmux_options(words: list[tuple[str, str]], index: int, valued: str) -> tuple[int, str]:
+    """The index after the options at *index*, and the value of the last `-c` among them."""
+    c_value = ""
+    while index < len(words) and re.match(r"-.", option := words[index][0]):
+        index += 1
+        if option == "--":
+            break
+        owner = next((at for at, char in enumerate(option) if char in valued), None)
+        if owner is None:
+            continue
+        value = option[owner + 1:]
+        if not value and index < len(words):  # the value is the next word, not the rest of this one
+            value, index = words[index][0], index + 1
+        if option[owner] == "c":
+            c_value = value
+    return index, c_value
+
+
 def _tmux_payloads(command: str):
     """What the commands of one bounded tmux *command* run (`tmux new -d CMD \\; splitw CMD`): one word is a shell
-    string, several are an argv. tmux ends a command at any word ending in `;` (`-s a\\; splitw`), not in `\\;`."""
-    words, index = [], 1
-    for value, start, stop in _command_words(command):
+    string, several are an argv. tmux ends a command at any word ending in `;` (`-s a\\; splitw`), not in `\\;`.
+    Without a command, its own `-c CMD` is a shell string."""
+    argv = [(value, command[start:stop]) for value, start, stop in _command_words(command)]
+    index, shell_command = _tmux_options(argv, 1, "cfLST")
+    if index >= len(argv):
+        if shell_command:
+            yield shell_command
+        return
+    words = []
+    for value, source in argv[index:]:
         if len(value) > 1 and value.endswith(";") and not value.endswith("\\;"):
-            words += [(value[:-1], start, stop), (";", stop, stop)]
+            words += [(value[:-1], shlex.quote(value[:-1])), (";", ";")]  # the source holds the `;`, maybe quoted
         else:
-            words.append((value, start, stop))
-
-    def skip_options(index: int, valued: str) -> int:
-        while index < len(words) and re.match(r"-.", option := words[index][0]):
-            index += 1
-            owner = next((at for at, char in enumerate(option) if char in valued), None)
-            index += owner == len(option) - 1  # the option's value is the next word, not the rest of this one
-        return index
-
-    index = skip_options(index, "cfLST")
+            words.append((value, source))
+    index = 0
     while index < len(words):
         end = next((at for at in range(index, len(words)) if words[at][0] == ";"), len(words))
         name = words[index][0]
         valued = _TMUX_RUNNERS.get(_TMUX_ALIASES.get(name, name))
-        first = end if valued is None else skip_options(index + 1, valued)
+        first = end if valued is None else _tmux_options(words, index + 1, valued)[0]
         if first < end:
-            yield words[first][0] if first + 1 == end else _argv_source(command, words[first:end])
+            yield words[first][0] if first + 1 == end else " ".join(source for _, source in words[first:end])
         index = end + 1
 
 

@@ -5,6 +5,7 @@ floor (#131563). Command strings are only passed to the detectors, never run.
 import pytest
 
 from approval.detection.patterns import detect_hardline_command
+from approval.detection.wrappers import _carried_payloads
 
 
 @pytest.mark.parametrize("command", [
@@ -28,6 +29,22 @@ from approval.detection.patterns import detect_hardline_command
     "tmux neww -t s: 'cd /; reboot'",
     "tmux run-shell -b -d 5 reboot",
     "tmux respawn-pane -k -t 0 -- reboot",
+    # tmux takes the `;` off the end of a word, also inside quotes
+    "tmux neww rm -rf '/;' ls",
+    "tmux neww rm -rf '/;'",
+    'tmux neww rm -rf "/;" ls',
+    'tmux neww rm -rf "$HOME;" ls',
+    "tmux neww dd if=/dev/zero of=/dev/'sda;' ls",
+    # before the subcommand, -c is a shell command
+    "tmux -c 'shutdown now'",
+    "tmux -c 'rm -rf /;'",
+    "tmux -L s -c reboot",
+    "tmux -uc reboot",
+    "tmux -cshutdown",
+    "tmux -c ls -c reboot",
+    "tmux -c reboot --",
+    "tmux -L 's;' neww reboot",
+    "tmux new -d -c /tmp reboot",
     # an alias may name another alias, or carry its own -c
     "git -c alias.a='!reboot' -c alias.b=a b",
     "git -c alias.a='!reboot' -c alias.b=a -c alias.d='-p b -v' d",
@@ -60,6 +77,11 @@ def test_command_run_by_the_carrier_hits_the_floor(command):
     "tmux run-shell -d reboot 'echo a'",
     "tmux",
     "tmux new",
+    "tmux neww echo 'a; reboot;'",
+    "tmux -c reboot -c ls",
+    "tmux -c reboot kill-server",  # tmux refuses -c together with a subcommand
+    "tmux -c",
+    "tmux new -d -c reboot ls",
     "git -c alias.a='!reboot' -c alias.b=a status",
     "git -c alias.a='!reboot' -c alias.b='log a' b",
     "git -c alias.a=b -c alias.b=a a",
@@ -68,3 +90,7 @@ def test_command_run_by_the_carrier_hits_the_floor(command):
 ])
 def test_names_arguments_and_uncalled_aliases_stay_off_the_floor(command):
     assert detect_hardline_command(command) == (False, None), command
+
+
+def test_program_after_a_double_dash_may_start_with_a_dash():
+    assert list(_carried_payloads("tmux new-session -d -- -t x")) == ["-t x"]

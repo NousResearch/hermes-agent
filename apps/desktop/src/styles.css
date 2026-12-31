@@ -1669,6 +1669,29 @@ textarea,
   user-select: text;
 }
 
+/* What a person quotes back to an agent or a teammate: the name of the thing a page is about (its
+   h1, or the last step of its trail), ids, paths and commands (code), and a detail list's values
+   (dd). Not inside a control: a drag there belongs to the control, and releasing it would press the
+   control anyway. */
+:is(h1, code, dd, .portal-page-breadcrumb-current):not(
+  :is(
+      a,
+      button,
+      label,
+      summary,
+      [role='button'],
+      [role='link'],
+      [role='option'],
+      [role='tab'],
+      [role^='menuitem'],
+      [draggable='true']
+    )
+    *
+) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 /* The browser host makes paragraphs and code in an assistant message
    selectable even inside a clickable row, so a touch long-press selects them.
    Native Desktop keeps text inside a clickable row part of the control. */

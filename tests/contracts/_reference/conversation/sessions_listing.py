@@ -218,10 +218,10 @@ class SessionListingMixin:
         if row["source"] in query.exclude_sources:
             return False
         if query.exclude_oneshot_runs and row["source"] == "oneshot" and not (row["pinned"] or row["title_source"] is TitleSource.USER):
-            transcript = self._transcripts(scope).get(row["session_id"])
-            prompts = {stored.message.message_uid for stored in (transcript.rows if transcript is not None else ())
-                       if stored.message.role == "user" and not stored.message.display_kind and not stored.message.compressed_summary}
-            if len(prompts) < 2:
+            runtime = authority_state(self._backend, scope).snapshot["sessions"].get(row["session_id"])
+            turns = runtime["generation"] if runtime is not None else 0
+            if ((turns == 1 or not turns and not self._counter(scope, row["session_id"]))
+                    and row["session_id"].startswith(LOCAL_CHAT_PREFIX) and row["model_config"].get("_branched_from") is None):
                 return False
         if query.cwd_prefix and not _under(row["cwd"], query.cwd_prefix):
             return False

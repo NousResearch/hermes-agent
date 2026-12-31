@@ -182,10 +182,10 @@ async def test_list_sessions_hides_internal_sources_unless_requested(adapter, se
     showed them as Untitled rows). An explicit ``?source=`` and the exact-title
     lookup still reach them."""
     seed_session(session_db, "chat", "api_server")
-    seed_session(session_db, "internal-oneshot", "oneshot")
+    seed_session(session_db, "local-oneshot", "oneshot")
     seed_session(session_db, "internal-kanban", "kanban", pinned=True)
     seed_session(session_db, "internal-tool", "tool", title="Worker A")
-    seed_session(session_db, "kept-oneshot", "oneshot", title="my plan")
+    seed_session(session_db, "local-kept", "oneshot", title="my plan")
     app = _create_session_app(adapter)
     async with TestClient(TestServer(app)) as cli:
         listed = await (await cli.get("/api/sessions")).json()
@@ -193,9 +193,9 @@ async def test_list_sessions_hides_internal_sources_unless_requested(adapter, se
         by_source = {source: await (await cli.get(f"/api/sessions?source={source}")).json()
                      for source in ("kanban", "tool")}
         by_title = await (await cli.get("/api/sessions?title=Worker%20A")).json()
-    kept = {"chat", "kept-oneshot"}
+    kept = {"chat", "local-kept"}
     assert {row["id"] for row in listed["data"]} == kept
-    assert {row["id"] for row in everything["data"]} == {*kept, "internal-oneshot", "internal-kanban", "internal-tool"}
+    assert {row["id"] for row in everything["data"]} == {*kept, "local-oneshot", "internal-kanban", "internal-tool"}
     for source, page in by_source.items():
         assert [row["id"] for row in page["data"]] == [f"internal-{source}"]
     assert [row["id"] for row in by_title["data"]] == ["internal-tool"]

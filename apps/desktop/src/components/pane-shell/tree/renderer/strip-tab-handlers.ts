@@ -40,6 +40,7 @@ export function useStripTabHandlers({
   activeId,
   closeTab,
   groupId,
+  holdTab,
   keyboardProps,
   paneFor,
   pinnedId,
@@ -51,6 +52,8 @@ export function useStripTabHandlers({
   activeId: string
   closeTab: (paneId: string) => void
   groupId: string
+  /** Keeps the row still until the press that opened the tab is over. */
+  holdTab: (paneId: string) => void
   keyboardProps: ReturnType<typeof usePaneTabKeyboard>
   paneFor: TrackContext['paneFor']
   pinnedId: string | undefined
@@ -84,7 +87,10 @@ export function useStripTabHandlers({
     // Tabs ACTIVATE (restoring a collapsed group). Minimize lives on the chevron — overloading the
     // active tab made double-click a minimize/restore/hide lottery. A plain click also collapses
     // any multi-tab selection back to the one tab (Chrome semantics).
-    const onTap = () => activateTab(paneId)
+    const onTap = () => {
+      holdTab(paneId)
+      activateTab(paneId)
+    }
 
     // Claim the press so the STRIP's own pane-drag handler (parent onPointerDown) can't also fire.
     // startPaneDrag does this internally; the session drag (shared with sidebar rows) doesn't, so

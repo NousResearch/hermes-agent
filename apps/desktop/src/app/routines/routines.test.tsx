@@ -983,7 +983,7 @@ describe('asking for a routine in words', () => {
     expect($hermesQuestions.get()).toEqual([])
     fireEvent.keyDown(field, { key: 'Enter' })
     expect($hermesQuestions.get()).toEqual([
-      { owner: expect.objectContaining({ profile: 'default' }), text: `Set up a routine for me: ${words}` }
+      { owner: expect.objectContaining({ profile: 'default' }), text: `Set up a routine: ${words}` }
     ])
     expect(field.value).toBe('')
     expect(api.createCronJob).not.toHaveBeenCalled()

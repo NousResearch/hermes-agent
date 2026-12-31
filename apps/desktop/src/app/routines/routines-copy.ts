@@ -288,7 +288,7 @@ const en: RoutinesCopy = {
     everyDays: count => `Every ${count} ${plural(count, 'day', 'days')}`,
     custom: 'On a custom schedule'
   },
-  askInChatPrompt: 'Set up a routine that ',
+  askInChatPrompt: 'Set up a routine: ',
   railAttention: count => `${count} ${plural(count, 'routine needs', 'routines need')} attention`,
   frequency: 'Frequency',
   selectFrequency: 'Select frequency',

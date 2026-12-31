@@ -165,6 +165,7 @@ def _question(f: FormField, header: str, error: str) -> dict:
         "choices": choices,
         "choices_offered": choices,
         "multi_select": f.kind == "multi" and bool(choices),
+        "allow_other": not bool(choices),
     }
 
 
@@ -337,6 +338,7 @@ def ask_consent(asker: FormAsker, message: str) -> FormOutcome:
             "choices": ["Yes", "No"],
             "choices_offered": ["Yes", "No"],
             "multi_select": False,
+            "allow_other": False,
         }
     ]) or {}
     outcome = str(reply.get("outcome") or "submitted")

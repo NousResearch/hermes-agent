@@ -164,6 +164,7 @@ class ExecApprovalPrompt:
     # The card kind it was rendered as: a click handler runs outside the send's binding and rebuilds the
     # resolved card under ``approval_kind_scope(kind)``, kept beside the adapter's other per-card data.
     kind: str = "command"
+    audience: str = ""
 
     @property
     def choices(self) -> list[str]:

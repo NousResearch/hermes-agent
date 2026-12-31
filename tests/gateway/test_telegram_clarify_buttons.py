@@ -78,25 +78,19 @@ class TestTelegramSendClarify:
         kwargs = adapter._bot.send_message.call_args[1]
         assert kwargs["chat_id"] == 12345
         assert "Which option?" in kwargs["text"]
-        # Full option text rendered in the message body (not just buttons)
-        assert "1. alpha" in kwargs["text"]
-        assert "2. beta" in kwargs["text"]
-        assert "3. gamma" in kwargs["text"]
-        # InlineKeyboardMarkup with N+1 buttons (3 choices + Other)
+        assert "MARKDOWN_V2" in repr(kwargs["parse_mode"])
+        # Short choices go directly on buttons (no duplicate numbered list in the body).
         markup = kwargs["reply_markup"]
         assert markup is not None
-        # Mocked InlineKeyboardMarkup — just verify it was constructed
-        # with rows.  We check state instead of poking the mock structure.
+        if hasattr(markup, "inline_keyboard") and isinstance(markup.inline_keyboard, (list, tuple)):
+            labels = [row[0].text for row in markup.inline_keyboard]
+            assert labels[:3] == ["alpha", "beta", "gamma"]
+            assert len(labels) == 4  # 3 choices + Other
         assert "cid1" in adapter._clarify_state
         # State carries the session key *and* the identity of the message that rendered the
         # buttons, so a callback can be matched against it (#102957).
         assert adapter._clarify_state["cid1"] == _ClarifyPrompt(
             session_key="sk1", chat_id="12345", message_id="100", thread_id=None)
-
-
-        # The button label should be short ("1"), not the long choice
-        # (we can't inspect mock button labels directly, but the send
-        # succeeded — old truncation code could raise on edge cases)
 
     @pytest.mark.asyncio
     async def test_html_escapes_question(self):
@@ -113,9 +107,10 @@ class TestTelegramSendClarify:
             session_key="sk5",
         )
         kwargs = adapter._bot.send_message.call_args[1]
-        # Must NOT contain raw <script> — html.escape should have neutralized
+        # Sent as MarkdownV2 (HTML tags are never parsed) with MarkdownV2 specials escaped.
+        assert "MARKDOWN_V2" in repr(kwargs["parse_mode"])
         assert "<script>" not in kwargs["text"]
-        assert "&lt;script&gt;" in kwargs["text"]
+        assert "alert\\(1\\)" in kwargs["text"]
 
 
 # ===========================================================================

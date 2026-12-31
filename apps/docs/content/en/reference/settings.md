@@ -59,6 +59,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `agent.codex_websocket` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.coding_context` | `"auto"` |  |  | [Gateway local sessions](../developer-guide/gateway-local-sessions.md) |
 | `agent.coding_instructions` | empty |  |  | [Event Hooks](../user-guide/features/hooks.md) |
+| `agent.cost_awareness` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.cron_drain_timeout` | `30` | `HERMES_CRON_DRAIN_TIMEOUT` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `agent.daybreak` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.disabled_toolsets` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
@@ -900,13 +901,13 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `mcp_discovery_timeout` | `1.5` |  |  | [Advanced settings](./advanced-settings.md) |
+| `mcp_discovery_timeout` | `1.5` |  |  | [MCP (Model Context Protocol)](../user-guide/features/mcp.md) |
 
 ## mcp_single_query_discovery_timeout [#mcp_single_query_discovery_timeout]
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `mcp_single_query_discovery_timeout` | `15.0` |  |  | [Advanced settings](./advanced-settings.md) |
+| `mcp_single_query_discovery_timeout` | `15.0` |  |  | [MCP (Model Context Protocol)](../user-guide/features/mcp.md) |
 
 ## memory [#memory]
 
@@ -1119,11 +1120,11 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `secrets.bitwarden.encrypted_cache.max_stale_seconds` | `0` |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
 | `secrets.bitwarden.override_existing` | `true` |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
 | `secrets.bitwarden.project_id` | empty |  |  | [Egress credential-injection proxy (iron-proxy)](../user-guide/egress/iron-proxy.md) |
-| `secrets.bitwarden.server_url` | empty |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
+| `secrets.bitwarden.server_url` | empty |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.account` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
-| `secrets.onepassword.binary_path` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
+| `secrets.onepassword.binary_path` | empty |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.cache_ttl_seconds` | `300` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
-| `secrets.onepassword.enabled` | `false` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
+| `secrets.onepassword.enabled` | `false` |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.env` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
 | `secrets.onepassword.override_existing` | `true` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
 | `secrets.onepassword.service_account_token_env` | `"OP_SERVICE_ACCOUNT_TOKEN"` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
@@ -1349,7 +1350,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `tool_output.max_bytes` | `50000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `tool_output.max_bytes` | `50000` |  |  | [Code Execution](../user-guide/features/code-execution.md) |
 | `tool_output.max_line_length` | `2000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `tool_output.max_lines` | `2000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 

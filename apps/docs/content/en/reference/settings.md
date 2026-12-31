@@ -632,6 +632,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `display.cli_refresh_interval` | `1.0` |  |  | [Advanced settings](./advanced-settings.md) |
 | `display.compact` | `false` |  |  | [Classic gateway client](../developer-guide/gateway-classic-cli.md) |
 | `display.credits_notices` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `display.editor_auto_submit` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `display.ephemeral_system_ttl` | `0` |  |  | [Advanced settings](./advanced-settings.md) |
 | `display.final_response_markdown` | `"strip"` |  |  | [CLI Interface](../user-guide/cli.mdx) |
 | `display.focus_saved_tool_progress` | `"all"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

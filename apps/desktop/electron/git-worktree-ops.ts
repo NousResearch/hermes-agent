@@ -230,9 +230,10 @@ async function ensureGitRepo(gitBin, dir, allowInit = false, beforeWrite: () => 
   try {
     inside = (await runGit(gitBin, ['rev-parse', '--is-inside-work-tree'], dir)).trim()
   } catch (error) {
-    // Only git's own "not a git repository" is that answer. A missing folder, or a
-    // repository git refuses to open (another owner), keeps its real error.
-    if (!/not a git repository/i.test(errorStderr(error))) {
+    // Only "not a git repository (or any of the parent directories)" is that answer. A
+    // missing folder, a checkout whose repository moved ("not a git repository: <path>"),
+    // or a repository git refuses to open (another owner) keeps its real error.
+    if (!/not a git repository \(or any/i.test(errorStderr(error))) {
       throw error
     }
   }

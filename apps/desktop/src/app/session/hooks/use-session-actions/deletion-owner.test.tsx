@@ -354,7 +354,12 @@ it('restores both routes to one gateway when a shared delete fails', async () =>
 
     // Rollback restores each route's own copy: the `direct` row already back must not stand in
     // for the `ssh` row's (exact connection + profile + id).
-    expect($sessions.get().map(restored => restored.connection_id).sort()).toEqual(['direct', 'ssh'])
+    expect(
+      $sessions
+        .get()
+        .map(restored => restored.connection_id)
+        .sort()
+    ).toEqual(['direct', 'ssh'])
   } finally {
     $shellChoice.set(null)
   }
@@ -699,26 +704,29 @@ it.each([
   [true, false],
   [true, true],
   [false, false]
-])('deleting a compressed chat drops sends saved under its earlier ids (redesign: %s, from search: %s)', async (redesign, fromSearch) => {
-  const previous = $shellChoice.get()
-  $shellChoice.set(redesign)
+])(
+  'deleting a compressed chat drops sends saved under its earlier ids (redesign: %s, from search: %s)',
+  async (redesign, fromSearch) => {
+    const previous = $shellChoice.get()
+    $shellChoice.set(redesign)
 
-  try {
-    // Saved before the lineage row loaded, so under the id the chat had then.
-    trackPendingSubmission('earlier-tip', { id: 'send', text: 'full prompt', status: 'unknown' })
-    const removed = { ...row(ownerA), _lineage_root_id: 'first-id', _lineage_ids: ['first-id', 'earlier-tip', id] }
-    setSessions([removed])
-    const view = mountDeletion(ownerA)
-    // A search result names only the chat and its root.
-    const passed = fromSearch ? { ...removed, _lineage_ids: undefined } : removed
+    try {
+      // Saved before the lineage row loaded, so under the id the chat had then.
+      trackPendingSubmission('earlier-tip', { id: 'send', text: 'full prompt', status: 'unknown' })
+      const removed = { ...row(ownerA), _lineage_root_id: 'first-id', _lineage_ids: ['first-id', 'earlier-tip', id] }
+      setSessions([removed])
+      const view = mountDeletion(ownerA)
+      // A search result names only the chat and its root.
+      const passed = fromSearch ? { ...removed, _lineage_ids: undefined } : removed
 
-    await act(() => view.result.current.removeSession(id, passed))
+      await act(() => view.result.current.removeSession(id, passed))
 
-    expect(readPendingSubmissions('earlier-tip')).toEqual({})
-  } finally {
-    $shellChoice.set(previous)
+      expect(readPendingSubmissions('earlier-tip')).toEqual({})
+    } finally {
+      $shellChoice.set(previous)
+    }
   }
-})
+)
 
 describe('pin journal cleanup is scoped to the deleted owner and edit', () => {
   const lineageRoot = 'delete-owner-root'
@@ -855,7 +863,10 @@ describe('bare-id and classic deletes respect the pin journal owner and revision
     setConnection(gatewayB)
     resetSessionPinMirror()
     withoutPinIntent(() => $pinnedSessionIds.set([switchedRoot]))
-    settleRemotePinWrite({ ...row(ownerA), connection_id: 'remote-b', id: 'gateway-b-tip', _lineage_root_id: switchedRoot }, true)
+    settleRemotePinWrite(
+      { ...row(ownerA), connection_id: 'remote-b', id: 'gateway-b-tip', _lineage_root_id: switchedRoot },
+      true
+    )
     expect($unconfirmedPinWrites.get().has(switchedRoot)).toBe(true)
 
     await act(async () => {
@@ -952,7 +963,12 @@ it('deleting a tagged remote twin while that remote is in front keeps the untagg
       { connectionId: 'remote-b', installId: 'gw-remote', kind: 'remote', label: 'Remote', reachable: true }
     ]
   })
-  const localRow = { ...row({ connectionId: 'local', profile: 'default' }), connection_id: undefined, id: 'twin-del', pinned: true }
+  const localRow = {
+    ...row({ connectionId: 'local', profile: 'default' }),
+    connection_id: undefined,
+    id: 'twin-del',
+    pinned: true
+  }
   const remoteRow = { ...row({ connectionId: 'remote-b', profile: 'default' }), id: 'twin-del', pinned: true }
   const view = mountDeletion({ connectionId: 'remote-b', profile: 'default' })
   setSessions([localRow, remoteRow])

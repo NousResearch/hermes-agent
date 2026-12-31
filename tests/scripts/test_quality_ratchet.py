@@ -266,7 +266,7 @@ def test_an_unparseable_file_is_a_new_error(repo):
     ("pkg/b.py", "for x in (1, 2):\n    try:\n        print(x)\n    except Exception:\n        continue\n", "S112", False),
     ("pkg/b.py", "try:\n    print(1)\nexcept OSError:\n    raise ValueError('x')\n", "B904", False),
     ("pkg/b.py", "def f():\n    return 1\n    print(2)\n", "HX025", True),
-    ("tests/test_b.py", "import pytest\n\n\ndef test_b():\n    with pytest.raises(Exception):\n        f()\n", "B017", False),
+    ("tests/test_b.py", "import pytest\n\n\ndef test_b():\n    with pytest.raises(Exception, check=bool):\n        int('x')\n", "B017", False),
     ("tests/test_b.py", "def test_b():\n    assert False\n", "PT015", False),
 ])
 def test_a_planted_case_fails_the_diff_only_when_its_rule_blocks(repo, path, source, rule, blocks):

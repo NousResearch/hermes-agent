@@ -299,17 +299,18 @@ class TestShellQuotingFidelity:
         assert at.evaluate_command('git commit -m "don\'t"')["exit_code"] == rc
 
     @pytest.mark.parametrize(
-        ("argv", "expected"),
+        ("argv", "expected", "expected_rc"),
         [
-            (["echo", "safe", ";", "reboot"], "echo safe ; reboot"),
-            (["echo", "a", "|", "reboot"], "echo a | reboot"),
-            (["echo", "safe", "&&", "reboot"], "echo safe && reboot"),
-            (["cat", "/etc/passwd", ">", "/dev/sda"], "cat /etc/passwd > /dev/sda"),
-            (["cat", "/etc/passwd", "2>", "/dev/sda"], "cat /etc/passwd 2> /dev/sda"),
+            (["echo", "safe", ";", "reboot"], "echo safe ; reboot", at.EXIT_DENY),
+            (["echo", "a", "|", "reboot"], "echo a | reboot", at.EXIT_DENY),
+            (["echo", "safe", "&&", "reboot"], "echo safe && reboot", at.EXIT_DENY),
+            # Overwriting a disk asks a person every time; it is no longer a hardline refusal.
+            (["cat", "/etc/passwd", ">", "/dev/sda"], "cat /etc/passwd > /dev/sda", at.EXIT_ASK),
+            (["cat", "/etc/passwd", "2>", "/dev/sda"], "cat /etc/passwd 2> /dev/sda", at.EXIT_ASK),
         ],
     )
     def test_standalone_shell_grammar_tokens_stay_operators(
-        self, isolated_approvals, capsys, argv, expected
+        self, isolated_approvals, capsys, argv, expected, expected_rc
     ):
         # The outer shell only delivers a standalone operator as an argv word
         # after quoting/escaping the target's own syntax. Re-quoting it as data
@@ -318,7 +319,7 @@ class TestShellQuotingFidelity:
         payload = json.loads(capsys.readouterr().out)
         assert payload["command"] == expected
         assert rc == at.evaluate_command(expected)["exit_code"]
-        assert rc == 3
+        assert rc == expected_rc
 
     @pytest.mark.parametrize(
         "argv",

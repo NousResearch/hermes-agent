@@ -9,8 +9,9 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
+from gateway.whatsapp_identity import whatsapp_principals
 from hermes_cli.config import get_hermes_home
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,30 @@ def mirror_to_session(
         return False
 
 
+def _candidate_chat_ids(platform: str, chat_id: str) -> Iterator[str]:
+    """The ``chat_id`` spellings a target's session may be stored under, the given one first.
+
+    Only WhatsApp has more than one: a DM session row keeps the JID the contact wrote from
+    (``<lid>@lid`` under LID addressing), while an outbound target usually names the phone
+    (``<phone>@s.whatsapp.net``, ``+<phone>`` or bare digits). :func:`whatsapp_principals` crosses
+    the LID/phone namespace only through a ``lid-mapping`` file the bridge wrote, so an unmapped LID
+    whose digits equal the phone is never a candidate. Lazy: a direct hit reads no mapping file.
+    """
+    yield chat_id
+    if str(platform or "").strip().lower() != "whatsapp":
+        return
+    for namespace, identifier in sorted(whatsapp_principals(chat_id)):
+        spellings = (f"{identifier}@lid",) if namespace == "lid" else (f"{identifier}@s.whatsapp.net", identifier)
+        yield from (spelling for spelling in spellings if spelling != chat_id)
+
+
+def _session_probes(platform: str, chat_id: str, thread_id: Optional[str]) -> Iterator[tuple[str, str]]:
+    """``(chat_id, thread_id)`` pairs to look up, in order (see :func:`_find_session_id`)."""
+    for candidate in _candidate_chat_ids(platform, chat_id):
+        for probe in (str(thread_id),) if thread_id is not None else ("1", "", candidate):
+            yield candidate, probe
+
+
 def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = None, user_id: Optional[str] = None) -> Optional[str]:
     """Active session_id for a platform + chat_id pair.
 
@@ -84,15 +109,15 @@ def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = Non
     A bare (thread-less) target names the chat itself, never "any room in it": probe the
     General room (thread "1"), the flat session, then a thread keyed on its own id (Discord
     thread channels store ``chat_id == thread_id``); none → None. An unfiltered scan returned
-    the newest-started room of a threaded chat instead. Every probe runs against state.db
-    before the sessions.json fallback, so a stale JSON entry never beats a live row.
+    the newest-started room of a threaded chat instead. Every probe of every chat_id spelling
+    (:func:`_candidate_chat_ids`) runs against state.db before the sessions.json fallback, so a
+    stale JSON entry never beats a live row.
     """
-    probes = (str(thread_id),) if thread_id is not None else ("1", "", str(chat_id))
     try:
         from persistence_assembly import open_persistence, profile_scope
         with open_persistence(profile_scope()) as store:
-            for probe in probes:
-                session_id = store.routing.session_for_origin(platform=platform, chat_id=chat_id, thread_id=probe, user_id=user_id)
+            for candidate, probe in _session_probes(platform, str(chat_id), thread_id):
+                session_id = store.routing.session_for_origin(platform=platform, chat_id=candidate, thread_id=probe, user_id=user_id)
                 if session_id:
                     return str(session_id)
     except Exception as e:
@@ -105,8 +130,8 @@ def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = Non
         data = json.loads(sessions_index.read_text(encoding="utf-8-sig"))
     except Exception:
         return None
-    for probe in probes:
-        session_id = _find_in_sessions_index(data, platform, chat_id, probe, user_id)
+    for candidate, probe in _session_probes(platform, str(chat_id), thread_id):
+        session_id = _find_in_sessions_index(data, platform, candidate, probe, user_id)
         if session_id:
             return session_id
     return None

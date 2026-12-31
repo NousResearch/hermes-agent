@@ -206,3 +206,17 @@ async def test_gateway_stream_json_result_preserves_fallback_model(capsys):
     assert events[-1]["provider"] == "newapi"
     assert events[-1]["requested_model"] == "gpt-6.3-astra"
     assert events[-1]["served_model"] == "glm-5.4"
+
+
+def test_result_keeps_the_launch_model_when_fallback_came_before_the_agent(capsys):
+    emitter = StreamJsonEmitter(model="prim-model", session_id="s")
+    emitter.emit_result({"final_response": "OK", "model": "fb-model", "requested_model": "fb-model"})
+    result = _events(capsys)[-1]
+    assert result["model"] == "fb-model"
+    assert result["requested_model"] == "prim-model"
+
+
+def test_gateway_projection_carries_the_model_fields():
+    from gateway.run_turn_runner import _LEDGER_PASSTHROUGH_KEYS
+
+    assert {"requested_model", "served_model"} <= set(_LEDGER_PASSTHROUGH_KEYS)

@@ -48,7 +48,7 @@ def test_linux_refresh_reconciles_installed_pin(refresh):
     lookup, ensure = refresh
     update._refresh_cua_driver_after_update()
     lookup.assert_called_once_with("cua-driver", allow_outdated=True)
-    ensure.assert_called_once_with("cua-driver", explicit=True)
+    ensure.assert_called_once_with("cua-driver", explicit=True, verify=False)
 
 
 @pytest.mark.platforms("windows")

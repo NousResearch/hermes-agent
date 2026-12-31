@@ -57,7 +57,7 @@ def test_the_fleet_check_prints_no_old_backend_notice_and_starts_nothing(plan, m
     monkeypatch.setattr(update_receipt, "_code_identity", lambda **kwargs: {})
     monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
     snapshot = [{"profile": "default", "pid": 1234, "state": "current"}]
-    monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda outcome, rows_expected: snapshot)
+    monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda outcome, rows_expected, **kwargs: snapshot)
 
     del _events[:]
     _watching[0] = True

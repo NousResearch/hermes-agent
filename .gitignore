@@ -306,10 +306,12 @@ docs/superpowers/*
 .hermes-update.lock
 .hermes-update-zip-swap.lock
 
-# Checkout fingerprint the __pycache__ tree was last validated against
-# (launch-time stale-bytecode sweep). Runtime state, never a code change.
+# Checkout fingerprint and compiled stamp for __pycache__ validation
+# (launch-time sweep and update precompilation). Runtime state, never a code change.
 .bytecode-fingerprint
 .bytecode-fingerprint.tmp
+.bytecode-compiled
+.bytecode-compiled.tmp
 
 # Installer-written method stamp in the managed checkout root (scripts/install.sh).
 # Runtime metadata only — never a code change. Ignore so `git status` stays clean

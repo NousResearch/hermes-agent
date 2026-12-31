@@ -167,7 +167,7 @@ def test_launch_rebuilds_only_stale_or_forced_renderers(tmp_path: Path, monkeypa
     receipt_current = True
     builds = []
     monkeypatch.setattr(source_build, "source_product_current", lambda *_a: receipt_current)
-    monkeypatch.setattr(source_build, "source_build_env", lambda *, explicit=False: {})
+    monkeypatch.setattr(source_build, "source_build_env", lambda *, explicit=False, verify=True: {})
     monkeypatch.setattr(source_build, "build_source_webapp", lambda _root, *, env, explicit: builds.append(explicit))
 
     dist = webapp.prepare_webapp_renderer(tmp_path)
@@ -193,7 +193,7 @@ def test_renderer_build_failures_are_reported_not_raised_raw(tmp_path: Path, mon
         raise failure
 
     monkeypatch.setattr(source_build, "source_product_current", lambda *_a: False)
-    monkeypatch.setattr(source_build, "source_build_env", lambda *, explicit=False: {})
+    monkeypatch.setattr(source_build, "source_build_env", lambda *, explicit=False, verify=True: {})
     monkeypatch.setattr(source_build, "build_source_webapp", fail)
 
     with pytest.raises(webapp.WebappBuildError, match="build failed"):
@@ -214,7 +214,7 @@ def test_a_build_or_a_current_bundle_clears_the_out_of_date_mark(tmp_path: Path,
     (dist / "index.html").write_text("<!doctype html>", encoding="utf-8")
     receipt_current = False
     monkeypatch.setattr(source_build, "source_product_current", lambda *_a: receipt_current)
-    monkeypatch.setattr(source_build, "source_build_env", lambda *, explicit=False: {})
+    monkeypatch.setattr(source_build, "source_build_env", lambda *, explicit=False, verify=True: {})
     monkeypatch.setattr(source_build, "build_source_webapp", lambda _root, *, env, explicit: None)
 
     assert webapp.mark_webapp_stale(tmp_path) is True

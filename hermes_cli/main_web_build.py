@@ -5,26 +5,31 @@ are imported lazily inside the functions that use them (avoids an import cycle).
 """
 
 import logging
-import os
 import subprocess
 import sys
 
 from pathlib import Path
 
+from hermes_cli._bytecode_sweep import (
+    BYTECODE_FINGERPRINT_FILE as _BYTECODE_FINGERPRINT_FILE,
+    clear_compiled_stamp,
+    prune_dropped_directories as _prune_dropped_directories_impl,
+)
+
 # Log-record parity with the origin module.
 logger = logging.getLogger("hermes_cli.main")
 
-# Checkout fingerprint the bytecode cache was last validated against. Lives next
-# to the checkout (NOT in HERMES_HOME): __pycache__ is per-checkout state shared
-# by every profile.
-_BYTECODE_FINGERPRINT_FILE = ".bytecode-fingerprint"
+
+def _bytecode_fingerprint(root: Path) -> str:
+    from hermes_cli.main import _read_git_revision_fingerprint
+    return _read_git_revision_fingerprint(root) or ""
 
 
 def _record_bytecode_fingerprint() -> None:
     """Persist the current checkout fingerprint after a bytecode sweep. Never raises."""
-    from hermes_cli.main import PROJECT_ROOT, _read_git_revision_fingerprint
+    from hermes_cli.main import PROJECT_ROOT
     try:
-        fingerprint = _read_git_revision_fingerprint(PROJECT_ROOT)
+        fingerprint = _bytecode_fingerprint(PROJECT_ROOT)
         if not fingerprint:
             return
         stamp_path = PROJECT_ROOT / _BYTECODE_FINGERPRINT_FILE
@@ -53,40 +58,13 @@ def _prune_dropped_directories(root: Path, recorded_fingerprint: str) -> int:
     commit is unknown or no longer in the repository. Raises ``OSError`` when git cannot list the
     dropped files, so the caller keeps the old fingerprint and the next sweep retries.
     """
-    from hermes_cli._early_recovery import is_object_id
-    from hermes_cli._subprocess_compat import _git_argv0_unusable, windows_hide_flags
+    from hermes_cli._subprocess_compat import _git_argv0_unusable
 
-    since = recorded_fingerprint.rpartition(":")[2]
-    if not is_object_id(since) or _git_argv0_unusable(["git"]):
-        # macOS's CLT stub fails every call (the "commit is gone" answer below) and opens Apple's
-        # install dialog when launched; raising instead would clear __pycache__ on every launch.
-        return 0
-    git = ["git", "-C", str(root)]
-    try:
-        known = subprocess.run([*git, "cat-file", "-e", f"{since}^{{commit}}"], capture_output=True,
-                               stdin=subprocess.DEVNULL, timeout=60, creationflags=windows_hide_flags(), check=False)
-        if known.returncode != 0:
-            return 0  # the recorded commit is gone (gc, re-clone): nothing to diff against, ever
-        listed = subprocess.run(
-            [*git, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", since, "HEAD"],
-            capture_output=True, stdin=subprocess.DEVNULL, timeout=60,
-            creationflags=windows_hide_flags(), check=False)
-    except subprocess.SubprocessError as exc:
-        raise OSError(f"could not list the files dropped since {since[:10]}: {exc}") from exc
-    if listed.returncode != 0:
-        raise OSError(f"could not list the files dropped since {since[:10]}: git exited {listed.returncode}")
-    real_root = root.resolve()
-    directories = {parent for name in os.fsdecode(listed.stdout).split("\0") if name
-                   for parent in (root / name).parents if parent != root and parent.is_relative_to(root)}
-    removed = 0
-    for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
-        try:
-            if directory.resolve() == real_root / directory.relative_to(root):
-                directory.rmdir()
-                removed += 1
-        except OSError:
-            pass
-    return removed
+    # macOS's CLT stub fails every call and opens Apple's install dialog when launched;
+    # raising instead would clear __pycache__ on every launch.
+    return _prune_dropped_directories_impl(
+        root, recorded_fingerprint, git_unusable=_git_argv0_unusable(["git"])
+    )
 
 
 def _sweep_stale_bytecode_if_checkout_changed() -> None:
@@ -102,14 +80,15 @@ def _sweep_stale_bytecode_if_checkout_changed() -> None:
     ``__pycache__`` retains bytecode from the previous revision, and a later process trusts the stale
     ``.pyc`` instead of the fresh source.
     """
-    from hermes_cli.main import PROJECT_ROOT, _clear_bytecode_cache, _read_git_revision_fingerprint
+    from hermes_cli.main import PROJECT_ROOT, _clear_bytecode_cache
     try:
-        fingerprint = _read_git_revision_fingerprint(PROJECT_ROOT)
+        fingerprint = _bytecode_fingerprint(PROJECT_ROOT)
         if not fingerprint:
             return  # non-git install — the ZIP update path clears explicitly
         recorded = _recorded_bytecode_fingerprint(PROJECT_ROOT)
         if recorded == fingerprint:
             return
+        clear_compiled_stamp(PROJECT_ROOT)
         removed = _clear_bytecode_cache(PROJECT_ROOT)
         if removed:
             logger.info(

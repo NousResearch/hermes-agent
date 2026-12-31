@@ -368,8 +368,20 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
                 ensure_tools_for_sync()
                 # An update never fails because of a plugin: misfits are disabled and reported. A
                 # pre-PM tree that reached this code with no recorded selection carries its old venv.
-                pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
-                             evict_incompatible_plugins=True)
+                try:
+                    pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
+                                 evict_incompatible_plugins=True)
+                except Exception as sync_exc:
+                    try:
+                        from pm.workspace import ResolutionConflict
+                    except ImportError:
+                        ResolutionConflict = ()  # type: ignore[assignment]
+                    if isinstance(sync_exc, ResolutionConflict):
+                        raise
+                    # Self-heal damaged tool contents if verify=False trusted a corrupted entry.
+                    ensure_tools_for_sync(verify=True)
+                    pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
+                                 evict_incompatible_plugins=True)
             except Exception:
                 # As a launch's failed sync does: the previous generation stays selected, and the
                 # paused gateways may resume on it instead of waiting for a retry (#145470). Only
@@ -380,10 +392,29 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
         finally:
             request["pm_receipt"] = receipt.last_for_update(update_id)
             _write_json(request_path, request)
+    selected_python = str(project_python(root))
+    selected_env = activation_environment(root)
+    # Warm source-adjacent __pycache__ with the selected interpreter before starting
+    # --prepared so it can load precompiled stdlib, venv, and checkout bytecode directly
+    # instead of cold-compiling ~645 modules into an ephemeral -X pycache_prefix.
+    # Runs with -I -S -B and imports only stdlib, so stale .pyc files are never trusted.
+    precompiled = False
+    sweep_script = root / "hermes_cli/_bytecode_sweep.py"
+    if sys.platform != "win32" and sweep_script.is_file():
+        try:
+            sweep_result = subprocess.run(
+                [selected_python, "-I", "-S", "-B", "-u", "-X", "utf8", str(sweep_script), str(root)],
+                cwd=root, env=selected_env, stdin=subprocess.DEVNULL, timeout=150, check=False,
+            )
+            precompiled = sweep_result.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            precompiled = False
+    request["bytecode_ready"] = precompiled
+    _write_json(request_path, request)
     # -X utf8 like the bootstrap child: -I ignores PYTHONIOENCODING, and this child prints ✓/⚠
     # (the follow-up protocol) into the parent's pipe, whatever the console code page.
-    command = [str(project_python(root)),
-               "-I", "-S", "-u", "-X", "utf8", "-X", f"pycache_prefix={request['bytecode_cache']}",
+    command = [selected_python, "-I", "-S", "-u", "-X", "utf8",
+               *([] if precompiled else ["-X", f"pycache_prefix={request['bytecode_cache']}"]),
                str(root / "hermes_cli/update_completion.py"),
                str(request_path), str(result_path), "--prepared"]
     # A second interpreter is mandatory: PM may have selected a different Python
@@ -391,7 +422,7 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
     from hermes_cli.update_lock import checkout_lock_fds
 
     # health: allow HX006 -- the prepared completion child is the update's build; it runs to the end
-    code = _exit_status(subprocess.call(command, cwd=root, env=activation_environment(root),
+    code = _exit_status(subprocess.call(command, cwd=root, env=selected_env,
                                         pass_fds=checkout_lock_fds(root)))
     if not result_path.exists():
         return _settle_after_commit(request, result_path, "completion",
@@ -422,7 +453,10 @@ def _complete_selected(request: dict) -> bool:
     plan_data = request["plan"]
     plan = None if plan_data is None else UpdatePlan(**{
         **plan_data, "runtimes": [RuntimeRecord(**row) for row in plan_data.get("runtimes", [])]})
-    update_cmd._sweep_bytecode_after_update(request["branch"])
+    if request.get("bytecode_ready"):
+        update_cmd._sweep_bytecode_after_update(request["branch"], bytecode_ready=True)
+    else:
+        update_cmd._sweep_bytecode_after_update(request["branch"])
     # Launchers, products and post-build maintenance live in one place so an
     # install and an update cannot end in different states.
     followups: list[tuple[str, str]] = []
@@ -433,10 +467,10 @@ def _complete_selected(request: dict) -> bool:
     runtime_safe = False
     prepared: list[bool] = []
 
-    def prepare_gateways() -> None:
+    def prepare_gateways() -> bool:
         prepared.append(True)
         refresh_launch_files()
-        _resume_paused_before_build(request)
+        return _resume_paused_before_build(request)
 
     try:
         runtime_safe = complete_source_checkout(
@@ -445,7 +479,8 @@ def _complete_selected(request: dict) -> bool:
             pre_update_version=request["pre_update_version"],
             completion_message=request.get("completion_message"),
             announce=None if request.get("completion_message") else "\n✓ Code updated!",
-            followups=followups, after_dependencies=prepare_gateways)
+            followups=followups, after_dependencies=prepare_gateways,
+            version_tags_fetched=request.get("version_tags_fetched", False))
     except (Exception, SystemExit) as exc:  # health: allow BLE001 -- e.g. the shared update lock refused the tail
         reason = str(exc) or type(exc).__name__
         # The tail's steps catch their own failures, so a raise here means the build never ran.
@@ -494,7 +529,7 @@ def _complete_selected(request: dict) -> bool:
     return complete
 
 
-def _resume_paused_before_build(request: dict) -> None:
+def _resume_paused_before_build(request: dict) -> bool:
     """Restart the gateways the POSIX pause stopped: the dependencies are prepared, the launchers
     published and the launch files rewritten; the product builds (minutes) have not started. A
     gateway needs nothing later to boot. A failure stays owed: the post-build resume retries it
@@ -504,19 +539,21 @@ def _resume_paused_before_build(request: dict) -> None:
     keeps resuming after the fleet restart, which would otherwise drain it a second time."""
     token = request.get("windows_resume")
     if not token or not token.get("resume_needed") or token.get("platform") != "posix":
-        return
+        return False
+    plugins_ready = False
     from hermes_cli.update_cmd import _m
     try:  # A default plugin's dependency sync starts a new environment: land it before the gateways (#166693).
         from hermes_cli.default_plugins import install_and_record
         from hermes_cli.update_cmd_maint import _invalidate_live_plugin_catalog_caches
         _invalidate_live_plugin_catalog_caches()
-        install_and_record()
+        plugins_ready = not install_and_record().get("owed")
     except Exception as exc:  # health: allow BLE001 -- never keeps the gateways stopped; maintenance retries it
         print(f"  ⚠ Default plugin install before the gateway restart failed ({exc}); retrying after the build")
     try:
         _m()._resume_windows_gateways_after_update(token)
     except Exception as exc:  # health: allow BLE001 -- retried (and recorded) after the build
         print(f"  ⚠ Paused gateway restart incomplete ({exc}); retrying after the build")
+    return plugins_ready
 
 
 class _ForwardedOutput:

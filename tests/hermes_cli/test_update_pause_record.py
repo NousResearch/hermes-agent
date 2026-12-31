@@ -901,7 +901,7 @@ def test_a_failed_dependency_sync_does_not_keep_paused_gateways_stopped(tmp_path
     _git(root, "commit", "-q", "--allow-empty", "-m", "v2")  # the update moved HEAD
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.setattr(pm, "venv_is_current", lambda **kw: False)  # the failed sync committed nothing
-    monkeypatch.setattr(client, "ensure_tools_for_sync", lambda: None)
+    monkeypatch.setattr(client, "ensure_tools_for_sync", lambda *, verify=False: None)
     monkeypatch.setattr(pm, "sync_venv", lambda *a, **kw: (_ for _ in ()).throw(
         RuntimeError("Failed to download `pydantic==2.14.1`: operation timed out")))
     monkeypatch.setattr(gitlock, "convert_treeless_checkout_first", lambda root: None)

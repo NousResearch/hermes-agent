@@ -10,6 +10,7 @@ another profile, or the pre-restart process, must not.
 
 from __future__ import annotations
 
+import itertools
 import json
 import types
 
@@ -88,7 +89,8 @@ def _update_with_failed_unit(monkeypatch, capsys, main_pid, fleet_rows, dashboar
     # Verification: every row the probe returns is stamped with the checkout's code.
     rows = [{**row, "code_sha": "new", "code_version": "1", "state": "current"} for row in fleet_rows]
     monkeypatch.setattr(update_receipt, "collect_fleet_versions", lambda **kw: [dict(r) for r in rows])
-    monkeypatch.setattr(verify, "_time", types.SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda s: None))
+    monkeypatch.setattr(verify, "_time", types.SimpleNamespace(
+        monotonic=map(float, itertools.count()).__next__, sleep=lambda s: None))
     monkeypatch.setattr(verify, "_print_legacy_units_warning", lambda: None)
     monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update", lambda **kw: dashboards_down)
     monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])

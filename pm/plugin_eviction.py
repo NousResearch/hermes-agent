@@ -143,23 +143,19 @@ def _rejoin(plugins, plugins_dir: Path, name: str, plugin_dir: Path) -> None:
 def settle_record(plugins, settled=()) -> None:
     """A user's own selection takes the decision back: forget the record of every plugin they just
     enabled, disabled or removed (*settled*), so no later update turns it back on."""
-    record = plugins.get(RECORD)
-    for name in settled if isinstance(record, dict) else ():
-        record.pop(name, None)
-    _prune_record(plugins)
+    from utils.files import _rt_remove
 
-
-def _prune_record(plugins) -> None:
-    """Forget records whose plugin left plugins.disabled (the user re-enabled or removed it)."""
-    record = plugins.get(RECORD)
-    if not isinstance(record, dict):
-        plugins.pop(RECORD, None)
+    if RECORD not in plugins:
         return
-    disabled = set(plugins.get("disabled") or ())
-    for name in [name for name in record if name not in disabled]:
-        del record[name]
-    if not record:
-        del plugins[RECORD]
+    record = plugins[RECORD]
+    # A plugin that left plugins.disabled was re-enabled or removed by the user.
+    forget = {name for name in record if name in settled or name not in (plugins.get("disabled") or ())} \
+        if isinstance(record, dict) else set()
+    if not record or not isinstance(record, dict) or len(forget) == len(record):
+        _rt_remove(plugins, RECORD)
+        return
+    for name in forget:
+        _rt_remove(record, name)
 
 
 def recorded_evictions() -> dict[Entry, dict]:
@@ -247,7 +243,7 @@ class PluginEviction:
                 _rejoin(plugins, home / "plugins", name, plugin_dir)
             else:
                 _disable(plugins, home / "plugins", name, plugin_dir, reason, self.tried.get(plugin_dir.resolve()))
-        _prune_record(plugins)
+        settle_record(plugins)
         output = io.StringIO()
         yaml.dump(config, output)
         return output.getvalue().encode("utf-8")

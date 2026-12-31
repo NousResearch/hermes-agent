@@ -348,6 +348,67 @@ def _restore_previous_entry(store: Store, entry, previous) -> None:
         _discard_entry(store, displaced.name)
 
 
+def _carry_over_untracked(facts, package, entry, previous_entry) -> bool:
+    """Copy user-installed files a republish's tarball does not contain into the
+    fresh entry (#162474).
+
+    Carry-over applies only to a published entry whose fact row proves it was
+    realized and no longer matches its recorded digest: a directory without a
+    fact (an unproven or foreign tree) is replaced wholesale, and an entry that
+    still matches its digest keeps only what the tarball ships — a pruned
+    archive must not carry its removed files as user content. Paths the tarball
+    ships stay authoritative; symlinks copy as symlinks, never resolved.
+    ``facts`` is None for a stage, which has no commit point and skips
+    carry-over. The copy stays inside the store until the discard, so a failure
+    rolls back cleanly. A per-item copy failure is logged and skipped, never
+    raised: the unreadable content stays in the set-aside tree, so nothing is
+    lost and a broken carry-over never aborts a completed republish.
+    Returns whether anything was carried.
+    """
+    if not previous_entry.is_dir() or facts is None:
+        return False
+    entry_name = previous_entry.name.removeprefix(".previous-").removeprefix("stage-")
+    row = next((fact for fact in facts.variants(package.name) if fact.get("entry") == entry_name),
+               None)
+    if row is None or digest_matches(previous_entry, row.get("digest")):
+        return False
+
+    preserved: list[Path] = []
+
+    def carry(relative: Path) -> None:
+        try:
+            source = previous_entry / relative
+            if relative == Path(".pm-stage-pin.json"):
+                return
+            if source.is_symlink():
+                (entry / relative.parent).mkdir(parents=True, exist_ok=True)
+                if not (entry / relative).exists() and not (entry / relative).is_symlink():
+                    os.symlink(os.readlink(source), entry / relative)
+                    preserved.append(relative)
+                return
+            if not (entry / relative).exists() and not (entry / relative).is_symlink():
+                (entry / relative.parent).mkdir(parents=True, exist_ok=True)
+                if source.is_dir():
+                    shutil.copytree(source, entry / relative, symlinks=True)
+                else:
+                    shutil.copy2(source, entry / relative)
+                preserved.append(relative)
+                return
+            if source.is_dir() and (entry / relative).is_dir():
+                for child in sorted(source.iterdir()):
+                    carry(relative / child.name)
+        except OSError as e:
+            LOG.warning("%s: could not carry over %s across republish: %s",
+                        package.name, relative, e)
+
+    for item in sorted(previous_entry.iterdir()):
+        carry(Path(item.name))
+    if preserved:
+        LOG.info("%s: preserved user-installed content across republish: %s",
+                 package.name, ", ".join(str(relative) for relative in preserved))
+    return True
+
+
 @contextmanager
 def _publish_entry(package, store, staged, entry, previous_entry, target):
     """Keep rollback live through the caller's native facts commit, if any."""
@@ -596,10 +657,14 @@ def _install(
                     if facts is not None and _commit_lock is not None:
                         facts.reload()
                     with _publish_entry(package, store, staged, entry, previous_entry, target):
+                        # Carry user content into the entry before the digest is
+                        # recorded: the fact must vouch for the realized tree,
+                        # or the next install republishes it forever.
+                        carried = _carry_over_untracked(facts, package, entry, previous_entry)
                         if facts is not None:
                             final_digest = (
                                 copied_digest
-                                if copied_digest is not None and not repaired
+                                if copied_digest is not None and not repaired and not carried
                                 else tree_digest(entry)
                             )
                             facts.record(

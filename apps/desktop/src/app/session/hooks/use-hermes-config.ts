@@ -32,6 +32,7 @@ import {
   applyAutoSpeakFromConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
+  applyLiveNoiseSuppressionFromConfig,
   applyThinkingSoundFromConfig,
   applyVoiceEndpointFromConfig,
   applyVoiceInputDeviceFromConfig,
@@ -182,6 +183,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         applyVoiceSilenceMsFromConfig(config, defaults)
         applyVoiceEndpointFromConfig(config)
         applyVoiceInputDeviceFromConfig(config)
+        applyLiveNoiseSuppressionFromConfig(config)
         noteLiveGrantConfig(JSON.stringify(config.voice ?? {}))
         // Resolved server-side (mode + whether a key resolves); non-critical.
         void refreshVoiceLiveStatuses().catch(() => undefined)

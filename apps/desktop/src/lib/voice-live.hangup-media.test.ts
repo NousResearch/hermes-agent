@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $liveNoiseSuppression } from '@/store/voice-prefs'
+
 import { VoiceLiveSession } from './voice-live'
 
 // Hanging up is terminal for what the user hears and what the call hears: the microphone and the
@@ -45,9 +47,10 @@ function install() {
       setRemoteDescription = async () => undefined
     }
   })
+  const gUM = vi.fn(async () => stream)
   Object.defineProperty(window.navigator, 'mediaDevices', {
     configurable: true,
-    value: { getUserMedia: vi.fn(async () => stream) }
+    value: { getUserMedia: gUM }
   })
   // The release never answers: the call is mid-hang-up for the whole test.
   const api = vi.fn((request: { path: string }) =>
@@ -62,7 +65,7 @@ function install() {
   )
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
 
-  return { track }
+  return { track, gUM }
 }
 
 const audioOf = (session: VoiceLiveSession) => (session as unknown as { audio: HTMLAudioElement }).audio
@@ -109,5 +112,41 @@ describe('GPT-Live hang-up is terminal for media', () => {
     talkOver.io?.onTalkOver()
 
     expect(audioOf(session).muted).toBe(true)
+  })
+})
+
+// The uplink constraint contract: the browser noise suppressor is on by default and only dropped
+// when `voice.live_noise_suppression` is explicitly false (#179954). A later edit that re-enables
+// the suppressor unconditionally fails this test instead of silently re-degrading iOS captures.
+describe('GPT-Live uplink mic constraints', () => {
+  afterEach(() => {
+    $liveNoiseSuppression.set(true)
+  })
+
+  it('keeps the browser suppressor on by default', async () => {
+    const { gUM, track } = install()
+    const session = new VoiceLiveSession({ onClosed: vi.fn(), onDelegation: () => undefined, onError: () => undefined })
+    await session.start([])
+
+    expect(gUM).toHaveBeenCalledWith({
+      audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
+    })
+
+    session.close()
+    await vi.waitFor(() => expect(track.stop).toHaveBeenCalled())
+  })
+
+  it('drops the browser suppressor when voice.live_noise_suppression is false', async () => {
+    $liveNoiseSuppression.set(false)
+    const { gUM, track } = install()
+    const session = new VoiceLiveSession({ onClosed: vi.fn(), onDelegation: () => undefined, onError: () => undefined })
+    await session.start([])
+
+    expect(gUM).toHaveBeenCalledWith({
+      audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: false }
+    })
+
+    session.close()
+    await vi.waitFor(() => expect(track.stop).toHaveBeenCalled())
   })
 })

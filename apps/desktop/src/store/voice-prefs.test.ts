@@ -12,12 +12,14 @@ import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import {
   $bargeInEnabled,
   $bargeInThresholdMultiplier,
+  $liveNoiseSuppression,
   $voiceInputDevice,
   $voiceSilenceMs,
   $voiceStopPhrase,
   $voiceStopPhraseConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
+  applyLiveNoiseSuppressionFromConfig,
   applyVoiceInputDeviceFromConfig,
   applyVoiceSilenceMsFromConfig,
   applyVoiceStopPhraseFromConfig
@@ -282,5 +284,30 @@ describe('applyVoiceSilenceMsFromConfig', () => {
       applyVoiceSilenceMsFromConfig({ voice: { silence_duration: raw } }, backendDefault)
       expect($voiceSilenceMs.get()).toBe(1_250)
     }
+  })
+})
+
+// `voice.live_noise_suppression` governs only the Desktop live engines' mic uplink: the browser
+// noise suppressor is dropped when the key is explicitly false, everything else keeps its
+// capture. Same contract as `applyBargeInEnabledFromConfig`: only an explicit false acts, because
+// a gateway older than the key must not change a capture that works.
+describe('applyLiveNoiseSuppressionFromConfig', () => {
+  it('drops the live uplink suppressor only on an explicit false', () => {
+    applyLiveNoiseSuppressionFromConfig({ voice: { live_noise_suppression: false } })
+    expect($liveNoiseSuppression.get()).toBe(false)
+
+    applyLiveNoiseSuppressionFromConfig({ voice: { live_noise_suppression: true } })
+    expect($liveNoiseSuppression.get()).toBe(true)
+  })
+
+  it('absent, null, or malformed values keep the suppressor on', () => {
+    for (const voice of [undefined, {}, { live_noise_suppression: null }, { live_noise_suppression: 'nope' }, { live_noise_suppression: 0 }]) {
+      applyLiveNoiseSuppressionFromConfig({ voice: { live_noise_suppression: false } })
+      applyLiveNoiseSuppressionFromConfig({ voice })
+      expect($liveNoiseSuppression.get()).toBe(true)
+    }
+
+    applyLiveNoiseSuppressionFromConfig(null)
+    expect($liveNoiseSuppression.get()).toBe(true)
   })
 })

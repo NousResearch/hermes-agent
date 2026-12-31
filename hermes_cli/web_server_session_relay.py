@@ -115,17 +115,43 @@ class TicketProfileMismatch(RuntimeError):
     """A profile-bound ticket was presented for a different ``?profile=`` target."""
 
 
-def ticket_subject(identity: dict | None) -> str | None:
-    """The principal the ticket names, by ``_mutate_via_gateway_owner``'s rule: a sign-in that is the
-    machine owner lets the same-user socket mint natively (None); anyone else is named."""
+def rbac_gating_active(home: Path) -> bool:
+    """Whether the gateway serving ``home`` runs with an active ``toolset_rbac`` block (Req 21d).
+
+    Gating on binds a signed-in loopback tab to its own login subject; without the block the relay
+    keeps today's peer ticket (Req 2/I4). A config that cannot be read counts as active, so a
+    failing read never downgrades a guarded tab to a peer ticket.
+    """
+    try:
+        from gateway.toolset_access import load_policy_from_config
+        from hermes_cli.config_effective import load_user_config_effective
+        return load_policy_from_config(load_user_config_effective(home / "config.yaml", backup=False)) is not None
+    except Exception:  # health: allow BLE001 -- fail closed: an unreadable policy keeps gating on
+        _log.warning("toolset_rbac policy unavailable while binding the loopback ticket subject", exc_info=True)
+        return True
+
+
+def ticket_subject(identity: dict | None, *, bind_login: bool = False) -> str | None:
+    """The subject the relayed ticket names, and whether a login may be claimed (Req 21d).
+
+    A native grant (provider ``local``) keeps its own peer subject (``uid:``/``sid:``/``local:``);
+    this host's own OS identity stays ``None`` so the same-user socket mints the peer ticket
+    natively, exactly as today. A signed-in tab is bound to its canonical login subject
+    ``auth:v1:[provider,issuer,user]`` only while a ``toolset_rbac`` block is active
+    (``bind_login``): the login is never mapped through a principal label or the host owner, and
+    the dial carries the gateway's own forward token for it. Without gating the tab claims no
+    subject at all and keeps its peer ticket (Req 2/I4).
+    """
     if not identity or not identity.get("user_id"):
         return None
-    from gateway.owner_identity import host_owner_subject, principal_subject
-    # A native grant carries the subject the owner minted (``_session_mutation_context``'s native leg);
-    # a sign-in maps through ``principal_subject``.
-    subject = (str(identity["user_id"]) if identity.get("provider") == "local"
-               else principal_subject({key: identity.get(key) for key in ("user_id", "provider", "issuer")}))
-    return None if subject == host_owner_subject() else subject
+    if identity.get("provider") == "local":
+        from gateway.owner_identity import host_owner_subject
+        subject = str(identity["user_id"])
+        return None if subject == host_owner_subject() else subject
+    if bind_login and signed_in(identity):
+        from gateway.session_identity import authenticated_subject
+        return authenticated_subject(identity)
+    return None
 
 
 #: Set around the one dial ``relay`` makes for a client signed in to this dashboard: the ticket minted
@@ -300,13 +326,38 @@ def _local_owner(found) -> bool:
     return found.state == "absent" and str(found.reason_code or "").startswith("attach_only_")
 
 
+def _dial_ticket(home: Path, endpoint, subject: str | None, *, dashboard_login: bool,
+                 browser_base: str = "") -> str:
+    """Mint the host-scoped ticket for one dial; a login subject rides with the gateway's signature.
+
+    A structured login subject is claimed only together with a forward token the gateway signed
+    for exactly it (``_forward_token`` -> ``subject_token``, Req 21a/d). When that token cannot be
+    obtained the dial claims no subject at all and falls back to the peer ticket instead of a
+    forwarded subject without binding; under an active policy owner-only surfaces then deny with
+    one WARN (never an owner fallback). Peer and native-grant subjects never ask for a token.
+    """
+    from gateway.runtime_bootstrap import DASHBOARD_LOGIN
+    from gateway.session_identity import parse_authenticated_subject
+    from hermes_cli.gateway_client import _forward_token, _session_ticket
+    via = {"via": DASHBOARD_LOGIN} if dashboard_login else {}
+    base = {"browser_base": browser_base} if browser_base else {}
+    if subject and parse_authenticated_subject(subject) is not None:
+        try:
+            token = _forward_token(home, endpoint, subject)
+        except (OSError, ValueError) as exc:  # DiscoveryError/GatewayClientError are ValueErrors
+            _log.info("session relay: forward token unavailable (%s); dialing a peer ticket", type(exc).__name__)
+            return _session_ticket(home, endpoint, scope="host", **via, **base)
+        return _session_ticket(home, endpoint, scope="host", subject=subject, subject_token=token,
+                               **via, **base)
+    return _session_ticket(home, endpoint, scope="host", subject=subject, **via, **base)
+
+
 async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     """Ensure (only discover when ``start`` is False), mint a host-scoped ticket for ``subject`` and open
     the gateway's ``/api/ws``."""
     from websockets.asyncio.client import connect
 
-    from gateway.runtime_bootstrap import DASHBOARD_LOGIN
-    from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, _session_ticket, gateway_ws_target
+    from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, gateway_ws_target
     from hermes_cli.gateway_runtime import attachable, gateway_profile_home
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES
 
@@ -315,10 +366,8 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
         raise GatewayUnavailable(f"gateway_{found.state}:{found.reason_code or 'not_ready'}", found.detail,
                                  local=_local_owner(found))
     try:
-        ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(home), found.endpoint,
-                                         scope="host", subject=subject,
-                                         browser_base=_BROWSER_BASE.get(),
-                                         **({"via": DASHBOARD_LOGIN} if _LOGIN_DIAL.get() else {}))
+        ticket = await asyncio.to_thread(_dial_ticket, gateway_profile_home(home), found.endpoint, subject,
+                                         dashboard_login=_LOGIN_DIAL.get(), browser_base=_BROWSER_BASE.get())
     except (OSError, ValueError) as exc:  # DiscoveryError/GatewayClientError are ValueErrors
         raise GatewayUnavailable("ticket_unavailable", type(exc).__name__) from exc
     url, protocols = gateway_ws_target(found.endpoint, ticket)
@@ -585,7 +634,8 @@ class SessionRelay:
             self.homes.add(home)
             login, base = _LOGIN_DIAL.set(signed_in(identity)), _BROWSER_BASE.set(_browser_base_of(ws))
             try:
-                dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity))
+                bind = await asyncio.to_thread(rbac_gating_active, home)
+                dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity, bind_login=bind))
             finally:
                 _LOGIN_DIAL.reset(login)
                 _BROWSER_BASE.reset(base)

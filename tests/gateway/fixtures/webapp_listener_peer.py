@@ -87,7 +87,7 @@ async def sockets_across_sign_out(runner, client, origin, ask):
     authority = runner.session_authority
     runner.session_ticket_store = TicketStore("webapp-listener", frozenset({authority.profile_id}))
     native_ticket = runner.session_ticket_store.mint(
-        profile_id=authority.profile_id, subject="fixture-same-user", purpose="interactive")
+        profile_id=authority.profile_id, subject="uid:fixture-same-user", purpose="interactive")
     async with connect(f"{sockets}/api/ws?native_dial=browser", origin=origin,
                        subprotocols=chat_protocols(await ticket("gateway"))) as chat, \
             connect(f"{sockets}/api/host-terminal?ticket={await ticket('host-terminal')}", origin=origin) as terminal, \

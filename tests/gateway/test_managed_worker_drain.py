@@ -58,7 +58,7 @@ async def test_draining_ws_redeems_only_worker_ticket(tmp_path, monkeypatch, pur
     from hermes_cli import web_server as web
     from hermes_cli import web_server_chat
     tickets = TicketStore('owner', [str(tmp_path)])
-    ticket = tickets.mint(profile_id=str(tmp_path), subject='human', purpose=purpose)
+    ticket = tickets.mint(profile_id=str(tmp_path), subject='uid:human', purpose=purpose)
     authority = SimpleNamespace(persistence=SimpleNamespace(scope=profile_scope(home=tmp_path)), profile_id=str(tmp_path), runner=None)
     runner = SimpleNamespace(_draining=True, session_runtime_descriptor={'state': state},
                              session_authority=authority, session_ticket_store=tickets)

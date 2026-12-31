@@ -6,6 +6,7 @@ issuer. A browser Origin (including an empty one) always disqualifies this path.
 """
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 HEADER = 'x-hermes-gateway-ticket'
+
+_log = logging.getLogger(__name__)
 
 
 def native_profile_scope(request):
@@ -181,6 +184,35 @@ def _check_registry_scope(request, profile_id, launch_home):
         raise PermissionError('profile_scope_mismatch')
 
 
+def _admit_grant_subject(grant):
+    """Gate the subject of a redeemed loopback grant (Req 21d): the bound login subject, else as today.
+
+    A structured login claim (``auth:v1:[provider,issuer,user]``) is accepted only from a MAC- and
+    forward-bound ticket - ``TicketStore.redeem`` recomputed the ticket MAC over
+    ``instance|profile|subject|purpose|expiry`` and the mint refused that login subject without
+    the gateway's own forward token, so such a grant carries that binding (``mac``, ``expiry``,
+    ``instance_id``). A login claim without it, or a malformed one, is refused with exactly one
+    WARN and the caller answers 401. Every other grant (``local:``/``uid:``/``sid:`` peer labels
+    and the Desktop's own opaque subject label) stays valid as before.
+    """
+    from gateway.session_identity import AUTH_SUBJECT_PREFIX, parse_authenticated_subject
+    subject = grant.get('subject') if isinstance(grant, dict) else None
+    if not (isinstance(subject, str) and subject.startswith(AUTH_SUBJECT_PREFIX)):
+        return subject
+    if parse_authenticated_subject(subject) is None:
+        _log.warning('toolset_rbac deny: native grant with a malformed login subject (surface=tui subject=-)')
+        raise PermissionError('malformed native login subject')
+    if not (grant.get('mac') and isinstance(grant.get('expiry'), int)
+            and not isinstance(grant.get('expiry'), bool) and grant.get('instance_id')):
+        _log.warning('toolset_rbac deny: native grant with a login subject lacks its ticket binding '
+                     '(surface=tui subject=-)')
+        raise PermissionError('unbound native login grant')
+    from gateway.toolset_access import ticket_access_subject
+    if ticket_access_subject(grant) is None:
+        raise PermissionError('native login grant subject refused')
+    return subject
+
+
 def _redeem_http_ticket(store, ticket, request):
     from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
     try:
@@ -198,6 +230,7 @@ def _redeem_http_ticket(store, ticket, request):
     # The issuer's own purpose -> capability table, not a second copy of it.
     if grant['capabilities'] != _PURPOSE_CAPABILITIES[grant['purpose']]:
         raise PermissionError('invalid native grant')
+    _admit_grant_subject(grant)
     return grant
 
 
@@ -256,8 +289,10 @@ def redeem_native_ws(conn):
     from gateway.session_authorities import authority_for_profile_id
     try:
         grant = store.redeem(tickets[0], profile_id=None, purpose='native-http')
-        if (grant['capabilities'] != frozenset({'http:owner'})
-                or authority_for_profile_id(runner, grant['profile_id']) is None):
+        if grant['capabilities'] != frozenset({'http:owner'}):
+            return None
+        _admit_grant_subject(grant)
+        if authority_for_profile_id(runner, grant['profile_id']) is None:
             return None
         for value in conn.query_params.getlist('profile'):
             _own_profile(value, grant['profile_id'])
@@ -285,6 +320,7 @@ def redeem_audio_ws(ws):
     from gateway.session_authorities import authority_for_profile_id
     try:
         grant = store.redeem(ticket, profile_id=None, purpose='interactive')
+        _admit_grant_subject(grant)
         if authority_for_profile_id(runner, grant['profile_id']) is None:
             return None
         for value in ws.query_params.getlist('profile'):

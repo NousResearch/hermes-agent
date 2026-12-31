@@ -505,6 +505,9 @@ class GatewayControlServer:
             elif verb == "session-ticket":
                 response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION,
                             "result": self._session_ticket(request, peer_subject)}
+            elif verb == "forward-token":
+                response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION,
+                            "result": self._forward_token(request, peer_subject)}
             elif handler is None:
                 response: dict[str, Any] = {"ok": False, "error": f"unknown verb: {verb!r}",
                                             "protocol": CONTROL_PROTOCOL_VERSION, "supported_verbs": sorted(self._handlers)}
@@ -551,8 +554,8 @@ class GatewayControlServer:
             raise PermissionError("invalid bootstrap envelope")
         params = request.get("params")
         if (not isinstance(params, dict) or not {"profile_id", "instance_id", "purpose"} <= set(params)
-                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait", "via",
-                                  "browser_base"}
+                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "subject_token",
+                                  "restart_wait", "via", "browser_base"}
                 or params.get("restart_wait", "refuse") != "refuse"
                 or params.get("via", DASHBOARD_LOGIN) != DASHBOARD_LOGIN):
             raise PermissionError("invalid bootstrap parameters")
@@ -564,18 +567,56 @@ class GatewayControlServer:
         # it never admits a less-verified caller. Only a structured login subject is nameable
         # (``authenticated_subject``'s ``auth:v1:[provider, issuer, user]`` form); a bare label
         # like ``admin`` could collide with another stored owner representation, so it fails closed.
+        # A forwarded login subject additionally needs this gateway's own forward token over exactly
+        # (profile, subject, purpose): the peer's word alone never mints a login ticket (Req 21a/d).
         subject = params.get("subject", peer_subject)
         if not isinstance(subject, str) or not subject or len(subject) > 256:
+            logger.warning("session-ticket refused: invalid bootstrap subject")
             raise PermissionError("invalid bootstrap subject")
         if subject is not peer_subject and not _structured_login_subject(subject):
+            logger.warning("session-ticket refused: forwarded subject is not a login subject")
             raise PermissionError("invalid bootstrap subject")
+        forwarded = subject != peer_subject
+        subject_token = params.get("subject_token") if forwarded else None
+        if forwarded and not self.ticket_store.verify_forward(
+                subject_token, profile_id=params["profile_id"], subject=subject, purpose=params["purpose"]):
+            logger.warning("session-ticket refused: forwarded subject requires a gateway signature")
+            raise PermissionError("forwarded subject requires signature")
         ticket = self.ticket_store.mint(profile_id=params["profile_id"], subject=subject,
                                        purpose=params["purpose"], scope=params.get("scope", "profile"),
                                        refuse_restart_wait="restart_wait" in params, via=params.get("via"),
-                                       browser_base=params.get("browser_base", ""))
+                                       browser_base=params.get("browser_base", ""),
+                                       forward_token=subject_token)
         return {"ticket": ticket, "expires_in_seconds": 30,
                 "instance_id": self.ticket_store.instance_id,
                 "profile_id": params["profile_id"], "runtime_protocol": 1}
+
+    def _forward_token(self, request: dict, peer_subject: Optional[str]) -> dict:
+        """Sign a forward token for a structured dashboard-login subject (Req 21a).
+
+        The private envelope matches ``session-ticket``: a same-user peer only, protocol 1, no
+        extra envelope keys. The token is bound to exactly this instance, profile, subject and
+        purpose and lives at most 30 s; the caller then spends it on a ``session-ticket`` mint."""
+        from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
+        if not peer_subject or self.ticket_store is None:
+            raise PermissionError("authenticated runtime bootstrap unavailable")
+        if set(request) - {"protocol", "verb", "id", "params"} or request.get("protocol") != 1:
+            raise PermissionError("invalid bootstrap envelope")
+        params = request.get("params")
+        if not isinstance(params, dict) or set(params) != {"profile_id", "instance_id", "purpose", "subject"}:
+            raise PermissionError("invalid bootstrap parameters")
+        if params["instance_id"] != self.ticket_store.instance_id:
+            raise PermissionError("stale runtime instance")
+        if params["profile_id"] not in self.ticket_store.profile_ids:
+            raise PermissionError("bootstrap binding rejected")
+        if params["purpose"] not in _PURPOSE_CAPABILITIES:
+            raise PermissionError("bootstrap binding rejected")
+        subject = params["subject"]
+        if not isinstance(subject, str) or not subject or len(subject) > 256 or not _structured_login_subject(subject):
+            raise PermissionError("invalid bootstrap subject")
+        token = self.ticket_store.sign_forward(subject, profile_id=params["profile_id"], purpose=params["purpose"])
+        return {"token": token, "expires_in_seconds": self.ticket_store.TTL_SECONDS,
+                "instance_id": self.ticket_store.instance_id, "profile_id": params["profile_id"]}
 
     def _posix_peer_subject(self, writer) -> Optional[str]:
         # The legacy diagnostic channel may operate without bootstrap-safe metadata.

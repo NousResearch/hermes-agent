@@ -331,19 +331,21 @@ _BINDING_REJECTED = "PermissionError: bootstrap binding rejected"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
-                    refuse_restart_wait=False, via=None, browser_base="") -> str:
+                    refuse_restart_wait=False, via=None, browser_base="", subject_token=None) -> str:
     from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_runtime_discovery import DiscoveryError, _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
     home = control_home_for(home, endpoint)
     # ``subject`` names the principal a same-user caller acts for (the standalone dashboard's
-    # authenticated user) instead of the socket UID; the owner's peer gate stays the boundary.
+    # authenticated user) instead of the socket UID; a structured login subject needs the gateway's
+    # own ``subject_token`` (``_forward_token``) or the socket refuses it (Req 21a/d).
     # ``restart_wait``: the owner refuses the socket at admission if a restart wait has opened by then.
     # ``via``: how the caller came by this dial (the dashboard relaying a signed-in client's chat).
     # ``browser_base``: where that client's browser reaches the dashboard, for a sign-in that returns there.
     newer = {**({"restart_wait": "refuse"} if refuse_restart_wait else {}), **({"via": via} if via else {})}
     params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "purpose": purpose,
-              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer,
+              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}),
+              **({"subject_token": subject_token} if subject_token else {}), **newer,
               **({"browser_base": browser_base} if browser_base else {})}
 
     def ask() -> bytes:
@@ -374,6 +376,27 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
     }.items()) or not isinstance(grant.get("ticket"), str) or not grant["ticket"]:
         raise GatewayClientError("Gateway bootstrap identity changed; retry launch")
     return grant["ticket"]
+
+
+def _forward_token(home: Path, endpoint, subject, purpose="interactive") -> str:
+    """Ask the owner's control socket to sign a forward token for a dashboard-login ``subject``.
+
+    The token is the gateway's own proof that the named ``auth:v1`` subject may be minted as a
+    ticket for ``endpoint``'s profile and ``purpose``; it lives at most 30 seconds and is spent on
+    the ``session-ticket`` dial (``subject_token``). Same private control path as ``_session_ticket``."""
+    from hermes_cli.gateway_runtime import control_home_for
+    from hermes_cli.gateway_runtime_discovery import _identify_response
+    home = control_home_for(home, endpoint)
+    params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id,
+              "purpose": purpose, "subject": subject}
+    request = json.dumps({"protocol": 1, "id": 1, "verb": "forward-token", "params": params}).encode() + b"\n"
+    answer = private_control_query(home, request)
+    reply = _identify_response(answer)
+    if (any(reply.get(k) != v for k, v in {"profile_id": endpoint.profile_id,
+                                           "instance_id": endpoint.instance_id}.items())
+            or not isinstance(reply.get("token"), str) or not reply["token"]):
+        raise GatewayClientError("Gateway forward token unavailable; retry launch")
+    return reply["token"]
 
 
 # A restart's after-turn wait admits clients so a human can answer a parked prompt (#139041). A machine

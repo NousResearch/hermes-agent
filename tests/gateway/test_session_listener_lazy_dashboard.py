@@ -46,7 +46,7 @@ _PROBE = textwrap.dedent("""
             url = handle.api_origin.replace("http:", "ws:") + "/api/ws"
             def protocols():
                 return ["hermes-gateway-v1", "hermes-gateway-ticket." + tickets.mint(
-                    profile_id=home, subject="human", purpose="interactive")]
+                    profile_id=home, subject="uid:human", purpose="interactive")]
             async with connect(url, subprotocols=protocols()) as ws:
                 out["native"] = json.loads(await ws.recv())
             # DNS-rebinding guard applies before the dashboard is loaded: a raw upgrade carrying a

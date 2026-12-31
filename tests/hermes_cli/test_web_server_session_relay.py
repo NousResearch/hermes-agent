@@ -416,6 +416,73 @@ def test_ticket_subject_follows_the_session_mutation_forward_rule(monkeypatch):
     assert relay_mod.ticket_subject({"user_id": "uid:2000", "provider": "local"}) == "uid:2000"
 
 
+def test_ticket_subject_binds_a_signed_in_tab_only_with_gating_and_never_to_the_host_owner(monkeypatch):
+    from gateway import owner_identity
+    monkeypatch.setattr(owner_identity, "host_owner_subject", lambda: "uid:1000")
+    tab = {"user_id": "alice", "provider": "basic", "issuer": "hermes"}
+    # Without an active toolset_rbac block the tab claims no subject: peer ticket as today (I4, Req 2).
+    assert relay_mod.ticket_subject(tab) is None
+    # Gating on: the canonical login subject, never the host owner or a principal label (Req 21d, I5).
+    bound = relay_mod.ticket_subject(tab, bind_login=True)
+    assert bound == 'auth:v1:["basic","hermes","alice"]'
+    assert bound != owner_identity.host_owner_subject()
+    # A native grant keeps its peer subject even under gating; the host's own identity stays None.
+    assert relay_mod.ticket_subject({"user_id": "uid:1000", "provider": "local"}, bind_login=True) is None
+    assert relay_mod.ticket_subject({"user_id": "uid:2000", "provider": "local"}, bind_login=True) == "uid:2000"
+    # The server's own embedded PTY child is not a signed-in tab.
+    assert relay_mod.ticket_subject({"user_id": "child", "provider": "server-internal"}, bind_login=True) is None
+
+
+def test_rbac_gating_follows_the_dialed_homes_config(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    assert relay_mod.rbac_gating_active(home) is False
+    (home / "config.yaml").write_text(
+        "toolset_rbac:\n  toolset_roles:\n    owner: ['*']\n  subjects:\n    tui:\n      'auth:v1:[\"basic\",\"hermes\",\"alice\"]': owner\n",
+        encoding="utf-8")
+    assert relay_mod.rbac_gating_active(home) is True
+    # A present but invalid block stays active (fail-closed, Req 3).
+    (home / "config.yaml").write_text("toolset_rbac: {}\n", encoding="utf-8")
+    assert relay_mod.rbac_gating_active(home) is True
+
+
+def test_the_loopback_dial_rides_a_login_subject_only_with_its_forward_token(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway_client
+
+    sent, tokens = [], []
+
+    def fake_token(home, endpoint, subject):
+        tokens.append((str(home), endpoint.profile_id, subject))
+        if subject.endswith('"bob"]'):
+            raise gateway_client.GatewayClientError("refused")
+        return "nonce.mac"
+
+    def fake_ticket(home, endpoint, **kwargs):
+        sent.append((str(home), endpoint.profile_id, dict(kwargs)))
+        return "ticket"
+
+    monkeypatch.setattr(gateway_client, "_forward_token", fake_token)
+    monkeypatch.setattr(gateway_client, "_session_ticket", fake_ticket)
+    endpoint = SimpleNamespace(profile_id="default")
+    login = 'auth:v1:["basic","hermes","alice"]'
+    assert relay_mod._dial_ticket(tmp_path, endpoint, login, dashboard_login=True) == "ticket"
+    assert tokens == [(str(tmp_path), "default", login)]
+    assert sent[-1][2] == {"scope": "host", "subject": login, "subject_token": "nonce.mac",
+                           "via": "dashboard-login"}
+    # Peer and native-grant dials never ask for a token (Req 21c).
+    relay_mod._dial_ticket(tmp_path, endpoint, None, dashboard_login=False)
+    relay_mod._dial_ticket(tmp_path, endpoint, "uid:2000", dashboard_login=False)
+    assert len(tokens) == 1
+    assert sent[-2][2] == {"scope": "host", "subject": None}
+    assert sent[-1][2] == {"scope": "host", "subject": "uid:2000"}
+    # No signature available: no subject claim at all, the peer ticket is dialed instead.
+    assert relay_mod._dial_ticket(tmp_path, endpoint, 'auth:v1:["basic","hermes","bob"]',
+                                  dashboard_login=True) == "ticket"
+    assert sent[-1][2] == {"scope": "host", "via": "dashboard-login"}
+
+
 class TestSwitch:
     @pytest.mark.real_sessions_mode
     def test_the_mode_ignores_case_and_surrounding_space(self, monkeypatch):

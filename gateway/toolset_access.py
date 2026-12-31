@@ -74,6 +74,7 @@ __all__ = [
     "subject_format",
     "subject_from_origin",
     "subject_from_record",
+    "ticket_access_subject",
     "validate_subject_id",
 ]
 
@@ -806,6 +807,43 @@ def dashboard_forward_actor(request: Any) -> str:
     """
     subject = actor_subject_from_request(request, "tui")
     return subject.subject_id if subject.verified else ""
+
+
+def _peer_label_subject(value: str) -> bool:
+    """``uid:<n>`` (POSIX) or ``sid:<sid>`` (Windows): a kernel-verified control-socket peer label."""
+    prefix, separator, rest = value.partition(":")
+    return bool(separator) and prefix in {"uid", "sid"} and _printable_token(rest)
+
+
+def ticket_access_subject(grant: Any) -> Optional[AccessSubject]:
+    """RBAC subject of a redeemed bootstrap-ticket grant (Req 21d); None means deny + one WARN.
+
+    A structured login subject is the gateway-proven dashboard login on surface ``tui``
+    (verified, provenance ``ticket``). A peer ticket keeps the local path: ``local:<os-subject>``
+    directly, or a ``uid:``/``sid:`` peer label (host-owner/principal forms included) through
+    :func:`peer_actor_subject` as before, with no WARN. Only a bare label, a non-string or a
+    malformed ``auth:v1`` is refused; principal/host-owner identities are never consulted (I5).
+    """
+    from gateway.session_identity import parse_authenticated_subject
+
+    subject = grant.get("subject") if isinstance(grant, Mapping) else None
+    if not isinstance(subject, str) or not subject or len(subject) > 256:
+        _warn_deny("ticket grant without subject", "ticket")
+        return None
+    if parse_authenticated_subject(subject) is not None or subject.startswith(AUTH_SUBJECT_PREFIX):
+        if validate_subject_id("tui", subject):
+            return AccessSubject("tui", subject, True, "ticket")
+        _warn_deny("ticket grant with malformed login subject", "tui", subject)
+        return None
+    if subject.startswith(LOCAL_SUBJECT_PREFIX):
+        if validate_subject_id("local", subject):
+            return AccessSubject("local", subject, True, "ticket")
+        _warn_deny("ticket grant with malformed local subject", "local", subject)
+        return None
+    if _peer_label_subject(subject):
+        return peer_actor_subject(subject)
+    _warn_deny("ticket grant with non-canonical subject", "ticket", subject)
+    return None
 
 
 def is_owner_refusal(error: Any) -> bool:

@@ -102,7 +102,7 @@ async def across_sign_out(runner, origin, ask):
     authority = runner.session_authority
     runner.session_ticket_store = TicketStore("webapp-gated", frozenset({authority.profile_id}))
     native_ticket = runner.session_ticket_store.mint(
-        profile_id=authority.profile_id, subject="fixture-same-user", purpose="interactive")
+        profile_id=authority.profile_id, subject="uid:fixture-same-user", purpose="interactive")
     async with httpx.AsyncClient(base_url=origin, timeout=20) as browser:
         report["before_sign_in"] = _refusal(await browser.get("/api/sessions"))
         report["sign_in_status"] = await sign_in(browser)

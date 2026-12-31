@@ -874,14 +874,13 @@ class GatewayInboundMixin(
             self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)  # picked up after start
             return pending_setup_busy_notice(self, _quick_key, source)
         if self._draining:
-            queue_during_drain = self._queue_during_drain_enabled(effective_busy_input_mode)
-            if queue_during_drain:
-                self._queue_or_replace_pending_event(_quick_key, event)
-            return (
-                t("gateway.busy.drain_queued", action=self._status_action_gerund())
-                if queue_during_drain
-                else t("gateway.busy.drain_rejected", action=self._status_action_gerund())
-            )
+            # A rejected turn is answered like any reply (it notifies); a queued one gets a passive ack.
+            drain_notice, queued = self._drain_outcome(_quick_key, event, effective_busy_input_mode)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            drain_adapter = self._delivery_adapter_for(source) if queued else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if drain_adapter is None:
+                return drain_notice
+            await self._send_busy_reply(event, drain_adapter, drain_notice, status=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return None
         if effective_busy_input_mode == "queue":
             logger.debug("PRIORITY queue follow-up for session %s", _quick_key)
             self._queue_or_replace_pending_event(_quick_key, event)

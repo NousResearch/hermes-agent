@@ -88,7 +88,9 @@ When a worker needs a gateway connection for a new run, it retries a transient c
 up to twice, after 2 and 5 seconds. This includes a session-ticket reply that times out or is cut
 short. If all three attempts fail, the worker reports that the gateway did not answer and the job
 was not started. These retries never rerun a pre-run script, resend `cron.submit`, or override a
-gateway refusal. Changing model providers does not help with a gateway connection failure.
+gateway refusal. If you cancel during a connection retry, the worker skips the monitor and pre-run
+script and does not submit the job. Changing model providers does not help with a gateway connection
+failure.
 
 Agent-backed runs retain their fire identity until output and a durable delivery handoff are recorded.
 The scheduler reconciles unfinished receipts on each tick, including after an owner restart. A known

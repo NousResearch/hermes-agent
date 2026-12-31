@@ -1,14 +1,19 @@
 """A firer's gateway attach that fails before anything is sent is retried; nothing after it is."""
 import asyncio
 import json
+import threading
 from contextlib import asynccontextmanager
 
 import pytest
+from websockets.asyncio import client
 from websockets.asyncio.server import serve
 
-from cron import scheduler_authority
+import utils
+from cron import cancellation, executions, jobs, scheduler, scheduler_authority
 from cron.scheduler_authority import CronExecutionUnknown, run_canonical_job
+from gateway import session_cron
 from hermes_cli import gateway_client
+from tests.cron.test_cron_recovery import _owner
 
 
 @pytest.fixture(autouse=True)
@@ -163,15 +168,135 @@ def test_recovered_attach_can_still_suppress_a_fire(monkeypatch):
     assert not journal.exists() and not journal.with_suffix('.pregate').exists()
 
 
-def test_an_uncertain_fire_does_not_get_fresh_attach_retries(monkeypatch):
+@pytest.fixture
+def cron_authority(tmp_path, monkeypatch):
+    monkeypatch.delenv('INVOCATION_ID', raising=False)
+    authority, db = _owner(tmp_path, monkeypatch)  # real admission store, no model scheduling
+    with jobs.use_cron_store(tmp_path), db:
+        yield authority, db
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop_at', ['backoff', 'transport', 'reattach', 'cron.recover', 'recovered', 'cron.submit'])
+async def test_cancel_during_attach_retry(tmp_path, monkeypatch, cron_authority, stop_at):
+    """A final 'cancelled' can hide a monitor that ran and an admission cancelled too late."""
+    authority, db = cron_authority
+    script = tmp_path / 'scripts' / 'monitor.py'
+    script.parent.mkdir(exist_ok=True)
+    script.write_text('from pathlib import Path\nPath(__file__).with_suffix(".ran").touch()\nprint("change")\n')
+    job = jobs.create_job(prompt='report', monitor_script=script.name, schedule='every 1h', deliver='local')
+    recovered = stop_at == 'recovered'
+    if recovered:
+        job['execution_id'] = executions.create_execution(job['id'], source='test')['id']
+        await session_cron.operation(authority, 'submit', {
+            'job_id': job['id'], 'request_id': job['execution_id'], 'extra_prompt': None})
+    opens, calls = [], []
+    transport = threading.Event()
+    during_wait = stop_at in ('backoff', 'transport')
+    dial = client.connect
+
+    def cancel():
+        cancellation.request_cancel(job['execution_id'], reason='operator asked')
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        opens.append('open')
+        if len(opens) == 1:
+            if during_wait:
+                asyncio.get_running_loop().call_soon(transport.set if stop_at == 'transport' else cancel)
+            raise TimeoutError()
+        async with dial(*args, **kwargs) as ws:
+            if stop_at == 'reattach':
+                cancel()
+            yield ws
+
+    async def owner(ws):
+        async for raw in ws:
+            frame = json.loads(raw)
+            method = frame['method']
+            calls.append(method)
+            result = await session_cron.operation(authority, method.removeprefix('cron.'), frame['params'])
+            if stop_at == method or (recovered and method == 'cron.recover'):
+                cancel()
+            await ws.send(json.dumps({'id': frame['id'], 'result': result}))
+            if method == 'cron.status':  # a missed cancel must fail, not poll the parked queue forever
+                return
+
+    monkeypatch.setattr(client, 'connect', connect)
+    if during_wait:
+        monkeypatch.setattr(scheduler_authority, 'ATTACH_RETRY_DELAYS', (2.0,))
+    async with serve(owner, '127.0.0.1', 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setenv('HERMES_TUI_GATEWAY_URL', f'ws://127.0.0.1:{port}')
+        assert await asyncio.to_thread(scheduler.run_one_job, job, cancel_event=transport)
+
+    fire = job['execution_id']
+    if stop_at == 'transport':
+        assert transport.is_set()
+    else:
+        row = executions.get_execution(fire)
+        assert (row['status'], row['error']) == ('cancelled', 'operator asked')
+    journal = scheduler_authority.journal_path(job['id'], fire)
+    assert not journal.with_suffix('.pregate').exists()
+    admissions = db.admissions.match()
+    ran = script.with_suffix('.ran').exists()
+    if recovered or stop_at == 'cron.submit':  # cancellation belongs to the owner of this admission
+        assert len(admissions) == 1 and admissions[0].outcome == 'cancelled'
+        if recovered:
+            assert not ran and calls == ['cron.recover', 'cron.cancel', 'cron.status']
+        else:
+            assert ran and calls == ['cron.recover', 'cron.submit', 'cron.cancel', 'cron.status']
+    else:
+        assert (ran, len(admissions), journal.exists()) == (False, 0, False)
+        assert calls == (['cron.recover'] if stop_at == 'cron.recover' else [])
+        assert len(opens) == (1 if during_wait else 2)
+
+
+@pytest.mark.parametrize('stop_at', ['gate', 'journal'])
+def test_cancel_before_send_does_not_leave_a_pending_fire(monkeypatch, stop_at):
+    peer = Peer()
+    gateway(monkeypatch, [TimeoutError()], peer)
+    stop = threading.Event()
+    journal = scheduler_authority.journal_path('job', 'fire')
+    writes = []
+    write = utils.atomic_json_write
+
+    def save(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        if path == journal:
+            writes.append(path)
+            if stop_at == 'journal':
+                stop.set()
+
+    def gate():
+        if stop_at == 'gate':
+            stop.set()
+        return None, {}
+
+    monkeypatch.setattr(utils, 'atomic_json_write', save)
+    ok, _, _, error = run_canonical_job({'id': 'job'}, execution_id='fire', pregate=gate, cancel_event=stop)
+    assert stop.is_set() and peer.calls == ['cron.recover']
+    assert not ok and 'cancel' in error.lower()
+    assert writes == ([journal] if stop_at == 'journal' else [])
+    assert not journal.exists()
+
+
+@pytest.mark.parametrize('cancelled', [False, True])
+def test_an_uncertain_fire_does_not_get_fresh_attach_retries(monkeypatch, cancelled):
     peer = Peer(submit_error=TimeoutError())
     gateway(monkeypatch, [], peer)
     with pytest.raises(CronExecutionUnknown):
         run_canonical_job({'id': 'job'}, execution_id='fire')
+    journal = scheduler_authority.journal_path('job', 'fire')
+    pending = journal.read_bytes()
+    stop = threading.Event()
+    if cancelled:
+        stop.set()
     attaches = gateway(monkeypatch, [TimeoutError()], peer)
     with pytest.raises(CronExecutionUnknown):
-        run_canonical_job({'id': 'job'}, execution_id='fire')
+        run_canonical_job({'id': 'job'}, execution_id='fire', cancel_event=stop)
     assert len(attaches) == 1 and peer.calls == ['cron.submit']
+    assert journal.read_bytes() == pending
 
 
 def test_a_booked_fire_is_never_described_as_not_started(monkeypatch):

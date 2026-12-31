@@ -92,7 +92,9 @@ export function renameClosedTabs(rename: AgentRename): void {
   const to = backendScopeKey(rename.connectionId, rename.to)
 
   for (const [key, stack] of Object.entries(tileStacks)) {
-    tileStacks[key] = stack.map(entry => (entry.kind === 'tile' ? { ...entry, tile: renameTileOwner(entry.tile, rename) } : entry))
+    tileStacks[key] = stack.map(entry =>
+      entry.kind === 'tile' ? { ...entry, tile: renameTileOwner(entry.tile, rename) } : entry
+    )
   }
 
   if (tileStacks[from]) {

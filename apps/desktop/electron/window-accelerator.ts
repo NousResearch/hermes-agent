@@ -1,5 +1,12 @@
 export type WindowAcceleratorAction =
-  'close-tab' | 'reload' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'toggle-fullscreen' | 'swallow' | 'ignore'
+  | 'close-tab'
+  | 'reload'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'zoom-reset'
+  | 'toggle-fullscreen'
+  | 'swallow'
+  | 'ignore'
 
 /**
  * How long after the window gains focus a Close Tab / Reload keyDown is

@@ -862,8 +862,8 @@ def _resolve_task_host_cwd(config: dict[str, Any], task_id: Optional[str]) -> Op
     return _session_workspace_mount_source(task_id)
 
 
-# One-shot guard for the config-fallback bridge: after the first attempt
-# either TERMINAL_ENV is set or the import failed, so retrying is wasted work.
+# One-shot guard for the config-fallback bridge. TERMINAL_ENV still unset after an attempt means
+# config.yaml could not be parsed: each read tries again, so a file tool resolves paths under a repair.
 _terminal_config_bridge_attempted = False
 
 
@@ -901,7 +901,7 @@ def _ensure_terminal_env_bridged() -> None:
     if get_hermes_home_override() is not None:
         return
     global _terminal_config_bridge_attempted
-    if _terminal_config_bridge_attempted:
+    if _terminal_config_bridge_attempted and "TERMINAL_ENV" in os.environ:
         return
     _terminal_config_bridge_attempted = True
     # Never let a config problem take the terminal tool down.

@@ -3,14 +3,17 @@ file may have selected a sandbox, so terminal, file and code tools refuse instea
 
 import json
 import os
+from unittest.mock import MagicMock
 
 import pytest
 
+from hermes_cli import terminal_env
 from hermes_cli.config import apply_terminal_config_to_env, load_config
 from hermes_constants import get_hermes_home
+from terminal_backends.lifecycle import cleanup_all_environments
 from terminal_backends.terminal_scope import TerminalPolicyUnavailable, enforce_no_refusal
 from tools import terminal_tool
-from tools.builtin.files.tool import read_file_tool, search_tool, write_file_tool
+from tools.builtin.files.tool import patch_tool, read_file_tool, search_tool, write_file_tool
 from tools.code_execution_tool import execute_code
 
 BROKEN = "terminal:\n  backend: docker\n  docker_image: [unclosed\n"
@@ -19,10 +22,13 @@ BROKEN = "terminal:\n  backend: docker\n  docker_image: [unclosed\n"
 @pytest.fixture(autouse=True)
 def _fresh_process(monkeypatch):
     monkeypatch.setattr(terminal_tool, "_terminal_config_bridge_attempted", False)
+    monkeypatch.setattr(terminal_env, "_DEFERRED_LAUNCH_CWD", None, raising=False)
+    monkeypatch.setattr(terminal_env, "_SESSION_CWD_CLAIM", None)
     for name in [n for n in os.environ if n.startswith("TERMINAL_")]:
         monkeypatch.delenv(name)
     before = dict(os.environ)
     yield
+    cleanup_all_environments()
     for name in [n for n in os.environ if n.startswith("TERMINAL_") and n not in before]:
         del os.environ[name]
 
@@ -106,6 +112,74 @@ def test_a_repair_to_ssh_does_not_keep_the_launch_folder(monkeypatch):
         "terminal:\n  backend: ssh\n  ssh_host: example.test\n  ssh_user: me\n")
 
     assert (backend, config["cwd"]) == ("ssh", "~")
+
+
+@pytest.mark.parametrize("chosen", [False, True], ids=["launch-folder", "folder-the-session-chose"])
+@pytest.mark.parametrize("bridge", ["terminal", "reload"])
+def test_a_repair_to_local_runs_where_a_clean_launch_would(tmp_path, monkeypatch, chosen, bridge):
+    launch, inherited, picked = (tmp_path / name for name in ("launch", "inherited", "picked"))
+    for folder in (launch, inherited, picked):
+        folder.mkdir()
+    monkeypatch.setenv("TERMINAL_CWD", str(inherited))
+    monkeypatch.chdir(launch)
+    _write_config(BROKEN)
+    _launch_cli()
+    if chosen:
+        terminal_env.claim_session_cwd(str(picked))
+    assert "terminal policy unavailable" in terminal_tool.terminal_tool(command="pwd")
+    monkeypatch.chdir(tmp_path)
+
+    _write_config("terminal:\n  backend: local\n")
+    if bridge == "reload":
+        from hermes_cli.config import reload_env
+        reload_env()
+
+    expected = picked if chosen else launch
+    task = f"repair-{chosen}-{bridge}"
+    assert json.loads(terminal_tool.terminal_tool(command="pwd", task_id=task))["output"].strip() == str(expected)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda: write_file_tool("note.txt", "x", task_id="repaired-write"),
+    lambda: patch_tool(mode="replace", path="note.txt", old_string="a", new_string="b", task_id="repaired-write"),
+], ids=["write_file", "patch"])
+def test_the_first_relative_edit_after_a_repair_targets_the_sandbox(edit, tmp_path, monkeypatch):
+    from tools.builtin.files import tool as files_tool
+
+    monkeypatch.chdir(tmp_path)
+    _write_config(BROKEN)
+    terminal_tool.check_terminal_requirements()  # uses up the one-time config bridge
+    assert "terminal policy unavailable" in edit()
+    _write_config("terminal:\n  backend: docker\n  cwd: /workspace\n")
+    ops = MagicMock()
+    ops._probe_regular_file.return_value = (0, "missing")
+    monkeypatch.setattr(files_tool, "_get_file_ops", lambda task_id="default": ops)
+    edit()
+
+    written = [call.args[0] for call in (*ops.write_file.call_args_list, *ops.patch_replace.call_args_list)]
+    assert written == ["/workspace/note.txt"]
+
+
+def test_a_tui_turn_after_a_repair_to_ssh_uses_the_remote_folder(tmp_path, monkeypatch):
+    from tui_gateway import server
+
+    os.environ.pop("TERMINAL_ENV", None)  # the import bridged this test's still missing config.yaml
+    monkeypatch.setattr(server, "_hermes_home", get_hermes_home())
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    _write_config(BROKEN)
+    explicit, cwd, _remote = server._resolve_create_cwd({}, "tui", None)
+    session = {"session_key": "tui-repair", "cwd": cwd, "explicit_cwd": explicit, "profile_home": None, "source": "tui"}
+    try:
+        server._register_session_cwd(session)
+        assert terminal_tool.get_session_cwd("tui-repair") == str(tmp_path)
+        _write_config("terminal:\n  backend: ssh\n  cwd: /remote/project\n  ssh_host: example.test\n  ssh_user: me\n")
+        server._register_session_cwd(session)  # as at the start of every turn
+        plan = terminal_tool._plan_execution(
+            "pwd", task_id="tui-repair", timeout=None, background=False, _host_local=False)
+        assert (plan.env_type, plan.cwd) == ("ssh", "/remote/project")
+    finally:
+        terminal_tool.clear_task_env_overrides("tui-repair")
 
 
 def test_another_profiles_backend_never_enters_the_process_environment(tmp_path):

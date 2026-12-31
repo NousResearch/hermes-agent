@@ -122,6 +122,7 @@ def _mirror_config_to_env(config, user, file_has_terminal_config):
         TERMINAL_CWD_PLACEHOLDERS,
         apply_legacy_sudo_password,
         apply_terminal_env,
+        defer_launch_cwd,
         reapply_session_cwd_claim,
     )
 
@@ -155,7 +156,9 @@ def _mirror_config_to_env(config, user, file_has_terminal_config):
     # unless THIS process imported gateway.run (whose _HERMES_GATEWAY marker is inherited by child
     # shells, so `hermes chat` launched from a gateway terminal must still use its own cwd).
     if not _is_gateway:
-        # With a lost file TERMINAL_ENV stays unset, and a host folder must not outlive its repair to ssh.
+        # With a lost file TERMINAL_ENV stays unset: the launch folder waits for the repair, as ssh must not get it.
+        if "TERMINAL_ENV" not in os.environ:
+            defer_launch_cwd(os.getcwd())
         if resolved_backend == "local" and "TERMINAL_ENV" in os.environ:
             os.environ["TERMINAL_CWD"] = os.getcwd()
             reapply_session_cwd_claim(os.environ)  # a mid-session reload keeps the folder the session chose

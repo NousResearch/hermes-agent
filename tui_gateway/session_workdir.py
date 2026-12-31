@@ -512,6 +512,7 @@ def _register_session_cwd(session: dict | None) -> None:
     with contextlib.suppress(Exception):
         from tools.terminal_tool import _ensure_terminal_env_bridged, register_task_env_overrides
         from terminal_backends.config import _tenv, _tenv_bool
+        _ensure_terminal_env_bridged()  # before the cwd: a config.yaml repaired since the last turn may name ssh
         cwd, cwd_source = _terminal_task_cwd_with_source(session)
         # The cwd/override record is keyed by the ROUTED home (#123989). session.create is a plain
         # @method, so bind the session's own profile home here or the record lands under the raw key
@@ -526,7 +527,6 @@ def _register_session_cwd(session: dict | None) -> None:
                 stack.callback(hc.reset_hermes_home_override, hc.set_hermes_home_override(str(profile_home)))
                 stack.enter_context(install_and_reset_profile_terminal_scope(profile_home))
             overrides = {"cwd": cwd, "cwd_source": cwd_source}
-            _ensure_terminal_env_bridged()
             try:
                 unmounted_docker = _tenv("TERMINAL_ENV", "local") == "docker" and not _tenv_bool(
                     "TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "false")

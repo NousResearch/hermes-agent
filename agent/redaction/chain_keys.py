@@ -19,8 +19,9 @@ RPC_HOST_LITERALS = (
 # The path ends in front of the next link of a list or of Markdown. A ``,`` or ``;`` inside it (``/eth,bsc/<key>``)
 # has a plain word and one more separator after it.
 _PATH = r"/(?:[^\s?#'\"<>|\\`*,;()\[\]│┃║]|[,;](?=[\w=-]*[/?,;]))*+"
-# The query goes on over any delimiter up to the next link. The ``#`` of an escaped ``&`` starts no fragment.
-_QUERY = r"\?(?:(?!(?:https?|wss?)://)(?:&#(?:0*38|x0*26);|[^\s#'\"<>|`\[\]│┃║]))*+"
+# The query goes on over any delimiter up to the next link, also one without a scheme (``,//host/``).
+# The ``#`` of an escaped ``&`` starts no fragment.
+_QUERY = r"\?(?:(?!(?:https?|wss?)://|(?<=[,;(])//)(?:&#(?:0*38|x0*26);|[^\s#'\"<>|`\[\]│┃║]))*+"
 _RPC_URL_RE = re.compile(
     r"((?:https?|wss?)://(?!(?:www|docs|dashboard|app|blog|support|status|console)\.)(?:[a-z0-9-]{1,63}\.){0,6}"
     rf"(?:{'|'.join(map(re.escape, RPC_HOST_LITERALS))})(?::\d+)?)"
@@ -28,12 +29,14 @@ _RPC_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _SLUG_WORD = r"(?:[A-Z]?[a-z]+[0-9]{0,4}|[A-Z]+[0-9]{0,2}|[0-9]{1,4})"
+_MIXED_WORD = r"(?:[A-Za-z]+[0-9]{0,4}|[0-9]{1,4})"
 # A UUID, a hex run, one long run of letters and digits, or mixed case with digits. The page slugs
-# (``Web3-App-Guide-2026``) and lower-case names of these sites are none of them.
+# (``Web3-App-Guide-2026``) and lower-case names of these sites are none of them; from four words on, a word may
+# mix its case (``Web3-SDKs-for-2026``).
 _KEY_SEGMENT_RE = re.compile(
     r"(?!0x)((?i:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})|[0-9A-Fa-f]{32,}"
     r"|(?=[a-z]*[0-9])(?=[0-9]*[a-z])[a-z0-9]{24,}|(?=[A-Z]*[0-9])(?=[0-9]*[A-Z])[A-Z0-9]{24,}"
-    rf"|(?!{_SLUG_WORD}(?:[-_]{_SLUG_WORD})+(?![A-Za-z0-9_-]))"
+    rf"|(?!(?:{_SLUG_WORD}(?:[-_]{_SLUG_WORD})+|{_MIXED_WORD}(?:[-_]{_MIXED_WORD}){{3,}})(?![A-Za-z0-9_-]))"
     r"(?=[A-Za-z_-]*[0-9])(?=[a-z0-9_-]*[A-Z])(?=[A-Z0-9_-]*[a-z])[A-Za-z0-9_-]{16,})(?![A-Za-z0-9_-])")
 _PUBLIC_ID_AFTER = frozenset({"tx", "address", "block"})
 _PUBLIC_BELOW = frozenset({"ipfs", "ipns"})  # a content id, then the names of public files

@@ -42,7 +42,8 @@ def test_the_key_of_an_rpc_url_is_masked(url, key, around):
 
 
 @pytest.mark.parametrize("key", [
-    "AbCdEfGhIjKlMnOpQr123", "3xK9mP2qR7vW1zA4cE6gH8", "V1StGXR8_Z5jdHi6B-myT", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+    "AbCdEfGhIjKlMnOpQr123", "3xK9mP2qR7vW1zA4cE6gH8", "V1StGXR8_Z5jdHi6B-myT", "qWeRtYuIoP-aSdFgHjK12",
+    "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
     "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6", UUID.upper(),
 ])
 def test_other_forms_of_a_path_key_are_masked(key):
@@ -83,7 +84,10 @@ def test_a_separator_before_the_key_does_not_hide_it(url):
     f"https://ipfs.infura.io/ipfs/{CID}",
     f"https://ipfs.infura.io/ipfs/{CID}/AnnualFinancialReport2025.pdf",
     f"https://ipfs.infura.io/ipns/{CID}/reports/AnnualReport2025.pdf",
-    "https://alchemy.com/overviews/Web3-App-Guide-For-2026",
+    "https://alchemy.com/overviews/Getting-Started-2026",
+    "https://alchemy.com/overviews/Web3-SDKs-for-2026",
+    "https://alchemy.com/overviews/How-to-Build-a-dApp-in-2026",
+    "https://lb.drpc.org/ogrpc?network=eth,//example.org/items?key=publiccatalogitem2026",
     f"https://lb.drpc.org/ogrpc?network=ethereum#&dkey={HEX}",
     f"https://rpc.ankr.com/eth,{HEX}9e2d7a1f",
     "https://rpc.ankr.com/eth",

@@ -262,6 +262,14 @@ function backOnEscape(event: React.KeyboardEvent<HTMLElement>, goBack: () => boo
   }
 }
 
+function previewTargetKind({ dataUrl, kind, previewKind, renderMode, transient }: PreviewTarget) {
+  return {
+    isRemoteHtmlTarget: kind === 'file' && previewKind === 'html' && Boolean(dataUrl || transient),
+    // Artifacts have no URL to load — they render from the registry, never in a webview.
+    isWebPreview: kind !== 'artifact' && (kind === 'url' || (previewKind === 'html' && renderMode !== 'source'))
+  }
+}
+
 /** The live surface a web preview mounts: Electron's `<webview>`, or a plain
  *  iframe when Desktop is served to a browser, which has no webview tag.
  *  Remote HTML renders from its data URL instead, so it gets neither. */
@@ -586,13 +594,7 @@ export function PreviewPane({
 
   const renderMode = target.renderMode
 
-  // Artifacts have no URL to load — they render from the registry, never in a
-  // webview.
-  const isWebPreview =
-    target.kind !== 'artifact' && (target.kind === 'url' || (target.previewKind === 'html' && renderMode !== 'source'))
-
-  const isRemoteHtmlTarget =
-    target.kind === 'file' && target.previewKind === 'html' && Boolean(target.dataUrl || target.transient)
+  const { isRemoteHtmlTarget, isWebPreview } = previewTargetKind(target)
 
   const { followUblockGuest, ublockToolbarProps } = usePreviewUblock(
     { failedToLoad: copy.failedToLoad, isWebPreview, setLoadError, setLoading, webviewRef }

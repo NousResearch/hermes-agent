@@ -114,7 +114,9 @@ def resolve_sidecar_dir(source_dir: Optional[Path] = None) -> Path:
         for name in _MIRROR_FILES:
             src, dst = source / name, mirror / name
             if src.exists() and (not dst.exists() or not filecmp.cmp(str(src), str(dst), shallow=False)):
-                shutil.copy2(str(src), str(dst))
+                # Not copy2: a lockfile dated by its copy is newer than the last install, which
+                # is what makes _lock_newer_than_install reinstall after an update.
+                shutil.copy(str(src), str(dst))
         return mirror
     except OSError as exc:
         logger.warning(

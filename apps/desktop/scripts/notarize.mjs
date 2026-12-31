@@ -4,6 +4,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { setTimeout } from 'node:timers/promises'
 import { CANARY_TAG_RE } from '../../../scripts/msix-shared.mjs'
+import { setContentDates } from './content-dates.mjs'
 
 export function runCommand(command, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -384,6 +385,7 @@ export default async function notarize(context, {
   if (!fs.existsSync(appPath)) {
     throw new Error(`Cannot notarize missing app bundle: ${appPath}`)
   }
+  setContentDates(appPath)
 
   const resolved = resolveNotaryAuth(env)
   if (!resolved) {

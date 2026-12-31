@@ -385,6 +385,7 @@ def test_spaced_value_keeps_the_next_quoted_argument_in_context():
     # the assignment after it is an argument and its value is masked.
     f"env -S echo API_KEY= {V} >> sample.env",
     f"env --split-string echo API_KEY= {V} >> sample.env",
+    f"env --split-string=echo API_KEY= {V} >> sample.env",
     f"env -S '-u OLD_VAR echo' API_KEY= {V} >> sample.env",
 ])
 def test_assignment_argument_keeps_the_plain_text_mask(command):
@@ -414,6 +415,8 @@ def test_wrapper_or_separator_keeps_the_program_visible(prefix):
     # the split string owns the words after it: either way the option value stays an option value.
     "env -- sudo -u root DB_PASSWORD= rm -rf build",
     "env -S sudo --user root DB_PASSWORD= rm -rf build",
+    # ``--split-string=…`` carries its argument in the same word, which holds an ``=`` of its own.
+    "env --split-string=sudo --user root DB_PASSWORD= rm -rf build",
 ])
 def test_an_env_split_string_is_read_as_env_options(command):
     assert redact_approval_display(command, force=True, is_command=True) == command

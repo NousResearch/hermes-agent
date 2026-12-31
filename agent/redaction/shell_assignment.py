@@ -164,12 +164,13 @@ def _mark_data_arguments(text: str, mask: list[str]) -> None:
             elif not at_start:
                 if eq > start:
                     mask[eq] = "argument"
+            elif wrapper == "env" and not options_end and word.startswith(_ENV_SPLIT_INLINE):
+                # ``--split-string=…`` carries its argument in the same word, which has an ``=`` of its own
+                wrapper, at_start, skip_value, options_end = _env_arg(
+                    word[len(_ENV_SPLIT_INLINE):], at_start, skip_value, options_end)
             elif eq < 0:  # the program word, or the wrapper and the words it takes before it
                 if wrapper == "env" and not options_end and word in _ENV_SPLIT:
                     split_arg = True
-                elif wrapper == "env" and not options_end and word.startswith(_ENV_SPLIT_INLINE):
-                    wrapper, at_start, skip_value, options_end = _env_arg(
-                        word[len(_ENV_SPLIT_INLINE):], at_start, skip_value, options_end)
                 else:
                     wrapper, at_start, skip_value, options_end = _prefix_step(
                         word, wrapper, at_start, skip_value, options_end)

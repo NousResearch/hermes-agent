@@ -29,7 +29,7 @@ in its snapshot, and exposing a `browser_dialog` tool for explicit responses.
 
 **Browserbase quirk.** Browserbase's CDP proxy uses Playwright internally and
 auto-dismisses native dialogs within ~10ms, so `Page.handleJavaScriptDialog`
-can't keep up. The supervisor injects a bridge script via
+can't keep up. On Browserbase only, the supervisor injects a bridge script via
 `Page.addScriptToEvaluateOnNewDocument` that overrides
 `window.alert`/`confirm`/`prompt` with a synchronous XHR to a magic host
 (`hermes-dialog-bridge.invalid`). `Fetch.enable` intercepts those XHRs before
@@ -40,6 +40,9 @@ supervisor captures, and `respond_to_dialog` fulfills via
 From the page's perspective, `prompt()` still returns the agent-supplied
 string. From the agent's perspective, it's the same `browser_dialog(action=...)`
 API either way.
+
+On every other backend the page's dialogs stay native, so `page_info()` inside
+`browser_exec` reports an open one too.
 
 The Camofox catalog plugin (`hermes plugins install camofox`) drives a REST-only
 browser with no CDP surface, so the supervisor does not apply to it.

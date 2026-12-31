@@ -58,8 +58,9 @@ class FileMeasure:
             line = line[: line.rindex(comment)]
         return " ".join(line.split())
 
-    def add_hit(self, rule: str, scope: str, line_no: int) -> None:
-        hit = Hit(rule, scope, self.code_line(line_no))
+    def add_hit(self, rule: str, scope: str, line_no: int, text: str | None = None) -> None:
+        """``text`` replaces the line's code as the identity, for a finding about a comment."""
+        hit = Hit(rule, scope, self.code_line(line_no) if text is None else text)
         self.hits[hit] += 1
         self.hit_lines.setdefault(hit, []).append(line_no)
 

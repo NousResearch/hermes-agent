@@ -13,9 +13,17 @@ from pathlib import Path
 
 from hermes_agent.compat.paths import original_path
 from scripts.code_health import py_rules, py_structure
-from scripts.code_health.config import RULES, RULES_BY_ID, in_scope, rule_applies, rule_applies_after_a_move
+from scripts.code_health.config import (
+    REDUNDANT_WAIVER,
+    RULES,
+    RULES_BY_ID,
+    in_scope,
+    rule_applies,
+    rule_applies_after_a_move,
+)
 from scripts.code_health.gitio import read_file
 from scripts.code_health.model import FileMeasure, Unit
+from scripts.code_health.report import waived_rules
 from scripts.code_health.ruff_runner import run_ruff
 from scripts.code_health.ts_measure import measure_ts
 
@@ -107,6 +115,21 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
     return "".join("".join(row) for row in rows).splitlines()
 
 
+def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
+    """(line, rule) of each one-rule allow comment whose rule judges this file and has no hit in it.
+
+    Narrow on purpose, because a tool may fix these unattended. Editing the comment cannot change
+    the program, and with no hit in the file no finding loses its waiver. Left alone: a rule that hits
+    elsewhere in the file (the comment may only be misplaced), a rule out of scope here, a comment naming
+    several rules, a size metric, and HX002, whose verdict depends on the base revision's names.
+    """
+    hit_rules = {hit.rule for hit in fm.hits}
+    named = ((line, waived_rules(comment)[0]) for line, comment in fm.comments.items())
+    return [(line, rules[0]) for line, rules in named
+            if len(rules) == 1 and rules[0] in RULES_BY_ID and rules[0] not in hit_rules and rules[0] != "HX002"
+            and applies(RULES_BY_ID[rules[0]], fm.path)]
+
+
 class Measurer:
     def __init__(self, repo: Path, ruff: list[str], known_env: set[str],
                  first_party: frozenset[str]) -> None:
@@ -178,6 +201,9 @@ class Measurer:
                 for row in sorted(set(checker(rules_tree, self.ctx))):
                     fm.add_hit(rule_id, scopes.scope(row), row)
         self._regex(fm, scopes, text, tree, applies)
+        if fm.error is None:  # without ruff's hits every ruff waiver would look redundant
+            for row, rule_id in redundant_waivers(fm, applies):
+                fm.add_hit(REDUNDANT_WAIVER, scopes.scope(row), row, f"{rule_id} {fm.comments[row]}")
 
     def _regex(self, fm: FileMeasure, scopes, text: str, tree: ast.Module, applies) -> None:
         code_lines: list[str] | None = None

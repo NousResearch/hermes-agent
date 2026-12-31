@@ -47,6 +47,13 @@ desktop-rig *args:
 check *args:
     scripts/hermes-python scripts/check "$@"
 
+# List every Python code-health finding in the tree, or with `--base SHA` what your changes add
+# (`just quality --json` for tools)
+[group('check')]
+[positional-arguments]
+quality *args:
+    scripts/hermes-python scripts/quality_ratchet.py "$@"
+
 # Desktop redesign design tokens: list findings, or regenerate DESIGN.md tables / the ratchet
 # (`just design-tokens --write-docs`, `just design-tokens --list`)
 [group('check')]

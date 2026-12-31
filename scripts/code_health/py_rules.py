@@ -908,6 +908,25 @@ def legacy_profile_setter(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
             yield node.lineno
 
 
+_LEAVES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+
+
+def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    """The first statement after a return/raise/break/continue in the same block. A `yield` there is
+    the idiom that makes the function a generator, so that block passes."""
+    for node in ast.walk(tree):
+        for name in ("body", "orelse", "finalbody"):
+            block = getattr(node, name, None)
+            if not isinstance(block, list):  # a lambda's or conditional expression's single node
+                continue
+            leaves = next((i for i, stmt in enumerate(block[:-1]) if isinstance(stmt, _LEAVES)), None)
+            if leaves is None:
+                continue
+            dead = block[leaves + 1:]
+            if not any(isinstance(n, (ast.Yield, ast.YieldFrom)) for stmt in dead for n in ast.walk(stmt)):
+                yield dead[0].lineno
+
+
 CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX001": hardcoded_home,
     "HX002": new_env_var,
@@ -927,4 +946,5 @@ CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX016": legacy_profile_setter,
     "HX017": user_content_in_log,
     "HX018": product_reach,
+    "HX025": unreachable_statement,
 }

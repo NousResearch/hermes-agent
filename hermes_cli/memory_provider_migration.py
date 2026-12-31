@@ -180,9 +180,13 @@ def provider_present(name: str, home: Path) -> bool:
 
 
 def catalog_source(name: str) -> Optional[str]:
-    """The catalog entry that ships provider *name*, or None when the catalog has no such plugin."""
-    from hermes_cli.plugin_catalog import get_live_catalog_entry
-    entry = get_live_catalog_entry(name)
+    """The catalog entry that ships provider *name*, or None when the catalog has no such plugin.
+
+    Startup recovery only needs this catalog lookup: it decides whether a provider that
+    left core has a plugin to migrate to. Use the cached/in-tree catalog so a slow
+    network cannot turn per-profile migration into a chain of live downloads (#164039)."""
+    from hermes_cli.plugin_catalog import get_catalog_entry
+    entry = get_catalog_entry(name)
     return entry.name if entry is not None else None
 
 

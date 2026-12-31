@@ -1,5 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $apiRequestScope } from '@/api/client'
 
 const requestGatewayForAgent = vi.fn()
 
@@ -17,6 +19,7 @@ import { MailView } from './index'
 describe('MailView', () => {
   beforeEach(() => {
     requestGatewayForAgent.mockReset()
+    $apiRequestScope.set({ connectionId: null, profile: 'default' })
   })
 
   it('renders the permanent handle claim card when no inbox is claimed and submits claim', async () => {
@@ -139,5 +142,46 @@ describe('MailView', () => {
       expect(screen.queryByText('Stale Sent Thread')).toBeNull()
       expect(screen.getByText('Newest Inbox Thread')).toBeTruthy()
     })
+  })
+
+  it('preserves unsent compose drafts per account across profile switches while isolating mailbox data', async () => {
+    requestGatewayForAgent.mockImplementation(
+      (_conn: unknown, profile: string, method: string) => {
+        if (method === 'hermes_mail.status') {
+          return Promise.resolve({
+            available: true,
+            view: {
+              defaultDomain: 'agentmail.to',
+              inboxes: [{ address: `${profile}@agentmail.to`, inboxId: `${profile}@agentmail.to`, outboundMode: 'draft_first' }]
+            }
+          })
+        }
+        return Promise.resolve({ available: true, view: { threads: { items: [] } } })
+      }
+    )
+
+    render(<MailView />)
+    expect(await screen.findByText('default@agentmail.to')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compose & Schedule' }))
+    fireEvent.change(await screen.findByLabelText('To (comma-separated)'), { target: { value: 'friend@example.com' } })
+    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Important draft' } })
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Do not lose these words' } })
+
+    act(() => {
+      $apiRequestScope.set({ connectionId: null, profile: 'work' })
+    })
+    expect(await screen.findByText('work@agentmail.to')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Compose & Schedule' }))
+    expect((await screen.findByLabelText<HTMLInputElement>('To (comma-separated)')).value).toBe('')
+
+    act(() => {
+      $apiRequestScope.set({ connectionId: null, profile: 'default' })
+    })
+    expect(await screen.findByText('default@agentmail.to')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Compose & Schedule' }))
+    expect((await screen.findByLabelText<HTMLInputElement>('To (comma-separated)')).value).toBe('friend@example.com')
+    expect(screen.getByLabelText<HTMLInputElement>('Subject').value).toBe('Important draft')
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe('Do not lose these words')
   })
 })

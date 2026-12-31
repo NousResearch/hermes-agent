@@ -164,7 +164,7 @@ describe('ModelEditSubmenu reports edits without performing them', () => {
 
     fireEvent.click(screen.getByRole('switch'))
 
-    expect(onSelectModel).toHaveBeenCalledWith('m1-fast')
+    expect(onSelectModel).toHaveBeenCalledWith('m1-fast', true)
   })
 
   // #173934: these routes refuse a speed setting, so the chat only ever gets the other model id.
@@ -185,7 +185,7 @@ describe('ModelEditSubmenu reports edits without performing them', () => {
 
     await act(async () => fireEvent.click(screen.getByRole('switch')))
 
-    expect(onSelectModel).toHaveBeenCalledWith(row.on ? 'm1' : 'm1-fast')
+    expect(onSelectModel).toHaveBeenCalledWith(row.on ? 'm1' : 'm1-fast', true)
     expect(onSetOptions.mock.calls).toEqual(row.remembered)
   })
 })

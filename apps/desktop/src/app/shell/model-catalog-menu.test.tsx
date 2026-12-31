@@ -1248,7 +1248,7 @@ describe('large-context (-900k) siblings', () => {
 
     fireEvent.click(toggle)
 
-    expect(select).toHaveBeenCalledWith('gpt-6-sol-900k', 'openai-codex')
+    expect(select).toHaveBeenCalledWith('gpt-6-sol-900k', 'openai-codex', undefined, undefined)
   })
 
   it('shows X selected with the toggle on while the session runs X-900k, and toggles back', async () => {
@@ -1263,7 +1263,7 @@ describe('large-context (-900k) siblings', () => {
 
     fireEvent.click(toggle)
 
-    expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex')
+    expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex', undefined, undefined)
   })
 
   it("offers the active sibling's own declared effort levels, not the base model's", async () => {

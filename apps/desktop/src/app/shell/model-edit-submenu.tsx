@@ -145,7 +145,7 @@ interface ModelEditSubmenuProps {
   /** This row's model id. */
   model: string
   /** Switch to a specific model id (used to swap base ⇄ -fast variant). */
-  onSelectModel: (model: string) => Promise<boolean | void> | void
+  onSelectModel: (model: string, awaitOutcome?: boolean) => Promise<boolean | void> | void
   /** Report an option change. This submenu is PURE: it never writes to a
    *  session, a preset store, or the gateway itself — the owning surface's
    *  controller decides what an edit means. That's what lets the same submenu
@@ -210,9 +210,10 @@ export function ModelOptionsContent({
   const setFast = async (enabled: boolean) => {
     if (fastControl.kind === 'variant') {
       // Fast is a separate model id, so the swap IS the setting: these routes refuse a speed
-      // setting (`fast_unavailable`). An inactive row only remembers the choice; a refused swap
-      // remembers nothing.
-      if (isActive && (await onSelectModel(enabled ? fastControl.fastId : fastControl.baseId)) === false) {
+      // setting (`fast_unavailable`). An inactive row only remembers the choice; a swap that was
+      // declined, failed or replaced remembers nothing. The answer can come from a dialog after this
+      // menu closed.
+      if (isActive && (await onSelectModel(enabled ? fastControl.fastId : fastControl.baseId, true)) === false) {
         return
       }
 

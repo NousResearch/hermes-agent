@@ -81,7 +81,7 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
         )}
         isActive
         model={model}
-        onSelectModel={nextModel => controller.select(nextModel, provider)}
+        onSelectModel={(nextModel, awaitOutcome) => controller.select(nextModel, provider, undefined, awaitOutcome)}
         onSetOptions={(patch, rememberOnly) =>
           // Remembered on the base id, where the model menu's one row per family reads it.
           controller.setOptions(

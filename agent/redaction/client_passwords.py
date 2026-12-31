@@ -17,11 +17,24 @@ _GAP = (rf"(?:,[ \t]*+{_BREAK}(?=[ \t]*+\\*[\"'])|(?<=[\"'],){_BREAK}"
         r"|[ \t\"',]|\\\r?\n|\\{3,}+n|\\++[\"'])++")
 _CHAR = r"[^\s\"',;|&<>()`\\]"
 _CMD_SUB = r"(?:\$\([^()\n]{1,300}+\)|`[^`\n]{1,300}+`)"
-_QUOTED = r"\\*+(?:\"(?![\s,]|-p)[^\"]{0,300}+\"|'(?![\s,]|-p)[^']{0,300}+')"  # ``-uroot "-p…"``: the flag, not a value
+
+
+def _quoted(name: str, *, lines: bool = False, blank: bool = False) -> str:
+    """A quoted value up to the quote that is escaped as often as the first one; ``name`` is a free group name. ``lines``:
+    it may hold line breaks (SQL). ``blank``: it may start with a blank. Never the flag itself (``-uroot "-p…"``)."""
+    first = r"(?![,;]|-p)" if blank else r"(?![\s,]|-p)"
+    stop = "" if lines else r"(?!\n)"
+    # In JSON, a line break has fewer backslashes than the text ``\n`` of ``--lines-terminated-by="\n"``.
+    json_stop = "" if lines else rf"(?!(?!(?P={name})\\)\\++n)"
+    return (rf"(?:(?P<{name}>\\*+)\"{first}(?:{stop}{json_stop}(?:[^\"\\]|(?:(?P={name})\\){{2}}|(?!(?P={name})\")\\++\"?)){{0,3000}}+(?P={name})\""
+            rf"|\\*+'{first}(?:{stop}(?:[^']|'\\++'')){{0,3000}}+')")  # ``'a'\''b'``
+
+
 _ARG = rf"(?:{_CMD_SUB}|{_CHAR})++"
 _FLAG = r"-(?!p)(?:(?!\$\()[^\s\"',;|&<>()`\\])*+"
-_OPTION = (rf"(?:{_FLAG}(?:{_CMD_SUB}|{_QUOTED})?+"  # ``-uroot``, ``--user="a b"``, ``--host=$(hostname)``
-           rf"(?:[ \t]++(?:{_QUOTED}|{_CMD_SUB})|{_GAP}(?!-|\d*[<>]){_ARG})?+"  # ``-u root``, ``-h $(cat host)``
+_OPTION = (rf"(?:(?:-\w*[ew]|--(?:execute|where|init-command))=?(?:[ \t]++{_quoted('sql', lines=True, blank=True)}|{_quoted('sql_glued', lines=True)})"
+           rf"|{_FLAG}(?:{_CMD_SUB}|{_quoted('glued')})?+"  # ``-uroot``, ``--user="a b"``, ``--host=$(hostname)``
+           rf"(?:[ \t]++(?:{_quoted('value', blank=True)}|{_CMD_SUB})|{_GAP}(?!-|\d*[<>]){_ARG})?+"  # ``-u root``, ``-h $(cat host)``
            rf"|(?:\d*|&)[<>]{{1,2}}&?[ \t]*+{_CHAR}++){_GAP}")  # ``2>/dev/null`` between options
 # ``-user``, ``-uid`` and ``-used`` are options of ``find``
 _LOGIN = r"(?:-(?!u(?:ser|id|sed)\b)[uhPS]|--(?:user|host|port|socket))"
@@ -34,9 +47,9 @@ _MYSQL_RE = re.compile(  # ``journalctl -u mysql`` names a unit
     r"(?:mysql(?:dump|admin|check|import|show|slap|_upgrade)?|mariadb(?:-(?:dump|admin|check|import|show|slap|upgrade))?)"
     rf"(?:\.exe)?{_GAP}(?:(?!-){_CHAR}++{_GAP}(?={_LOGIN}))?+(?P<options>(?:{_OPTION}){{0,60}}+)(?P<flag>-p)(?=\S)"
 )
+_SSHPASS_OPTIONS = rf"(?:(?:-v|-P(?:[ \t]*+(?:{_quoted('prompt', lines=True, blank=True)}|{_ARG})|{_GAP}{_ARG})){_GAP}){{0,9}}+"
 _SSHPASS_RE = re.compile(
-    rf"(?:(?<![\w.-])|(?<=\\[nrt]))sshpass(?P<item>\\*[\"'])?{_GAP}(?:-v{_GAP})*+"
-    rf"(?:-P[ \t]*+(?:{_QUOTED}|{_ARG}){_GAP})?+(?P<flag>-p)"
+    rf"(?:(?<![\w.-])|(?<=\\[nrt]))sshpass(?P<item>\\*[\"'])?{_GAP}{_SSHPASS_OPTIONS}(?P<flag>-p)"
     # The next item of an argument list, when it is a string: ``["sshpass", "-p", password]`` holds no password.
     rf"(?(item)\\*[\"']\s*,(?:\s|\\++[nr])*+(?=\\*[\"'])|(?:[ \t]|\\\r?\n)*+)(?=\S)"
 )
@@ -45,7 +58,7 @@ _LOGIN_RE = re.compile(rf"(?:^|[\s\"',]){_LOGIN}(?:=?\\*[\"']?[^\s\"',\\=]|{_GAP
 # ``docker run mysql -p3306:3306``, ``nmap -p3306,33060``, ``kubectl logs mysql -p=true``
 _PORT_RE = re.compile(r"=(?:true|false)|\d{1,5}(?:[,-]\d{1,5})*"
                       r"|(?:[\d.]+:|\[[\da-f:]+\]:)?\d+(?:-\d+)?:\d+(?:-\d+)?(?:/(?:tcp|udp))?")
-_RUNS_RE = re.compile(rf"(?:{_GAP}|\s|\\++)++(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|autossh|git)\b")
+_RUNS_RE = re.compile(rf"(?:{_GAP}|\s|\\++)++{_SSHPASS_OPTIONS}(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|autossh|git)\b")
 _WORDS = frozenset(("to", "with", "and", "or", "for", "in", "before", "when", "option", "flag"))  # "Use sshpass -p with ssh"
 # A variable, a template field, ``-p[password]`` in a manual, or prose without blanks (``-p，然后``, also as JSON escapes).
 _NO_PASSWORD_RE = re.compile(r"\\*[$<{%`]|#\{|\[.*\][,.;:]*$|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
@@ -61,11 +74,13 @@ class _Quotes:
     def __init__(self, text: str) -> None:
         self.text, self.pos = text, 0
         self.open: list[tuple[tuple[str, int], int]] = []  # the quote, and where it ends
+        self.left: set[tuple[str, int]] = set()  # open at the end of an earlier line
 
     def advance(self, pos: int) -> None:
         for m in _QUOTE_RE.finditer(self.text, self.pos, pos):
             quote, tokens = _quote(m), [token for token, _ in self.open]
             if quote is None:
+                self.left.update(tokens)
                 self.open.clear()
             elif quote in tokens:
                 if not _in_word(m):
@@ -98,7 +113,9 @@ class _Quotes:
             # A string can also begin on an earlier line. Then the quotes of this kind after it on the line pair up, or
             # the value is code between two ends of the string (``-p'" . $pw . "'``, ``-p'"$pw"'``).
             later = sum(n for _, n in self._same(quote, outer, start, start + 1000))
-            if closes or later % 2 == 0 or re.fullmatch(r"\\*([\"'])\1*\s*[$.+,%&|{].*\1", self.text[start:end]):
+            left = quote in self.left or (self.text[start] in "+." and self.text[end - 1] == self.text[start])
+            if (closes or later == 0 or (left and later % 2 == 0)
+                    or re.fullmatch(r"\\*([\"'])\1*\s*[$.+,%&|{].*\1", self.text[start:end])):
                 return None
         return start, end, quoted
 
@@ -109,7 +126,11 @@ class _Quotes:
             token = _quote(m)
             if token is None or token in outer:
                 return
-            if token == quote:
+            if quote and token[0] == quote[0] == "'" and token[1] > quote[1]:
+                # The shell knows no escape between apostrophes: the quote ends here, and the word goes on or ends too.
+                word = _PLAIN_RE.match(self.text, m.end())
+                yield word.end() if word else m.end() - (1 << quote[1]), 1
+            elif token == quote:
                 yield m.end() - (1 << token[1]), int(not _in_word(m))
 
 

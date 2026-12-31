@@ -168,6 +168,58 @@ def test_other_line_breaks_quotes_and_an_earlier_call_do_not_hide_a_password(tex
         assert S not in out, out
 
 
+@pytest.mark.parametrize("command", [
+    "mysql -u root -p'Abc9\\' app", "mysql -u root '-pAbc9\\' app", "sshpass -p 'Abc9\\' ssh host", "mysql -u root -p'Abc9\\'x7",
+    "mysql -u root -p'Abc9\\\\' app",
+])
+def test_the_commands_after_a_password_that_ends_in_a_backslash_stay_visible(command):
+    rest = "; rm -rf data; echo 'done'"
+    for out in _surfaces(command + rest):
+        assert "Abc9" not in out and "x7" not in out and out.endswith(rest), out
+    out = redact_sensitive_text(json.dumps({"command": command + rest}), force=True)
+    assert "Abc9" not in out and json.loads(out)["command"].endswith(rest)
+
+
+@pytest.mark.parametrize("text", [
+    f"sshpass -p {S} -v ssh host",
+    f"sshpass -p '{S}' -P prompt ssh host",
+    f"sshpass -P prompt -v -p {S} ssh host",
+    f'["sshpass", "-p", "{S}", "-v", "ssh", "host"]',
+    f'["sshpass", "-P", "prompt", "-p", "{S}", "ssh", "host"]',
+    f'mysql -u root -e "SELECT \\"a\\" FROM t" -p{S} db',
+    f'mysql -u root -e "C:\\\\" -p"{S}" db',
+    f'mysql -u root -e " show tables" -p{S} db',
+    f'mysql -u root -e "SELECT {"a, " * 400}b FROM t" -p{S} db',
+    f"mysql -u root -e 'SELECT '\\''a'\\'' FROM t' -p{S} db",
+    f'mysql -u root -Bse "SELECT 1\nFROM t" -p{S} db',
+    f'mysql -u root --execute="SELECT 1\nFROM t" -p{S} db',
+    f'mysql -u root -e "\n  SELECT 1\n" -p{S} db',
+    f'sshpass -P "Pass\\"phrase" -p {S} ssh host',
+    f"mysql -u root -p'){S}' db # the users' db",
+    f"mysql -u root -p'){S}' db # I'd check",
+    f"sshpass -p '!Pass {S}' ssh host \"ls /home/users' dir\"",
+    f"mysql -u root -p\"){S}\" db # see \"notes",
+    f"mysql -u root -p\"){S}\" db --comment=\"don't fail\"",
+    f"systemctl start mysql; mysql -u root -p{S} db",
+    f"journalctl -u mysql\nmysql -u root -p{S} db",
+    f"After systemctl restart, run mysql -u root -p{S} db",
+    f"After systemctl run mysql -u root -p{S} db",
+    f"Look at journalctl -xe, then mysql -u root -p{S} db",
+    f'["systemctl restart mysql", "mysql -u root -p{S} db"]',
+    f'["systemctl show mysql", "mysql -u root -p{S} db"]',
+    f"if x; then\n    journalctl -u mysql -n 50\n    mysql -u root -p{S} db\nfi",
+    f"mysqlimport --lines-terminated-by='\\n' -u root -p{S} db x.csv",
+    f'mysqldump -u root --lines-terminated-by="\\r\\n" -p{S} db',
+    f'mysql --ssl-ca="C:\\certs\\new\\ca.pem" -u root -p{S} db',
+    f'mysqldump -u root --where="id > 5\n AND x = 1" -p{S} db t',
+])
+def test_other_options_and_stray_quotes_do_not_hide_a_password(text):
+    for _ in range(3):  # as it is, inside JSON, and JSON inside JSON
+        for out in _surfaces(text):
+            assert S not in out, out
+        text = json.dumps({"arguments": text})
+
+
 def test_an_unfinished_quote_ends_with_its_line_or_string():
     out = redact_sensitive_text(f"mysql -u root -p'{S}\necho 'done'", force=True)
     assert S not in out and out.endswith("\necho 'done'")
@@ -351,7 +403,8 @@ def test_prose_inside_json_inside_json_stays():
 def test_a_line_full_of_client_names_is_scanned_in_linear_time():
     start = time.perf_counter()
     for unit in ("mysql ", "mysql -u a ", '"mysql -p", ', "'sshpass -p ' ", "sshpass -v ", "mysql -p'a ", "mysql -p'a\\n", "\\n",
-                 "mysql -u a -p',a ", 'mysql -u a "-pa ', "mysql -h $(a ", "mysql -u a <", "mysql,-u,a,-p$,", "'sshpass -p ', "):
+                 "mysql -u a -p',a ", 'mysql -u a "-pa ', "mysql -h $(a ", "mysql -u a <", "mysql,-u,a,-p$,", "'sshpass -p ', ",
+                 'mysql -u a -e "\\\\"', "mysql -e '\\''", "sshpass -p a -v ", "mysql -u a -p'b\\' "):
         redact_sensitive_text("mysql -p'" + unit * 10_000 + "-p x", force=True)
     redact_sensitive_text(f"sshpass -p{S} " + "\\" * 100_000, force=True)
     redact_sensitive_text("mysql -u root -p" + "\\" * 100_000 + "n", force=True)

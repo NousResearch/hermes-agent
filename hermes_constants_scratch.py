@@ -453,6 +453,108 @@ def prune_idle_entries(
                 handler.close()
 
 
+def _live_unix_socket_paths(scratch_root: Path, real_root: str) -> set[str]:
+    """Resolved paths of live AF_UNIX sockets under *scratch_root* from Linux ``/proc/net/unix``."""
+    raw_root = os.path.normpath(os.path.abspath(str(scratch_root)))
+    prefixes = {raw_root, real_root}
+    paths: set[str] = set()
+    try:
+        with open("/proc/net/unix", encoding="utf-8", errors="replace") as fh:
+            next(fh, None)  # header
+            for line in fh:
+                parts = line.split(None, 7)
+                if len(parts) < 8:
+                    continue
+                raw = parts[7].strip()
+                if not raw.startswith("/"):
+                    continue
+                norm = os.path.normpath(raw)
+                # Filter by string prefix before realpath() so unrelated sockets on the host
+                # are never stat'd (avoids touching other homes or stalled mounts).
+                if not any(_under(norm, prefix) for prefix in prefixes):
+                    continue
+                resolved = os.path.realpath(norm)
+                if _under(resolved, real_root):
+                    paths.add(resolved)
+    except OSError:
+        return set()
+    return paths
+
+
+def _live_desktop_earliest_start_time() -> float | None:
+    """Earliest wall-clock ``create_time()`` among live same-user Hermes Desktop Electron processes."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    earliest: float | None = None
+    for proc in psutil.process_iter(["pid", "exe", "cmdline"]):
+        try:
+            if uid is not None and proc.uids().real != uid:
+                continue
+            if proc.status() == psutil.STATUS_ZOMBIE:
+                continue
+            info = proc.info
+            exe = info.get("exe") or ""
+            cmdline = info.get("cmdline") or []
+            # Skip helper subprocesses (--type=zygote/gpu-process/renderer/utility/broker).
+            if any(arg.startswith("--type=") for arg in cmdline[1:]):
+                continue
+            base = os.path.basename(exe)
+            if base in ("Hermes", "hermes") and ("desktop" in exe or any("app.asar" in a for a in cmdline)):
+                ct = proc.create_time()
+                earliest = ct if earliest is None else min(earliest, ct)
+        except (psutil.Error, OSError):
+            continue
+    return earliest
+
+
+def _has_tray_status_icon(entry: Path) -> bool:
+    if not entry.name.startswith("org.chromium.Chromium.") or entry.is_symlink() or not entry.is_dir():
+        return False
+    try:
+        with os.scandir(entry) as it:
+            return any(child.name.startswith("status_icon_") and child.name.endswith(".png") for child in it)
+    except OSError:
+        return False
+
+
+def _spare_live_chromium_runtime_entries(
+    scratch_root: Path, doomed: list[Path], audit: logging.Logger = logger,
+) -> None:
+    """Drop active Electron/Chromium runtime dirs from *doomed* in place.
+
+    On Linux, Electron binds ``$TMPDIR/scoped_dirXXXXXX/SingletonSocket`` and exports tray icons
+    from ``$TMPDIR/org.chromium.Chromium.XXXXXX/status_icon_0.png``. Neither is written to again
+    after startup, so after 24h idle pruning would delete them out from under a running Desktop —
+    breaking single-instance window restoration and the StatusNotifierItem tray icon.
+    """
+    if not doomed:
+        return
+    root = os.path.realpath(str(scratch_root))
+    live_sockets = _live_unix_socket_paths(scratch_root, root)
+    if live_sockets:
+        for entry in list(doomed):
+            resolved = os.path.realpath(str(entry))
+            if any(_under(sock, resolved) for sock in live_sockets):
+                doomed.remove(entry)
+                audit.info("scratch prune: kept %r — live Unix socket active inside", os.fspath(entry))
+
+    tray_candidates = [entry for entry in doomed if _has_tray_status_icon(entry)]
+    if tray_candidates:
+        earliest_desktop = _live_desktop_earliest_start_time()
+        if earliest_desktop is not None:
+            for entry in tray_candidates:
+                try:
+                    mtime = os.lstat(entry).st_mtime
+                except OSError:
+                    continue
+                if mtime >= earliest_desktop - 60.0:
+                    doomed.remove(entry)
+                    audit.info("scratch prune: kept %r — live Desktop tray icon directory", os.fspath(entry))
+
+
 def _prune_idle_entries(
     root: Path, max_idle_hours: float, skip_names: frozenset[str], audit: logging.Logger,
 ) -> int:
@@ -482,6 +584,7 @@ def _prune_idle_entries(
         audit.info("scratch prune: process check failed (%s: %r), nothing deleted this pass",
                    type(exc).__name__, str(exc))
         return 0
+    _spare_live_chromium_runtime_entries(root, doomed, audit)
     if not doomed:
         return 0
     repos: set[str] = set()

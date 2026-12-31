@@ -1578,11 +1578,16 @@ def _desktop_launch_env(args: argparse.Namespace) -> tuple[dict, list[str]]:
     from hermes_cli.bundled_app import desktop_app_env
     env = desktop_app_env(with_hermes_node_path())
     tmpdir = env.get("TMPDIR", "")
-    if sys.platform == "linux" and len(os.fsencode(tmpdir)) > _ELECTRON_TMPDIR_MAX_BYTES:
-        # A longer TMPDIR hangs requestSingleInstanceLock(). Only Chromium's socket dir moves:
-        # Electron main hands the real TMPDIR back to the backend and its other children.
+    scratch_dir = env.get("HERMES_SCRATCH_DIR", "")
+    is_hermes_scratch = bool(tmpdir and scratch_dir and tmpdir == scratch_dir)
+    if sys.platform == "linux" and (len(os.fsencode(tmpdir)) > _ELECTRON_TMPDIR_MAX_BYTES or is_hermes_scratch):
+        # A longer TMPDIR hangs requestSingleInstanceLock(), and pointing Electron's own
+        # ProcessSingleton socket at Hermes's 24h-pruned scratch dir lets hourly scratch prune
+        # delete SingletonSocket out from under a long-running Desktop. Only Chromium's socket
+        # dir moves to the OS temp root: Electron main hands the real TMPDIR back to the backend
+        # and its other children.
         env[_DESKTOP_TMPDIR_ENV] = tmpdir
-        env["TMPDIR"] = socket_safe_tmpdir()
+        env["TMPDIR"] = "/tmp" if is_hermes_scratch and os.path.isdir("/tmp") else socket_safe_tmpdir()  # no-tmp: ok — OS temp root keeps Electron SingletonSocket out of 24h-pruned scratch
     _prefer_wsl_d3d12(env)
     for attr, key in (
         ("fake_boot", "HERMES_DESKTOP_BOOT_FAKE"), ("ignore_existing", "HERMES_DESKTOP_IGNORE_EXISTING")):

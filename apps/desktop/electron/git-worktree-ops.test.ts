@@ -100,8 +100,13 @@ test('addWorktree: a non-Git folder with files is left alone until the user agre
 test('addWorktree: a missing folder or a repo git refuses keeps its real error, never the init question', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-owner-'))
   execFileSync('git', ['init', '-q'], { cwd: dir })
+  // A linked checkout whose main repository was moved away.
+  const orphan = path.join(dir, 'orphan')
+  fs.mkdirSync(orphan)
+  fs.writeFileSync(path.join(orphan, '.git'), `gitdir: ${path.join(dir, 'moved')}/.git/worktrees/orphan\n`)
 
   try {
+    await assert.rejects(addWorktree(orphan, { name: 'wt' }, 'git'), /not a git repository: .*worktrees/)
     await assert.rejects(addWorktree(path.join(dir, 'deleted'), { name: 'wt' }, 'git'), /ENOENT/)
     // Git's own switch for "this repository belongs to somebody else"; a machine
     // config that trusts every folder (safe.directory=*) would turn it off.

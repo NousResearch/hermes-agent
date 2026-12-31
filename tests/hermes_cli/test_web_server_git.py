@@ -471,6 +471,12 @@ def test_worktree_create_keeps_gits_real_error_instead_of_asking_to_init(client,
     missing = client.post("/api/git/worktree/create", json={"path": str(tmp_path / "deleted"), "name": "wt"})
     assert missing.status_code != 409
 
+    orphan = tmp_path / "orphan"  # a linked checkout whose main repository was moved away
+    orphan.mkdir()
+    (orphan / ".git").write_text(f"gitdir: {tmp_path}/moved/.git/worktrees/orphan\n", encoding="utf-8")
+    broken = client.post("/api/git/worktree/create", json={"path": str(orphan), "name": "wt"})
+    assert broken.status_code == 400 and "not a git repository: " in broken.json()["detail"]
+
     repo = tmp_path / "someone-elses"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True, stdin=subprocess.DEVNULL)

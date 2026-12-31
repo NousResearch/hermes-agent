@@ -862,15 +862,13 @@ plugins/platforms/                  # plugin-packaged adapters (one dir each)
 ├── matrix/adapter.py       # Matrix via mautrix (optional E2EE)
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # Email via IMAP/SMTP
-├── sms/adapter.py          # SMS via Twilio
-├── line/adapter.py         # LINE Messaging API
+├── line/adapter.py         # LINE Messaging API (canonical scoped-lock example)
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal via signal-cli HTTP daemon (SSE + JSON-RPC)
-├── irc/adapter.py          # IRC (canonical scoped-lock example)
 ├── bluebubbles/adapter.py  # Apple iMessage via BlueBubbles macOS server
-└── …                       # google_chat, ntfy, photon, raft, simplex, a2a, …
-                            # (feishu, weixin, qqbot, homeassistant, dingtalk,
-                            #  wecom, yuanbao ship as catalog plugins)
+└── …                       # google_chat, ntfy, photon, a2a, …
+                            # (feishu, sms, irc, weixin, qqbot, homeassistant, dingtalk, simplex,
+                            #  wecom, yuanbao, raft ship as catalog plugins)
 
 gateway/platforms/                  # core base + HTTP ingress adapters
 ├── base.py              # BasePlatformAdapter — shared logic for all platforms

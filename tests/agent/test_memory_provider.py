@@ -436,7 +436,7 @@ class TestMemoryManager:
 
 
     def test_external_prefetch_timeout_skips_stuck_provider(self, monkeypatch):
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
 
         monkeypatch.setattr(mm, "_MAX_STUCK_CALLS", 1)  # the gate closes on the first stuck call
         monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
@@ -483,7 +483,7 @@ class TestMemoryManager:
         most ``_MAX_STUCK_CALLS`` live ``memory-prefetch-*`` threads, not one per manager. It
         is keyed per Hermes home: another profile's same-named provider still recalls.
         """
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
         monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
@@ -547,7 +547,7 @@ class TestMemoryManager:
     def test_prefetch_orphans_from_past_outages_do_not_blank_recall(self, monkeypatch):
         """Four separate blips, each leaving one prefetch that never returns and each followed by a
         successful recall, must not turn recall off: orphans older than the last success don't count."""
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
 
         monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
         healthy = FakeMemoryProvider("past-outages")
@@ -574,7 +574,7 @@ class TestMemoryManager:
     def test_registry_is_keyed_by_the_home_providers_were_bound_to(self, tmp_path, monkeypatch):
         """Two managers built in one ambient home but initialized for profiles A and B: A's stuck
         prefetch must not gate B, whose providers belong to another profile."""
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
 
         monkeypatch.setattr(mm, "_MAX_STUCK_CALLS", 1)
         monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)

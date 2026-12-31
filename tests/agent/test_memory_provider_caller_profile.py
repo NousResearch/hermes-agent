@@ -343,7 +343,8 @@ def test_multiplexed_lifecycle_hooks_without_a_caller_scope_are_refused(homes, m
 def test_tool_calls_reuse_what_initialize_bound(homes, monkeypatch):
     # Per call, only the caller's home is resolved: the bound home's key and the provider's
     # handle_tool_call signature are worked out once per manager, not on every call.
-    from agent import memory_caller_scope, memory_manager
+    from agent import memory_caller_scope
+    from agent.memory_manager import manager as memory_manager
     alpha_home, _ = homes
     alpha = _manager(alpha_home)
     keys, signatures = [], []

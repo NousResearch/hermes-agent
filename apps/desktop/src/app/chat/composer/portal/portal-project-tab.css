@@ -37,17 +37,18 @@
 }
 
 .portal-project-tab-name {
-  flex: none;
-  max-width: 60%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: var(--portal-weight-medium);
 }
 
-/* The path gives way first: the project's name is what identifies it. */
+/* The path gives way first: the project's name is what identifies it. The shrink factor is this large so the
+   name does not lose even the fraction of a pixel that would draw its ellipsis while a path is still showing. */
 .portal-project-tab-path {
-  flex: 0 1 auto;
+  flex: 0 1000000 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

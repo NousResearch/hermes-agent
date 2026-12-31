@@ -79,6 +79,7 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
     applied, failed, overwritten, patched, removed = 0, [], [], [], []
     warnings = []
     for rec in targets:
+        rec = wa.get_pending(subsystem, rec["id"]) or rec  # an approval just above may have updated it
         ok, msg, result = _apply_one(subsystem, rec, memory_store)
         if ok:
             wa.discard_pending(subsystem, rec["id"])

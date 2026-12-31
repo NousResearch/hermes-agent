@@ -512,7 +512,8 @@ it.each(['click', 'keyboard'])('replaces expired models and favorites with a sig
     fireEvent.keyDown(search, { key: 'Enter' })
   }
   expect(select).not.toHaveBeenCalled()
-  expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', expect.objectContaining({ profile: 'default' }))
+  // No machine given: the agent's name alone, which stays on the machine this list was read from.
+  expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', 'default')
 })
 
 // Curation is ONE global preference, so it belongs to the catalog rather than
@@ -1121,6 +1122,59 @@ describe('the catalog renders per-model pricing', () => {
 })
 
 describe('row speed chip gating', () => {
+  it('starts a remembered Fast choice at the level set for the fast model, not its base', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          capabilities: {
+            'claude-sonnet-5': { configured_effort: 'high', fast: false, reasoning: true },
+            'claude-sonnet-5-fast': { configured_effort: 'low', fast: false, reasoning: true }
+          },
+          models: ['claude-sonnet-5', 'claude-sonnet-5-fast'],
+          name: 'Anthropic',
+          slug: 'anthropic'
+        }
+      ]
+    })
+    const applyPreset = vi.fn()
+    const select = renderMenu({}, { applyPreset, presetFor: () => ({ fast: true }) })
+
+    fireEvent.click(await screen.findByText('Sonnet 5'))
+
+    await waitFor(() => expect(applyPreset).toHaveBeenCalled())
+    expect(select.mock.calls[0][0]).toBe('claude-sonnet-5-fast')
+    expect(applyPreset.mock.calls[0][0]).toMatchObject({ effort: 'low' })
+  })
+
+  it('previews an inactive fast sibling and keeps it selected across repeated picks', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          capabilities: { 'claude-sonnet-5': { fast: false, reasoning: true } },
+          models: ['claude-sonnet-5', 'claude-sonnet-5-fast'],
+          name: 'Anthropic',
+          slug: 'anthropic'
+        }
+      ]
+    })
+
+    const preset = { fast: true }
+    // As the chat's controller does: a tier that comes with a `-fast` id is not the remembered choice.
+    const applyPreset = vi.fn<ModelMenuController['applyPreset']>((patch, _row, _token, options) => {
+      Object.assign(preset, options?.speedInModelId ? { effort: patch.effort } : patch)
+    })
+    const select = renderMenu({}, { applyPreset, presetFor: () => preset })
+    const row = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
+    expect(row.textContent).toContain('Fast')
+
+    for (const count of [1, 2]) {
+      fireEvent.click(row)
+      await waitFor(() => expect(applyPreset).toHaveBeenCalledTimes(count))
+      expect(select.mock.calls[count - 1][0]).toBe('claude-sonnet-5-fast')
+      expect(preset.fast).toBe(true)
+    }
+  })
+
   it('never labels a fast-only or -fast variant row as Ultrafast when serviceTier is ultrafast', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [
@@ -1194,7 +1248,7 @@ describe('large-context (-900k) siblings', () => {
 
     fireEvent.click(toggle)
 
-    expect(select).toHaveBeenCalledWith('gpt-6-sol-900k', 'openai-codex')
+    expect(select).toHaveBeenCalledWith('gpt-6-sol-900k', 'openai-codex', undefined, undefined)
   })
 
   it('shows X selected with the toggle on while the session runs X-900k, and toggles back', async () => {
@@ -1209,7 +1263,7 @@ describe('large-context (-900k) siblings', () => {
 
     fireEvent.click(toggle)
 
-    expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex')
+    expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex', undefined, undefined)
   })
 
   it("offers the active sibling's own declared effort levels, not the base model's", async () => {

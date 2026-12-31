@@ -53,6 +53,16 @@ def test_without_drops_a_recorded_extra_from_every_later_selection(synced, tmp_p
         install._refuse_declined(package, ["matrix"], explicit=False)
 
 
+def test_a_whisper_opt_out_holds_under_its_former_name(tmp_path):
+    """Whisper was [stt-whisper] when these files were written, and scripts still pass that name."""
+    path = extras.declined_extras_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"schema": 1, "declined": ["stt-whisper"]}', encoding="utf-8")
+    assert extras.declined_extras(tmp_path) == {"whisper"}
+    assert extras.record_declined_extras(remove=["whisper"], project_root=tmp_path) == frozenset()
+    assert pm.cli._split_without(["stt-whisper"]) == ([], ["whisper"], [])
+
+
 def test_extra_opts_a_dropped_extra_back_in():
     extras.record_declined_extras(add=["matrix"])
     assert _next_selection(["all"], requested=["matrix"]) == ["all", "matrix"]

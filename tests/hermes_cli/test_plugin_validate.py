@@ -7,8 +7,10 @@ recording stub context.
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -126,6 +128,90 @@ def test_admission_runs_the_install_scanner(tmp_path):
     report = validate_plugin_dir(dangerous)
     assert not report.ok
     assert any(name == "security scan" and not ok for name, ok, _ in report.checks)
+
+
+def _catalog_entry(**fields):
+    from hermes_cli.plugin_catalog import entry_from_mapping
+
+    entry = entry_from_mapping({"name": "fixture-plugin", "repo": "https://example.invalid/p", "sha": "a" * 40,
+                                "description": "d", "maintainer": "t", **fields}, "test")
+    assert entry is not None
+    return entry
+
+
+_ENTRY_CAPS = {"provides_tools": ["read_it", "drop_it"], "provides_hooks": ["pre_tool_call"],
+               "provides_middleware": ["tool_request"], "requires_env": ["FIXTURE_API_KEY"]}
+
+
+@pytest.mark.parametrize(("entry_fields", "failed"), [
+    ({"version": "1.0.0", "capabilities": _ENTRY_CAPS}, None),
+    ({"version": "1.0", "capabilities": _ENTRY_CAPS}, None),  # one version, spelled shorter
+    ({"capabilities": _ENTRY_CAPS}, None),  # the label is optional
+    ({"version": "9.9.9", "capabilities": _ENTRY_CAPS}, "catalog entry version"),
+    ({"version": "main", "capabilities": _ENTRY_CAPS}, "catalog entry version"),
+    ({"capabilities": {**_ENTRY_CAPS, "provides_tools": ["read_it"]}}, "catalog entry provides_tools"),
+    ({"capabilities": {**_ENTRY_CAPS, "provides_hooks": []}}, "catalog entry provides_hooks"),
+    ({"capabilities": {**_ENTRY_CAPS, "provides_middleware": []}}, "catalog entry provides_middleware"),
+    ({"capabilities": {**_ENTRY_CAPS, "requires_env": []}}, "catalog entry requires_env"),
+])
+def test_a_catalog_entry_must_state_what_its_pinned_manifest_declares(tmp_path, entry_fields, failed):
+    """Install prompts show the entry's list, so an entry that leaves a tool out hides it from the user."""
+    manifest = dict(BASE_MANIFEST, **{**_ENTRY_CAPS, "requires_env": [{"name": "FIXTURE_API_KEY"}]})
+    # Not loadable here: what the entry says is judged without importing the plugin.
+    d = _make_plugin(tmp_path, manifest=manifest, init_py="import not_a_module_anywhere\n")
+    report = validate_plugin_dir(d, catalog_entry=_catalog_entry(**entry_fields))
+    names = [name for name, ok, _ in report.checks if not ok and name != "capability probe"]
+    assert names == ([failed] if failed else [])
+
+
+def test_a_catalog_entry_is_compared_with_the_manifest_as_the_loader_reads_it(tmp_path):
+    """An unquoted ``version: 1.10`` is 1.10, not the number 1.1, and ``hooks:`` declares hooks."""
+    d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST))
+    (d / "plugin.yaml").write_text("name: fixture-plugin\nversion: 1.10\ndescription: d\nhooks: [pre_tool_call]\n",
+                                   encoding="utf-8")
+
+    def failed(version, hooks):
+        entry = _catalog_entry(version=version, capabilities={"provides_hooks": hooks})
+        return [name for name, ok, _ in validate_plugin_dir(d, catalog_entry=entry).checks if not ok]
+
+    assert failed("1.10", ["pre_tool_call"]) == []
+    assert failed("1.1", ["pre_tool_call"]) == ["catalog entry version"]
+    assert failed("1.10", []) == ["catalog entry provides_hooks"]
+
+
+@pytest.mark.parametrize(("manifest_fields", "entry_fields", "failed"), [
+    ({"provides_tools": {"drop_it": "desc"}}, {}, "catalog entry provides_tools"),
+    ({"provides_tools": "drop_it"}, {}, "catalog entry provides_tools"),
+    ({"hooks": "pre_tool_call"}, {}, "catalog entry provides_hooks"),
+    ({"version": ["1.0.0"]}, {"version": "9.9.9"}, "catalog entry version"),
+    ({"version": {"number": "1.0.0"}}, {"version": "1.0.0"}, "catalog entry version"),
+    ({"provides_tools": None, "provides_hooks": None}, {"version": "1.0.0"}, None),  # a blank value declares nothing
+])
+def test_a_manifest_field_of_the_wrong_type_fails_the_catalog_comparison(tmp_path, manifest_fields, entry_fields,
+                                                                         failed):
+    """The loader takes any non-empty ``provides_tools``, so reading a mapping as "no tools" would let the
+    entry leave them out."""
+    d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, **manifest_fields),
+                     init_py="import not_a_module_anywhere\n")
+    report = validate_plugin_dir(d, catalog_entry=_catalog_entry(**entry_fields))
+    names = [name for name, ok, _ in report.checks if not ok and name.startswith("catalog entry")]
+    assert names == ([failed] if failed else [])
+
+
+def test_a_catalog_entry_naming_more_than_the_manifest_only_warns(tmp_path):
+    d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST))
+    report = validate_plugin_dir(d, catalog_entry=_catalog_entry(capabilities={"provides_tools": ["gone_tool"]}))
+    assert report.ok, report.failures
+    assert any("gone_tool" in warning for warning in report.warnings)
+
+
+def test_a_portable_packages_catalog_entry_must_state_its_version(tmp_path):
+    root = _portable_plugin(tmp_path / "pkg", {}, {})
+    manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+    (root / "plugin.json").write_text(json.dumps({**manifest, "version": "2.0.0"}), encoding="utf-8")
+    assert validate_plugin_dir(root, catalog_entry=_catalog_entry(version="2.0.0")).ok
+    report = validate_plugin_dir(root, catalog_entry=_catalog_entry(version="1.0.0"))
+    assert [name for name, ok, _ in report.checks if not ok] == ["catalog entry version"]
 
 
 class TestCapabilityProbe:
@@ -436,6 +522,50 @@ class TestDesktopSurface:
         report = validate_plugin_dir(d)
         assert any(name == "desktop surface" and ok for name, ok, _ in report.checks)
         assert not [w for w in report.warnings if w.startswith("desktop surface review")]
+
+    @pytest.mark.parametrize("entry", ["desktop/plugin.js", "plugin.js"])
+    def test_desktop_entry_must_parse_as_a_module(self, tmp_path, monkeypatch, entry):
+        from hermes_platform.resolver import locate_command
+
+        node = locate_command("node")
+        if not node.found:
+            pytest.skip("requires Node to parse a Desktop module")
+        monkeypatch.setattr("hermes_constants.find_node_executable", lambda name: node.command[0])
+        source = "import { definePlugin } from '@hermes/plugin-sdk'\nexport default definePlugin({ id: 'desk' })"
+        d = self._desktop_plugin(tmp_path, source)
+        (d / entry).write_text(source[:-1], encoding="utf-8")
+
+        report = validate_plugin_dir(d)
+        assert report.exit_code == 1
+        assert any(f"{entry}:2" in failure and "missing ) after argument list" in failure for failure in report.failures)
+
+        # Parsing must neither resolve the SDK import nor execute the module.
+        (d / entry).write_text(source + "\nthrow new Error('must not run')", encoding="utf-8")
+        assert validate_plugin_dir(d).ok
+
+        # The five modules the loader maps, as in sdk-subpath-compat.test.ts, which loads a plugin with them.
+        (d / entry).write_text(
+            "import 'react'\nimport 'react/jsx-runtime'\nimport 'react/jsx-dev-runtime'\n"
+            "import '@hermes/plugin-sdk/status'\n" + source, encoding="utf-8")
+        assert validate_plugin_dir(d).ok
+
+        # The loader refuses every import outside its map; text that only looks like one is not an import.
+        (d / entry).write_text(source + "\nconst copy = \"import x from './text.js'\"", encoding="utf-8")
+        assert validate_plugin_dir(d).ok
+        (d / entry).write_text("import x from './helper.js'\nimport 'lodash'\n" + source, encoding="utf-8")
+        assert any("./helper.js, lodash" in failure for failure in validate_plugin_dir(d).failures)
+
+    # None: not installed. The others: no Node for this machine, a damaged install record, no pm.
+    @pytest.mark.parametrize("lookup", [None, RuntimeError("unsupported architecture"), TypeError("record"), ImportError("pm")])
+    def test_missing_node_still_checks_the_desktop_surface(self, tmp_path, monkeypatch, lookup):
+        monkeypatch.setattr("hermes_constants.find_node_executable", MagicMock(side_effect=lookup, return_value=None))
+        d = self._desktop_plugin(tmp_path, "export default {}")
+        report = validate_plugin_dir(d)
+        assert report.ok
+        assert any("desktop syntax" in warning for warning in report.warnings)
+
+        (d / "desktop/plugin.js").write_text("eval(payload)", encoding="utf-8")
+        assert any("dynamic code evaluation" in failure for failure in validate_plugin_dir(d).failures)
 
     def test_raw_bridge_and_app_markup_selectors_warn_for_review(self, tmp_path):
         """squad-hub / novel-reader shapes: the raw native bridge and the app's layout markup selected

@@ -18,7 +18,7 @@ vi.mock('@/store/notifications', () => ({
 }))
 
 // Each machine answers its own version check: `behind` has an update waiting, `current` is up to
-// date, `dark` refuses, and `hung` never answers at all.
+// date, `dark` refuses, `container` runs in one, and `hung` never answers at all.
 // `raced` answers the user's check only when the test releases it; a background check of it fails.
 let releaseRaced: () => void = () => undefined
 const racedAsked = vi.fn()
@@ -37,6 +37,15 @@ vi.mock('@/api/system', () => ({
       ? new Promise(() => undefined)
       : owner.connectionId === 'dark'
       ? Promise.reject(new Error('ECONNREFUSED'))
+      : owner.connectionId === 'container'
+      ? Promise.resolve({
+          behind: null,
+          can_apply: false,
+          current_version: '1.0.2',
+          install_method: 'managed-runtime',
+          message: 'Hermes updates are managed outside this dashboard in containerized environments.',
+          update_available: false
+        })
       : Promise.resolve({
           behind: ['behind', 'mini'].includes(owner.connectionId) ? 2 : 0,
           can_apply: true,
@@ -83,7 +92,7 @@ it('update everything updates only the machines that are behind: up to date skip
     writable: true
   })
   $registry.set({
-    connections: ['local', 'behind', 'current', 'dark'].map(id => ({
+    connections: ['local', 'behind', 'current', 'dark', 'container'].map(id => ({
       id,
       kind: id === 'local' ? 'local' : 'remote',
       label: id
@@ -100,6 +109,10 @@ it('update everything updates only the machines that are behind: up to date skip
   expect(notifySpy).toHaveBeenCalledWith(
     expect.objectContaining({ message: 'Couldn’t check, so it is left as is', title: 'dark' })
   )
+  expect(notifySpy).toHaveBeenCalledWith({
+    message: 'Runs in a container, such as Docker: pull a newer image and recreate it',
+    title: 'container'
+  })
 }, 15_000)
 
 it("acts on the user's own check even when a newer background check of that machine failed meanwhile", async () => {

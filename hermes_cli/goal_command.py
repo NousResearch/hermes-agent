@@ -224,7 +224,7 @@ def _gate(mgr, arg, authorize_gate):
         return GoalCommandResult(f"/goal gate {operation}: {exc}", error=True)
 
 
-def _set(mgr, arg, *, drafting, last_user_message, render, progress):
+def _set(mgr, arg, *, drafting, last_user_message, render, progress, expand=None):
     if drafting:
         if not arg:
             return GoalCommandResult("Usage: /goal draft <objective in plain language>", error=True)
@@ -240,9 +240,12 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress):
         headline, contract = goals.parse_contract(arg)
         contract = contract if not contract.is_empty() else None
     previous = mgr.state.goal if mgr.has_goal() else ""
-    state = mgr.set(headline or arg, contract=contract)
+    typed = headline or arg
+    if expand and contract:
+        contract = replace(contract, **{field: expand(text) for field, text in contract.to_dict().items()})
+    state = mgr.set(expand(typed) if expand else typed, contract=contract)
     output = render("gateway.goal.set", "⊙ Goal set ({budget}-turn budget): {goal}",
-                    budget=state.max_turns, goal=state.goal)
+                    budget=state.max_turns, goal=typed if expand else state.goal)
     if previous and previous != state.goal:
         output += f"\n(replaced the previous goal)\n  was: {previous}"
     if state.has_contract():
@@ -259,7 +262,10 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress):
         output += (f"\nAfter each turn, a judge model checks if the goal is done{against}. "
                    "Hermes keeps working until it is, you pause/clear it, or the budget is "
                    "exhausted. Use /goal status, /goal show, /goal pause, /goal resume, /goal clear.")
-    return GoalCommandResult(output, goals.goal_kick_prompt(state.goal, last_user_message), kickoff=True)
+    prompt = goals.goal_kick_prompt(state.goal, last_user_message)
+    if expand and prompt == state.goal:
+        prompt = typed  # still folded: the input loop expands it after its own "/" and "!" checks
+    return GoalCommandResult(output, prompt, kickoff=True)
 
 
 def is_subgoal_form(arg: str) -> bool:
@@ -279,9 +285,10 @@ def is_goal_control(arg: str) -> bool:
 def dispatch_goal_command(
     mgr: goals.GoalManager, arg: str, *, authorize_gate: Callable[[], str | None],
     last_user_message=None, render: Callable = _english,
-    progress: Callable[[str], None] | None = None,
+    progress: Callable[[str], None] | None = None, expand: Callable[[str], str] | None = None,
 ) -> GoalCommandResult:
     """Apply one command. ``authorize_gate`` returns a denial or None (explicit approval).
+    ``expand`` unfolds collapsed pastes in a new goal's text, after the verbs are read from what was typed.
 
     Synchronous like GoalManager: async adapters run this off-loop with copied
     ContextVars so draft credentials and persisted I/O stay in the caller's profile.
@@ -295,7 +302,7 @@ def dispatch_goal_command(
         if verb == "--":
             # Verbatim goal text for goals that start with a control word (`/goal -- pause the cron`).
             return _set(mgr, rest, drafting=False, last_user_message=last_user_message,
-                        render=render, progress=progress)
+                        render=render, progress=progress, expand=expand)
         if handler := _EXACT_HANDLERS.get(arg.lower()):
             return handler(mgr, "", render)
         # A count, signed or not, is a count: `continue -1` is refused, never a bare resume.
@@ -316,7 +323,7 @@ def dispatch_goal_command(
             return subgoal_handler(mgr, rest, render)
         return _set(mgr, rest if verb == "draft" else arg,
                     drafting=verb == "draft", last_user_message=last_user_message,
-                    render=render, progress=progress)
+                    render=render, progress=progress, expand=None if verb == "draft" else expand)
     except (RuntimeError, ValueError, IndexError) as exc:
         output = (render("gateway.goal.invalid", "Invalid goal: {error}", error=str(exc))
                   if prefix == "Invalid goal" else f"{prefix}: {exc}")

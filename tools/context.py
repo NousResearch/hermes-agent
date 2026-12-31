@@ -35,8 +35,8 @@ the commands itself, so no host process does, whichever command asks (``hermes h
 silently loses the approval ContextVars (gateway sessions then auto-approve dangerous commands)
 and the CLI callbacks (``prompt_dangerous_approval`` cannot reach the user, GHSA-qg5c-hvr5-hjgr).
 Call :func:`propagate_context_to_thread` **on the parent thread** (it snapshots at call time) and
-use the result as the worker target; callbacks are installed for the worker's lifetime and
-always cleared on exit.
+use the result as the worker target; callbacks are installed for the target's run and the running
+thread's own are put back on exit.
 
 **Coroutines.** ``run_async`` runs a coroutine from sync code on a loop that stays open (never
 ``asyncio.run`` per call): cached httpx/AsyncOpenAI clients stay bound to a live loop, so their GC
@@ -109,6 +109,18 @@ acting_for_tid: contextvars.ContextVar[int | None] = contextvars.ContextVar(
 call_abandoned: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
     "hermes_tool_call_abandoned", default=None,
 )
+
+# The stop check of the agent whose in-app browser request is running. A worker asks through its chat's callbacks,
+# and stopping the chat must not end a background worker's request, nor the other way round.
+browser_caller_stopped: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
+    "hermes_browser_caller_stopped", default=None,
+)
+
+
+def window_request_stopped(agent) -> bool:
+    """Whether to give up on a request to *agent*'s chat window: its caller was stopped."""
+    check = browser_caller_stopped.get()
+    return check() if check else bool(getattr(agent, "_interrupt_requested", False))
 
 
 @contextlib.contextmanager
@@ -459,9 +471,7 @@ def prompt_callback_accessors():
             (vault_unlock.get_save_login_prompt_callback, vault_unlock.set_save_login_prompt_callback),
             (vault_unlock.get_code_prompt_callback, vault_unlock.set_code_prompt_callback),
             # The unlock owner: a manager unlocked on a worker must still be released with its session.
-            (vault_unlock.get_current_session_id, vault_unlock.set_current_session_id),
-            # A background fork's dispatch-side tool whitelist: without it a parallel batch escapes it.
-            (_get_tool_whitelist, _set_tool_whitelist))
+            (vault_unlock.get_current_session_id, vault_unlock.set_current_session_id))
 
 
 def _get_tool_whitelist():
@@ -497,41 +507,53 @@ def capture_thread_callbacks() -> tuple:
         return ()
 
 
-def propagate_context_to_thread(target: Callable) -> Callable:
-    """Wrap *target* to run with the *current* thread's ContextVars and per-thread prompt callbacks
-    (approval, sudo, password-manager unlock).
+@contextlib.contextmanager
+def _installed_thread_state(whitelist: Optional[tuple], prompts: tuple) -> Generator[None]:
+    """Run the body under *whitelist* and *prompts* (``(getter, setter, callback)`` triples), then put back
+    what this thread had: it may be the capturing thread itself (an inline run) or serve other calls next."""
+    own_whitelist = _get_tool_whitelist()
+    _set_tool_whitelist(whitelist)
+    previous = []
+    try:
+        try:
+            for getter, setter, cb in prompts:
+                previous.append((setter, getter()))
+                setter(cb)
+        except Exception:
+            logger.debug("Failed to install propagated approval/sudo callbacks; "
+                         "dangerous-command approval will fail closed", exc_info=True)
+        yield
+    finally:
+        for setter, cb in previous:
+            try:
+                setter(cb)
+            except Exception:
+                logger.debug("Failed to restore the thread's approval/sudo callbacks", exc_info=True)
+        _set_tool_whitelist(own_whitelist)
 
-    Fail-closed: if callback installation raises they stay ``None`` — dangerous commands are then
-    denied by ``prompt_dangerous_approval`` and the gateway approval queue blocks.
+
+def propagate_context_to_thread(target: Callable) -> Callable:
+    """Wrap *target* to run with the *current* thread's ContextVars, per-thread prompt callbacks
+    (approval, sudo, password-manager unlock) and tool whitelist.
+
+    Fail-closed: if a callback cannot be carried, a worker with none of its own runs without it —
+    dangerous commands are then denied by ``prompt_dangerous_approval`` and the gateway approval queue
+    blocks. The whitelist is the opposite, none allows every tool, so it is carried on its own and
+    *target* does not run without it.
     """
     ctx = contextvars.copy_context()
-    # (setter, parent callback) pairs; None when the callback API could not be captured.
-    installs = None
+    # A background fork's dispatch-side tool whitelist: without it a parallel batch escapes it.
+    whitelist = _get_tool_whitelist()
+    prompts: tuple = ()
     try:
-        installs = tuple((setter, getter()) for getter, setter in prompt_callback_accessors())
+        prompts = tuple((getter, setter, getter()) for getter, setter in prompt_callback_accessors())
     except Exception:
         logger.debug("Could not capture parent approval/sudo callbacks", exc_info=True)
 
     def _runner(*args, **kwargs):
         def _inner():
-            if installs is None:
+            with _installed_thread_state(whitelist, prompts):
                 return target(*args, **kwargs)
-            try:
-                for setter, cb in installs:
-                    if cb is not None:
-                        setter(cb)
-            except Exception:
-                logger.debug("Failed to install propagated approval/sudo callbacks; "
-                             "dangerous-command approval will fail closed", exc_info=True)
-            try:
-                return target(*args, **kwargs)
-            finally:
-                try:
-                    for setter, _cb in installs:
-                        setter(None)
-                except Exception:
-                    logger.debug("Failed to clear propagated approval/sudo callbacks",
-                                 exc_info=True)
 
         return ctx.run(_inner)
 

@@ -1,8 +1,8 @@
 name: smolvm_remote
 title: smolvm server
 repo: https://github.com/jbielick/hermes-smolvm-remote
-sha: 9d6526301993f6322d8c4f83f58ae0437b7b0b2a
-version: "0.7.0"
+sha: 5607ce723803a4295482c0a5d1dc4cffcf40ad74
+version: "0.8.0"
 description: >-
   Runs Hermes's terminal, file and code tools in microVMs on another computer that runs
   `smolvm serve`, one microVM per chat. Can ask before a microVM reaches a new site, and can have
@@ -12,8 +12,10 @@ description: >-
   client key read from a directory you name; every client that server accepts can use every microVM on
   it. Hermes secrets that you name in the `credentials` setting are sent to that server, which adds
   them to requests to the hosts you list. MicroVMs reach every public site unless you turn on site
-  approvals, and stay on the server with their files until you delete them. Hermes skips its
-  dangerous-command prompts on this backend, as on its other container backends. No telemetry.
+  approvals. By default they stay on the server with their files until you delete them; with
+  `terminal.container_persistent: false`, each is deleted with its files once its chat has been idle
+  for a while. Hermes skips its dangerous-command prompts on this backend, as on its other container
+  backends. No telemetry.
 maintainer: jbielick
 tier: community
 category: tools

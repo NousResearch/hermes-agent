@@ -631,6 +631,13 @@ describe('the defaults a fresh profile lands on', () => {
     expect(defaultTranslucencyState('dark', false, false).mode).toBe('clear')
   })
 
+  // Main paints the FIRST window from this, before the renderer reports.
+  it('creates a solid first window on Windows without a glass material', () => {
+    for (const appearance of ['light', 'dark'] as const) {
+      expect(windowOpacityOptions(defaultTranslucencyState(appearance, false, true)), appearance).toStrictEqual({})
+    }
+  })
+
   it('keeps the content column opaque at the native level', () => {
     for (const values of [mac('light'), mac('dark'), win('light'), win('dark')]) {
       expect(windowOpacityFor({ ...values, mode: 'glass' })).toBe(1)

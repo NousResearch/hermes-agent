@@ -12,7 +12,7 @@ def test_diagnostic_linux_is_neither_a_bundle_nor_a_candidate():
 @pytest.mark.parametrize("kwargs,expected", [
     # The request that motivated lanes: only the Windows bundles and the image, no tests.
     ({"only": ["windows", "docker"]}, {"windows", "docker"}),
-    ({"with_": ["termux", "linux"]}, set(lane_set.NAMES)),
+    ({"with_": ["termux", "linux"]}, set(lane_set.NAMES) - {"light"}),
     ({"without": ["macos-arm64", "upgrade"]}, set(lane_set.DEFAULT) - {"macos-arm64", "upgrade"}),
     ({"only": ["windows"], "with_": ["smoke"], "without": ["windows"]}, {"smoke"}),
     ({"only": []}, set()),
@@ -134,3 +134,11 @@ def test_the_desktop_channel_moves_only_for_the_full_desktop_set():
     # A release that moves no channel is finished once public.
     assert lane_set.moves_channels(["docker"]) and lane_set.moves_channels(["windows", "macos-arm64"])
     assert not lane_set.moves_channels(["windows"]) and not lane_set.moves_channels([])
+
+
+def test_light_builds_on_every_canary_and_no_other_release():
+    assert "light" in lane_set.CANARY
+    for policy in ("stable", "commit"):
+        assert not lane_set.jobs_to_run(lane_set.NAMES, policy)["candidates-light"], policy
+        with pytest.raises(ValueError, match="light"):
+            lane_set.select(with_=["light"], policy=policy)

@@ -6,9 +6,11 @@
 
 import type { ErrorSurface } from '@hermes/shared/gateway-events'
 import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared/gateway-failure'
+import { clipUnits } from '@hermes/shared/text-clip'
 
 import { messages, t } from '../i18n/runtime.js'
 import type { Translations } from '../i18n/types.js'
+import type { Msg } from '../types.js'
 
 /** JSON-RPC error codes the gateway answers with. */
 export const RPC_INVALID_PARAMS = 4000
@@ -40,7 +42,7 @@ const detailLine = (raw: string | undefined): string | null => {
     return null
   }
 
-  return t('userMessages.details', text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT - 1)}…` : text)
+  return t('userMessages.details', text.length > DETAIL_LIMIT ? `${clipUnits(text, DETAIL_LIMIT - 1)}…` : text)
 }
 
 // ── Backend process lifecycle ─────────────────────────────────────────────
@@ -261,6 +263,9 @@ export const describeSlashExecError = (command: string, err: unknown): string =>
 // /compress, /queue, bundles): re-dispatching would run a mutating command twice.
 const NOT_MINE_REFUSAL_RE = /^skill command: use command\.dispatch for \/|use command\.dispatch for \/snapshot restore/
 
+/** The gateway's refusal of files on a command that takes none (it ran nothing). */
+export const refusesAttachments = (err: unknown): boolean => /does not take attachments/i.test(rpcData(err).detail)
+
 /** command.dispatch is only a fallback for "slash.exec does not own this command" refusals. */
 export const shouldFallbackToDispatch = (err: unknown): boolean => {
   const { code, message } = rpcShape(err)
@@ -339,6 +344,15 @@ export const describeTurnFailure = (payload: TurnFailure): string => {
   const raw = (payload.error ?? '').replace(/^Error:\s*/, '')
 
   return [t('userMessages.turn.notAnswered', title), detailLine(raw), nextStep].filter(Boolean).join('\n')
+}
+
+/** A failed turn with no partial reply ends on failure copy, not an answer: tag that row so /copy skips it. */
+export const markFailureNoAnswer = (msgs: Msg[], payload: { partial?: unknown; status?: unknown }): Msg[] => {
+  const last = msgs.at(-1)
+
+  return payload.status === 'error' && !payload.partial && last?.role === 'assistant'
+    ? [...msgs.slice(0, -1), { ...last, noAnswer: true }]
+    : msgs
 }
 
 /** True when the assistant slot carries nothing but the backend's "Error: …" fallback text. */

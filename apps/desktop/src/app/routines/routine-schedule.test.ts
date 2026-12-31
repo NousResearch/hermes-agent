@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { EN_CATALOG } from '@/i18n'
 
 import {
   composeSchedule,
@@ -19,7 +19,7 @@ const NOW = new Date(2026, 10, 12, 12, 0).getTime()
 
 const words = {
   copy: routinesCopy('en'),
-  dayName: (day: string) => TRANSLATIONS.en.cron.days[day] ?? day,
+  dayName: (day: string) => EN_CATALOG.cron.days[day] ?? day,
   locale: 'en-US'
 }
 

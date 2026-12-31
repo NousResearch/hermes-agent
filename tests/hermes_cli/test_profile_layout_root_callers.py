@@ -53,7 +53,8 @@ def _bot_relay_mailbox(monkeypatch, home, root):
     (root / "profiles" / "w" / "sub").mkdir()  # the OS opens <root>/profiles/w/sub/.. only when sub exists
     monkeypatch.setenv("HERMES_HOME", home)
     monkeypatch.setattr(change_watcher, "_watcher_home", lambda: Path(home))
-    monkeypatch.setattr(change_watcher, "_bot_relay_outbox_seen", 0)
+    monkeypatch.setattr(change_watcher, "_bot_relay_outbox_seen", {})
+    monkeypatch.setattr(change_watcher, "_served_skin_roots", list)
     folder = profile_scope(home=Path(home)).profile_dir
     env = relay.enqueue_envelope(folder, target={"connection_id": "c", "profile": "p", "handle": "p"}, message="hi",
                                  sender_profile="w", sender_handle="w")

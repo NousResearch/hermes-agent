@@ -5,7 +5,7 @@ import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $sessionOwnerHintsVersion } from '@/store/session'
 import { $sessionColorById, sessionColorFor } from '@/store/session-color'
-import { $ownedSessionStatus, $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { $ownedSessionStatus, $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $botChatScopes, $sessionTiles, sessionTileOwnerRoute } from '@/store/session-states'
 import { $botChatUnreadOwners, $unreadFinishedMarkers, botChatUnreadOwner, ownerUnreadId } from '@/store/session-unread'
 import type { SessionInfo } from '@/types/hermes'
@@ -121,6 +121,11 @@ export interface SessionStatusDotProps {
   /** Turn status for a gateway outside the active socket's live feed, or
    *  idle when that owner could not identify the chat. Unread stays in core. */
   remoteStatus?: 'idle' | 'needs-input' | 'working'
+  /** A turn the chat's gateway confirmed though no event of it reaches this window; what the live feed
+   *  says of the chat comes first. */
+  confirmedTurn?: 'needs-input' | 'working'
+  /** The chat's machine was lost since the live feed last spoke of it: only a confirmed turn counts. */
+  feedLost?: boolean
   /** Hidden chats have no session-list row to restore their durable unread marker. */
   ownerMarker?: { connectionId: string; profile: string; id: string }
   botChatTab?: boolean
@@ -136,29 +141,19 @@ export interface SessionStatusDotProps {
   className?: string
 }
 
-/**
- * SESSION STATUS DOT — the ONE primitive the sidebar row, the pane tabs, and
- * the session switcher render, so a session's status can never disagree
- * between surfaces. It resolves everything itself from the stored session id:
- * the live state (via `$sessionDotStateById`, already reduced to one mutually
- * exclusive answer) and the color (override → project, via `sessionColorFor`).
- * An idle session shows its project color; the active states own the dot with
- * their semantic color so an attention cue is never masked by the tint.
- */
-export function SessionStatusDot({
+/** The one state a chat's mark shows: its live state for the owner named, else its unread mark. */
+export function useSessionDotState({
   storedSessionId,
   logicalSessionId,
-  session,
-  branchStem,
-  className,
   botChatTab,
+  confirmedTurn,
+  feedLost,
   ownerMarker: rosterMarker,
   remoteStatus
-}: SessionStatusDotProps) {
-  // Subscribe to the shared color map for reactivity; sessionColorFor falls
-  // back to the resolver for a session outside the recents page.
-  useStore($sessionColorById)
-  const color = sessionColorFor(session) ?? null
+}: Pick<
+  SessionStatusDotProps,
+  'botChatTab' | 'confirmedTurn' | 'feedLost' | 'logicalSessionId' | 'ownerMarker' | 'remoteStatus' | 'storedSessionId'
+>): SessionDotState {
   const ownerMarker = useStoresSelector(
     botChatTab ? [$sessionTiles, $botChatScopes, $sessionOwnerHintsVersion, $botChatUnreadOwners] : [],
     () => {
@@ -212,14 +207,39 @@ export function SessionStatusDot({
   const marked = useStoreSelector($unreadFinishedMarkers, markers =>
     Boolean(marker && ownerMarker && markers[ownerMarker.profile]?.includes(marker))
   )
-  const state = remoteStatus ?? dotState
+  const live = hasLiveTurn(dotState)
+  const state = remoteStatus ?? (live && !feedLost ? dotState : (confirmedTurn ?? (live ? 'idle' : dotState)))
+
+  return marked && (state === 'idle' || state === 'draft') ? 'unread' : state
+}
+
+/**
+ * SESSION STATUS DOT — the ONE primitive the sidebar row, the pane tabs, and
+ * the session switcher render, so a session's status can never disagree
+ * between surfaces. It resolves everything itself from the stored session id:
+ * the live state (via `$sessionDotStateById`, already reduced to one mutually
+ * exclusive answer) and the color (override → project, via `sessionColorFor`).
+ * An idle session shows its project color; the active states own the dot with
+ * their semantic color so an attention cue is never masked by the tint.
+ */
+export function SessionStatusDot({
+  session,
+  branchStem,
+  className,
+  ...chat
+}: SessionStatusDotProps) {
+  // Subscribe to the shared color map for reactivity; sessionColorFor falls
+  // back to the resolver for a session outside the recents page.
+  useStore($sessionColorById)
+  const color = sessionColorFor(session) ?? null
+  const state = useSessionDotState(chat)
 
   return (
     <SessionStatusDotView
       branchStem={branchStem}
       className={className}
       color={color}
-      state={marked && (state === 'idle' || state === 'draft') ? 'unread' : state}
+      state={state}
     />
   )
 }

@@ -62,6 +62,10 @@ _SCHEDULE_BATCH_OWN = frozenset({
     "platform.slack.approval.fallback_text", "platform.matrix.approval.typed_hint_once"})
 
 
+# A paid job reads its own words where they name what is at stake; the buttons and body layout are the schedule card's.
+_SPEND_OWN = _SCHEDULE_EDIT_OWN | {"platform.discord.approval.requested_command_label"}
+
+
 def _sibling(key: str, prefix: str) -> str:
     stem, _, leaf = key.rpartition(".")
     return f"{stem}.{prefix}_{leaf}"
@@ -75,9 +79,17 @@ _KIND_KEYS: dict[str, dict[str, str]] = {
     # Render-only: a "schedule" card whose prompt lists several jobs (``approval_kind_of``).
     "schedule_batch": {key: _sibling(key, "schedule_batch" if key in _SCHEDULE_BATCH_OWN else "schedule")
                        for key in _SCHEDULE_KEYS},
+    "spend": {key: _sibling(key, "spend" if key in _SPEND_OWN else "schedule") for key in _SCHEDULE_KEYS},
+    # Render-only: a guarded file write (``approval_kind_of``). Command words, but its body is a diff.
+    "file_write": {},
+    # Render-only: an MCP server's permission form (``prose``). Command words, but its body is a question.
+    "mcp_form": {},
 }
+_FILE_WRITE_PATTERNS = frozenset({"protected_instruction_file", "ssh_config_write", "shell_rc_write"})
 # Kinds whose body is a job description (no command fence, nothing "flagged").
 SCHEDULE_KINDS = frozenset({"schedule", "schedule_edit", "schedule_batch"})
+# Every kind whose body is its description, a paid job (``spend``) included.
+PROSE_KINDS = SCHEDULE_KINDS | {"spend"}
 
 
 def approval_kind_of(approval_data: dict) -> str:
@@ -86,6 +98,10 @@ def approval_kind_of(approval_data: dict) -> str:
     kind = approval_data.get("kind")
     if kind == "schedule" and len(approval_data.get("jobs") or ()) > 1:
         return "schedule_batch"
+    if not kind and approval_data.get("pattern_key") in _FILE_WRITE_PATTERNS:
+        return "file_write"
+    if not kind and approval_data.get("prose"):
+        return "mcp_form"
     return kind if kind in _KIND_KEYS else "command"
 
 
@@ -97,6 +113,11 @@ def approval_kind() -> str:
 def is_schedule_kind(kind: Optional[str] = None) -> bool:
     """True for a new-job or job-edit card (*kind*, default the bound kind): its body is the job."""
     return (kind or _APPROVAL_KIND.get()) in SCHEDULE_KINDS
+
+
+def is_prose_kind(kind: Optional[str] = None) -> bool:
+    """True for a card (*kind*, default the bound kind) whose body is its description: nothing was "flagged"."""
+    return (kind or _APPROVAL_KIND.get()) in PROSE_KINDS
 
 
 def ea_key(key: str, kind: Optional[str] = None) -> str:
@@ -152,7 +173,7 @@ class ExecApprovalPrompt:
 def approval_expired_text(key: str, **kwargs: Any) -> str:
     """``t(key)`` (a platform's "expired: the command was not run"), or the kind-neutral expiry line on a
     schedule card, which ran no command."""
-    return t("gateway.approval_expired") if is_schedule_kind() else t(key, **kwargs)
+    return t("gateway.approval_expired") if is_prose_kind() else t(key, **kwargs)
 
 
 # Bare strings; adapters add their own bold/HTML around them.
@@ -278,7 +299,7 @@ def render_exec_approval(adapter: Any, command: str, description: str, smart_den
     """``(card text, truncated)`` for ``adapter``'s markup. A preview that cannot hold the whole command
     says so in the card: where the full command was sent just before it (``full_command_shown``), or
     that only Deny is offered because it could not be (#62359). *audience* names who may answer."""
-    if is_schedule_kind():
+    if is_prose_kind():
         return _render_schedule_approval(adapter, command, smart_denied, full_command_shown, audience)
     text, truncated, _ = _render_card(adapter, command, description, smart_denied, full_command_shown, audience)
     return text, truncated
@@ -402,10 +423,11 @@ async def send_full_command(adapter: Any, chat_id: str, command: str, metadata: 
     """Send the whole command as a fenced block (the adapter's ``send`` splits it to fit) before a
     card whose preview is truncated. False when it cannot be shown verbatim and whole, or a chunk failed."""
     if "```" in command:  # it would close the fence early and the rest would render as markdown
-        if not is_schedule_kind():  # a command is copied and compared by the character: never altered
+        if approval_kind() == "command":  # a command is copied and compared by the character: never altered
             return False
-        # A job is prose, often with a fenced example. Most formatters and the splitter know only the ``` fence,
-        # not a longer one, so its own runs are split by an invisible U+200C (WhatsApp strips U+200B).
+        # A job, a file's text or an MCP form is prose, often with a fenced example. Most formatters and
+        # the splitter know only the ``` fence, not a longer one, so its own runs are split by an invisible
+        # U+200C (WhatsApp strips U+200B).
         command = re.sub(r"`{3,}", lambda run: "\u200c".join(run.group()), command)
     content = f"```\n{command}\n```"
     # More fences than ours once formatted: this platform dropped the split, so the block would close early.

@@ -36,7 +36,8 @@ def _marker_file(directory):
     under ``templates/`` with main's own ``.hermes-catalog.json`` sidecar) or at the skills root claims
     nothing, so its skill is an ordinary local skill."""
     marker = directory / MARKER
-    if not (directory / 'SKILL.md').is_file():
+    # Asked first: almost no skill has one, and ``refuse`` asks for every installed skill on each write.
+    if not (marker.is_file() or marker.is_symlink()) or not (directory / 'SKILL.md').is_file():
         return None
     # A skill root is a folder with a SKILL.md that is neither the skills root nor inside another skill: a
     # folder holding a SKILL.md below a skill (a plugin tree with its own root SKILL.md kept under
@@ -45,10 +46,17 @@ def _marker_file(directory):
     if directory == root or any((parent / 'SKILL.md').is_file() for parent in directory.parents
                                 if parent != root and parent.is_relative_to(root)):
         return None
-    return marker if marker.is_file() or marker.is_symlink() else None
+    return marker
 
 
 def managed(directory):
+    """The marker of the provider-managed skill at ``directory``, else None."""
+    return managed_among(directory, installed_plugins)
+
+
+def managed_among(directory, plugins):
+    """:func:`managed` with ``plugins()`` standing in for :func:`installed_plugins`, so a caller can check
+    many skills against one scan of them."""
     marker = _marker_file(directory)
     if marker is None:
         return None
@@ -67,7 +75,7 @@ def managed(directory):
         # Only a plugin whose manifest declares the capability can own a skill. Installed is enough
         # (disabled or offline providers keep their skills managed as unavailable); any other installed
         # plugin named by a marker, bundled ones included, leaves the folder an ordinary local skill.
-        owner = installed_plugins().get(data['plugin_id'])
+        owner = plugins().get(data['plugin_id'])
         return data if owner is not None and 'skills.catalog' in owner.capabilities else None
     except (OSError, ValueError, UnicodeError):
         return dict(message='Unreadable catalog marker. Repair this skill before editing.')

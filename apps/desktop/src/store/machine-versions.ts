@@ -8,11 +8,11 @@
  * does not answer after a bounded number of tries reads `unknown`, never "up to date".
  */
 
-import { isHermesCloudUrl } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, isHermesCloudUrl } from '@hermes/shared'
 import { computed, map, type ReadableAtom } from 'nanostores'
 
 import { checkHermesUpdate } from '@/api/system'
-import type { DesktopRegistryConnection, DesktopUpdateStatus } from '@/global'
+import type { DesktopMachineUpdateBlocker, DesktopRegistryConnection, DesktopUpdateStatus } from '@/global'
 import { shortVersion } from '@/lib/version-label'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $connectionSockets, type ConnectionSocketState } from '@/store/connection-sockets'
@@ -32,6 +32,8 @@ export type MachineVersion =
       /** Its update check ran: without it (offline update source, no self-update) the machine is
        *  neither "behind" nor "up to date", only on the version it names. */
       checked: boolean
+      /** Why it is not checked: a container is updated by replacing it. */
+      unchecked?: 'container'
       /** Hermes Cloud replaces this machine's image itself: no in-app update is offered. */
       cloud: boolean
       current: null | string
@@ -39,6 +41,10 @@ export type MachineVersion =
       target: null | string
       /** Its backend can update itself from the app (`can_apply`). */
       updatable: boolean
+      /** Desktop's SSH updater refuses this machine (an attached host gateway, or a macOS serve it
+       *  cannot drain): its update still shows, but Update all leaves it out and only the window's
+       *  own machine, which updates through its own gateway, offers Update. */
+      blocker?: DesktopMachineUpdateBlocker
       /** This device's answer came from the app's own updater, so its update is the app's. */
       viaApp?: true
     }
@@ -56,6 +62,9 @@ export function isCloudMachineRow(
 
 const cleanVersion = (value: null | string | undefined): null | string =>
   value && value !== 'unknown' ? shortVersion(value) : null
+
+/** What a backend in a container answers; the official Docker image says `managed-runtime`. */
+const CONTAINER_INSTALL_METHODS = ['docker', 'managed-runtime']
 
 /** One machine's version from its backend's update check (already mapped by `mapBackendCheck`). */
 export function machineVersionFrom(status: DesktopUpdateStatus, cloud: boolean): KnownMachineVersion {
@@ -123,7 +132,9 @@ export async function probeMachineVersion(
     try {
       const response = await checkHermesUpdate(force, { connectionId, profile: null }, contact)
 
-      return machineVersionFrom(mapBackendCheck(response), cloud)
+      const version = machineVersionFrom(mapBackendCheck(response), cloud)
+
+      return CONTAINER_INSTALL_METHODS.includes(response.install_method) ? { ...version, unchecked: 'container' } : version
     } catch {
       if (attempt < tries) {
         await sleep(PROBE_BACKOFF_MS * attempt)
@@ -132,6 +143,19 @@ export async function probeMachineVersion(
   }
 
   return { state: 'unknown' }
+}
+
+/** Add main's refusal to an SSH machine's answer. Read after the probe: an interactive one dials a
+ *  cold machine, and only an open connection shows whether it is attached to the host's gateway. */
+async function withUpdateBlocker(row: DesktopRegistryConnection, version: MachineVersion): Promise<MachineVersion> {
+  if (row.kind !== 'ssh' || version.state !== 'known' || version.cloud) {
+    return version
+  }
+
+  const blockers = await window.hermesDesktop?.connections?.updateBlockers?.().catch(() => null)
+  const blocker = blockers?.[row.id]
+
+  return blocker ? { ...version, blocker } : version
 }
 
 interface Probe {
@@ -155,6 +179,20 @@ function stillLeadsTo(id: string, target: string): boolean {
   return registry ? row !== undefined && connectionTargetKey(row) === target : true
 }
 
+/** This device's answer is the app updater's. A check that timed out does not change what is
+ *  installed, so it keeps the version this row already named. */
+function answerFor(row: DesktopRegistryConnection, result: MachineVersion, target: string): MachineVersion {
+  if (row.kind !== 'local') {
+    return result
+  }
+
+  const answer = withClientUpdater(result, clientUpdater?.get() ?? null)
+  const stored = $machineVersions.get()[row.id]
+  const known = stored?.state === 'known' && answeredTargets.get(row.id) === target ? stored.current : null
+
+  return answer.state === 'known' ? { ...answer, current: answer.current ?? known } : answer
+}
+
 function publish(row: DesktopRegistryConnection, result: MachineVersion, target: string, interactive: boolean) {
   const stored = $machineVersions.get()[row.id]
 
@@ -163,8 +201,37 @@ function publish(row: DesktopRegistryConnection, result: MachineVersion, target:
     return
   }
 
+  const answer = answerFor(row, result, target)
+
   answeredTargets.set(row.id, target)
-  $machineVersions.setKey(row.id, row.kind === 'local' ? withClientUpdater(result, clientUpdater?.get() ?? null) : result)
+  $machineVersions.setKey(row.id, answer)
+}
+
+// A check the user asked for starts this device's backend but waits only seconds for it. Ask again,
+// passively, while it finishes starting: no socket has to open for that backend to answer.
+const LOCAL_RECHECK_DELAYS_MS = [5_000, 15_000, 30_000, 60_000]
+let localRecheck: ReturnType<typeof globalThis.setTimeout> | undefined
+
+const namesVersion = (version: MachineVersion | undefined) => version?.state === 'known' && version.current !== null
+
+function recheckLocalVersion(row: DesktopRegistryConnection, attempt = 0): void {
+  globalThis.clearTimeout(localRecheck)
+
+  if (attempt >= LOCAL_RECHECK_DELAYS_MS.length) {
+    return
+  }
+
+  localRecheck = globalThis.setTimeout(() => {
+    if (namesVersion($machineVersions.get()[row.id])) {
+      return
+    }
+
+    void refreshMachineVersion(row).then(answer => {
+      if (!namesVersion(answer)) {
+        recheckLocalVersion(row, attempt + 1)
+      }
+    })
+  }, LOCAL_RECHECK_DELAYS_MS[attempt])
 }
 
 /** Re-probe one machine (after its update, or on the user's ask). */
@@ -175,6 +242,12 @@ export async function refreshMachineVersion(
   const target = connectionTargetKey(row)
   const previous = probes.get(row.id)
   const generation = (previous?.generation ?? 0) + 1
+  const askedLocal = row.kind === 'local' && Boolean(options.interactive)
+
+  // A background recheck must not start over the user's own check and discard its answer.
+  if (askedLocal) {
+    globalThis.clearTimeout(localRecheck)
+  }
 
   if (!$machineVersions.get()[row.id] || answeredTargets.get(row.id) !== target) {
     $machineVersions.setKey(row.id, { state: 'checking' })
@@ -182,7 +255,8 @@ export async function refreshMachineVersion(
 
   // A request still out for where this row led before would coalesce with this one (same connection
   // and path) and answer for the old machine: let it land first.
-  const probe = () => probeMachineVersion(row.id, isCloudMachineRow(row), options)
+  const probe = () =>
+    probeMachineVersion(row.id, isCloudMachineRow(row), options).then(version => withUpdateBlocker(row, version))
   const pending = previous && previous.target !== target ? previous.settled.then(probe) : probe()
 
   probes.set(row.id, { generation, settled: pending.catch(() => undefined), target })
@@ -198,7 +272,13 @@ export async function refreshMachineVersion(
   }
 
   // The caller acts on this answer itself: a newer background probe may own the shared entry.
-  return row.kind === 'local' ? withClientUpdater(result, clientUpdater?.get() ?? null) : result
+  const answer = answerFor(row, result, target)
+
+  if (askedLocal && !namesVersion(answer)) {
+    recheckLocalVersion(row)
+  }
+
+  return answer
 }
 
 // A machine restarts after its update; ask it again once it has had time to come back.
@@ -218,7 +298,7 @@ export function recheckAfterUpdate(rows: readonly DesktopRegistryConnection[]): 
 export async function refreshMachineVersions(
   options: ProbeOptions = {}
 ): Promise<Partial<Record<string, MachineVersion>>> {
-  const rows = $connectionsRegistry.get()?.connections ?? []
+  const rows = ($connectionsRegistry.get()?.connections ?? []).filter(row => !isAgentToolsOnlyConnection(row))
   const answers = await Promise.all(rows.map(row => refreshMachineVersion(row, options)))
 
   return Object.fromEntries(rows.map((row, index) => [row.id, answers[index]]))
@@ -254,7 +334,15 @@ function followClientUpdater(client: DesktopUpdateStatus | null): void {
 /** A socket to a machine just opened, so it is warm: a background probe can now get its answer. */
 function probeOpenedMachines(next: Readonly<Record<string, ConnectionSocketState>>, previous: Readonly<Record<string, ConnectionSocketState>>) {
   for (const row of $connectionsRegistry.get()?.connections ?? []) {
-    if (next[row.id] === 'open' && previous[row.id] !== 'open' && $machineVersions.get()[row.id]?.state !== 'known') {
+    if (isAgentToolsOnlyConnection(row)) {
+      continue
+    }
+
+    const version = $machineVersions.get()[row.id]
+    // A new SSH connection may have attached to the host's gateway: ask that machine again.
+    const stale = row.kind === 'ssh' || version?.state !== 'known' || version.current === null
+
+    if (next[row.id] === 'open' && previous[row.id] !== 'open' && stale) {
       void refreshMachineVersion(row)
     }
   }
@@ -314,6 +402,7 @@ export function stopMachineVersionWatch(): void {
   watchUnsubs.forEach(unsub => unsub())
   watchUnsubs = []
   clientUpdater = null
+  globalThis.clearTimeout(localRecheck)
 }
 
 export interface MachineBehind {
@@ -326,6 +415,10 @@ export interface MachineBehind {
 /** The machines an update is waiting on that the app can update (Hermes Cloud updates its own). */
 export const $machinesBehind = computed([$machineVersions, $connectionsRegistry], (versions, registry) =>
   (registry?.connections ?? []).flatMap((row): MachineBehind[] => {
+    if (isAgentToolsOnlyConnection(row)) {
+      return []
+    }
+
     const version = versions[row.id]
 
     return version?.state === 'known' && version.behind && version.updatable
@@ -337,7 +430,8 @@ export const $machinesBehind = computed([$machineVersions, $connectionsRegistry]
 export interface UpdateAllPlan {
   /** Every saved machine, with the version the dialog names for it. */
   rows: { connection: DesktopRegistryConnection; version: MachineVersion | undefined }[]
-  /** The ones it updates: behind, and updatable from the app (never a Hermes Cloud one). An
+  /** The ones it updates: behind, and updatable from the app (never a Hermes Cloud one, or an SSH
+   *  one the updater refuses). An
    *  up-to-date machine is skipped, and one that could not be checked is left as is. */
   run: DesktopRegistryConnection[]
 }
@@ -348,12 +442,14 @@ export function updateAllPlan(
   connections: readonly DesktopRegistryConnection[],
   versions: Readonly<Partial<Record<string, MachineVersion>>>
 ): UpdateAllPlan {
-  const rows = connections.map(connection => ({ connection, version: versions[connection.id] }))
+  const rows = connections
+    .filter(connection => !isAgentToolsOnlyConnection(connection))
+    .map(connection => ({ connection, version: versions[connection.id] }))
 
   return {
     rows,
     run: rows.flatMap(({ connection, version }) =>
-      version?.state === 'known' && version.behind && version.updatable && !isCloudMachineRow(connection)
+      version?.state === 'known' && version.behind && version.updatable && !version.blocker && !isCloudMachineRow(connection)
         ? [connection]
         : []
     )
@@ -362,10 +458,22 @@ export function updateAllPlan(
 
 /** The machines a bulk update could not check, and so leaves as they are (never a Hermes Cloud
  *  one: Cloud updates it). An empty run with any of these is not "everything is up to date". */
-export function uncheckedMachines(plan: UpdateAllPlan): DesktopRegistryConnection[] {
+export function uncheckedMachines(plan: UpdateAllPlan): UpdateAllPlan['rows'] {
+  return plan.rows.filter(
+    ({ connection, version }) =>
+      !isCloudMachineRow(connection) && (version?.state !== 'known' || (!version.checked && !version.cloud))
+  )
+}
+
+export interface BlockedMachine {
+  blocker: DesktopMachineUpdateBlocker
+  connection: DesktopRegistryConnection
+}
+
+/** The machines a bulk update leaves out although they are behind: Desktop's SSH updater refuses
+ *  them, so each has to be updated on the machine itself. */
+export function blockedMachines(plan: UpdateAllPlan): BlockedMachine[] {
   return plan.rows.flatMap(({ connection, version }) =>
-    !isCloudMachineRow(connection) && (version?.state !== 'known' || (!version.checked && !version.cloud))
-      ? [connection]
-      : []
+    version?.state === 'known' && version.behind && version.blocker ? [{ blocker: version.blocker, connection }] : []
   )
 }

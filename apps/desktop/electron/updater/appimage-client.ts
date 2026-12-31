@@ -11,10 +11,13 @@ import { load } from 'js-yaml'
 import type { SemVer } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
+import { stageDownloadedPayload } from '../appimage-payload-stage'
 import { INSTALL_STAMP } from '../install-stamp'
 import { LAUNCHER_READY_FD_ENV } from '../linux-launcher-ready'
 import { restoreLaunchTmpdir } from '../linux-sandbox-relaunch'
+import { copyAppImageStatus, linkOrCopyAppImage } from '../previous-appimage'
 import {
+  APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
   canRelaunch,
   mountFreeEnv,
@@ -120,28 +123,6 @@ function moveIntoPlace(download: string, destination: string, onCommitted?: () =
   }
 
   fs.rmSync(download, { force: true })
-}
-
-function backupInPlaceAppImage(current: string, backup: string): boolean {
-  try {
-    fs.linkSync(current, backup)
-
-    return true
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-
-    if (code === 'ENOENT') {
-      return false
-    }
-
-    if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'EMLINK' && code !== 'ENOTSUP' && code !== 'ENOSYS') {
-      throw error
-    }
-  }
-
-  fs.copyFileSync(current, backup, fs.constants.COPYFILE_FICLONE)
-
-  return true
 }
 
 interface AppImageRollbackState {
@@ -325,7 +306,8 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
 
     try {
       if (destination === current) {
-        state.currentBackedUp = backupInPlaceAppImage(current, state.backup)
+        state.currentBackedUp = linkOrCopyAppImage(current, state.backup)
+        copyAppImageStatus(this.app.userDataPath, current, state.backup)
       }
 
       moveIntoPlace(download, destination, () => {
@@ -337,7 +319,7 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
         state.currentBackedUp = true
       }
 
-      const env: NodeJS.ProcessEnv = { ...process.env, APPIMAGE_SILENT_INSTALL: 'true' }
+      const env: NodeJS.ProcessEnv = { ...process.env, [APPIMAGE_IN_APP_UPDATE_ENV]: 'true' }
 
       if (options.isForceRunAfter) {
         this.pendingRollback = state.currentBackedUp
@@ -452,7 +434,7 @@ export function createAppImageStrategy(
     (target, env, rollback) => relaunchUpdatedAppImage(target, env, undefined, rollback)
   )
 ): UpdaterStrategy {
-  const feed = feedContract.linuxFeed(deps.channel, arch)
+  const feed = feedContract.linuxFeed(deps.channel, arch, deps.light)
   const override: string | null = deps.feedBaseUrl ? `${channelPublicBase(deps.feedBaseUrl)}/${feed.directory}/` : null
   const baked: string | null = bakedFeedUrl(process.resourcesPath)
 
@@ -500,5 +482,17 @@ export function createAppImageStrategy(
       })
     })
 
-  return new AppImageStrategy({ ...deps, verifyStateCompat, updater, appImage, feedUrl: override ?? baked })
+  // Light's image has no payload to unpack.
+  const unpackDownload =
+    deps.unpackDownload ??
+    (deps.light ? undefined : (file: string) => stageDownloadedPayload(file, { log: deps.log }))
+
+  return new AppImageStrategy({
+    ...deps,
+    unpackDownload,
+    verifyStateCompat,
+    updater,
+    appImage,
+    feedUrl: override ?? baked
+  })
 }

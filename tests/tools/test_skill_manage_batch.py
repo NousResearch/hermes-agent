@@ -69,6 +69,41 @@ class TestSkillManageBatch(unittest.TestCase):
         rules = {w["rule"] for w in r["results"][0]["lint_warnings"]}
         self.assertIn("oversized-body", rules)
 
+    def test_broken_python_helper_is_saved_and_reported(self):
+        ran = os.path.join(self.home, "ran")
+        good = f"open({ran!r}, 'w').close()\n"
+        bad = good + "def f(:\n"
+        self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
+
+        def flat(**kw):
+            return json.loads(self.smt.skill_manage(name="probe", file_path="scripts/r.py", **kw))
+
+        def batch(**kw):
+            return self._call("probe", [{"file_path": "scripts/r.py", **kw}])["results"][0]
+
+        for call in (flat, batch):
+            self.assertNotIn("syntax_error", call(action="write_file", file_content=good))
+            broken = call(action="patch", old_string=good, new_string=bad)
+            self.assertTrue(broken["success"], broken)
+            self.assertIn("scripts/r.py", broken["syntax_error"])
+            self.assertIn("line 2", broken["syntax_error"])
+            self.assertEqual(Path(self.home, "skills/probe/scripts/r.py").read_text(encoding="utf-8"), bad)
+            self.assertNotIn("syntax_error", call(action="patch", old_string="def f(:", new_string="x = 1"))
+            self.assertIn("syntax_error", call(action="write_file", file_content=bad))
+        self.assertFalse(os.path.exists(ran), "the helper was executed")
+
+    def test_batch_reports_only_the_scripts_it_leaves_broken(self):
+        r = self._call("probe", [
+            {"action": "create", "content": SK.format(n="probe")},
+            {"action": "write_file", "file_path": "scripts/fixed.py", "file_content": "def f(:\n"},
+            {"action": "write_file", "file_path": "scripts/broken.py", "file_content": "def g(:\n"},
+            {"action": "write_file", "file_path": "templates/t.py", "file_content": "x = {{ value }}}\n"},
+            {"action": "patch", "file_path": "./scripts/fixed.py", "old_string": "def f(:", "new_string": "x = 1"},
+        ])
+        self.assertTrue(r["success"], r)
+        self.assertEqual([row["file_path"] for row in r["results"] if "syntax_error" in row],
+                         ["scripts/broken.py"])
+
     def test_midbatch_failure_rolls_back_existing_skill(self):
         self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
         r = self._call("probe", [
@@ -303,6 +338,35 @@ class TestSkillManageBatch(unittest.TestCase):
         note = {"action": "write_file", "name": "beta", "file_path": "references/a.md", "file_content": "a"}
         self.assertTrue(self._call("", [note, free, edit])["success"])
         self.assertIn("Step 2", markers[1].read_text(encoding="utf-8"))
+
+    def test_replaced_text_never_lands_on_a_similar_untouched_lesson(self):
+        lesson = "- Run the smoke tests with a 30 second timeout on the api service."
+        sibling = "- Run the smoke tests with a 90 second timeout on the web service."
+        path = self._seed("probe", "probe") / "SKILL.md"
+        start = path.read_text(encoding="utf-8") + f"{lesson}\n{sibling}\n"
+        later = {"action": "patch", "old_string": lesson, "new_string": lesson + " Record the result."}
+
+        def run(first, *more, start=start):
+            path.write_text(start, encoding="utf-8")
+            r = self._call("probe", [{"action": "patch", "old_string": lesson, "new_string": first}, *more])
+            return r, path.read_text(encoding="utf-8")
+
+        for gone in ("", "- The api service has no smoke tests; open its health page."):
+            r, text = run(gone, dict(later))
+            self.assertEqual((r["success"], r.get("failed_index"), text), (False, 1, start), r)
+        # An untouched lesson between two replacements is not part of either replacement.
+        repeated = start + lesson + "\n"
+        path.write_text(repeated, encoding="utf-8")
+        r = self._call("probe", [{**later, "new_string": "- Use CI.", "replace_all": True}, dict(later)])
+        self.assertEqual((r["success"], r.get("failed_index"), path.read_text(encoding="utf-8")), (False, 1, repeated), r)
+        # The batch's own reworded line, and a typo that never was the replaced text, still match.
+        tweaked = lesson.replace("30", "45")
+        r, text = run(tweaked, dict(later), start=start.replace(sibling, "- Stop."))
+        self.assertTrue(r["success"], r)
+        self.assertIn(later["new_string"], text)
+        r, text = run("- Gone.", {**later, "old_string": sibling.replace("second", "secnd")})
+        self.assertTrue(r["success"], r)
+        self.assertNotIn(sibling, text)
 
     def test_cross_skill_batch_and_rollback(self):
         """Ops may target DIFFERENT skills; a late failure rolls back

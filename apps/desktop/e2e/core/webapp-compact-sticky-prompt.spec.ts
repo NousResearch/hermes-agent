@@ -16,9 +16,14 @@
  * 4. Non-100% Webapp UI scale (125%) keeps sticky-prompt clip and edge aligned.
  * 5. The prompt's pin unpins every prompt (in flow, unclamped, unclipped) and pins
  *    them back.
+ * 6. A fresh compact viewport starts unpinned: prompts stay in flow, unclamped and
+ *    unclipped.
+ *
+ * Every case but the last seeds `hermes.desktop.promptPinned=true`, because the sticky clamp and
+ * clip they measure only exist while prompts are pinned.
  */
 
-import { expect, type Page, test } from '@playwright/test'
+import { type BrowserContext, expect, type Page, test } from '@playwright/test'
 
 import { seedUiPreferences } from '../ui-preferences-seed'
 
@@ -112,6 +117,15 @@ async function measureEdgeDeltaPx(page: Page): Promise<number> {
   })
 }
 
+/** Pin prompts for this context's pages. Pinning is an explicit choice once compact (< 640px), so a
+ *  fresh viewport leaves prompts in flow with no sticky clamp or clip to measure. */
+async function seedPinnedPrompts(context: BrowserContext) {
+  await context.addInitScript(() => {
+    localStorage.setItem('hermes.desktop.promptPinned', 'true')
+    localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
+  })
+}
+
 test('compact sticky prompt preserves visibility while keeping >=640px desktop DESIGN.md contract unchanged', async () => {
   test.setTimeout(240_000)
   const holdLiveTurn = gate()
@@ -129,9 +143,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       viewport: { height: 657, width: 416 }
     })
 
-    await context.addInitScript(() => {
-      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
-    })
+    await seedPinnedPrompts(context)
 
     const page = await context.newPage()
     const ws = recordWebSockets(page)
@@ -433,9 +445,7 @@ test('a mouse at the compact width reaches the prompt pin in the bubble', async 
 
     const context = await browser.newContext({ colorScheme: 'dark', viewport: { height: 657, width: 416 } })
 
-    await context.addInitScript(() => {
-      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
-    })
+    await seedPinnedPrompts(context)
 
     const page = await context.newPage()
     const ws = recordWebSockets(page)
@@ -517,9 +527,7 @@ test('a compact RTL prompt in an LTR UI fades at the end of its own line', async
 
     const context = await browser.newContext({ colorScheme: 'dark', viewport: { height: 657, width: 416 } })
 
-    await context.addInitScript(() => {
-      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
-    })
+    await seedPinnedPrompts(context)
 
     const page = await context.newPage()
     const ws = recordWebSockets(page)
@@ -593,9 +601,7 @@ test('a compact prompt that opens with a fence shows its first code line whole',
 
     const context = await browser.newContext({ colorScheme: 'dark', viewport: { height: 657, width: 416 } })
 
-    await context.addInitScript(() => {
-      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
-    })
+    await seedPinnedPrompts(context)
 
     const page = await context.newPage()
     const ws = recordWebSockets(page)
@@ -659,6 +665,61 @@ test('a compact prompt that opens with a fence shows its first code line whole',
           { message: 'the first code line fits whole inside the one-line clamp' }
         )
         .toEqual({ insideBottom: true, insideTop: true })
+    } finally {
+      await context.close()
+    }
+  })
+})
+
+test('a fresh compact viewport starts with prompts unpinned', async () => {
+  test.setTimeout(180_000)
+
+  await withWebapp('webapp-compact-sticky-prompt-unpinned', async (sandbox, provider, browser) => {
+    seedUiPreferences(sandbox.hermesHome, {
+      'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN),
+      'hermes.desktop.interfaceMode.v1': 'advanced'
+    })
+
+    const context = await browser.newContext({
+      colorScheme: 'dark',
+      hasTouch: true,
+      isMobile: true,
+      viewport: { height: 657, width: 416 }
+    })
+
+    await context.addInitScript(() => {
+      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
+    })
+
+    const page = await context.newPage()
+    const ws = recordWebSockets(page)
+    const U7 = `U7-unpinned${nonce}`
+    const A7 = `A7-unpinned${nonce}`
+
+    try {
+      await page.goto(webappLaunchLink(sandbox))
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      provider.script(U7, [{ text: [A7] }])
+      await send(page, `${U7} Confirm a fresh compact viewport leaves the prompt in flow.`, 'Enter', ws)
+      await expect
+        .poll(
+          () =>
+            ws.events.some(event => event.type === 'message.complete' && String(event.payload?.text ?? '').includes(A7)),
+          { timeout: 120_000 }
+        )
+        .toBe(true)
+
+      const prompt = page
+        .locator('[data-slot="aui_message-group"]')
+        .last()
+        .locator('[data-slot="aui_user-message-root"]')
+
+      await expect(prompt).toHaveAttribute('data-prompt-unpinned', '')
+      await expect(prompt).toHaveCSS('position', 'relative')
+      await expect(prompt.locator('.sticky-human-clamp')).toHaveCount(0)
+      await expect
+        .poll(() => page.evaluate(() => localStorage.getItem('hermes.desktop.promptPinned')))
+        .toBeNull()
     } finally {
       await context.close()
     }

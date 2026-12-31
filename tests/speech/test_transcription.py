@@ -286,6 +286,7 @@ class TestNormalizeLocalModel:
                  patch("speech.transcription.transcriber._load_stt_config", return_value={
                      "enabled": True,
                      "provider": "local",
+                     "language": "ca",  # Catalan: Whisper takes the languages TinyASR lacks
                      "local": {"model": "whisper-1"},
                  }), \
                  patch("speech.transcription.transcriber._local_model", None), \

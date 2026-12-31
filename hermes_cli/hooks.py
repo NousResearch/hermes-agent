@@ -3,8 +3,94 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List
+
+
+# ``"name": `` with its string or number, or up to the bracket of its list or object, in text that is not valid
+# JSON as a whole; a truncated string runs to the end.
+_JSON_TEXT_FIELD_RE = re.compile(
+    r'("([^"\\\n]{1,128}+)"\s*+:\s*+(")?+)(?(3)(?:[^"\\]|\\.)++\\?|(?:-?\d[\w.+\-]*+|(?=([\[{]))))', re.DOTALL)
+# Header names that hold a credential but do not end in a word for one.
+_CREDENTIAL_HEADERS = frozenset({"cookie", "set-cookie", "proxy-authorization"})
+
+
+def _is_credential_name(key: str) -> bool:
+    """Whether a field with this name holds a credential. Every check here uses it, and it sees only the
+    name, so a value is masked the same whatever its length, type or depth."""
+    from agent.redact import _is_numeric_secret_key  # health: allow PLC0415 -- keep CLI startup lean
+    name = key.strip(" :=")  # {"Cookie:": "..."}
+    return name.casefold() in _CREDENTIAL_HEADERS or _is_numeric_secret_key(name.replace("-", "_"))
+
+
+def _redacted(text: str) -> str:
+    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
+    return redact_sensitive_text(text, redact_url_credentials=True, keep_phone_numbers=True)
+
+
+def _shown(value: Any) -> str:
+    """*value* for the terminal with credentials masked: hook commands, matchers, URLs and output can
+    carry them, and this output gets pasted into bug reports. ``security.redact_secrets: false`` turns
+    it off. The approval prompt (``agent.shell_hooks.consent``) stays exact: it is what the user reviews.
+
+    A hook's output is mostly JSON, so a field named like a credential is masked whatever its value
+    looks like; the text redactor alone leaves short and unusual ones."""
+    from agent.redact import _redact_enabled  # health: allow PLC0415 -- keep CLI startup lean
+    text = str(value)
+    if not _redact_enabled():
+        return _redacted(text)
+    if text.lstrip().startswith(("{", "[")):
+        try:
+            parsed = json.loads(text)
+        except (ValueError, RecursionError):
+            parsed = None  # not JSON as a whole: masked as text below
+        masked = _shown_json(parsed)
+        if masked != parsed:
+            return json.dumps(masked)
+    return _redacted(_mask_json_fields(text))
+
+
+def _mask_json_fields(text: str) -> str:
+    """*text* with the values of its credential-named JSON fields masked, for text that is not JSON as a whole."""
+    shown, pos = [], 0
+    while match := _JSON_TEXT_FIELD_RE.search(text, pos):
+        start, end = match.span()
+        shown.append(text[pos:start])
+        pos = end
+        if not _is_credential_name(match[2]):
+            shown.append(match[0])  # stops at an opening bracket, so the fields inside it are searched too
+        elif not match[4]:
+            shown.append(f"{match[1]}***")
+        else:
+            try:
+                value, pos = json.JSONDecoder().raw_decode(text, end)
+                masked = _shown_json(value, match[2])
+            except (ValueError, RecursionError):  # cut off or not JSON: where the value ends is unknown
+                return "".join([*shown, match[1], "***"])
+            shown.append(match[1] + (text[end:pos] if masked == value else json.dumps(masked)))
+    return "".join([*shown, text[pos:]])
+
+
+def _shown_json(value: Any, key: str = "") -> Any:
+    """:func:`_shown` for parsed JSON, by leaf: a text pass over the dumped JSON can swallow a closing
+    quote, and the hook would look like it wrote broken JSON. *key* is the field the value sits under."""
+    from agent.redact import _redact_enabled  # health: allow PLC0415 -- keep CLI startup lean
+    from agent.redact_structured import distinct_keys  # health: allow PLC0415 -- keep CLI startup lean
+    if isinstance(value, dict):
+        shown = {}
+        for name, (field, item) in zip(distinct_keys(value, [_shown(k) for k in value]), value.items(), strict=True):
+            # {"password": {"value": "..."}}: text keeps the credential's name, a number (min_length) its own.
+            inherits = _is_credential_name(key) and not isinstance(item, (int, float))
+            shown[name] = _shown_json(item, key if inherits else field)
+        return shown
+    if isinstance(value, list):
+        return [_shown_json(item, key) for item in value]
+    if not value or isinstance(value, bool):
+        return value
+    if _redact_enabled() and _is_credential_name(key):
+        return "***"
+    return _shown(value) if isinstance(value, str) else value
 
 
 def hooks_command(args) -> None:
@@ -32,6 +118,7 @@ def _cmd_list(_args) -> None:
     cfg = load_config()
     specs = shell_hooks.iter_configured_hooks(cfg)
     outbound = outbound_webhooks.iter_configured_targets(cfg)
+    _print_config_problems(cfg)
 
     if not specs and not outbound:
         print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
@@ -54,43 +141,39 @@ def _cmd_list(_args) -> None:
                 is_approved = (spec.event, spec.command) in approved
                 status = "✓ allowed" if is_approved else "✗ not allowlisted"
                 mode = ", async_rewake" if spec.async_rewake else ""
-                print(f"    - {spec.command}{_matcher_part(spec)} (timeout={spec.timeout}s{mode}, {status})")
+                print(f"    - {_shown(spec.command)}{_matcher_part(spec)} (timeout={spec.timeout}s{mode}, {status})")
                 entry = shell_hooks.allowlist_entry_for(spec.event, spec.command) if is_approved else None
                 if entry and entry.get("approved_at"):
                     print(f"      approved_at: {entry['approved_at']}")
-                    drift, mtime_at, mtime_now = _mtime_drift(shell_hooks, spec, entry)
-                    if drift is True:
-                        print(
-                            f"      ⚠ script modified since approval "
-                            f"(was {mtime_at}, now {mtime_now}) — "
-                            f"run `hermes hooks doctor` to re-validate"
-                        )
+                    if changed := shell_hooks.script_change_since_approval(entry, spec.command):
+                        print(f"      ⚠ {changed} — it does not run until approved again (`hermes hooks doctor`)")
             print()
 
     if outbound:
         print(f"Configured outbound webhooks ({len(outbound)} total):\n")
         for target in outbound:
             signed = "signed" if target.secret else "UNSIGNED"
-            print(f"  - {target.label}")
-            print(f"      url:     {target.url}")
+            print(f"  - {_shown(target.label)}")
+            print(f"      url:     {_shown(target.url)}")
             print(f"      events:  {', '.join(target.events)}{_matcher_part(target)} (timeout={target.timeout}s, {signed})")
         print()
 
 
+def _print_config_problems(cfg) -> int:
+    """Name the ``hooks:`` entries the parser dropped or changed; returns how many."""
+    from agent.shell_hooks import hook_config_problems
+
+    problems = hook_config_problems(cfg.get("hooks"))
+    if problems:
+        print("Problems in the hooks: section of config.yaml:\n")
+        for problem in problems:
+            print(f"  ✗ {_shown(problem)}")
+        print()
+    return len(problems)
+
+
 def _matcher_part(obj) -> str:
-    return f" matcher={obj.matcher!r}" if obj.matcher else ""
-
-
-def _mtime_drift(shell_hooks, spec, entry) -> tuple[bool | None, str, str]:
-    """``(drift, mtime_at, mtime_now)``: True if the script changed since approval, False if
-    unchanged, None when either mtime is unknown."""
-    mtime_now = shell_hooks.script_mtime_iso(spec.command)
-    mtime_at = entry.get("script_mtime_at_approval")
-    if not (mtime_now and mtime_at):
-        return None, mtime_at, mtime_now
-    if mtime_now > mtime_at:
-        return True, mtime_at, mtime_now
-    return (False if mtime_now == mtime_at else None), mtime_at, mtime_now
+    return f" matcher={_shown(obj.matcher)!r}" if obj.matcher else ""
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +303,7 @@ def _cmd_test(args) -> None:
             else:
                 print(f"Warning: {args.payload_file} is not a JSON object; ignoring")
         except Exception as exc:
-            print(f"Error reading payload file: {exc}")
+            print(f"Error reading payload file: {_shown(exc)}")
             return
 
     specs = [s for s in shell_hooks.iter_configured_hooks(load_config()) if s.event == event]
@@ -237,7 +320,7 @@ def _cmd_test(args) -> None:
 
     print(f"Firing {len(specs)} hook(s) for event '{event}':\n")
     for spec in specs:
-        print(f"  → {spec.command}")
+        print(f"  → {_shown(spec.command)}")
         if spec.async_rewake and spec.timeout > shell_hooks.MAX_TIMEOUT_SECONDS:
             print(f"      (async_rewake: runs in the foreground here, capped at {shell_hooks.MAX_TIMEOUT_SECONDS}s "
                   f"instead of {spec.timeout}s)")
@@ -247,7 +330,7 @@ def _cmd_test(args) -> None:
 
 def _print_run_result(result: dict[str, Any]) -> None:
     if result.get("error"):
-        print(f"      ✗ error: {result['error']}")
+        print(f"      ✗ error: {_shown(result['error'])}")
     elif result.get("timed_out"):
         print(f"      ✗ timed out after {result['elapsed_seconds']}s")
     else:
@@ -255,17 +338,19 @@ def _print_run_result(result: dict[str, Any]) -> None:
         for stream in ("stdout", "stderr"):
             text = (result.get(stream) or "").strip()
             if text:
-                print(f"      {stream}: {_truncate(text, 400)}")
+                print(f"      {stream}: {_truncate(_shown(text), 400)}")
+        if result.get("failure"):
+            print(f"      ✗ the hook {result['failure']}")
     # run_once always sets ``parsed`` (agent/shell_hooks/runner.py::_evaluate_result), so it is available even
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
     parsed = result.get("parsed")
     if parsed and "wake" in parsed:
         wake = parsed["wake"]
-        print(f"      wake (async_rewake, exit 2): {_truncate(wake, 400) or '<no output>'}" if wake is not None
+        print(f"      wake (async_rewake, exit 2): {_truncate(_shown(wake), 400) or '<no output>'}" if wake is not None
               else "      wake: <none; an async_rewake hook wakes its session only on exit 2>")
     elif parsed:
-        print(f"      parsed (Hermes wire shape): {json.dumps(parsed)}")
+        print(f"      parsed (Hermes wire shape): {json.dumps(_shown_json(parsed))}")
     else:
         print("      parsed: <none — hook contributed nothing to the dispatcher>")
 
@@ -283,9 +368,9 @@ def _cmd_revoke(args) -> None:
 
     removed = shell_hooks.revoke(args.command)
     if removed == 0:
-        print(f"No allowlist entry found for command: {args.command}")
+        print(f"No allowlist entry found for command: {_shown(args.command)}")
         return
-    print(f"Removed {removed} allowlist entry/entries for: {args.command}")
+    print(f"Removed {removed} allowlist entry/entries for: {_shown(args.command)}")
     print(
         "Note: a running gateway stops running it within about 30 seconds (unless "
         "--accept-hooks / HERMES_ACCEPT_HOOKS / hooks_auto_accept approves every hook there); "
@@ -297,14 +382,15 @@ def _cmd_doctor(_args) -> None:
     from hermes_cli.config import load_config
     from agent import shell_hooks
 
-    specs = shell_hooks.iter_configured_hooks(load_config())
-    if not specs:
+    cfg = load_config()
+    problems = _print_config_problems(cfg)
+    specs = shell_hooks.iter_configured_hooks(cfg)
+    if not specs and not problems:
         print("No shell hooks configured — nothing to check.")
         return
     print(f"Checking {len(specs)} configured shell hook(s)...\n")
-    problems = 0
     for spec in specs:
-        print(f"  [{spec.event}] {spec.command}")
+        print(f"  [{spec.event}] {_shown(spec.command)}")
         problems += _doctor_one(spec, shell_hooks)
         print()
     print(f"{problems} issue(s) found.  Fix before relying on these hooks." if problems else "All shell hooks look healthy.")
@@ -327,16 +413,14 @@ def _doctor_one(spec, shell_hooks) -> int:
         problems += 1
         print("      ✗ not allowlisted — hook will NOT fire at runtime "
               "(run with --accept-hooks once, or confirm at the TTY prompt)")
-    # 3. Mtime drift
-    if entry and entry.get("script_mtime_at_approval"):
-        drift, mtime_at, mtime_now = _mtime_drift(shell_hooks, spec, entry)
-        if drift is True:
-            problems += 1
-            print(f"      ⚠ script modified since approval "
-                  f"(was {mtime_at}, now {mtime_now}) — review changes, "
-                  f"then `hermes hooks revoke` + re-approve to refresh")
-        elif drift is False:
-            print("      ✓ script unchanged since approval")
+    # 3. The script is still the one approved (sha256 pinned at approval; older approvals: their mtime)
+    changed = shell_hooks.script_change_since_approval(entry, spec.command) if entry else None
+    if changed:
+        problems += 1
+        print(f"      ✗ {changed}: it does not run (a fail_closed hook blocks) until approved again "
+              f"(review it, then `hermes hooks revoke` + approve at the next `hermes` prompt, or --accept-hooks)")
+    elif entry:
+        print("      ✓ script unchanged since approval")
     # 4. JSON smoke test on a synthetic payload — ONLY when already allowlisted. Otherwise doctor
     # would execute every script in a freshly-pulled config before the user reviewed it, which
     # contradicts the documented workflow ("spot newly-added hooks *before they register*").
@@ -344,24 +428,35 @@ def _doctor_one(spec, shell_hooks) -> int:
         print("      ℹ skipped JSON smoke test — not allowlisted yet. "
               "Approve the hook first (via TTY prompt or --accept-hooks), "
               "then re-run `hermes hooks doctor`.")
+    elif changed:
+        print("      ℹ skipped JSON smoke test — the script is not the approved one.")
     elif spec.async_rewake:
         # It may wait for hours by design, and a synthetic firing would reach whatever it waits on.
         print(f"      ℹ skipped smoke test: async_rewake hook (runs in the background, up to {spec.timeout}s). "
               f"Fire it with `hermes hooks test {spec.event}` to see the wake it would deliver.")
     elif shell_hooks.script_is_executable(spec.command):
-        result = shell_hooks.run_once(spec, _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}}))
+        payload = _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}})
+        result = shell_hooks.run_once(spec, payload)
         if result.get("timed_out"):
             problems += 1
             print(f"      ✗ timed out after {result['elapsed_seconds']}s "
                   f"on synthetic payload (timeout={spec.timeout}s)")
         elif result.get("error"):
             problems += 1
-            print(f"      ✗ execution error: {result['error']}")
+            print(f"      ✗ execution error: {_shown(result['error'])}")
         else:
             rc = result.get("returncode")
             elapsed = result.get("elapsed_seconds", 0)
             stdout = (result.get("stdout") or "").strip()
-            if not stdout:
+            stderr = _shown((result.get("stderr") or "").strip()).splitlines()
+            if result.get("failure"):
+                problems += 1
+                print(f"      ✗ the hook {result['failure']} on synthetic payload ({elapsed}s)"
+                      + (f": {_truncate(stderr[-1], 200)}" if stderr else ""))
+            elif rc and not stdout and "tool_name" in payload and not spec.matches_tool(payload["tool_name"]):
+                print(f"      ℹ exit={rc} on a {payload['tool_name']} call, which its matcher leaves out. Try a real one: "
+                      f"`hermes hooks test {spec.event} --for-tool <tool> --payload-file <file>`")
+            elif not stdout:
                 print(f"      ✓ ran clean with empty stdout "
                       f"(exit={rc}, {elapsed}s) — hook is observer-only")
             else:
@@ -372,7 +467,7 @@ def _doctor_one(spec, shell_hooks) -> int:
                 except json.JSONDecodeError:
                     problems += 1
                     print(f"      ✗ stdout was not valid JSON (exit={rc}, "
-                          f"{elapsed}s): {_truncate(stdout, 120)}")
+                          f"{elapsed}s): {_truncate(_shown(stdout), 120)}")
     return problems
 
 

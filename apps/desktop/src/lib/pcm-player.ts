@@ -2,7 +2,8 @@
  * Plays a voice's PCM chunks as one continuous sound. Every streamed voice path schedules through this.
  *
  * - The context runs at the stream's own rate (`openPcmContext`), so the browser resamples the whole output
- *   once. A buffer at another rate than its context is resampled on its own, which clicks at every join.
+ *   once. A buffer at another rate than its context is resampled on its own, which clicks at every join, so in
+ *   such a context (the Webapp's shared one) the samples are resampled here, continuous across chunks.
  * - Chunks start on whole frames, end to end.
  * - A short chunk starts START_LEAD late, so the ones behind it may arrive late without a hole.
  * - A chunk too late to join plays after RESTART_LEAD: a second START_LEAD would only widen the hole.
@@ -222,6 +223,16 @@ export class PcmPlayer {
     }
   }
 
+  /** Stop for good in a context that lives on: once the fade is out, nothing of this player stays in it. */
+  release(): void {
+    const { bus } = this
+    this.stop()
+
+    if (bus) {
+      globalThis.setTimeout(() => bus.disconnect(), STOP_AFTER * 1_000)
+    }
+  }
+
   private joins(): boolean {
     return this.end - this.context.currentTime > JOIN_MARGIN
   }
@@ -266,7 +277,7 @@ export class PcmPlayer {
     return source
   }
 
-  /** Linear, and continuous across chunks: only for a context that could not take the stream's rate. */
+  /** Linear, and continuous across chunks: only for a context at another rate than the stream's. */
   private resample(input: Float32Array, rate: number): Float32Array {
     const step = rate / this.context.sampleRate
     const length = Math.max(0, Math.floor((input.length - 1 - this.position) / step) + 1)

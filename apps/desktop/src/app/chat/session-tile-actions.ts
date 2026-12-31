@@ -47,7 +47,7 @@ import { clearSessionTodos } from '@/store/todos'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { GatewayRequester } from '../contrib/types'
-import { uploadComposerAttachment } from '../session/hooks/use-prompt-actions'
+import { needsStaging, uploadComposerAttachment } from '../session/hooks/use-prompt-actions'
 import { isStaleTargetError } from '../session/hooks/use-prompt-actions'
 import {
   applyBranchVisibility,
@@ -238,7 +238,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   }, [])
 
   // Tile-side attachment staging: same upload rules as the primary submit
-  // (skip synced/pathless, byte-upload files+images), against the tile scope.
+  // (`needsStaging`, byte-upload files+images), against the tile scope.
   const syncAttachmentsForSubmit = useCallback(
     async (
       sessionId: string,
@@ -257,7 +257,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       }
 
       for (const attachment of attachments) {
-        if (!attachment.path || attachment.attachedSessionId === liveSessionId) {
+        if (!needsStaging(attachment, liveSessionId)) {
           synced.push(attachment)
 
           continue

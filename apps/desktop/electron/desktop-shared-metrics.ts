@@ -51,6 +51,8 @@ export function registerDesktopSharedMetrics(): DesktopSharedMetrics {
     recordRendererGone: (windowId, reason) => crashes.record(windowId, reason),
     noteUpdateProgress: stage => recorder.noteProgress(stage),
     trackUpdateApply: (packaged, strategy, opts) =>
-      recorder.track(packaged?.mechanism, INSTALL_STAMP?.commitDate, () => strategy.apply(opts))
+      recorder.track(packaged?.mechanism, INSTALL_STAMP?.commitDate, () =>
+        strategy.apply(packaged ? { ...opts, onStep: step => recorder.noteProgress(step) } : opts)
+      )
   }
 }

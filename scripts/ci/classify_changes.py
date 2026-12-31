@@ -422,6 +422,7 @@ _UPDATE_PIPELINE = (
     "hermes_cli/_scan_venv_blockers.py",
     "hermes_cli/dashboard_procs.py",
     "hermes_cli/desktop_update",  # desktop_update_verify
+    "hermes_cli/desktop_parked_update.py",  # a rebuilt app that waits for the running one to quit
     "hermes_cli/gateway.py",  # fleet restart / verify
     "hermes_cli/gateway_systemd_unit_text.py",  # the unit text gateway.py generates
     "hermes_cli/gateway_windows",  # Windows pause / resume
@@ -497,6 +498,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/memory_provider_migration.py",
     "hermes_cli/left_core_migration/",  # source_build migrates plugins that left core
     "hermes_cli/default_plugins.py",  # the update tail and boot bootstrap install catalog defaults
+    "hermes_cli/config_backups.py",  # post_update secures and restores its migration backups through it
     "hermes_cli/config_version_stamp.py",  # post_update converts legacy AGENT_BROWSER_* before stamping
     "hermes_cli/web_build_limits.py",  # source_build caps the dashboard Node build
     "hermes_cli/desktop_console.py",
@@ -539,6 +541,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_platform/resolver/__init__.py",  # update_cmd_commit's interpreter lookup
     "hermes_platform/resolver/base.py",
     "hermes_platform/resolver/core.py",
+    "hermes_platform/resolver/windows_system.py",  # the Windows pause's taskkill and sc
     "hermes_platform/resolver/git.py",  # macOS CLT git guard used by _subprocess_compat and source_check
     "agent/curator.py",
     "plugins/memory/__init__.py",
@@ -689,6 +692,7 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "scripts/install.sh",
         "hermes_cli/update_",
         "hermes_cli/main_desktop",  # the entry point and the main_desktop_* siblings it imports
+        "hermes_cli/desktop_parked_update.py",
         *_DESKTOP_BUILD_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,
         # Pipeline modules the Desktop build entry points import directly.

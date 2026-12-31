@@ -128,7 +128,7 @@ async def prepare_compress(authority, live, payload, prepared):
     owner.context_compressor = compressor
     owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
     # The same report every native /compress prints ("Compressed: N → M messages").
-    from agent.compaction.ui.display import summarize_manual_compression
+    from agent.compaction.ui.display import engine_outcome, summarize_manual_compression
     if compressed is None:
         if owner.owned:
             await asyncio.to_thread(_end_engine, owner, snapshot['target'], messages)
@@ -138,16 +138,21 @@ async def prepare_compress(authority, live, payload, prepared):
         row = None if record is None else {'system_prompt': record.system_prompt, 'tool_names': json.dumps(record.tool_pin)}
         tokens = _request_tokens(resident, messages, row)
         return {'status': 'noop', 'summary': summarize_manual_compression(
-            messages, messages, tokens, tokens, compression_state=compressor)}
+            messages, messages, tokens, tokens, compression_state=engine_outcome(compressor))}
     summary = summarize_manual_compression(messages, compressed, estimate_request_tokens_rough(messages),
-                                           estimate_request_tokens_rough(compressed), compression_state=compressor)
+                                           estimate_request_tokens_rough(compressed),
+                                           compression_state=engine_outcome(compressor))
     from agent.model_metadata import estimate_messages_tokens_rough
     hook = None if policy.safe_mode else {  # same rough basis as the agent path's compaction record
         'before_tokens': estimate_messages_tokens_rough(messages),
         'after_tokens': estimate_messages_tokens_rough(compressed), 'messages_removed': len(messages) - len(compressed)}
+    # The receipt transaction stores the kept rows' signed thinking as retired, as ``compress_context`` does (#139791).
+    from agent.anthropic_thinking_replay import thinking_retired_by_compaction
+    retired = thinking_retired_by_compaction(compressed)
     # The committed boundary is announced to the engine that compressed (``on_session_start``
     # with boundary_reason="compression"), as the agent path does after its own commit.
-    return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner)
+    return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,
+                retired_thinking=sorted(retired))
 
 
 def _adopt_resident_prepared_summary(resident, compressor, session_id):

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
+from hermes_cli.config_store import managed_key_refusal
 from hermes_cli.plugin_capabilities import _child_dict
 from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
@@ -46,7 +47,7 @@ from hermes_cli.plugins_cmd_install import (
     _read_manifest_for_install, cmd_install, dashboard_install_plugin,
 )
 from hermes_cli.plugins_cmd_listing import (
-    _filter_plugin_entries, _literal, cmd_list, cmd_show,
+    _entry_status, _filter_plugin_entries, _literal, cmd_list, cmd_show,
 )
 from hermes_cli.plugins_cmd_remove import (
     _marker_names, _remove_plugin_core, cmd_remove, dashboard_remove_user_plugin,
@@ -513,7 +514,8 @@ def _clone_failure_message(git_url: str, git_error: str) -> str:
     The text reaches ``_fail`` -> Rich ``console.print``: escape the git output so ``[...]`` in it is
     not parsed as markup."""
     from rich.markup import escape
-    return (f"Could not download the plugin from {git_url}. Check the address (browse the catalog "
+    from agent.redaction.url_display import mask_url_credentials
+    return (f"Could not download the plugin from {mask_url_credentials(git_url)}. Check the address (browse the catalog "
             "with `hermes plugins search`), check your internet connection, or, if the repository "
             "is private, sign in first with `gh auth login` (or set GITHUB_TOKEN in your .env).\n"
             f"Details: {escape(git_error.strip())}")
@@ -702,6 +704,10 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
     # A plugin an update disabled is retried by later updates; disabling it yourself stops that.
     if key in target and not (aliases & other) and not (not enable and _disabled_by_update(key, aliases)):
         return False
+    after_enabled, after_disabled = set(enabled), set(disabled)
+    _apply_activation(after_enabled, after_disabled, key, aliases, enable=enable, exact=project is not None)
+    _refuse_pinned_selection([(project or _find_plugin_entry(key, entries=entries), enable)], after_enabled, after_disabled,
+                             {row[5] for row in (*entries, *(_project_plugins() if project else ()))})
     if not enable and not force:
         _refuse_while_running_profiles(key, _marker_names(key, entries), action="disable")
     # Loads the plugin, whose registration may write config: after the refusal, while it still loads.
@@ -710,6 +716,26 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
     if not enable and not project:
         _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     return True
+
+
+def _refuse_pinned_selection(changes, enabled: set, disabled: set, keys: set) -> None:
+    """:class:`PluginOperationError` when a list the administrator's managed config pins outranks one of
+    *changes* (``(entry, enable)`` pairs): saving would report success and change nothing. *enabled* and
+    *disabled* are the lists about to be saved, *keys* every discovered plugin key (:func:`_plugin_status`).
+    A plugin that needs no list entry can still be switched through the list that is not pinned."""
+    pinned_enabled, pinned_disabled = (managed_key_refusal(f"plugins.{name}", "change") for name in ("enabled", "disabled"))
+    if not (pinned_enabled or pinned_disabled):
+        return
+    enabled = _get_enabled_set() if pinned_enabled else enabled
+    disabled = _get_disabled_set() if pinned_disabled else disabled
+    active = _category_active_names()
+    for entry, enable in changes:
+        if entry is None or ((status := _entry_status(entry, enabled, disabled, active, keys)) == "enabled") == enable:
+            continue
+        # The disabled list wins at load, so only a plugin no list turns off is held by the enabled list.
+        refusal = pinned_enabled if status == "not enabled" else pinned_disabled
+        raise PluginOperationError(f"Plugin '{entry[5]}' stays {'off' if enable else 'on'}. "
+                                   f"{refusal or pinned_enabled or pinned_disabled}")
 
 
 def _disabled_by_update(key: str, aliases) -> bool:
@@ -1037,7 +1063,7 @@ def cmd_disable(name: str, *, force: bool = False) -> None:
         _fail(console, _unknown_plugin_message(name))
     try:
         changed = _activate_key(key, enable=False, console=console, force=force, project=project)
-    except PluginRunsProfile as exc:
+    except PluginOperationError as exc:
         _fail(console, _literal("Error:", "red").append(f" {exc}"))
     if not changed:
         console.print(_literal(f"Plugin '{key}' is already disabled.", "dim"))

@@ -19,9 +19,11 @@ from agent.managed_worker import (
     ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, CACHE_MISS_FIELD, UNWATCHED_WITHDRAW, accept_result, activity_interval,
     encode_frame, read_frame,
 )
+from agent.redact_approval_display import ShellCommand
 from approval import preapproved
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
+from persistence.workers.vocabulary import admission_id_from_worker_execution_id, admission_worker_execution_id
 
 # The interpreter only imports psutil before it introduces itself; a child silent this long
 # is wedged (loader/stdio stall), not slow.
@@ -118,6 +120,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     request['tool_dispatch_v1'] = {'before_handler': True}
     # This owner shows the chat what a turn-end job card saved (``_schedule_outcome_frame``).
     request['schedule_outcome_v1'] = True
+    # This owner reads ``shell_masked`` on an approval frame (an older one refuses the unknown field).
+    request['approval_shell_v1'] = True
     # This owner holds the chat's prompt-cache miss ledger between workers (``_hold_cache_miss``).
     from agent.prompt_cache_lifecycle.miss import held_state
     request[CACHE_MISS_FIELD] = held_state(authority.profile_id, scope['session_id'])
@@ -203,7 +207,7 @@ def worker_turn_scope(frame):
             surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
         from agent.reply_delivery import reply_admission
-        token = reply_admission.set(frame['scope']['execution_id'].removeprefix('admission-worker:'))
+        token = reply_admission.set(admission_id_from_worker_execution_id(frame['scope']['execution_id']))
         try:
             yield
         finally:
@@ -484,13 +488,13 @@ def interrupt_managed(authority, actor, ref, generation):
 
 
 def _unwatched_job_card(live, row, data) -> bool:
-    """A worker's job card (``kind`` schedule/schedule_edit) for a LOCAL turn its viewer did not submit (a
+    """A worker's job card (``kind`` schedule/schedule_edit) or paid-job card (``spend``) for a LOCAL turn its viewer did not submit (a
     teammate bot's message, a relayed or background delivery), with no attached subscriber holding
     ``session:approve``: the owner-side form of ``approval.context.is_unwatched_local_turn``."""
     from gateway.config import Platform  # health: allow PLC0415 -- config loads with the gateway, after this module
-    from gateway.platforms.base_exec_approval import SCHEDULE_KINDS  # health: allow PLC0415 -- platform base loads late
+    from gateway.platforms.base_exec_approval import PROSE_KINDS  # health: allow PLC0415 -- platform base loads late
     from gateway.session_operator import is_viewer_input  # health: allow PLC0415 -- operator imports this module
-    if data.get('kind') not in SCHEDULE_KINDS or getattr(getattr(live, 'source', None), 'platform', None) != Platform.LOCAL:
+    if data.get('kind') not in PROSE_KINDS or getattr(getattr(live, 'source', None), 'platform', None) != Platform.LOCAL:
         return False
     if is_viewer_input(row):
         return False
@@ -539,6 +543,8 @@ def _prompt_frame(authority, ref, row, worker, frame):
         return True
     controls.remote_responders[prompt_id] = worker.respond
     if kind == 'approval':
+        if type(masked := data.pop('shell_masked', None)) is bool and isinstance(data.get('command'), str):
+            data['command'] = ShellCommand(data['command'], masked=masked)
         authority.register_approval(ref.session_id, row['generation'], live.route, data)
     else:
         entry = SimpleNamespace(clarify_id=prompt_id, question=frame['question'], choices=frame['choices'],
@@ -1009,7 +1015,7 @@ async def execute_managed(authority, ref, row, policy):
             # Stopped before the child could receive controls: hello raced the latch; never bootstrap.
             raise AuthorityRefusal('managed_worker_stopped')
         from gateway.session_detached_workers import socket_path
-        detach = (await asyncio.to_thread(socket_path, authority.profile_id, 'admission-worker:' + row['admission_id'])
+        detach = (await asyncio.to_thread(socket_path, authority.profile_id, admission_worker_execution_id(row['admission_id']))
                   if detachable else None)
         # psutil + BEGIN IMMEDIATE: off-loop and retirement-tracked, like admission and claim.
         from gateway.session_runtime_workers import tracked_write

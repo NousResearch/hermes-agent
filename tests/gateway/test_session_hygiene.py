@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, AsyncMock
 
 import pytest
 
+from agent.compaction.context_compressor import ContextCompressor
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
@@ -880,12 +881,10 @@ async def test_hygiene_compression_cooldown_survives_gateway_restart(
                 self.session_id = kwargs.get("session_id", session_id)
                 self._session_db = kwargs.get("session_db")
                 self._last_compaction_in_place = False
-                self.context_compressor = SimpleNamespace(
-                    bind_session_state=MagicMock(),
-                    _last_compress_aborted=True,
-                    _last_summary_error="aux model exploded",
-                    _last_aux_model_failure_model=None,
-                )
+                self.context_compressor = ContextCompressor(
+                    model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+                self.context_compressor._last_compress_aborted = True
+                self.context_compressor._last_summary_error = "aux model exploded"
                 self.shutdown_memory_provider = MagicMock()
                 self.close = MagicMock()
 

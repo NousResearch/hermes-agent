@@ -70,7 +70,7 @@ hermes-agent/
 │   ├── anthropic_adapter.py  # Anthropic Messages API 格式转换
 │   ├── display.py            # KawaiiSpinner、工具预览格式化
 │   ├── skill_commands.py     # Skill 斜杠命令
-│   ├── memory_manager.py    # 记忆管理器编排
+│   ├── memory_manager/      # 记忆管理器编排（manager、prefetch）
 │   ├── memory_provider.py   # 记忆提供者 ABC
 │   └── trajectory.py         # 轨迹保存辅助函数
 │
@@ -126,14 +126,14 @@ hermes-agent/
 │                             #   msgraph_webhook
 │
 ├── plugins/platforms/        # 随包平台插件：telegram、discord、slack、
-│                             #   whatsapp、matrix、mattermost、email、sms、
+│                             #   whatsapp、matrix、mattermost、email、
 │                             #   irc、line、teams、google_chat、a2a、
-│                             #   buzz、ntfy、photon、raft、simplex、whatsapp_cloud、
+│                             #   buzz、ntfy、photon、whatsapp_cloud、
 │                             #   signal、bluebubbles
 │                             #   （需单独安装的目录插件：
 │                             #    官方：feishu、weixin、homeassistant，以及
 │                             #    qqbot（默认安装）；
-│                             #    Hermes Labs：yuanbao、dingtalk、wecom）
+│                             #    Hermes Labs：sms、simplex、yuanbao、dingtalk、wecom、raft）
 │
 ├── acp_adapter/              # ACP 服务器（VS Code / Zed / JetBrains）
 ├── cron/                     # 调度器（jobs.py、scheduler.py）

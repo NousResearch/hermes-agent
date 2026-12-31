@@ -127,7 +127,6 @@ def test_context_breakdown_shim_serves_the_gateway_status_and_context_readers_la
     ``session_tui_reads`` ran on v0.21.6..v1.1.2, in a process that never installed the finder."""
     _run("""
         import sys
-        from types import SimpleNamespace
         assert "hermes_agent.compat" not in sys.modules
 
         def status():
@@ -147,7 +146,9 @@ def test_context_breakdown_shim_serves_the_gateway_status_and_context_readers_la
         import agent.compaction.ui.display as display
         assert status() is display.context_display_source
         source, tokens = usage()
-        compressor = SimpleNamespace(last_prompt_tokens=1200, last_real_prompt_tokens=900)
+        from agent.compaction.context_compressor import ContextCompressor
+        compressor = ContextCompressor(model="gpt-4o", config_context_length=128000, quiet_mode=True)
+        compressor.last_prompt_tokens, compressor.last_real_prompt_tokens = 1200, 900
         assert (source(compressor), tokens(compressor)) == ("local_estimate", 1200)
         assert tui_reads() == (display.breakdown_replay_route, display.live_context_breakdown,
                                display.stored_context_breakdown)

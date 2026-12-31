@@ -29,12 +29,14 @@ describe('shouldPreserveCtrlJNewline', () => {
     expect(shouldPreserveCtrlJNewline({ TERM: 'xterm-256color' }, () => true)).toBe(true)
   })
 
-  it('turns a bare LF into a newline instead of a submit on WSL (#77283)', () => {
-    const saved = { ...process.env }
-    process.env.WSL_DISTRO_NAME = 'Ubuntu'
-
+  // macOS preserves bare LF independently of terminal or WSL detection.
+  it.skipIf(process.platform === 'darwin')('keeps bare LF as newline and plain Enter as submit on WSL (#77283)', () => {
+    const saved = process.env
     try {
-      expect(shouldInsertNewlineOnReturn(key({ return: true }), '\n')).toBe(true)
+      process.env = { WSL_DISTRO_NAME: 'Ubuntu' }
+      const bareReturn = key({ return: true })
+      expect(shouldInsertNewlineOnReturn(bareReturn, '\n')).toBe(true)
+      expect(shouldInsertNewlineOnReturn(bareReturn, '\r')).toBe(false)
     } finally {
       process.env = saved
     }

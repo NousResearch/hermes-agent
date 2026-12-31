@@ -1448,6 +1448,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "require_mention": True,  # require @mention to respond in server channels
         "free_response_channels": "",  # comma-separated channel IDs answered without mention
         "allowed_channels": "",  # if set, ONLY respond in these channel IDs (whitelist)
+        "require_mention_channels": "",  # channel IDs where @mention is ALWAYS required
         "auto_thread": True,  # auto-create threads on @mention in channels (like Slack)
         # Free-response channels reply inline by default; true also gives each top-level
         # message in them its own thread (still mention-free). Env: DISCORD_FREE_RESPONSE_AUTO_THREAD.
@@ -1456,8 +1457,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Bot authors must type @thisbot to trigger a reply; Discord reply pings alone do not count.
         # Set False only for trusted legacy relays. Humans are unaffected.
         "bots_require_inline_mention": True,
-        # Prepend recent channel scrollback when triggered (recovers messages gated out by
-        # require_mention); limit = max messages scanned.
+        # Prepend recent scrollback when triggered (recovers mention-gated messages); limit = max scanned.
         "history_backfill": True,
         "history_backfill_limit": 50,
         # Replay messages missed while offline, after reconnect/startup.

@@ -254,6 +254,23 @@ async def test_recovered_mention_reuses_live_auth_and_mention_gates(adapter, mon
     )
 
 
+@pytest.mark.asyncio
+async def test_recovered_message_needs_a_mention_in_required_channel(adapter, monkeypatch):
+    """``require_mention_channels`` gates recovery like live ingress; a joined thread stays exempt."""
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    adapter.config.extra["require_mention_channels"] = ["123"]
+    bot_user = adapter._client.user
+    unmentioned = make_message(message_id=1)
+    mentioned = make_message(message_id=2, content=f"<@{bot_user.id}> please ingest", mentions=[bot_user])
+
+    assert await adapter._dispatch_recovered_message(unmentioned) is False
+    assert await adapter._dispatch_recovered_message(mentioned) is True
+    adapter._handle_message.assert_awaited_once_with(mentioned, role_authorized=False, recovered=True)
+
+    monkeypatch.setattr(adapter, "_in_bot_thread", lambda _message: True)
+    assert await adapter._dispatch_recovered_message(unmentioned) is True
+
+
 def test_missed_message_backfill_config_stays_per_adapter():
     first_extra = _apply_yaml_config(
         {},

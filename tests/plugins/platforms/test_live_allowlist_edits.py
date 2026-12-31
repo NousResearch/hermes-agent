@@ -87,6 +87,17 @@ def test_user_removed_from_allow_from_is_refused_next_message(_home):
     assert _allowed(adapter, guild, member) is False
 
 
+def test_require_mention_channels_edit_applies_to_the_next_message(_home, monkeypatch):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    _write(_home, {"require_mention_channels": ["500"]})
+    adapter, guild, member = _connected_discord()
+    assert adapter._discord_mention_policy({"500"}) == (False, True)
+    _write(_home, {"require_mention_channels": ["600"]})
+    _allowed(adapter, guild, member)  # every intake path refreshes the gate
+    assert adapter._discord_mention_policy({"500"}) == (False, False)
+    assert adapter._discord_mention_policy({"600"}) == (False, True)
+
+
 def test_slash_and_component_follow_the_edit(_home):
     from plugins.platforms.discord.adapter_component_auth import _component_check_auth
 

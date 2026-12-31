@@ -759,7 +759,10 @@ function stopTunnelChild(child, timeoutMs = 5_000) {
   })
 }
 
-function resolveMuxTimeouts(connectTimeoutMs: number, opts: any): { controlSocketTimeoutMs: number; muxVerifyTimeoutMs: number } {
+function resolveMuxTimeouts(
+  connectTimeoutMs: number,
+  opts: any
+): { controlSocketTimeoutMs: number; muxVerifyTimeoutMs: number } {
   const muxVerifyTimeoutMs =
     opts.muxVerifyTimeoutMs ??
     (opts.connectTimeoutMs !== undefined && opts.connectTimeoutMs > DEFAULT_CONNECT_TIMEOUT_MS

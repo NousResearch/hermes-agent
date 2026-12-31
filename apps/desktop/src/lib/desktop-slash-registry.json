@@ -2,6 +2,7 @@
   "/agents": null,
   "/approvals": null,
   "/approve": null,
+  "/archive": "settings",
   "/autoprune": null,
   "/backup": null,
   "/bg": null,

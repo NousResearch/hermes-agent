@@ -964,6 +964,18 @@ def _cmd_pin(args, pinning, *, persistence=None):
     return 1 if failures else None
 
 
+def _cmd_unarchive(args, *, persistence):
+    failures = 0
+    for raw_id in args.session_ids:
+        resolved = persistence.sessions.resolve_id(raw_id)
+        if resolved and persistence.sessions.set_archived(resolved, False).changed:
+            title = persistence.sessions.get_title(resolved)
+            print(f"Unarchived session '{resolved}'.{f'  ({title})' if title else ''}")
+        else:
+            failures += _not_found(raw_id)
+    return 1 if failures else None
+
+
 def _cmd_pinned(args, *, persistence=None):
     from persistence.conversation.sessions import SessionQuery, SessionWindow
     # limit=1 keeps the recency page minimal; include_pinned back-fills ALL pinned rows the page missed.
@@ -1465,7 +1477,8 @@ _OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned"})
 _DB_HANDLERS = {
     "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "pinned": _cmd_pinned,
     "prune": partial(_cmd_prune_or_archive, action="prune"), "pin": partial(_cmd_pin, pinning=True),
-    "archive": partial(_cmd_prune_or_archive, action="archive"), "unpin": partial(_cmd_pin, pinning=False),
+    "archive": partial(_cmd_prune_or_archive, action="archive"), "unarchive": _cmd_unarchive,
+    "unpin": partial(_cmd_pin, pinning=False),
     "retitle-skills": _cmd_retitle_skills, "browse": _cmd_browse, "optimize": _cmd_optimize,
     "clean-markers": _cmd_clean_markers, "optimize-storage": _cmd_optimize_storage,
     "repair-routing": _cmd_repair_routing, "repair-prompts": _cmd_repair_prompts, "stats": _cmd_stats,

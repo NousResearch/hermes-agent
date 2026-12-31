@@ -320,6 +320,12 @@ class GatewaySessionStore:
         return self.call("session.mutate", session_id=session_id, request_id=uuid.uuid4().hex,
                          expected_revision=snapshot["revision"], operation=operation, payload=payload, **fence)
 
+    def archive_session(self, session_id):
+        """Archive the conversation; returns the id ``hermes sessions unarchive`` takes."""
+        from hermes_cli.chat_launch import _short_resume_id
+        self._mutate(session_id, "archive", {"archived": True})
+        return session_id if self._db() is None else _short_resume_id(self.persistence, session_id)
+
     def set_session_title(self, session_id, title):
         snapshot = self.call("session.resume", session_id=session_id)
         if snapshot["stored_session_id"] != session_id:

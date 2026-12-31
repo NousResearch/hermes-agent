@@ -30,6 +30,7 @@ import { patchOverlayState } from '../../overlayStore.js'
 import { getUiState, patchUiState, sessionCwd } from '../../uiStore.js'
 import { openRewindPicker } from '../canonicalRewindPicker.js'
 import { canonicalRewind, canonicalTitle } from '../canonicalSessionCommands.js'
+import { mutateCanonical } from '../canonicalSessionControls.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 import { batteryCommand, flagFromArg, indicatorCommand, saveDisplayPref } from './display.js'
@@ -238,6 +239,62 @@ export const coreCommands: SlashCommand[] = [
           detail: t('slashCmd.core.clear.detail'),
           onConfirm: commit,
           title: isNew ? t('slashCmd.core.clear.titleNew') : t('slashCmd.core.clear.titleClear')
+        }
+      })
+    }
+  },
+
+  {
+    help: 'archive this chat and start a new one',
+    name: 'archive',
+    run: (_arg, ctx) => {
+      const { sid } = ctx
+
+      if (ctx.session.guardBusySessionSwitch(t('slashCmd.core.clear.switchSessions'))) {
+        return
+      }
+
+      const commit = async () => {
+        try {
+          // Archive first: a refusal leaves this chat open and unchanged.
+          const done = await mutateCanonical(
+            ctx.gateway.gw,
+            sid!,
+            'archive',
+            snapshot => (snapshot.messages?.length ? { archived: true } : null),
+            ctx.stale
+          )
+
+          if (!done || ctx.stale()) {
+            return
+          }
+
+          if (!done.result) {
+            return ctx.transcript.sys(t('slashCmd.core.archive.nothing'))
+          }
+
+          ctx.ran?.()
+          void ctx.session.newSession(t('slashCmd.core.archive.archived', sid!))
+        } catch (error) {
+          ctx.guardedErr(error)
+        }
+      }
+
+      if (!sid) {
+        return ctx.transcript.sys(t('slashCmd.core.archive.nothing'))
+      }
+
+      if (NO_CONFIRM_DESTRUCTIVE || !ctx.ui.destructiveSlashConfirm) {
+        return void commit()
+      }
+
+      patchOverlayState({
+        confirm: {
+          cancelLabel: t('slashCmd.core.clear.cancelLabel'),
+          confirmLabel: t('slashCmd.core.archive.confirm'),
+          detail: t('slashCmd.core.archive.detail'),
+          onConfirm: () => void commit(),
+          title: t('slashCmd.core.archive.title')
         }
       })
     }

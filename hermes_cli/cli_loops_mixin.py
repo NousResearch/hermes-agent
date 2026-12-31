@@ -8,6 +8,7 @@ from functools import wraps
 import logging
 import threading
 import time
+from typing import Any
 
 from agent.i18n import t
 from hermes_cli.cli_stream_mixin import expand_paste_references
@@ -313,6 +314,23 @@ class CLILoopsMixin:
         ) is None:
             return True  # confirmation cancelled — command handled, keep REPL alive
         self.new_session(title=title)
+
+    def _cmd_archive(self: Any, cmd_original: str) -> None:
+        if not self.conversation_history:
+            print(t("gateway.archive.nothing"))
+            return
+        if self._confirm_destructive_slash(
+                "archive", t("gateway.archive.detail"), cmd_original=cmd_original, title="/archive") is None:
+            return
+        # Archive first: a refusal leaves this chat open and unchanged.
+        try:
+            archived_id = self._session_db.archive_session(self.session_id)
+        except ValueError as exc:
+            detail = getattr(exc, "data", {}).get("detail")  # the owner's own sentence, when it sent one
+            print(t("gateway.archive.failed", error=detail or exc))
+            return
+        self.new_session()
+        print(t("gateway.archive.archived", session_id=archived_id))
 
     def _record_model_friction(self, signal: str, turns: int = 1) -> None:
         # The TUI slash worker's shadow CLI has no metrics surface: tui_gateway counts what it executes.

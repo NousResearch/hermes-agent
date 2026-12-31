@@ -170,6 +170,21 @@ def _owner_ref(authority, ref, params):
     return ref if owner == ref.session_id else SessionRef(ref.profile_id, owner)
 
 
+def _refuse_archive_of_messaging_chat(authority, ref):
+    """A terminal's ``/archive`` moves the terminal to a new chat but not the messaging app, whose next
+    message would land in the hidden one. The app's own ``/archive`` moves the app along. A chat the app
+    has already left takes no more messages, so it archives like any other."""
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+    from gateway.session_local import refuse_unless_local_command
+    from gateway.session_route_recovery import messaging_owner_ref, superseded_hand_off
+    ref = messaging_owner_ref(authority, ref)
+    live = authority.sessions.get(ref.session_id)
+    source = live.source if live is not None else None
+    if (source is not None and source.platform.value not in PLATFORMS_WITHOUT_MESSAGING_INGRESS
+            and not superseded_hand_off(authority, ref)):
+        refuse_unless_local_command(authority.runner, source, command='archive')
+
+
 async def mutate_session(authority, actor, ref, params):
     from gateway.session_runtime_workers import track_mutation
     authority._require_admission_open()
@@ -308,6 +323,8 @@ async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, ow
         imported_ids = _authorize_import(authority, actor, ref, params)
     else:
         cold_history = _authorize_control(authority, actor, ref, params, owner)
+    if operation == 'archive' and payload.get('archived') is True:
+        _refuse_archive_of_messaging_chat(authority, ref)
     if operation == 'branch' and 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     if operation == 'sidebar' and 'project_membership' in payload:

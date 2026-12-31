@@ -1,6 +1,7 @@
 """Runtime-bound API storage selection; borrowed stores are never adapter-owned. Without a runtime the adapter caches
 one storage interface handle per profile home and closes it. An authority's handle for the API and webhook doors:
 :func:`authority_store`."""
+import asyncio
 import contextlib
 
 
@@ -78,24 +79,22 @@ def delete_session(store, session_id, sessions_dir) -> bool:
     return bool(removed)
 
 
-async def set_session_archived(adapter, store, session_id, archived) -> None:
+async def set_session_archived(runner, store, session_id, archived, *, to_thread=asyncio.to_thread) -> None:
     """Archive or restore *session_id*'s lineage. An archive parks the viewers attached to the live
     conversation (``park_viewers``; a restore unparks them), then runs the ``on_session_delete`` hook
     over the rows it hid."""
-    from gateway.platforms.api_server_drain import drain_gate
     from gateway.session_authorities import authority_for_home
     from gateway.session_viewer_close import park_viewers, unpark_viewers
     from session_retention import emit_session_deleted
-    gate = drain_gate(adapter)
-    authority = authority_for_home(adapter.gateway_runner, store.scope.profile_dir)
-    owner = None if authority is None else await gate.to_thread(store.bindings.lineage_owner, session_id)
+    authority = authority_for_home(runner, store.scope.profile_dir)
+    owner = None if authority is None else await to_thread(store.bindings.lineage_owner, session_id)
     change = await store.aio.sessions.set_archived(session_id, archived)
     if authority is not None and archived:
         park_viewers(authority, owner, announce=True)
     elif authority is not None:
         unpark_viewers(authority, owner)
-    await gate.to_thread(emit_session_deleted, store.scope.profile_dir, change.archived_ids, reason="archive",
-                         primary=session_id)
+    await to_thread(emit_session_deleted, store.scope.profile_dir, change.archived_ids, reason="archive",
+                    primary=session_id)
 
 
 def close_cached_stores(adapter) -> None:

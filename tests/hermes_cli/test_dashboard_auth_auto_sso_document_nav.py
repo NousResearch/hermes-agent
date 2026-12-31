@@ -71,15 +71,46 @@ def test_service_worker_update_never_burns_the_page_load_guard(gated_app):
 @pytest.mark.parametrize("headers", [
     pytest.param({}, id="no-fetch-metadata"),
     pytest.param({"Accept": "*/*"}, id="wildcard-accept"),
-    pytest.param({"Sec-Fetch-Dest": "script", "Sec-Fetch-Mode": "no-cors"}, id="script-dest"),
+    pytest.param({"Accept": "text/javascript"}, id="javascript-accept"),
 ])
 def test_worker_script_is_never_a_document_load(gated_app, headers):
+    """The path alone disqualifies it, whatever a browser without Fetch Metadata sends."""
     worker = gated_app.get("/sw.js", headers=headers, follow_redirects=False)
 
     assert worker.status_code == 302
     assert worker.headers["location"].startswith(LOGIN_PAGE)
     assert AUTO_SSO not in worker.headers["location"]
     assert _sso_attempt_cookies(worker) == []
+
+
+@pytest.mark.parametrize("headers", [
+    {"Accept": "text/html", "Sec-Fetch-Dest": "serviceworker"},
+    {"Accept": "text/html", "Sec-Fetch-Dest": "empty"},
+    {"Accept": "text/html", "Sec-Fetch-Dest": "script"},
+    {"Accept": "text/html", "Sec-Fetch-Mode": "cors"},
+    {"Accept": "text/html", "Sec-Fetch-Mode": "no-cors"},
+    {"Accept": "text/html", "Sec-Fetch-Mode": "same-origin"},
+    {"Accept": "application/json"},
+    {"Accept": "text/javascript"},
+])
+def test_extensionless_route_with_one_non_navigation_header(gated_app, headers):
+    """Each header disqualifies a path no asset suffix would catch, on its own."""
+    response = gated_app.get("/sessions", headers=headers, follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers["location"].startswith(LOGIN_PAGE)
+    assert AUTO_SSO not in response.headers["location"]
+    assert _sso_attempt_cookies(response) == []
+
+
+@pytest.mark.parametrize("path", ["/report.json", "/download.js"])
+def test_explicit_document_verdict_beats_the_asset_suffix(gated_app, path):
+    """Fetch Metadata naming a document load outranks the extension heuristic."""
+    page = gated_app.get(path, headers=PAGE_LOAD, follow_redirects=False)
+
+    assert page.status_code == 302
+    assert page.headers["location"].startswith(AUTO_SSO)
+    assert _sso_attempt_cookies(page) != []
 
 
 @pytest.mark.parametrize("headers", [
@@ -122,14 +153,17 @@ def test_asset_mount_fetch_leaves_the_next_page_load_alone(gated_app):
     assert page.headers["location"].startswith(AUTO_SSO)
 
 
-@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "OPTIONS"])
-def test_page_load_guard_is_get_and_head_only(gated_app, method):
-    response = gated_app.request(method, "/dashboard", headers=PAGE_LOAD, follow_redirects=False)
+@pytest.mark.parametrize("method", ["HEAD", "POST", "PUT", "DELETE", "OPTIONS"])
+def test_page_load_guard_is_get_only(gated_app, method):
+    """``HEAD`` is a probe, not a page load: it arms nothing for the load that follows."""
+    response = gated_app.request(method, "/", headers=PAGE_LOAD,
+                                 follow_redirects=False)
 
     assert response.status_code == 302
     assert response.headers["location"].startswith(LOGIN_PAGE)
     assert AUTO_SSO not in response.headers["location"]
     assert _sso_attempt_cookies(response) == []
+    assert not _guard_armed(gated_app)
 
 
 @pytest.mark.parametrize("path", ["/", "/sessions", "/analytics/models"])

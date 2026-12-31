@@ -148,12 +148,14 @@ _ASSET_SUFFIXES: tuple[str, ...] = (
 
 
 def _is_document_navigation(request: Request) -> bool:
-    """True when the browser is loading a page it can follow a redirect on: ``GET``/``HEAD``, a
-    ``document`` ``Sec-Fetch-Dest`` and ``navigate`` ``Sec-Fetch-Mode`` (or no Fetch Metadata at
-    all), an ``Accept`` admitting HTML, and no static-asset suffix on the path. A service worker's
-    update check, the manifest, or a bundle fetch can start on its own long after the sign-in
-    expired; bouncing those to the IdP fails them and burns the loop guard the page load needs."""
-    if request.method not in ("GET", "HEAD"):
+    """True when the browser is loading a page it can follow a redirect on: ``GET`` only (a
+    ``HEAD`` probe arms nothing), a ``document`` ``Sec-Fetch-Dest`` and ``navigate``
+    ``Sec-Fetch-Mode`` when the browser sends Fetch Metadata, an ``Accept`` admitting HTML, and —
+    only when Fetch Metadata did not name a document itself — no static-asset suffix on the path.
+    A service worker's update check, the manifest, or a bundle fetch can start on its own long
+    after the sign-in expired; bouncing those to the IdP fails them and burns the loop guard the
+    page load needs."""
+    if request.method.upper() != "GET":
         return False
     dest = request.headers.get("sec-fetch-dest")
     if dest is not None and dest.strip().lower() != "document":
@@ -164,6 +166,8 @@ def _is_document_navigation(request: Request) -> bool:
     accept = request.headers.get("accept", "").lower()
     if accept and not any(a in accept for a in ("text/html", "application/xhtml+xml", "*/*")):
         return False
+    if dest == "document" and mode == "navigate":
+        return True
     return not request.url.path.lower().rstrip("/").endswith(_ASSET_SUFFIXES)
 
 

@@ -69,6 +69,7 @@ import {
   setPrimaryGateway,
   setPrimaryGatewayConnection
 } from '@/store/gateway'
+import { shownSocketState } from '@/store/gateway-dial-failures'
 import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/gateway-live-secondaries'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
@@ -1228,7 +1229,7 @@ export function useGatewayBoot({
     const offState = gateway.onState(st => {
       // Mirror to the composer only while the primary is the active profile —
       // a background secondary reconnect mustn't flip the foreground state.
-      reportPrimaryGatewayState(st)
+      reportPrimaryGatewayState(shownSocketState(gateway, st))
 
       if (st === 'open') {
         bootSnapshotSuperseded = true

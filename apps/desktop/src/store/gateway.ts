@@ -34,7 +34,7 @@ import {
   recordSecondaryDisconnect,
   resetDialBudget,
   reviveDueStallPark,
-  SECONDARY_STALLED_DIAL_BUDGET
+  SECONDARY_STALLED_DIAL_BUDGET, shownSocketState
 } from '@/store/gateway-dial-failures'
 import { $primaryGatewayRoute, notePrimaryGatewaySwap } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
@@ -866,9 +866,9 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   })
   entry.offRequest = gateway.onRequest?.(request => dispatchServerRequest(request, profile, connectionId, entry.connection)) ?? (() => {})
   entry.offState = gateway.onState(state => {
-    reportGatewayState(scope, state)
+    reportGatewayState(scope, shownSocketState(gateway, state))
     setConnectionAnswering(connectionId, state === 'open')
-    reportConnectionSocket(gateway, connectionId, state)
+    reportConnectionSocket(gateway, connectionId, shownSocketState(gateway, state))
 
     if (state === 'open') {
       forgetStallParks(entry)

@@ -42,6 +42,8 @@ _DRAIN_LOG_NAME = "worker-drains.jsonl"
 # Bounded tail: append-only, atomically rewritten when it outgrows _PRUNE_BEYOND.
 _PRUNE_BEYOND = 400
 _PRUNE_KEEP = 200
+# Attempts still holding a worker (claimed/running) — a job-id lookup must see all of them.
+_TERMINAL_STATES = ("completed", "failed", "unknown", "cancelled", "missed")
 
 
 def _drain_log_path(home: Optional[Path] = None) -> Path:
@@ -177,7 +179,11 @@ def query_drain(target: str) -> Dict[str, Any]:
         status["target"] = target
         return status
 
-    # Job id: the pause-then-drain flow names the job, not the attempt.
+    # Job id: the pause-then-drain flow names the job, not the attempt. The
+    # newest attempt can finish while an older timed-out worker is still live,
+    # so the job-level gate is WHOLE-JOB: drained only when every outstanding
+    # (non-terminal) attempt has a record; the caller gets the counts to tell
+    # "latest drained" from "job quiescent" (#125513).
     from cron.executions import get_execution, list_executions
     try:
         if get_execution(target) is not None:
@@ -186,13 +192,22 @@ def query_drain(target: str) -> Dict[str, Any]:
     except Exception:
         pass
     try:
-        latest = list_executions(job_id=target, limit=1)
+        attempts = list_executions(job_id=target, limit=500)
     except Exception:
-        latest = []
-    if latest:
-        execution_id = str(latest[0].get("id") or "")
-        status = drain_status(execution_id)
+        attempts = []
+    if attempts:
+        outstanding = [a for a in attempts if str(a.get("status") or "") not in _TERMINAL_STATES]
+        probe = outstanding or attempts[:1]
+        records = [r for r in (_find_record(str(a.get("id") or "")) for a in probe) if r is not None]
+        status = drain_status(str(probe[0].get("id") or ""))
         status["target"] = target
+        status["outstanding_attempts"] = len(outstanding)
+        status["checked_attempts"] = len(probe)
+        status["drained_attempts"] = len(records)
+        if len(records) < len(probe):
+            status["status"] = "unknown"
+            status["drained"] = False
+            status["reason"] = "outstanding attempt without a teardown record"
         return status
     return {"target": target, "status": "unknown", "drained": False,
             "reason": "no execution or job matched"}

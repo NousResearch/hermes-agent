@@ -294,3 +294,63 @@ def test_cli_drain_exit_codes(tmp_path, monkeypatch, capsys):
     rc = cron_command(Namespace(cron_command="drain", target="missing-id", json=True))
     assert rc == 1
     assert json.loads(capsys.readouterr().out)["drained"] is False
+
+
+def _seed_execution(job_id: str, execution_id: str, status: str) -> None:
+    from cron.executions import create_execution
+    row = create_execution(job_id, source="direct")
+    # create_execution minted its own id; rewrite it so the test names the id.
+    import sqlite3
+    from cron import executions as ex
+    with ex._transaction() as conn:
+        conn.execute("UPDATE executions SET id=?, status=? WHERE id=?", (execution_id, status, row["id"]))
+
+
+def test_job_id_lookup_requires_every_outstanding_attempt(tmp_path, monkeypatch):
+    """A job id is a whole-job gate: an older, still-running attempt without a
+    teardown record keeps the job unproven even when the newest attempt drained
+    (the newest attempt can finish while an older timed-out worker is live)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _seed_execution("job-q", "exec-new", "completed")
+    _seed_execution("job-q", "exec-old", "running")
+    worker_drain.record_drain("exec-new", job_id="job-q")
+
+    status = worker_drain.query_drain("job-q")
+    assert status["target"] == "job-q"
+    assert status["outstanding_attempts"] == 1
+    assert status["checked_attempts"] == 1
+    assert status["drained_attempts"] == 0
+    assert status["status"] == "unknown" and status["drained"] is False
+
+    worker_drain.record_drain("exec-old", job_id="job-q")
+    status = worker_drain.query_drain("job-q")
+    assert status["outstanding_attempts"] == 1
+    assert status["drained_attempts"] == 1
+    assert status["status"] == "drained" and status["drained"] is True
+
+
+def test_job_id_lookup_quiescent_when_nothing_outstanding(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _seed_execution("job-q2", "exec-only", "completed")
+    assert worker_drain.query_drain("job-q2")["status"] == "unknown"
+    worker_drain.record_drain("exec-only", job_id="job-q2")
+    status = worker_drain.query_drain("job-q2")
+    assert status["status"] == "drained"
+    assert status["outstanding_attempts"] == 0
+    assert status["checked_attempts"] == 1 and status["drained_attempts"] == 1
+
+
+def test_cli_drain_reports_whole_job_scope(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _seed_execution("job-q3", "exec-new", "completed")
+    _seed_execution("job-q3", "exec-old", "running")
+    worker_drain.record_drain("exec-new", job_id="job-q3")
+    rc = cron_command(Namespace(cron_command="drain", target="job-q3", json=False))
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "1 outstanding attempt(s)" in out and "0/1" in out
+    worker_drain.record_drain("exec-old", job_id="job-q3")
+    rc = cron_command(Namespace(cron_command="drain", target="job-q3", json=False))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "1/1 outstanding attempts drained" in out

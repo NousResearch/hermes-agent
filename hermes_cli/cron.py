@@ -329,18 +329,33 @@ def cron_drain(target: str, *, as_json: bool = False) -> int:
     if as_json:
         print(json.dumps(status))
         return 0 if status.get("drained") else 1
+    from datetime import datetime
+    ts = status.get("drained_at")
+    when = datetime.fromtimestamp(ts).isoformat(sep=" ", timespec="seconds") if ts else "?"
     if status.get("drained"):
-        from datetime import datetime
-        ts = status.get("drained_at")
-        when = datetime.fromtimestamp(ts).isoformat(sep=" ", timespec="seconds") if ts else "?"
-        print(f"✓ {status['target']}: worker drained at {when} (pid {status.get('pid', '?')})")
+        scope = _drain_scope(status)
+        print(f"✓ {status['target']}: worker drained at {when} (pid {status.get('pid', '?')}){scope}")
         return 0
     reason = status.get("reason")
     if reason == "no execution or job matched":
         print(f"✗ {status['target']}: no execution or job matched")
+    elif "outstanding_attempts" in status:
+        print(f"… {status['target']}: drain unproven — {status['outstanding_attempts']} outstanding "
+              f"attempt(s), {status['drained_attempts']}/{status['checked_attempts']} with a teardown "
+              "record (keep the deploy gate closed)")
     else:
         print(f"… {status['target']}: drain unproven (no teardown record — keep the deploy gate closed)")
     return 1
+
+
+def _drain_scope(status: dict) -> str:
+    """Job-id scope suffix: a job is drained only when every outstanding attempt is."""
+    if "outstanding_attempts" not in status:
+        return ""
+    if status["outstanding_attempts"] == 0:
+        return " — job quiescent (no outstanding attempt)"
+    return (f" — job quiescent ({status['drained_attempts']}/{status['checked_attempts']} "
+            "outstanding attempts drained)")
 
 
 _INCIDENT_STATE_COLORS = {"detected": Colors.RED, "alerted": Colors.YELLOW, "resolved": Colors.GREEN,

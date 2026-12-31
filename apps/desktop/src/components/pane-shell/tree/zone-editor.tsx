@@ -303,7 +303,7 @@ export function ZoneEditor() {
       setSelection(mergeClosureIndices(model, picked))
     }
 
-    startPointerDrag(onMove, ev => {
+    const onEnd = (ev: PointerEvent) => {
       coalesceRef.current?.finish()
       setSelectBox(null)
 
@@ -324,7 +324,16 @@ export function ZoneEditor() {
 
       const rect = canvasRef.current!.getBoundingClientRect()
       setMergeAt({ x: ev.clientX - rect.x, y: ev.clientY - rect.y })
-    })
+    }
+
+    // A cancelled press clears the rubber band and its selection; it never splits or offers a merge.
+    const onCancel = () => {
+      coalesceRef.current?.finish()
+      setSelectBox(null)
+      setSelection([])
+    }
+
+    startPointerDrag(onMove, { onCancel, onEnd, pointerId: e.pointerId })
   }
 
   const startResizerDrag = (index: number, e: ReactPointerEvent<HTMLDivElement>) => {
@@ -355,7 +364,7 @@ export function ZoneEditor() {
       }
     }
 
-    startPointerDrag(onMove)
+    startPointerDrag(onMove, { pointerId: e.pointerId })
   }
 
   const merge = () => {

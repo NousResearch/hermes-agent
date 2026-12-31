@@ -64,6 +64,13 @@ const tone: Record<NotificationKind, { icon: IconComponent; iconClass: string; v
   success: { icon: CheckCircle2, iconClass: 'text-primary', variant: 'success' }
 }
 
+/** A plugin can pass any string as `kind` through the SDK notify door. Only the table's own keys
+ *  count: a plain lookup also finds Object.prototype names ('constructor', 'toString'), which
+ *  slip past a `??` fallback with no icon. Anything else degrades to the info look. */
+function toneFor(kind: string) {
+  return Object.hasOwn(tone, kind) ? tone[kind as NotificationKind] : tone.info
+}
+
 // `hermes-toast-surface` is a hook for the redesign's floating language (portal-floating.css).
 const STACK_SURFACE =
   'hermes-toast-surface pointer-events-auto border border-(--stroke-nous) bg-popover/95 shadow-nous backdrop-blur-md'
@@ -357,7 +364,7 @@ function NotificationItem({
   notification: AppNotification
   stack: CardStackAction
 }) {
-  const styles = tone[notification.kind]
+  const styles = toneFor(notification.kind)
   const Icon = styles.icon
   const hasDetail = Boolean(notification.detail && notification.detail !== notification.message)
   const { t } = useI18n()
@@ -492,7 +499,7 @@ export function InlineNotice({
   children: ReactNode
   className?: string
 }) {
-  const styles = tone[kind]
+  const styles = toneFor(kind)
   const Icon = styles.icon
 
   return (

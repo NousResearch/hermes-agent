@@ -25,11 +25,26 @@ const card = () => document.querySelector<HTMLElement>('[data-floating-pane="hud
 
 const grab = () => card()!.querySelector('header')!
 
-/** jsdom has no real pointer events; PointerEvent falls back to MouseEvent. */
-function pointer(target: Element, type: string, x: number, y: number) {
-  const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })
+/** jsdom has no real pointer events; PointerEvent falls back to MouseEvent.
+ *  A real pointer holds the primary button through down/move (buttons = 1) and
+ *  releases it on up (buttons = 0); `buttons` and `pointerId` can be overridden
+ *  to model a lost press or a second pointer. */
+function pointer(
+  target: Element,
+  type: string,
+  x: number,
+  y: number,
+  { buttons, pointerId = 1 }: { buttons?: number; pointerId?: number } = {}
+) {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    button: 0,
+    buttons: buttons ?? (type === 'pointerup' || type === 'pointercancel' ? 0 : 1),
+    clientX: x,
+    clientY: y
+  })
 
-  Object.defineProperty(event, 'pointerId', { value: 1 })
+  Object.defineProperty(event, 'pointerId', { value: pointerId })
 
   act(() => {
     target.dispatchEvent(event)
@@ -180,6 +195,57 @@ describe('FloatingPanes (live DOM)', () => {
 
     expect(document.querySelector('[data-testid="hud-body"]')).toBeNull()
     expect(card()!.style.height).toBe('')
+  })
+
+  it('stops moving after a system cancel, and keeps where the pane was', () => {
+    registerHud({ anchor: 'top-left', height: '132px', placement: 'floating', width: '224px' })
+    mount.render(<FloatingPanes />)
+
+    pointer(grab(), 'pointerdown', 100, 100)
+    pointer(grab(), 'pointermove', 260, 240)
+    pointer(grab(), 'pointercancel', 260, 240)
+    pointer(grab(), 'pointermove', 600, 600)
+
+    expect(card()!.style.left).toBe('172px')
+    expect(Element.prototype.releasePointerCapture).toHaveBeenCalledWith(1)
+  })
+
+  it('ends the drag through the normal release when a move arrives with no button held', async () => {
+    // Imported after resetModules, so it is the instance FloatingPanes writes through.
+    const { modeLayout } = await import('@/store/interface-mode')
+    const write = vi.spyOn(modeLayout, 'write')
+
+    registerHud({ anchor: 'top-left', height: '132px', placement: 'floating', width: '224px' })
+    mount.render(<FloatingPanes />)
+
+    pointer(grab(), 'pointerdown', 100, 100)
+    pointer(grab(), 'pointermove', 260, 240)
+    pointer(grab(), 'pointermove', 500, 500, { buttons: 0 })
+    pointer(grab(), 'pointermove', 600, 600)
+
+    expect(card()!.style.left).toBe('172px')
+    // The shared end handler ran: capture released, position written out.
+    expect(Element.prototype.releasePointerCapture).toHaveBeenCalledWith(1)
+    expect(write).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('"x":172'))
+  })
+
+  it('does not let a second pointer drive, end or steal the drag', () => {
+    registerHud({ anchor: 'top-left', height: '132px', placement: 'floating', width: '224px' })
+    mount.render(<FloatingPanes />)
+
+    pointer(grab(), 'pointerdown', 100, 100, { pointerId: 1 })
+    pointer(grab(), 'pointermove', 400, 400, { pointerId: 2 })
+    expect(card()!.style.left).toBe('12px')
+
+    pointer(grab(), 'pointerdown', 400, 400, { pointerId: 2 })
+    pointer(grab(), 'pointerup', 400, 400, { pointerId: 2 })
+    expect(Element.prototype.releasePointerCapture).not.toHaveBeenCalled()
+
+    pointer(grab(), 'pointermove', 260, 240, { pointerId: 1 })
+    expect(card()!.style.left).toBe('172px')
+
+    pointer(grab(), 'pointerup', 260, 240, { pointerId: 1 })
+    expect(Element.prototype.releasePointerCapture).toHaveBeenCalledWith(1)
   })
 
   it('renders one card per floating contribution', () => {

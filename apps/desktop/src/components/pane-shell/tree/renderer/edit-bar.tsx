@@ -62,7 +62,7 @@ export function TreeEditBar() {
       setPos(next)
     }
 
-    startPointerDrag(onMove)
+    startPointerDrag(onMove, { pointerId: e.pointerId })
   }, [])
 
   if (!editMode) {

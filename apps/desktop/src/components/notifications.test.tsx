@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { clearNotifications, notify } from '@/store/notifications'
+import { clearNotifications, type NotificationKind, notify } from '@/store/notifications'
 import { stubResizeObserver } from '@/test/jsdom'
 
-import { NotificationStack } from './notifications'
+import { InlineNotice, NotificationStack } from './notifications'
 
 beforeAll(stubResizeObserver)
 
@@ -45,5 +45,37 @@ describe('toast titles', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.queryByText('It failed')).toBeNull())
     expect(onClick).toHaveBeenCalledOnce()
+  })
+})
+
+// A plugin can send any string as `kind` through the SDK notify door. Names that
+// live on Object.prototype ('constructor', 'toString', '__proto__') are the trap:
+// a plain lookup finds them, so a `??` fallback never fires and `icon` is missing.
+describe('unsupported notification kinds', () => {
+  const kinds = ['ok', 'constructor', 'toString', 'hasOwnProperty', '__proto__']
+
+  beforeEach(() => {
+    clearNotifications()
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearNotifications()
+  })
+
+  it.each(kinds)('renders a %s toast with the info look instead of crashing the stack', kind => {
+    notify({ durationMs: 0, id: `odd-${kind}`, kind: kind as NotificationKind, message: `Odd ${kind}` })
+
+    render(<NotificationStack />)
+
+    expect(screen.getByText(`Odd ${kind}`)).toBeTruthy()
+    expect(screen.getByRole('status').querySelector('svg')).toBeTruthy()
+  })
+
+  it.each(kinds)('renders an inline %s notice with the info look', kind => {
+    render(<InlineNotice kind={kind as NotificationKind}>Inline {kind}</InlineNotice>)
+
+    expect(screen.getByText(`Inline ${kind}`)).toBeTruthy()
+    expect(screen.getByRole('status').querySelector('svg')).toBeTruthy()
   })
 })

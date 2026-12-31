@@ -929,16 +929,65 @@ def _bot_screen_hint() -> str:
         return ""
 
 
+def _declared_session_workspace() -> str:
+    """The session's backend-side workspace path as declared by the runtime ("" when unset).
+
+    This is the ONE cwd a remote-backend hint may name. The #117262 privacy contract suppresses
+    probe-OBSERVED sandbox user/$HOME/cwd — identity metadata nothing consumes, probed out of the
+    box. The session workspace is the opposite: a runtime-declared value the gateway froze into the
+    session policy at session open (never probed, never a Hermes-host path — a host path is exactly
+    what the remote hint must keep out). Without it the model has no anchor for "which project am I
+    in": it guesses the repo from prompt text and memory priors, and a wrong guess silently sends
+    file/shell work into the wrong repository (#45893-class failure). Read through
+    ``scoped_session_cwd`` so no host-side path validation drops remote/container paths.
+    """
+    try:
+        from agent.runtime_cwd import scoped_session_cwd
+        cwd = (scoped_session_cwd() or "").strip()
+    except Exception:
+        logger.debug("declared session workspace unavailable; the remote hint will omit it", exc_info=True)
+        return ""
+    return cwd if cwd and cwd not in {".", "~", "auto", "cwd"} else ""
+
+
+def _declared_workspace_names_host_dir(declared: str) -> bool:
+    """True when the declared session workspace is a directory that exists on THIS host.
+
+    The conservative half of the remote-context branch: it decides which side owns the project's files. A
+    path the host can stat is a host path — docker bind-mounts the session folder and desktop/ACP sessions
+    pin the host launch dir — so the host-side loader is the one reading the right files, while sending that
+    same spelling to the backend risks reading an unrelated tree that merely shares the name (the #45893
+    wrong-repo failure, mirrored). Only literal paths are tested: a ``~`` value is expanded by the BACKEND's
+    shell, so the host's home is not what it names.
+    """
+    if declared.startswith("~"):
+        return False
+    try:
+        return Path(declared).is_dir()
+    except OSError:
+        return False
+
+
 def _remote_backend_hint(backend: str) -> str:
-    """Backend-only block for remote/sandbox backends (host info deliberately suppressed)."""
+    """Backend-only block for remote/sandbox backends (host info deliberately suppressed;
+    the session's declared workspace is the one exception — see _declared_session_workspace)."""
     lead = (f"Terminal backend: {backend}. Your `terminal`, `read_file`, `write_file`, `patch`, and "
             f"`search_files` tools all operate inside ")
     probe = _probe_remote_backend(backend)
+    workspace = _declared_session_workspace()
+    workspace_line = (
+        f"\n  Session workspace: {workspace} — the directory this session was opened in on the backend. "
+        f"Treat it as the project root: start file and shell work there unless the request names another path."
+    ) if workspace else ""
+    # With the workspace named, only user/$HOME remain unlisted; without it the working directory
+    # stays unknown too and the model keeps the pwd-probe instruction.
+    unknown = "current user and $HOME" if workspace else "current user, $HOME, and working directory"
     if probe:
         return lead + (
             f"this {backend} environment — NOT on the machine where Hermes itself is running. The host OS, "
-            f"home, and cwd of the Hermes process are irrelevant; only the following backend state matters:\n{probe}\n"
-            f"  The sandbox's current user, $HOME, and working directory are not listed here; if you need them, "
+            f"home, and cwd of the Hermes process are irrelevant; only the following backend state matters:\n{probe}"
+            f"{workspace_line}\n"
+            f"  The sandbox's {unknown} are not listed here; if you need them, "
             f"probe directly with a terminal call like `whoami && pwd`."
         )
     description = (
@@ -948,8 +997,9 @@ def _remote_backend_hint(backend: str) -> str:
     )
     return lead + (
         f"{description} — NOT on the machine where Hermes itself runs. The backend probe didn't respond at "
-        f"prompt-build time, so the sandbox's OS, current user, $HOME, and working directory are unknown from here. "
+        f"prompt-build time, so the sandbox's OS, {unknown} are unknown from here. "
         f"If you need them, probe directly with a terminal call like `uname -a && whoami && pwd`."
+        f"{workspace_line}"
     )
 
 
@@ -1968,23 +2018,42 @@ def build_context_files_prompt(
     AGENTS.md chain (git root → cwd) → CLAUDE.md (cwd) → .cursorrules + .cursor/rules/*.mdc (cwd). SOUL.md
     from HERMES_HOME is independent and always included unless *skip_soul* (already the identity slot).
     """
+    from agent.remote_context import _remote_backend_active, _remote_project_context_prompt
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
 
     if safe_worker_enabled() or not host_feature_enabled("context_files"):
         return ""  # hosted: the project's files are in the agent's sandbox, this host's are not its
-    cwd_path = _context_cwd_path(cwd)
-    if cwd_path is None:
-        sections = []
-    elif _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
-        logger.warning(
-            "skipping project-context discovery: working-directory resolution fell back to the Hermes "
-            "install tree (%s) — set terminal.cwd to your project directory", cwd_path,
-        )
-        sections = []
+    # Remote backend: the project lives on the backend, so discovery must run there too — every host-side
+    # path check drops the declared session workspace (it does not exist on this host), which left remote
+    # sessions running their repo with no AGENTS.md (#45893). Read through the same backend the agent's
+    # file tools use; a failed discovery ships NO project context rather than this host's launch dir,
+    # which names nothing in the session.
+    backend = _remote_backend_active()
+    declared = _declared_session_workspace()
+    if backend and declared and _declared_workspace_names_host_dir(declared):
+        # The declared workspace exists here, so it names a directory on THIS host rather than a backend-only
+        # path (docker bind-mounts the session folder; desktop/ACP sessions pin the host launch dir). The
+        # host-side loader below reads the right files for those topologies; sending the same spelling to the
+        # backend could read an unrelated tree that merely shares the path.
+        logger.info("keeping host-side project-context discovery: declared workspace %s exists on this host "
+                    "(terminal backend %s)", declared, backend)
+        declared = ""
+    if backend and declared:
+        sections = [_remote_project_context_prompt(backend, declared, context_length)]
     else:
-        sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
-                    or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
+        cwd_path = _context_cwd_path(cwd)
+        if cwd_path is None:
+            sections = []
+        elif _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
+            logger.warning(
+                "skipping project-context discovery: working-directory resolution fell back to the Hermes "
+                "install tree (%s) — set terminal.cwd to your project directory", cwd_path,
+            )
+            sections = []
+        else:
+            sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
+                        or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
     if not skip_soul:
         sections.append(load_soul_md(context_length, home_override=home_override))
     sections = [s for s in sections if s]

@@ -521,6 +521,28 @@ def test_newer_site_link_does_not_hide_the_confirmation_email():
         assert emailer.link_from_messages([site], broker)["link"] == f"https://www.{broker_id}.com/"
 
 
+def test_newer_home_page_link_does_not_hide_the_confirmation_email():
+    """Spokeo's opt-out page is on its own site, so a newsletter's home page link is on that host too."""
+    broker = brokers.get("spokeo")
+    confirmation = {"from": "no-reply@spokeo.com", "text": f"Confirm: {_SPOKEO_LINK}"}
+    for home in ("https://www.spokeo.com", "https://www.spokeo.com/"):
+        news = {"from": "news@spokeo.com", "text": f"See {home}"}
+        assert emailer.link_from_messages([news, confirmation], broker)["link"] == _SPOKEO_LINK
+        assert emailer.link_from_messages([news], broker)["link"] == home
+    # an opt-out word in the broker's own name says nothing about the link; one in a subdomain does
+    ticket = {"from": "a@b.example", "text": "https://www.beenverified.com/c/abc"}
+    for home in ("https://www.beenverified.com/", "https://www.beenverified.com./"):
+        hit = emailer.link_from_messages([{"from": "a@b.example", "text": home}, ticket], brokers.get("beenverified"))
+        assert hit["link"] == ticket["text"], home
+    portal = "https://suppression.peopleconnect.us/"
+    older = {"from": "a@b.example", "text": "https://suppression.peopleconnect.us/verify?token=old"}
+    newer = {"from": "a@b.example", "text": f"https://www.intelius.com/ https://www.intelius.com/privacy {portal}"}
+    assert emailer.link_from_messages([newer, older], brokers.get("intelius"))["link"] == portal
+    for fresh in ("https://www.spokeo.com/c/abc", "https://www.spokeo.com/?t=abc", "https://www.spokeo.com/#/c/abc"):
+        newest = {"from": "no-reply@spokeo.com", "text": f"Continue: {fresh}"}
+        assert emailer.link_from_messages([newest, confirmation], broker)["link"] == fresh
+
+
 def test_older_mail_does_not_hide_a_fresh_confirmation():
     """A confirmation link without an opt-out word must not lose to an older mail's privacy page."""
     fresh = {"from": "no-reply@spokeo.com", "text": "Confirm: https://email.spokeo.com/c/abc"}

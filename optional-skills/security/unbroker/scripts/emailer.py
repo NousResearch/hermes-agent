@@ -346,7 +346,7 @@ def link_from_messages(messages: list[dict], broker: dict) -> dict | None:
     A message is only considered if its From domain OR any contained link matches
     the broker's own domains; the link itself must pass the anti-phishing scorer.
     Messages come newest first and the newest link wins, except that a weak one (any page of
-    the broker's site) is returned only when no message has a better link.
+    the broker's site, or a bare home page) is returned only when no message has a better link.
     """
     weak = None
     domains = email_modes.broker_domains(broker)
@@ -362,7 +362,7 @@ def link_from_messages(messages: list[dict], broker: dict) -> dict | None:
             continue
         hit = {"link": link, "from": m.get("from"), "subject": m.get("subject"),
                "date": m.get("date")}
-        if score > email_modes.WEAK_LINK:
+        if score > email_modes.WEAK_LINK and not email_modes.is_plain_home_page(link):
             return hit
         weak = weak or hit
     return weak

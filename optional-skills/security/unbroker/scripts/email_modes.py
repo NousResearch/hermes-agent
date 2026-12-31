@@ -111,6 +111,14 @@ def _on_broker_domain(link: str, domains: list[str]) -> bool:
     return "\\" not in link and any(host == d or host.endswith("." + d) for d in domains)
 
 
+def is_plain_home_page(link: str) -> bool:
+    """True for a link with nothing after the host that could identify a request, unless a subdomain
+    holds an opt-out hint. A hint in the broker's own name (beenverified.com) does not count."""
+    parts, host = urlsplit(link), _host(link)
+    subdomain = host.removesuffix(_own_domain(host))
+    return not (parts.path.strip("/") or parts.query or parts.fragment or any(h in subdomain for h in _VERIFY_HINTS))
+
+
 def score_verification_link(email_body: str, broker: dict | None = None) -> tuple[int, str | None]:
     """Return (score, link) for the best opt-out/verification link in an email body, or (0, None).
 

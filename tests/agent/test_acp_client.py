@@ -195,7 +195,8 @@ import sys
 
 log_path, kind = sys.argv[1], sys.argv[2]
 modes = ["default", "accept-edits", "auto", "plan"]
-state = {"mode": "default", "model": "model-a"}
+initial_mode = "plan" if kind == "config-plan-start" else "default"
+state = {"mode": initial_mode, "model": "model-a"}
 
 
 def options():
@@ -224,6 +225,9 @@ for line in sys.stdin:
     elif method == "session/set_config_option" and params.get("configId") == "model":
         state["model"], state["mode"] = params["value"], "default"
         reply["result"] = {"configOptions": options()}
+    elif method == "session/set_config_option" and kind == "timeout-mode" and params.get("configId") == "mode":
+        # Simulate a hung agent: no response, so the shared session deadline is consumed.
+        continue
     elif method == "session/set_config_option" and kind != "reject-mode" and params.get("configId") == "mode" and params.get("value") in modes:
         state["mode"] = params["value"]
         reply["result"] = {"configOptions": options()}
@@ -249,11 +253,11 @@ class _ModeClient(ACPClient):
         return self.selected_mode
 
 
-def _mode_turn(tmp_path, kind="config", *, selected_mode="plan", client_cls=_ModeClient, **create_kwargs):
+def _mode_turn(tmp_path, kind="config", *, selected_mode="plan", client_cls=_ModeClient, client_kwargs=None, **create_kwargs):
     script = tmp_path / "mode_agent.py"
     script.write_text(_MODE_SERVER, encoding="utf-8")
     log = tmp_path / "mode-requests.jsonl"
-    client = client_cls(command=sys.executable, args=[str(script), str(log), kind], acp_cwd=str(tmp_path))
+    client = client_cls(command=sys.executable, args=[str(script), str(log), kind], acp_cwd=str(tmp_path), **(client_kwargs or {}))
     client.selected_mode = selected_mode
     completion = client.chat.completions.create(messages=[{"role": "user", "content": "hi"}],
                                                  **{"timeout": 30, **create_kwargs})
@@ -299,3 +303,70 @@ def test_rejected_session_mode_keeps_default_and_turn_runs(tmp_path):
     assert ("mode", "plan") in [(params["configId"], params["value"]) for method, params in calls
                                if method == "session/set_config_option"]
     assert reply == "mode default"
+
+
+def test_session_mode_restored_after_model_selection_resets_stale_snapshot(tmp_path):
+    """Session starts in plan, model selection resets mode to default on the server,
+    but session/new snapshot still said plan — the stale snapshot must not skip restore."""
+    reply, calls = _mode_turn(tmp_path, "config-plan-start", selected_mode="plan", model="model-b")
+    config_calls = [(params["configId"], params["value"]) for method, params in calls
+                    if method == "session/set_config_option"]
+    # model selection happens first (resets to default server-side), then mode must be restored.
+    assert config_calls == [("model", "model-b"), ("mode", "plan")]
+    assert reply == "mode plan"
+
+
+def test_session_mode_injected_value_overrides_launch_env(monkeypatch, tmp_path):
+    """In a multiplexed gateway the launch process env can belong to a different profile.
+    The requested mode must come from an injected/scoped value, not os.environ."""
+    monkeypatch.setenv("TEST_ACP_MODE", "default")
+    reply, calls = _mode_turn(
+        tmp_path, "config", selected_mode="ignored",
+        client_cls=type("_InjectedModeClient", (ACPClient,), {"mode_env_var": "TEST_ACP_MODE"}),
+        client_kwargs={"acp_mode": "plan"},
+    )
+    config_calls = [(params["configId"], params["value"]) for method, params in calls
+                    if method == "session/set_config_option"]
+    assert ("mode", "plan") in config_calls
+    assert ("mode", "default") not in config_calls
+    assert reply == "mode plan"
+
+
+def test_session_mode_differing_injected_values_do_not_cross_profiles(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEST_ACP_MODE", "plan")
+    client_cls = type("_ScopedModeClient", (ACPClient,), {"mode_env_var": "TEST_ACP_MODE"})
+    script = tmp_path / "mode_agent.py"
+    script.write_text(_MODE_SERVER, encoding="utf-8")
+    log_a = tmp_path / "a.jsonl"
+    log_b = tmp_path / "b.jsonl"
+    log_c = tmp_path / "c.jsonl"
+    client_a = client_cls(command=sys.executable, args=[str(script), str(log_a), "config"], acp_cwd=str(tmp_path), acp_mode="plan")
+    client_b = client_cls(command=sys.executable, args=[str(script), str(log_b), "config"], acp_cwd=str(tmp_path), acp_mode="accept-edits")
+    client_c = client_cls(command=sys.executable, args=[str(script), str(log_c), "config"], acp_cwd=str(tmp_path), acp_mode="")
+    reply_a = client_a.chat.completions.create(messages=[{"role": "user", "content": "hi"}], timeout=30).choices[0].message.content
+    reply_b = client_b.chat.completions.create(messages=[{"role": "user", "content": "hi"}], timeout=30).choices[0].message.content
+    reply_c = client_c.chat.completions.create(messages=[{"role": "user", "content": "hi"}], timeout=30).choices[0].message.content
+    calls_a = [(p["configId"], p["value"]) for m, p in (json.loads(l) for l in log_a.read_text().splitlines() if l.strip()) if m == "session/set_config_option"]
+    calls_b = [(p["configId"], p["value"]) for m, p in (json.loads(l) for l in log_b.read_text().splitlines() if l.strip()) if m == "session/set_config_option"]
+    calls_c = [(p["configId"], p["value"]) for m, p in (json.loads(l) for l in log_c.read_text().splitlines() if l.strip()) if m == "session/set_config_option"]
+    assert ("mode", "plan") in calls_a and ("mode", "accept-edits") not in calls_a
+    assert ("mode", "accept-edits") in calls_b and ("mode", "plan") not in calls_b
+    assert not any(cid == "mode" for cid, _ in calls_c)
+    assert reply_a == "mode plan"
+    assert reply_b == "mode accept-edits"
+    assert reply_c == "mode default"
+
+
+def test_session_mode_timeout_does_not_fall_through_to_prompt(tmp_path):
+    """A selection timeout consumes the shared session deadline; it must not be treated
+    as a successful fallback that continues into a prompt on a dead/timed-out session."""
+    script = tmp_path / "mode_agent.py"
+    script.write_text(_MODE_SERVER, encoding="utf-8")
+    log = tmp_path / "timeout.jsonl"
+    client = ACPClient(command=sys.executable, args=[str(script), str(log), "timeout-mode"], acp_cwd=str(tmp_path), acp_mode="plan")
+    with pytest.raises((TimeoutError, RuntimeError)):
+        client.chat.completions.create(messages=[{"role": "user", "content": "hi"}], timeout=1)
+    calls = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    # The mode selection was attempted, but the prompt must NOT have been sent after timeout.
+    assert any(m == "session/set_config_option" and p.get("configId") == "mode" for m, p in calls)
+    assert not any(m == "session/prompt" for m, p in calls)

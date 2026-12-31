@@ -877,7 +877,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def dispatch_tool(self, tool_name: str, args: dict, **kwargs) -> Any:
         """Dispatch a tool call through the registry with the parent agent (when available)
         resolved automatically; returns the handler's JSON string. ``kwargs`` forward to dispatch."""
-        from tools.registry import registry
+        from tools.registry import registry, tool_error
+        from tools.toolsets import disabled_tool_refusal  # not tools.calls: its import re-runs plugin discovery
+        if refusal := disabled_tool_refusal(tool_name):
+            return tool_error(refusal)
         # In gateway mode _cli_ref is None — tools degrade gracefully (no spinner, TERMINAL_CWD).
         if "parent_agent" not in kwargs:
             agent = getattr(self._manager._cli_ref, "agent", None)

@@ -50,7 +50,7 @@ is_parked_mcp_tool_selected = getattr(
     _legacy_parked_mcp_tool_selected,
 )
 # Same for a process that booted before tools.disabled_functions: nothing is turned off until it restarts.
-disabled_function_names = getattr(importlib.import_module("tools.toolsets"), "disabled_function_names", frozenset)
+disabled_tool_refusal = getattr(importlib.import_module("tools.toolsets"), "disabled_tool_refusal", lambda _name: None)
 
 logger = logging.getLogger(__name__)
 
@@ -301,9 +301,7 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
     ``(args, None)`` to proceed (args possibly plugin-modified), or
     ``(args, (result, error_type, error_message))`` when blocked.
     """
-    if function_name in disabled_function_names():
-        # Neither the agent nor execute_code offers it; a plugin can still call it by name.
-        refusal = f"Tool '{function_name}' is turned off in config.yaml (tools.disabled_functions)."
+    if refusal := disabled_tool_refusal(function_name):
         return function_args, (tool_error(refusal), "tool_disabled", refusal)
     # A resumed child never re-submits a call that may already have run (agent/subagents/effect_fence.py).
     if receipt := fenced_refusal(ids.session_id, function_name, function_args):

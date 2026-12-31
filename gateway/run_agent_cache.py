@@ -26,13 +26,16 @@ from gateway.session_prompt_pin import PROMPT_PIN_VERSION, sanitize_prompt_pin
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
 from hermes_cli.observability.shared_metrics_busy import observe_running_chats
-from tools.toolsets import disabled_function_names
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
     from gateway.run_turn_runner import TurnRunner
 
 # Log-record parity with the origin module.
+
+# A process started before the update has an older tools.toolsets loaded: nothing is turned off until it restarts.
+disabled_function_names = getattr(importlib.import_module("tools.toolsets"), "disabled_function_names", frozenset)
+
 logger = logging.getLogger("gateway.run")
 
 _defer_stop_durable_cleanups: ContextVar[Optional[list[tuple[Any, list[bool]]]]] = ContextVar(

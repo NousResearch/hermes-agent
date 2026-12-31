@@ -15,6 +15,7 @@ re-checks that gate so a forged call returns a structured error. Delivery
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
 from pathlib import Path
 from typing import Any, Optional
@@ -22,7 +23,9 @@ from typing import Any, Optional
 from agent.system_prompt import is_bot_chat
 from bots.dm_delivery import MESSAGE_MAX_CHARS, Sender, _default_home, _err
 from bots.roster_probe import BOT_CHAT_TITLE
-from tools.toolsets import disabled_function_names
+
+# A process started before the update has an older tools.toolsets loaded: nothing is turned off until it restarts.
+disabled_function_names = getattr(importlib.import_module("tools.toolsets"), "disabled_function_names", frozenset)
 
 logger = logging.getLogger(__name__)
 

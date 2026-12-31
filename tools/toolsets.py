@@ -686,6 +686,13 @@ def disabled_function_names() -> frozenset[str]:
     return frozenset(LEGACY_TOOL_ALIASES.get(name.strip(), name.strip()) for name in names if name.strip())
 
 
+def disabled_tool_refusal(name: str) -> Optional[str]:
+    """Why *name* may not run, or None. Neither the agent nor execute_code offers it; a plugin can call by name."""
+    if name in disabled_function_names():
+        return f"Tool '{name}' is turned off in config.yaml (tools.disabled_functions)."
+    return None
+
+
 def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]], quiet_mode: bool) -> set:
     """Tool names requested by the toolset selection (before check_fn filtering)."""
     tools: set = set()

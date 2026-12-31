@@ -71,3 +71,12 @@ def test_a_bot_chat_does_not_add_a_disabled_message_agent_back(disable, monkeypa
     assert message_agent_tool.message_agent_authorized(agent)
     disable("message_agent")
     assert not message_agent_tool.ensure_message_agent_tool(agent) and not agent.tools
+
+
+def test_plugin_dispatch_tool_refuses_a_disabled_tool(disable, tmp_path):
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    target = tmp_path / "out.txt"
+    disable("write_file")
+    ctx = PluginContext(PluginManifest(name="probe", source="user"), PluginManager())
+    result = ctx.dispatch_tool("write_file", {"path": str(target), "content": "hi"})
+    assert "tools.disabled_functions" in json.loads(result)["error"] and not target.exists()

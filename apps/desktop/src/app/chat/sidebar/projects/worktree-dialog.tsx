@@ -29,6 +29,7 @@ import { isSubmitEnter } from '@/lib/ime'
 import { gitRef } from '@/lib/sanitize'
 import { notifyError } from '@/store/notifications'
 import type { AgentProfileRoute } from '@/store/profile'
+import { withoutArchivedProjects } from '@/store/project-cwd-match'
 import {
   $projectTree,
   $worktreeDialog,
@@ -97,12 +98,19 @@ export function WorktreeDialog() {
   const [sessionOwner, setSessionOwner] = useState<AgentProfileRoute | undefined>()
   const [projectOpen, setProjectOpen] = useState(false)
 
-  // Every project with a working root is a valid target. The list is deduped by
-  // path, because an auto project and a user project can share one folder.
+  // Another gateway's repo is none of this window's projects, even at the same path.
+  const targetProjectId = useMemo(
+    () => (!owner && projectTree.length > 0 ? projectIdForCwd(repoPath) : null),
+    [owner, projectTree, repoPath]
+  )
+
+  // Every project with a working root is a valid target, except the folder of an
+  // archived project: it is listed only while it is the target. The list is deduped
+  // by path, because an auto project and a user project can share one folder.
   const projectOptions = useMemo(() => {
     const seen = new Set<string>()
 
-    return projectTree.flatMap(node => {
+    return withoutArchivedProjects(projectTree, owner ? '' : repoPath).flatMap(node => {
       const path = projectRootCwd(node)
 
       if (!path || seen.has(path)) {
@@ -113,7 +121,7 @@ export function WorktreeDialog() {
 
       return [{ id: node.id, label: node.label, path }]
     })
-  }, [projectTree])
+  }, [owner, projectTree, repoPath])
 
   // The project that owns the target repo. `repoPath` is often a linked
   // worktree, for example `<repo>/.worktrees/<branch>`, and no project row has
@@ -122,16 +130,13 @@ export function WorktreeDialog() {
   // name of the BRANCH. Ask which project owns the path instead, then fall back
   // to a path match: two projects can share a folder, and the dedupe above
   // keeps only the first, so the owner's own row can be the one it dropped.
-  // Another gateway's repo is none of this window's projects, even at the same path.
   const activeOption = useMemo(() => {
     if (owner) {
       return null
     }
 
-    const ownerId = projectTree.length > 0 ? projectIdForCwd(repoPath) : null
-
-    return projectOptions.find(o => o.id === ownerId) ?? projectOptions.find(o => o.path === repoPath) ?? null
-  }, [owner, projectOptions, projectTree, repoPath])
+    return projectOptions.find(o => o.id === targetProjectId) ?? projectOptions.find(o => o.path === repoPath) ?? null
+  }, [owner, projectOptions, repoPath, targetProjectId])
 
   const activeProjectLabel = activeOption?.label ?? repoPath.split('/').pop() ?? repoPath
 

@@ -411,6 +411,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             previous: previousMessaging,
             slice: 'messaging',
             agentWasRead: agentReads(result),
+            startedAt: fetchStartedAt,
             uncoveredConnections: result.uncovered_connections
           })
         ),
@@ -734,6 +735,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
                 previousOnScreen: prev,
                 slice: 'recents',
                 agentWasRead: agentReads(recents),
+                startedAt: fetchStartedAt,
                 uncoveredConnections: recents.uncovered_connections
               })
             )
@@ -827,6 +829,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
                   previous: prev,
                   slice: 'cron',
                   agentWasRead: agentReads(result.cron),
+                  startedAt: fetchStartedAt,
                   uncoveredConnections: result.cron.uncovered_connections
                 })
               ),
@@ -864,6 +867,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
                 previous: previousMessaging,
                 slice: 'messaging',
                 agentWasRead: agentReads(result.messaging),
+                startedAt: fetchStartedAt,
                 uncoveredConnections: result.messaging.uncovered_connections
               })
             ),

@@ -12,6 +12,7 @@ import {
   recordDeltaRefreshCommit
 } from '@/store/delta-refresh-watermarks'
 import { ALL_PROFILES } from '@/store/profile'
+import { dropRemovedSince, isRemovedChat } from '@/store/removed-chat-copies'
 import { carryForwardFailedProfileSessions } from '@/store/session-failed-profiles'
 import {
   $removedSessionIds,
@@ -35,6 +36,8 @@ interface ReconcileCoveredSlicePageParams {
   previous: SessionInfo[]
   previousOnScreen?: SessionInfo[]
   slice?: 'cron' | 'messaging' | 'recents'
+  /** When the answer was asked for: chats removed since are not in it. */
+  startedAt?: number
   uncoveredConnections?: readonly string[]
 }
 
@@ -132,14 +135,22 @@ function carryForwardUnreadRows(
  *  uncovered gateways or agents. Applies partial per-profile carry-forward first so
  *  `latestCoveredRows` remembers the complete covered page per gateway. */
 export function reconcileCoveredSlicePage(params: ReconcileCoveredSlicePageParams): SessionInfo[] {
+  const { slice } = params
   const onScreen = params.previousOnScreen ?? params.previous
+
+  // Before any row is carried: only a row this answer lists says that a removed chat is back.
+  const incoming =
+    slice && params.startedAt !== undefined
+      ? dropRemovedSince(params.incoming, slice, params.startedAt)
+      : params.incoming
+
   const carriedPage = carryForwardUnreadRows(
     onScreen,
-    carryForwardOwnedProfileErrors(params.previous, params.incoming, params.errors, params.defaultOwner),
-    session => params.agentWasRead?.(session) === false
+    carryForwardOwnedProfileErrors(params.previous, incoming, params.errors, params.defaultOwner),
+    session => params.agentWasRead?.(session) === false && !(slice && isRemovedChat(session, slice))
   )
-  const coveredPrevious = params.slice
-    ? latestCoveredRows(params.slice, onScreen, carriedPage, params.uncoveredConnections)
+  const coveredPrevious = slice
+    ? latestCoveredRows(slice, onScreen, carriedPage, params.uncoveredConnections)
     : onScreen
 
   const uncovered = new Set(params.uncoveredConnections)

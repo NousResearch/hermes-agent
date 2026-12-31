@@ -738,6 +738,18 @@ Not created. Hermes' own Sign in adds pooled accounts in folders inside it.
 ModelServices.login_dir: Path
 ```
 
+### ModelServices.inherited_login_dir [#model-services-inherited-login-dir]
+
+This package's `login_dir` in the default profile, while the serving profile inherits its logins.
+
+`None` in the default profile and with `auth.inherit_default_logins: false`. Refreshing an inherited
+login may need files kept there. Not created. Raises `PermissionError` where `logins` would for the
+install.
+
+```python
+ModelServices.inherited_login_dir: Path | None
+```
+
 ### ModelServices.cli_prefix [#model-services-cli-prefix]
 
 How a command for the serving profile starts, for instructions a user copies.

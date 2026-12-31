@@ -40,6 +40,9 @@ def build(services):
     class Plan(ProviderProfile):
         def build_extra_body(self, provider="", call="logins", opener="logins", args=(), kwargs=None,
                              options=None, **_ignored):
+            if call == "inherited_login_dir":
+                folder = services.inherited_login_dir
+                return {"pid": os.getpid(), "value": folder and str(folder)}
             handle = getattr(services, opener)(provider or self.name, **(options or {}))
             return {"pid": os.getpid(), "value": plain(getattr(handle, call)(*args, **(kwargs or {})))}
 
@@ -231,6 +234,19 @@ def test_an_inherited_login_is_listed_but_never_changed_or_copied(homes: Homes, 
     assert homes.rows(homes.root, via) == before
     assert homes.call("remove", own["id"], home=homes.work, via=via) is True
     assert [row["inherited"] for row in homes.call("logins", home=homes.work, via=via)] == [True, True]
+
+
+@_both_modes(("acme",), ("acme",))
+def test_the_inherited_login_folder_follows_the_profiles_inheritance(homes: Homes) -> None:
+    assert homes.call("inherited_login_dir") is None
+    assert homes.call("inherited_login_dir", home=homes.work) == str(homes.root / "cli-logins" / "acme")
+    _install(homes.work, tier="community")
+    with pytest.raises(PermissionError, match="tier verified or official"):
+        homes.call("inherited_login_dir", home=homes.work)
+    _install(homes.work)
+    config = yaml.safe_load((homes.work / "config.yaml").read_text())
+    (homes.work / "config.yaml").write_text(yaml.safe_dump({**config, "auth": {"inherit_default_logins": False}}))
+    assert homes.call("inherited_login_dir", home=homes.work) is None
 
 
 def test_a_package_reaches_no_provider_it_did_not_publish(homes: Homes) -> None:

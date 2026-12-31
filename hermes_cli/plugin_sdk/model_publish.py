@@ -29,6 +29,10 @@ class _GatedModelHost:
         self._guard()
         return self._inner.login_dir()
 
+    def inherited_login_dir(self) -> Path | None:
+        self._guard()
+        return self._inner.inherited_login_dir()
+
     def cli_prefix(self) -> str:
         self._guard()
         return self._inner.cli_prefix()

@@ -1462,6 +1462,16 @@ class ModelServices:
         return self._host.login_dir()
 
     @property
+    def inherited_login_dir(self) -> Path | None:
+        """This package's `login_dir` in the default profile, while the serving profile inherits its logins.
+
+        `None` in the default profile and with `auth.inherit_default_logins: false`. Refreshing an inherited
+        login may need files kept there. Not created. Raises `PermissionError` where `logins` would for the
+        install.
+        """
+        return self._host.inherited_login_dir()
+
+    @property
     def cli_prefix(self) -> str:
         """How a command for the serving profile starts, for instructions a user copies.
 

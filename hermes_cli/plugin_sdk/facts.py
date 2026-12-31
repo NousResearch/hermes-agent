@@ -45,6 +45,7 @@ def usage_cost(model: str, usage: Mapping[str, object], provider: str, base_url:
         cache_write_tokens=_count(usage, "cache_write_tokens"),
         reasoning_tokens=_count(usage, "reasoning_tokens"),
         cache_write_by_ttl=tiered,
+        raw_usage={key: usage[key] for key in ("service_tier", "speed") if isinstance(usage.get(key), str)} or None,
     )
     result = usage_cost_or_unknown(model, counted, provider=provider, base_url=base_url or None)
     amount = result.amount_usd

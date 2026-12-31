@@ -357,6 +357,8 @@ export const arAssistant = {
       sendFailed: 'فشل الإرسال',
       alreadyAnswered: 'سبق الرد على هذا الطلب. لم يتم تأكيد اختيارك.',
       permanentUnconfirmed: 'سبق الرد على هذا الطلب. لم يتم تأكيد منح الوصول الدائم.',
+      timedOutSystemLine:
+        'انتهت مهلة الموافقة — لم يُنفَّذ الأمر. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
       run: 'تشغيل',
       command: 'الأمر',
       moreOptions: 'خيارات إضافية',

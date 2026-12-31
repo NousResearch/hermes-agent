@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 class LocalSessionAdapter(BasePlatformAdapter):
     """Delivery stays in the canonical event stream; no second local transport."""
 
+    # ``send`` acknowledges without delivering: its result is no evidence that anyone saw a prompt
+    # (``session_pending_controls`` logs whether an attached app took it).
+    ACKS_WITHOUT_DELIVERY = True
+
     def __init__(self, authority):
         super().__init__(PlatformConfig(enabled=True), Platform.LOCAL)
         self.authority = authority

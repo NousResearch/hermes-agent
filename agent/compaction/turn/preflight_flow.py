@@ -257,6 +257,7 @@ class CompactionOutcome:
     compressed: bool = False
     # Preflight proved an immediate retry ineffective (no progress / insufficient).
     blocked: bool = False
+    blocked_at_tokens: int = 0
 
 
 # ── Helpers shared by every compression-attempt site ──
@@ -527,6 +528,13 @@ def _codex_native_auto_compaction(agent: Any) -> bool:
     return codex_app_server_owns_compaction(agent.api_mode, compaction_config(agent).codex_app_server_auto_compaction)
 
 
+def _lift_structural_backoff_if_grown(compressor: Any, messages: list) -> None:
+    """A structural no-op applies to the rows the engine saw, even within a single tool-heavy turn."""
+    lift = getattr(compressor, "lift_structural_backoff_if_grown", None)
+    if callable(lift):
+        lift(len(messages))
+
+
 def _preflight_compression(
     agent: Any, out: CompactionOutcome, system_message: Optional[str], user_message: Any,
     effective_task_id: str, plugin_user_context: str = "",
@@ -543,16 +551,12 @@ def _preflight_compression(
         _rearm_uncompressed_overflow_warn(agent, out.messages, out.active_system_prompt)
         return
     _compressor = agent.context_compressor
-    # A structural no-op ("nothing eligible among N messages") is a verdict about that transcript;
-    # the gateway daemon keeps this compressor across turns, so a grown transcript re-arms it.
     from agent.compaction.turn.admission import (
         DEFER_TO_REAL_USAGE, HOST_OWNS_COMPACTION, RequestFacts, compaction_config, is_latch_block,
     )
 
     # Optional engine hooks, each checked on its own (a custom engine may publish one without the rest).
-    _lift = getattr(_compressor, "lift_structural_backoff_if_grown", None)
-    if callable(_lift):
-        _lift(len(out.messages))
+    _lift_structural_backoff_if_grown(_compressor, out.messages)
     plan = route_plan_for_agent(agent, compressor=_compressor)
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
         out.messages, plan.protect_first_n, plan.protect_last_n, plan.threshold_tokens,
@@ -742,6 +746,7 @@ def _run_preflight_passes(
             _tc._fail_closed_after_preflight_timeout(agent, _preflight_tokens)
             _tc._fail_closed_on_insufficient_progress(agent, _preflight_tokens)
             out.blocked = True
+            out.blocked_at_tokens = _preflight_tokens
             break  # Cannot compress further: neither rows nor tokens moved
         out.conversation_history = conversation_history_after_compression(
             agent, out.messages, out.conversation_history
@@ -753,6 +758,7 @@ def _run_preflight_passes(
             _orig_tokens, _preflight_tokens, _compressor.threshold_tokens
         ):
             out.blocked = True
+            out.blocked_at_tokens = _preflight_tokens
             _turn_context_logger.warning(
                 "Preflight compression made insufficient progress: "
                 "~%s -> ~%s request tokens; skipping additional passes",
@@ -903,6 +909,7 @@ class PreflightGateVerdict:
     _provider_overflow_recovery_pending: Any
     _last_preflight_pressure: Any
     result: Optional[dict[str, Any]] = None
+    _preflight_blocked_at_tokens: int = 0
 
 
 def _compaction_committed(agent: Any, result_messages: Any, input_messages: Any) -> bool:
@@ -1784,6 +1791,7 @@ def run_preflight_gate(
     final_response: Any, failed: Any, _turn_exit_reason: Any, _compression_timeout_exhausted: Any,
     _preflight_compression_blocked: Any, _provider_overflow_recovery_pending: Any,
     _last_preflight_pressure: Any, turn_compaction_guard: Any, current_turn_user_idx: Any = None,
+    _preflight_blocked_at_tokens: int = 0,
 ) -> PreflightGateVerdict:
     """Run the pre-API guard chain in the original order. ``_last_preflight_pressure`` is
     consumed here (set to None) and re-armed only by a compression pass, so a blocked
@@ -1802,6 +1810,7 @@ def run_preflight_gate(
         _turn_exit_reason=_turn_exit_reason,
         _compression_timeout_exhausted=_compression_timeout_exhausted,
         _preflight_compression_blocked=_preflight_compression_blocked,
+        _preflight_blocked_at_tokens=_preflight_blocked_at_tokens if _preflight_compression_blocked else 0,
         _provider_overflow_recovery_pending=_provider_overflow_recovery_pending,
         _last_preflight_pressure=None,
     )
@@ -1842,15 +1851,26 @@ def run_preflight_gate(
             _last_preflight_pressure, request_pressure_tokens, _preflight_threshold
         )
     ):
-        # Stop proactive retries this turn without consuming the shared overflow-
-        # recovery budget; the provider's error handler may still compact.
+        # Hold elective retries for this request; provider overflow recovery may still compact.
         v._preflight_compression_blocked = True
+        v._preflight_blocked_at_tokens = request_pressure_tokens
         logger.warning(
             "Pre-API compression made insufficient progress: ~%s -> "
-            "~%s request tokens; skipping additional preflight passes",
+            "~%s request tokens; skipping immediate preflight retries",
             f"{_last_preflight_pressure:,}",
             f"{request_pressure_tokens:,}",
         )
+    elif 0 < v._preflight_blocked_at_tokens and request_pressure_tokens > v._preflight_blocked_at_tokens * 1.05:
+        # Tool results can add bulk the failed pass never saw. Use the same 5% margin
+        # as the shrink test. Admission still enforces the shared attempt budget.
+        logger.info(
+            "Pre-API compression re-armed after request growth: ~%s -> ~%s request tokens",
+            f"{v._preflight_blocked_at_tokens:,}",
+            f"{request_pressure_tokens:,}",
+        )
+        v._preflight_compression_blocked = False
+        v._preflight_blocked_at_tokens = 0
+        _lift_structural_backoff_if_grown(_compressor, v.messages)
     return run_preflight_compression(
         agent, v, compressor=_compressor, request_pressure_tokens=request_pressure_tokens,
         provider_overflow_preflight=_provider_overflow_preflight,

@@ -290,6 +290,52 @@ def _overflow_turn(host: Any, request_tokens: int, signal: Any = None) -> Any:
     )
 
 
+@pytest.mark.parametrize("max_attempts", [1, 3], ids=["exhausted", "attempts_left"])
+def test_preflight_rechecks_insufficient_progress_after_request_growth(real_agent: Any, max_attempts: int) -> None:
+    from agent.compaction.turn.preflight_flow import TurnCompactionGuard, run_preflight_gate
+    from agent.conversation_loop import _run_phase
+
+    real_agent.context_compressor = _real_compressor(100_000)
+    real_agent._request_pressure_anchored = True
+    real_agent._compression_feasibility_checked = True
+
+    def read(call_id: str, chars: int) -> list[dict[str, Any]]:
+        call = {"id": call_id, "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+        return [{"role": "assistant", "content": "", "tool_calls": [call]},
+                {"role": "tool", "tool_call_id": call_id, "content": "x" * chars}]
+
+    rows = [{"role": "user", "content": "ask"}, *read("first", 320_000)]
+    state = SimpleNamespace(
+        _moa_prepared_request=None, pending_moa_prepared_request=None, messages=rows, system_message="sys",
+        user_message="ask", active_system_prompt="sys", conversation_history=[], current_turn_user_idx=0,
+        api_call_count=1, compression_attempts=0, max_compression_attempts=max_attempts, effective_task_id="t",
+        final_response=None, failed=False, _turn_exit_reason=None, _compression_timeout_exhausted=False,
+        _preflight_compression_blocked=False, _preflight_blocked_at_tokens=0, _provider_overflow_recovery_pending=False,
+        _last_preflight_pressure=None, turn_compaction_guard=TurnCompactionGuard(),
+    )
+
+    def gate(tokens: int) -> str:
+        return _run_phase(run_preflight_gate, real_agent, state, request_pressure_tokens=tokens).action
+
+    # The only result is unread. A real short-transcript no-op arms structural backoff.
+    assert gate(80_000) == "continue" and state.compression_attempts == 1
+    assert real_agent.context_compressor._compression_block_reason().startswith("structural_backoff:")
+    assert gate(80_000) == "fallthrough" and state._preflight_compression_blocked
+    assert gate(84_000) == "fallthrough" and state._preflight_compression_blocked  # exactly 5% growth
+
+    # The next round makes the first result eligible. Admission still owns the attempt budget.
+    state.messages.extend(read("second", 48_000))
+    action = gate(92_000)
+    if max_attempts == 1:
+        assert (action, state.compression_attempts) == ("fallthrough", 1)
+        assert state.messages[2]["content"] == "x" * 320_000
+    else:
+        assert (action, state.compression_attempts) == ("continue", 2)
+        assert "cache/pruned/" in state.messages[2]["content"]
+    assert state.messages[-1]["content"] == "x" * 48_000
+    assert not state._preflight_compression_blocked
+
+
 def _deferred(verdict: Any) -> bool:
     result = verdict.result or {}
     return (verdict.action, result.get("compression_deferred"), result.get("compression_exhausted")) == ("return", True, None)

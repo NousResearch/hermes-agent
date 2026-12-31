@@ -22,6 +22,8 @@ import {
 import { clearAllSessionStates } from '@/store/session-states'
 import type { SessionInfo, SessionResumeResult } from '@/types/hermes'
 
+import { handleSessionUpdatedEvent } from './use-message-stream/gateway-event/session-info'
+import type { GatewayEventContext } from './use-message-stream/gateway-event/types'
 import { useSessionActions } from './use-session-actions'
 import { useSessionStateCache } from './use-session-state-cache'
 
@@ -35,6 +37,7 @@ vi.mock('@/store/profile', async original => ({
 }))
 
 type Resume = ReturnType<typeof useSessionActions>['resumeSession']
+let cache!: ReturnType<typeof useSessionStateCache>
 
 function ResumeHarness({
   expose,
@@ -46,7 +49,7 @@ function ResumeHarness({
   const activeSessionId = useStore($activeSessionId)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const busyRef = useRef(false)
-  const cache = useSessionStateCache({
+  cache = useSessionStateCache({
     activeSessionId,
     busyRef,
     selectedStoredSessionId,
@@ -174,6 +177,26 @@ it.each(['gpt-5', null])('paints confirmed labels with history still loading (li
   expect($activeSessionId.get()).toBe(runtime)
   expect(labels()).toEqual(['GPT-5.4', 'High'])
   expect(duringHistory).toEqual(labels())
+})
+
+// Opening an unread chat marks it read. That write raises the chat's revision and can overtake the reply.
+it('keeps the labels of a reply that a change of something else overtook', async () => {
+  const flight = await startColdResume('gpt-5')
+
+  await act(async () => {
+    handleSessionUpdatedEvent({
+      deps: cache,
+      event: { type: 'session.updated' },
+      payload: { operation: 'sidebar', revision: 5, session_id: runtime, unread: false },
+      sessionId: runtime
+    } as unknown as GatewayEventContext)
+  })
+  await flight.publish(info)
+  await flight.complete()
+
+  expect($activeSessionId.get()).toBe(runtime)
+  expect(labels()).toEqual(['GPT-5.4', 'High'])
+  expect(cache.sessionStateByRuntimeIdRef.current.get(runtime)?.revision).toBe(5)
 })
 
 it('keeps the labels provisional when the reply does not identify the selected chat', async () => {

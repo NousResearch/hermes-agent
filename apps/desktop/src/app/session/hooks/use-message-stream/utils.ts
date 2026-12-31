@@ -64,15 +64,22 @@ export function stripPatchKeys(
  *  one older than the cached revision keeps out of the model, policy and revision fields, so a late
  *  snapshot can neither restore an older route nor lower the fence; one an in-flight pick holds back
  *  leaves that pick's paint alone but keeps its policy for the pick's rollback; an accepted route is
- *  recorded so a failed pick cannot roll back over it. */
+ *  recorded so a failed pick cannot roll back over it.
+ *  The revision counts every change of the chat, a read mark too. A cache that has seen a revision but no
+ *  model yet holds nothing newer to protect, so there an older snapshot still fills in the model. */
 export function fenceRuntimeSnapshotPatch(
   patch: SessionRuntimeStatePatch,
-  known: Pick<ClientSessionState, 'model' | 'provider' | 'revision'> | undefined,
+  known: Pick<ClientSessionState, 'model' | 'modelRevision' | 'provider' | 'revision'> | undefined,
   pickKey: string
 ): void {
   const { model, provider, revision } = patch
+  const stale = revision !== undefined && known?.revision !== undefined && revision < known.revision
 
-  if (revision !== undefined && known?.revision !== undefined && revision < known.revision) {
+  if (stale) {
+    delete patch.revision
+  }
+
+  if (stale && known.modelRevision !== undefined) {
     stripPatchKeys(patch, STALE_REVISION_PATCH_KEYS)
   } else if (shouldHoldBackSessionInfoModel(pickKey, { model, provider, revision })) {
     if (revision !== undefined) {

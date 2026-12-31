@@ -2884,9 +2884,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             from speech.synthesis.text_normalize import prepare_spoken_text
             return prepare_spoken_text(text, max_chars=None)
         except Exception:
-            # Keep auto-TTS best-effort if the normalizer ever fails.
+            # Keep auto-TTS best-effort if the normalizer ever fails. Strip paired
+            # emphasis markers only, so spaced literal `*` operators survive.
             text = re.sub(r'<think[\s>].*?</think>', ' ', text, flags=re.DOTALL)
-            return re.sub(r'[*_`#\[\]()]', '', text).strip()
+            text = re.sub(r'\*\*\*(\S(?:.*?\S)?)\*\*\*', r'\1', text, flags=re.DOTALL)
+            text = re.sub(r'\*\*(\S(?:.*?\S)?)\*\*', r'\1', text, flags=re.DOTALL)
+            text = re.sub(r'\*(\S(?:.*?\S)?)\*', r'\1', text, flags=re.DOTALL)
+            return re.sub(r'[_`#\[\]()]', '', text).strip()
 
     async def play_tts(self, chat_id: str, audio_path: str, **kwargs) -> SendResult:
         """Play auto-TTS audio; override for invisible playback (Web UI). Default: send_voice."""

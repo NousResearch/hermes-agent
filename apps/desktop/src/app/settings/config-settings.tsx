@@ -753,7 +753,7 @@ function ConfigSettingsInner({
         }
       } catch (err) {
         if (pending.version === v) {
-          notifyError(err, c.autosaveFailed)
+          notifyError(err, c.autosaveFailed, { durationMs: 0 })
         }
       }
     })
@@ -1021,7 +1021,7 @@ function ConfigSettingsInner({
           config={config}
           {...agentRowCopy(key)}
           onCommandProvider={value =>
-            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed))
+            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed, { durationMs: 0 }))
           }
           onOwnedKeys={registerOwnedKeys}
           onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
@@ -1065,7 +1065,9 @@ function ConfigSettingsInner({
               ? elevenLabsVoiceLabels
               : key === 'voice.voice_chat_mode'
                 ? { ...VOICE_MODE_LABELS, auto: voiceKinds.autoOption, chained: voiceKinds.chatOption }
-                : undefined
+                : key === 'stt.local.model'
+                  ? { tinyasr: 'TinyASR' }
+                  : undefined
           }
           profile={hostScope()}
           schema={field}

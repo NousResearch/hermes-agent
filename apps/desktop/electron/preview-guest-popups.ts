@@ -1,9 +1,9 @@
 import { BrowserWindow, type BrowserWindowConstructorOptions, screen, type WebContents } from 'electron'
 
-import { watchPreviewGuestCertificates } from './preview-guest-certificates'
 import { watchPreviewGesture } from './preview-guest-gesture'
+import { watchPreviewGuestPrint } from './preview-guest-print'
 import { isPreviewGuestSession } from './preview-guest-throttle'
-import { watchPopupHandover } from './preview-popup-handover'
+import { askInOpener } from './preview-popup-handover'
 import { createWindowOpenHandler, describeDeniedUrl } from './window-open-policy'
 
 /**
@@ -89,6 +89,10 @@ export function installPreviewGuestPopups(guest: WebContents, embedder: WebConte
   function handleOpens(source: WebContents, mayOpenWindow: boolean): void {
     const gesture = watchPreviewGesture(source)
 
+    if (source === guest) {
+      watchPreviewGuestPrint(guest, gesture)
+    }
+
     source.setWindowOpenHandler(details => {
       const wanted = previewOpenVerdict(details)
       const verdict = wanted === 'window' && !mayOpenWindow ? 'deny' : wanted
@@ -171,14 +175,39 @@ function openPopup(
   // App broadcasts go to every window. None of them belongs in a third-party page's process.
   contents.send = () => {}
   popup.setMenu(null)
-  // A local site the user already chose to open anyway, and one the system store trusts, open here too.
-  watchPreviewGuestCertificates(contents)
-  // The tab takes this window's place, so the press that opened the window pays for both.
-  watchPopupHandover(contents, url => {
+  let closing = false
+
+  const close = () => {
+    closing = true
     popup.hide()
-    openTab(url)
     // Not from inside the popup's own event: Electron is still using its contents there.
     setImmediate(() => popup.destroy())
+  }
+
+  askInOpener(contents, opener, {
+    close,
+    // The tab takes this window's place, so the press that opened the window pays for both.
+    move: url => {
+      close()
+      openTab(url)
+    },
+    whileAsking: asking => {
+      if (closing || popup.isDestroyed() || asking !== popup.isVisible()) {
+        return
+      }
+
+      if (asking) {
+        if (popup.isFocused()) {
+          parent?.focus()
+        }
+
+        popup.hide()
+      } else if (parent?.isFocused()) {
+        popup.show()
+      } else {
+        popup.showInactive()
+      }
+    }
   })
 
   // There is no address bar, so the title says who is asking for the password, never the page's own text.

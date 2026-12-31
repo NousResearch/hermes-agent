@@ -15,6 +15,7 @@ from hermes_cli.vercel_auth import describe_vercel_auth
 from hermes_constants import is_termux as _is_termux
 from hermes_platform.resolver.git import inspect_git
 from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+from terminal_backends.remote_common import ssh_connect_timeout
 
 
 def _safe_which(cmd: str) -> str | None:
@@ -93,8 +94,7 @@ def _run_ok(cmd: list[str], timeout: int, **kw) -> bool:
 _TERMUX_INSTALL_ALL_FALLBACK_NOTES = (
     "Termux uses the Hermes APT package: pkg install hermes-agent.",
     "Matrix E2EE extra is excluded on Termux (vodozemac ships no Android wheel; a source build needs Rust).",
-    "Local faster-whisper extra is excluded on Termux (ctranslate2/av build path unavailable).",
-    "STT fallback: use Groq Whisper (set GROQ_API_KEY) or OpenAI Whisper (set VOICE_TOOLS_OPENAI_KEY).",
+    "Whisper models are not available on Termux; the default local speech-to-text (TinyASR) is.",
 )
 
 
@@ -236,14 +236,12 @@ def _check_ssh_backend(issues: list[str]) -> None:
         return _fail_and_issue("SSH host not configured", "(needed for the 'ssh' terminal backend)",
                                "run `hermes setup terminal` and enter the SSH host and user.", issues)
     ssh_user, ssh_port, ssh_key = (os.getenv(f"TERMINAL_SSH_{k}") for k in ("USER", "PORT", "KEY"))
-    cmd = ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes"]
-    if ssh_port:
-        cmd += ["-p", ssh_port]
-    if ssh_key:
-        cmd += ["-i", os.path.expanduser(ssh_key)]
     # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
-    cmd += ["--", f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host, "echo ok"]
-    _require(_run_ok(cmd, timeout=15, text=True, encoding='utf-8', errors='replace'),
+    target = [*(["-p", ssh_port] if ssh_port else []), *(["-i", os.path.expanduser(ssh_key)] if ssh_key else []),
+              "--", f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host]
+    connect_opts, connect_secs = ssh_connect_timeout(target, default=5)
+    cmd = ["ssh", *connect_opts, "-o", "BatchMode=yes", *target, "echo ok"]
+    _require(_run_ok(cmd, timeout=max(15, connect_secs + 10), text=True, encoding='utf-8', errors='replace'),
              f"SSH connection to {ssh_host}", (f"SSH connection to {ssh_host}", ""), f"Check SSH configuration for {ssh_host}", issues)
 
 

@@ -2,7 +2,11 @@
 import type * as Sdk from '@hermes/plugin-sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { $notifications } from '@/store/notifications'
+import { providePortalPresentation } from '@/store/shell-presentation'
 
 import type * as AvatarImage from './avatar-image'
 import type * as Data from './data'
@@ -66,10 +70,15 @@ it('sends the photo removal for picked artwork even when the photo was never loa
 })
 
 it('offers Retry, never an empty persona box, when SOUL.md could not be read', async () => {
+  providePortalPresentation(atom(true))
   let readable = false
   requestForBot.mockImplementation(async (_bot, method: string) => {
     if (method === 'profiles.describe' && !readable) {
       throw new Error('Could not read SOUL.md: EACCES')
+    }
+
+    if (method === 'model.options') {
+      return { providers: [{ models: ['a-model'], slug: 'nous' }] }
     }
 
     return method === 'profiles.describe' ? { soul: '# Persona' } : {}
@@ -89,6 +98,10 @@ it('offers Retry, never an empty persona box, when SOUL.md could not be read', a
   readable = true
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByDisplayValue('# Persona')).toBeTruthy()
+  // A model without a provider cannot be saved. The dialog closes over it, so the message is all that says so: it stays.
+  fireEvent.change(await screen.findByPlaceholderText('editor.gatewayDefault'), { target: { value: 'my-model' } })
   await save(onClose)
+  // Newest first; the saves above left theirs.
+  expect($notifications.get()[0]).toMatchObject({ closesAfterMs: undefined, message: expect.stringContaining('sectionsFailed') })
   expect(requestForBot.mock.calls.some(call => call[1] === 'profiles.configure')).toBe(false)
 })

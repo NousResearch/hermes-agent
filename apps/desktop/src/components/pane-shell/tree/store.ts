@@ -21,6 +21,7 @@ import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
 
 import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
+import { settlePaneChange } from './dock-weights'
 import {
   allPaneIds,
   anchorsFirst,
@@ -60,11 +61,11 @@ import {
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
+import { showsInSheet } from './shows-in-sheet'
 import { isNarrowViewport } from './store-narrow-viewport'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
 import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
 import { $activeTreeGroup, $hoveredTreeGroup } from './store/group-focus'
-import { followTabOpeners } from './tab-opener'
 
 export { $panesWithCloser, registerPaneCloser, registerPaneIntent, registerPaneOpener }
 export { $narrowViewport, isNarrowViewport, narrowViewportFor } from './store-narrow-viewport'
@@ -1042,8 +1043,9 @@ export function revealTreePane(paneId: string) {
   }
 
   const side = treeSideOfPane(paneId)
+  const inSheet = showsInSheet(paneId)
 
-  if (side && $collapsedTreeSides.get().has(side)) {
+  if (side && !inSheet && $collapsedTreeSides.get().has(side)) {
     // Un-collapse the COLUMN, never the side's bound store: on the right that
     // store is ⌘J / $fileBrowserOpen, i.e. the file tree's own toggle. Routing
     // a reveal through it dragged the tree open behind every neighbour that
@@ -1064,15 +1066,11 @@ export function revealTreePane(paneId: string) {
   const group = tree ? findGroupOfPane(tree, paneId) : null
 
   if (tree && group) {
-    // A minimized zone must be restored — "reveal" means show the pane, not
-    // just front its tab behind a collapsed rail. Without this, a tool panel
-    // (terminal/logs) in a shared zone stays minimized after its toggle opens
-    // it: setPaneCollapsed's shared-zone branch calls revealTreePane instead
-    // of setTreeGroupMinimized, so the zone never un-minimizes and the
-    // pane appears to "close but not open" on ctrl-` / tab click.
+    // A minimized zone must be restored: "reveal" means show the pane, not just front its tab
+    // behind a collapsed rail (setPaneCollapsed's shared-zone branch relies on it).
     let next = tree
 
-    if (group.minimized) {
+    if (group.minimized && !inSheet) {
       next = setGroupMinimized(next, group.id, false)
     }
 
@@ -1413,7 +1411,7 @@ export function hydrateContributedPanes(): void {
 
 function commit(next: LayoutNode | null) {
   if (next) {
-    next = followTabOpeners($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener
+    next = settlePaneChange($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener, and a dock's row to its weights
     $layoutTree.set(next)
     persist(next)
   }

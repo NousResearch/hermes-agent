@@ -31,6 +31,9 @@ Stand-ins, each at a plugin, process or input boundary:
   holder on record), one that fails every claim, a corrupt lock row whose non-numeric expiry makes the real claim
   raise ``TypeError``, and a gated trigger that skips the first N lease renewals.
 * ``effect_fence._fences`` (a process-global cache) is cleared per example for isolation; it is never written.
+* ``agent.compaction.turn.deferral._MAX_WAITS`` is set to 0 for the overflow-defer property, so the turn returns the
+  compaction pass's own deferral instead of waiting the holder out and retrying (that wait is pinned in
+  ``tests/agent/compaction/test_prepared_and_fence_state_machine_properties.py``).
 
 Properties:
 
@@ -463,7 +466,8 @@ def test_overflow_turn_defers_on_a_lost_claim_with_no_holder(_llm: FakeLLMServer
     """The winner released between our lost claim and the holder lookup: still a lock wait (the overflow turn
     defers), not a broken lock table (which would exhaust and reset the session)."""
     _llm.reset(script=lambda _req: Error(status=413, message="Request entity too large"))
-    with _agent(_llm, source="discord") as (agent, store, engine):
+    with pytest.MonkeyPatch.context() as mp, _agent(_llm, source="discord") as (agent, store, engine):
+        mp.setattr("agent.compaction.turn.deferral._MAX_WAITS", 0)  # the pass's verdict, not the wait after it
         engine.script = lambda _e, _m: _summary()
         history = [{"role": "user", "content": question}, {"role": "assistant", "content": "answer"}]
         with _lose_first_claims(store, 1):

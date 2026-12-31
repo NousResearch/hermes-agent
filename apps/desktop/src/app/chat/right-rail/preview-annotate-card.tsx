@@ -25,10 +25,13 @@ interface PlaceAnnotateCardInput {
 }
 
 interface PreviewAnnotateCardProps extends AnnotateCardPlacement {
+  deleteLabel: string
   note: string
   number: number
   onCancel: () => void
   onChange: (note: string) => void
+  /** Only a saved comment can be deleted. */
+  onDelete?: () => void
   onSave: () => void
   placeholder: string
   saveLabel: string
@@ -54,11 +57,13 @@ export function placeAnnotateCard({ paneHeight, paneWidth, rect }: PlaceAnnotate
 }
 
 export function PreviewAnnotateCard({
+  deleteLabel,
   left,
   note,
   number,
   onCancel,
   onChange,
+  onDelete,
   onSave,
   placeholder,
   saveLabel,
@@ -106,6 +111,16 @@ export function PreviewAnnotateCard({
         style={{ caretColor: ANNOTATE_PILL_FG, color: ANNOTATE_PILL_FG, colorScheme: 'dark' }}
         value={note}
       />
+      {onDelete && (
+        <button
+          aria-label={deleteLabel}
+          className="grid size-8 shrink-0 place-items-center rounded-full text-white/60 hover:text-white"
+          onClick={onDelete}
+          type="button"
+        >
+          <Codicon name="trash" size="0.875rem" />
+        </button>
+      )}
       <button
         aria-label={saveLabel}
         className="grid size-8 shrink-0 place-items-center rounded-full text-white/85 hover:text-white"

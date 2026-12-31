@@ -156,7 +156,10 @@ def _run_child(request: dict) -> tuple[int, dict]:
             [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(root / "hermes_cli/_update_takeover.py"),
              str(context), str(result)], root, cwd=root, env=env,
         )
-        completed = json.loads(result.read_text(encoding="utf-8-sig")) if result.is_file() else {}
+        try:
+            completed = json.loads(result.read_text(encoding="utf-8-sig")) if result.is_file() else {}
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ValueError("invalid update takeover acknowledgement") from exc
         if not isinstance(completed, dict):
             raise ValueError("invalid update takeover acknowledgement")
         return code if code >= 0 else 1, completed

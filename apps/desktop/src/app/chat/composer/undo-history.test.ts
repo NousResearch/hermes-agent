@@ -32,6 +32,15 @@ describe('undo/redo shortcut recognition', () => {
     expect(isRedoShortcut(key({ altKey: true, ctrlKey: true, key: 'y' }))).toBe(false)
   })
 
+  it('claims undo and redo by physical key on a layout whose letters are not Latin', () => {
+    // Russian types "я" on the Z key and "н" on the Y key; German types "z" on the Y key.
+    expect(isUndoShortcut(key({ code: 'KeyZ', ctrlKey: true, key: 'я' }))).toBe(true)
+    expect(isRedoShortcut(key({ code: 'KeyZ', ctrlKey: true, key: 'Я', shiftKey: true }))).toBe(true)
+    expect(isRedoShortcut(key({ code: 'KeyY', ctrlKey: true, key: 'н' }))).toBe(true)
+    expect(isUndoShortcut(key({ code: 'KeyY', ctrlKey: true, key: 'z' }))).toBe(true)
+    expect(isRedoShortcut(key({ code: 'KeyY', ctrlKey: true, key: 'z' }))).toBe(false)
+  })
+
   it('never treats one keystroke as both undo and redo', () => {
     const chords = [
       key({ metaKey: true }),

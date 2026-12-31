@@ -1,3 +1,4 @@
+import { isLetterKey } from '@hermes/shared/letter-key'
 import { useEffect, useRef } from 'react'
 
 /**
@@ -15,7 +16,7 @@ export function useRefreshHotkey(onRefresh: () => void, enabled = true) {
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'r' && event.key !== 'R') {
+      if (!isLetterKey(event, 'r')) {
         return
       }
 

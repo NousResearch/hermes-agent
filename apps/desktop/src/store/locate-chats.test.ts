@@ -42,7 +42,9 @@ interface Request {
   path: string
 }
 
-const row = (id: string, profile: string) => ({ id, message_count: 1, profile, title: `${profile} copy` }) as SessionInfo
+// Flags as the gateway answers them by id: SQLite's numbers.
+const row = (id: string, profile: string) =>
+  ({ archived: 0, id, message_count: 1, pinned: 0, profile, title: `${profile} copy` }) as unknown as SessionInfo
 
 function locate({ ids, rows }: { ids: string[]; rows?: boolean }) {
   const agents = served.filter(candidate => !broken.includes(candidate))
@@ -361,4 +363,29 @@ describe('a chat opened without its agent', () => {
 
     expect(await opened('mine')).toBe('birch')
   })
+})
+
+it('takes over an unpin made on another device when it opens a chat, and sends no pin back', async () => {
+  held = { theirs: ['ember'] }
+  // A restarted app: the pin is only cached, not clicked.
+  window.localStorage.setItem('hermes.desktop.pinnedSessions', JSON.stringify(['theirs']))
+  vi.resetModules()
+  const { $pinnedSessionIds: pins } = await import('./layout')
+  const { $profiles: agents } = await import('./profile')
+  const { setConnection } = await import('./session')
+  const { watchSessionPins } = await import('./session-pin-sync')
+  const { getProfiles: loadProfiles } = await import('@/api/profiles')
+  const { probeStoredSession: probe } = await import('@/app/session/hooks/use-session-actions/utils')
+
+  watchSessionPins()
+  setConnection({ mode: 'local' } as never)
+  agents.set((await loadProfiles()).profiles)
+  calls = []
+  expect(pins.get()).toEqual(['theirs'])
+
+  expect(await probe('theirs')).toMatchObject({ session: { archived: false, pinned: false }, status: 'found' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  expect(pins.get()).toEqual([])
+  expect(calls).toEqual([...reads('theirs', 'default'), LOCATE])
 })

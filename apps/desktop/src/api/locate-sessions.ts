@@ -3,6 +3,7 @@ import { gatewayReauthAsError } from '@/lib/with-timeout'
 import type { SessionInfo } from '@/types/hermes'
 
 import { getApiRequestConnection, hermesApi } from './client'
+import { withBooleanFlags } from './session-flags'
 
 /** `POST /api/profiles/sessions/locate`: which agents hold each chat. */
 export interface LocatedSessions {
@@ -53,12 +54,20 @@ export async function locateSessions(ids: readonly string[], rows = false): Prom
   const noteSupport = locateSupportFor()
 
   try {
-    return await hermesApi<LocatedSessions>({
+    const answer = await hermesApi<LocatedSessions>({
       body: { ids, rows },
       method: 'POST',
       path: '/api/profiles/sessions/locate',
       timeoutMs: LOCATE_TIMEOUT_MS
     })
+
+    for (const held of Object.values(answer.rows ?? {})) {
+      for (const [agent, row] of Object.entries(held)) {
+        held[agent] = withBooleanFlags(row)
+      }
+    }
+
+    return answer
   } catch (error) {
     if (!saysNoRoute(error)) {
       throw gatewayReauthAsError(error)

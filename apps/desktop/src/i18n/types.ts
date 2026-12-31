@@ -4830,7 +4830,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         | 'session_search'
         | 'skill_manage'
         | 'skill_view'
-        | 'skills_list',
+        | 'skills_list'
+        | 'text_to_speech',
         { done: string; pending: string }
       >
       actions: {

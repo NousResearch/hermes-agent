@@ -5309,7 +5309,8 @@ export const en: Translations = {
         session_search: { done: 'Searched past chats', pending: 'Searching past chats' },
         skill_manage: { done: 'Updated a skill', pending: 'Updating a skill' },
         skill_view: { done: 'Loaded a skill', pending: 'Loading a skill' },
-        skills_list: { done: 'Checked skills', pending: 'Checking skills' }
+        skills_list: { done: 'Checked skills', pending: 'Checking skills' },
+        text_to_speech: { done: 'Generated speech', pending: 'Generating speech' }
       },
       actions: {
         read: 'Read',

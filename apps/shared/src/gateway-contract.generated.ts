@@ -4507,6 +4507,7 @@ export interface CommandDispatchParams {
 export interface CommandDispatchResult {
   type: DispatchType
   output?: string | null
+  segments?: ReplySegment[] | null
   target?: string | null
   message?: string | null
   notice?: string | null
@@ -4517,6 +4518,13 @@ export interface CommandDispatchResult {
 }
 /** ``apps/shared/src/slash.ts::parseCommandDispatch`` branches on this. */
 export type DispatchType = 'exec' | 'alias' | 'plugin' | 'send' | 'skill' | 'prefill'
+/** One run of a command's answer without its Markdown marks; no ``style`` is plain text. Text a person or a plugin wrote (a chat title, a personality name) arrives verbatim, whatever marks it holds. */
+export interface ReplySegment {
+  text: string
+  style?: ReplyStyle | null
+}
+/** How a run of a command's answer is set. ``link``: the text is an address of Hermes' own. */
+export type ReplyStyle = 'strong' | 'em' | 'code' | 'link'
 export interface SlashExecParams {
   session_id: string
   command: string
@@ -4527,6 +4535,7 @@ export interface SlashExecParams {
 /** Plain worker/plugin text in ``output`` (+ ``warning``), or — when the command was rerouted to ``command.dispatch`` — that method's directive fields with ``type`` set. */
 export interface SlashExecResult {
   output?: string | null
+  segments?: ReplySegment[] | null
   warning?: string | null
   type?: DispatchType | null
   target?: string | null

@@ -577,6 +577,7 @@ function systemRuntimeMessage(
         ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
         ...(message.processNotice ? { processNotice: true } : {}),
         ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
+        ...(message.slashSegments ? { slashSegments: message.slashSegments } : {}),
         ...pluginCardMeta(message),
         ...contentRefusedMeta(message),
         ...failedTurnRetryMeta(message)

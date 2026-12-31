@@ -583,7 +583,8 @@ export const arAssistant = {
         session_search: { done: 'تم البحث في المحادثات السابقة', pending: 'جارٍ البحث في المحادثات السابقة' },
         skill_manage: { done: 'تم تحديث مهارة', pending: 'جارٍ تحديث مهارة' },
         skill_view: { done: 'تم تحميل مهارة', pending: 'جارٍ تحميل مهارة' },
-        skills_list: { done: 'تم التحقق من المهارات', pending: 'جارٍ التحقق من المهارات' }
+        skills_list: { done: 'تم التحقق من المهارات', pending: 'جارٍ التحقق من المهارات' },
+        text_to_speech: { done: 'تم إنشاء الصوت', pending: 'جارٍ إنشاء الصوت' }
       },
       actions: {
         read: 'قراءة',

@@ -4460,7 +4460,8 @@ export const ruOverrides = {
         session_search: { done: 'Искал в прошлых чатах', pending: 'Ищет в прошлых чатах' },
         skill_manage: { done: 'Обновил навык', pending: 'Обновляет навык' },
         skill_view: { done: 'Загрузил навык', pending: 'Загружает навык' },
-        skills_list: { done: 'Проверил навыки', pending: 'Проверяет навыки' }
+        skills_list: { done: 'Проверил навыки', pending: 'Проверяет навыки' },
+        text_to_speech: { done: 'Озвучил текст', pending: 'Озвучивает текст' }
       },
       actions: {
         read: 'Чтение',

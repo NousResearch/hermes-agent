@@ -589,7 +589,8 @@ export const zhHantAssistant = {
         session_search: { done: '已搜尋歷史對話', pending: '正在搜尋歷史對話' },
         skill_manage: { done: '已更新技能', pending: '正在更新技能' },
         skill_view: { done: '已載入技能', pending: '正在載入技能' },
-        skills_list: { done: '已查看技能', pending: '正在查看技能' }
+        skills_list: { done: '已查看技能', pending: '正在查看技能' },
+        text_to_speech: { done: '已產生語音', pending: '正在產生語音' }
       },
       actions: {
         read: '已讀取',

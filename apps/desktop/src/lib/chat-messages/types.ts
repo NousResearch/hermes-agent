@@ -1,5 +1,11 @@
 import type { ThreadMessageLike } from '@assistant-ui/react'
-import { type BillingBlock, type MessageCompletePayload, type PersistedTurn, type ToolLabel } from '@hermes/shared'
+import {
+  type BillingBlock,
+  type MessageCompletePayload,
+  type PersistedTurn,
+  type ReplySegment,
+  type ToolLabel
+} from '@hermes/shared'
 
 import type { ErrorSurface } from '@/lib/error-surface'
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
@@ -94,6 +100,8 @@ export type ChatMessage = {
   processNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
+  /** A command's answer as styled runs; the text part holds the same words without Markdown marks. */
+  slashSegments?: ReplySegment[]
   timestamp?: number
   completedAt?: number
   pending?: boolean

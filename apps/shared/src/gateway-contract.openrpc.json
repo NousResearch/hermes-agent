@@ -25535,6 +25535,18 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "failed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Failed"
           }
         },
         "required": [

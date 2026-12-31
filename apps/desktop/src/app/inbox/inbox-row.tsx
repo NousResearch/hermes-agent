@@ -45,6 +45,11 @@ export function InboxRowCard({ agentLabel, item, now, onOpen }: InboxRowCardProp
               {copy.running}
             </Badge>
           )}
+          {item.failed && (
+            <Badge size="xs" variant="destructive">
+              {t.common.failed}
+            </Badge>
+          )}
           <span className="ml-auto shrink-0 text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums">
             {relativeTime(item.delivered_at * 1000, now, locale)}
           </span>

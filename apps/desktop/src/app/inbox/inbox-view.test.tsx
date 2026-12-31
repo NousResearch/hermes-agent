@@ -114,6 +114,23 @@ it('renders each inbox item on the shared card surface with unread status and pr
   expect(screen.getByText('Running')).toBeTruthy()
 })
 
+it('marks only a result the gateway reports as failed', async () => {
+  const row = { delivered_at: 10, job_id: 'job', preview: 'Text', running: false, unread: false }
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValueOnce({
+    items: [
+      { ...row, failed: true, job_name: 'Price watch', session_id: 'run-1' },
+      // What an older gateway sends for any run: no field.
+      { ...row, job_name: 'Digest', session_id: 'run-2' }
+    ],
+    unread_count: 0
+  })
+
+  await renderInbox(true)
+
+  expect(screen.getAllByText('Failed')).toHaveLength(1)
+  expect(screen.getByRole('button', { name: /Price watch.*Failed/ })).toBeTruthy()
+})
+
 it.each([
   ['redesign', true],
   ['classic', false]

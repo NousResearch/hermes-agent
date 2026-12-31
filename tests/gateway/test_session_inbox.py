@@ -607,3 +607,55 @@ async def test_a_continued_failure_previews_its_reply_as_plain_text(owner, tmp_p
     await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
     owner.persistence.messages.append(sid, NewMessage(role='assistant', content='**Report** sent.', timestamp=4e9))
     assert (await list_items(_connection(owner), None, {}))['items'][0]['preview'] == 'Report sent.'
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_is_marked_by_its_outcome_until_the_user_replies(owner, tmp_path, monkeypatch):
+    """The mark reads the stored outcome, never the text; a reply ends it, whatever later turns do."""
+    from agent.turn_failure_copy import FAILED_TURN_NOTICE
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.messages import NewMessage
+    from tui_gateway.contracts.canonical import InboxListResult
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    notice = generic_failure_notice('standup', 'job-1', 'Operation interrupted')
+
+    async def failed():
+        listed = await list_items(_connection(owner), None, {})
+        InboxListResult.model_validate(listed)
+        return listed['items'][0].get('failed')
+
+    async def filed(preview, **marker):
+        owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+            'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': preview, **marker}})
+        return await failed()
+
+    assert await filed('⚠️ Cron audit completed: 3 schedules overlap. All jobs ran successfully.') is None
+    assert await filed(notice) is None  # filed before the outcome was stored
+    assert await filed(notice, failed=True) is True
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert await failed() is None
+    owner.persistence.messages.append(sid, NewMessage(role='user', content='again', timestamp=4e9))
+    owner.persistence.messages.append(sid, NewMessage(
+        role='assistant', content=FAILED_TURN_NOTICE, timestamp=4e9, display_kind='failed_turn'))
+    assert await failed() is None
+
+
+@pytest.mark.asyncio
+async def test_a_compressed_failed_run_keeps_its_mark(owner, tmp_path):
+    from cron.inbox import INBOX_MARKER
+    from gateway.session_inbox import list_items
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': 'It broke', 'failed': True}})
+    owner.persistence.lineage.publish_compression_child(
+        sid, CompressionChild(session_id=f'{sid}-tip', source='local'),
+        [NewMessage(role='user', content='summary', timestamp=4e9)], require_compression_lease=False)
+    items = (await list_items(_connection(owner), None, {}))['items']
+    assert [(item['session_id'], item['failed']) for item in items] == [(f'{sid}-tip', True)]

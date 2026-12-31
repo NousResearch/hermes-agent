@@ -46,6 +46,8 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  /** The run failed and nobody has replied in it. Older gateways never send it. */
+  failed?: boolean | null
 }
 
 export interface InboxRow extends InboxItem {

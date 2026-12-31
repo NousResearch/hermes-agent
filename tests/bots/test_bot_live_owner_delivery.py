@@ -400,3 +400,47 @@ def test_corrupt_pinned_intent_is_a_controlled_unknown_not_a_parse_error(tmp_pat
     printed = capsys.readouterr().out
     assert '"status": "ambiguous"' in printed and "safe to resend" not in printed
     assert payload.exists() and intent.read_bytes() == b"{broken"
+
+
+@pytest.mark.parametrize("shape", [
+    b"null", b"[]", b'"intent"',
+    b"{}", b'{"owner": null}',
+    b'{"owner": {}, "delivery_id": "d", "message": "hello"}',
+    b'{"owner": {"profile_home": ""}, "delivery_id": "d", "message": "hello"}',
+    b'{"owner": {"profile_home": "x"}, "message": "hello"}',
+])
+@pytest.mark.parametrize("intent_state", ["existing", "raced"])
+def test_wrong_shape_pinned_intent_is_a_controlled_unknown_not_a_type_or_key_error(
+        tmp_path, monkeypatch, intent_state, shape, capsys):
+    """Valid JSON of the wrong shape is the same unreadable pin as a truncation: admission
+    answers the controlled unknown outcome instead of a TypeError/KeyError, and the pin's bytes
+    stay in place as evidence."""
+    from bots import live_delivery as live
+    from bots import dm_delivery as bot_mode_dm
+
+    payload = tmp_path / "message.txt"
+    payload.write_text("hello", encoding="utf-8")
+    intent = Path(bot_mode_dm._live_intent_file(payload))
+    if intent_state == "existing":
+        intent.write_bytes(shape)
+        home = None
+    else:
+        monkeypatch.setattr(live, "find_canonical_live_owner", lambda profile_home: _owner(tmp_path))
+        real_open = os.open
+
+        def competing_intent(path, flags, *args, **kwargs):
+            if Path(path) == intent:
+                intent.write_bytes(shape)
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", competing_intent)
+        home = tmp_path
+
+    with pytest.raises(bot_mode_dm.LiveIntentUnreadableError, match="pinned live-DM intent is unreadable"):
+        bot_mode_dm._admit_live_dm(home, str(payload))
+    assert intent.read_bytes() == shape
+
+    assert bot_mode_dm._run_delivery([], str(payload), stdin_file=False, profile_home=tmp_path) == 1
+    printed = capsys.readouterr().out
+    assert '"status": "ambiguous"' in printed and "safe to resend" not in printed
+    assert payload.exists() and intent.read_bytes() == shape

@@ -408,19 +408,39 @@ def _held_error(refusal: dict | None) -> LiveTargetHeldError:
 
 
 class LiveIntentUnreadableError(RuntimeError):
-    """The pinned live-DM intent exists but cannot be parsed as JSON: the pin is written before
-    admission, so an earlier attempt may already have reached the owner. Whether the message was
-    delivered is therefore unknown — never the definite no-send ``LiveTargetUnavailableError``
-    ("safe to resend") — and the damaged file stays in place as evidence. ``_run_delivery`` and
+    """The pinned live-DM intent exists but cannot be read as one (invalid JSON/UTF-8, or valid
+    JSON that is not the intent object its fields promise): the pin is written before admission,
+    so an earlier attempt may already have reached the owner. Whether the message was delivered
+    is therefore unknown — never the definite no-send ``LiveTargetUnavailableError`` ("safe to
+    resend") — and the damaged file stays in place as evidence. ``_run_delivery`` and
     ``_start_delivery`` already answer any other admission failure as that unknown outcome."""
 
 
 def _read_pinned_intent(intent_path: Path) -> dict[str, Any]:
-    """Read a pinned live-DM intent; a damaged pin fails closed with a controlled error."""
+    """Read a pinned live-DM intent; a damaged pin fails closed with a controlled error.
+
+    The decoded value is validated before admission indexes it: valid JSON of the wrong shape
+    (``null``, ``[]``, a missing or non-object ``owner``) is the same unreadable pin, not a
+    ``TypeError``/``KeyError`` leaking out of the admission path."""
     try:
-        return json.loads(intent_path.read_text(encoding="utf-8-sig"))
+        intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise LiveIntentUnreadableError(f"pinned live-DM intent is unreadable ({exc})") from exc
+    if not isinstance(intent, dict):
+        raise LiveIntentUnreadableError(
+            f"pinned live-DM intent is unreadable (expected a JSON object, got {type(intent).__name__})")
+    owner = intent.get("owner")
+    if not isinstance(owner, dict) or not isinstance(owner.get("profile_home"), str) or not owner["profile_home"]:
+        raise LiveIntentUnreadableError(
+            "pinned live-DM intent is unreadable (owner.profile_home is missing or not a string)")
+    for key in ("delivery_id", "message"):
+        if not isinstance(intent.get(key), str):
+            raise LiveIntentUnreadableError(
+                f"pinned live-DM intent is unreadable ({key} is missing or not a string)")
+    if intent.get("author") is not None and not isinstance(intent["author"], dict):
+        raise LiveIntentUnreadableError(
+            "pinned live-DM intent is unreadable (author is not an object)")
+    return intent
 
 
 def _unavailable_payload(dm_file: str, exc: LiveTargetUnavailableError) -> str:

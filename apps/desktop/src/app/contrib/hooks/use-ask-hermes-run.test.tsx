@@ -74,6 +74,8 @@ it('keeps every key out of the old chat until the new one is in front', async ()
 
   await act(async () => opened(chat))
   newBox!.focus()
+  press('Enter')
+  expect(heard).not.toHaveBeenCalled()
   press('a')
   expect(document.activeElement).toBe(newBox)
   expect(heard).toHaveBeenCalledOnce()

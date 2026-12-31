@@ -1287,6 +1287,16 @@ function pushProseFence(out: string[], indent: string, info: string, lines: stri
   extend(out, lines)
 }
 
+// A label that isn't a language (`src/app.ts`, `{python}`) still opens a listing.
+// A web address or list item on the opener is prose, and so is one that never closed.
+function isProseOpener(info: string, unfinished: boolean): boolean {
+  return (
+    Boolean(info) &&
+    !sanitizeLanguageTag(info) &&
+    (unfinished || /^(?:https?:\/\/|(?:[-*+]|\d+[.)])(?:\s|$))/i.test(info))
+  )
+}
+
 function findClosingFence(lines: string[], start: number, marker: string): number {
   for (let cursor = start + 1; cursor < lines.length; cursor += 1) {
     const closeMatch = (lines[cursor] || '').match(FENCE_LINE_RE)
@@ -1346,18 +1356,15 @@ function normalizeFenceBlocks(text: string, streaming: boolean): string {
     const indent = match[1] || ''
     const marker = match[2] || '```'
     const infoRaw = (match[3] || '').trim()
-    const languageToken = infoRaw.split(/\s+/, 1)[0] || ''
-    const language = sanitizeLanguageTag(languageToken)
-    const openerValid = !infoRaw || Boolean(language)
+    const language = sanitizeLanguageTag(infoRaw)
+    const closeIndex = findClosingFence(sourceLines, index, marker)
 
-    if (!openerValid) {
+    if (isProseOpener(infoRaw, closeIndex === -1 && !streaming)) {
       out.push(`${indent}${infoRaw}`.trimEnd())
       index += 1
 
       continue
     }
-
-    const closeIndex = findClosingFence(sourceLines, index, marker)
     const bodyLines = sourceLines.slice(index + 1, closeIndex === -1 ? sourceLines.length : closeIndex)
     const body = bodyLines.join('\n')
 

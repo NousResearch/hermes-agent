@@ -458,64 +458,29 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     expect(afterMore?.sessionCount).toBe(61)
   })
 
-  it('asks for older chats from the new page start when a refresh replaced it meanwhile', async () => {
-    const rows = (from: number) => Array.from({ length: 25 }, (_, i) => makeSession(`s-${from - i}`, 1_700_000_000 + (from - i) * 10))
-    const refresh = (from: number, nextCursor: string) =>
-      setPortalProjectSessionsLoaded(owner, 'p_big', rows(from), [], from, { hasMore: true, nextCursor })
-    const answers = [deferred<unknown>(), deferred<unknown>()]
-    const cursors: unknown[] = []
-    gatewayMock.requestGatewayForAgent.mockImplementation(
-      (_conn: unknown, _prof: unknown, _method: string, params: Record<string, unknown>) =>
-        answers[cursors.push(params.cursor) - 1]!.promise
-    )
-    $portalAgentProjects.set({
-      [agentSidebarKey(owner)]: {
-        projects: [{ backend: true, createdAt: 1, id: 'p_big', name: 'Big', path: '/repo' }],
-        sessionProject: {}
-      }
-    })
-    refresh(60, 'after-36')
-    void loadMorePortalProjectSessions(owner, 'p_big')
-    refresh(62, 'after-38')
-
-    const page = (from: number) => ({
-      project: { hasMore: true, id: 'p_big', nextCursor: 'later', previewSessions: rows(from), repos: [], sessionCount: 62 }
-    })
-    answers[0]!.resolve(page(35))
-    await vi.waitFor(() => expect(cursors).toEqual(['after-36', 'after-38']))
-    answers[1]!.resolve(page(37))
-    await vi.waitFor(() =>
-      expect($portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_big')]).toMatchObject({
-        loadingMore: false,
-        nextCursor: 'later'
-      })
-    )
-  })
-
-  it('stops asking for older chats after two retries and leaves Load older', async () => {
+  it.each([
+    [2, 'later'],
+    [20, 'moved-3']
+  ])('asks for older chats again, at most twice, when %i refreshes moved the page start', async (moves, nextCursor) => {
     const rows = Array.from({ length: 25 }, (_, i) => makeSession(`s-${60 - i}`, 1_700_000_000 - i * 10))
-    const refresh = (nextCursor: string) =>
-      setPortalProjectSessionsLoaded(owner, 'p_big', rows, [], 60, { hasMore: true, nextCursor })
-    let asked = 0
-    // Every answer comes after another refresh moved the page's start.
-    gatewayMock.requestGatewayForAgent.mockImplementation(async () => {
-      asked += 1
-
-      if (asked < 20) {
-        refresh(`moved-${asked}`)
+    const refresh = (cursor: string) =>
+      setPortalProjectSessionsLoaded(owner, 'p_big', rows, [], 60, { hasMore: true, nextCursor: cursor })
+    const cursors: unknown[] = []
+    gatewayMock.requestGatewayForAgent.mockImplementation(async (_conn, _prof, _method, params) => {
+      if (cursors.push(params.cursor) <= moves) {
+        refresh(`moved-${cursors.length}`)
       }
 
       return { project: { hasMore: true, id: 'p_big', nextCursor: 'later', previewSessions: [], repos: [], sessionCount: 60 } }
     })
     refresh('start')
     await loadMorePortalProjectSessions(owner, 'p_big')
-    await new Promise(resolve => setTimeout(resolve, 50))
 
-    expect(asked).toBe(3)
+    expect(cursors).toEqual(['start', 'moved-1', 'moved-2'])
     expect($portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_big')]).toMatchObject({
       hasMore: true,
       loadingMore: false,
-      nextCursor: 'moved-3'
+      nextCursor
     })
   })
 

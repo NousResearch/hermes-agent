@@ -3,7 +3,6 @@ import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import {
   type ComponentProps,
-  type FocusEvent,
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
@@ -18,7 +17,7 @@ import {
   useState
 } from 'react'
 
-import { $apiRequestScope, ambientOwnerConnectionId } from '@/api/client'
+import { $apiRequestScope } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import { PlatformSourceGlyph } from '@/app/messaging/platform-icon'
 import { openSession, type OpenSessionNavigate } from '@/app/open-session'
@@ -50,12 +49,12 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $newChatShown } from '@/store/launch-restore'
 import { useListedChats } from '@/store/mark-all-read'
-import { $portalRunningChats, portalRunningKey } from '@/store/portal-running-chats'
+import { $portalRunningChats } from '@/store/portal-running-chats'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
-import { $listedSessionStatusById, $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
+import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
@@ -68,7 +67,6 @@ import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../ses
 
 import { mergeVisibleReorder } from './order'
 import {
-  AGENT_CHAT_STEP,
   capAgentChats,
   liftsFoldedUnread,
   MAX_FOLDED_UNREAD_KEEP,
@@ -100,7 +98,7 @@ import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings 
 import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
-import { sessionOwnerKey, sessionRowKey } from './simplified-session-identity'
+import { sessionRowKey } from './simplified-session-identity'
 import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
 
 /** An agent card's cap: its most recent chats, stepped "Show more" (+10) and paired "Show less". */
@@ -110,11 +108,12 @@ export interface SessionListCap {
   onToggle: () => void
   /** Additional chats currently revealed above `limit` (stepped Show more mode). */
   extra?: number
-  onShowMore?: () => void
+  /** `depth`: how many chats the list shows now. */
+  onShowMore?: (depth: number) => void
   onShowLess?: () => void
-  /** `count` chats arrived above the last one an opened list shows: open it that much further. */
-  onPushed?: (count: number) => void
-  /** Names the sort and filter the rows come from: another one is another list, not chats arriving. */
+  /** The agent the list belongs to (`agentSidebarKey`). */
+  owner?: string
+  /** Names the sort and filter the rows come from. */
   view?: string
   /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
    *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
@@ -126,6 +125,7 @@ export interface SessionListCap {
   }
 }
 interface SessionFoldState {
+  depth: number
   shown: PortalBranchCluster[]
   hiddenCount: number
   isExpanded: boolean
@@ -160,13 +160,14 @@ function storedClusterIndices(clusters: readonly PortalBranchCluster[]): Map<str
 function resolveSessionFold(
   ordered: PortalBranchCluster[],
   cap: SessionListCap | undefined,
+  depth: number,
   searching: boolean,
   keep: (row: SessionInfo) => boolean,
   isUnread: (row: SessionInfo) => boolean,
   now: number
 ): SessionFoldState {
   if (!cap || searching) {
-    return { collapsible: false, foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
+    return { collapsible: false, depth, foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
   const keepCluster = (cluster: PortalBranchCluster) => clusterRows(cluster).some(keep)
@@ -174,8 +175,7 @@ function resolveSessionFold(
     clusterRows(cluster).some(
       row => (row.unread === true || isUnread(row)) && liftsFoldedUnread(row.last_active || row.started_at, now)
     )
-  const extra = cap.extra ?? 0
-  const folded = capAgentChats(ordered, cap.limit + extra, keepCluster, {
+  const folded = capAgentChats(ordered, depth, keepCluster, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
     softKeep: softKeepCluster,
     uncounted: isProvisionalCluster
@@ -187,70 +187,34 @@ function resolveSessionFold(
   })
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
-  const isExpanded = cap.showAll || extra > 0
+  const isExpanded = cap.showAll || (cap.extra ?? 0) > 0
   const collapsible = isExpanded && baseFolded.length < ordered.length
   const foldable = hiddenCount > 0 || Boolean(cap.loadMore) || collapsible
 
-  return { collapsible, foldable, hiddenCount, isExpanded, shown }
+  return { collapsible, depth, foldable, hiddenCount, isExpanded, shown }
 }
 
-/** Keyboard focus stays in the bar when its focused button goes away or waits on a page: it moves to
- *  the bar's first button as soon as that one can take it. A real blur (the user moved on) ends it. */
-function useFoldBarFocus() {
-  const barRef = useRef<HTMLDivElement>(null)
-  const focused = useRef(false)
+/** How many chats a list shows. An opened one reaches down to the lowest chat it showed before, wherever that stands
+ *  now, so nothing that arrives, loads late or takes room elsewhere folds a shown chat away; `extra` stays what the
+ *  buttons made it. Another `view` keeps the number instead, and Show less forgets it. */
+function useListDepth(cap: SessionListCap | undefined, searching: boolean, ids: readonly string[]): number {
+  const last = useRef<{ depth: number; extra: number; ids: ReadonlySet<string>; view?: string } | null>(null)
+  const from = last.current
+  const extra = cap?.extra ?? 0
+  let depth = (cap?.limit ?? 0) + extra
 
-  useLayoutEffect(() => {
-    const active = document.activeElement
-    const first = barRef.current?.querySelector('button')
-
-    if (!focused.current || (active && active !== document.body)) {
-      return
-    }
-
-    if (first && !first.disabled) {
-      first.focus({ preventScroll: true })
-    }
-  })
-
-  return {
-    // A button that turns disabled while it loads also blurs; the user has not left it.
-    onBlur: (event: FocusEvent<HTMLElement>) => {
-      focused.current = event.target.matches(':disabled')
-    },
-    onFocus: () => {
-      focused.current = true
-    },
-    ref: barRef
+  if (from && extra > 0) {
+    const reached = from.view === cap?.view ? ids.findLastIndex(id => from.ids.has(id)) + 1 : from.depth
+    depth = Math.max(depth, reached + Math.max(0, extra - from.extra))
   }
-}
-
-/** An opened list ends at the same chat when new ones arrive on top. Its position is a count, so without this each
- *  new chat pushed the last one shown back behind Show more. Only chats the list has not held yet count: known ones
- *  that change places do not. Another sort or filter (`cap.view`) and a page of older chats start afresh. */
-function useKeepListEnd(cap: SessionListCap | undefined, foldAt: null | number, storedKeys: readonly string[]) {
-  const last = useRef<{ end?: string; loading: boolean; seen: Set<string>; view?: string } | null>(null)
 
   useLayoutEffect(() => {
-    const loading = Boolean(cap?.loadMore?.loading)
-    const known = last.current?.view === cap?.view && !loading && !last.current?.loading ? last.current : null
-    const index = known?.end ? storedKeys.indexOf(known.end) : -1
-    const added = known ? storedKeys.slice(0, Math.max(0, index)).filter(key => !known.seen.has(key)).length : 0
-    const lost = foldAt !== null && cap?.extra ? Math.min(added, index + 1 - foldAt) : 0
-    // More than a step at once is a list still loading, not chats arriving.
-    const grows = lost > 0 && added <= AGENT_CHAT_STEP
-
-    last.current = {
-      end: grows ? known?.end : foldAt !== null ? storedKeys[Math.min(foldAt, storedKeys.length) - 1] : undefined,
-      loading,
-      seen: new Set([...(known?.seen ?? []), ...storedKeys]),
-      view: cap?.view
-    }
-
-    if (grows) {
-      cap?.onPushed?.(lost)
+    if (cap && !searching) {
+      last.current = extra > 0 ? { depth, extra, ids: new Set(ids.slice(0, depth)), view: cap.view } : null
     }
   })
+
+  return depth
 }
 
 function SessionFoldBar({
@@ -263,11 +227,22 @@ function SessionFoldBar({
   onCollapse: () => void
 }) {
   const { t } = useI18n()
-  const focusProps = useFoldBarFocus()
   // An expanded list whose older chats are still behind the fold pages and steps together:
   // Load more must not wait for Show more to reveal every loaded chat first (HADESK-837).
   const paged = fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore && !cap.loadMore.older
   const loadLabel = cap.loadMore?.older ? t.sidebar.loadOlder : t.sidebar.loadMore
+  // Never `disabled`: that would drop the keyboard focus while the page loads.
+  const load = cap.loadMore && (
+    <RowButton
+      aria-busy={cap.loadMore.loading || undefined}
+      aria-disabled={cap.loadMore.loading || undefined}
+      className={paged ? 'portal-session-more portal-session-load' : 'portal-session-more'}
+      data-load-more=""
+      onClick={cap.loadMore.loading ? undefined : cap.loadMore.onLoad}
+    >
+      {cap.loadMore.loading ? t.sidebar.loading : loadLabel}
+    </RowButton>
+  )
 
   return (
     <div
@@ -275,42 +250,29 @@ function SessionFoldBar({
       data-expanded={fold.isExpanded ? 'true' : undefined}
       data-paged={paged ? 'true' : undefined}
       data-slot="portal-session-more-row"
-      {...focusProps}
+      onClick={({ currentTarget: bar }) =>
+        // The pressed button may be gone now: the keyboard goes on from the bar's first one.
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body) {
+            bar.querySelector('button')?.focus({ preventScroll: true })
+          }
+        })
+      }
     >
       {fold.hiddenCount > 0 ? (
         <RowButton
           aria-expanded={fold.isExpanded}
           className="portal-session-more"
-          onClick={cap.onShowMore ?? cap.onToggle}
+          onClick={() => (cap.onShowMore ? cap.onShowMore(fold.depth) : cap.onToggle())}
         >
           {/* A floor when the backend still holds older chats: the count says how many the list
               already folds, not how many exist, and the plus keeps that honest. */}
           {`${t.simplifiedAgents.showMoreChats} (${fold.hiddenCount}${cap.loadMore ? '+' : ''})`}
         </RowButton>
       ) : (
-        cap.loadMore && (
-          <RowButton
-            aria-busy={cap.loadMore.loading || undefined}
-            className="portal-session-more"
-            data-load-more=""
-            disabled={cap.loadMore.loading}
-            onClick={cap.loadMore.onLoad}
-          >
-            {cap.loadMore.loading ? t.sidebar.loading : loadLabel}
-          </RowButton>
-        )
+        load
       )}
-      {paged && cap.loadMore && (
-        <RowButton
-          aria-busy={cap.loadMore.loading || undefined}
-          className="portal-session-more portal-session-load"
-          data-load-more=""
-          disabled={cap.loadMore.loading}
-          onClick={cap.loadMore.onLoad}
-        >
-          {cap.loadMore.loading ? t.sidebar.loading : loadLabel}
-        </RowButton>
-      )}
+      {paged && load}
       {fold.collapsible && (
         <RowButton
           aria-expanded={true}
@@ -1352,18 +1314,19 @@ export function SimplifiedSessionList({
   // Rows paint their own dot; the list reads live status for its fold alone, as one letter per
   // session, so it re-renders when a chat's fold standing changes and not on every other flip.
   // A chat running in another process has no live state here: the backend's newest answer says so.
-  const foldStatus = useStoresSelector([$listedSessionStatusById, $portalRunningChats], () => {
-    const states = $listedSessionStatusById.get()
+  const foldStatus = useStoresSelector([$sessionDotStateById, $portalRunningChats], () => {
+    const states = $sessionDotStateById.get()
     const running = $portalRunningChats.get()
-    const ambient = ambientOwnerConnectionId()
 
     return cap && !props.searching
       ? sessions
-          .map(row => {
-            const state = states[row.id] ?? (running.has(portalRunningKey(row, ambient)) ? 'working' : 'idle')
-
-            return hasLiveTurn(state) ? 'l' : state === 'unread' ? 'u' : '-'
-          })
+          .map(row =>
+            hasLiveTurn(states[row.id] ?? 'idle') || running.has(`${cap.owner}::${row.id}`)
+              ? 'l'
+              : states[row.id] === 'unread'
+                ? 'u'
+                : '-'
+          )
           .join('')
       : ''
   })
@@ -1404,7 +1367,12 @@ export function SimplifiedSessionList({
   // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
   // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
   // never swallow sibling agents.
-  const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
+  const depth = useListDepth(
+    cap,
+    Boolean(props.searching),
+    orderedClusters.filter(cluster => !isProvisionalCluster(cluster)).map(cluster => cluster.parent.id)
+  )
+  const foldAt = cap && !cap.showAll && !props.searching ? depth : null
   const opened = orderedClusters
     .filter(cluster => !isProvisionalCluster(cluster) && clusterRows(cluster).some(isRowSelected))
     .map(cluster => sessionRowKey(cluster.parent))
@@ -1424,14 +1392,6 @@ export function SimplifiedSessionList({
     }
   }
 
-  useKeepListEnd(
-    cap,
-    foldAt,
-    foldAt === null || !cap?.extra
-      ? []
-      : orderedClusters.filter(cluster => !isProvisionalCluster(cluster)).map(cluster => sessionOwnerKey(cluster.parent))
-  )
-
   const keep = (row: SessionInfo) =>
     row.provisional ||
     isRowSelected(row) ||
@@ -1441,6 +1401,7 @@ export function SimplifiedSessionList({
   const fold = resolveSessionFold(
     orderedClusters,
     cap,
+    depth,
     Boolean(props.searching),
     keep,
     row => foldStatusOf.get(row.id) === 'u',

@@ -9,12 +9,11 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import {
-  $portalAgentChatExpansion,
   $portalProjectChatExpansion,
   agentSidebarKey,
   migrateAgentSidebarPreferences
 } from '@/store/agent-sidebar-preferences'
-import { $sidebarHideMessaging, setSidebarOrdering } from '@/store/layout'
+import { setSidebarOrdering } from '@/store/layout'
 import { patchPortalProjectSessionRow } from '@/store/portal-project-delta'
 import {
   $portalAgentProjects,
@@ -148,12 +147,10 @@ afterEach(() => {
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
   $portalProjectChatExpansion.set({})
-  $portalAgentChatExpansion.set({})
-  $sidebarHideMessaging.set(false)
   setSidebarOrdering('updated')
 })
 
-it('folds an open project like the agent list: Show more steps, then Load older, and Show less back', () => {
+it('folds an open project like the agent list: Show more steps, then Load older, and Show less back', async () => {
   $sessionStates.set({ 'filed-20': { ...createClientSessionState('filed-20'), busy: true } })
   const { buttons, focused, press, titles } = mount()
   const running = ['filed 20', 'filed 22']
@@ -172,7 +169,7 @@ it('folds an open project like the agent list: Show more steps, then Load older,
 
   press('Show less')
   expect(titles()).toEqual([...names(3), ...running])
-  expect(focused()).toBe('Show more (20+)')
+  await waitFor(() => expect(focused()).toBe('Show more (20+)'))
 })
 
 it('keeps the position over a restart and an agent rename', () => {
@@ -187,38 +184,13 @@ it('keeps the position over a restart and an agent rename', () => {
   })
 })
 
-it('stays open to the same last chat when new ones arrive', () => {
-  const { buttons, press, titles } = mount()
-  let rows = filed
-  const arrive = (from: number, count: number) => {
-    rows = [...chats(`new ${from}`, count, 'p_work').map(row => ({ ...row, last_active: now + from })), ...rows]
-    act(() => load(rows))
-  }
-
-  press('Show more')
-  arrive(1, 2)
-  expect(titles().slice(2)).toEqual([...names(13), 'filed 22'])
-  expect(buttons()).toEqual(['Show more (11+)', 'Show less'])
-
-  press('Show more')
-  expect(buttons()).toEqual(['Load older', 'Show less'])
-  arrive(5, 3)
-  expect(titles().at(-1)).toBe('filed 24')
-  expect(buttons()).toEqual(['Load older', 'Show less'])
-
-  press('Show less')
-  arrive(9, 1)
-  expect(titles()).toHaveLength(4)
-})
-
-it('shows as many chats however often the sort changes, and still keeps the last one when a new chat arrives', () => {
+it('keeps the number of chats through every sort and the last one through a burst, and saves neither', () => {
   // By tokens the five oldest chats lead, so the last chat shown moves down five places.
   const rows = filed.map((row, i) => ({ ...row, input_tokens: i > 19 ? 200 - i : 100 - i, is_running: false }))
   $sessions.set(rows.slice(0, 5))
   load(rows)
   const { press, titles } = mount()
   press('Show more')
-  expect(titles()).toEqual(names(13))
 
   for (let i = 0; i < 10; i += 1) {
     act(() => setSidebarOrdering('tokens'))
@@ -227,35 +199,82 @@ it('shows as many chats however often the sort changes, and still keeps the last
     expect(titles()).toEqual(names(13))
   }
 
+  const burst = chats('new', 11, 'p_work').map(row => ({ ...row, last_active: row.last_active + 3_600 }))
+  act(() => load([...burst, ...rows]))
+  expect(titles()).toEqual([...burst.map(row => row.title), ...names(13)])
   expect($portalProjectChatExpansion.get()).toEqual({ [agentSidebarKey(owner)]: { p_work: 10 } })
 
-  act(() => setSidebarOrdering('tokens'))
-  const shown = titles()
-  const fresh = { ...chats('new', 1, 'p_work')[0]!, input_tokens: 500 }
-  act(() => load([fresh, ...rows]))
-  expect(titles()).toEqual(['new 0', ...shown])
-
-  // It leaves and comes back: the list has held it before.
-  act(() => load(rows))
-  act(() => load([fresh, ...rows]))
-  expect(titles()).toHaveLength(14)
+  press('Show less')
+  expect(titles()).toHaveLength(3)
 })
 
-it('does not open further when a cleared filter brings chats back', () => {
-  const mixed = chats('mixed', 25, '').map((row, i) => (i % 4 === 1 ? { ...row, source: 'telegram' } : row))
-  $sessions.set(mixed)
-  $sidebarHideMessaging.set(true)
-  const { container } = mount()
-  const listed = () =>
-    [...container.querySelectorAll('[data-slot="session-title"]')].filter(el => el.textContent?.startsWith('mixed')).length
-  const more = [...container.querySelectorAll<HTMLElement>('.portal-session-more')].find(
-    el => !el.closest('.portal-project-chats') && el.textContent?.startsWith('Show more')
-  )!
+it.each([1, 2, 3, 4, 5, 6])('never folds a shown chat away, nor saves a number nobody clicked (run %i)', seed => {
+  let state = seed
+  const random = (below: number) => (state = (state * 48_271) % 2_147_483_647) % below
+  let made = 0
+  const make = (count: number, at: number) =>
+    chats(`chat ${(made += 1)}`, count, 'p_work').map(row => ({
+      ...row,
+      input_tokens: random(1_000),
+      last_active: row.last_active + at
+    }))
+  let rows: SessionInfo[] = make(25, 0)
+  let loaded = rows
+  const show = (next: SessionInfo[]) => {
+    $portalProjectSessions.set({})
+    load((loaded = next))
+  }
 
-  fireEvent.click(more)
-  const before = listed()
-  act(() => $sidebarHideMessaging.set(false))
-  expect(listed()).toBe(before)
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(760)
+  setSidebarOrdering(seed % 2 ? 'tokens' : 'updated')
+  $sessions.set(loose)
+  show(rows)
+  const { press, titles } = mount()
+  press('Show more')
+
+  const steps = [
+    () => show((rows = rows.filter(() => random(3) > 0))),
+    () => show((rows = [...make(1 + random(14), 3_600 * made), ...rows])),
+    () => show((rows = [...rows, ...make(5, -86_400 * made)])),
+    // A cached or partial answer, then the full one.
+    () => show(rows.filter(() => random(6) > 0)),
+    () => show(rows),
+    // The agent's own chats take room, or give it back.
+    () => $sessions.set(random(2) ? loose : [])
+  ]
+
+  for (let i = 0; i < 25; i += 1) {
+    const shown = titles()
+    const saved = $portalProjectChatExpansion.get()
+    // Past 60 rows only those in view are drawn: thin the list out before.
+    act(() => void steps[rows.length > 45 ? 0 : random(steps.length)]!())
+    const still = loaded.map(row => row.title)
+    expect(titles()).toEqual(expect.arrayContaining(shown.filter(title => still.includes(title))))
+    expect($portalProjectChatExpansion.get()).toBe(saved)
+  }
+})
+
+it('keeps the focus on Load older while it loads, and asks once', () => {
+  const { container, focused, press } = mount()
+  press('Show more')
+  press('Show more')
+  $gatewayState.set('open')
+  gateway.request.mockReset().mockReturnValue(new Promise(() => {}))
+  press('Load older')
+  const button = container.ownerDocument.activeElement as HTMLButtonElement
+  expect([focused(), button.disabled, button.getAttribute('aria-disabled')]).toEqual(['Loading…', false, 'true'])
+  fireEvent.click(button)
+  expect(gateway.request.mock.calls.filter(call => call[3]?.cursor)).toHaveLength(1)
+})
+
+it('lists a running chat past the unread ones, unless this window saw it end', () => {
+  const rows = filed.map((row, i) => ({ ...row, unread: i > 18 }))
+  $sessions.set(rows)
+  load(rows)
+  const { titles } = mount()
+  expect(titles()).toEqual([...names(3), 'filed 19', 'filed 20', 'filed 22'])
+  act(() => $sessionStates.set({ 'filed-22': createClientSessionState('filed-22') }))
+  expect(titles()).toEqual([...names(3), 'filed 19', 'filed 20'])
 })
 
 it('folds a chat away once the backend no longer calls it running', () => {

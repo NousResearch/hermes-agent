@@ -76,27 +76,21 @@ function agentLoadMore(params: {
 }
 
 /** The fold every chat list under an agent shares: Show more steps, Show less, and paging past them. */
-function steppedCap(params: {
-  expand: (next: (extra: number) => number) => void
-  extra: number
-  limit: number
-  loaded: number
-  loadMore: SessionListCap['loadMore']
-  view: string
-}): SessionListCap {
-  const { expand, extra, limit, loaded, loadMore, view } = params
+function steppedCap(
+  params: Parameters<typeof agentLoadMore>[0] & { extra: number; older?: boolean; owner: string; view: string }
+): SessionListCap {
+  const { baseLimit, expand, extra, loaded, older, owner, view } = params
+  const loadMore = agentLoadMore(params)
 
   return {
     extra,
-    limit,
-    loadMore,
+    limit: baseLimit,
+    loadMore: loadMore && { ...loadMore, older },
+    owner,
     showAll: false,
     view,
-    onPushed: count => expand(current => current + count),
-    onShowLess: () => expand(() => 0),
-    onShowMore: () => expand(current => current + computeShowMoreStep(Math.max(0, loaded - (limit + current)))),
-    onToggle: () =>
-      expand(current => (current > 0 ? 0 : Math.max(loaded - limit, computeShowMoreStep(loaded - limit))))
+    onShowMore: depth => expand(current => current + computeShowMoreStep(Math.max(0, loaded - depth))),
+    onToggle: () => expand(() => 0)
   }
 }
 
@@ -105,7 +99,7 @@ function steppedCap(params: {
 const countStoredClusters = (rows: readonly SessionInfo[]) =>
   countPortalTopLevelClusters(rows.filter(row => !row.provisional))
 
-/** One open project's chats, folded like the agent's own list. */
+/** One open project's chats, folded like the agent's own list; a search or filter lists every match. */
 function ProjectSessionList({
   agentKey,
   branchTags,
@@ -117,7 +111,7 @@ function ProjectSessionList({
 }: {
   agentKey: string
   branchTags: Parameters<RenderProjectChats>[1]
-  fold: NonNullable<Parameters<RenderProjectChats>[2]>
+  fold: Parameters<RenderProjectChats>[2]
   limit: number
   list: Sidebar['shared']
   sessions: SessionInfo[]
@@ -130,20 +124,26 @@ function ProjectSessionList({
   const expand = (next: (extra: number) => number) =>
     setProjectChatExpansion(agentKey, projectId, next($portalProjectChatExpansion.get()[agentKey]?.[projectId] ?? 0))
 
-  const loadMore = agentLoadMore({
-    baseLimit: limit,
-    expand,
-    hasMore: fold.hasMore,
-    loaded,
-    loading: fold.loadingMore,
-    loadMore: fold.onLoadOlder
-  })
-
   return (
     <FocusedSessionList
       {...list}
       branchTags={branchTags}
-      cap={steppedCap({ expand, extra, limit, loaded, loadMore: loadMore && { ...loadMore, older: true }, view })}
+      cap={
+        fold.searching
+          ? undefined
+          : steppedCap({
+              baseLimit: limit,
+              expand,
+              extra,
+              hasMore: fold.hasMore,
+              loaded,
+              loading: fold.loadingMore,
+              loadMore: fold.onLoadOlder,
+              older: true,
+              owner: agentKey,
+              view
+            })
+      }
       sessions={sessions}
     />
   )
@@ -341,22 +341,17 @@ export const AgentSessions = memo(function AgentSessions({
           projectLoading={projectLoading}
           projectLoadingMore={projectLoadingMore}
           projects={agentProjects.projects}
-          renderChats={(projectChats, worktreeTags, fold) =>
-            fold ? (
-              <ProjectSessionList
-                agentKey={key}
-                branchTags={worktreeTags}
-                fold={fold}
-                limit={projectLimits[portalProjectCacheKey(owner, fold.projectId)] ?? AGENT_CHAT_CAP}
-                list={list}
-                sessions={projectChats}
-                // Its first page fills the list, whatever this window already held of the project.
-                view={`${view} ${projectHydrated.get(fold.projectId)}`}
-              />
-            ) : (
-              <FocusedSessionList {...list} branchTags={worktreeTags} searching={searching} sessions={projectChats} />
-            )
-          }
+          renderChats={(projectChats, worktreeTags, fold) => (
+            <ProjectSessionList
+              agentKey={key}
+              branchTags={worktreeTags}
+              fold={fold}
+              limit={projectLimits[portalProjectCacheKey(owner, fold.projectId)] ?? AGENT_CHAT_CAP}
+              list={list}
+              sessions={projectChats}
+              view={view}
+            />
+          )}
           searching={searching || filtering}
           sessionsByProject={sessionsByProject}
         />
@@ -364,18 +359,14 @@ export const AgentSessions = memo(function AgentSessions({
       <FocusedSessionList
         {...list}
         cap={steppedCap({
+          baseLimit,
           expand,
           extra: extraChats,
-          limit: baseLimit,
+          hasMore,
           loaded: looseClusterCount,
-          loadMore: agentLoadMore({
-            baseLimit,
-            expand,
-            hasMore: hasMore,
-            loaded: looseClusterCount,
-            loading: loadingMore,
-            loadMore: () => loadMore(agent)
-          }),
+          loading: loadingMore,
+          loadMore: () => loadMore(agent),
+          owner: key,
           view
         })}
         onReorder={

@@ -605,7 +605,7 @@ class TestPlayAudioFile:
         monkeypatch.setenv("HERMES_HOME", str(home))
         monkeypatch.setattr(vm, "_play_wav_via_sounddevice", _sd_play)
         monkeypatch.setattr(vm, "_run_system_player",
-                            lambda cmd: pytest.fail(f"system player {cmd[0]} ignores the chosen device"))
+                            lambda cmd, path: pytest.fail(f"system player {cmd[0]} ignores the chosen device"))
 
         assert vm.play_audio_file(str(mp3)) is True
         assert played == [(2, 1, "USB Speaker")]
@@ -630,7 +630,7 @@ class TestPlayAudioFile:
         monkeypatch.setattr(vm, "_voice_config", lambda: {"output_device": "USB Speaker"})
         played = []
         monkeypatch.setattr(vm, "_play_wav_via_sounddevice", lambda path: played.append(path) or True)
-        monkeypatch.setattr(vm, "_run_system_player", lambda cmd: played.append(cmd[0]) or True)
+        monkeypatch.setattr(vm, "_run_system_player", lambda cmd, path: played.append(cmd[0]) or True)
         monkeypatch.setattr(vm.shutil, "which", lambda name: f"/usr/bin/{name}")
         result = []
         worker = threading.Thread(target=lambda: result.append(vm.play_audio_file(str(mp3))), daemon=True)
@@ -773,46 +773,73 @@ class TestCleanupTempRecordings:
 # ============================================================================
 
 class TestSystemPlayerTimeout:
-    """The system player wait follows the file's duration, not a flat 300 s cap."""
+    """A player still running after the flat wait is judged by the file's duration."""
 
-    def _wait_timeout(self, tmp_path, monkeypatch, duration, probe_envs=None):
+    def test_normal_playback_never_probes(self, tmp_path, monkeypatch):
         import speech.voice.mode as vm
 
-        audio = tmp_path / "long.mp3"
+        audio = tmp_path / "reply.mp3"
         audio.write_bytes(b"ID3fake")
-        captured = {}
+        monkeypatch.setattr(vm, "_system_player_candidates", lambda path: [["player", path]])
+        monkeypatch.setattr(vm.shutil, "which", lambda name: name)
+        monkeypatch.setattr(vm.subprocess, "Popen", lambda cmd, **kw: MagicMock(returncode=0))
+        monkeypatch.setattr("speech.transcription.audio._probe_audio_duration",
+                            lambda *a, **kw: pytest.fail("a reply that ended in time was probed"))
+        assert vm.play_audio_file(str(audio)) is True
 
-        def fake_popen(cmd, **kwargs):
-            proc = MagicMock()
-            proc.wait.side_effect = lambda timeout=None: captured.setdefault("timeout", timeout)
-            proc.returncode = 0
-            return proc
+    def test_overdue_player_is_killed_when_the_probe_fails(self, tmp_path, monkeypatch):
+        import speech.voice.mode as vm
 
-        def fake_probe(path, env=None):
-            if probe_envs is not None:
-                probe_envs.append(env)
-            return duration
+        audio = tmp_path / "reply.mp3"
+        audio.write_bytes(b"ID3fake")
+        proc = MagicMock()
+        proc.wait.side_effect = [subprocess.TimeoutExpired("player", 300), 0]
+        monkeypatch.setattr(vm, "_system_player_candidates", lambda path: [["player", path]])
+        monkeypatch.setattr(vm.shutil, "which", lambda name: name)
+        monkeypatch.setattr(vm.subprocess, "Popen", lambda cmd, **kw: proc)
+        monkeypatch.setattr("speech.transcription.audio._probe_audio_duration", lambda *a, **kw: None)
+        assert vm.play_audio_file(str(audio)) is False
+        proc.kill.assert_called_once_with()
 
-        monkeypatch.setattr("speech.transcription.audio._probe_audio_duration", fake_probe)
-        with patch.object(vm, "platform") as plat, patch.object(
-            vm.shutil, "which", return_value="/usr/bin/ffplay"
-        ), patch.object(vm.subprocess, "Popen", side_effect=fake_popen):
-            plat.system.return_value = "Linux"
-            assert vm.play_audio_file(str(audio)) is True
-        return captured["timeout"]
+    @pytest.mark.platforms("posix")
+    def test_stop_while_the_probe_is_pending_cuts_the_reply(self, tmp_path, monkeypatch):
+        """stop_playback() must silence the player at once, not after the probe returns, and the
+        cut clip must not go on to the next player."""
+        import threading
+        import speech.voice.mode as vm
 
-    def test_wait_covers_probed_duration(self, tmp_path, monkeypatch):
-        assert self._wait_timeout(tmp_path, monkeypatch, 420.0) == 450.0
+        audio = tmp_path / "reply.mp3"
+        audio.write_bytes(b"ID3fake")
+        replayed = tmp_path / "replayed"
+        probing, release = threading.Event(), threading.Event()
+        players = []
 
-    def test_wait_falls_back_when_probe_fails(self, tmp_path, monkeypatch):
-        assert self._wait_timeout(tmp_path, monkeypatch, None) == 300.0
+        def slow_probe(path, env=None):
+            players.append(vm._active_playback)
+            probing.set()
+            release.wait(10)
+            return 420.0
 
-    def test_probe_gets_scrubbed_env(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-        envs = []
-        self._wait_timeout(tmp_path, monkeypatch, 60.0, probe_envs=envs)
-        assert envs and envs[0] is not None
-        assert "OPENAI_API_KEY" not in envs[0]
+        monkeypatch.setattr(vm, "_PLAYER_WAIT_SECONDS", 0.05)
+        monkeypatch.setattr(vm, "_system_player_candidates",
+                            lambda path: [["sleep", "30"], ["touch", str(replayed)]])
+        monkeypatch.setattr("speech.transcription.audio._probe_audio_duration", slow_probe)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(vm.play_audio_file(str(audio))), daemon=True)
+        worker.start()
+        try:
+            assert probing.wait(10), "the probe never started"
+            assert players[0] is not None, "no player was registered while the probe was pending"
+            vm.stop_playback()
+            assert players[0].wait(timeout=5) != 0  # dead while the probe still blocks
+            assert not release.is_set()
+            release.set()
+            worker.join(10)
+        finally:
+            release.set()
+            vm.stop_playback()
+        assert not worker.is_alive() and result == [True]
+        assert not replayed.exists()
 
 
 class TestPlayBeep:

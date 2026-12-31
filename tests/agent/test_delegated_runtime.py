@@ -1426,3 +1426,70 @@ class TestRuntimeCustody:
         assert res["failed"] is True and res["completed"] is False
         assert "no longer registered" in res["final_response"]
         assert res["exit_reason"] == "delegated_runtime_unavailable"
+
+    def test_prepared_compaction_route_plan_keeps_acquired_generation(self, cleanup_modes):
+        from agent.compaction.modes.prepared import PreparedCompaction
+        from agent.compaction.policy import CompactionPolicy
+        from agent.compaction.route_plan import route_plan_for_agent
+        from agent.delegated_runtime import acquire_delegated_runtime
+
+        mode = "custody_prepared_compaction"
+        policy = CompactionPolicy(
+            enabled=True, context_length=4000, threshold=1000, tail_budget=1000,
+            protect_first_n=3, protect_last_n=20, max_attempts=3, abort_on_failure=False,
+            input_window=4000,
+        )
+
+        def _make_comp():
+            return SimpleNamespace(
+                _micro_compact_enabled=False,
+                awaiting_real_usage_after_compression=False,
+                _fallback_compression_streak=0,
+                last_prompt_tokens=900,
+                threshold_tokens=1000,
+                summary_model=None,
+                threshold_percent=0.25,
+                _summary_failure_cooldown_until=0.0,
+                policy=policy,
+            )
+
+        def _make_agent():
+            return SimpleNamespace(
+                api_mode=mode,
+                compression_enabled=True,
+                _persist_disabled=False,
+                codex_responses_native_compaction=False,
+                compression_checkpoint_required=False,
+            )
+
+        spec_a = DelegatedRuntimeSpec(
+            api_mode=mode,
+            run_turn=_dummy_turn,
+            supports_hermes_compaction=False,
+        )
+        cleanup_modes(spec_a)
+        old_agent = _make_agent()
+        comp = _make_comp()
+        mgr = PreparedCompaction()
+        assert acquire_delegated_runtime(old_agent).spec is spec_a
+        assert route_plan_for_agent(old_agent, compressor=comp).prepared_enabled is False
+        assert mgr._blocked(old_agent, comp, "cli") is True
+
+        # Unregistering A leaves the already-bound agent on A.
+        assert unregister_delegated_runtime(mode, expected=spec_a) is True
+        assert route_plan_for_agent(old_agent, compressor=comp).prepared_enabled is False
+        assert mgr._blocked(old_agent, comp, "cli") is True
+
+        # Registering same-name B with supports_hermes_compaction=True unblocks only fresh agents.
+        spec_b = DelegatedRuntimeSpec(
+            api_mode=mode,
+            run_turn=_dummy_turn,
+            supports_hermes_compaction=True,
+        )
+        cleanup_modes(spec_b)
+        fresh_agent = _make_agent()
+        assert acquire_delegated_runtime(fresh_agent).spec is spec_b
+        assert route_plan_for_agent(old_agent, compressor=comp).prepared_enabled is False
+        assert mgr._blocked(old_agent, comp, "cli") is True
+        assert route_plan_for_agent(fresh_agent, compressor=comp).prepared_enabled is True
+        assert mgr._blocked(fresh_agent, comp, "cli") is False

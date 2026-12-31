@@ -299,13 +299,13 @@ def route_plan_for_agent(agent: Any, *, compressor: Any = None) -> RouteCompacti
     ``should_compress`` decides at the same trigger."""
     from agent.compaction import host_views
     from agent.compaction.modes import native
-    from agent.delegated_runtime import get_delegated_runtime
+    from agent.delegated_runtime import delegated_runtime_for_agent
 
     engine = compressor if compressor is not None else host_views.agent_engine(agent)
     config = host_views.compaction_config_of(agent)
     policy = engine_policy(engine)
     api_mode = host_views.agent_api_mode(agent)
-    delegated = get_delegated_runtime(api_mode)
+    delegated = delegated_runtime_for_agent(agent, api_mode)
     plan = resolve_route_compaction_plan(
         policy,
         compression_enabled=config.compression_enabled,

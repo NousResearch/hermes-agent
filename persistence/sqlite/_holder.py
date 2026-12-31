@@ -725,11 +725,16 @@ class StoreHolder:
             return None
         return conn
 
+    def _take_idle_read_conn(self) -> Optional[sqlite3.Connection]:
+        try:
+            return self._read_pool.get_nowait()
+        except queue.Empty:
+            return None
+
     def _evict_one_idle_read_conn(self) -> bool:
         """Close one idle pooled connection (a peer on the same file wants its permit); never a live one."""
-        try:
-            conn = self._read_pool.get_nowait()
-        except queue.Empty:
+        conn = self._take_idle_read_conn()
+        if conn is None:
             return False
         self._close_read_conn(conn)
         return True
@@ -749,11 +754,7 @@ class StoreHolder:
         if not self._wal_active or self.read_only:
             return None
         gen = _readpool.slot_generation()
-        try:
-            return self._read_pool.get_nowait()
-        except queue.Empty:
-            pass
-        conn = self._get_read_conn(warn=False)
+        conn = self._take_idle_read_conn() or self._get_read_conn(warn=False)
         if conn is not None:
             return conn
         with self._read_conns_lock:
@@ -775,12 +776,7 @@ class StoreHolder:
                         if self._read_conns_closed:
                             return None
                     gen = _readpool.slot_generation()
-                    try:
-                        conn = self._read_pool.get_nowait()
-                        return conn
-                    except queue.Empty:
-                        pass
-                    conn = self._get_read_conn(warn=False)
+                    conn = self._take_idle_read_conn() or self._get_read_conn(warn=False)
                     if conn is not None:
                         return conn
                     # If the retry hit a SQLite open error (backoff) or fd-headroom ceiling, degrade
@@ -845,9 +841,13 @@ class StoreHolder:
             # permits == maxsize, load-bearing if they drift): surplus.
             self._close_read_conn(conn)
 
+    def _idle_reader(self) -> AbstractContextManager[Optional[sqlite3.Connection]]:
+        """The normal lease and return protocol, but never open a reader or take the writer."""
+        return self._read_ctx_gen(reopen=False, pooled_only=True, idle_only=True)
+
     @contextmanager
     def _read_ctx_gen(self, *, reopen: bool = True, pooled_only: bool = False,
-                      pooled_wait: bool = False) -> Generator[Optional[sqlite3.Connection], None, None]:
+                      pooled_wait: bool = False, idle_only: bool = False) -> Generator[Optional[sqlite3.Connection], None, None]:
         check_storage_io("read")
         pinned = self._pinned_read_conn()
         if pinned is not None:
@@ -864,7 +864,9 @@ class StoreHolder:
                 self._release_thread_read_conn()
             return
         self._log_reopen_notice("read")
-        if pooled_only and not pooled_wait:
+        if idle_only:
+            conn = self._take_idle_read_conn()
+        elif pooled_only and not pooled_wait:
             self._thread_read_conn.no_wait = True
             try:
                 conn = self._checkout_read_conn()

@@ -2,10 +2,20 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
+import pytest
+
+from hermes_cli.sqlite_safe_read import has_live_connection
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import count_reader_opens, raw_holder
+from tests.fixtures.storage_seed import seed_session
 from tui_gateway import server
+from tui_gateway.change_notice_log import read_session_fingerprints
+from tui_gateway.change_watcher import _session_rows_sig
 
 
 def _seed_store(path):
@@ -84,7 +94,6 @@ def test_sessions_signature_sees_a_commit_inside_the_same_mtime_tick(tmp_path, m
 
 
 def test_current_store_notifies_on_committed_list_changes_without_scanning_history(tmp_path, monkeypatch):
-    from persistence_assembly import open_persistence, profile_scope
     from persistence.sqlite.housekeeping.maintenance import SQLiteSessionMaintenance
 
     def count_digest(self, **kwargs):
@@ -140,3 +149,58 @@ def test_sessions_signature_sees_a_commit_in_a_linked_store_while_its_writer_sta
         assert server._sessions_sig() == before
         writer.execute("UPDATE sessions SET title = 'Second' WHERE id = 'session-1'")
         assert server._sessions_sig() != before
+
+
+@pytest.mark.requires_wal
+def test_session_watch_borrows_an_idle_reader_and_releases_it_with_the_owner(tmp_path, monkeypatch):
+    """Both the signature and the delta read can use one warm reader, even across threads."""
+    path = tmp_path / "state.db"
+    opens = count_reader_opens(monkeypatch)
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
+        seed_session(store, "chat", "cli", title="Before")
+        assert store.sessions.get_title("chat") == "Before"
+        with ThreadPoolExecutor(1) as worker:
+            before, _ = worker.submit(_session_rows_sig, path, None).result(timeout=10)
+            previous = worker.submit(read_session_fingerprints, path).result(timeout=10)
+            store.sessions.set_title("chat", "After")
+            after, _ = worker.submit(_session_rows_sig, path, None).result(timeout=10)
+            current = worker.submit(read_session_fingerprints, path).result(timeout=10)
+        assert before != after
+        assert previous and current and previous["chat"] != current["chat"]
+        assert opens == []
+
+    # The watcher neither owns the store nor keeps a private connection between polls.
+    assert not has_live_connection(path)
+    assert _session_rows_sig(path, None)[0] == after
+    assert opens == [path]
+
+
+@pytest.mark.requires_wal
+def test_session_watch_leaves_the_last_reader_for_foreground_work(tmp_path, monkeypatch):
+    """When the other slots are busy even a warm pool needs the ordinary independent read."""
+    path = tmp_path / "state.db"
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
+        seed_session(store, "chat", "cli", title="Chat")
+        holder = raw_holder(store)
+        capacity = holder._read_pool.maxsize
+        ready = threading.Barrier(capacity, timeout=10)
+        release = threading.Event()
+
+        def busy_reader():
+            with holder._read_ctx(pooled_only=True) as conn:
+                assert conn is not None
+                ready.wait()
+                assert release.wait(15)
+
+        with ThreadPoolExecutor(capacity - 1) as workers:
+            pending = [workers.submit(busy_reader) for _ in range(capacity - 1)]
+            try:
+                ready.wait()
+                assert store.sessions.get_title("chat") == "Chat"
+                opens = count_reader_opens(monkeypatch)
+                assert _session_rows_sig(path, None)[0][0] == "revision"
+                assert opens == [path]
+            finally:
+                release.set()
+            for reader in pending:
+                reader.result()

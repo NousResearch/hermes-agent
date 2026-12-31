@@ -9,7 +9,7 @@ import pytest
 
 import persistence_assembly
 from hermes_constants import get_hermes_home, hermes_home_key
-from persistence import ProfileScope, StorageHealth, StorageProbe, StorageState, StoreUnavailable
+from persistence import ProfileScope, StorageHealth, StorageProbe, StorageState, StoreReplaced, StoreUnavailable
 from persistence.sqlite import _registry
 from tests.persistence_sqlite.conftest import profile_home
 from tests.fixtures.storage_holder import raw_holder
@@ -298,6 +298,19 @@ def test_live_stores_lends_every_open_store_and_pins_it_for_the_block():
     two.close()
     with persistence_assembly.live_stores() as stores:
         assert stores == []
+
+
+@pytest.mark.requires_wal
+def test_watch_read_discarded_when_profile_is_closed_mid_poll():
+    home = profile_home("alpha")
+    scope = persistence_assembly.profile_scope(home=home)
+    with persistence_assembly.open_persistence(scope, eager=True) as owner:
+        assert owner.maintenance.session_projection_revision() is not None
+        with pytest.raises(StoreReplaced):
+            with persistence_assembly.open_session_watch(home / "state.db", patience_s=0.05) as reader:
+                assert reader.session_projection_revision() is not None
+                assert persistence_assembly.close_stores_under(home) == 1
+        assert _registry.stats()["total_refcounts"] == 0
 
 
 def test_a_lent_handle_never_opens_its_store_again():

@@ -100,12 +100,12 @@ def _read_session_window(
 ) -> SessionChangeWindow | None:
     if db_path is None or not db_path.is_file():
         return SessionChangeWindow({}, {}, False)
-    from persistence_assembly import open_persistence_reader
+    from persistence_assembly import open_session_watch
 
     try:
         # A failed watch read is this module's own fallback, never the process's store diagnostic.
-        with open_persistence_reader(db_path, patience_s=busy_timeout_s, record_init_error=False) as store:
-            return store.maintenance.session_change_window(
+        with open_session_watch(db_path, patience_s=busy_timeout_s) as reader:
+            return reader.session_change_window(
                 max_rows=max_rows, named_ids=tracked_ids, since_revision=since_revision,
                 max_outside=MAX_DELTA_SESSION_IDS, touched_only=touched_only,
                 busy_timeout_s=busy_timeout_s,

@@ -14,7 +14,7 @@ import { atom, host, randomUuid } from '@hermes/plugin-sdk'
 import { $botMeta, $lastRoster, botRosterKey } from './data'
 import { durableGroupChatRoom } from './group-chat-record'
 import type { GatewayHosting } from './group-chat-scope'
-import { gatewayHosting, isForeignMirroredRoom, ownsMembership, roomHostedOn, stampMemberHosts } from './group-chat-scope'
+import { gatewayHosting, isForeignMirroredRoom, memberProvenAt, ownProof, ownsMembership, roomHostedOn, servedAgents, stampMemberHosts } from './group-chat-scope'
 import type { GroupEngine } from './group-engine'
 import { gatewayGroupEngine, gatewayGroupIdentityConflicts, stickyGroupEngine } from './group-engine'
 import { groupMemberReferencesConnection, markOrphanedGroupMemberDescriptor } from './hygiene'
@@ -401,6 +401,7 @@ export function groupChatSyncSnapshot(
               installId: String(member.installId).slice(0, 128)
             }
           : {}),
+        ...(member?.targetProfile && member.targetProfile !== member.name ? { targetProfile: String(member.targetProfile).slice(0, 128) } : {}),
         ...(member?.connectionLabel
           ? {
               connectionLabel: String(member.connectionLabel).slice(0, 128)
@@ -572,8 +573,9 @@ export function mergeGroupChatSyncSnapshots(
     // Either writer's head trim is a lower bound on what the union still lacks.
     const omitted = Math.max(Number(remoteRoom?.omitted || 0), Number(localRoom?.omitted || 0))
 
-    const localRevision = changed.has(key)
-      ? Math.max(0, Number(writeRevision || 0))
+    // A changed room withheld from this gateway leaves its copy there as it is.
+    const localRevision = localRoom && changed.has(key)
+      ? Math.max(0, writeRevision)
       : Math.max(0, Number(localRoom?.revision || 0))
 
     const entries = new Map<string, GroupMessage>()
@@ -828,6 +830,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
     )
 
     const seatedHere = groupChatSeatedHere(existing.members)
+    const before = new Map(members)
 
     for (const entry of projected.log) {
       const entryKey = groupChatSyncEntryKey(entry)
@@ -857,6 +860,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
         // included) keeps its trust; any other descriptor is another
         // Desktop's and is marked so (group-chat-scope.ts).
         members.set(groupChatSyncMemberKey(member), {
+          ...ownProof(before.get(groupChatSyncMemberKey(member)), member),
           ...member,
           remoteSource: true,
           ...mirroredMark(seatedHere, member)
@@ -1072,10 +1076,10 @@ function scopeGroupChatSnapshot(snapshot: GroupChatSyncSnapshot | null, hosting:
   return Object.keys(rooms).length < Object.keys(norm.rooms).length ? { ...norm, rooms } : snapshot
 }
 
-/** This Desktop's rooms that belong on `hosting`, as its mirror carries them. */
+/** This Desktop's rooms with a member that is certain to be on `hosting`, as its mirror carries them. */
 function groupChatRoomsFor(hosting: GatewayHosting) {
   return Object.fromEntries(Object.entries($groupChats.get())
-    .filter(([, room]) => roomHostedOn(room, hosting))
+    .filter(([, room]) => (room.members || []).some(member => memberProvenAt(member, { ...hosting, agents: servedAgents($lastRoster.get().find(bot => !bot.ghost && botRosterKey(bot) === botRosterKey(member))) }, room)))
     .map(([name, room]) => [name, stampMemberHosts(room, hosting)]))
 }
 
@@ -1276,7 +1280,8 @@ async function flushGroupChatServerSync(connectionId?: string) {
     const writeRevision = remoteState.revision + 1
 
     const snapshot = mergeGroupChatSyncSnapshots(fenceGroupChatRead(remoteState.snapshot, remoteState.readStarted), local, {
-      changedRooms: job.changedRooms,
+      // By key: a renamed room withheld from this gateway is still renamed there, not deleted.
+      changedRooms: job.changedRooms?.map(name => groupChatRoomKey(name, $groupChats.get()[name])),
       deletedRooms: job.deletedRooms,
       writeRevision
     })

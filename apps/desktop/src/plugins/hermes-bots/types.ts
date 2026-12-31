@@ -108,6 +108,9 @@ export interface BotMeta {
 
 export interface RosterRow {
   name: string
+  /** Set on a group seat whose machine is not certain (`memberProvenAt`), with the member as stored:
+   *  it gets no turn, and no write takes the live row's identity over. */
+  unproven?: { seat?: GroupMember }
   canonical_session?: CanonicalSession | null
   connectionId?: string
   connectionKind?: string
@@ -179,7 +182,10 @@ export type GroupMember = Pick<
   | 'sourceScoped'
   | 'targetProfile'
   | 'title'
+  | 'unproven'
 > & {
+  /** Saved in Manage members, or certain when a message was sent, on this Desktop. Never mirrored. */
+  placed?: boolean
   /** Copied in from another Desktop's room mirror: its connection fields are
    *  that Desktop's names for its connections, never this one's. */
   mirrored?: boolean

@@ -6,6 +6,7 @@
 
 import { $botMeta, botFriendlyNames, botHandle, botMentionTag, botMetaKey, botRosterKey } from './data'
 import { $groupChats, groupChatRoomKey } from './group-chat'
+import { memberProvenAt, servedAgents } from './group-chat-scope'
 import { botConnectionRoute, botRosterMeta, resolveBotConnectionRoute } from './routing'
 import type { BotMeta, GroupChat, GroupMember, GroupMessageAuthor, RosterRow } from './types'
 
@@ -306,16 +307,44 @@ export function groupLastActivity(room?: GroupChat | null) {
   return log.length ? log[log.length - 1].at || 0 : 0
 }
 
+/** The live row for a seat, marked when its machine is not certain. An id that could not be read just now is
+ *  no contradiction: the seat keeps the saved one, and its turn asks the machine (`seatRefused`). */
+function provenRow(bot: RosterRow, seat: GroupMember | undefined, room: GroupChat | undefined): RosterRow {
+  const installId = bot.installId || seat?.installId
+
+  // A healed legacy name was already matched to this row.
+  const agents = !seat || seat.name === bot.name ? servedAgents(bot) : undefined
+
+  const member: GroupMember = { ...(seat ?? { ...bot, installId: undefined }), name: bot.name }
+
+  if (!memberProvenAt(member, { agents, connectionId: bot.connectionId, installId }, room)) {
+    return { ...bot, unproven: { seat } }
+  }
+
+  return seat?.placed || installId !== bot.installId ? { ...bot, installId, placed: seat?.placed } as GroupMember : bot
+}
+
 /** Seat a group's member roster: local bots whose meta names the group, plus
  *  the room record's stored descriptors (remote members can't ride bot-meta).
  *  Prefers the LIVE roster row for a stored descriptor when present. */
 export function groupChatMemberBots(
   group: string,
   roster: RosterRow[],
-  metaByName: Record<string, BotMeta>
+  metaByName: Record<string, BotMeta>,
+  /** A component passes its subscribed value, or the compiler keeps the seats of an older record. */
+  rooms: Record<string, GroupChat> = $groupChats.get()
 ): RosterRow[] {
-  const local = (roster || []).filter(bot => botGroups(botRosterMeta(bot, metaByName)).includes(group))
-  const stored = ($groupChats.get()[group] || {}).members || []
+  const room = rooms[group]
+  const stored = room?.members || []
+  const seats = new Map(stored.map(seat => [botRosterKey(resolveLegacyMemberDescriptor(seat, roster)), seat]))
+
+  // A group name in an agent's metadata alone does not seat it next to stored members: another machine's
+  // agent can be in a group chat of the same name.
+  const local = (roster || [])
+    .filter(bot => botGroups(botRosterMeta(bot, metaByName)).includes(group))
+    .map(bot => provenRow(bot, seats.get(botRosterKey(bot)), room))
+    .filter(bot => !bot.unproven || bot.unproven.seat || !stored.length)
+
   const seated = new Set(local.map(botRosterKey))
   const remote: RosterRow[] = []
 
@@ -340,7 +369,8 @@ export function groupChatMemberBots(
     // A selected-but-offline ghost intentionally carries only enough identity
     // to paint the roster. Never let it replace the room's durable descriptor,
     // which owns the full handle/title used by mentions and remote sync.
-    remote.push((roster || []).find(bot => !bot?.ghost && botRosterKey(bot) === key) || resolved)
+    const live = (roster || []).find(bot => !bot?.ghost && botRosterKey(bot) === key)
+    remote.push(live ? provenRow(live, descriptor, room) : resolved)
   }
 
   return [...local, ...remote]
@@ -407,7 +437,9 @@ function resolveLegacyMemberDescriptor(descriptor: RosterRow, roster: RosterRow[
  *  source's row may become remote after a connection switch, so retaining it
  *  here is what keeps the same room intact across machines. */
 export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
-  return (bots || []).map(bot => {
+  return (bots || []).filter(bot => !bot.unproven || bot.unproven.seat).map(bot => {
+    if (bot.unproven?.seat) {return bot.unproven.seat}
+
     // Persistence pass over the whole seated roster: an orphaned member
     // (connection deleted) keeps its identity and simply persists with no
     // route — the same degraded shape the hydrate annotate produces. The
@@ -471,6 +503,7 @@ export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
             mirrored: true
           }
         : {}),
+      ...((bot as GroupMember).placed ? { placed: true } : {}),
       ...(route
         ? {
             route,

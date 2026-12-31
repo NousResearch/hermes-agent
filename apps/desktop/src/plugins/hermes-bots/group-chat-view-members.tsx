@@ -92,7 +92,7 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], seate
   updateGroupChat(group, (room: GroupChatRoom) => ({
     ...room,
     ...stickyGroupEngine(room, groupDrivenByDesktop(room, previous, connectionId) ? { engine: 'desktop' } : undefined),
-    members: durableGroupChatMembers(seated),
+    members: seated.flatMap(bot => durableGroupChatMembers([bot]).map(member => (bot.unproven ? member : { ...member, placed: true }))),
     heldMessages: without(room.heldMessages, key => key),
     holds: without(room.holds, key => key),
     stranded: without(room.stranded, key => key),
@@ -109,6 +109,9 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], seate
 export function memberMachineOffline(bot: RosterRow, connectionId: null | string): boolean {
   return onOtherMachine(bot, connectionId) && (Boolean(bot.ghost) || !botSourceStatus(bot).available)
 }
+
+/** Unticked in the editor: ticking a machine there is what says where the member is. */
+const toConfirm = (member: RosterRow) => Boolean(member.unproven) && botSourceStatus(member).available
 
 /** A stored member descriptor carries its connection but not `remoteSource`. */
 function onOtherMachine(bot: RosterRow, connectionId: null | string): boolean {
@@ -271,6 +274,11 @@ async function saveGroupChatMembers(group: string, selected: RosterRow[]) {
   for (const bot of $lastRoster.get()) {
     const enabled = selectedKeys.has(botRosterKey(bot))
 
+    // An agent that was never proven to be the member may belong to somebody else's group chat of that name.
+    if (!enabled && previous.some(member => member.unproven && botRosterKey(member) === botRosterKey(bot))) {
+      continue
+    }
+
     if (botGroups(botRosterMeta(bot, meta)).includes(group) !== enabled) {
       writes.push({ bot, enabled })
     }
@@ -345,17 +353,21 @@ export function GroupMemberPicker({ group, members, open, onClose }: GroupMember
     const rows = seatableGroupBots(liveRoster, { connectionId, mode, seatable })
     const seen = new Set(rows.map(botRosterKey))
 
-    return [...rows, ...members.filter(member => !seen.has(botRosterKey(member)))]
+    // An offline member that is not certain is kept as stored; a reachable one is saved as the row shown.
+    const kept = new Map(members.filter(member => member.unproven && !toConfirm(member)).map(member => [botRosterKey(member), member]))
+
+    return [...rows.map(row => kept.get(botRosterKey(row)) ?? row), ...members.filter(member => !seen.has(botRosterKey(member)))]
   }, [connectionId, liveRoster, members, mode, seatable])
 
-  const [selected, setSelected] = useState(() => new Set(members.map(botRosterKey)))
+  const seated = () => new Set(members.filter(member => !toConfirm(member)).map(botRosterKey))
+  const [selected, setSelected] = useState(seated)
   const atCap = selected.size >= GROUP_CHAT_MAX_MEMBERS
 
   // Re-seed from the room only when the dialog opens: `members` is rebuilt on
   // every roster poll, so keying on it would wipe the user's picks mid-edit.
   useEffect(() => {
     if (open) {
-      setSelected(new Set(members.map(botRosterKey)))
+      setSelected(seated())
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -425,6 +437,9 @@ export function GroupMemberPicker({ group, members, open, onClose }: GroupMember
                   <div className="truncate text-[0.625rem] text-(--ui-text-quaternary)">
                     {`@${botHandle(bot.name, bot)}${bot.remoteSource && bot.connectionLabel ? ` · ${bot.connectionLabel}` : ''}`}
                   </div>
+                  {!checked && members.some(member => toConfirm(member) && botRosterKey(member) === key) && (
+                    <div className="text-[0.625rem] text-(--ui-text-tertiary)">{b.crossGateway.seatConfirm}</div>
+                  )}
                   {locked && (
                     <div className="text-[0.625rem] text-(--ui-text-tertiary)" data-testid="group-member-locked">
                       {b.crossGateway.memberOffline(connectionName(bot), displayName(bot, meta))}

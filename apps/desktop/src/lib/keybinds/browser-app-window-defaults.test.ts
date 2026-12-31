@@ -276,3 +276,14 @@ it('a non-Chromium web-app window leaves numbered slot shortcuts unbound off mac
     expect(bindingsFor(`session.slot.${slot}`)).toEqual([])
   }
 })
+
+it('moves a default onto a chord that only a message-box shortcut uses', async () => {
+  setPlatform('Win32')
+  const moveTo = stubDisplayMode('standalone')
+  const { bindingsFor, setBinding } = await import('@/store/keybinds')
+
+  setBinding('composer.steer', ['alt+t'])
+  moveTo('browser')
+
+  expect(bindingsFor('session.newTab')).toEqual(['alt+t'])
+})

@@ -11,3 +11,8 @@ export function isComposerChord(event: KeyboardEvent): boolean {
 
   return mod && !event.shiftKey && event.key.toLowerCase() === 'l'
 }
+
+/** Cmd/Ctrl+Shift+K sends the next queued message. Unlike `isComposerChord`, either modifier counts. */
+export const isSendQueuedShortcut = (
+  event: Pick<KeyboardEvent, 'altKey' | 'ctrlKey' | 'key' | 'metaKey' | 'shiftKey'>
+) => (event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'k'

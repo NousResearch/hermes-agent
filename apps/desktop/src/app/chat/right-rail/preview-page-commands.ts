@@ -18,6 +18,7 @@ import { downloadBlob } from '@/lib/download'
 import { openExternalLink } from '@/lib/external-link'
 import { KEYBIND_READONLY } from '@/lib/keybinds/actions'
 import { canonicalizeCombo, comboFromEvent } from '@/lib/keybinds/combo'
+import { dispatchableActions } from '@/lib/keybinds/composer-owned'
 import { runBuiltinAction } from '@/lib/keybinds/plugin-actions'
 import { agentTouchedJustNow, noteUserTouch, userTouchedLast } from '@/lib/preview-touch'
 import { noteBrowserPageIcon } from '@/store/browser-pages'
@@ -136,9 +137,11 @@ const ADDRESS_KEYS: ReadonlySet<string> = new Set(['browser.hardReload', 'browse
 /** A popped-out Browser shows one page: it has no other tab to go to. */
 const NEEDS_TABS: ReadonlySet<string> = new Set(['session.newTab', 'session.next', 'session.prev', 'view.reopenTab'])
 
+const firstAction = (combo: string): string | undefined => dispatchableActions($comboIndex.get().get(combo) ?? [], false)[0]
+
 /** The app action that the user gave `combo` to, if any. */
 function userActionOn(combo: string): string | undefined {
-  const [action] = $comboIndex.get().get(canonicalizeCombo(combo)) ?? []
+  const action = firstAction(canonicalizeCombo(combo))
 
   return action && isUserChord(action, combo) ? action : undefined
 }
@@ -155,7 +158,7 @@ const comboOf = (key: PageKey) => comboFromEvent(key as unknown as KeyboardEvent
 /** The page command a chord stands for, or undefined to leave the key alone. */
 function commandForKey(key: PageKey): string | undefined {
   const combo = comboOf(key)
-  const [action] = combo ? ($comboIndex.get().get(combo) ?? []) : []
+  const action = combo ? firstAction(combo) : undefined
 
   if (!combo || (action && APP_ACTIONS.has(action))) {
     // Main closes the tab for plain ⌘/Ctrl+W before the page hears of it.

@@ -14,6 +14,7 @@ import { canonicalizeCombo } from '@/lib/keybinds/combo'
 import {
   composerComboAllowed,
   composerOwnedWinner,
+  dispatchableActions,
   fixedComposerClashes,
   isComposerOwned
 } from '@/lib/keybinds/composer-owned'
@@ -128,7 +129,9 @@ function keepOffUserChords(id: string, combos: string[]): boolean {
   }
 
   const bindings = $bindings.get()
-  const taken = combos.some(combo => conflictsFor(id, combo, bindings).some(other => explicitIds.has(other)))
+  const taken = combos.some(combo =>
+    dispatchableActions(conflictsFor(id, combo, bindings), false).some(other => explicitIds.has(other))
+  )
 
   if (taken) {
     explicitIds.add(id)
@@ -201,11 +204,10 @@ export function reachableCombo(actionId: string): string | undefined {
     const ids = $comboIndex.get().get(key) ?? []
 
     if (isComposerOwned(actionId)) {
-      return composerOwnedWinner(key, ids) === actionId && !fixedComposerClashes(actionId, key).length
+      return composerOwnedWinner(key, ids) === actionId
     }
 
-    return !ids
-      .slice(0, Math.max(0, ids.indexOf(actionId)))
+    return !dispatchableActions(ids.slice(0, Math.max(0, ids.indexOf(actionId))), false)
       .some(id => isUserChord(id, combo) && keybindActionAvailable(id) && !keybindAction(id)?.passthrough)
   })
 }

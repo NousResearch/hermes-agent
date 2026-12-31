@@ -20,6 +20,7 @@ import {
   bindingsFor,
   clearBinding,
   endCapture,
+  reachableCombo,
   resetAllBindings,
   resetBinding,
   setBinding
@@ -47,20 +48,36 @@ const gateway = {
   request: async () => ({ categories: [{ name: 'Session', pairs }], pairs, items: [] })
 } as unknown as HermesGateway
 
+interface Parts {
+  ChatBar: typeof ChatBar
+  KeybindSettings: typeof KeybindSettings
+  useKeybinds: typeof useKeybinds
+}
+
 interface Props {
   busy?: boolean
   settings?: boolean
   gateway?: HermesGateway
+  parts?: Parts
 }
 
-function Harness({ busy = true, settings = false, gateway }: Props) {
+function Harness({ busy = true, settings = false, gateway, parts }: Props) {
+  const {
+    ChatBar: Bar,
+    KeybindSettings: Settings,
+    useKeybinds: useGlobalKeys
+  } = parts ?? {
+    ChatBar,
+    KeybindSettings,
+    useKeybinds
+  }
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
     isRunning: false,
     messages: [] as ThreadMessageLike[],
     onNew: async () => {}
   })
-  useKeybinds({
+  useGlobalKeys({
     archiveSelectedSession: vi.fn(),
     openNewSessionTab: vi.fn(),
     requestGateway: vi.fn(async () => ({}) as never),
@@ -73,9 +90,9 @@ function Harness({ busy = true, settings = false, gateway }: Props) {
     <AssistantRuntimeProvider runtime={runtime}>
       <I18nProvider configClient={null} initialLocale="en">
         {settings ? (
-          <KeybindSettings />
+          <Settings />
         ) : (
-          <ChatBar
+          <Bar
             busy={busy}
             disabled={false}
             gateway={gateway ?? null}
@@ -381,3 +398,119 @@ it('sends once while the shortcut is held and the server has not answered', asyn
   expect(await press({ ...MOD_ENTER, repeat: true })).toBe(true)
   expect(onSubmit).toHaveBeenCalledTimes(1)
 })
+
+const steerRow = () => within(screen.getByText(en.keybinds.actions['composer.steer']).parentElement!)
+
+it('refuses to record an AltGr character and still records Ctrl+Alt+Enter', async () => {
+  mount({ settings: true })
+  fireEvent.click(steerRow().getByLabelText(en.keybinds.rebind))
+  const altGr = { ctrlKey: true, altKey: true, modifierAltGraph: true }
+  await press({ ...altGr, key: '€', code: 'KeyE' }, window.document.body)
+  expect([bindingsFor('composer.steer'), $capture.get()]).toEqual([[], 'composer.steer'])
+  expect(steerRow().getByRole('alert').textContent).toBe(en.keybinds.composerComboRefused)
+  await press({ ...MOD_ENTER, ...altGr }, window.document.body)
+  expect(bindingsFor('composer.steer')).toEqual(['mod+alt+enter'])
+  act(() => beginCapture('session.togglePin'))
+  await press({ ...altGr, key: '€', code: 'KeyE' }, window.document.body)
+  expect(bindingsFor('session.togglePin')).toEqual(['mod+alt+e'])
+})
+
+it('shows the hint of a shortcut on Ctrl+L, which wins over focusing the composer', async () => {
+  bind('steer', 'mod+l')
+  mount()
+  await type('a')
+  await press({ key: 'l', code: 'KeyL', ctrlKey: true })
+  expect(outcome()).toEqual(['steer:a'])
+  await type('?')
+  expect(screen.queryByText(en.keybinds.actions['composer.steer'])).not.toBeNull()
+  await type('b')
+  fireEvent.pointerMove(screen.getByLabelText(en.composer.steer), { pointerType: 'mouse' })
+  expect((await screen.findByRole('tooltip')).textContent).toContain('Ctrl+L')
+})
+
+it('keeps the hint of another action whose key a busy shortcut shares', async () => {
+  bind('steer', 'mod+b')
+  expect(reachableCombo('view.toggleSidebar')).toBe('mod+b')
+  act(() => setBinding('session.togglePin', ['mod+b']))
+  mount()
+  await press({ key: 'b', code: 'KeyB', ctrlKey: true }, window.document.body)
+  expect([reachableCombo('session.togglePin'), pin.mock.calls.length]).toEqual(['mod+b', 1])
+  expect(reachableCombo('view.toggleSidebar')).toBeUndefined()
+})
+
+it('on macOS refuses the Control forms of undo, redo and send queued, and runs what it records', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  vi.resetModules()
+
+  try {
+    const mac = await import('@/store/keybinds')
+    const { IS_MAC } = await import('@/lib/keybinds/combo')
+    const { useKeybinds: useMacKeybinds } = await import('@/app/hooks/use-keybinds')
+    const { KeybindSettings: MacSettings } = await import('@/app/settings/keybind-settings')
+    const { ChatBar: MacChatBar } = await import('./index')
+    const session = await import('@/store/session')
+    const busyInput = await import('@/store/busy-input-mode')
+    expect(IS_MAC).toBe(true)
+    session.$gatewayState.set('open')
+    busyInput.$busyInputConfig.set({
+      owner: busyInput.busyInputOwnerKey('', 'default'),
+      connection: session.$connection.get(),
+      mode: 'queue'
+    })
+    const show = (settings: boolean) =>
+      render(
+        <MemoryRouter>
+          <Harness
+            parts={{ ChatBar: MacChatBar, KeybindSettings: MacSettings, useKeybinds: useMacKeybinds }}
+            settings={settings}
+          />
+        </MemoryRouter>
+      )
+    const chord = (key: string, held: KeyboardEventInit = { ctrlKey: true }) => ({
+      key,
+      code: `Key${key.toUpperCase()}`,
+      ...held
+    })
+    const shift = { ctrlKey: true, shiftKey: true }
+    const chords = [
+      chord('z'),
+      chord('y'),
+      chord('Z', shift),
+      chord('K', shift),
+      chord('K', { metaKey: true, shiftKey: true }),
+      chord('z', { ctrlKey: true, metaKey: true }),
+      chord('u')
+    ]
+    const [recorded, ran]: string[][] = [[], []]
+
+    for (const init of chords) {
+      act(() => mac.clearBinding('composer.steer'))
+      show(true)
+      fireEvent.click(steerRow().getByLabelText(en.keybinds.rebind))
+      await press(init, window.document.body)
+      const [combo] = mac.bindingsFor('composer.steer')
+
+      if (!combo) {
+        expect(steerRow().getByRole('alert')).toBeTruthy()
+        act(() => mac.endCapture())
+      }
+
+      cleanup()
+
+      if (combo) {
+        recorded.push(combo)
+        onSteer.mockClear()
+        show(false)
+        await type('a')
+        await press(init)
+        ran.push(...onSteer.mock.calls.map(() => combo))
+        cleanup()
+      }
+    }
+
+    expect({ recorded, ran }).toEqual({ recorded: ['ctrl+u'], ran: ['ctrl+u'] })
+  } finally {
+    Reflect.deleteProperty(navigator, 'platform')
+    vi.resetModules()
+  }
+}, 30000)

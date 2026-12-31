@@ -35,9 +35,10 @@ function comboOf(event: globalThis.KeyboardEvent): string {
   return comboFromEvent({ altKey, code: 'Enter', ctrlKey, key, metaKey, shiftKey } as globalThis.KeyboardEvent) ?? ''
 }
 
-/** The combo Settings records for `id`: these shortcuts record the keys they answer to. */
+/** The combo Settings records for `id`: these shortcuts record the keys they answer to.
+ *  An AltGr character is handed on bare, so `captureStep` refuses it. */
 export const captureCombo = (id: string, event: globalThis.KeyboardEvent) =>
-  isComposerOwned(id) ? comboOf(event) : comboFromEvent(event)
+  isComposerOwned(id) ? (typesWithAltGr(event) ? event.key : comboOf(event)) : comboFromEvent(event)
 
 /** AltGr typing a character (or starting one with a dead key), which Windows reports as Ctrl+Alt.
  *  Where a real Ctrl+Alt chord arrives the same way, typing wins. macOS can report any Option press so. */

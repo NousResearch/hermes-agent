@@ -110,6 +110,23 @@ it("follows the user's own shortcuts, and runs the action they gave a browser ke
   stop?.()
 })
 
+it('ignores a message-box shortcut on the same key, in the page and in the address field', () => {
+  const page = mount()
+  const run = vi.fn((id: string) => !id.startsWith('composer.'))
+  const stop = registerBuiltinActionRunner(run)
+
+  setBinding('composer.steer', ['alt+left', 'mod+shift+r'])
+  sendKey(chord('ArrowLeft', 'ArrowLeft', { altKey: true, ctrlKey: false }))
+  expect(page.goBack).toHaveBeenCalledOnce()
+  expect(page.onAddressKey(chord('KeyR', 'R', { shiftKey: true }))).toBe(true)
+  expect(page.reload).toHaveBeenCalledOnce()
+
+  setBinding('view.toggleSidebar', ['mod+shift+r'])
+  sendKey(chord('KeyR', 'R', { shiftKey: true }))
+  expect(run).toHaveBeenCalledExactlyOnceWith('view.toggleSidebar')
+  stop?.()
+})
+
 it('starts no second print of a page whose dialog is still open', async () => {
   const page = mount()
 

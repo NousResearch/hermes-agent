@@ -1,4 +1,7 @@
+import { isRedoShortcut, isUndoShortcut } from '@/app/chat/composer/undo-history'
+
 import { KEYBIND_READONLY, keybindAction, keybindActionAvailable } from './actions'
+import { isSendQueuedShortcut } from './chords'
 import { actionAllowedInInput, canonicalizeCombo, IS_MAC } from './combo'
 
 // Keys the message box uses before it looks at these shortcuts: history, scrolling, cancel, and the
@@ -17,7 +20,12 @@ export function composerComboAllowed(combo: string): boolean {
   const primary = parts.includes('mod') || parts.includes('ctrl')
   const modified = primary || (parts.includes('alt') && (!IS_MAC || base === 'enter'))
 
-  return modified && !EDITOR_KEYS.has(base) && !EDITING_COMBOS.has(key)
+  const [mod, ctrl, altKey, shiftKey] = ['mod', 'ctrl', 'alt', 'shift'].map(part => parts.includes(part))
+  const press = { altKey, ctrlKey: IS_MAC ? ctrl : mod, key: base, metaKey: IS_MAC && mod, shiftKey }
+  // The editor's own rules for the chords it takes first, whichever of Cmd and Ctrl is held.
+  const taken = [isUndoShortcut, isRedoShortcut, isSendQueuedShortcut].some(owns => owns(press))
+
+  return modified && !taken && !EDITOR_KEYS.has(base) && !EDITING_COMBOS.has(key)
 }
 
 /** The action a focused message box gives `combo` to, in the dispatcher's order. */

@@ -31,6 +31,8 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
+from agent.compaction.conversation_compression import COMPACTION_STATUS
+
 _WINDOW, _THRESHOLD = 64_000, 48_000
 _ENGINE_SETTINGS = settings(
     max_examples=80, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
@@ -285,20 +287,35 @@ def test_a_quoted_prompt_size_the_prune_cannot_close_goes_straight_to_the_summar
 
 def test_the_prune_never_rewrites_history_under_another_compression_lock(tmp_path: Path, provider_factory: Any) -> None:
     """Another writer holds the session's compression lock when the provider rejects the request: the prune does
-    not run (the summary path's contention handling answers), no tool row is stubbed or archived, and the other
-    holder still has the lock."""
+    not run (the summary path's contention handling answers and the turn waits for that holder), so while the
+    other holder has the lock no tool row is stubbed or archived. Once the holder finishes, the turn recovers on
+    its own and completes."""
     provider, db, agent, history = _issue_geometry(tmp_path, provider_factory, "l")
+    held: dict[str, Any] = {}
+
+    def other_writer_finishes(_kind: str, message: str) -> None:
+        """The turn that lost the lock shows it is waiting (each compaction attempt also announces this status,
+        before it tries the lock): record what the store holds under the other lock, then let it go."""
+        if message != COMPACTION_STATUS or held or not agent._compression_skipped_due_to_lock:
+            return
+        held["holder"] = db.coordination.get_compression_lock_holder(session_id="l")
+        held["stored"] = {m["tool_call_id"]: m["content"] for m in _stored(db, "l") if m.get("role") == "tool"}
+        held["archives"] = _archives()
+        db.coordination.release_compression_lock(session_id="l", holder="other-writer")
+
+    agent.status_callback = other_writer_finishes
     try:
         assert db.coordination.try_acquire_compression_lock(session_id="l", holder="other-writer", ttl_seconds=300.0)
         archives = _archives()
-        agent.run_conversation("read every file and count the rows", conversation_history=history)
+        result = agent.run_conversation("read every file and count the rows", conversation_history=history)
         assert "overflow" in provider.events, provider.events
+        assert held.get("holder") == "other-writer", held  # the turn waited while the other writer held the lock
         rejected = provider.bodies[provider.statuses.index(400)]
         originals = {m["tool_call_id"]: m["content"] for m in rejected if m.get("role") == "tool"}
-        stored = {m["tool_call_id"]: m["content"] for m in _stored(db, "l") if m.get("role") == "tool"}
-        assert {k: stored.get(k) for k in originals} == originals
-        assert _archives() == archives
-        assert db.coordination.get_compression_lock_holder(session_id="l") == "other-writer"
+        assert {k: held["stored"].get(k) for k in originals} == originals
+        assert held["archives"] == archives
+        assert result.get("completed"), result.get("final_response")
+        assert db.coordination.get_compression_lock_holder(session_id="l") is None
     finally:
         agent.close()
         db.close()

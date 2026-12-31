@@ -35,6 +35,7 @@ import { migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import { frontNewTab, watchOpen } from '@/store/fronted-chat'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
@@ -864,6 +865,7 @@ export function useSessionActions({
       }
     ) => {
       const listed = options?.listed ?? true
+      const watch = watchOpen()
 
       try {
         // A tile anchored at a project path belongs to the profile the project
@@ -1004,7 +1006,7 @@ export function useSessionActions({
             : requestGateway('session.close', { session_id: created.session_id })
 
           await closeCreated.catch(() => undefined)
-          return void notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
+          return void notify({ askHermes: false, kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
         }
 
         markSessionCreatedThisRun(stored)
@@ -1027,12 +1029,7 @@ export function useSessionActions({
 
         void settlePendingProjectAfterCreate(pendingProject, stored)
 
-        // A tile lives in its OWN worktree, so it must not run the full
-        // foreground composer publish. A CENTER tile is the focused surface,
-        // though, and the Files pane still keys off the global `$currentCwd` —
-        // so the right rail kept showing the previous session's tree when a
-        // Project "+" created a session while the main chat was occupied
-        // (#76696). Split/side tiles deliberately stay isolated.
+        // A tile lives in its own worktree: no foreground composer publish.
         const tileOwner = runtimeOwner(capturedRoute, requestedProfile)
         const runtimeInfo = applyRuntimeInfo(created.info, backgroundRuntimeOptions(capturedRoute, requestedProfile))
         updateSessionState(
@@ -1044,12 +1041,15 @@ export function useSessionActions({
         openSessionTile(stored, dir, options?.anchor, options?.before, workspaceScope)
         patchSessionTile(stored, { runtimeId: created.session_id })
 
-        if (dir === 'center' && runtimeInfo?.cwd) {
-          setCurrentCwdTransient(runtimeInfo.cwd)
-          setWorkspaceCwdOwner(stored)
-        }
+        // A CENTER tile is the focused surface, and the Files pane keys off `$currentCwd` (#76696).
+        frontNewTab(watch, () => {
+          if (dir === 'center' && runtimeInfo?.cwd) {
+            setCurrentCwdTransient(runtimeInfo.cwd)
+            setWorkspaceCwdOwner(stored)
+          }
 
-        focusOpenSession(stored, workspaceScope)
+          focusOpenSession(stored, workspaceScope)
+        })
 
         if (listed) {
           broadcastSessionsChanged()
@@ -1057,7 +1057,7 @@ export function useSessionActions({
 
         return { runtimeId: created.session_id, storedSessionId: stored }
       } catch (error) {
-        notifyError(error, copy.createSessionFailed)
+        notifyError(error, copy.createSessionFailed, { askHermes: false })
       }
     },
     [copy, requestGateway, updateSessionState]

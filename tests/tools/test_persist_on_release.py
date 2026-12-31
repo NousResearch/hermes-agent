@@ -70,6 +70,7 @@ def test_agent_close_owned_loop_skips_persisted_sessions(registry, monkeypatch):
     must be skipped there too (#41225)."""
     from types import SimpleNamespace
 
+    from agent import client_lifecycle
     from agent.client_lifecycle import ClientLifecycleMixin
     import terminal_backends.process_registry as registry_module
 
@@ -83,9 +84,8 @@ def test_agent_close_owned_loop_skips_persisted_sessions(registry, monkeypatch):
     monkeypatch.setattr(registry_module, "process_registry", registry)
     # _close_task_resources also runs cleanup_vm/cleanup_browser/release_computer_use;
     # stub them so the loop under test is the only thing that runs.
-    import run_agent as ra
-    monkeypatch.setattr(ra, "cleanup_vm", lambda *a, **k: None)
-    monkeypatch.setattr(ra, "cleanup_browser", lambda *a, **k: None)
+    monkeypatch.setattr(client_lifecycle, "cleanup_vm", lambda *a, **k: None)
+    monkeypatch.setattr(client_lifecycle, "cleanup_browser", lambda *a, **k: None)
     import tools.computer_use.tool as cu
     monkeypatch.setattr(cu, "release_computer_use_session", lambda *a, **k: None)
 

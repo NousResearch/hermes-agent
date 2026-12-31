@@ -10,6 +10,8 @@ import time
 from contextlib import suppress
 from typing import Any, Optional
 
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
@@ -179,19 +181,23 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
 class ClientLifecycleMixin:
     def _close_task_resources(self, task_id: str) -> None:
         """Release task resources without treating a shared environment as process ownership."""
-        from run_agent import _quietly, cleanup_browser, cleanup_vm
+        from run_agent import _quietly
 
         def kill_processes() -> None:
+            from terminal_backends.process_owner import started_in_profile
             from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
-            owners = getattr(self, "_process_owner_task_ids", ())
+            owners, home = getattr(self, "_process_owner_task_ids", ()), getattr(self, "_process_owner_home", "")
             for process in process_registry.list_sessions():
                 if process["owner_task_id"] in owners and process["status"] == "running":
                     # An explicitly persisted job (terminal persist_on_release=true) survives
                     # agent close — session end, compression, error recovery (#41225). The
                     # user can still stop it on purpose via process_manage kill.
                     if process.get("persist_on_release"):
+                        continue
+                    # An API client names its session, so another profile can have the same task ID.
+                    if home and not started_in_profile(process_registry.get(process["session_id"]), home):
                         continue
                     process_registry.kill_process(
                         process["session_id"], source="agent_close", consume_output=True,

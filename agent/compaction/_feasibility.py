@@ -1,6 +1,6 @@
 """When the compression feasibility probe runs: after a main-runtime change, once a request first reaches
 the smallest summariser window, and again when a warm agent meets a compression route other than the one
-it probed. The probe itself is ``check_compression_model_feasibility`` in ``agent.compaction.conversation_compression``.
+it probed. The probe itself is ``check_compression_model_feasibility`` below.
 
 Kept in its own module, re-exported by ``agent.compaction.attempt``: a process updated in place may
 already hold its pre-update ``attempt`` in ``sys.modules``, without these names, so every caller imports
@@ -18,11 +18,6 @@ if TYPE_CHECKING:
     from agent.compaction.route_plan import RouteCompactionPlan
 
 logger = logging.getLogger("agent.compaction.conversation_compression")
-
-
-def _probe(agent: Any) -> None:
-    from agent.compaction.conversation_compression import check_compression_model_feasibility
-    check_compression_model_feasibility(agent)
 
 
 def _mark_checked(agent: Any, route: tuple) -> None:
@@ -98,7 +93,7 @@ def revalidate_compression_feasibility(agent: Any) -> None:
         return
     route = compression_route_identity()
     try:
-        _probe(agent)
+        check_compression_model_feasibility(agent)
     except Exception as exc:
         logger.debug("Compression feasibility re-check deferred to the next compaction: %s", exc, exc_info=True)
         return
@@ -124,7 +119,7 @@ def ensure_compression_feasibility_checked(agent: Any, estimated_tokens: int) ->
     if int(estimated_tokens or 0) < MINIMUM_CONTEXT_LENGTH:
         return
     try:
-        _probe(agent)
+        check_compression_model_feasibility(agent)
     except Exception as exc:
         logger.debug("Compression feasibility probe deferred to the first compaction: %s", exc, exc_info=True)
         return
@@ -141,7 +136,7 @@ def lazy_compression_feasibility_check(agent: Any) -> None:
         if probed is None or route == probed:
             return
         _drop_stale_ceiling(agent)
-    _probe(agent)
+    check_compression_model_feasibility(agent)
     _mark_checked(agent, route)
 
 

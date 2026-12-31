@@ -6,13 +6,14 @@ import {
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   type GatewayRequestId,
   type HelloHandshakeResult,
+  jsonRpcErrorReason,
   JsonRpcRequestChannel,
   type JsonRpcRequestChannelOptions,
   type JsonRpcTransport,
   type ServerRequestHandler,
   wireFrameText
 } from './json-rpc-channel.js'
-import type { UserDeviceDeclaration } from './user-device.js'
+import type { UserDeviceDescriptor } from './user-device.js'
 import { BROWSER_NATIVE_DIAL } from './websocket-url.js'
 
 export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
@@ -223,9 +224,18 @@ const backendKey = (url: string): string => {
   }
 }
 
+/** Replay refusal reasons that prove the canonical owner no longer has the session:
+ *  its runtime is gone (`not_found`), or the local receipt it restores from is
+ *  absent (`receipt_missing`, a purged session — terminal, unlike the retryable
+ *  `storage_unavailable`). A cursor retired for one of these is never re-asked. */
+const REPLAY_GONE_REASONS: Record<string, true> = { not_found: true, receipt_missing: true }
+
 /** The canonical owner's typed refusal for a session it no longer has. */
-const replaySessionGone = (error: unknown): boolean =>
-  (error as { data?: { reason?: unknown } } | null)?.data?.reason === 'not_found'
+const replaySessionGone = (error: unknown): boolean => {
+  const reason = jsonRpcErrorReason(error)
+
+  return typeof reason === 'string' && REPLAY_GONE_REASONS[reason] === true
+}
 
 export class JsonRpcGatewayClient {
   private socket: WebSocketLike | null = null
@@ -325,7 +335,7 @@ export class JsonRpcGatewayClient {
    * The user's own computer this client offers a backend on another machine
    * (`JsonRpcRequestChannelOptions.userDevice`); none by default. Only the Desktop's client offers one.
    */
-  protected userDevice(): UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null> {
+  protected userDevice(): UserDeviceDescriptor | null | Promise<UserDeviceDescriptor | null> {
     return null
   }
 
@@ -1077,10 +1087,11 @@ export class JsonRpcGatewayClient {
    */
   private applyReplayWindow(sid: string, window: ReplayFrame | undefined, generation: number): void {
     if (window?.error) {
-      // `not_found` is an answer, not a lost request: the session is gone (deleted, pruned), nothing
-      // will ever replay under that cursor, and keeping it re-asks on every reconnect for the
-      // client's whole lifetime. Any other refusal keeps the cursor — the next reconnect re-asks.
-      if (window.error === 'not_found') {
+      // A gone-session reason is an answer, not a lost request: the session is gone (deleted,
+      // pruned), nothing will ever replay under that cursor, and keeping it re-asks on every
+      // reconnect for the client's whole lifetime. Any other refusal, `storage_unavailable`
+      // included, keeps the cursor — the next reconnect re-asks.
+      if (typeof window.error === 'string' && REPLAY_GONE_REASONS[window.error] === true) {
         this.lastSeenSeq.delete(sid)
         this.replayEpochBySession.delete(sid)
       }

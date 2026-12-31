@@ -67,7 +67,7 @@ def test_refusal_after_merge_preserves_the_unanswered_user(tmp_path, monkeypatch
                 stream_callback=None, persist_user_message=None, restore_or_build_system_prompt=lambda *a, **k: None,
                 install_safe_stdio=lambda: None, sanitize_surrogates=lambda s: s,
                 summarize_user_message_for_log=lambda _m: "ask", set_session_context=lambda _sid: None,
-                set_current_write_origin=lambda _o: None, ra=lambda: SimpleNamespace(_set_interrupt=lambda *a, **k: None))
+                set_current_write_origin=lambda _o: None)
             repair_message_sequence(agent, ctx.messages)
             idx = turn_row_index(ctx.messages, agent._current_turn_message_uid)
             assert idx == 0 and "refused" in ctx.messages[idx]["content"]
@@ -446,8 +446,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                         stream_callback=None, persist_user_message=None, restore_or_build_system_prompt=lambda *a, **k: None,
                         install_safe_stdio=lambda: None, sanitize_surrogates=lambda s: s,
                         summarize_user_message_for_log=lambda _m: "ask", set_session_context=lambda _sid: None,
-                        set_current_write_origin=lambda _o: None,
-                        ra=lambda: SimpleNamespace(_set_interrupt=lambda *a, **k: None))
+                        set_current_write_origin=lambda _o: None)
                     msgs, idx = ctx.messages, ctx.current_turn_user_idx
 
                     def wire():

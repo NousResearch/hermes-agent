@@ -36,6 +36,7 @@ import { mergeVisibleReorder, orderRowsWithinGroups, reorderableRowIds } from '.
 import {
   EnteredProjectContent,
   ProjectOverviewRow,
+  type SessionOwnerKey,
   type SidebarProjectTree,
   type SidebarSessionGroup,
   SidebarWorkspaceGroup,
@@ -152,7 +153,11 @@ interface SidebarSessionsSectionProps {
   // The exclusion the previews were built with (pins, filter misses, removed
   // ids) plus how many of each project's `sessionCount` it hides — applied
   // again when a row hydrates its full lanes on "Show all".
-  projectOverviewHidden?: { isHidden: (session: SessionInfo) => boolean; counts: Record<string, number> }
+  projectOverviewHidden?: {
+    isHidden: (session: SessionInfo) => boolean
+    counts: Record<string, number>
+    ownerKey: SessionOwnerKey
+  }
   // True while the backend project tree is loading (overview skeleton).
   projectsLoading?: boolean
   onEnterProject?: (id: string) => void
@@ -543,6 +548,7 @@ export function SidebarSessionsSection({
         onEnter={onEnterProject}
         onNewSession={onNewSessionInWorkspace}
         onNewSessionSplit={onNewSessionSplit}
+        ownerKey={projectOverviewHidden?.ownerKey}
         // Keyed by project ID to match the producer: `overlayLivePreviews`
         // writes `out[node.id]` (workspace-groups.ts). A path key made Home
         // (path: null) and any id/path-divergent project fall back to stale

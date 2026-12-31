@@ -27,21 +27,28 @@ def defer_teardown_to_running_worker(
     """
     if future is None or future.done():
         return False
-    from cron.scheduler import _finalize_cron_session, _teardown_cron_agent
+    from cron.scheduler import _finalize_cron_session, _teardown_cron_agent, _get_hermes_home
+
+    # The Future callback does not inherit this context: capture the owning profile
+    # home NOW (registration time, scheduler thread) so the drain record lands in
+    # the owner's log even when the callback runs elsewhere (#125513).
+    drain_home = _get_hermes_home()
 
     def _finish(_future) -> None:
         try:
             if session_db:
                 _finalize_cron_session(session_db, agent, job_id, job_name, cron_session_id)
         finally:
-            _teardown_cron_agent(agent, job_id)
+            confirmed = _teardown_cron_agent(agent, job_id)
             # Deferred teardown just completed for the attempt that owned this
             # Future — including the timeout/interruption case where run_job
             # already terminalized the ledger row while run_conversation was
-            # still live. Emit the drain signal AFTER teardown so a deployer
-            # sees "drained" only once the worker is provably finished (#125513).
-            from cron.worker_drain import record_drain
-            record_drain(execution_id or cron_session_id, job_id=job_id)
+            # still live. Emit the drain signal AFTER teardown, and only when the
+            # teardown confirmed: an abandoned cleanup leaves completion unproven,
+            # so the attempt must keep reading "unknown" (#125513).
+            if confirmed:
+                from cron.worker_drain import record_drain
+                record_drain(execution_id or cron_session_id, job_id=job_id, home=drain_home)
 
     # Runs inline if the worker finished between done() and here — still exactly once.
     future.add_done_callback(_finish)

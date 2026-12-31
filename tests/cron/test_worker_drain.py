@@ -151,6 +151,127 @@ def test_run_job_holder_teardown_emits_only_from_deferred_site(tmp_path, monkeyp
         release.set()
 
 
+def test_detached_worker_teardown_timeout_keeps_drain_unknown(tmp_path, monkeypatch):
+    """A teardown that does not confirm (timeout/raise -> False) must NOT emit the
+    drain signal: the deploy gate keeps reading the attempt as unproven."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    future = Future()
+    with patch("cron.scheduler._finalize_cron_session"), \
+         patch("cron.scheduler._teardown_cron_agent", return_value=False) as teardown_agent:
+        assert defer_teardown_to_running_worker(
+            future, MagicMock(), MagicMock(), "drain-timeout-job", "drain timeout job",
+            "cron_drain-timeout-job_20260928", execution_id="exec-drain-timeout") is True
+
+        future.set_result({"final_response": "late"})
+
+        teardown_agent.assert_called_once()
+    assert worker_drain.drain_status("exec-drain-timeout")["status"] == "unknown"
+    assert worker_drain.drain_status("exec-drain-timeout")["drained"] is False
+
+
+def test_deferred_callback_records_under_the_owning_profile_home(tmp_path, monkeypatch):
+    """The Future callback does not inherit the scheduler's profile context: the drain
+    record must land in the home captured at registration time, not the one active
+    when the callback finally runs."""
+    import cron.scheduler as scheduler_mod
+
+    home_a = tmp_path / "a"
+    home_b = tmp_path / "b"
+    home_a.mkdir()
+    home_b.mkdir()
+    # Pin the module override to None so _get_hermes_home() resolves HERMES_HOME env
+    # at call time — exactly what the scheduler thread sees in production.
+    monkeypatch.setattr(scheduler_mod, "_hermes_home", None)
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    future = Future()
+    with patch("cron.scheduler._finalize_cron_session"), \
+         patch("cron.scheduler._teardown_cron_agent", return_value=True):
+        assert defer_teardown_to_running_worker(
+            future, MagicMock(), MagicMock(), "profile-job", "profile job",
+            "cron_profile-job_20260928", execution_id="exec-profile-home") is True
+
+        # Profile switched before the worker finished: the callback must still
+        # record under the OWNER's home (a), never the now-active one (b).
+        monkeypatch.setenv("HERMES_HOME", str(home_b))
+        future.set_result({"final_response": "late"})
+
+    assert _drain_log(home_a).exists()
+    rows = [json.loads(ln) for ln in _drain_log(home_a).read_text().splitlines()]
+    assert [r["execution_id"] for r in rows] == ["exec-profile-home"]
+    assert not _drain_log(home_b).exists()
+    # The owner's home is queryable explicitly; the ambient home stays unknown.
+    assert worker_drain.drain_status("exec-profile-home", home=home_a)["status"] == "drained"
+    assert worker_drain.drain_status("exec-profile-home", home=home_b)["status"] == "unknown"
+
+
+def test_prune_keeps_concurrent_appends(tmp_path, monkeypatch):
+    """Prune's rewrite must not drop the record appended in the same locked step."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(worker_drain, "_PRUNE_BEYOND", 5)
+    monkeypatch.setattr(worker_drain, "_PRUNE_KEEP", 2)
+
+    for i in range(5):
+        worker_drain.record_drain(f"exec-old-{i}", job_id="prune-job")
+    assert len(_drain_log(tmp_path).read_text().splitlines()) == 5  # at bound: no prune
+
+    worker_drain.record_drain("exec-new", job_id="prune-job")
+
+    text = _drain_log(tmp_path).read_text()
+    assert text.endswith("\n")
+    lines = text.splitlines()
+    assert len(lines) == worker_drain._PRUNE_KEEP
+    rows = [json.loads(ln) for ln in lines]  # every kept line is valid JSON
+    assert [r["execution_id"] for r in rows] == ["exec-old-4", "exec-new"]
+    assert worker_drain.drain_status("exec-new")["status"] == "drained"
+    assert worker_drain.drain_status("exec-old-0")["status"] == "unknown"  # pruned away
+
+
+def test_concurrent_record_drain_never_corrupts_log(tmp_path, monkeypatch):
+    """Two threads appending under the lock leave 40 distinct, parseable lines."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(worker_drain, "_PRUNE_BEYOND", 10 ** 6)
+    monkeypatch.setattr(worker_drain, "_PRUNE_KEEP", 10 ** 6)
+
+    barrier = threading.Barrier(2)
+
+    def _emit(prefix: str) -> None:
+        barrier.wait()
+        for i in range(20):
+            worker_drain.record_drain(f"{prefix}-{i}", job_id="race-job")
+
+    threads = [threading.Thread(target=_emit, args=(f"exec-t{t}",)) for t in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    text = _drain_log(tmp_path).read_text()
+    assert text.endswith("\n")
+    lines = text.splitlines()
+    assert len(lines) == 40
+    ids = {json.loads(ln)["execution_id"] for ln in lines}
+    assert len(ids) == 40
+
+
+def test_record_drain_if_confirmed_gate(tmp_path, monkeypatch):
+    """The deferred-site decision helper: record only for owned AND confirmed teardown."""
+    import cron.scheduler as scheduler_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    # Empty holder: this site owns nothing (live Future/gateway owns teardown).
+    scheduler_mod._record_drain_if_confirmed("exec-gate-1", "gate-job", [])
+    # Any teardown that did not confirm keeps the drain unproven.
+    scheduler_mod._record_drain_if_confirmed("exec-gate-1", "gate-job", [False])
+    assert worker_drain.drain_status("exec-gate-1")["status"] == "unknown"
+
+    # Owned and fully confirmed teardown emits exactly the attempt's record.
+    scheduler_mod._record_drain_if_confirmed("exec-gate-1", "gate-job", [True])
+    status = worker_drain.drain_status("exec-gate-1")
+    assert status["status"] == "drained"
+    assert status["job_id"] == "gate-job"
+
+
 def test_unknown_ids_and_missing_log_read_as_unknown(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     # No log file at all (fresh home / pre-signal install).

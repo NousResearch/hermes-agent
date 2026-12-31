@@ -2576,40 +2576,34 @@ def run_job(
         scope.exit()
         if _session_db and not _worker_teardown_deferred:
             _finalize_cron_session(_session_db, agent, job_id, job_name, _cron_session_id)
-        # Tear down the ephemeral agent or the gateway leaks fds per tick (EMFILE). With deferred
-        # teardown, hand the live agent back: delivery needs a live async client.
-        # Release subprocesses, terminal sandboxes, browser daemons, and the main OpenAI/httpx client held
-        # by this ephemeral cron agent. Without this, a gateway that ticks cron every N minutes leaks fds
-        # per job until it hits EMFILE (#10200 / "too many open files"). When the caller opted to defer
-        # teardown (passed a list), hand the live agent back instead of closing it here — delivery must run
-        # against a live async client, and the caller tears down afterwards (#58720).
+        # Tear down the ephemeral agent or the gateway leaks fds per tick (EMFILE #10200);
+        # with deferred teardown (holder list / live Future, #58720) hand the live agent
+        # back instead — delivery needs a live async client, and the real site tears down.
         if not _worker_teardown_deferred:
             if defer_agent_teardown is not None:
                 if agent is not None:
                     defer_agent_teardown.append(agent)
             else:
-                _teardown_cron_agent(agent, job_id)
-                # Inline teardown just completed for THIS attempt: emit the durable
-                # drain signal. The deferred paths emit from their own teardown
-                # sites (run_one_job's post-delivery teardown and the detached
-                # worker's Future callback) — emitting here on the holder path would
-                # report "drained" while the agent's clients are still live, and log
-                # a second record when the real site emits. Never emitted from the
-                # early-return gates above — those never opened state.db or built an
-                # agent.
-                from cron.worker_drain import record_drain
-                record_drain(execution_id or "", job_id=job_id)
+                # Inline teardown completed for THIS attempt: record only when the
+                # cleanup confirmed — deferred sites emit from their own teardown,
+                # and an abandoned cleanup leaves completion unproven (#125513).
+                if _teardown_cron_agent(agent, job_id):
+                    from cron.worker_drain import record_drain
+                    record_drain(execution_id or "", job_id=job_id)
 
 
 def _teardown_cron_agent(
     agent, job_id: str, *, timeout_seconds: Optional[float] = None
-) -> None:
+) -> bool:
     """Release an ephemeral cron agent's async resources within a hard bound (this runs outside the
     inactivity watchdog). Shared by ``run_job``'s finally and deferred post-delivery teardown.
 
     Split out of ``run_job``'s ``finally`` so a caller that defers teardown (to deliver first — #58720) can
     invoke the identical cleanup AFTER delivery. The timeout matters because this executes after
     ``run_conversation`` has returned, outside the agent inactivity watchdog.
+
+    Returns True only when the cleanup completed within the bound; False when it
+    timed out or raised — callers gate the drain signal (#125513) on that bool.
     """
     def _cleanup_agent() -> None:
         try:
@@ -2624,9 +2618,22 @@ def _teardown_cron_agent(
         except Exception as e:
             logger.debug("Job '%s': failed to reap stale auxiliary clients: %s", job_id, e)
 
-    _run_cron_cleanup_with_timeout(
+    return _run_cron_cleanup_with_timeout(
         _cleanup_agent, job_id=job_id, label="agent resource teardown",
         timeout_seconds=timeout_seconds)
+
+
+def _record_drain_if_confirmed(execution_id: str, job_id: str, teardown_results: list) -> None:
+    """Emit the drain signal only when this site owned teardown AND every cleanup confirmed.
+
+    An empty ``teardown_results`` means this site owns nothing (a live Future or the
+    gateway owns teardown) — that owner's own site records. Any False is an abandoned
+    or raised cleanup: completion stays unproven, so no record (#125513).
+    """
+    if not teardown_results or not all(teardown_results):
+        return
+    from cron.worker_drain import record_drain
+    record_drain(execution_id, job_id=job_id)
 
 
 def _run_with_fire_claim_heartbeat(job: dict, run) -> bool:
@@ -3243,14 +3250,12 @@ def _run_one_job_body(
             # propagating.
             # Tear down the deferred agent(s) now that save + delivery have run (or raised). Must happen on
             # every path so cron agents never leak their subprocesses/clients (#10200).
-            for _deferred_agent in _deferred_agents:
+            _results = [
                 _teardown_cron_agent(_deferred_agent, job["id"])
-            # Deferred teardown just completed for THIS attempt: emit the durable
-            # drain signal (#125513). Runs on the success, failure, claim-loss and
-            # every BaseException path below — exactly the external-deployer
-            # contract that a terminal ledger row alone could not prove.
-            from cron.worker_drain import record_drain
-            record_drain(execution_id, job_id=job["id"])
+                for _deferred_agent in _deferred_agents]
+            # Record only when this site owned teardown AND every cleanup confirmed; an
+            # empty holder means a deferred owner emits from its own site (#125513).
+            _record_drain_if_confirmed(execution_id, job["id"], _results)
 
         _run_kwargs = {
             "defer_agent_teardown": _deferred_agents,

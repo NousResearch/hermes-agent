@@ -33,13 +33,22 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows: no flock; best-effort without it.
+    fcntl = None
+
 _DRAIN_LOG_NAME = "worker-drains.jsonl"
 # Bounded tail: append-only, atomically rewritten when it outgrows _PRUNE_BEYOND.
 _PRUNE_BEYOND = 400
 _PRUNE_KEEP = 200
 
 
-def _drain_log_path() -> Path:
+def _drain_log_path(home: Optional[Path] = None) -> Path:
+    if home is not None:
+        # Explicit owner home (e.g. captured by the detached worker before its
+        # Future callback runs — the callback may not inherit the profile env).
+        return Path(home) / "cron" / _DRAIN_LOG_NAME
     # Resolved through cron.scheduler._get_hermes_home() at call time so
     # profile isolation and the test override both hold. Never call
     # get_hermes_home() directly here — that would freeze the shared default
@@ -48,17 +57,21 @@ def _drain_log_path() -> Path:
     return _get_hermes_home() / "cron" / _DRAIN_LOG_NAME
 
 
-def record_drain(execution_id: str, *, job_id: str = "") -> None:
+def record_drain(execution_id: str, *, job_id: str = "", home: Optional[Path] = None) -> None:
     """Append this attempt's drain record. Best-effort: never raises into a run.
 
     The record is the LAST durable event of an attempt: callers invoke it only
     after the attempt's session finalization and agent teardown have completed,
     so a polling deployer can treat its presence as "worker fully drained".
+
+    ``home`` pins the owning profile's home (optional): pass it when the call
+    runs from a context that no longer resolves the owner's env (the detached
+    worker's Future callback), so the record lands in the owner's log.
     """
     if not execution_id:
         return
     try:
-        path = _drain_log_path()
+        path = _drain_log_path(home)
         path.parent.mkdir(parents=True, exist_ok=True)
         row = {
             "execution_id": str(execution_id),
@@ -66,18 +79,29 @@ def record_drain(execution_id: str, *, job_id: str = "") -> None:
             "pid": os.getpid(),
             "drained_at": time.time(),
         }
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        _prune(path)
+        # Serialize append+prune across processes (sidecar flock): prune rewrites
+        # the file atomically, so an unlocked concurrent append could be dropped.
+        lock_fh = None
+        if fcntl is not None:
+            lock_fh = open(path.with_name(path.name + ".lock"), "a", encoding="utf-8")
+            fcntl.flock(lock_fh, fcntl.LOCK_EX)
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            _prune_locked(path)
+        finally:
+            if lock_fh is not None:
+                lock_fh.close()
     except Exception:
         import logging
         logging.getLogger(__name__).debug(
             "cron worker drain record failed for %s", execution_id, exc_info=True)
 
 
-def _prune(path: Path) -> None:
+def _prune_locked(path: Path) -> None:
+    """Bound the log tail. Caller holds the sidecar lock (or locking is unavailable)."""
     try:
         lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
         if len(lines) <= _PRUNE_BEYOND:
@@ -91,11 +115,11 @@ def _prune(path: Path) -> None:
         pass
 
 
-def _find_record(execution_id: str) -> Optional[Dict[str, Any]]:
+def _find_record(execution_id: str, *, home: Optional[Path] = None) -> Optional[Dict[str, Any]]:
     if not execution_id:
         return None
     try:
-        path = _drain_log_path()
+        path = _drain_log_path(home)
         if not path.exists():
             return None
         with open(path, "r", encoding="utf-8") as fh:
@@ -116,7 +140,7 @@ def _find_record(execution_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def drain_status(execution_id: str) -> Dict[str, Any]:
+def drain_status(execution_id: str, *, home: Optional[Path] = None) -> Dict[str, Any]:
     """Drain status dict for one attempt id.
 
     ``status`` is ``"drained"`` when a record exists, ``"unknown"`` otherwise
@@ -125,7 +149,7 @@ def drain_status(execution_id: str) -> Dict[str, Any]:
     state an external deployer must treat as not-safe-to-replace.
     """
     execution_id = str(execution_id or "")
-    record = _find_record(execution_id)
+    record = _find_record(execution_id, home=home)
     if record is None:
         return {"execution_id": execution_id, "status": "unknown", "drained": False}
     return {

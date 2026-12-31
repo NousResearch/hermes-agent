@@ -1,6 +1,8 @@
+import { getProfiles } from '@/api/profiles'
 import type { TranscriptOwner } from '@/components/assistant-ui/transcript-owner-context'
 import { getSession } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { mapPool } from '@/lib/pool'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { notify } from '@/store/notifications'
@@ -12,16 +14,16 @@ import { knownOwnerForSession } from '@/store/session-states'
 
 import { openSession, type OpenSessionWorkspaceScope } from './open-session'
 
-/** Longest wait for a machine to say whether it has the chat. */
+/** Longest wait for a machine to say which of its agents have the chat. */
 const ANSWER_TIMEOUT_MS = 8_000
+const ASKS_AT_ONCE = 4
 
-/** The chats of this id the app already lists, one route per machine and agent. A row without a machine is
- *  the primary's. */
-function listedOwners(sessionId: string, profile?: string): SessionOwnerRoute[] {
+/** The route the app already remembers for this chat on that machine and agent. */
+function rememberedRoute(sessionId: string, connectionId: string, agent: string): SessionOwnerRoute | undefined {
   const primary = $primaryGatewayRoute.get().connectionId
   const owner = knownOwnerForSession(sessionId)
-  const owners = new Map<string, SessionOwnerRoute>()
 
+  // A row without a machine is the primary's.
   const routes: SessionOwnerRoute[] = [
     ...(isSessionOwnerRoute(owner) ? [owner] : []),
     ...ownerLookupSessionRows()
@@ -29,36 +31,55 @@ function listedOwners(sessionId: string, profile?: string): SessionOwnerRoute[] 
       .map(row => ({ connectionId: row.connection_id?.trim() || primary || '', profile: row.profile?.trim() || 'default' }))
   ]
 
-  for (const route of routes) {
-    const agent = normalizeProfileKey(route.targetProfile || route.profile)
-    const key = JSON.stringify([route.connectionId, agent])
-
-    if (route.connectionId && !owners.has(key) && (!profile || agent === normalizeProfileKey(profile))) {
-      owners.set(key, route)
-    }
-  }
-
-  return [...owners.values()]
+  return routes.find(
+    route =>
+      route.connectionId === connectionId &&
+      normalizeProfileKey(route.targetProfile || route.profile) === normalizeProfileKey(agent)
+  )
 }
 
-/** Whether that agent has the chat; undefined without an answer. A machine without the agent has not. */
-function hasChat(sessionId: string, route: SessionOwnerRoute): Promise<boolean | undefined> {
+/** The answer, or undefined when there is none in time. */
+function inTime<T>(answer: Promise<T>): Promise<T | undefined> {
   return Promise.race([
-    getSession(sessionId, route).then(
-      () => true,
-      (error: unknown) =>
-        /\b404\b.*(session not found|profile '[^']*' does not exist)/is.test(String(error)) ? false : undefined
-    ),
+    answer.catch(() => undefined),
     new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), ANSWER_TIMEOUT_MS))
   ])
+}
+
+/** Whether that agent has the chat; undefined without an answer. A machine without the agent has not, and
+ *  neither has an agent that never had a chat. */
+function hasChat(sessionId: string, route: SessionOwnerRoute): Promise<boolean | undefined> {
+  return getSession(sessionId, route).then(
+    () => true,
+    (error: unknown) =>
+      /\b404\b.*(session not found|profile '[^']*' does not exist)|\b503\b.*session store is not initialized/is.test(
+        String(error)
+      )
+        ? false
+        : undefined
+  )
+}
+
+/** The agents of a machine that have the chat: the named one, or all it lists. Undefined when one of them
+ *  gives no answer. */
+async function holdersOn(
+  connectionId: string,
+  sessionId: string,
+  profile?: string
+): Promise<SessionOwnerRoute[] | undefined> {
+  const agents = profile ? [profile] : (await getProfiles({ connectionId })).profiles.map(agent => agent.name)
+  const routes = agents.map(agent => ({ connectionId, profile: agent }))
+  const answers = await mapPool(routes, ASKS_AT_ONCE, route => hasChat(sessionId, route))
+
+  return agents.length && !answers.includes(undefined) ? routes.filter((_, index) => answers[index]) : undefined
 }
 
 /**
  * Where an `@session:` link opens. The link names no machine, and two machines can hold the same id, so it opens
  * only when it is certain which chat is meant. `source` is the owner of the agent that wrote the link: its own
  * machine comes first. A link a person wrote has none: receiving it says nothing about where the chat is. Then
- * exactly one machine must have the chat, and every machine must have answered. Undefined leaves a single machine
- * to the normal resolution. Null: not certain, so nothing may open.
+ * every machine is asked now, in the same way, and exactly one chat must turn up; what the app remembers is no
+ * answer. Undefined leaves a single machine to the normal resolution. Null: not certain, so nothing may open.
  */
 export async function sessionRefScope(
   sessionId: string,
@@ -72,33 +93,23 @@ export async function sessionRefScope(
   }
 
   const open = (ownerRoute: SessionOwnerRoute): OpenSessionWorkspaceScope => ({ ownerRoute, workspaceMode: 'sessions' })
-  const listed = listedOwners(sessionId, profile)
 
   if (source) {
     const agent = profile || source.profile
 
-    const here = listed.find(
-      route =>
-        route.connectionId === source.connectionId &&
-        normalizeProfileKey(route.targetProfile || route.profile) === normalizeProfileKey(agent)
-    )
-
+    const here = rememberedRoute(sessionId, source.connectionId, agent)
     const route = here ?? { connectionId: source.connectionId, profile: agent }
-    const answer = here ? true : await hasChat(sessionId, route)
+    const answer = here ? true : await inTime(hasChat(sessionId, route))
 
     if (answer !== false) {
       return answer ? open(route) : null
     }
   }
 
-  const unlisted = machines
-    .filter(entry => entry.id !== source?.connectionId && !listed.some(route => route.connectionId === entry.id))
-    .map(entry => ({ connectionId: entry.id, profile: profile || 'default' }))
+  const found = await Promise.all(machines.map(entry => inTime(holdersOn(entry.id, sessionId, profile))))
+  const owners = found.flatMap(routes => routes ?? [])
 
-  const answers = await Promise.all(unlisted.map(route => hasChat(sessionId, route)))
-  const owners = [...listed, ...unlisted.filter((_, index) => answers[index])]
-
-  return owners.length === 1 && !answers.includes(undefined) ? open(owners[0]) : null
+  return owners.length === 1 && !found.includes(undefined) ? open(owners[0]) : null
 }
 
 /** Opens the chat a link names as a tab, or says that it could not. */

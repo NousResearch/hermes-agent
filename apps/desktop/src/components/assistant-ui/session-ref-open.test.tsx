@@ -59,7 +59,11 @@ describe('with two gateways connected', () => {
   const click = async (holding: string[]) => {
     $connectionsRegistry.set({ connections: [{ id: 'gw-a' }, { id: 'gw-b' }] } as DesktopConnectionsRegistry)
     desktopWindow.hermesDesktop = {
-      api: async ({ connectionId }: { connectionId: string }) => {
+      api: async ({ connectionId, path }: { connectionId: string; path: string }) => {
+        if (path === '/api/profiles') {
+          return { profiles: [{ name: 'default' }] }
+        }
+
         if (!holding.includes(connectionId)) {
           throw new Error('404: {"detail":"Session not found"}')
         }

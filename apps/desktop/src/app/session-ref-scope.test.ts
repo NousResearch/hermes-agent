@@ -11,19 +11,29 @@ import { sessionRefScope } from './session-ref-scope'
 
 const api = vi.fn()
 
-/** Which machines answer that they have the chat; `offline` ones fail without an answer, and only `gw-b` has an
- *  agent named `work`. */
+/** Which machines (`gw-b`) or agents (`gw-b/work`) answer that they have the chat; `offline` ones give no answer.
+ *  Only `gw-b` has more agents than `default`: `work`, and `unused`, which never had a chat. */
 function machinesHolding(holding: string[], offline: string[] = []) {
   api.mockImplementation(async ({ connectionId, path }: { connectionId: string; path: string }) => {
-    if (offline.includes(connectionId)) {
+    const agent = /profile=(\w+)/.exec(path)?.[1]
+
+    if (offline.includes(connectionId) || offline.includes(`${connectionId}/${agent}`)) {
       throw new Error('connect ECONNREFUSED')
     }
 
-    if (path.includes('profile=work') && connectionId !== 'gw-b') {
+    if (path === '/api/profiles') {
+      return { profiles: ['default', ...(connectionId === 'gw-b' ? ['work', 'unused'] : [])].map(name => ({ name })) }
+    }
+
+    if (agent === 'unused') {
+      throw new Error('503: {"detail":"Session store is not initialized. Start this profile\'s gateway to initialize it."}')
+    }
+
+    if (agent === 'work' && connectionId !== 'gw-b') {
       throw new Error('404: {"detail":"Profile \'work\' does not exist."}')
     }
 
-    if (!holding.includes(connectionId)) {
+    if (!holding.includes(`${connectionId}/${agent}`) && !(agent === 'default' && holding.includes(connectionId))) {
       throw new Error('404: {"detail":"Session not found"}')
     }
 
@@ -52,7 +62,7 @@ describe('sessionRefScope', () => {
   })
 
   it('opens an unlisted chat on the machine of the chat the link stands in', async () => {
-    machinesHolding(['gw-a', 'gw-b'])
+    machinesHolding(['gw-a', 'gw-b', 'gw-b/work'])
 
     expect(await target(on('gw-a'))).toEqual(on('gw-a'))
     expect(await target(on('gw-b'), 'work')).toEqual(on('gw-b', 'work'))
@@ -98,9 +108,35 @@ describe('sessionRefScope', () => {
     expect(await target(null)).toBeNull()
   })
 
+  it('asks a machine the app remembers the chat from like every other one', async () => {
+    // Deleted on the remembered machine since: the one that has it now is the only answer.
+    $sessions.set([listed('gw-a')])
+    machinesHolding(['gw-b'])
+    expect(await target(null)).toEqual(on('gw-b'))
+    expect(await target(null, 'default')).toEqual(on('gw-b'))
+
+    // Remembered, but it cannot say so now.
+    machinesHolding(['gw-a'], ['gw-a'])
+    expect(await target(null)).toBeNull()
+  })
+
+  it('asks every agent of every machine when the link names none', async () => {
+    machinesHolding(['gw-b/work'])
+    expect(await target(null)).toEqual(on('gw-b', 'work'))
+
+    // Only one of the two copies is listed.
+    $sessions.set([listed('gw-a')])
+    machinesHolding(['gw-a', 'gw-b/work'])
+    expect(await target(null)).toBeNull()
+
+    // One agent of a machine gives no answer.
+    machinesHolding(['gw-a'], ['gw-b/work'])
+    expect(await target(null)).toBeNull()
+  })
+
   it('takes a machine without the named agent as one that does not have the chat', async () => {
     $sessions.set([listed('gw-b', 'work')])
-    machinesHolding(['gw-b'])
+    machinesHolding(['gw-b/work'])
 
     expect(await target(on('gw-a'), 'work')).toEqual(on('gw-b', 'work'))
     expect(await target(null, 'work')).toEqual(on('gw-b', 'work'))

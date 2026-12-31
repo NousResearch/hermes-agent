@@ -760,6 +760,22 @@ def _provider_identity(name: str, user_providers: Optional[dict] = None,
     return pdef.id if pdef is not None else normalize_provider(name or "")
 
 
+def match_direct_alias(
+        key: str, current_provider: str, aliases: dict[str, DirectAlias], user_providers: Optional[dict] = None,
+        custom_providers: Optional[list] = None) -> Optional[tuple[str, DirectAlias]]:
+    """``(alias name, alias)`` a typed *key* stands for: an alias name, else the full model id of one."""
+    if key in aliases:
+        return key, aliases[key]
+    # Reverse lookup so full names ("kimi-k2.5") route through direct aliases instead of
+    # falling through to the catalog/OpenRouter. Several aliases may expose one model id on
+    # different providers: prefer the one served by current_provider, since insertion order is
+    # not a routing decision and the wrong alias hands back another provider's base_url.
+    matches = [(name, da) for name, da in aliases.items() if da.model.lower() == key]
+    current_id = _provider_identity(current_provider, user_providers, custom_providers) if matches else ""
+    return next((m for m in matches if _provider_identity(m[1].provider, user_providers, custom_providers) == current_id),
+                matches[0] if matches else None)
+
+
 def resolve_alias(raw_input: str, current_provider: str, user_providers: Optional[dict] = None,
                   custom_providers: Optional[list] = None) -> Optional[tuple[str, str, str]]:
     """Resolve a short alias against the current provider's catalog.
@@ -771,25 +787,9 @@ def resolve_alias(raw_input: str, current_provider: str, user_providers: Optiona
     key = raw_input.strip().lower()
 
     _ensure_direct_aliases()
-    direct = DIRECT_ALIASES.get(key)
+    direct = match_direct_alias(key, current_provider, DIRECT_ALIASES, user_providers, custom_providers)
     if direct is not None:
-        return (direct.provider, direct.model, key)
-
-    # Reverse lookup so full names ("kimi-k2.5") route through direct aliases instead of
-    # falling through to the catalog/OpenRouter. Several aliases may expose one model id on
-    # different providers: prefer the one served by current_provider, since insertion order is
-    # not a routing decision and the wrong alias hands back another provider's base_url.
-    reverse_fallback: Optional[tuple[str, str, str]] = None
-    current_id = _provider_identity(current_provider, user_providers, custom_providers)
-    for alias_name, da in DIRECT_ALIASES.items():
-        if da.model.lower() != key:
-            continue
-        if _provider_identity(da.provider, user_providers, custom_providers) == current_id:
-            return (da.provider, da.model, alias_name)
-        if reverse_fallback is None:
-            reverse_fallback = (da.provider, da.model, alias_name)
-    if reverse_fallback is not None:
-        return reverse_fallback
+        return (direct[1].provider, direct[1].model, direct[0])
 
     process_catalog, process_aliases = _external_process_catalog(current_provider)
     if process_catalog:

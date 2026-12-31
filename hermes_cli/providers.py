@@ -688,17 +688,18 @@ def moves_to_managed_local(current: str, target: str, user_providers: Optional[d
 
 def pick_moves_to_local(model: str, provider: str, current: str, config: dict[str, Any]) -> bool:
     """``moves_to_managed_local`` for a pick as it was made, before (or without) resolving it: a direct alias
-    stands for its own provider, ``reset`` for the configured one."""
+    (its name or its model id, matched as the switch does) stands for its own provider, ``reset`` for the configured one."""
     from hermes_cli.config import get_compatible_custom_providers
-    from hermes_cli.model_switch import MODEL_SWITCH_RESET_TOKEN, _load_direct_aliases
+    from hermes_cli.model_switch import MODEL_SWITCH_RESET_TOKEN, _load_direct_aliases, match_direct_alias
+    providers, custom_providers = config.get("providers"), get_compatible_custom_providers(config)
     name = model.strip().lower()
     if name == MODEL_SWITCH_RESET_TOKEN:
         block = config.get("model")
         provider = str(block.get("provider") or "") if isinstance(block, dict) else ""
     elif not provider:
-        alias = _load_direct_aliases(config).get(name)
-        provider = alias.provider if alias and not alias.base_url else ""
-    return moves_to_managed_local(current, provider, config.get("providers"), get_compatible_custom_providers(config))
+        match = match_direct_alias(name, current, _load_direct_aliases(config), providers, custom_providers)
+        provider = match[1].provider if match and not match[1].base_url else ""
+    return moves_to_managed_local(current, provider, providers, custom_providers)
 
 
 def managed_local_identity(provider: str, base_url: str, requested: Any = None) -> str:

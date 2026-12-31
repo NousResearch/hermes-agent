@@ -136,15 +136,17 @@ def test_local_picked_during_a_reply_with_its_server_off(gateway_chat, pick):
 
 
 @pytest.mark.platforms("linux")
-@pytest.mark.parametrize("server", ["off", "on"])
-def test_a_local_pick_that_needs_a_confirmation_holds_every_message(gateway_chat, server):
+@pytest.mark.parametrize("server, pick", [
+    ("off", {"model": SPARK, "provider": "llamacpp"}), ("on", {"model": SPARK, "provider": "llamacpp"}),
+    ("on", {"model": SPARK})], ids=["off", "on", "on, by the model id of the alias desk"])
+def test_a_local_pick_that_needs_a_confirmation_holds_every_message(gateway_chat, server, pick):
     """A chat above ``model.switch_context_confirm_tokens``: asked, unanswered (or declined, which sends nothing)."""
     servers, run = gateway_chat
     if server == "on":
         servers.start_local()
 
     async def drive(chat):
-        await chat.open(model=SPARK, provider="llamacpp")
+        await chat.open(**pick)
         await chat.finish_reply()
         await chat.turn("PRIVATE unanswered")
         # Announced once: each repeat after a stopped turn made Desktop reload the chat and drop the error card.

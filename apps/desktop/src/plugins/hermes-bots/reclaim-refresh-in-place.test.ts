@@ -46,6 +46,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     paneVisibility: vi.fn(() => ({ get: () => false, listen: () => () => undefined })),
     request: vi.fn(async () => ({})),
     state: {
+      connectionId: atom('local'),
       focusedStoredSessionId: { get: () => null, listen: () => () => undefined },
       gateway: { get: () => 'open', listen: () => () => undefined },
       profile: { get: () => 'default', listen: () => () => undefined }
@@ -126,17 +127,12 @@ const BOT: RosterRow = { connectionId: 'local', name: 'alpha' } as RosterRow
 function register() {
   listeners.length = 0
 
-  try {
-    plugin.register({
-      i18n: { register: () => () => undefined },
-      onDispose: () => undefined,
-      register: () => () => undefined,
-      storage: { get: async () => undefined, set: async () => undefined }
-    } as never)
-  } catch {
-    // Registration walks UI surfaces the stub does not model; the listener
-    // registered before any throw is what these tests drive.
-  }
+  plugin.register({
+    i18n: { register: () => () => undefined },
+    onDispose: () => undefined,
+    register: () => () => undefined,
+    storage: { get: async () => undefined, set: async () => undefined }
+  } as never)
 }
 
 const reclaim = (storedSessionId: string) => ({

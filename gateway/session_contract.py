@@ -11,6 +11,9 @@ CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 SUBSCRIPTION_REQUIRED = {'field': 'subscription', 'detail': 'resume required'}
 
 
+ExecutionState = Literal["idle", "running", "waiting", "unknown", "terminal"]
+
+
 @dataclass(frozen=True)
 class SessionActor:
     subject: str
@@ -32,7 +35,7 @@ class SessionHandle:
     authority_epoch: int
     revision: int
     execution_generation: int
-    execution_state: Literal["idle", "running", "waiting", "unknown", "terminal"]
+    execution_state: ExecutionState
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,7 @@ class Submission:
     ref: SessionRef
     payload: JsonObject
     intent: Literal["queue", "steer", "redirect"]
+    interrupt_admission_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,13 @@ class AdmissionReceipt:
     outcome: str | None
     authority_epoch: int
     execution_generation: int | None
+
+
+@dataclass(frozen=True)
+class DetachedHoldWindow:
+    first_detected_at: float
+    check_deadline_at: float
+    remaining_s: float
 
 
 @dataclass(frozen=True)
@@ -78,6 +89,7 @@ class PendingAdmission(AdmissionReceipt):
     automation: bool = False
     # ``hidden`` for model-facing text no client may show as a user bubble (``session_display``).
     display_kind: str | None = None
+    detached_hold: DetachedHoldWindow | None = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +103,8 @@ class SubscriptionSnapshot:
     prompts: tuple[JsonObject, ...]
     # The physical transcript a history-less attach read with the rest of its snapshot (``history=False``).
     transcript_target: str | None = None
+    # Epoch seconds the running turn was claimed; None while the session is idle.
+    turn_started_at: float | None = None
 
 
 class SessionAuthority(Protocol):
@@ -98,7 +112,8 @@ class SessionAuthority(Protocol):
     async def resolve(self, actor: SessionActor, ref: SessionRef) -> SessionHandle: ...
     async def attach(self, actor: SessionActor, ref: SessionRef, *, history: bool = True,
                      replay_from: tuple[str, int] | None = None) -> SubscriptionSnapshot: ...
-    async def detach(self, actor: SessionActor, subscription_id: str, *, end_reason: str | None = None) -> None: ...
+    async def detach(self, actor: SessionActor, subscription_id: str, *, end_reason: str | None = None,
+                     reset_to: str | None = None) -> None: ...
     async def submit(self, actor: SessionActor, request: Submission) -> AdmissionReceipt: ...
     async def receipt(self, actor: SessionActor, ref: SessionRef, admission_id: str) -> AdmissionReceipt: ...
     async def cancel_queued(self, actor: SessionActor, ref: SessionRef, admission_id: str) -> AdmissionReceipt: ...

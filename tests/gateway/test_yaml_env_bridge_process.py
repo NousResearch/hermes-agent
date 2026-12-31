@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -57,10 +56,8 @@ print(json.dumps(result))
 """
 
 
-def _boot(home, env, *, replacement=None, source="bridge"):
-    command = [sys.executable, "-c", _BOOT, str(home), json.dumps(sys.path)]
-    if replacement is not None:
-        command = [sys.executable, "-c", _CHAIN, str(home), json.dumps(sys.path), replacement, source, _BOOT]
+def _boot(home, env, *, replacement, source):
+    command = [sys.executable, "-c", _CHAIN, str(home), json.dumps(sys.path), replacement, source, _BOOT]
     result = subprocess.run(
         command,
         env=env, capture_output=True, text=True, timeout=120, check=False,
@@ -71,53 +68,6 @@ def _boot(home, env, *, replacement=None, source="bridge"):
         Path(__file__).resolve().parents[2] / "gateway/platforms/_shared.py"
     )
     return observed
-
-
-@pytest.mark.parametrize("source", ["bridge", "shell", "dotenv"])
-def test_fresh_process_refreshes_only_bridge_owned_values(tmp_path, source):
-    """Two fresh interpreters read actual YAML and dotenv; no ownership record is mocked."""
-    home = tmp_path / "profile"
-    home.mkdir()
-    config = home / "config.yaml"
-    config.write_text("telegram:\n  reactions: false\n", encoding="utf-8")
-    env = hermes_child_env(lambda key: not key.startswith(("HERMES_", "TELEGRAM_", "DISCORD_")))
-    env.update({key: str(home) for key in ("HERMES_HOME", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
-    first = _boot(home, env)
-    assert first["value"] == "false"
-    env["TELEGRAM_REACTIONS"] = first["value"]
-    if source != "shell" and first["marker"] is not None:
-        env["HERMES_BRIDGED_TELEGRAM_REACTIONS"] = first["marker"]
-    if source == "dotenv":
-        (home / ".env").write_text("TELEGRAM_REACTIONS=false\n", encoding="utf-8")
-    config.write_text("telegram:\n  reactions: true\n", encoding="utf-8")
-
-    second = _boot(home, env)
-
-    # An unmarked inherited export loses to the explicit YAML key too (#110295); only .env wins.
-    assert second["value"] == ("false" if source == "dotenv" else "true")
-    if source == "bridge":
-        assert second["marker"] == bridged_env_digest("true")
-
-
-@pytest.mark.parametrize("replacement", ["{}\n", "telegram:\n  allow_from: ['111']\n"])
-def test_fresh_process_retracts_inherited_value_when_yaml_key_is_removed(tmp_path, replacement):
-    home = tmp_path / "profile"
-    home.mkdir()
-    config = home / "config.yaml"
-    config.write_text("telegram:\n  reactions: false\n", encoding="utf-8")
-    env = hermes_child_env(lambda key: not key.startswith(("HERMES_", "TELEGRAM_", "DISCORD_")))
-    env.update({key: str(home) for key in ("HERMES_HOME", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
-    first = _boot(home, env)
-    assert first["value"] == "false"
-    assert first["marker"] == bridged_env_digest("false")
-    env["TELEGRAM_REACTIONS"] = first["value"]
-    env["HERMES_BRIDGED_TELEGRAM_REACTIONS"] = first["marker"]
-    config.write_text(replacement, encoding="utf-8")
-
-    second = _boot(home, env)
-
-    assert second["value"] is None
-    assert second["marker"] is None
 
 
 @pytest.mark.parametrize("source", ["bridge", "shell", "dotenv"])

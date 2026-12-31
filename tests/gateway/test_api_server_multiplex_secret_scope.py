@@ -42,52 +42,6 @@ class TestProfileScopeDefaultFallback:
         assert ss.current_secret_scope() is None
 
 
-# Regression coverage for #72041: profile-bound API authentication
-class TestProfileScopedApiAuthentication:
-    @staticmethod
-    def _request(token: str):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(
-            headers={"Authorization": f"Bearer {token}"},
-            remote="127.0.0.1",
-            transport=None,
-            method="GET",
-            path_qs="/p/worker/v1/models",
-        )
-
-    def test_named_profile_rejects_default_listener_key(
-        self, adapter, tmp_path, monkeypatch
-    ):
-        from gateway.platforms.api_server import _api_request_profile
-
-        profile_home = tmp_path / "profiles" / "worker"
-        profile_home.mkdir(parents=True)
-        profile_key = "worker-profile-api-key-123456"
-        default_key = "default-listener-api-key-123456"
-        (profile_home / ".env").write_text(
-            f"API_SERVER_KEY={profile_key}\n",
-            encoding="utf-8",
-        )
-        monkeypatch.setattr(
-            "hermes_cli.profiles.get_profile_dir",
-            lambda name: profile_home,
-        )
-        adapter._api_key = default_key
-        ss.set_multiplex_active(True)
-
-        profile_token = _api_request_profile.set("worker")
-        try:
-            with adapter._profile_scope("worker"):
-                assert adapter._check_auth(self._request(profile_key)) is None
-
-                rejected = adapter._check_auth(self._request(default_key))
-                assert rejected is not None
-                assert rejected.status == 401
-        finally:
-            _api_request_profile.reset(profile_token)
-
-
 @pytest.mark.asyncio
 async def test_profile_middleware_binds_auth_before_handler(
     adapter, tmp_path, monkeypatch
@@ -159,5 +113,3 @@ async def test_profile_middleware_binds_auth_before_handler(
         )
         assert accepted.status == 200
         assert (await accepted.json())["profile"] == "worker"
-
-

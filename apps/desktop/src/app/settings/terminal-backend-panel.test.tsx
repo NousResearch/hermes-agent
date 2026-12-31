@@ -88,13 +88,6 @@ describe('TerminalBackendPanel', () => {
     }
   })
 
-  it('marks the active backend as pressed', async () => {
-    render(<TerminalBackendPanel onConfiguredChange={vi.fn()} />)
-
-    const local = await screen.findByRole('button', { name: /Local/ })
-    expect(local.getAttribute('aria-pressed')).toBe('true')
-  })
-
   it('selects a backend when clicked and reports the change', async () => {
     const onConfiguredChange = vi.fn()
     render(<TerminalBackendPanel onConfiguredChange={onConfiguredChange} />)

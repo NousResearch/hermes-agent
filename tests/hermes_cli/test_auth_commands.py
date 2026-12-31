@@ -815,7 +815,7 @@ def test_auth_remove_reindexes_priorities(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     monkeypatch.setattr(
-        "agent.credential_pool._seed_from_singletons",
+        "agent.credential_pool.seeding._seed_from_singletons",
         lambda provider, entries: (False, set()),
     )
     _write_auth_store(
@@ -876,7 +876,7 @@ def test_auth_remove_digit_target_is_an_index_not_a_label(tmp_path, monkeypatch)
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     # Prevent pool auto-seeding from host env vars and file-backed sources
     monkeypatch.setattr(
-        "agent.credential_pool._seed_from_singletons",
+        "agent.credential_pool.seeding._seed_from_singletons",
         lambda provider, entries: (False, set()),
     )
     _write_auth_store(
@@ -1327,7 +1327,7 @@ def test_seed_from_singletons_respects_hermes_pkce_suppression(tmp_path, monkeyp
     })
     monkeypatch.setattr(aa, "read_claude_code_credentials", lambda: None)
 
-    from agent.credential_pool import _seed_from_singletons
+    from agent.credential_pool.seeding import _seed_from_singletons
     entries = []
     _changed, active = _seed_from_singletons("anthropic", entries)
     # hermes_pkce suppressed, claude_code returns None → nothing should be seeded

@@ -233,6 +233,8 @@ By default, the bot only responds in channels when `@mentioned`. You can change 
 | `MATTERMOST_REQUIRE_MENTION` | `true` | Set to `false` to respond to all messages in channels (DMs always work). |
 | `MATTERMOST_FREE_RESPONSE_CHANNELS` | _(none)_ | Comma-separated channel IDs where the bot responds without `@mention`, even when require_mention is true. |
 
+To route the Mattermost connection through a proxy, set `MATTERMOST_PROXY` (otherwise the standard `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` variables apply). `MATTERMOST_ALLOW_ALL_USERS=true` lets every Mattermost user talk to the bot without an allowlist.
+
 To find a channel ID in Mattermost: open the channel, click the channel name header, and look for the ID in the URL or channel details.
 
 When the bot is `@mentioned`, the mention is automatically stripped from the message before processing.

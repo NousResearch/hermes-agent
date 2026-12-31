@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hermes_cli.gateway_agent import GatewayAgent
+from hermes_cli.gateway_session_store import GatewaySessionStore
 
 
 @pytest.fixture
@@ -34,6 +35,18 @@ def test_exit_cleanup_does_not_finalize_a_gateway_session(mock_finalize, cli_mod
     cli_mod._active_agent_ref = _gateway_agent("gw-session")
     cli_mod._run_cleanup()
     mock_finalize.assert_not_called()
+
+
+@pytest.mark.parametrize("gateway_viewer", [True, False])
+@patch("hermes_cli.lifecycle.finalize_session", return_value=[])
+def test_quit_without_a_turn_finalizes_only_a_session_this_process_owns(mock_finalize, cli_mod, gateway_viewer):
+    """No turn, no agent: the CLI still fired the hook with no session id, on top of the gateway's real one."""
+    cli = cli_mod.HermesCLI()
+    cli.agent = cli_mod._active_agent_ref = None
+    cli._session_db = GatewaySessionStore(connection=MagicMock(final=False)) if gateway_viewer else None
+    with patch.object(cli_mod, "_CLEANUP_STEPS", ()), patch.object(cli, "_print_exit_summary"):
+        cli._tui_shutdown()
+    assert mock_finalize.call_count == (0 if gateway_viewer else 1)
 
 
 @patch("hermes_cli.lifecycle.invoke_hook")

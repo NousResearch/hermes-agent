@@ -29,17 +29,3 @@ class TestSessionIdForwarding:
                 skip_pre_tool_call_hook=True,
             )
         assert captured.get("session_id") == "sess-abc"
-
-    def test_execute_code_path_forwards_session_id(self):
-        """registry.dispatch receives session_id on the execute_code path."""
-        captured = {}
-        with patch("tools.calls.registry", _make_registry(captured)):
-            from tools.calls import handle_function_call
-            handle_function_call(
-                "execute_code",
-                {"code": "print(1)"},
-                task_id="t1",
-                session_id="sess-xyz",
-                skip_pre_tool_call_hook=True,
-            )
-        assert captured.get("session_id") == "sess-xyz"

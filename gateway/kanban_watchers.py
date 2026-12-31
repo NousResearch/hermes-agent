@@ -10,6 +10,7 @@ in ``kanban_watchers_common``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import time
 from pathlib import Path
@@ -30,6 +31,7 @@ from gateway.kanban_watchers_dispatcher import (
     _log_spawn_results,
     _resolve_dispatcher_settings,
 )
+from gateway.run_common import interruptible_sleep
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
@@ -50,12 +52,8 @@ class GatewayKanbanWatchersMixin:
         _release_singleton_lock(handle)
 
     async def _sleep_between_ticks(self, interval: float) -> None:
-        """Sleep *interval* (floored to 1s) in 1s slices so stop() never waits a full interval."""
-        interval = max(interval, 1.0)
-        slept = 0.0
-        while slept < interval and self._running:
-            await asyncio.sleep(min(1.0, interval - slept))
-            slept += 1.0
+        """Sleep *interval* (floored to 1s); stop() ends it at once."""
+        await interruptible_sleep(self, max(interval, 1.0))
 
     async def _kanban_notifier_watcher(self, interval: float = 5.0) -> None:
         """Poll ``kanban_notify_subs`` and deliver terminal events to users.
@@ -187,24 +185,27 @@ class GatewayKanbanWatchersMixin:
             return
 
         from urllib.parse import quote as _quote
+        from gateway.platforms.docker_media_paths import stage_docker_media
 
-        # Images ride one send_multiple_images call (batch uploads on Signal/Slack).
-        image_paths = [p for p in candidates if Path(p).suffix.lower() in _IMAGE_EXTS]
-        other_paths = [p for p in candidates if Path(p).suffix.lower() not in _IMAGE_EXTS]
-        if image_paths:
-            try:
-                batch = [(f"file://{_quote(p)}", "") for p in image_paths]
-                await adapter.send_multiple_images(chat_id=chat_id, images=batch, metadata=metadata)
-            except Exception as exc:
-                logger.warning("kanban notifier: image batch upload failed: %s", exc)
-        for path in other_paths:
-            try:
-                if Path(path).suffix.lower() in _VIDEO_EXTS:
-                    await adapter.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
-                else:
-                    await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
-            except Exception as exc:
-                logger.warning("kanban notifier: artifact upload (%s) failed: %s", path, exc)
+        async with contextlib.AsyncExitStack() as cleanup:
+            _, candidates = await stage_docker_media([], candidates, cleanup)
+            # Images ride one send_multiple_images call (batch uploads on Signal/Slack).
+            image_paths = [p for p in candidates if Path(p).suffix.lower() in _IMAGE_EXTS]
+            other_paths = [p for p in candidates if Path(p).suffix.lower() not in _IMAGE_EXTS]
+            if image_paths:
+                try:
+                    batch = [(f"file://{_quote(p)}", "") for p in image_paths]
+                    await adapter.send_multiple_images(chat_id=chat_id, images=batch, metadata=metadata)
+                except Exception as exc:
+                    logger.warning("kanban notifier: image batch upload failed: %s", exc)
+            for path in other_paths:
+                try:
+                    if Path(path).suffix.lower() in _VIDEO_EXTS:
+                        await adapter.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
+                    else:
+                        await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
+                except Exception as exc:
+                    logger.warning("kanban notifier: artifact upload (%s) failed: %s", path, exc)
 
     def _kanban_dispatcher_boot(self) -> Optional[tuple]:
         """Resolve config, kanban_db and the singleton lock; None when the dispatcher must not run.

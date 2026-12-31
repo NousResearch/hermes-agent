@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useEffect, useMemo } from 'react'
 
 import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
+import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { terminalMenuHandleFor } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openStarMapNodeMenuFor } from '@/app/starmap/context-menu-handle'
 import { DROPDOWN_KIT } from '@/components/ui/actions-menu'
@@ -27,8 +28,10 @@ import { hostHas } from '@/lib/host-capabilities'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { isRemoteGateway } from '@/lib/media'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
+import { noteUserOpen } from '@/lib/preview-touch'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { openUrlInNewBrowserTab } from '@/store/preview'
+import { setReplyTarget } from '@/store/reply-target'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
 import { ShellMenuItems } from './shell-menu-items'
@@ -46,6 +49,11 @@ import { type ContextMenuDomTarget, isWebUrl, resolveDomTarget } from './target'
  *  reaction bubble). Owned targets inside it — links, images, editables,
  *  selections — still get the app menu. */
 export const CONTEXT_MENU_SKIP_ATTR = 'data-context-menu-skip'
+
+function openInAppBrowser(url: string): void {
+  noteUserOpen(url)
+  openUrlInNewBrowserTab(url, hostPathLabel(url))
+}
 
 const LOOPBACK_HOST_RE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?)$/i
 
@@ -245,7 +253,7 @@ function domImageSection(
         icon="globe"
         key="image-open-app"
         label={copy.link.openInApp}
-        onSelect={() => openUrlInNewBrowserTab(target.imageUrl, hostPathLabel(target.imageUrl))}
+        onSelect={() => openInAppBrowser(target.imageUrl)}
       />
     ) : null,
     imageIsWeb ? (
@@ -295,6 +303,27 @@ function domSections(
   const linkIsWeb = isWebUrl(linkUrl)
   const openInApp = !hudForcesNativeLinks()
   const showResolvedCopy = linkIsWeb && isRemoteGateway() && isLoopbackUrl(linkUrl)
+
+  // Reply sits first for a message, Discord-style. Selection text was captured
+  // at right-click time by the resolver, so a quoted snippet is already clean.
+  if (target.reply) {
+    sections.push([
+      <Item
+        icon="reply"
+        key="message-reply"
+        label={t.assistant.thread.reply}
+        onSelect={() => {
+          const { composerTarget, reply, sessionKey } = target.reply!
+
+          closeContextMenu()
+          requestAnimationFrame(() => {
+            setReplyTarget(sessionKey, reply)
+            requestComposerFocus(composerTarget ?? 'active')
+          })
+        }}
+      />
+    ])
+  }
 
   // The edit verbs and spell-check actions act on the sender's FOCUSED
   // element in main. Focus cannot be restored while the menu is open: the
@@ -356,7 +385,7 @@ function domSections(
             icon="globe"
             key="link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
+            onSelect={() => openInAppBrowser(linkUrl)}
           />
         ) : null,
         <Item
@@ -512,7 +541,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
             icon="globe"
             key="guest-link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
+            onSelect={() => openInAppBrowser(linkUrl)}
           />
         ) : null,
         <Item

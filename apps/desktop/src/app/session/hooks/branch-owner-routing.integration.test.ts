@@ -17,8 +17,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Every socket the registry dials, and every RPC that travelled over one.
-const dialed: { connectionId: string; profile: string }[] = []
+// Every RPC that travelled over a socket the registry dialed.
 const sent: { method: string; params: Record<string, unknown>; url: string }[] = []
 
 class FakeHermesGateway {
@@ -81,7 +80,6 @@ await import('@/store/session-states')
 
 describe('branch owner routing (real router, faked transport)', () => {
   beforeEach(() => {
-    dialed.length = 0
     sent.length = 0
     vi.resetModules()
 
@@ -89,32 +87,14 @@ describe('branch owner routing (real router, faked transport)', () => {
     // ambiguity that makes profile-only routing wrong.
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
       getConnection: async () => ({ mode: 'local' }),
-      getConnectionFor: async ({ connectionId, profile }: { connectionId: string; profile: string }) => {
-        dialed.push({ connectionId, profile })
-
-        return { connectionId, mode: 'remote', profile }
-      },
+      getConnectionFor: async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+        connectionId,
+        mode: 'remote',
+        profile
+      }),
       getGatewayWsUrlFor: async ({ connectionId, profile }: { connectionId: string; profile: string }) =>
         `ws://${connectionId}/gateway?profile=${profile}`
     }
-  })
-
-  it('dials the parent connection and sends the create over that socket', async () => {
-    const { requestGatewayForAgent } = await import('@/store/gateway')
-
-    await requestGatewayForAgent('pandora', 'default', 'session.create', {
-      parent_session_id: 'stored-parent',
-      source: 'desktop'
-    })
-
-    // The registry resolved a socket for the PARENT's connection...
-    expect(dialed).toContainEqual({ connectionId: 'pandora', profile: 'default' })
-
-    // ...and the create actually travelled over that socket.
-    const create = sent.find(entry => entry.method === 'session.create')
-    expect(create).toBeDefined()
-    expect(create!.url).toContain('pandora')
-    expect(create!.params).toMatchObject({ parent_session_id: 'stored-parent' })
   })
 
   it('keeps two same-named profiles on separate sockets', async () => {

@@ -9,8 +9,6 @@ Run as ``python webapp_fallback_peer.py '<spec json>'`` with an isolated ``HERME
 - ``fail_after_mount``: the listener's startup fails once, after the dashboard mount is up, as when
   another process starts listening on the port first;
 - ``hold_port``: another socket already listens on the Webapp's port;
-- ``credential_unusable``: a file stands where the browser credential's folder belongs, so the
-  credential can be neither read nor written;
 - ``rival_listens_during_mount``: another socket bound the port with SO_REUSEADDR before the gateway
   and starts listening while the gateway mounts the dashboard (Linux only);
 - ``connect_during_mount``: a client connects to the Webapp's port while the dashboard mounts;
@@ -45,9 +43,10 @@ INDEX = "<!doctype html><html><body>WEBAPP_BUNDLE</body></html>"
 
 
 def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A port the child gateway binds later: picked below the ephemeral range (see ``listen_port``)."""
+    from tests.loopback_ports import listen_port
+
+    return listen_port()
 
 
 def run(tmp_path, spec) -> dict:
@@ -229,8 +228,7 @@ async def probe(spec):
 
     home = Path(os.environ["HERMES_HOME"])
     (home / "config.yaml").write_text(_config(spec), encoding="utf-8")
-    # A file where the folder belongs (``credential_unusable``) is the ``folder-is-a-file`` case.
-    _seed_credential(home, "folder-is-a-file" if spec.get("credential_unusable") else spec.get("credential"))
+    _seed_credential(home, spec.get("credential"))
     dist = home.parent / "dist-webapp"
     dist.mkdir(exist_ok=True)
     if spec.get("built", True):

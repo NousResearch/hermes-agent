@@ -46,7 +46,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('desktop fallback switch', () => {
+describe('desktop status lines kept in the transcript', () => {
   it('shows a model fallback switch in the transcript', () => {
     const notice =
       '⚠️ Model fallback: wan2.7-image-pro via alibaba-token-plan unavailable (bad request); using qwen3.8-max via alibaba-token-plan.'
@@ -56,6 +56,13 @@ describe('desktop fallback switch', () => {
     expect(handleStatusEvent(ctx)).toBe(true)
     expect(systemText(updateSessionState)).toContain('qwen3.8-max')
     expect(systemText(updateSessionState)).toMatch(/fallback/i)
+  })
+
+  it('keeps what a schedule card saved or left out in the transcript', () => {
+    const { ctx, updateSessionState } = statusContext('Saved: "Pay rent" · Left out: "Water plants"', 'schedule_outcome')
+
+    expect(handleStatusEvent(ctx)).toBe(true)
+    expect(systemText(updateSessionState)).toBe('Saved: "Pay rent" · Left out: "Water plants"')
   })
 
   it('does not turn unrelated lifecycle status into a transcript line', () => {

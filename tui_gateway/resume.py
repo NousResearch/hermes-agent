@@ -31,15 +31,29 @@ def child_history(persistence, target: str, *, repair: bool) -> list:
         target, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
 
 
+def resume_with_prefix(persistence, target: str) -> tuple[list, list, list]:
+    """Use a combined read when supported, otherwise fetch the prefix separately."""
+    messages = persistence.messages
+    read = getattr(messages, "read_resume_with_prefix", None)
+    resume = read(target) if read is not None else messages.read_resume_conversations(target)
+    prefix = getattr(resume, "ancestor_prefix", None)
+    if prefix is None:
+        prefix = persistence.lineage.ancestor_display_prefix(target)
+    return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
+            [m.as_openai_message() for m in prefix])
+
+
 def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list, list, list]:
-    """Retire abandoned queue rows, then restore the model/display projections and the ancestor display
-    prefix (model-fed history drops a dangling tool-call tail; display keeps it) as one retryable read."""
+    """Retire abandoned queue rows on ``persistence``, then restore the model/display projections and the ancestor
+    display prefix (model-fed history drops a dangling tool-call tail; display keeps it) as one retryable read. The
+    restore reads through ``open_long_read``, so a large transcript never queues on the store's writer mutex; it
+    sees the retirement, which commits before its reader opens."""
+    from persistence_assembly import open_long_read
+
     def read():
         persistence.sessions.retire_undrained_queue_rows(target)
-        if omit_messages:
-            return child_history(persistence, target, repair=True), [], []
-        history = persistence.messages.read_resume_conversations(target)
-        prefix = persistence.lineage.ancestor_display_prefix(target)
-        return ([m.as_openai_message() for m in history.model], [m.as_openai_message() for m in history.display],
-                [m.as_openai_message() for m in prefix])
+        with open_long_read(persistence) as reader:
+            if omit_messages:
+                return child_history(reader, target, repair=True), [], []
+            return resume_with_prefix(reader, target)
     return read_with_retry(read)

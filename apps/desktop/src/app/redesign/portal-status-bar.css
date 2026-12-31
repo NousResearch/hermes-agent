@@ -6,7 +6,7 @@
   position: fixed;
   z-index: var(--portal-layer-status-bar);
   inset-block-end: calc(var(--portal-workspace-inset-bottom) + var(--portal-status-bar-corner));
-  inset-inline-end: calc(var(--portal-workspace-inset-end) + var(--portal-status-bar-corner));
+  inset-inline-end: calc(var(--portal-workspace-inset-end) + var(--portal-page-scrollbar-gutter) + var(--portal-status-bar-corner));
   display: flex;
   max-width: calc(100vw - var(--global-nav-width) - 2 * var(--portal-workspace-inset-end));
   height: var(--portal-status-bar-height);
@@ -127,6 +127,13 @@
    brand ink so the waiting update still stands out among the primary-ink chips. */
 :root[data-shell='portal'] [data-slot='portal-status-bar-chip'] > .text-primary {
   color: var(--portal-text-brand);
+}
+
+/* Approvals off (commands run without asking) keeps the classic bar's signal: the warning ink on a tint
+   of it over the chip fill, the treatment Simple mode's "Approvals off" chip under the composer wears. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip'] > .approval-mode-off {
+  background: color-mix(in srgb, var(--portal-status-attention) 14%, var(--portal-status-chip-fill));
+  color: var(--portal-status-attention);
 }
 
 /* The workspace is the one chip that gives way when the window is narrow, wherever it was moved. */

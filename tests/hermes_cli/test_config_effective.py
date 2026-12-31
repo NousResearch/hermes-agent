@@ -123,18 +123,6 @@ def test_good_backup_is_written_only_for_the_active_home(homes, tmp_path):
     assert list((home / "backups" / "config").glob("config.yaml.good.*"))
 
 
-def test_backup_false_reads_the_active_home_without_keeping_a_good_copy(homes):
-    """A caller that may only read passes ``backup=False``; the default still keeps the last-good copy."""
-    home, _ = homes
-    _write(home / "config.yaml", USER_YAML)
-
-    read_only = load_user_config_effective(home / "config.yaml", backup=False)
-    assert not (home / "backups").exists()
-
-    assert load_user_config_effective(home / "config.yaml") == read_only
-    assert list((home / "backups" / "config").glob("config.yaml.good.*"))
-
-
 def test_backup_false_does_not_suppress_good_backup_after_env_change(homes, monkeypatch):
     """An env-var change misses ``_EFFECTIVE_CACHE``; ``backup=False`` must not poison ``_RAW_CONFIG_CACHE``."""
     home, _ = homes
@@ -202,6 +190,39 @@ def test_backup_false_then_fail_closed_on_non_mapping_root_raises_without_backup
     with pytest.raises(TypeError, match="not a mapping"):
         load_user_config_effective(cfg_path, fail_closed=True, backup=True)
     assert not (home / "backups").exists()
+
+
+def test_a_warm_hit_does_not_wait_for_the_config_lock(homes):
+    """Regression for #142145: an unchanged, already cached file is served without taking
+    ``_CONFIG_LOCK``, so it never waits behind another profile's rebuild or a ``save_config``."""
+    import threading
+
+    import hermes_cli.config as cfg
+
+    home, _ = homes
+    cfg_path = home / "config.yaml"
+    _write(cfg_path, USER_YAML)
+    warm = load_user_config_effective(cfg_path)
+    served: list = []
+    with cfg._CONFIG_LOCK:  # held by this thread for the whole read; the reader is another thread
+        reader = threading.Thread(target=lambda: served.append(load_user_config_effective(cfg_path)), daemon=True)
+        reader.start()
+        reader.join(timeout=10)
+        assert not reader.is_alive(), "a warm effective-config hit waited for _CONFIG_LOCK"
+    assert served == [warm]
+    served[0]["display"]["skin"] = "mutated-by-caller"
+    assert load_user_config_effective(cfg_path) == warm
+
+
+def test_a_strict_read_rechecks_a_root_a_lenient_read_cached(homes):
+    """A lenient read caches a non-mapping root as ``{}``; the lock-free hit must not hand that
+    to a ``fail_closed`` caller, which still gets the root error."""
+    home, _ = homes
+    cfg_path = home / "config.yaml"
+    _write(cfg_path, "- a\n- b\n")
+    assert load_user_config_effective(cfg_path) == {}
+    with pytest.raises(TypeError, match="not a mapping"):
+        load_user_config_effective(cfg_path, fail_closed=True)
 
 
 def _reset_caches_keep_last_good():

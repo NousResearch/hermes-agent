@@ -25,7 +25,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.session_persistence import SessionPersistenceMixin
-from agent.turn_context import _stamp_api_content_sidecar, compose_user_api_content
+from agent.memory_context import compose_user_api_content
+from agent.turn_context import _stamp_api_content_sidecar
 from persistence.conversation.messages import NewMessage
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation, transcript_rows
@@ -328,7 +329,7 @@ class TestMidTurnCompactionWireBackfill:
             api_msgs, _ = build_api_messages(
                 agent, [unaddressed], current_turn_user_idx=0,
                 ext_prefetch_cache="RECALLED", plugin_user_context="CTX",
-                moa_config=None, active_system_prompt="",
+                active_system_prompt="",
             )
             assert api_msgs[0]["content"] == bare
             assert "api_content" not in unaddressed
@@ -340,7 +341,7 @@ class TestMidTurnCompactionWireBackfill:
             api_msgs, _ = build_api_messages(
                 agent, [archived], current_turn_user_idx=0,
                 ext_prefetch_cache="RECALLED", plugin_user_context="CTX",
-                moa_config=None, active_system_prompt="",
+                active_system_prompt="",
             )
             assert api_msgs[0]["content"] == bare
             assert "api_content" not in archived
@@ -361,12 +362,12 @@ class TestMidTurnCompactionWireBackfill:
         first, _ = build_api_messages(
             agent, [msg], current_turn_user_idx=0,
             ext_prefetch_cache="", plugin_user_context="CTX",
-            moa_config=None, active_system_prompt="",
+            active_system_prompt="",
         )
         second, _ = build_api_messages(
             agent, [msg], current_turn_user_idx=0,
             ext_prefetch_cache="", plugin_user_context="CTX",
-            moa_config=None, active_system_prompt="",
+            active_system_prompt="",
         )
         assert first[0]["content"] == expected
         assert second[0]["content"] == expected
@@ -382,22 +383,7 @@ class TestMidTurnCompactionWireBackfill:
         out, _ = build_api_messages(
             worker_agent, [worker_msg], current_turn_user_idx=0,
             ext_prefetch_cache="", plugin_user_context="CTX",
-            moa_config=None, active_system_prompt="",
+            active_system_prompt="",
         )
         assert out[0]["content"] == expected
         worker_db.set_message_api_content.assert_called_once_with("s1", 12, "handoff", expected)
-
-    def test_moa_bypass_skips_backfill_and_composes_live(self):
-        from agent.turn_context import build_api_messages
-
-        db = MagicMock()
-        agent = self._send_agent(db=db, persistence=None)
-        msg = {"role": "user", "content": "handoff", "_db_persisted": True, "_row_id": 13}
-        out, _ = build_api_messages(
-            agent, [msg], current_turn_user_idx=0,
-            ext_prefetch_cache="", plugin_user_context="CTX",
-            moa_config={"aggregator": {"model": "m"}}, active_system_prompt="",
-        )
-        assert out[0]["content"] == "handoff\n\nCTX"
-        assert "api_content" not in msg
-        db.set_message_api_content.assert_not_called()

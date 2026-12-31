@@ -34,8 +34,14 @@ export const zhHantBoot = {
       gatewayConnectionLost: '與閘道的連線已中斷',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
+      machineUpdatingDetail: '更新完成後即可再次開啟其中的對話。Hermes 會自動重新連線。',
       gatewaySignInRequired: '需要閘道登入',
+      machineSignedOut: machine => `已從 ${machine} 登出`,
       ipcBridgeUnavailable: '桌面 IPC 橋接器不可用。'
+    },
+    causes: {
+      savedState: '此版本的 Hermes 無法讀取你儲存的部分工作，因此沒有啟動。'
     },
     failure: {
       title: 'Hermes 無法啟動',
@@ -49,6 +55,8 @@ export const zhHantBoot = {
       back: '返回',
       openLogs: '開啟記錄',
       repairHint: '修復會重新執行安裝程式，在新機器上可能需要幾分鐘。',
+      savedStateGuide: '開啟復原指南',
+      savedStateHint: '如果你最近換回了舊版 Hermes，請重新安裝較新的版本。否則，請依照指南還原更新前的對話。',
       remoteSignInHint: signInLabel =>
         `先登出已儲存的遠端瀏覽器工作階段，然後開啟${signInLabel}。使用本機閘道可切換至內建後端。`,
       signOutAndSignIn: '登出並重新登入',
@@ -79,6 +87,11 @@ export const zhHantBoot = {
   },
   remoteDisplayBanner: {
     message: reason => `軟體繪圖已啟用 — 偵測到遠端顯示（${reason}）。為防止畫面閃爍，已停用 GPU 加速。`
+  },
+  previewDraft: {
+    discardTitle: '捨棄未儲存的變更？',
+    discardBody: label => `${label} 有尚未儲存的變更。捨棄後無法復原。`,
+    discardConfirm: '捨棄變更'
   },
   butterbar: {
     goTo: (index, total) => `顯示第 ${index} 則通知，共 ${total} 則`,
@@ -246,6 +259,11 @@ export const zhHantBoot = {
     viewDocs: '檢視安裝文件',
     installTo: '將安裝至',
     retryAfterRun: '我已執行 -- 重試',
+    chooseCloudAgents: '選擇要連線的代理程式。將開啟您最先選取的代理程式。',
+    runLocally: '在本機執行 Hermes',
+    fullDesktopDownload: '開啟完整桌面應用程式的下載頁面。',
+    remoteAccessOff: '遠端代理程式預設無法存取這台電腦。',
+    changeCloudAccount: '使用其他帳號或團隊',
     setupChoiceTitle: '設定 Hermes Desktop',
     setupChoiceDesc: '將此應用程式連線到您已執行的 Hermes 閘道，或在這台電腦上本機安裝 Hermes。',
     connectExistingTitle: '連線到現有 Hermes',
@@ -356,6 +374,7 @@ export const zhHantBoot = {
     pasteAuthCode: '貼上授權碼或回呼 URL',
     reopenAuthPage: '重新開啟授權頁面',
     waitingAuthorize: '等待您授權...',
+    runOnMachine: machine => `請在 ${machine} 上執行，而不是在這台電腦上。`,
     externalPending: provider => `${provider} 透過自己的 CLI 登入。請在終端機執行此指令，然後回來選擇「我已登入」：`,
     qwenOAuthDiscontinued:
       'Qwen OAuth 登入已停用。請在終端機執行此指令，選擇使用 API 金鑰的 Qwen 提供者，然後回來選擇「我已登入」：',
@@ -364,6 +383,8 @@ export const zhHantBoot = {
     reopenVerification: '重新開啟驗證頁面',
     copy: '複製',
     defaultModel: '預設模型',
+    defaultReadyDesc: '你現在可以變更預設模型，也可以隨時從輸入列修改。',
+    defaultUnchangedDesc: '你的預設模型未被變更。新模型已在模型選擇器中就緒。',
     freeTier: '免費層',
     pro: 'Pro',
     free: '免費',
@@ -373,12 +394,39 @@ export const zhHantBoot = {
     docs: provider => `${provider} 文件`,
     setupSlowTitle: '設定花費的時間比平常久。',
     setupSlowBody: 'Hermes 仍在背景中啟動。',
-    continueWithoutSetup: '略過設定並繼續'
+    continueWithoutSetup: '略過設定並繼續',
+    cliSignIn: {
+      intro: '瀏覽器會開啟登入頁面。在那裡確認後，其餘的交給 Hermes。',
+      runYourself: '習慣使用終端機？自己執行指令',
+      starting: '正在開啟登入頁面…',
+      opened: '登入頁面已在瀏覽器中開啟。在那裡確認後會自動完成。如果頁面顯示的是代碼，請貼到下面。',
+      startButton: '開啟登入頁面',
+      rowSubtitle: '在瀏覽器中登入',
+      codeLabel: '登入頁面上的代碼',
+      codePlaceholder: '貼上代碼',
+      reopen: '重新開啟登入頁面',
+      waiting: '正在等待你在瀏覽器中完成…',
+      accountAddedTitle: '已新增帳戶',
+      signedInAgainTitle: '已登入',
+      accountAdded: provider => `已新增另一個 ${provider} 帳號。某個帳號達到方案上限時，Hermes 會切換到下一個。`,
+      signedInAgain: provider => `${provider} 帳號已重新登入。`,
+      accountsTitle: '帳號',
+      accountsIntro: 'Hermes 一次使用一個帳號，達到方案上限時切換到下一個。',
+      addAccount: provider => `新增另一個 ${provider} 帳號`,
+      stateActive: '使用中',
+      stateReady: '就緒',
+      stateSignedOut: '已登出',
+      stateRateLimited: time => `已達方案上限 · ${time} 恢復`,
+      signInAgain: '重新登入',
+      remove: label => `移除 ${label}`,
+      removeDetail: 'Hermes 將停止使用此帳戶，並刪除它在這台電腦上的登入資訊。帳戶本身不受影響。'
+    }
   }
 } satisfies Pick<
   TranslationOverrides,
   | 'boot'
   | 'remoteDisplayBanner'
+  | 'previewDraft'
   | 'butterbar'
   | 'promptNotices'
   | 'keepAwakeOffer'

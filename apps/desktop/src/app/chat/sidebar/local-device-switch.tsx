@@ -2,6 +2,7 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { $firstRunRemoteSetupOpen } from '@/components/shell-modal-hosts'
 import { useI18n } from '@/i18n'
+import { hostHas } from '@/lib/host-capabilities'
 import { localBootstrapNeeded } from '@/lib/local-backend-probe'
 import { confirm } from '@/store/confirm'
 import { notifyError } from '@/store/notifications'
@@ -24,7 +25,8 @@ export function useLocalDeviceSwitch() {
   // from the sidebar's connection/profile pickers, which unmount at the narrow
   // breakpoint; a dialog owned here would vanish mid-resize.
   const request = async (target: LocalDeviceTarget): Promise<boolean> => {
-    if (target.connectionId !== LOCAL_CONNECTION_ID) {
+    // A Webapp tab's `local` is the gateway serving it, not an install on this computer.
+    if (target.connectionId !== LOCAL_CONNECTION_ID || hostHas('servingOriginConnection')) {
       return true
     }
 

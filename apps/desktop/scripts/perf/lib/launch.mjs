@@ -394,6 +394,9 @@ export async function startIsolatedInstance({
     electronShortcutPreexisted = ELECTRON_SHORTCUT === null || existsSync(ELECTRON_SHORTCUT)
     const spawnAt = Date.now()
     const args = ['.', `--user-data-dir=${userData}`, `--remote-debugging-port=${port}`, ...ANTI_THROTTLE_FLAGS]
+    if (process.platform === 'linux' && (env.ELECTRON_DISABLE_SANDBOX === '1' || env.CI === 'true')) {
+      args.push('--no-sandbox')
+    }
     const electron = spawn(electronBin, selectLaunchArgs(args, env), {
       cwd: DESKTOP_DIR,
       stdio: ['ignore', 'inherit', 'inherit'],

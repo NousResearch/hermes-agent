@@ -13,6 +13,7 @@ import threading
 from datetime import datetime
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.fallback_config import get_fallback_chain
+from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from pathlib import Path
 from rich.console import Console
 from session_rules.session_ids import new_session_id
@@ -160,6 +161,12 @@ class CLIInitMixin:
         from hermes_cli.cli_modern_layout import busy_input_mode_from_config, layout_from_config, set_active
         self._modern_layout = layout_from_config(display)  # display.cli_layout: modern | classic
         set_active(self._modern_layout)
+        # display.answer_wrap: "word" wraps prose rows to the terminal width (reads better in a
+        # terminal that cuts at the last cell) at the cost of hard newlines in copied text. Never
+        # for piped output: a redirected transcript keeps its original rows.
+        import sys as _sys
+        from hermes_cli.cli_modern_layout import answer_wrap_from_config
+        self._answer_wrap_word = answer_wrap_from_config(display) and _sys.stdout.isatty()
         # busy_input_mode: "interrupt" (redirect the run) | "queue" (next turn) | "steer" (inject mid-run).
         _bim = busy_input_mode_from_config(display)
         self.busy_input_mode = _bim if _bim in ("queue", "steer") else "interrupt"
@@ -226,6 +233,11 @@ class CLIInitMixin:
         self._explicit_model_override = bool(model)
         self.model = model or _config_model or ""
         _cfg_provider = _model_config.get("provider") or os.getenv("HERMES_INFERENCE_PROVIDER")
+        # The pin is config-side only: a stale HERMES_INFERENCE_PROVIDER is ambient and must
+        # not turn into an "explicit pin" — resolve_requested_provider puts config before that
+        # env var for exactly the same reason.
+        _config_pin = (_model_config.get("provider")
+                       if isinstance(_model_config.get("provider"), str) else "")
         _startup_provider_override = _startup_base_url_override = _startup_api_key_override = ""
         if self.model:
             from hermes_cli.model_switch import resolve_startup_model_route
@@ -234,14 +246,19 @@ class CLIInitMixin:
                 self.model,
                 explicit_provider=provider or "",
                 current_provider=(provider or _nested_provider or _cfg_provider or ""),
+                # Only a config-sourced model carries its provider as a pin; an explicit -m
+                # keeps the prefix as a deliberate provider switch. See #125578.
+                pinned_provider=("" if model else str(_nested_provider or _config_pin or "")),
                 user_providers=CLI_CONFIG.get("providers"),
                 custom_providers=CLI_CONFIG.get("custom_providers"),
             )
             if _startup_route is not None:
                 self.model = _startup_route.model
-                _startup_provider_override = _startup_route.provider
-                _startup_base_url_override = _startup_route.base_url
-                _startup_api_key_override = _startup_route.api_key
+                # A typed URL without --provider takes the model only: a model name never sends its provider's key there.
+                if not base_url or provider or base_url == _startup_route.base_url:
+                    _startup_provider_override = _startup_route.provider
+                    _startup_base_url_override = _startup_route.base_url
+                    _startup_api_key_override = _startup_route.api_key
         # ``moa:<preset>`` selects the MoA virtual provider before provider resolution so the
         # real provider never sees the unknown model; the prefix wins over --provider.
         # A ``moa:<preset>`` model string selects the MoA virtual provider in one shot (parity with
@@ -268,11 +285,22 @@ class CLIInitMixin:
             {"model": self.model, "provider": _startup_provider_override or None}
             if _startup_base_url_override and not (model or provider or base_url) else None)
 
+        try:
+            base_url_host_matches(base_url or "", "openrouter.ai")
+        except ValueError:  # an unclosed ``[``; never repeat the URL, it can hold a token
+            raise ValueError("--base-url must be an http(s) URL") from None
+        _typed_mark = _typed_provider = None
+        if base_url and not (provider or _startup_provider_override):
+            from gateway.session_local_route import typed_url_route
+            _typed_mark, _typed_provider = typed_url_route(
+                {"base_url": base_url, "model": self.model, **({"api_key": api_key} if api_key else {})}, CLI_CONFIG)
         # Resolved lazily at use-time via _ensure_runtime_credentials().
         self.requested_provider = (
-            _moa_provider_override or provider or _startup_provider_override or _nested_provider
-            or _cfg_provider or "auto"
+            _moa_provider_override or provider or _startup_provider_override or _typed_provider
+            or _nested_provider or _cfg_provider or "auto"
         )
+        # The gateway decides for the chat; this process's own lookups must not find a key for that URL either.
+        self._keyless_url = base_url if _typed_mark == "keyless" else None
         # Only a provider the command line chose is gateway launch policy: the config default is the
         # gateway's to resolve, and a resume compares launch policy against the session's frozen route.
         self._explicit_provider = _moa_provider_override or provider or _startup_provider_override or None
@@ -307,12 +335,18 @@ class CLIInitMixin:
         # Key matches the resolved base_url; re-resolved by _ensure_runtime_credentials().
         # This seed can reach /model before the first turn, so openrouter.ai never gets a real OpenAI key here.
         _keys = [os.getenv("OPENROUTER_API_KEY"), os.getenv("OPENAI_API_KEY")]
-        if not (self.base_url and base_url_host_matches(self.base_url, "openrouter.ai")):
+        if not self.base_url:
             _keys = _keys[::-1]
+        elif not base_url_host_matches(self.base_url, "openrouter.ai"):
+            # Any other endpoint gets OPENAI_API_KEY only where the runtime resolver sends it, and
+            # never OPENROUTER_API_KEY: a custom host must not receive another vendor's key.
+            from hermes_cli.runtime_provider import openai_env_key_authoritative_for
+            _openai_ok = openai_env_key_authoritative_for(self.base_url, os.getenv("OPENAI_BASE_URL", ""))
+            _keys = [_keys[1] if _openai_ok else None, None]
         else:
             from hermes_cli.auth import looks_like_openrouter_key
             _keys[1] = _keys[1] if looks_like_openrouter_key(_keys[1]) else None
-        self.api_key = api_key or _keys[0] or _keys[1]
+        self.api_key = api_key or (NO_KEY_PLACEHOLDER if self._keyless_url else _keys[0] or _keys[1])
 
     def _init_turn_limits(self, max_turns, run_budget):
         """max_turns: CLI arg > config > env var > default; run budget: CLI flag > config."""
@@ -531,6 +565,7 @@ class CLIInitMixin:
         """Per-run mutable UI state; must exist before any chat() call since -q never goes through run()."""
         from cli import CLI_CONFIG, _status_bar_visible_from_display_config
         self._pending_input = queue.Queue()
+        # The agent thread's end-of-turn wake puts a None here: consumers must skip falsy items.
         self._interrupt_queue = queue.Queue()
         self._agent_running = self._should_exit = False
         self._detach_on_exit = False  # Ctrl+D mid-turn: leave the gateway turn running (LC-6b)
@@ -563,7 +598,7 @@ class CLIInitMixin:
         self._pending_agent_seed = None  # one-shot seed from a slash handler
         self._secret_deadline = 0
         self._tool_start_time: float = 0.0
-        self._pending_tool_info: dict = {}  # function_name -> [(preview, args)] for stacked scrollback
+        self._pending_tool_info: dict = {}  # function_name -> [(tool_call_id, args)] for stacked scrollback
         self._spinner_text = self._command_status = ""
         self._last_scrollback_tool: str = ""  # "new" mode dedup
         self._command_running = self._command_blocks_input = False
@@ -609,6 +644,7 @@ class CLIInitMixin:
         self._voice_barge_capture = threading.Event()  # barge monitor is capturing the interruption
         self._voice_last_tts_text = ""  # echo guard
         self._voice_barge_phase = None  # "generation" | "playback"
+        self._init_voice_realtime_state()  # ty: ignore[missing-attribute]
 
         self._status_bar_visible = _status_bar_visible_from_display_config(CLI_CONFIG.get("display"))
         self._battery_visible = bool(CLI_CONFIG["display"].get("battery", False))

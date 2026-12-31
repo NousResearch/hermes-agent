@@ -46,7 +46,6 @@ _GATEWAY_POLICY_KEYS = ("GATEWAY_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS")
 # Prefixes a messaging adapter shares with a NON-channel capability. Their credentials belong to the
 # channel only while the source runs that adapter; the adapter's policy keys are channel-only always.
 _SHARED_WITH_TOOLS: dict[str, tuple[str, ...]] = {
-    "sms": ("TWILIO_",),           # telephony skill reads TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN
     "email": ("EMAIL_",),          # mail-sending skills read EMAIL_ADDRESS / EMAIL_PASSWORD / EMAIL_SMTP_*
 }
 _POLICY_MARKERS = ("_ALLOWED_USERS", "_ALLOW_ALL_USERS", "_ALLOWED_CHATS", "_HOME_CHANNEL", "_HOME_ADDRESS")
@@ -263,16 +262,16 @@ def credential_env_keys() -> dict[str, str]:
 def _env_values(env_path: Path, wanted: Optional[dict[str, str]] = None) -> dict[str, str]:
     """Non-blank resolved assignments in ``env_path`` (restricted to ``wanted`` keys when given).
 
-    Uses ``hermes_cli.env_loader.resolve_profile_dotenv`` (single-file, satellite-safe lookup,
+    Uses ``hermes_cli.env_loader.resolve_home_dotenv`` without the managed layer (satellite-safe lookup,
     ``home_runs_elsewhere`` respected) so ``KEY=${OTHER}`` expands identically for launch and
     routed profiles without leaking launch ``os.environ`` secrets into another profile.
     """
     values: dict[str, str] = {}
     if not env_path.is_file():
         return values
-    from hermes_cli.env_loader import resolve_profile_dotenv
+    from hermes_cli.env_loader import resolve_home_dotenv  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
     with contextlib.suppress(Exception):
-        resolved = resolve_profile_dotenv(env_path.parent, include_managed=False)
+        resolved = resolve_home_dotenv(env_path.parent, include_managed=False)
         for key, value in resolved.items():
             if (wanted is None or key in wanted) and value and value.strip():
                 values[key] = value.strip()

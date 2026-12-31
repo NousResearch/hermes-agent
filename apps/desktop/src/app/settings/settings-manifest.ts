@@ -13,6 +13,7 @@ import { TRANSLUCENCY_SUPPORTED } from '@/store/translucency'
 import { appearanceAdvancedCopy, type AppearanceAdvancedCopy } from './appearance-advanced-copy'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
 import type { AppearanceSubpageId } from './appearance-subpages'
+import { appearanceThemeCopy } from './appearance-theme-copy'
 import { nativeHostOnly } from './other-subpages'
 import type { SettingsView } from './types'
 
@@ -254,6 +255,56 @@ export const SETTINGS_MANIFEST = {
       ['file browser', 'files', 'file tree', 'explorer', 'right sidebar', 'panel', 'startup'],
       'fileBrowser'
     ),
+    edgeHoverReveal: {
+      subpage: 'window-layout',
+      keywords: [
+        'edge',
+        'hover',
+        'reveal',
+        'sidebar',
+        'sidebars',
+        'hidden',
+        'pane',
+        'panes',
+        'overlay',
+        'files',
+        'file browser',
+        'mouse',
+        'pointer'
+      ],
+      copy: t => ({
+        label: t.settings.appearance.edgeHoverRevealTitle,
+        description: t.settings.appearance.edgeHoverRevealDesc
+      })
+    },
+    composerAutopredict: appearanceSetting(
+      'chat-display',
+      [
+        'autopredict',
+        'auto predict',
+        'autocomplete',
+        'auto complete',
+        'autosuggest',
+        'auto suggest',
+        'ghost',
+        'ghost text',
+        'predict',
+        'prediction',
+        'suggest',
+        'suggestion',
+        'suggestions',
+        'history',
+        'prompt history',
+        'composer',
+        'inline',
+        'typeahead',
+        'prompt',
+        'next message',
+        'tab',
+        'right arrow'
+      ],
+      'composerAutopredict'
+    ),
     composerPopout: appearanceSetting(
       'window-layout',
       ['composer', 'floating', 'drag', 'popout', 'pop out', 'dock', 'lock', 'peel', 'input'],
@@ -324,6 +375,16 @@ export const SETTINGS_MANIFEST = {
       available: portal => portal,
       copy: (_t, _portal, locale) => advancedRowCopy('readingWidth', locale)
     },
+    sidebarStyle: {
+      subpage: 'general',
+      keywords: ['sidebar', 'view', 'default', 'compact', 'extra compact', 'dense', 'agents', 'cramped', 'layout'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => {
+        const theme = appearanceThemeCopy(locale)
+
+        return { label: theme.sidebarView, description: theme.sidebarViews.cards[1] }
+      }
+    },
     artwork: {
       subpage: 'general',
       keywords: ['artwork', 'art', 'background', 'wallpaper', 'canvas', 'visual', 'paint'],
@@ -359,6 +420,15 @@ export const SETTINGS_MANIFEST = {
       keywords: ['devtools', 'developer tools', 'f12', 'inspector', 'debug'],
       available: () => NATIVE_CONTROL_OFFERED.disableF12($portalShell.get()),
       copy: t => ({ label: t.settings.config.disableF12Title, description: t.settings.config.disableF12Desc })
+    },
+    alwaysExternalLinks: {
+      subpage: 'desktop',
+      keywords: ['link', 'links', 'open', 'browser', 'default browser', 'system browser', 'in-app browser', 'web'],
+      available: () => NATIVE_CONTROL_OFFERED.alwaysExternalLinks($portalShell.get()),
+      copy: t => ({
+        label: t.settings.config.alwaysExternalLinksTitle,
+        description: t.settings.config.alwaysExternalLinksDesc
+      })
     },
     quickEntry: {
       subpage: 'desktop',
@@ -437,6 +507,14 @@ export const SETTINGS_MANIFEST = {
       copy: t => ({
         label: t.settings.notifications.completionSoundTitle,
         description: t.settings.notifications.completionSoundDesc
+      })
+    },
+    completionSoundVolume: {
+      subpage: 'sounds',
+      keywords: ['volume', 'loudness', 'quiet', 'sound', 'audio', 'chime', 'notification'],
+      copy: t => ({
+        label: t.settings.notifications.completionSoundVolumeTitle,
+        description: t.settings.notifications.completionSoundVolumeDesc
       })
     }
   },

@@ -7,6 +7,8 @@ DNS-rebinding Host check and gate decision. ``hermes_cli.web_server`` and
 ``hermes_cli.web_server_chat`` re-export these names, so ``web_server.<name>`` keeps working.
 """
 
+import hmac
+import ipaddress
 import os
 import re
 import urllib.parse
@@ -48,6 +50,47 @@ class DashboardAuthRefusal(SystemExit):
         from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
 
         return 1 if self.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+
+def is_provisioned_session_token(candidate: str, state=None) -> bool:
+    """True when *candidate* matches a provisioned ``HERMES_DASHBOARD_SESSION_TOKEN`` preserved on
+    *state* alongside the Webapp's rotatable browser credential."""
+    if not candidate or state is None:
+        return False
+    provisioned = getattr(state, "provisioned_session_token", None)
+    return bool(provisioned) and hmac.compare_digest(candidate.encode(), provisioned.encode())
+
+
+def matches_loopback_session_token(candidate: str, session_token: str, state=None) -> bool:
+    """True when *candidate* matches *session_token* or a provisioned ``HERMES_DASHBOARD_SESSION_TOKEN``
+    preserved on *state* alongside the Webapp's rotatable browser credential."""
+    if not candidate:
+        return False
+    if session_token and hmac.compare_digest(candidate.encode(), session_token.encode()):
+        return True
+    return is_provisioned_session_token(candidate, state)
+
+
+def loopback_browser_token(request, session_token: str, header_name: str) -> Optional[str]:
+    """Return the browser credential *request* presented on the loopback gate, or None when it
+    authenticated with the provisioned ``HERMES_DASHBOARD_SESSION_TOKEN`` (or carried no token).
+
+    Matches ``web_server._has_valid_session_token`` header precedence (dedicated session header
+    before ``Authorization: Bearer``). A presented token that matches neither current credential
+    (such as a stale browser token racing ``browser_credential.rotate()``) is still returned so
+    generation binding fails closed on sign-out."""
+    state = request.app.state
+    session_header = request.headers.get(header_name, "")
+    auth = request.headers.get("authorization", "")
+    bearer = auth[7:] if auth.startswith("Bearer ") else ""
+    for candidate in (session_header, bearer):
+        if not candidate:
+            continue
+        if is_provisioned_session_token(candidate, state):
+            return None
+        if session_token and hmac.compare_digest(candidate.encode(), session_token.encode()):
+            return candidate
+    return session_header or bearer or None
 
 
 def _dashboard_public_hosts() -> frozenset[str]:
@@ -132,6 +175,48 @@ def _is_accepted_host(
     if bound_lc in _LOOPBACK_HOST_VALUES or (loopback_companion and host_only in _LOOPBACK_HOST_VALUES):
         return host_only in _LOOPBACK_HOST_VALUES
     return host_only == bound_lc
+
+
+#: Headers a reverse proxy, tunnel or CDN adds when it relays a request. The repo's trusted-proxy
+#: normalisation (uvicorn ``proxy_headers`` with ``dashboard.trusted_proxies``) reads the
+#: X-Forwarded-For/Proto pair; the rest are the other common relay markers (RFC 7239, nginx,
+#: Cloudflare, Akamai). Any one of them means the request did not come straight from a local client.
+_RELAY_HEADERS = frozenset({
+    "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
+    "x-forwarded-server", "x-forwarded-prefix", "x-real-ip", "cf-connecting-ip", "cf-ray",
+    "true-client-ip", "via"})
+
+
+def _is_loopback_peer_host(host: str) -> bool:
+    if host in _LOOPBACK_HOSTS:
+        return True
+    # A dual-stack :: listener reports IPv4 peers as IPv4-mapped IPv6 addresses.
+    try:
+        mapped = ipaddress.IPv6Address(host).ipv4_mapped
+    except ValueError:
+        return False
+    return mapped is not None and str(mapped) in _LOOPBACK_HOSTS
+
+
+def is_direct_loopback_request(conn) -> bool:
+    """True when *conn* (a Starlette request or WebSocket) reached this listener directly from a
+    client on this machine: a loopback socket peer (the gateway's saved raw peer when there is one),
+    a loopback Host, and no relay header (``_RELAY_HEADERS``, in any letter case).
+
+    This proves a direct local connection, not where the caller started. A same-machine tunnel that
+    keeps the public Host fails the Host check; one that rewrites Host to ``localhost`` but adds
+    forwarding headers fails the relay check; a LAN peer naming ``localhost`` fails the peer check.
+    A local relay that rewrites Host and adds no forwarding header is indistinguishable from a local
+    client and still passes: plain TCP forwarding (``ssh -L``, ``socat``) adds none to begin with,
+    and a proxy can be set to strip them. Gate only values that are safe to leak that way."""
+    # A saved but unknown socket peer must not inherit a proxy-rewritten client.
+    peer = (conn.scope["hermes.gateway_socket_peer"] if "hermes.gateway_socket_peer" in conn.scope
+            else conn.scope.get("client"))
+    headers = conn.headers
+    hosts = headers.getlist("host")
+    return (bool(peer) and _is_loopback_peer_host(peer[0])
+            and len(hosts) == 1 and _host_header_hostname(hosts[0]) in _LOOPBACK_HOST_VALUES
+            and not any(name.lower() in _RELAY_HEADERS for name in headers.keys()))
 
 
 def should_require_auth(host: str, allow_public: bool = False) -> bool:

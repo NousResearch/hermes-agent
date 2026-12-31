@@ -95,7 +95,8 @@ test('Webapp shows and selects configured Local models in Portal and Classic whi
     await expect(page.getByRole('button', { name: 'Local models' })).toHaveCount(0)
     await expect(page.getByText('Set up for me')).toHaveCount(0)
 
-    // 4. Classic shell (`?shell=classic`) model switcher also shows and selects the Local model.
+    // 4. Classic shell (`?shell=classic`) opens on the model picked in Portal: the pick is sticky
+    // per browser and agent, so a reload keeps it instead of returning to the Settings default.
     await page.goto(`${origin}/?shell=classic#/`)
     await expect(composer(page)).toBeVisible({ timeout: 120_000 })
     await expect.poll(() => page.evaluate(() => window.document.documentElement.dataset.shell ?? 'classic')).toBe(
@@ -104,7 +105,7 @@ test('Webapp shows and selects configured Local models in Portal and Classic whi
 
     const classicPill = page.locator('[data-tour="model-pill"]')
 
-    await expect(classicPill).toContainText('Mock Model', { timeout: 30_000 })
+    await expect(classicPill).toContainText(STAGED_MENU_LABEL, { timeout: 30_000 })
     await classicPill.click()
 
     const classicMenu = page.locator('[data-slot="model-catalog-menu"]')
@@ -116,6 +117,15 @@ test('Webapp shows and selects configured Local models in Portal and Classic whi
     const classicLocalRow = classicMenu.getByRole('menuitem').filter({ hasText: STAGED_MENU_LABEL }).first()
 
     await expect(classicLocalRow).toBeVisible()
+    // The catalog has loaded, so a boot-time reseed would have repainted the pill by now.
+    await expect(classicPill).toContainText(STAGED_MENU_LABEL)
+
+    // Its model switcher works both ways: away from the Local model, then back to it.
+    await classicMenu.getByRole('menuitem').filter({ hasText: 'Mock Model' }).first().click()
+    await expect(classicPill).toContainText('Mock Model', { timeout: 15_000 })
+    await expect(classicMenu).toBeHidden()
+    await classicPill.click()
+    await expect(classicLocalRow).toBeVisible({ timeout: 15_000 })
     await classicLocalRow.click()
     await expect(classicPill).toContainText(STAGED_MENU_LABEL, { timeout: 15_000 })
 

@@ -42,6 +42,40 @@ def test_on_demand_host_start_respects_the_crash_window(tmp_path, monkeypatch):
         host.shutdown()
 
 
+@pytest.mark.platforms("posix")
+def test_demand_replacement_before_close_reloads_the_hosted_tool(tmp_path, monkeypatch):
+    from queue import Queue
+
+    from tools.registry import registry
+
+    _home_with_plugins(tmp_path, monkeypatch, {"hostprobe": PROBE_PLUGIN})
+    manager = PluginManager()
+    host = manager._plugin_host()
+    closed = Queue()
+    # Deliver the reader's notification only after the replacement has answered hello.
+    with monkeypatch.context() as delayed:
+        delayed.setattr(host, "_on_channel_close", lambda *args: closed.put(args))
+        manager.discover_and_load()
+    try:
+        assert "plugin host" in registry.dispatch("hostprobe_crash", {}, scope=manager.scope_key)
+        notice = closed.get(timeout=5)
+        host.ensure_started()
+        replacement = host.pid
+        host._on_channel_close(*notice)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            result = registry.dispatch("hostprobe_pid", {}, scope=manager.scope_key)
+            if '"pid"' in result:
+                break
+            time.sleep(0.1)
+        assert '"pid"' in result, result
+        assert json.loads(result)["pid"] == replacement
+        assert len(host._deaths) == 1
+    finally:
+        manager.unload()
+        host.shutdown()
+
+
 def test_post_api_hook_survives_non_record_model_dumps(tmp_path, monkeypatch):
     from pydantic import BaseModel, RootModel
 

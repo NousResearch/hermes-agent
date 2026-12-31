@@ -237,7 +237,7 @@ class PluginHost:
                 return self._channel
             # A demand load can beat the reader thread to noticing a dead host.
             if self._channel is not None and not self._stopping:
-                self._record_failure(self._generation)
+                self._handle_exit(self._generation)
             if self._over_budget():
                 raise PluginHostUnavailable("plugin host restart limit reached; retry after the crash window")
             self._stopping = False
@@ -304,7 +304,14 @@ class PluginHost:
         with self._lock:
             if self._stopping or generation != self._generation:
                 return  # a deliberate shutdown, or a late close from a host already replaced
-            self._record_failure(generation)
+            self._handle_exit(generation)
+
+    def _handle_exit(self, generation: int) -> None:
+        # Under _lock, the first observer owns the reload as well as the count.
+        # A demand start may replace the process before its reader reports EOF.
+        if generation <= self._last_failure:
+            return
+        self._record_failure(generation)
         culprit = self._loading
         keys = [k for k in self._contexts.copy() if k != culprit and k in self._manager._plugins]
         logger.warning("Plugin host for %s exited (%s)%s", self._home, self._exit_reason(),

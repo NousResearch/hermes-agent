@@ -129,6 +129,11 @@ def _entry_view(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_delegate_board(args: dict, parent_agent: Any = None) -> str:
+    if parent_agent is None:
+        # Production dispatch (tools/calls.py -> registry) forwards only the ids, never the
+        # agent: the tool executor binds the child it is dispatching for, and the batch id it
+        # was stamped with at build time is the only thing that admits the call.
+        parent_agent = board.bound_child()
     batch_id = _batch_id(parent_agent)
     if not batch_id:
         return tool_error(

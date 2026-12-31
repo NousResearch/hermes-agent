@@ -1497,3 +1497,26 @@ def test_four_parallel_bridged_creates_share_one_card_and_an_unticked_job_never_
         terminal_tool.set_approval_callback(None)
     assert len(cards) == 1 and sorted(cards[0]) == sorted(names) and len(cards[0]) == 4, cards
     assert saved == sorted([cards[0][0], cards[0][2]]), saved
+
+
+def test_a_delegate_childs_board_call_survives_the_real_executor_path(agent, tmp_path, monkeypatch):
+    """The executor binds the child around dispatch, so a real delegate_board call reaches the
+    batch board without the registry forwarding a parent object."""
+    import json as _json
+    from agent import delegation_board as board
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    agent._delegation_board_id = "dlg-executor-0001"
+    agent._delegation_board_home = str(tmp_path)
+    agent._subagent_id = "sa-0-exec1111"
+    tc = _mock_tool_call(
+        name="delegate_board",
+        arguments=_json.dumps({"action": "post", "text": "posted from the executor path", "kind": "finding"}),
+        call_id="db-1",
+    )
+    messages = []
+    agent._execute_tool_calls(_mock_assistant_msg(content="", tool_calls=[tc]), messages, "task-1")
+    assert len(messages) == 1
+    assert '"ok": true' in messages[0]["content"].replace('":true', '": true'), messages[0]["content"]
+    entries = board.entries("dlg-executor-0001", home=tmp_path)
+    assert [entry["text"] for entry in entries] == ["posted from the executor path"]

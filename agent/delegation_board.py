@@ -32,6 +32,7 @@ import json
 import os
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -50,6 +51,31 @@ except ImportError:  # pragma: no cover - non-POSIX platforms
     fcntl = None  # type: ignore[assignment]
 
 _THREAD_LOCK = threading.Lock()
+
+# The delegate child whose tool call is running: the tool executor binds the agent it is
+# dispatching for, so the delegate_board handler reads the batch id stamped on the child
+# instead of expecting a parent object the registry dispatcher never forwards.
+_CALLING_CHILD: ContextVar[Any] = ContextVar("delegation_board_calling_child", default=None)
+
+
+@contextmanager
+def calling_child(agent: Any) -> Iterator[None]:
+    """Bind *agent* as the delegate child whose tool call runs in this block (and the calls it makes).
+
+    The binding carries no authority of its own: the handler still requires a batch id the
+    batch builder stamped on the agent (``_delegation_board_id`` / ``_delegation_id``), so a
+    parent or any session outside a delegation batch bound here is refused as before.
+    """
+    token = _CALLING_CHILD.set(agent)
+    try:
+        yield
+    finally:
+        _CALLING_CHILD.reset(token)
+
+
+def bound_child() -> Any:
+    """The delegate child bound to the running tool call, or None outside any binding."""
+    return _CALLING_CHILD.get()
 
 
 def _board_dir(home: Any = None) -> Path:

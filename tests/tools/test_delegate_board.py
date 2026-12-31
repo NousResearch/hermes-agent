@@ -187,3 +187,41 @@ def test_an_unreadable_claim_register_returns_a_tool_error():
     assert "error" in out and "unreadable" in out["error"]
     listed = _call(beta, action="claim", subject="sub")
     assert [claim["author"] for claim in listed["conflicts"]] == ["sa-0-aaaa1111"]
+
+
+def _dispatched(agent, **args) -> dict:
+    """Call the tool the way the agent loop does: through handle_function_call, no parent kwarg."""
+    from tools.calls import handle_function_call
+
+    return json.loads(
+        handle_function_call(
+            "delegate_board", args, task_id=f"task-{agent.session_id}", session_id=agent.session_id
+        )
+    )
+
+
+def test_a_bound_child_reaches_the_board_through_production_dispatch():
+    """The executor binds the child it is dispatching for; the registry forwards no agent."""
+    from agent import delegation_board as board
+
+    alpha, beta = _child("sa-0-aaaa1111"), _child("sa-1-bbbb2222")
+    with board.calling_child(alpha):
+        posted = _dispatched(alpha, action="post", text="North slope leak", kind="finding")
+    assert posted["ok"] is True and posted["entry"]["author"] == "sa-0-aaaa1111"
+    with board.calling_child(beta):
+        listed = _dispatched(beta, action="list")
+    assert [entry["text"] for entry in listed["entries"]] == ["North slope leak"]
+
+
+def test_production_dispatch_refuses_an_unbound_or_parent_caller():
+    from agent import delegation_board as board
+    from tools.calls import handle_function_call
+
+    plain = json.loads(handle_function_call("delegate_board", {"action": "list"}, task_id="t", session_id="parent"))
+    assert "error" in plain and "children only" in plain["error"]
+    parent = SimpleNamespace(session_id="parent-session")
+    with board.calling_child(parent):
+        bound_parent = json.loads(
+            handle_function_call("delegate_board", {"action": "list"}, task_id="t", session_id="parent-session")
+        )
+    assert "error" in bound_parent and "children only" in bound_parent["error"]

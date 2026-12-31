@@ -37,7 +37,7 @@ from agent.interrupt_control import (
 )
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
-from agent import plugin_live_notes, session_worktrees
+from agent import delegation_board, plugin_live_notes, session_worktrees
 from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
@@ -745,7 +745,7 @@ def _dispatch_authorized_once(
         from tools.mcp.elicitation import bound_form_asker
         with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_dispatch_facts() as facts, \
                 bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent), \
-                enforcing(approved):
+                delegation_board.calling_child(agent), enforcing(approved):
             try:
                 if receipt := fenced_refusal(_sid, ref.name, ref.args):
                     return _blocked(json.loads(receipt), "effect_fence")

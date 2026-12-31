@@ -62,13 +62,12 @@ def test_a_run_owns_its_tree_and_slots_until_down(tmp_path: Path):
 
 @pytest.mark.platforms("linux")
 @pytest.mark.live_system_guard_bypass  # real signals to the test's own spawned tree are the contract
-def test_bare_down_refuses_while_another_lanes_run_is_live(tmp_path: Path):
-    """Lanes share the host: a bare `down` never picks a run when two are live (one still
-    building in `up`, with no recorded root yet), and auto-picks only the single live one."""
-    mine = rig.Run("m1", {"run": "m1", "created": 1, "procs": [], "legs": [], "machines": [], "ports": []})
+def test_bare_down_stops_only_this_checkouts_single_live_run(tmp_path: Path):
+    """Lanes share the host: a bare `down` never stops another lane's run, not even the only live one
+    or one still building in `up` with no recorded root yet; it asks which run is meant."""
+    mine = rig.Run("m1", {"run": "m1", "created": 1, "procs": [], "legs": [], "machines": [], "ports": [],
+                          "owner": rig._owner()})
     mine.dir.mkdir(parents=True)
-    root = mine.spawn("root", [sys.executable, "-c", "import time; time.sleep(120)"],
-                      env={"PATH": "/usr/bin:/bin"}, cwd=tmp_path)
     # Another lane's `up`, still building: its run is newer and has no recorded roots.
     builder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
     try:
@@ -77,19 +76,20 @@ def test_bare_down_refuses_while_another_lanes_run_is_live(tmp_path: Path):
                                          "cwd": "/lanes/other"}})
         theirs.dir.mkdir(parents=True)
         theirs.save()
+        with pytest.raises(SystemExit, match=r"(?s)which run.*t2.*/lanes/other.*--run"):
+            cli.main(["down"])
 
-        with pytest.raises(SystemExit, match=r"(?s)2 desktop-rig runs are live.*m1.*t2.*/lanes/other.*--all"):
+        root = mine.spawn("root", [sys.executable, "-c", "import time; time.sleep(120)"],
+                          env={"PATH": "/usr/bin:/bin"}, cwd=tmp_path)
+        with pytest.raises(SystemExit, match=r"(?s)which run.*m1.*t2"):
             cli.main(["down"])
         assert procs.is_alive(root)
         assert "stopped" not in rig.Run.load("t2").state, "bare down tore down another lane's building run"
 
-        cli.main(["down", "--run", "m1"])
-        assert not procs.is_alive(root)
-        assert [run.id for run in rig.runs_to_down(None, False)] == ["t2"]
         builder.kill()
         builder.wait()
-        with pytest.raises(SystemExit, match="no live desktop-rig runs"):
-            cli.main(["down"])
+        cli.main(["down"])
+        assert not procs.is_alive(root)
     finally:
         builder.kill()
         builder.wait()

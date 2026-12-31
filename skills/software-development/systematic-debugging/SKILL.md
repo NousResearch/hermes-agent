@@ -376,8 +376,10 @@ For complex multi-component debugging, dispatch investigation subagents:
 
 ```python
 delegate_task(
-    goal="Investigate why [specific test/behavior] fails",
-    context="""
+    tasks=[
+        {
+            "goal": "Investigate why [specific test/behavior] fails",
+            "context": """
     Follow systematic-debugging skill:
     1. Read the error message carefully
     2. Reproduce the issue
@@ -388,7 +390,9 @@ delegate_task(
     File: [path to failing code]
     Test command: [exact command]
     """,
-    toolsets=['terminal', 'file']
+            "toolsets": ["terminal", "file"],
+        }
+    ]
 )
 ```
 

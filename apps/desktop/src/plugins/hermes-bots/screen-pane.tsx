@@ -7,9 +7,15 @@
  * the gateway drops input from anyone but the lease holder.
  *
  * Every attach spends a single-use ticket, so a lease flip that the bridge
- * answers with close 4000 (`control-taken`) re-attaches in watch mode on a
- * fresh ticket under a brief caption; a bridge that keeps evicting fresh
- * attaches is bounded to a few rapid retries before the error state.
+ * answers with close 4000 (`control-taken`) re-attaches on a fresh ticket
+ * under a brief caption; a bridge that keeps evicting fresh attaches is
+ * bounded to a few rapid retries before the error state.
+ *
+ * While another viewer (a second device, or whoever took over from this one)
+ * holds control, the bridge sends no screen at all and closes with 4000
+ * `human-has-control`: the pane keeps the holder badge and its controls over
+ * a blank stage and re-attaches once the lease moves (hand back, or Take over
+ * here).
  */
 
 import {
@@ -64,10 +70,12 @@ type RfbLike = {
   clipboardPasteFrom: (text: string) => void
 }
 
-type ConnState = 'idle' | 'attaching' | 'live' | 'error'
+type ConnState = 'idle' | 'attaching' | 'live' | 'withheld' | 'error'
 
 /** Bridge close code when another viewer took the lease (mirrors tui_gateway display bridge). */
 const CLOSE_CONTROL_TAKEN = 4000
+/** Close reason on that code when a human on another viewer holds the screen: nothing was streamed. */
+const HUMAN_HAS_CONTROL = 'human-has-control'
 /** Evictions arriving this soon after dialing count toward the loop budget; slower ones reset it. */
 const EVICTION_LOOP_WINDOW_MS = 10_000
 const MAX_RAPID_EVICTIONS = 3
@@ -178,6 +186,24 @@ function ScreenHolderBadge({
     >
       {humanOther ? labels.otherControls : labels.agentControls}
     </span>
+  )
+}
+
+/** Blank stage while another viewer holds control: the bridge streamed nothing, so nothing is shown. */
+function WithheldStage({ conn, text }: { conn: ConnState; text: string }) {
+  if (conn !== 'withheld') {
+    return null
+  }
+
+  return (
+    <div
+      className="absolute inset-0 grid place-items-center p-6 text-center text-xs text-white/70"
+      data-slot="bot-screen-withheld"
+    >
+      <span className="flex max-w-sm items-center gap-2">
+        <Codicon name="eye-closed" /> {text}
+      </span>
+    </div>
   )
 }
 
@@ -341,8 +367,10 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         // the raw close frame (4000 = control-taken). Listen here, before RFB installs its
         // own `onclose`, so the code is known by the time the disconnect event fires.
         let closeCode = 0
+        let closeReason = ''
         ws.addEventListener('close', event => {
           closeCode = event.code
+          closeReason = event.reason
         })
         const priorBodyChildren =
           document.documentElement.dataset.hermesDesktopHost === 'browser' ? new Set(document.body.children) : null
@@ -374,7 +402,11 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
 
           const reason = event.detail?.reason ?? ''
 
-          if (closeCode === CLOSE_CONTROL_TAKEN || reason.includes('control-taken')) {
+          if (closeCode === CLOSE_CONTROL_TAKEN && closeReason === HUMAN_HAS_CONTROL) {
+            // Not an eviction loop: the screen is someone else's until the lease moves.
+            setEvicted(false)
+            setConn('withheld')
+          } else if (closeCode === CLOSE_CONTROL_TAKEN || reason.includes('control-taken')) {
             // Evicted: the socket is dead, so the frozen frame must not stay up. Going idle
             // re-attaches in watch mode on a fresh ticket; a bridge that evicts every fresh
             // attach within the window is bounded, then lands in the error state + Reconnect.
@@ -425,6 +457,15 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
       void attach(true)
     }
   }, [attach, conn, status?.running])
+
+  const humanOther = lease?.holder === 'human' && !iHold
+
+  // Withheld until the lease moves: a hand-back (agent holds again) or this window taking over.
+  useEffect(() => {
+    if (conn === 'withheld' && !humanOther) {
+      setConn('idle')
+    }
+  }, [conn, humanOther])
 
   useEffect(() => {
     if (rfb.current) {
@@ -585,8 +626,6 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     )
   }
 
-  const humanOther = lease?.holder === 'human' && !iHold
-
   return (
     <div className="flex h-full min-h-0 flex-col" data-slot="bot-screen-pane">
       <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs" data-slot="bot-screen-header">
@@ -680,6 +719,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         ) : null}
         {/* These banners sit on the always-black remote screen, not on a themed surface, so they keep
             fixed dark tints rather than the light/dark ds- status roles. */}
+        <WithheldStage conn={conn} text={t.screen.withheld} />
         {evicted ? (
           <div
             className="pointer-events-none absolute inset-x-0 top-0 bg-amber-950/80 px-3 py-1.5 text-center text-xs text-amber-100"

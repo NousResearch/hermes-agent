@@ -577,6 +577,20 @@ class TestSendMethods(unittest.TestCase):
         finally:
             os.unlink(tmp_path)
 
+    def test_plugin_message_over_4096_chars_arrives_whole(self):
+        """``post_message`` clamps to the adapter's own budget, not the 4096 default."""
+        import asyncio
+        from gateway import plugin_messages
+        adapter = self._make_adapter()
+        target = plugin_messages.PostTarget(platform="email", chat_id="user@test.com", adapter=adapter)
+        text = "x" * 10_000
+        with patch("smtplib.SMTP") as mock_smtp:
+            result = asyncio.run(plugin_messages.post(target, text, plugin_id="demo"))
+        self.assertTrue(result["ok"], result)
+        mock_smtp.return_value.send_message.assert_called_once()
+        sent_msg = mock_smtp.return_value.send_message.call_args[0][0]
+        self.assertEqual(sent_msg.get_payload()[0].get_payload(decode=True).decode(), text)
+
 
 class TestFetchNewMessages(unittest.TestCase):
     """Test IMAP message fetching logic."""
@@ -1304,7 +1318,8 @@ class TestSenderAuthentication(unittest.TestCase):
 
 def test_oversized_cron_output_is_delivered_as_one_whole_email():
     """No 4000-char truncation footer pointing at a file on the gateway host: the router hands
-    the whole cron payload to the email adapter, which sends it as a single message."""
+    the whole cron payload to the email adapter, which sends it as a single message, also past
+    the adapter's MAX_MESSAGE_LENGTH."""
     import asyncio
     from gateway.config import GatewayConfig, PlatformConfig
     from gateway.delivery import DeliveryRouter
@@ -1317,7 +1332,8 @@ def test_oversized_cron_output_is_delivered_as_one_whole_email():
     smtp = MagicMock()
     smtp.send_message.side_effect = lambda msg: sent.append(msg.get_payload()[0].get_payload(decode=True).decode())
     adapter._connect_smtp = lambda: smtp
-    content = "\n\n".join(f"line {i} " + "x" * 200 for i in range(60))
+    content = "\n\n".join(f"line {i} " + "x" * 200 for i in range(300))
+    assert len(content) > 50_000
     payload = DeliveryRouter(GatewayConfig())._cap_oversized_output(adapter, content, "job")
     result = asyncio.run(adapter.send("user@test.com", payload))
 

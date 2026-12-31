@@ -31,7 +31,7 @@ def test_unsupported_launch_options_fail_before_connection(monkeypatch, capsys):
                        "cwd": "/w"}}
     gateway_chat.check_resume_policy(argparse.Namespace(resume="stored", model="m", toolsets="file",
                                                         reasoning="high", query="x"), frozen)
-    for override in ({"model": "other"}, {"source": "tui"}, {"toolsets": "browser"}, {"in_dir": "/elsewhere"}):
+    for override in ({"model": "other"}, {"source": "tui"}, {"toolsets": "browser"}):
         with pytest.raises(gateway_chat.GatewayClientError):
             gateway_chat.check_resume_policy(argparse.Namespace(resume="stored", query="x", **override), frozen)
     # Bypass launches read no profile default model, so one must be explicit.

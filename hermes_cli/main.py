@@ -255,7 +255,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from hermes_cli.disk_full import survives_full_disk
 from hermes_cli.main_ignored_config import run_command
@@ -1266,6 +1266,7 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
     _resolve_continue_arg(args, use_tui=use_tui)
 
     from hermes_cli.main_resume_args import import_foreign_resume, recreate_resumed_tui_worktree
+    from hermes_cli.session_worktree import restore_workspace
     import_foreign_resume(args)
 
     resume_val = getattr(args, "resume", None)
@@ -1275,21 +1276,7 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
 
     recreate_resumed_tui_worktree(args)
 
-    # cd back into a resumed session's recorded cwd (opt out: --no-restore-cwd;
-    # --worktree owns its own dir). A missing dir warns and stays put.
-    if (
-        getattr(args, "resume", None)
-        and not getattr(args, "no_restore_cwd", False)
-        and not getattr(args, "worktree", False)
-    ):
-        with _session_db() as db:  # never let cwd-restore break a resume
-            session = db.persistence.sessions.get(args.resume)
-            _saved_cwd = ((session.cwd if session else None) or "").strip()
-            if _saved_cwd and not os.path.isdir(_saved_cwd):
-                print(f"⚠ session's recorded dir is gone ({_saved_cwd}); staying in {os.getcwd()}")
-            elif _saved_cwd and os.path.realpath(_saved_cwd) != os.path.realpath(os.getcwd()):
-                os.chdir(_saved_cwd)
-                print(f"↪ restored workspace dir: {_saved_cwd}")
+    restore_workspace(args, use_tui=use_tui)
 
 
 def _warn_retired_xai_models() -> None:
@@ -1445,7 +1432,12 @@ def cmd_chat(args):
     _confirm_startup_expensive_model_override(args)
 
     passthrough = {k: getattr(args, k, d) for k, d in _CHAT_PASSTHROUGH}
+    from hermes_cli.gateway_chat import resume_target
+    args.move_to = resume_target(args)
     if use_tui:
+        if args.resume and args.move_to:
+            from hermes_cli.session_worktree import move_before_tui
+            move_before_tui(args)
         _launch_tui(
             passthrough.pop("resume"),
             tui_dev=getattr(args, "tui_dev", False),
@@ -1459,7 +1451,7 @@ def cmd_chat(args):
     _read_query_file(args)
 
     safe_mode = getattr(args, "safe_mode", False)
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "model": args.model,
         "reasoning": getattr(args, "reasoning", None),
         "toolsets": args.toolsets,
@@ -1470,6 +1462,7 @@ def cmd_chat(args):
         "ignore_rules": getattr(args, "ignore_rules", False) or safe_mode,
         "ignore_user_config": getattr(args, "ignore_user_config", False) or safe_mode,
         "compact": getattr(args, "compact", False),
+        "in_dir": getattr(args, "move_to", None),
         **{k: getattr(args, k, d) for k, d in _CHAT_PASSTHROUGH + (("api_key", None), ("base_url", None))},
     }
     kwargs = {k: v for k, v in kwargs.items() if v is not None}

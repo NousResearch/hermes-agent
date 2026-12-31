@@ -210,7 +210,9 @@ hermes --resume latest --in ./my-project
 hermes --tui --resume latest --in ./my-project
 ```
 
-`--in` also pins the session to that directory: the resumed session's recorded working directory is not restored (as if `--no-restore-cwd` were passed).
+`--in` also moves the session to that directory, like **Move to project** in the desktop app: its commands run there from now on, and a later resume without `--in` returns there. It works the same for `-q`, `-Q` and `-z`. A session that is still working is not moved; Hermes says so and sends nothing.
+
+With `-c <title> --create-if-missing`, `--in` only sets the directory of a session it creates. A session that already exists keeps its own.
 
 ### Resume Restores the Working Directory
 
@@ -221,6 +223,12 @@ hermes --resume 20250305_091523_a1b2c3 --no-restore-cwd
 ```
 
 A `↪ restored workspace dir: …` line confirms the switch. Restore failures never break the resume itself.
+
+If the session's directory was deleted, its messages are not run until it has one again. On a terminal, Hermes asks whether to use the current folder. In scripts (`-q` without a terminal, `-Q`, `-z`) the message is refused with the command that moves it:
+
+```bash
+hermes --resume 20250305_091523_a1b2c3 --in ./my-project
+```
 
 Resuming an idle session picks up the agent's current config: toolsets, MCP servers, `terminal` settings, `max_turns`, checkpoints and the default reasoning effort. The session keeps its model, its launch flags and any `/reasoning` or workspace change you made. Side-task models (the `auxiliary:` section: compression, vision, title generation and the other helper calls) always come from the agent's current `config.yaml`, with their keys and the `providers:` entries they name, so an edit reaches existing sessions from their next side-task call. A session started with `--ignore-user-config` or `--safe-mode` never reads them. Any difference starts a new prompt-cache prefix, so the first turn after the resume costs more. A change to the `terminal` settings, even an unrelated one like `terminal.timeout`, also resets an earlier `cd` to the session's directory.
 

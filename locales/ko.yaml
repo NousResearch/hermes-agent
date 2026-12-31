@@ -822,7 +822,7 @@ gateway:
     no_credentials: "⚠️ AI 모델 서비스에 연결할 수 없어서 이 메시지는 처리되지 않았어요. /login으로 다시 로그인하거나, /model로 다른 모델을 선택하세요. 계속 실패하면 호스트에서 `hermes doctor`를 실행하세요."
     cron_session_read_only: "⚠️ 이 채팅은 예약된 작업 전용이며 그 작업만 실행하므로 메시지가 실행되지 않았습니다. 보내려면 새 채팅을 시작하세요."
     cron_session_continued: "↪️ 이 작업의 출력을 그대로 가져와 새 채팅에서 이어갑니다. 메시지는 거기에서 실행 중입니다."
-    workspace_unavailable: "⚠️ 이 채팅의 작업 폴더가 더 이상 없습니다({path}). 그래서 메시지가 실행되지 않았습니다. 폴더를 다시 만들거나 채팅을 다른 폴더로 옮긴 뒤(CLI에서는 `/worktree new`, 데스크톱 앱에서는 'Move to project') 메시지를 다시 보내세요."
+    workspace_unavailable: "⚠️ 이 채팅의 작업 폴더가 더 이상 없습니다({path}). 그래서 메시지가 실행되지 않았습니다. 폴더를 다시 만들거나 채팅을 다른 폴더로 옮긴 뒤(터미널에서는 `{command}`, 데스크톱 앱에서는 'Move to project') 메시지를 다시 보내세요."
     workspace_recreated: "⚠️ 이 채팅의 worktree가 사라져서 Hermes가 {path}에 새로 만들었습니다. 이전 worktree의 커밋되지 않은 변경 사항은 포함되지 않습니다."
     launch_credentials_unavailable: "⚠️ 이 채팅은 시작할 때 사용한 API 키를 더 이상 사용할 수 없어서{detail} 이 채팅에서는 아무것도 실행할 수 없습니다. 열려 있는 채팅은 스스로 다른 키로 바뀌지 않으므로 /retry도 같은 이유로 실패합니다. /new로 현재 키를 사용하는 새 채팅을 시작하세요."
   skills:
@@ -2719,7 +2719,7 @@ cli:
     title_rejected: "제목이 거부되었어요: {error}"
     title_empty_untitled: "정리 후 제목이 비어 있어요 — 세션을 제목 없이 시작했어요."
     title_error_untitled: "{error} — 세션을 제목 없이 시작했어요."
-    cwd_gone: "⚠ 세션의 작업 디렉터리가 사라졌어요: {recorded} — {current}에 머물러요"
+    cwd_gone: "⚠ 세션의 작업 디렉터리가 사라졌어요: {recorded}. 여기서 계속하려면: {command}"
     cwd_restored: "↻ 작업 디렉터리: {path}"
     cwd_enter_failed: "⚠ 세션의 작업 디렉터리 {path}(으)로 이동할 수 없어요: {error}"
     yolo_restored: "⚡ 세션에서 YOLO 모드를 복원했어요 — 모든 명령이 자동 승인돼요. 끄려면 /yolo를 입력하세요."

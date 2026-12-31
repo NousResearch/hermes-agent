@@ -219,8 +219,22 @@ class GatewaySessionStore:
             # -t / --ignore-rules is checked.
             _check_resume_launch({**(launch or {}), "toolsets": getattr(cli, "_typed_toolsets", None),
                                   "ignore_rules": getattr(cli, "_explicit_ignore_rules", None) or None}, snapshot)
-            return self._adopt(snapshot)
+            return self._adopt(self._move_resumed(snapshot, getattr(cli, "_resume_in_dir", None)))
         return self.create(launch)
+
+    def _move_resumed(self, snapshot, cwd):
+        """``--resume <id> --in DIR``: the chat's tools run in the gateway, so the gateway moves it."""
+        from hermes_cli.gateway_chat import move_refusal, workspace_move
+        if not cwd:
+            return snapshot
+        try:
+            self.call("session.mutate", **workspace_move(snapshot, cwd))
+        except GatewayClientError as exc:
+            if refusal := move_refusal(exc, snapshot, cwd):
+                raise refusal from None
+            return snapshot
+        self.snapshots.pop(snapshot["stored_session_id"], None)
+        return self.attach(snapshot["stored_session_id"])
 
     def create(self, launch=None, title=None, *, record_cwd=True):
         """``session.create`` with the launch policy (and ``title``: the owner's resolve -> create ->

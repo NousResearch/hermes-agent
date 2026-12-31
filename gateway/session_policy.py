@@ -1497,25 +1497,26 @@ def _rebuild_workspace(policy, session_id) -> str | None:
     return path
 
 
-def workspace_unavailable_result(policy) -> dict:
+def workspace_unavailable_result(policy, session_id) -> dict:
     """A failed, never-run turn for a session whose frozen working directory is gone. Nothing ran
     and an unchanged resend fails the same way, so the reply names the folder and the way out
     instead of the generic "something went wrong" apology."""
     from agent.i18n import t
     from agent.turn_failure_copy import stamp_failure
-    text = t("gateway.errors.workspace_unavailable", path=policy.cwd)
+    from hermes_cli.session_worktree import resume_in_command
+    text = t("gateway.errors.workspace_unavailable", path=policy.cwd, command=resume_in_command(session_id))
     return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],
                           "failed": True, "completed": False, "error": text},
                          "workspace_unavailable", False)
 
 
-def refused_turn_result(policy, exc) -> dict | None:
+def refused_turn_result(policy, exc, session_id) -> dict | None:
     """A failed, never-run turn for an owner refusal at scope entry that an unchanged resend repeats
     (gone working folder, changed launch key); None for any other refusal."""
     from agent.error_surface import build_error_surface_from_result
     from agent.turn_failure_copy import launch_credentials_copy, stamp_failure
     if exc.reason == 'workspace_unavailable':
-        result = workspace_unavailable_result(policy)
+        result = workspace_unavailable_result(policy, session_id)
     elif exc.reason == 'launch_credentials_unavailable':
         text = launch_credentials_copy(exc)
         result = stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],

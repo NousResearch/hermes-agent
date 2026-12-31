@@ -53,6 +53,7 @@ def launched(main_mod, monkeypatch):
         raise SystemExit(0)
 
     monkeypatch.setattr(main_mod, "_launch_tui", fake_launch)
+    monkeypatch.setattr("hermes_cli.session_worktree.move_before_tui", lambda args: None, raising=False)  # needs a gateway
     return captured
 
 
@@ -278,3 +279,72 @@ def test_in_dir_leaves_unset_terminal_cwd_unset(main_mod, monkeypatch, tmp_path)
     main_mod._apply_in_dir(_args(in_dir=str(target)))
 
     assert "TERMINAL_CWD" not in os.environ
+
+
+# ---------------------------------------------------------------------------
+# --in moves a resumed session (its tools run in the gateway, not in this process)
+# ---------------------------------------------------------------------------
+
+
+def _snapshot(cwd, revision=3):
+    return {"session_id": "s", "stored_session_id": "s", "messages": [], "revision": revision,
+            "execution_generation": 2, "info": {"cwd": cwd}}
+
+
+def _refuse(method, params, reason):
+    from hermes_cli.gateway_client import GatewayClientError
+    if method == "session.mutate" and reason:
+        raise GatewayClientError(reason)
+
+
+@pytest.mark.parametrize("client", ["classic", "one-shot"])
+def test_in_dir_moves_the_resumed_session_and_a_busy_one_says_so(client, tmp_path):
+    """The classic CLI ignored ``--in`` (commands kept running in the old folder) and ``-z`` refused it."""
+    import asyncio
+    import types
+    from hermes_cli.gateway_client import GatewayClientError
+    from hermes_cli.gateway_session_store import GatewaySessionStore
+    old, new = tmp_path / "old", tmp_path / "new"
+    new.mkdir()  # ``old`` is gone: the move must not need it
+
+    def resume(in_dir, reason=None):
+        calls, cwd = [], [str(old)]
+
+        def answer(method, **params):
+            _refuse(method, params, reason)
+            calls.append((method, params))
+            if method == "session.mutate":
+                cwd[0] = params["payload"]["cwd"]
+            return _snapshot(cwd[0])
+        if client == "one-shot":
+            from hermes_cli.gateway_chat import move_resumed
+
+            async def rpc(method, **params):
+                return answer(method, **params)
+            snapshot = asyncio.run(move_resumed(types.SimpleNamespace(rpc=rpc), _args(resume="s", in_dir=in_dir),
+                                                _snapshot(str(old))))
+        else:
+            connection = types.SimpleNamespace(
+                call=answer, final=False, resume=lambda call, sid, typed=False: call("session.resume", session_id=sid),
+                state=lambda sid: types.SimpleNamespace(adopt_snapshot=lambda snap: None))
+            store = GatewaySessionStore(connection)
+            store.open_session(types.SimpleNamespace(session_id="s", _resumed=True, _resume_in_dir=in_dir))
+            snapshot = store.current
+        return snapshot["info"]["cwd"], [p for m, p in calls if m == "session.mutate"]
+
+    cwd, moves = resume(str(new))
+    assert cwd == str(new)
+    assert [(m["operation"], m["expected_revision"], m["expected_generation"]) for m in moves] == [("workspace", 3, 2)]
+    assert resume(None) == (str(old), [])  # no --in: the session keeps its own folder
+    with pytest.raises(GatewayClientError, match="still working.*not moved.*nothing was sent"):
+        resume(str(new), reason="session_busy")
+    # The chat's own folder is sent too (an earlier ``cd`` may have left it); a busy chat there just queues.
+    assert [m["payload"] for m in resume(str(old))[1]] == [{"cwd": str(old)}]
+    assert resume(str(old), reason="session_busy") == (str(old), [])
+
+
+def test_in_dir_with_create_if_missing_leaves_an_existing_session_alone(tmp_path):
+    """Every bot-to-bot DM is ``--in ~ -c "Bot Chat" --create-if-missing``: it must not re-home the chat."""
+    from hermes_cli.gateway_chat import resume_target
+    assert resume_target(_args(in_dir=str(tmp_path), continue_last="Bot Chat", create_if_missing=True)) is None
+    assert resume_target(_args(in_dir=str(tmp_path), continue_last="Bot Chat")) == str(tmp_path.resolve())

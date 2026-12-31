@@ -190,8 +190,8 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
     add("--in", dest="in_dir", metavar="DIR", default=None, help=(
         "Change into DIR before starting or resuming. Combined with "
         "'--resume latest' or -c, the most recent session for DIR's "
-        "workspace is picked, and the session stays in DIR (skips the "
-        "recorded-cwd restore)."))
+        "workspace is picked. A resumed session moves to DIR and stays "
+        "there."))
     add("--continue", "-c", dest="continue_last", nargs="?", const=True, default=None,
         metavar="SESSION_NAME", help="Resume a session by name, or the most recent if no name given")
     add("--worktree", "-w", action="store_true", default=False,
@@ -288,7 +288,8 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
         help="Don't cd into a resumed session's recorded working directory.")
     add("--in", dest="in_dir", metavar="DIR", default=SUPPRESS, help=(
         "Change into DIR before starting or resuming (scopes "
-        "'--resume latest' / -c lookups to DIR's workspace)."))
+        "'--resume latest' / -c lookups to DIR's workspace, and moves "
+        "a resumed session to DIR)."))
     add("--continue", "-c", dest="continue_last", nargs="?", const=True, default=SUPPRESS,
         metavar="SESSION_NAME", help="Resume a session by name, or the most recent if no name given")
     add("--create-if-missing", action="store_true", default=SUPPRESS, help=(

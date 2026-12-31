@@ -63,7 +63,8 @@ gateway does not advertise is refused (`Gateway does not support creation option
 warning that it uses its configured execution directory, while explicit `--in`
 rejects. A resume may repeat the exact creation flags the session was frozen with
 (scripts re-run one command line); any flag that would change the frozen route
-rejects.
+rejects. `--in` is the exception: on a resume it moves the session there first
+(`session.mutate workspace`), unless `--create-if-missing` is given.
 
 **Accepted and frozen into the session at creation** (`_POLICY` in
 `hermes_cli/gateway_chat.py`): `--model`, `--provider`, `--base-url`, `--api-key`
@@ -89,7 +90,7 @@ without `-Q` ends with main's `Resume this session with: hermes --resume <id>` b
 | `--image` | No client-side attachment staging on this path | attach in `hermes --tui` or Desktop |
 | `--run-budget` | No per-launch run budget in the creation contract | `agent.run_budget_seconds` in config.yaml |
 | `-v` / `--verbose` | Display-only; the client has no verbose renderer | `hermes logs --follow` (the refusal also names `hermes chat --tui -v`, whose canonical Ink path does not yet carry the flag) |
-| `--no-restore-cwd` | The gateway keeps the session's frozen cwd | `--in <dir>` |
+| `--no-restore-cwd` | The session's tools run in its own folder either way | `--in <dir>` to move it |
 | `--create-if-missing` without `-c <name>` | Nothing to create by name | `-c <name> --create-if-missing` |
 
 `--compact` is not a `hermes chat` option (argparse rejects it); a direct `cli.main`

@@ -43,9 +43,9 @@ _QUOTE_RE = re.compile(r"\n|(?<!\\)(\\*+)([\"'])")
 # spelled ``\n``.
 _PLAIN_RE = re.compile(r"(?:\\++(?![\"'nrt\s])|[^\s\"'\\`;|&<>()])+")
 _MYSQL_RE = re.compile(  # ``journalctl -u mysql`` names a unit
-    r"(?<!-u )(?:(?<![\w.=:/\\-])|(?<=bin[/\\])|(?<=\./)(?<!\.\./)|(?<=\d:)|(?<=\\[nrt]))"
+    r"(?<!-u )(?<!--unit )(?:(?<![\w.=:/\\-])|(?<=bin[/\\])|(?<=\./)(?<!\.\./)|(?<=\d:)|(?<=\\[nrt]))"
     r"(?:mysql(?:dump|admin|check|import|show|slap|_upgrade)?|mariadb(?:-(?:dump|admin|check|import|show|slap|upgrade))?)"
-    rf"(?:\.exe)?{_GAP}(?:(?!-){_CHAR}++{_GAP}(?={_LOGIN}))?+(?P<options>(?:{_OPTION}){{0,60}}+)(?P<flag>-p)(?=\S)"
+    rf"(?:\.exe)?{_GAP}(?P<word>(?!-){_CHAR}++{_GAP}(?={_LOGIN}))?+(?P<options>(?:{_OPTION}){{0,60}}+)(?P<flag>-p)(?=\S)"
 )
 _SSHPASS_OPTIONS = rf"(?:(?:-v|-P(?:[ \t]*+(?:{_quoted('prompt', lines=True, blank=True)}|{_ARG})|{_GAP}{_ARG})){_GAP}){{0,9}}+"
 _SSHPASS_RE = re.compile(
@@ -61,11 +61,15 @@ _PORT_RE = re.compile(r"=(?:true|false)|\d{1,5}(?:[,-]\d{1,5})*"
 _RUNS_RE = re.compile(rf"(?:{_GAP}|\s|\\++)++{_SSHPASS_OPTIONS}(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|autossh|git)\b")
 _WORDS = frozenset(("to", "with", "and", "or", "for", "in", "before", "when", "option", "flag"))  # "Use sshpass -p with ssh"
 # A variable, a template field, ``-p[password]`` in a manual, or prose without blanks (``-p，然后``, also as JSON escapes).
-_NO_PASSWORD_RE = re.compile(r"\\*[$<{%`]|#\{|\[.*\][,.;:]*$|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
+_NO_PASSWORD_RE = re.compile(r"\\*[$<{%`]|#\{|\[.*\][,.;:?!]*(?:$|[^\x00-\x7f]|\\+u)"
+                             r"|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
 
 
 # What an example writes in place of a password; a scan that refuses files with secrets must accept such a README.
-_EXAMPLE_RE = re.compile(r"(?:your|my)[-_]?(?:password|passwd|pass)|x{3,}", re.IGNORECASE)
+_EXAMPLE_RE = re.compile(r"(?i:(?:your|my)(?:[-_][a-z]+){0,2}[-_]?(?:password|passwd|pass)|x{3,})"
+                         r"|[A-Z][A-Z_]*_(?:PASSWORD|PASSWD|PASS)")
+# ``systemctl show mysql -P ExecStart -pMainPID``: a unit and its properties
+_UNIT_RE = re.compile(r"\bsystemctl(?:[ \t]++-[^\s\"',;|&\\]++)*+[ \t]++show[ \t]++\Z")
 
 
 class _Quotes:
@@ -109,6 +113,8 @@ class _Quotes:
             end = plain.end() if plain else start
         if end == start or self.text[start].isspace():
             return None
+        if first and closes and re.fullmatch(r"([+.]).*\1[rbfu]{1,2}", self.text[start:end], re.IGNORECASE):
+            return None  # ``b'mysql -u root -p'+pw+b' db'``
         if first and _closes_a_string(self.text[start:end], cut=not quoted):
             # A string can also begin on an earlier line. Then the quotes of this kind after it on the line pair up, or
             # the value is code between two ends of the string (``-p'" . $pw . "'``, ``-p'"$pw"'``).
@@ -146,7 +152,10 @@ def _quote(m: re.Match[str]) -> tuple[str, int] | None:
 
 
 def _after_word(m: re.Match[str]) -> bool:
-    return m[0] == "'" and m.string[max(m.start() - 2, 0):m.start()].isalnum() and m.start() > 1
+    before = m.string[max(m.start() - 3, 0):m.start()]
+    if m[0] != "'" or len(before) < 2 or not before[-2:].isalnum():
+        return False
+    return not re.search(r"(?<!\w)(?:r[bf]|[bf]r)$", before, re.IGNORECASE)  # ``rb'…'`` opens a string
 
 
 def _in_word(m: re.Match[str]) -> bool:
@@ -168,7 +177,8 @@ def _redact(pattern: re.Pattern[str], text: str, mask: Callable[[str], str]) -> 
     out, done, pos, quotes = [], 0, 0, _Quotes(text)
     while m := pattern.search(text, pos):
         pos = m.end()
-        if pattern is _MYSQL_RE and not _LOGIN_RE.search(m["options"]):
+        if pattern is _MYSQL_RE and (not _LOGIN_RE.search(m["options"])
+                                     or (not m["word"] and _UNIT_RE.search(text, max(m.start() - 200, 0), m.start()))):
             continue
         if not (value := quotes.value(m.start("flag"), pos)):
             continue
@@ -188,7 +198,8 @@ def _is_password(m: re.Match[str], start: int, end: int, quoted: bool) -> bool:
         return False  # the end of a sentence or of a code span, or masked already
     if _NO_PASSWORD_RE.match(value) or (not quoted and re.fullmatch(r",[a-z]*", value)):
         return False
-    if _is_userinfo_placeholder(value) or _EXAMPLE_RE.fullmatch(value):
+    example = value if quoted else value.rstrip(".,:;?")
+    if _is_userinfo_placeholder(example) or _EXAMPLE_RE.fullmatch(example):
         return False
     if m.re is _MYSQL_RE:
         return not _PORT_RE.fullmatch(value)

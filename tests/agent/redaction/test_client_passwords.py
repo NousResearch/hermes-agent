@@ -220,6 +220,44 @@ def test_other_options_and_stray_quotes_do_not_hide_a_password(text):
         text = json.dumps({"arguments": text})
 
 
+@pytest.mark.parametrize("text", [
+    "journalctl --unit mysql -S today -perr",
+    "systemctl show mysql -P ExecStart -pMainPID",
+    "sudo systemctl --no-pager show mysql -P ExecStart -pMainPID",
+    '    mysql -u root -p".$pw." db";',  # one line of a longer string
+    "cmd = rb'mysql -u root -p'+pw+b' db'",
+    "cmd = b'mysql -u root -p'+pw+b' db'",
+    'cmd = b"mysql -u root -p"+pw+b" db"',
+    "x = br'sshpass -p '+pw+b' ssh h'",
+    'c = "mysql -h";\nc2 = " grep -phunter2"',
+    'c = "mysql -h ";\nc2 = " grep -phunter2"',
+    'a = "mysql -h"+x\nb = " ssh -p2222x host"',
+    'run("mysql -h " + host)\nrun(" grep -pfoo")',
+    "mysql -u root -pYOUR_ROOT_PASSWORD",
+    "mysql -u root -pyour_db_password",
+    "mysql -u root -p'your-secure-password'",
+    "mysql -u root -pDB_PASSWORD",
+    "mysql -u root -pMYSQL_ROOT_PASSWORD",
+    "sshpass -p 'your-ssh-password' ssh host",
+    "Run mysql -u root -pPASSWORD.",
+    "Did you run mysql -u root -p[password]?",
+    "mysql -u root -p[password]，然后选择数据库。",
+])
+def test_units_source_code_and_examples_stay(text, tmp_path):
+    readme = tmp_path / "README.md"
+    readme.write_text(text, encoding="utf-8")
+    assert scan_outbound_file(readme).files
+    for _ in range(3):
+        for out in _surfaces(text):
+            assert out == text
+        text = json.dumps({"arguments": text})
+
+
+@pytest.mark.parametrize("value", ["your_s3cr3t_password", "Secret1_PASSWORD", "changeme", "'password!'"])
+def test_a_password_that_resembles_an_example_is_masked(value):
+    assert value.strip("'") not in redact_sensitive_text(f"mysql -u root -p{value} db", force=True)
+
+
 def test_an_unfinished_quote_ends_with_its_line_or_string():
     out = redact_sensitive_text(f"mysql -u root -p'{S}\necho 'done'", force=True)
     assert S not in out and out.endswith("\necho 'done'")
@@ -404,7 +442,7 @@ def test_a_line_full_of_client_names_is_scanned_in_linear_time():
     start = time.perf_counter()
     for unit in ("mysql ", "mysql -u a ", '"mysql -p", ', "'sshpass -p ' ", "sshpass -v ", "mysql -p'a ", "mysql -p'a\\n", "\\n",
                  "mysql -u a -p',a ", 'mysql -u a "-pa ', "mysql -h $(a ", "mysql -u a <", "mysql,-u,a,-p$,", "'sshpass -p ', ",
-                 'mysql -u a -e "\\\\"', "mysql -e '\\''", "sshpass -p a -v ", "mysql -u a -p'b\\' "):
+                 'mysql -u a -e "\\\\"', "mysql -e '\\''", "sshpass -p a -v ", "mysql -u a -p'b\\' ", "systemctl show mysql -u a -pb "):
         redact_sensitive_text("mysql -p'" + unit * 10_000 + "-p x", force=True)
     redact_sensitive_text(f"sshpass -p{S} " + "\\" * 100_000, force=True)
     redact_sensitive_text("mysql -u root -p" + "\\" * 100_000 + "n", force=True)

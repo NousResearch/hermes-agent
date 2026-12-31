@@ -7,12 +7,12 @@ import {
   type ChatMessage,
   chatMessageText,
   type GatewayEventPayload,
-  isLocalSystemNotice,
   isTurnPrompt,
   keepNoticesOfUnchangedTurns,
   preserveLocalAssistantErrors,
   textPart,
-  toChatMessages
+  toChatMessages,
+  withoutTurnRows
 } from '@/lib/chat-messages'
 import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -1305,14 +1305,7 @@ export function removeRepresentedLocalLiveProjection(
     )
   }
 
-  // A command or review line of the running turn goes too: without its reply it would move up to the previous turn.
-  return previousMessages.filter(
-    (message, index) =>
-      index !== inflightUserIndex &&
-      index !== assistantIndex &&
-      index !== queuedUserIndex &&
-      !(index > inflightUserIndex && isLocalSystemNotice(message))
-  )
+  return withoutTurnRows(previousMessages, [inflightUserIndex, assistantIndex, queuedUserIndex])
 }
 
 /**

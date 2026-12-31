@@ -14,6 +14,14 @@ export function isLocalSystemNotice(message: ChatMessage): boolean {
   return message.role === 'system' && message.rowId === undefined && !message.asyncResultKind
 }
 
+/** `messages` without the rows of a turn, first its prompt. The notices after that prompt go too: without their
+ *  reply they would move up to the turn before. */
+export function withoutTurnRows(messages: ChatMessage[], rows: number[]): ChatMessage[] {
+  return messages.filter(
+    (message, index) => !rows.includes(index) && !(index > rows[0] && isLocalSystemNotice(message))
+  )
+}
+
 /** Index in `messages` of the row `held` is, by id or stored row. */
 function heldRowIndex(messages: ChatMessage[], held: ChatMessage): number {
   return messages.findIndex(

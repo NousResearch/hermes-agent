@@ -32,6 +32,28 @@ export function revealInScroller(el: HTMLElement, scroller = scrollerOf(el)): vo
   scroller.scrollTop += box.top - view.top - (view.height - box.height) / 2
 }
 
+/** Bring a selected agent into view: its open chat's row when the sidebar shows one, else the
+ *  agent's own row. Any part of that chat in view is enough: a chat clicked in a long list leaves
+ *  the list where it was, and going to the agent's row would carry it off screen (HADESK-1256). */
+function revealAgent(heading: HTMLElement, scroller: HTMLElement): void {
+  const chat = heading
+    .closest('[data-slot="agent-group"]')
+    ?.querySelector<HTMLElement>('[data-session-key] [aria-current="page"]')
+
+  if (!chat || chat.closest('[hidden], [inert]')) {
+    revealInScroller(heading, scroller)
+
+    return
+  }
+
+  const box = chat.getBoundingClientRect()
+  const view = scroller.getBoundingClientRect()
+
+  if (box.bottom <= view.top || box.top >= view.bottom) {
+    revealInScroller(chat, scroller)
+  }
+}
+
 /** A row that becomes the selected agent scrolls itself into the sidebar's view: a new agent
  *  sorts wherever its name lands, often below the fold, and opening its chat used to leave the
  *  selected row out of sight. Already-visible rows do not move, and the list stops following
@@ -47,13 +69,15 @@ export function useRevealWhenSelected<T extends HTMLElement>(selected: boolean):
       return
     }
 
-    revealInScroller(el, scroller)
+    const reveal = () => revealAgent(el, scroller)
+
+    reveal()
 
     if (typeof ResizeObserver === 'undefined') {
       return
     }
 
-    const follow = new ResizeObserver(() => revealInScroller(el, scroller))
+    const follow = new ResizeObserver(reveal)
     const stop = () => follow.disconnect()
     const timer = setTimeout(stop, SETTLE_MS)
     follow.observe(scroller)

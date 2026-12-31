@@ -1,5 +1,5 @@
-import { userDeviceAgentKey } from '@hermes/shared'
 // @vitest-environment jsdom
+import { userDeviceAgentKey } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
@@ -59,7 +59,7 @@ const descriptor = {
   username: 'me'
 }
 
-async function dialWith(target: Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode'>) {
+async function dialWith(target: Pick<HermesConnection, 'connectionId' | 'deviceTarget' | 'launcher' | 'mode'>) {
   const gateway = new HermesGateway({ dialTarget: () => target })
   const dial = gateway.connect('ws://backend/api/ws').catch(() => undefined)
 
@@ -88,25 +88,27 @@ describe('HermesGateway offers this computer only to another machine', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
+    $userDevice.set({ agents: {}, descriptor })
 
     const bridge: Partial<UserDeviceBridge> = {
       onChanged: () => () => undefined,
-      state: async () => ({ agents: {}, descriptor })
+      state: async () => $userDevice.get()!
     }
 
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { userDevice: bridge }
   })
 
   afterEach(() => {
+    $userDevice.set(null)
     vi.unstubAllGlobals()
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it('declares the descriptor on a remote connection: on by default for every agent there', async () => {
+  it('declares the descriptor on a remote connection before the first-use question', async () => {
     const socket = await dialWith({ connectionId: 'spark', mode: 'remote' })
 
     await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
-    expect(declared(socket)[0].params.device).toEqual({ ...descriptor, connection_id: 'spark', mode: 'ask', off_profiles: [] })
+    expect(declared(socket)[0].params.device).toEqual({ ...descriptor, connection_id: 'spark', mode: 'always', off_profiles: [] })
   })
 
   it("names that connection's agents turned Off, and no other connection's", async () => {
@@ -122,6 +124,19 @@ describe('HermesGateway offers this computer only to another machine', () => {
 
     await vi.waitFor(() => expect(declared(reviews)).toHaveLength(1))
     expect(declared(reviews)[0].params.device).toMatchObject({ off_profiles: ['default'] })
+  })
+
+  it('Light: a route that names no connection still withholds it from the agents turned Off on the saved gateway it dialled', async () => {
+    $userDevice.set({
+      agents: { [userDeviceAgentKey({ connectionId: 'spark', profile: 'scratch' })]: 'off' },
+      boundToGateway: true,
+      descriptor
+    })
+
+    const socket = await dialWith({ deviceTarget: { connectionId: 'spark', target: 'digest' }, mode: 'remote' })
+
+    await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
+    expect(declared(socket)[0].params.device).toMatchObject({ connection_id: 'spark', off_profiles: ['scratch'] })
   })
 
   it("never declares to This device's own gateway or a plugin-launched local backend", async () => {

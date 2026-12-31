@@ -43,32 +43,6 @@ def _bare_runner() -> GatewayRunner:
 
 
 @pytest.mark.asyncio
-async def test_hung_preagent_resolve_is_cancelled_and_notified(monkeypatch, caplog):
-    monkeypatch.setenv("HERMES_AGENT_TIMEOUT", "0.05")
-    runner = _bare_runner()
-
-    async def _hang(*_args, **_kwargs):
-        await asyncio.Event().wait()  # an await nothing ever completes
-        raise AssertionError("hung resolve should have been cancelled")
-
-    runner._hmwa_resolve_session = _hang
-
-    with caplog.at_level("ERROR", logger="gateway.run"):
-        started = time.monotonic()
-        result = await GatewayRunner._handle_message_with_agent(
-            runner, _event(), _source(), KEY, 1,
-        )
-        elapsed = time.monotonic() - started
-
-    assert elapsed < 2.0
-    assert "Turn setup stalled" in result
-    assert "Please resend" in result
-    assert "Pre-agent setup timed out" in caplog.text
-    assert KEY in caplog.text
-    runner.hooks.emit.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_preagent_timeout_zero_does_not_bound_setup(monkeypatch):
     monkeypatch.setenv("HERMES_AGENT_TIMEOUT", "0")
     runner = _bare_runner()

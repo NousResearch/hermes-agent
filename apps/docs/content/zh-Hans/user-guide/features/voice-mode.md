@@ -45,12 +45,13 @@ Hermes Agent 支持在 CLI 和消息平台上进行完整的语音交互。通�
 
 | Extra | 包 | 用途 |
 |---|---|---|
-| `voice` | `sounddevice`、`numpy`，以及支持平台上的 Faster-Whisper | CLI 音频和本地 STT |
+| `voice` | `sounddevice`、`numpy` | CLI 麦克风和播放 |
+| `whisper` | `faster-whisper` | 可选的 Whisper 模型 |
 | `audio-io` | `sounddevice`、`numpy` | 不包含本地 STT 的麦克风和播放支持 |
 | `messaging` | `discord.py[voice]`、`python-telegram-bot`、`aiohttp` | Discord 和 Telegram |
 | `tts-premium` | `elevenlabs` | ElevenLabs TTS |
 
-原生 Windows ARM64 和 Intel macOS 不包含 Faster-Whisper，请使用云端或命令式 STT。
+本地语音转文字无需额外安装：引擎 TinyASR 在所有平台上随 Hermes 提供。可选的 Whisper 模型不支持 Intel macOS，Windows ARM64 仅支持 `base`。
 `all` 不代表所有语音或唤醒引擎。NeuTTS 是单独的可选运行时，首次使用会下载模型。
 
 :::info
@@ -82,7 +83,7 @@ sudo apt install espeak-ng   # for NeuTTS
 
 ```bash
 # 语音转文字（STT）— 本地提供商完全不需要密钥
-# 本地 Faster-Whisper 由 PM 在支持的目标上准备，无需 STT API key。
+# 本地引擎随 Hermes 提供，无需 STT API key。
 GROQ_API_KEY=your-key                 # Groq Whisper — 速度快，有免费额度（云端）
 VOICE_TOOLS_OPENAI_KEY=your-key       # OpenAI Whisper — 付费（云端）
 
@@ -92,7 +93,7 @@ ELEVENLABS_API_KEY=***           # ElevenLabs — 高级音质
 ```
 
 :::tip
-如果已安装 `faster-whisper`，语音模式的 STT 无需任何 API 密钥即可运行。模型（`base` 约 150 MB）会在首次使用时自动下载。
+语音模式的 STT 无需任何 API 密钥即可运行。所需语言的本地模型（约 35 MB）会在首次使用时自动下载。
 :::
 
 ---
@@ -135,6 +136,35 @@ hermes                # 启动交互式 CLI
 :::tip
 录音键可通过 `~/.hermes/config.yaml` 中的 `voice.record_key` 配置（默认：`ctrl+b`）。
 :::
+
+### 回复指引
+
+当回复会被朗读而不是阅读时，Hermes 会在这一条消息上附加一条简短说明，让模型像说话一样作答：几句短句，不用表格或代码块，开始耗时较长的工具操作前用一句话预告，最后给出简短的口头答复。适用于：
+
+- CLI、TUI 或 Desktop 语音对话中的语音轮次；
+- 回复以音频发出的消息平台聊天（`/voice tts`、`/voice on` 下的语音消息，或聊天未设置 `/voice` 模式时的 `voice.auto_tts`）。
+
+键入的消息和纯文本聊天不受影响。该说明附在用户消息上，从不进入系统提示词，因此不影响提示词缓存。要让口述像键入一样处理，可关闭该说明：
+
+```yaml
+voice:
+  concise_responses: false
+```
+
+这不会改变语音识别、语言提示、可编辑的转录文本、TTS、工具使用、`auxiliary.voice_chat` 模型路由或会话历史。
+
+### 语音指令
+
+用你自己的话告诉 Hermes 在每次语音对话中如何与你交谈。它们随每个语音轮次发送（位于上面的回复指引之后，冲突时以它们为准），在 `gpt-live` 模式下也会追加到 GPT-Live 人设中。键入的消息不会带上它们。
+
+```yaml
+voice:
+  instructions: "I speak English, sometimes Indonesian. Always reply in English."
+```
+
+可以用来指定回答语言、朗读时需要多少细节，或名字的读法。`concise_responses: false` 时 `voice.instructions` 依然生效；`voice.gpt_live.instructions` 仍是仅用于 GPT-Live 的补充。在 Desktop 应用中，这两项设置位于 **设置 → 语音 → 对话**。
+
+**订阅还是 API 密钥：** GPT-Live 和 Grok Voice 可以使用消费级订阅登录（GPT-Live 用 ChatGPT 登录，Grok Voice 用 `hermes auth add xai-oauth` 的 SuperGrok / X Premium+ 登录），也可以使用你自己的 API 密钥。`voice.gpt_live.auth` 与 `voice.grok_live.auth` 按引擎选择：`auto`（默认）先用订阅，当套餐拒绝通话或语音额度用完时改用 API 密钥（按分钟计费）并提示；`subscription` 只用订阅，失败时提示可一键切换到 API 密钥；`api_key` 只用 API 密钥。Desktop 应用的 **设置 → 语音 → 对话** 在引擎选择器下方显示每个引擎的登录与密钥状态、这一选择，以及下次通话将使用哪种凭据。Gemini Live 没有订阅选项：没有任何 Google 套餐包含 Live API，必须使用 Gemini API 密钥。
 
 ### 静音检测
 
@@ -305,7 +335,7 @@ Bot 会从以下路径自动加载编解码器：
 DISCORD_BOT_TOKEN=your-bot-token
 DISCORD_ALLOWED_USERS=your-user-id
 
-# 本地 Faster-Whisper 由 PM 在支持的目标上准备，无需 STT API key。
+# 本地引擎随 Hermes 提供，无需 STT API key。
 # GROQ_API_KEY=your-key            # 替代方案：云端，速度快，有免费额度
 
 # TTS — 可选。Edge TTS 和 NeuTTS 无需密钥。
@@ -380,6 +410,8 @@ voice:
   record_key: "ctrl+b"            # 开始/停止录音的按键
   max_recording_seconds: 120       # 最大录音时长
   auto_tts: false                  # 启用语音模式时自动开启 TTS
+  concise_responses: true          # 回复会被朗读时保持简短、适合口语（CLI、TUI、Desktop、消息平台）
+  instructions: ""                 # 你自己为每次语音对话写的指令（语音轮次 + GPT-Live）
   beep_enabled: true               # 播放录音开始/结束提示音
   silence_threshold: 200           # 静音判定的 RMS 电平（0-32767）
   silence_duration: 3.0            # 自动停止前的静音秒数
@@ -393,7 +425,7 @@ stt:
                                     # （说话人分离、对齐、归档等）
   provider: "local"                  # "local"（免费）| "groq" | "openai" | "mistral" | "xai"
   local:
-    model: "base"                    # tiny, base, small, medium, large-v3, turbo
+    model: "tinyasr"                 # tinyasr，或 Whisper 尺寸：tiny, base, small, medium, large-v3, turbo
   # model: "whisper-1"              # 旧版：在未设置 provider 时使用
 
 # 文字转语音（TTS）
@@ -419,7 +451,7 @@ tts:
 
 ```bash
 # 语音转文字提供商（本地无需密钥）
-# 本地 Faster-Whisper 由 PM 在支持的目标上准备，无需 STT API key。
+# 本地引擎随 Hermes 提供，无需 STT API key。
 GROQ_API_KEY=...                    # Groq Whisper（速度快，有免费额度）
 VOICE_TOOLS_OPENAI_KEY=...         # OpenAI Whisper（付费）
 
@@ -493,7 +525,7 @@ Bot 在服务器频道中默认需要 @提及。请确认：
 
 ### Bot 能听到我说话但不响应
 
-- 验证 STT 是否可用：安装 `faster-whisper`（无需密钥）或设置 `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
+- 验证 STT 是否可用：运行 `hermes tools` → 语音转文字（本地无需密钥），或设置 `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
 - 检查 LLM 模型是否已配置且可访问
 - 查看 gateway 日志：`tail -f ~/.hermes/logs/gateway.log`
 

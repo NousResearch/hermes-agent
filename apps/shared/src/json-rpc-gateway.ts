@@ -1,17 +1,20 @@
 import type { CanonicalClientIdentity } from './gateway-contract.generated.js'
 import type { GatewayEvent, GatewayEventName } from './gateway-events.js'
+import { GatewayTransportError } from './gateway-failure.js'
+import { type FreshAnswer, probeGatewayLiveness } from './gateway-liveness-policy.js'
 import {
   DEFAULT_HEARTBEAT_DEADLINE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   type GatewayRequestId,
   type HelloHandshakeResult,
+  jsonRpcErrorReason,
   JsonRpcRequestChannel,
   type JsonRpcRequestChannelOptions,
   type JsonRpcTransport,
   type ServerRequestHandler,
   wireFrameText
 } from './json-rpc-channel.js'
-import type { UserDeviceDeclaration } from './user-device.js'
+import type { UserDeviceDescriptor } from './user-device.js'
 import { BROWSER_NATIVE_DIAL } from './websocket-url.js'
 
 export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
@@ -35,6 +38,8 @@ export function isRelayGatewayCloseCode(code: number | null | undefined): boolea
 export type WebSocketLike = WebSocket
 
 export interface GatewayClientOptions {
+  /** Read a session's missing frames when one skips past its cursor on an open socket (`catchUpSession`). Off by default. */
+  catchUpLiveGaps?: boolean
   closedErrorMessage?: string
   connectErrorMessage?: string
   connectTimeoutMs?: number
@@ -51,6 +56,7 @@ export interface GatewayClientOptions {
   onSocketClose?: (event: SocketCloseInfo) => boolean | void
   /** Fetch `session.events.since` after a reconnect (default). Off for notification-only feeds whose peer never answers RPCs. */
   replay?: boolean
+  replySurface?: JsonRpcRequestChannelOptions['replySurface']
   requestIdPrefix?: string
   requestTimeoutMs?: number
   /**
@@ -62,6 +68,13 @@ export interface GatewayClientOptions {
    * drops on the first failure. The Desktop passes `$workingSessionIds`.
    */
   workingSessionCount?: () => number
+  /**
+   * Ask the dialed gateway something on a new connection (`FreshAnswer`; `dialedUrl` carries no credential).
+   * With it, silence closes this client's socket only when the gateway answers there and not here.
+   */
+  freshAnswer?: (step: 'reachable' | 'session', signal: AbortSignal, dialedUrl: string) => Promise<boolean>
+  /** The gateway behind the open socket stopped answering anyone (true) / that check ended (false). */
+  onSilence?: (silent: boolean) => void
   socketFactory?: (url: string) => WebSocketLike
   notConnectedErrorMessage?: string
 }
@@ -82,6 +95,12 @@ const isGatewayReady = (event: GatewayEvent): event is GatewayEvent<'gateway.rea
 // Replay fetch after reconnect: bounded so a wedged backend can't hold the
 // guard open; generous enough for a 512-frame ring to drain.
 const REPLAY_REQUEST_TIMEOUT_MS = 10_000
+/** Reads one live catch-up spends on a hole before asking for a snapshot instead. */
+const LIVE_CATCH_UP_READS = 2
+/** Missed events the reconnect's first answer carries: about 5 ms at 100 Mbit/s, 50 ms at 10. */
+const REPLAY_PAGE_BYTES = 64 * 1024
+/** Each further page, once the chat on screen has its first. */
+const REPLAY_NEXT_PAGE_BYTES = 256 * 1024
 // A reconnect after sleep/wake must not hang forever in 'connecting' (which
 // keeps the composer disabled and stuck on "Starting Hermes..."). If the open
 // handshake doesn't land in this window, fail to 'error' so callers can retry.
@@ -148,7 +167,7 @@ const socketTransport = (socket: WebSocketLike): JsonRpcTransport => ({
   send: text => {
     // A closing socket's `send` drops the frame without a word; say so, so the channel can tell.
     if (socket.readyState !== WebSocket.OPEN) {
-      throw new Error('socket is not open')
+      throw new GatewayTransportError('not_connected', 'socket is not open')
     }
 
     socket.send(text)
@@ -157,8 +176,15 @@ const socketTransport = (socket: WebSocketLike): JsonRpcTransport => ({
 
 interface SessionReplay {
   events: GatewayEvent[]
+  /** Installed by a live catch-up, which releases it itself; the reconnect code leaves it alone. */
+  live?: boolean
   promise: Promise<boolean>
   resolve: (valid: boolean) => void
+  /**
+   * A same-epoch `snapshot_required` stopped this window but the cursor still gates the frames
+   * parked behind it. Retire it after the flush, if nothing newer moved it on.
+   */
+  retireAfterFlush?: boolean
 }
 
 /**
@@ -172,6 +198,8 @@ interface ReplayFrame {
   events?: GatewayEvent[]
   latest_seq?: number
   replay_epoch?: unknown
+  /** The size limit left newer events out: read on from the last seq. */
+  more?: boolean | null
   session_id?: string
   snapshot_required?: unknown
   truncated?: boolean
@@ -210,9 +238,18 @@ const backendKey = (url: string): string => {
   }
 }
 
+/** Replay refusal reasons that prove the canonical owner no longer has the session:
+ *  its runtime is gone (`not_found`), or the local receipt it restores from is
+ *  absent (`receipt_missing`, a purged session — terminal, unlike the retryable
+ *  `storage_unavailable`). A cursor retired for one of these is never re-asked. */
+const REPLAY_GONE_REASONS: Record<string, true> = { not_found: true, receipt_missing: true }
+
 /** The canonical owner's typed refusal for a session it no longer has. */
-const replaySessionGone = (error: unknown): boolean =>
-  (error as { data?: { reason?: unknown } } | null)?.data?.reason === 'not_found'
+const replaySessionGone = (error: unknown): boolean => {
+  const reason = jsonRpcErrorReason(error)
+
+  return typeof reason === 'string' && REPLAY_GONE_REASONS[reason] === true
+}
 
 export class JsonRpcGatewayClient {
   private socket: WebSocketLike | null = null
@@ -222,6 +259,8 @@ export class JsonRpcGatewayClient {
   private readonly events = new GatewayEventHub()
   /** Last observed event seq per session_id — drives lossless reconnect replay. */
   private lastSeenSeq = new Map<string, number>()
+  /** Where a later attach snapshot already brought a session past its cursor: those frames are not missing. */
+  private snapshotSeq = new Map<string, { epoch: string; seq: number }>()
   /** Invalidates an interrupted replay so its async cleanup cannot own a replacement socket. */
   private replayGeneration = 0
   /**
@@ -260,10 +299,17 @@ export class JsonRpcGatewayClient {
   /** Bounds the wait for the ready frame on a generation armed for the fold. */
   private deferredReplayTimer: ReturnType<typeof setTimeout> | null = null
   private readonly stateHandlers = new Set<(state: ConnectionState) => void>()
+  private readonly capabilityHandlers = new Set<() => void>()
   private readonly options: Required<
-    Omit<GatewayClientOptions, 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'>
+    Omit<
+      GatewayClientOptions,
+      'freshAnswer' | 'onRequestHandlerError' | 'onSilence' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'
+    >
   > &
     Pick<GatewayClientOptions, 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'>
+  /** What `probeGatewayLiveness` reads off this client (`LivenessTarget`). */
+  readonly freshAnswer?: FreshAnswer
+  readonly onSilence?: (silent: boolean) => void
 
   /**
    * This client is the Desktop app on the backend's own machine, read at each socket open
@@ -271,6 +317,35 @@ export class JsonRpcGatewayClient {
    */
   protected isDesktopLocal(): boolean {
     return false
+  }
+
+  /**
+   * This client is about to close its own live socket (never a peer close), once per socket, while
+   * the generation is still bound. The server only sees an unexplained close code (1005), so an
+   * app override records *reason* where its support logs live; a no-op by default.
+   */
+  protected onClientClose(_reason: string): void {}
+
+  /** A diagnostic hook never aborts the close it reports. */
+  private reportClientClose(reason: string): void {
+    try {
+      this.onClientClose(reason)
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Synchronously known client identity included in `client.hello.capabilities`; none by default. */
+  protected clientIdentitySync(): CanonicalClientIdentity | null {
+    const identity = this.clientIdentity()
+
+    if (identity && typeof (identity as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(identity).catch(() => undefined)
+
+      return null
+    }
+
+    return identity as CanonicalClientIdentity | null
   }
 
   /** Which client this is, announced once per connection on its first `gateway.ready` (`JsonRpcRequestChannelOptions.clientIdentity`); none by default. */
@@ -282,12 +357,13 @@ export class JsonRpcGatewayClient {
    * The user's own computer this client offers a backend on another machine
    * (`JsonRpcRequestChannelOptions.userDevice`); none by default. Only the Desktop's client offers one.
    */
-  protected userDevice(): UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null> {
+  protected userDevice(): UserDeviceDescriptor | null | Promise<UserDeviceDescriptor | null> {
     return null
   }
 
   constructor(options: GatewayClientOptions = {}) {
     this.options = {
+      catchUpLiveGaps: options.catchUpLiveGaps ?? false,
       closedErrorMessage: options.closedErrorMessage ?? 'WebSocket closed',
       connectErrorMessage: options.connectErrorMessage ?? 'WebSocket connection failed',
       connectTimeoutMs: options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
@@ -297,6 +373,7 @@ export class JsonRpcGatewayClient {
       notConnectedErrorMessage: options.notConnectedErrorMessage ?? 'gateway not connected',
       onSocketClose: options.onSocketClose ?? (() => false),
       replay: options.replay ?? true,
+      replySurface: options.replySurface ?? null,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       onRequestHandlerError: options.onRequestHandlerError,
       onUncorrelatedError: options.onUncorrelatedError,
@@ -305,8 +382,16 @@ export class JsonRpcGatewayClient {
       workingSessionCount: options.workingSessionCount ?? (() => 0),
       socketFactory: options.socketFactory
     }
+    this.onSilence = options.onSilence
+
+    if (options.freshAnswer) {
+      const ask = options.freshAnswer
+      this.freshAnswer = (step, signal) => ask(step, signal, this.dialedUrl ?? '')
+    }
+
     this.channel = new JsonRpcRequestChannel({
       clientIdentity: () => this.clientIdentity(),
+      replySurface: this.options.replySurface,
       createRequestId: this.options.createRequestId,
       desktopLocal: () => this.isDesktopLocal(),
       heartbeatDeadlineMs: this.options.heartbeatDeadlineMs,
@@ -321,11 +406,17 @@ export class JsonRpcGatewayClient {
         onUnsupported: () => this.fanOutDeferredReplay(),
         timeoutMs: REPLAY_REQUEST_TIMEOUT_MS
       },
+      onCapabilitiesChange: () => {
+        for (const handler of this.capabilityHandlers) {
+          handler()
+        }
+      },
       onEvent: event => this.handleEvent(event),
-      onHeartbeatFailure: error => this.invalidate(error.message),
+      onHeartbeatFailure: error => this.invalidate(error.message, `heartbeat: ${error.message}`),
       onRequestHandlerError: this.options.onRequestHandlerError,
       onUncorrelatedError: this.options.onUncorrelatedError,
       onUnhandledRequest: this.options.onUnhandledRequest,
+      ...(this.freshAnswer && { probeLiveness: () => probeGatewayLiveness(this) }),
       requestTimeoutMs: this.options.requestTimeoutMs,
       userDevice: () => this.userDevice(),
       workingSessionCount: this.options.workingSessionCount
@@ -448,7 +539,7 @@ export class JsonRpcGatewayClient {
         return
       }
 
-      this.dropSocket(new Error(this.closeErrorMessage(closeInfo)))
+      this.dropSocket(new GatewayTransportError('disconnected', this.closeErrorMessage(closeInfo)))
     })
 
     await new Promise<void>((resolve, reject) => {
@@ -538,6 +629,8 @@ export class JsonRpcGatewayClient {
           // Drop the half-open socket so the next connect() starts clean
           // instead of short-circuiting on a zombie 'connecting' state.
           if (this.socket === socket) {
+            this.reportClientClose(`handshake timeout: no open within ${this.options.connectTimeoutMs} ms`)
+
             try {
               socket.close()
             } catch {
@@ -555,7 +648,7 @@ export class JsonRpcGatewayClient {
   }
 
   private connectFailure(detail: string): Error {
-    return new Error(`${this.options.connectErrorMessage} (${detail})`)
+    return new GatewayTransportError('unreachable', `${this.options.connectErrorMessage} (${detail})`)
   }
 
   private closeErrorMessage(close: SocketCloseInfo): string {
@@ -568,25 +661,33 @@ export class JsonRpcGatewayClient {
     return `${this.options.closedErrorMessage} (${detail})`
   }
 
-  close(): void {
-    this.invalidate()
+  /** *reason* names why this client closes its own socket (`onClientClose`). */
+  close(reason = 'close'): void {
+    this.invalidate(this.options.closedErrorMessage, reason)
   }
 
   /**
    * Invalidate the current socket generation after an ambiguous transport
    * outcome. The outer connection owner decides whether/when to reconnect.
+   * *reason* (default: *message*) is reported once to `onClientClose`.
    */
-  invalidate(message = this.options.closedErrorMessage): void {
+  invalidate(message = this.options.closedErrorMessage, reason = message): void {
     const socket = this.socket
 
     if (!socket) {
       return
     }
 
+    // A socket the peer already refused or closed (a 403 handshake fires `error` with the socket
+    // CLOSED) is only dropped here: this client did not close it.
+    if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) {
+      this.reportClientClose(reason)
+    }
+
     // Drop the generation BEFORE closing: a synchronous `close` event from
     // the socket must hit the identity guard and not run the default
     // closed-path a second time on top of whatever the owner redialed.
-    this.dropSocket(new Error(message))
+    this.dropSocket(new GatewayTransportError('disconnected', message))
 
     try {
       socket.close()
@@ -616,6 +717,13 @@ export class JsonRpcGatewayClient {
     return this.channel.onRequest(handler)
   }
 
+  /** Notify when `clientActivity` or `clientActivityConnection` flips to `true` after a handshake answer. */
+  onCapabilitiesChange(handler: () => void): () => void {
+    this.capabilityHandlers.add(handler)
+
+    return () => this.capabilityHandlers.delete(handler)
+  }
+
   onState(handler: (state: ConnectionState) => void): () => void {
     this.stateHandlers.add(handler)
     handler(this.state)
@@ -629,17 +737,24 @@ export class JsonRpcGatewayClient {
     timeoutMs = this.options.requestTimeoutMs,
     signal?: AbortSignal
   ): Promise<T> {
+    const notConnected = () => new GatewayTransportError('not_connected', this.options.notConnectedErrorMessage)
+
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error(this.options.notConnectedErrorMessage))
+      return Promise.reject(notConnected())
     }
 
-    return this.channel.request<T>(
-      method,
-      params,
-      timeoutMs,
-      signal,
-      () => new Error(this.options.notConnectedErrorMessage)
-    )
+    return this.channel.request<T>(method, params, timeoutMs, signal, notConnected)
+  }
+
+  /**
+   * The app is restoring a chat from an attach snapshot that reaches *seq*: events up to there are not
+   * missing. Only for a caller that shows the snapshot; the cursor itself never skips events
+   * (`seedReplayCursor`).
+   */
+  noteSnapshotShown(sid: string, epoch: string, seq: number): void {
+    if (this.lastSeenSeq.has(sid)) {
+      this.snapshotSeq.set(sid, { epoch, seq })
+    }
   }
 
   private handleEvent(event: GatewayEvent): void {
@@ -677,10 +792,123 @@ export class JsonRpcGatewayClient {
       return
     }
 
+    if (sid && typeof seqValue === 'number' && this.opensLiveGap(sid, seqValue, event.replay_epoch)) {
+      void this.readLiveGap(sid, [event])
+
+      return
+    }
+
     // Parked frames adopt their epoch when flushed, after the replayed gap.
     if (sid) { this.adoptSessionReplayEpoch(sid, event.replay_epoch) }
     this.recordSeq(event)
     this.dispatchEvent(event)
+  }
+
+  /** The seq the next live frame should follow, in a canonical session's own numbering. */
+  private liveCursor(sid: string): number | undefined {
+    const cursor = this.lastSeenSeq.get(sid)
+    const snapshot = this.snapshotSeq.get(sid)
+
+    if (cursor === undefined || !snapshot) {
+      return cursor
+    }
+
+    if (snapshot.seq > cursor && snapshot.epoch === this.replayEpochBySession.get(sid)) {
+      return snapshot.seq
+    }
+
+    this.snapshotSeq.delete(sid)
+
+    return cursor
+  }
+
+  /** True when a live frame skips past the cursor in the same numbering: the frames between were lost. */
+  private opensLiveGap(sid: string, seq: number, epoch: unknown): boolean {
+    if (!this.options.catchUpLiveGaps || !epoch || epoch !== this.replayEpochBySession.get(sid)) {
+      return false
+    }
+
+    const cursor = this.liveCursor(sid)
+
+    return cursor !== undefined && seq > cursor + 1
+  }
+
+  /**
+   * Ask one session's owner, on the open socket, for whatever it numbered past this client's cursor.
+   * A lost last frame leaves no hole to notice, so the Desktop calls this for a turn that went quiet;
+   * an answer with nothing newer changes nothing. Never resends anything.
+   */
+  async catchUpSession(sid: string): Promise<void> {
+    const known = this.liveCursor(sid) !== undefined && this.replayEpochBySession.has(sid)
+
+    if (known && !this.replayHold?.has(sid)) {
+      await this.readLiveGap(sid, [])
+    }
+  }
+
+  /**
+   * Read one session's missing frames and apply them in order. Only that session's live frames wait
+   * behind the read. Frames that park meanwhile can show a hole the answer did not cover; one still
+   * open after the last read is named as a `session.replay_gap`, never silently skipped.
+   */
+  private async readLiveGap(sid: string, parked: GatewayEvent[]): Promise<void> {
+    const generation = this.replayGeneration
+    let resolve!: (valid: boolean) => void
+
+    const promise = new Promise<boolean>(settle => {
+      resolve = settle
+    })
+
+    this.replayHold ??= new Map()
+    this.replayHold.set(sid, { events: parked, live: true, promise, resolve })
+
+    this.channel.liveReads.add(sid)
+
+    for (let read = 0; read < LIVE_CATCH_UP_READS && (read === 0 || this.heldHole(sid)); read += 1) {
+      await this.fetchSessionReplay(sid, this.liveCursor(sid) ?? 0, generation, false, true)
+
+      if (this.replayGeneration !== generation) {
+        return
+      }
+    }
+
+    this.channel.liveReads.delete(sid)
+
+    try {
+      if (this.heldHole(sid)) {
+        const epoch = this.replayEpochBySession.get(sid)
+
+        this.dispatchEvent({
+          type: 'session.replay_gap',
+          session_id: sid,
+          replay_epoch: epoch,
+          payload: { replay_epoch: epoch }
+        })
+      }
+    } finally {
+      this.finishSessionReplay(sid, generation, false)
+    }
+  }
+
+  /** True when *sid*'s parked frames still skip a number (a `snapshot_required` answer already said so). */
+  private heldHole(sid: string): boolean {
+    const replay = this.replayHold?.get(sid)
+    const epoch = this.replayEpochBySession.get(sid)
+    let cursor = this.liveCursor(sid)
+
+    if (!replay || replay.retireAfterFlush || cursor === undefined) {
+      return false
+    }
+
+    for (const event of replay.events) {
+      if (event.replay_epoch !== epoch || (event.seq ?? 0) > cursor + 1) {
+        return event.replay_epoch === epoch
+      }
+
+      cursor = Math.max(cursor, event.seq ?? 0)
+    }
+
+    return false
   }
 
   /**
@@ -700,6 +928,16 @@ export class JsonRpcGatewayClient {
     if (seq > prev) {
       this.advanceCursor(sid, seq)
     }
+  }
+
+  /** An idle attachment may never see a live frame before disconnect. Its snapshot is
+   * a starting point (including zero), never permission to skip or rewind observed events. */
+  protected seedReplayCursor(sid: string, epoch: string, seq: unknown): void {
+    if (!this.options.replay || !epoch || this.lastSeenSeq.has(sid) || this.replayHold?.has(sid)) { return }
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) { return }
+
+    this.adoptSessionReplayEpoch(sid, epoch)
+    this.advanceCursor(sid, seq)
   }
 
   /** Move a session's cursor to `seq` as its most recent; retire the least recently advanced. */
@@ -813,10 +1051,15 @@ export class JsonRpcGatewayClient {
     return generation
   }
 
+  /** Sessions held for the reconnect; a live catch-up (`readLiveGap`) releases its own. */
+  private reconnectHolds(): string[] {
+    return [...(this.replayHold ?? [])].filter(([, replay]) => !replay.live).map(([sid]) => sid)
+  }
+
   /** Fan out one `session.events.since` per held session: the reconnect replay without the fold. */
   private fetchHeldSessions(generation: number): void {
     // A hung background session must not hold a ready session's transcript.
-    for (const sid of [...(this.replayHold?.keys() ?? [])]) {
+    for (const sid of this.reconnectHolds()) {
       void this.fetchSessionReplay(sid, this.lastSeenSeq.get(sid) ?? 0, generation)
     }
   }
@@ -854,6 +1097,11 @@ export class JsonRpcGatewayClient {
     return undefined
   }
 
+  /** The session whose missed events a reconnect should bring first; none by default. */
+  protected replayFirst(): string | undefined {
+    return undefined
+  }
+
   /**
    * The folded handshake's params: this client's capabilities and, when this generation's replay
    * waits for the fold, the held sessions' watermarks and the per-session epochs it holds — the
@@ -866,7 +1114,11 @@ export class JsonRpcGatewayClient {
     const epochs: Record<string, string> = {}
     const sessionProfiles: Record<string, string> = {}
 
-    for (const sid of held?.keys() ?? []) {
+    // The budget is spent in this order: the chat the user looks at first, then the most recently busy.
+    const first = this.replayFirst()
+    const order = (held ? this.reconnectHolds() : []).reverse().sort((a, b) => Number(b === first) - Number(a === first))
+
+    for (const sid of order) {
       const epoch = this.replayEpochBySession.get(sid)
       const profile = this.resolveHelloReplayProfile(sid, epoch)
 
@@ -885,9 +1137,12 @@ export class JsonRpcGatewayClient {
       }
     }
 
+    const client = this.clientIdentitySync()
+
     return {
-      capabilities: { server_requests: true },
+      capabilities: { server_requests: true, ...(client ? { client } : {}) },
       watermarks,
+      ...(this.channel.replayPaging && order.length > 0 ? { replay_budget_bytes: REPLAY_PAGE_BYTES } : {}),
       ...(this.replayEpoch ? { replay_epoch: this.replayEpoch } : {}),
       ...(Object.keys(epochs).length > 0 ? { session_epochs: epochs } : {}),
       ...(Object.keys(sessionProfiles).length > 0 ? { session_profiles: sessionProfiles } : {})
@@ -911,6 +1166,8 @@ export class JsonRpcGatewayClient {
     }
 
     const windows = Array.isArray(result.per_session_replay) ? (result.per_session_replay as unknown[]) : []
+    // Windows the size limit cut: their hold stays until the last page, the first one asked for first.
+    const paged = new Set<string>()
     let firstError: unknown
     let hasError = false
 
@@ -926,6 +1183,10 @@ export class JsonRpcGatewayClient {
         if (sid && this.replayHold?.has(sid)) {
           try {
             this.applyReplayWindow(sid, window, generation)
+
+            if (window.more === true && window.snapshot_required !== true) {
+              paged.add(sid)
+            }
           } catch (error) {
             if (!hasError) {
               firstError = error
@@ -935,25 +1196,48 @@ export class JsonRpcGatewayClient {
         }
       }
     } finally {
-      for (const sid of [...(this.replayHold?.keys() ?? [])]) {
-        if (this.replayGeneration !== generation) {
-          break
-        }
+      const flushError = this.finishHelloHolds(paged, generation)
 
-        try {
-          this.flushReplayHold(sid, generation)
-        } catch (error) {
-          if (!hasError) {
-            firstError = error
-            hasError = true
-          }
-        }
+      if (flushError !== undefined && !hasError) {
+        firstError = flushError
+        hasError = true
       }
     }
 
     if (hasError) {
       throw firstError
     }
+  }
+
+  /** Kick off follow-up pages for cut windows and release holds for every other held session. */
+  private finishHelloHolds(paged: ReadonlySet<string>, generation: number): unknown {
+    let firstError: unknown
+    let hasError = false
+
+    for (const sid of paged) {
+      void this.fetchSessionReplay(sid, this.lastSeenSeq.get(sid) ?? 0, generation, true)
+    }
+
+    for (const sid of this.reconnectHolds()) {
+      if (this.replayGeneration !== generation) {
+        break
+      }
+
+      if (paged.has(sid)) {
+        continue
+      }
+
+      try {
+        this.flushHeldAndRetire(sid, generation, this.replayHold?.get(sid)?.retireAfterFlush === true)
+      } catch (error) {
+        if (!hasError) {
+          firstError = error
+          hasError = true
+        }
+      }
+    }
+
+    return hasError ? firstError : undefined
   }
 
   /**
@@ -963,10 +1247,11 @@ export class JsonRpcGatewayClient {
    */
   private applyReplayWindow(sid: string, window: ReplayFrame | undefined, generation: number): void {
     if (window?.error) {
-      // `not_found` is an answer, not a lost request: the session is gone (deleted, pruned), nothing
-      // will ever replay under that cursor, and keeping it re-asks on every reconnect for the
-      // client's whole lifetime. Any other refusal keeps the cursor — the next reconnect re-asks.
-      if (window.error === 'not_found') {
+      // A gone-session reason is an answer, not a lost request: the session is gone (deleted,
+      // pruned), nothing will ever replay under that cursor, and keeping it re-asks on every
+      // reconnect for the client's whole lifetime. Any other refusal, `storage_unavailable`
+      // included, keeps the cursor — the next reconnect re-asks.
+      if (typeof window.error === 'string' && REPLAY_GONE_REASONS[window.error] === true) {
         this.lastSeenSeq.delete(sid)
         this.replayEpochBySession.delete(sid)
       }
@@ -1007,10 +1292,22 @@ export class JsonRpcGatewayClient {
     }
   }
 
-  private async fetchSessionReplay(sid: string, lastSeen: number, replayGeneration: number): Promise<void> {
+  /**
+   * *partial*: a first page is already applied, so what follows must arrive or be named as a gap.
+   * *keepHold*: the caller releases the session's parked frames itself (`readLiveGap`).
+   */
+  private async fetchSessionReplay(
+    sid: string,
+    lastSeen: number,
+    replayGeneration: number,
+    partial = false,
+    keepHold = false
+  ): Promise<void> {
     if (this.replayGeneration !== replayGeneration) {
       return
     }
+
+    let retireCursor = false
 
     try {
       // Only a canonical session's own epoch qualifies the watermark on the wire. The legacy
@@ -1020,11 +1317,39 @@ export class JsonRpcGatewayClient {
       const sessionEpochBefore = this.replayEpochBySession.get(sid)
 
       // `open_requests` on the answer are re-delivered by the channel itself.
-      const result = await this.request<ReplayFrame>(
-        'session.events.since',
-        { session_id: sid, last_seen: lastSeen, ...(sessionEpochBefore ? { replay_epoch: sessionEpochBefore } : {}) },
-        REPLAY_REQUEST_TIMEOUT_MS
-      )
+      let since = lastSeen
+      let result: ReplayFrame | undefined
+
+      for (;;) {
+        result = await this.request<ReplayFrame>(
+          'session.events.since',
+          {
+            session_id: sid,
+            last_seen: since,
+            ...(sessionEpochBefore ? { replay_epoch: sessionEpochBefore } : {}),
+            ...(partial && this.channel.replayPaging ? { max_bytes: REPLAY_NEXT_PAGE_BYTES } : {})
+          },
+          REPLAY_REQUEST_TIMEOUT_MS
+        )
+
+        if (this.replayGeneration !== replayGeneration || result?.more !== true) { break }
+
+        this.applyReplayWindow(sid, result, replayGeneration)
+
+        // A same-epoch `snapshot_required` page kept the cursor for its flush; there is no later
+        // page to read under a window the authority just rejected.
+        if (this.replayHold?.get(sid)?.retireAfterFlush) {
+          result = undefined
+          break
+        }
+
+        const reached = this.lastSeenSeq.get(sid) ?? 0
+
+        // A backend that cannot move the cursor on has nothing more to give.
+        if (reached <= since) { throw new Error('replay page did not advance') }
+
+        since = reached
+      }
 
       // The socket that owned this replay was dropped while its requests were
       // settling. Its results and cleanup must not consume the replacement
@@ -1039,15 +1364,56 @@ export class JsonRpcGatewayClient {
       // `not_found` is an answer, not a lost request: the session is gone (deleted, pruned),
       // nothing will ever replay under that cursor, and keeping it re-asked on every reconnect
       // while each session ever observed stayed in both maps for the client's lifetime.
-      if (this.replayGeneration === replayGeneration && replaySessionGone(error)) {
+      if (partial && this.replayGeneration === replayGeneration) {
+        // Once a partial first page landed, any failure (including not_found) leaves a gap.
+        // Emit top-level replay_epoch so normalizeCanonicalEvent routes recovery to the owning
+        // profile before reattachment, and keep the cursor until flushReplayHold deduplicates.
+        const epoch = this.replayEpochBySession.get(sid)
+        retireCursor = true
+        this.dispatchEvent({
+          type: 'session.replay_gap',
+          session_id: sid,
+          ...(epoch ? { replay_epoch: epoch } : {}),
+          payload: { replay_epoch: epoch }
+        })
+      } else if (this.replayGeneration === replayGeneration && replaySessionGone(error)) {
+        retireCursor = true
+      }
+    } finally {
+      if (!keepHold) {
+        this.finishSessionReplay(sid, replayGeneration, retireCursor)
+      }
+    }
+  }
+
+  /**
+   * Flush *sid*'s held frames, then retire its cursor only when `retireCursor` asked and neither
+   * the seq nor the epoch moved while flushing. A parked frame newer than the window just dropped
+   * legitimately moves the cursor on and keeps it.
+   */
+  private flushHeldAndRetire(sid: string, replayGeneration: number, retireCursor: boolean): void {
+    const seqBefore = this.lastSeenSeq.get(sid)
+    const epochBefore = this.replayEpochBySession.get(sid)
+
+    try {
+      this.flushReplayHold(sid, replayGeneration)
+    } finally {
+      const unchanged = this.lastSeenSeq.get(sid) === seqBefore && this.replayEpochBySession.get(sid) === epochBefore
+
+      if (retireCursor && this.replayGeneration === replayGeneration && unchanged) {
         this.lastSeenSeq.delete(sid)
         this.replayEpochBySession.delete(sid)
       }
-    } finally {
-      if (this.replayGeneration === replayGeneration) {
-        this.flushReplayHold(sid, replayGeneration)
-      }
     }
+  }
+
+  /** Flush held frames for *sid*, retiring the cursor the window asked for if nothing moved it. */
+  private finishSessionReplay(sid: string, replayGeneration: number, retireCursor: boolean): void {
+    if (this.replayGeneration !== replayGeneration) {
+      return
+    }
+
+    this.flushHeldAndRetire(sid, replayGeneration, retireCursor || this.replayHold?.get(sid)?.retireAfterFlush === true)
   }
 
   /** Adopt the replay answer's epoch identity; true when the window must not be dispatched. */
@@ -1067,9 +1433,27 @@ export class JsonRpcGatewayClient {
       // The session's epoch goes with its cursor: it only ever qualifies that cursor, and the
       // re-resumed session's next live frame re-establishes both. Keeping it leaked one entry per
       // session ever observed on this client.
-      this.lastSeenSeq.delete(sid)
-      this.replayEpochBySession.delete(sid)
-      this.dispatchEvent({ type: 'session.replay_gap', session_id: sid, payload: { replay_epoch: sessionEpoch, latest_seq: result.latest_seq } })
+      // Route the gap by the cursor's owner even if the server now reports a new epoch.
+      const ownerEpoch = this.replayEpochBySession.get(sid)
+      const replay = this.replayHold?.get(sid)
+
+      if (replay && typeof sessionEpoch === 'string' && sessionEpoch && sessionEpoch === ownerEpoch) {
+        // Same numbering: the cursor still describes the events already delivered, and the live
+        // frames parked behind this window overlap it. Retiring it now would let dispatchIfNewer
+        // send those overlaps a second time, so leave it in place and let the hold's flush retire
+        // it (finishSessionReplay) unless a newer parked frame legitimately moved it on.
+        replay.retireAfterFlush = true
+      } else {
+        this.replayEpochBySession.delete(sid)
+        this.lastSeenSeq.delete(sid)
+      }
+
+      this.dispatchEvent({
+        type: 'session.replay_gap',
+        session_id: sid,
+        ...(ownerEpoch ? { replay_epoch: ownerEpoch } : {}),
+        payload: { replay_epoch: sessionEpoch, latest_seq: result.latest_seq }
+      })
 
       return true
     }
@@ -1114,7 +1498,7 @@ export class JsonRpcGatewayClient {
     if (sid) { this.adoptSessionReplayEpoch(sid, event.replay_epoch) }
 
     if (sid && typeof seq === 'number' && Number.isFinite(seq)) {
-      const prev = this.lastSeenSeq.get(sid) ?? 0
+      const prev = this.liveCursor(sid) ?? 0
 
       if (seq <= prev) {
         return

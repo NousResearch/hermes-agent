@@ -166,10 +166,15 @@ def cmd_dashboard_register(args) -> None:
     """Register a self-hosted dashboard OAuth client with Nous Portal."""
     from hermes_cli.auth import AuthError, resolve_nous_access_token
     from hermes_cli.config import is_managed, save_env_value
+    from hermes_cli.hosting import hosted_by_nous_cloud
     # Managed installs get the client id stamped in by the orchestrator (save_env_value refuses).
     if is_managed():
         print("✗ `hermes dashboard register` is not available in a managed/hosted install.\n"
               "  The dashboard OAuth client is provisioned by the hosting platform.")
+        sys.exit(1)
+    if hosted_by_nous_cloud():
+        print("✗ `hermes dashboard register` is not available on Hermes Cloud.\n"
+              "  The dashboard OAuth client is provisioned by Hermes Cloud.")
         sys.exit(1)
 
     try:

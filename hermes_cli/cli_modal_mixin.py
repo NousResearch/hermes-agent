@@ -15,10 +15,23 @@ import time as _time
 import webbrowser
 
 from agent.i18n import t
+from approval.slash_confirm import gate_on, persist_opt_out, typed_choice
 from hermes_cli.callbacks import prompt_for_secret
-from typing import Optional
+from hermes_cli.cli_approval_kinds import BatchJob, approval_card, batch_answer
+from hermes_cli.cli_approval_panel import LONG_COMMAND, fit_approval_panel, print_full_approval_text
+from typing import Any, Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
+_SETTLED = object()  # ... and when its ``settled`` says the prompt was closed without this terminal
+# Approving keys are ignored this long after an approval panel is first drawn (see _approval_key_too_early).
+_APPROVAL_KEY_GRACE_S = 0.5
+
+
+def approval_drawn(state: dict) -> None:
+    """Start the grace window at the panel's first draw: a resize can hold the redraw longer than the
+    whole window, so counting from the request would let a stray key approve an unseen command."""
+    if state.get("shown_at", 0.0) is None:
+        state["shown_at"] = _time.monotonic()
 
 
 def _raise_if_unanswered(result) -> None:
@@ -27,12 +40,6 @@ def _raise_if_unanswered(result) -> None:
         # health: allow PLC0415 -- the vault store costs ~30 ms; only a timed-out vault panel needs it
         from agent.vault_backends.unlock import VaultPromptUnavailable
         raise VaultPromptUnavailable
-
-# Typed answers accepted by the slash-confirm modal, mapped onto the canonical choice values.
-_CONFIRM_ALIASES = {
-    "1": "once", "once": "once", "approve": "once", "yes": "once", "y": "once", "ok": "once",
-    "2": "always", "always": "always", "remember": "always",
-    "3": "cancel", "cancel": "cancel", "nevermind": "cancel", "no": "cancel", "n": "cancel"}
 
 # Approval result -> catalog key of the outcome label shown in the persisted prompt summary.
 # Resolved at call time (``_approval_outcome_label``) so the active language applies.
@@ -47,6 +54,12 @@ def _approval_outcome_label(result) -> str:
     key = _APPROVAL_OUTCOME_KEYS.get(result)
     return t(key) if key else str(result)
 
+
+# Typed answers accepted by the slash-confirm modal, mapped onto the canonical choice values.
+_CONFIRM_ALIASES = {
+    "1": "once", "once": "once", "approve": "once", "yes": "once", "y": "once", "ok": "once",
+    "2": "always", "always": "always", "remember": "always",
+    "3": "cancel", "cancel": "cancel", "nevermind": "cancel", "no": "cancel", "n": "cancel"}
 
 class ClarifyLine:
     """The one owner of the clarify panel. A turn and a plugin command running beside it (``ctx.ask_choice``)
@@ -98,28 +111,25 @@ class ClarifyLine:
 
 
 def _approval_gate_on(key: str) -> bool:
-    """Read ``approvals.<key>`` (default on); any load failure keeps the prompt enabled."""
-    from cli import load_cli_config
+    """``approvals.<key>`` of the config (default on); any load failure keeps the prompt enabled.
+
+    Never ``load_cli_config()`` here: that is the launch-time load, and it points ``TERMINAL_CWD`` back at
+    the launch directory, out of a ``-w`` worktree or a resumed session's folder.
+    """
+    from hermes_cli.config import load_config
     try:
-        cfg = load_cli_config()
-        approvals = cfg.get("approvals") if isinstance(cfg, dict) else None
-        if isinstance(approvals, dict):
-            return bool(approvals.get(key, True))
+        return gate_on(load_config(), key)
     except Exception:
-        pass
-    return True
+        return True
 
 
-def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, always_msg, once_verb=None,
-                   persist_failed_msg=None):
+def _gated_confirm(self, command, key, *, title, detail, choices, unchanged):
     """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload mcp).
 
     Returns ``"once"`` without prompting when the gate is off; ``None`` on cancel / no input /
-    unrecognized answer (already reported to the user). Picking "always" persists the opt-out.
-    ``persist_failed_msg`` is the full sentence printed when the opt-out could not be saved;
-    ``once_verb`` is the legacy fragment spliced into the default sentence.
+    unrecognized answer (already reported to the user). The caller saves an "always" opt-out when its
+    action allows: the destructive confirm before it runs, /reload mcp once the reload has run.
     """
-    from cli import save_config_value
     if not _approval_gate_on(key):
         return "once"
     raw = self._prompt_text_input_modal(title=title, detail=detail, choices=choices)
@@ -133,12 +143,6 @@ def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, alw
     if choice == "cancel":
         print(t("cli.modal.cancelled", command=command, unchanged=unchanged))
         return None
-    if choice == "always":
-        if save_config_value(f"approvals.{key}", False):
-            print(always_msg)
-            print(t("cli.modal.re_enable_hint", setting=key))
-        else:
-            print(persist_failed_msg or t("cli.modal.persist_opt_out_failed", once_verb=once_verb or ""))
     return choice
 
 
@@ -454,9 +458,10 @@ class CLIModalMixin:
             _ask()
         return result[0]
 
-    def _poll_modal_queue(self, response_queue, deadline_attr, *, refresh=1.0, paint=None):
+    def _poll_modal_queue(self, response_queue, deadline_attr, *, refresh=1.0, paint=None, settled=None):
         """Block until a value lands on ``response_queue`` or ``self.<deadline_attr>`` passes
-        (``None`` deadline = unlimited). Returns the value or ``_TIMED_OUT``.
+        (``None`` deadline = unlimited). Returns the value or ``_TIMED_OUT``, or ``_SETTLED`` once
+        ``settled()`` is true (asked every idle tick).
 
         Repaints every ``refresh`` seconds (``0`` = on every idle tick) so countdown hints stay
         live; ``paint`` defaults to ``_paint_now`` — modal prompts must bypass the ``_invalidate``
@@ -468,6 +473,8 @@ class CLIModalMixin:
             try:
                 return response_queue.get(timeout=1)
             except queue.Empty:
+                if settled is not None and settled():
+                    return _SETTLED
                 deadline = getattr(self, deadline_attr)
                 if deadline is not None and deadline - _time.monotonic() <= 0:
                     return _TIMED_OUT
@@ -577,18 +584,7 @@ class CLIModalMixin:
 
     def _normalize_slash_confirm_choice(
         self, raw: str | None, choices: list[tuple[str, str, str]]) -> str | None:
-        if raw is None:
-            return None
-        choice_raw = raw.strip().lower()
-        if not choice_raw:
-            return None
-        allowed = {choice[0] for choice in choices}
-        normalized = _CONFIRM_ALIASES.get(choice_raw)
-        if normalized in allowed:
-            return normalized
-        if choice_raw in allowed:
-            return choice_raw
-        return None
+        return typed_choice(raw, [choice[0] for choice in choices])
 
     def _build_command_palette_entries(self) -> list:
         """Flat (command, category, desc) rows for the Ctrl+P palette: the COMMAND_REGISTRY behind
@@ -723,7 +719,7 @@ class CLIModalMixin:
         """
         if cmd_original and self._split_destructive_skip(cmd_original)[1]:
             return "once"
-        return _gated_confirm(
+        choice = _gated_confirm(
             self, command, "destructive_slash_confirm",
             title=t("cli.modal.destructive_title", command=command),
             detail=detail,
@@ -731,9 +727,14 @@ class CLIModalMixin:
                 ("once", t("cli.modal.approve_once"), t("cli.modal.approve_once_detail")),
                 ("always", t("cli.modal.always_approve"), t("cli.modal.always_approve_detail")),
                 ("cancel", t("cli.modal.cancel"), t("cli.modal.cancel_detail"))],
-            unchanged=t("cli.modal.conversation_unchanged"),
-            always_msg=t("cli.modal.destructive_always_msg"),
-            persist_failed_msg=t("cli.modal.persist_failed_proceeding"))
+            unchanged=t("cli.modal.conversation_unchanged"))
+        if choice == "always":
+            if persist_opt_out("destructive_slash_confirm"):
+                print(t("cli.modal.destructive_always_msg"))
+                print(t("cli.modal.re_enable_hint", setting="destructive_slash_confirm"))
+            else:
+                print(t("cli.modal.persist_failed_proceeding"))
+        return choice
 
     def _ring_bell(self, prompt: bool = False, context: str = "", detail: str = "") -> None:
         """Terminal bell (\\a) gated by ``display.bell_on_prompt`` (``prompt=True``, blocking modals)
@@ -790,13 +791,14 @@ class CLIModalMixin:
     @staticmethod
     def _connection_opening_phase(target) -> str:
         """The phase a target opens in. A pending install or enable waits for the user's Connect
-        even with no fields to fill; a pending authorize is the backend still minting the link."""
+        even with no fields to fill; a pending OAuth authorize is the backend still minting the link,
+        while one that replaces saved credentials asks for them."""
         target_state = target.get("state")
         if target_state == "initiated" and target.get("connect_url"):
             return "url"
         if target_state == "failed":
             return "failed"
-        if target_state == "pending" and target.get("action") != "authorize":
+        if target_state == "pending" and (target.get("action") != "authorize" or target.get("required_env")):
             return "form"
         return "waiting"
 
@@ -1151,6 +1153,7 @@ class CLIModalMixin:
     def _clarify_panel(self, questions, ticket):
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from approval.clarify_gateway import resolve_clarify_timeout
+        from hermes_cli.cli_tui_mixin import clarify_panel_overflows
 
         timeout = resolve_clarify_timeout(CLI_CONFIG)
         response_queue = queue.Queue()
@@ -1173,6 +1176,9 @@ class CLIModalMixin:
             self._clarify_deadline = None if timeout <= 0 else _time.monotonic() + timeout
         if not self._clarify_line.show(ticket, state, install):  # withdrawn at the handoff
             return {"answers": {}, "outcome": "cancelled"}
+        if clarify_panel_overflows(questions):
+            # The panel keeps the choices and cuts the text above them: leave the whole question in scrollback.
+            _cprint("\n" + "\n\n".join(str(q["question"]) for q in questions) + "\n")
         self._ring_bell(prompt=True, context=t("cli.clarify.bell_context"))
         self._paint_now()
 
@@ -1238,43 +1244,80 @@ class CLIModalMixin:
     def _approval_callback(self, command: str, description: str,
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,
-                           smart_denied: bool = False) -> str:
+                           smart_denied: bool = False, why: str | None = None,
+                           kind: str = "command", title: str | None = None,
+                           jobs: list | None = None, optional: bool = False, settled=None) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
 
-        Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
-        commands. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
-        so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered.
-        """
-        from cli import CLI_CONFIG, _DIM, _RST, _cprint
+        ``why`` (which policy asked, what saved choices already cover) is shown under the
+        description, the panel's truncatable tail, so it never pushes the command or choices off.
 
+        Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
+        commands and any text the panel cuts; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``) and
+        ``title`` replaces its header for a consent question that is not a shell command (MCP, card fill). ``jobs`` (a
+        batched schedule card) adds per-job toggles; the answer then carries the kept jobs as
+        ``include``. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
+        so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered. ``optional``: a job
+        suggestion, which a typed message dismisses. ``settled`` (a gateway session) says the card was withdrawn or answered elsewhere: the panel closes, answering nothing.
+        """
+        from agent.redact_approval_display import sanitize_command_for_display
+        from cli import CLI_CONFIG, _DIM, _RST, _cprint
+        from hermes_cli.cli_tui_mixin import _approval_panel_rows
+
+        card = approval_card(kind)
+        subject = card.subject(command, description)[0]
         with self._approval_lock:
             timeout = int(CLI_CONFIG.get("approvals", {}).get("timeout", 300))
             response_queue = queue.Queue()
-            self._approval_state = {
+            batch = BatchJob.parse(jobs or ())
+            kept: set[int] = {job.index for job in batch}
+            state: dict[str, Any] = {
                 "command": command,
-                "description": description,
-                "choices": self._approval_choices(
+                "description": f"{description}\n{why}" if why else description,
+                "kind": kind,
+                "title": sanitize_command_for_display(title or ""),
+                "optional": optional,
+                "choices": card.choices(self._approval_choices(
                     command,
                     allow_permanent=allow_permanent,
                     allow_session=allow_session,
-                    smart_denied=smart_denied),
+                    smart_denied=smart_denied)),
                 "selected": 0,
-                "response_queue": response_queue}
+                "body_printed": False,
+                "shown_at": None,  # set by the first draw (approval_drawn)
+                "response_queue": response_queue,
+                **({"jobs": batch, "kept": kept} if batch else {})}
+            # The job goes to scrollback only when the panel's row budget cuts it (a short pane cuts even one
+            # long line), so it is shown once, never above the panel and again inside it. ``body_printed``
+            # records it, because a resize re-lays the panel and only a printed job may be "printed above".
+            layout = fit_approval_panel(state, _approval_panel_rows())
+            if card.body_is_description and layout.body_cut:
+                _cprint(f"\n{subject}\n")
+                state["body_printed"] = True
+            # Published only now, so no paint sees the panel before ``body_printed`` is settled.
+            self._approval_state = state
             self._approval_deadline = _time.monotonic() + timeout
-            self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=command)
+            self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=subject)
+            # Voice supervisor: the user may be away from the screen — say so.
+            _rt_ctrl = getattr(self, "_voice_rt_ctrl", None)
+            if _rt_ctrl is not None and self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
+                _rt_ctrl.notify(t("cli.voice.realtime.approval_spoken"))
             self._paint_now()
 
-            result = self._poll_modal_queue(response_queue, "_approval_deadline")
+            result = self._poll_modal_queue(response_queue, "_approval_deadline", settled=settled)
+            if batch and result not in (_TIMED_OUT, _SETTLED):
+                result = batch_answer(result, kept)
             self._approval_state = None
             self._approval_deadline = 0
             self._paint_now()
+            if result is _SETTLED:
+                return "cancelled"
             if result is _TIMED_OUT:
-                _cprint(f"\n{_DIM}  {t('cli.approval.timeout_denying')}{_RST}")
+                _cprint(f"\n{_DIM}  {card.timeout_label(bool(batch))}{_RST}")
                 self._persist_prompt_summary(
-                    "⚠", t("cli.approval.label"), command, t("cli.approval.timed_out_no_response"))
+                    card.icon, t(card.label_key), subject, t("cli.approval.timed_out_no_response"))
                 return "timeout"
-            self._persist_prompt_summary(
-                "⚠", t("cli.approval.label"), command, _approval_outcome_label(result))
+            self._persist_prompt_summary(card.icon, t(card.label_key), subject, card.outcome_label(result, len(batch)))
             return result
 
     def _approval_choices(self, command: str, *, allow_permanent: bool = True,
@@ -1288,9 +1331,35 @@ class CLIModalMixin:
             choices = ["once", "session", "always", "deny"]
         else:
             choices = ["once", "session", "deny"]
-        if len(command) > 70:
+        if len(command) > LONG_COMMAND:
             choices.append("view")
         return choices
+
+    @staticmethod
+    def _approval_key_too_early(state: dict, choice: str) -> bool:
+        """True when a key would APPROVE a prompt that appeared under the user's fingers.
+
+        An Enter or digit typed for the composer (sending a steer, finishing a line) can land in the
+        approval panel the instant it paints, and the default selection is "once". For the first
+        ``_APPROVAL_KEY_GRACE_S`` only deny and view act; approving keys are swallowed and the user
+        presses again once they have seen the command.
+        """
+        if choice in ("deny", "view"):
+            return False
+        shown_at = state.get("shown_at", 0.0)
+        return shown_at is None or _time.monotonic() - shown_at < _APPROVAL_KEY_GRACE_S
+
+    def _approval_pick(self, idx: int) -> bool:
+        """Move the approval highlight to a digit's choice; False when out of range or too early.
+
+        A swallowed early digit must not move the highlight either: a later deliberate Enter would
+        otherwise commit the stray choice.
+        """
+        state = self._approval_state
+        if not state or idx >= len(state["choices"]) or self._approval_key_too_early(state, state["choices"][idx]):
+            return False
+        state["selected"] = idx
+        return True
 
     def _handle_approval_selection(self) -> None:
         """Process the currently selected dangerous-command approval choice."""
@@ -1305,7 +1374,10 @@ class CLIModalMixin:
         if not (0 <= selected < len(choices)):
             return
         chosen = choices[selected]
+        if self._approval_key_too_early(state, chosen):
+            return
         if chosen == "view":
+            print_full_approval_text(state)
             state["show_full"] = True
             new_choices = [choice for choice in choices if choice != "view"]
             state["choices"] = new_choices

@@ -17,8 +17,12 @@ import inspect
 import json
 import logging
 import os
+import re
+import shlex
 import socket
 import stat
+import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -38,6 +42,12 @@ _MAX_UNIX_PATH = 100  # sun_path limit is 104 on macOS/BSD, 108 on Linux; margin
 _MAX_REQUEST_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 512 * 1024
 _DEFAULT_CLIENT_TIMEOUT = 2.0
+# The client checks who listens before it sends; the server waits only the time above for a request.
+_LISTENER_CHECK_SECONDS = _DEFAULT_CLIENT_TIMEOUT - 0.2
+# Store allows the handler's loop wait plus a round trip. Other updaters have shorter
+# whole-helper deadlines for their sequential calls and retain the usual client timeout.
+UPDATE_PAUSE_HANDLER_WAIT_SECONDS = 5.0
+UPDATE_PAUSE_CLIENT_TIMEOUT = UPDATE_PAUSE_HANDLER_WAIT_SECONDS + _DEFAULT_CLIENT_TIMEOUT
 # What a filesystem that cannot host a private AF_UNIX node answers: a Docker Desktop (virtiofs) bind mount
 # refuses the socket, and an inode a previous container left there can be neither stat'ed nor
 # removed from inside (#123761). ``_bind_posix`` also raises EOPNOTSUPP itself when the bound socket
@@ -220,12 +230,91 @@ def build_identify_payload() -> dict[str, Any]:
     return payload
 
 
-def build_status_payload() -> dict[str, Any]:
-    """Default ``status`` answer — current runtime status, answered live."""
+def _parse_status_portal_param(params: Optional[dict[str, Any]]) -> bool:
+    if params is None:
+        return False
+    if not isinstance(params, dict):
+        raise ValueError("status params must be a JSON object")
+    portal = params.get("portal", False)
+    if not isinstance(portal, bool):
+        raise ValueError("portal must be a boolean")
+    return portal
+
+
+def _read_peer_access() -> int:
+    try:
+        from hermes_cli.dashboard_auth.peer_pass import peer_access_contract
+        return peer_access_contract()
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return 0
+
+
+def _read_configured_platforms() -> Optional[set[str]]:
+    try:
+        from hermes_cli.web_server_gateway import _load_configured_gateway_platforms
+        return _load_configured_gateway_platforms()
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None
+
+
+def _build_portal_status_fields(runtime: dict[str, Any]) -> dict[str, Any]:
+    """Derived, publicly projected status fields matching an unverified ``/api/status`` response."""
+    from gateway.status import (
+        derive_gateway_busy, derive_gateway_drainable, normalize_updated_at, parse_active_agents,
+    )
+    from gateway.status_report.public import (
+        merge_profile_gateway_platforms, project_gateway_platforms, public_exit_reason, public_platform_entry,
+    )
+    from hermes_cli.isolated_scope import scope_to_launch_profile
+    from hermes_cli.web_server_gateway import _collect_profile_gateway_topology_cached
+    from hermes_cli.web_server_lifecycle import _resolve_restart_drain_timeout
+
+    gateway_state = runtime.get("gateway_state")
+    active_agents = parse_active_agents(runtime.get("active_agents", 0))
+    exit_reason = None if gateway_state == "stopped" else public_exit_reason(
+        runtime.get("exit_reason"), state=gateway_state)
+    topology = _collect_profile_gateway_topology_cached()
+    raw_platforms = runtime.get("platforms")
+    projected = project_gateway_platforms(
+        raw_platforms if isinstance(raw_platforms, dict) else {},
+        _read_configured_platforms(), gateway_state not in {"stopped", "startup_failed"}, gateway_state,
+    )
+    merged = merge_profile_gateway_platforms(projected, topology.get("profile_platforms") or {})
+    return {
+        "active_agents": active_agents,
+        "updated_at": normalize_updated_at(runtime.get("updated_at")),
+        "gateway_exit_reason": exit_reason,
+        "gateway_busy": derive_gateway_busy(
+            gateway_running=True, gateway_state=gateway_state, active_agents=active_agents),
+        "gateway_drainable": derive_gateway_drainable(gateway_running=True, gateway_state=gateway_state),
+        "restart_drain_timeout": _resolve_restart_drain_timeout(),
+        "profiles": scope_to_launch_profile(topology.get("profiles") or []),
+        "peer_access": _read_peer_access(),
+        "gateway_platforms": {key: public_platform_entry(value) for key, value in merged.items()},
+    }
+
+
+def build_status_payload(params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Default ``status`` answer — current runtime status, answered live.
+
+    Pass ``{"portal": True}`` to append the derived, publicly projected fields shared with
+    ``/api/status``; omitting ``params`` or passing ``{"portal": False}`` preserves the exact
+    legacy payload shape with no extra keys or lazy dashboard imports.
+    """
     from gateway.status import read_runtime_status
     from gateway.run_sessions_only import identity_fields
-    return {**(read_runtime_status() or {}), "protocol": CONTROL_PROTOCOL_VERSION,
-            "answered_at": time.time(), "answering_pid": os.getpid(), **identity_fields()}
+    portal = _parse_status_portal_param(params)
+    runtime = read_runtime_status() or {}
+    payload = {**runtime, "protocol": CONTROL_PROTOCOL_VERSION,
+               "answered_at": time.time(), "answering_pid": os.getpid(), **identity_fields()}
+    return {**payload, **_build_portal_status_fields(runtime)} if portal else payload
+
+
+class PeerSubject(str):
+    """An authenticated peer's subject, with the OS user whose login session its process runs in as the
+    kernel reports it (``socket_peer_login_uid``), None when unknown."""
+
+    login_uid: Optional[int] = None
 
 
 class GatewayControlServer:
@@ -452,7 +541,8 @@ class GatewayControlServer:
             raise PermissionError("invalid bootstrap envelope")
         params = request.get("params")
         if (not isinstance(params, dict) or not {"profile_id", "instance_id", "purpose"} <= set(params)
-                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait", "via"}
+                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait", "via",
+                                  "browser_base"}
                 or params.get("restart_wait", "refuse") != "refuse"
                 or params.get("via", DASHBOARD_LOGIN) != DASHBOARD_LOGIN):
             raise PermissionError("invalid bootstrap parameters")
@@ -471,7 +561,8 @@ class GatewayControlServer:
             raise PermissionError("invalid bootstrap subject")
         ticket = self.ticket_store.mint(profile_id=params["profile_id"], subject=subject,
                                        purpose=params["purpose"], scope=params.get("scope", "profile"),
-                                       refuse_restart_wait="restart_wait" in params, via=params.get("via"))
+                                       refuse_restart_wait="restart_wait" in params, via=params.get("via"),
+                                       browser_base=params.get("browser_base", ""))
         return {"ticket": ticket, "expires_in_seconds": 30,
                 "instance_id": self.ticket_store.instance_id,
                 "profile_id": params["profile_id"], "runtime_protocol": 1}
@@ -481,14 +572,19 @@ class GatewayControlServer:
         if os.name == "nt":
             return None
         try:
-            from hermes_cli.gateway_runtime_discovery import home_mode_unsafe, socket_peer_uid
+            from hermes_cli.gateway_runtime_discovery import home_mode_unsafe, socket_peer_login_uid, socket_peer_uid
             home = self._home
             info = home.lstat()
             if (home.absolute() != home.resolve() or not stat.S_ISDIR(info.st_mode)
                     or info.st_uid != os.getuid() or home_mode_unsafe(info, home)):  # windows-footgun: ok — POSIX-only helper
                 return None
-            uid = socket_peer_uid(writer.get_extra_info("socket"))
-            return f"uid:{uid}" if uid == os.getuid() else None  # windows-footgun: ok — POSIX-only helper
+            peer = writer.get_extra_info("socket")
+            uid = socket_peer_uid(peer)
+            if uid != os.getuid():  # windows-footgun: ok — POSIX-only helper
+                return None
+            subject = PeerSubject(f"uid:{uid}")
+            subject.login_uid = socket_peer_login_uid(peer)
+            return subject
         except OSError:
             return None
 
@@ -534,38 +630,66 @@ class _PipeControlProtocol(asyncio.Protocol):
                 self._transport.close()
 
 
+def query_gateway_control_response(
+    home: Path,
+    verb: str,
+    *,
+    params: Optional[dict[str, Any]] = None,
+    timeout: float = _DEFAULT_CLIENT_TIMEOUT,
+    require_absent_pipe: bool = False,
+    server_matches: Callable[[int], bool] | None = None,
+) -> tuple[Optional[dict[str, Any]], bool, Optional[str]]:
+    """Like :func:`query_gateway_control_checked`, also returning the error string on ``ok: false``."""
+    payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
+    if params is not None:
+        payload["params"] = params
+    request = json.dumps(payload).encode("utf-8") + b"\n"
+    try:
+        if _IS_WINDOWS:
+            raw, reached = _query_windows_pipe_with_status(
+                Path(home), request, timeout, require_absent_pipe=require_absent_pipe, server_matches=server_matches)
+        else:
+            raw, reached = _query_unix_socket_with_status(Path(home), request, timeout)
+    except (OSError, RuntimeError, ValueError):
+        return None, True, None
+    if not raw:
+        return None, reached, None
+    try:
+        response = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, True, "malformed gateway control response"
+    if not isinstance(response, dict):
+        return None, True, "malformed gateway control response"
+    if response.get("ok") is True:
+        result = response.get("result")
+        return (result if isinstance(result, dict) else None), True, None
+    error = response.get("error")
+    return None, True, (error.strip() if isinstance(error, str) and error.strip() else None)
+
+
 def query_gateway_control_checked(
     home: Path,
     verb: str,
     *,
     params: Optional[dict[str, Any]] = None,
     timeout: float = _DEFAULT_CLIENT_TIMEOUT,
+    require_absent_pipe: bool = False,
+    server_matches: Callable[[int], bool] | None = None,
 ) -> tuple[Optional[dict[str, Any]], bool]:
     """Like :func:`query_gateway_control`, returning ``(result, reached)``.
 
-    ``reached`` is ``False`` only when the transport never connected to a listener (absent or
-    refused socket/pipe — zero request bytes sent), so non-idempotent callers such as
+    ``reached`` is ``False`` only for non-delivery (absent or refused socket/pipe, including a
+    Windows ``server_matches`` refusal before writing any bytes), so non-idempotent callers such as
     ``cron-run-now`` know it is safe to ensure/start a gateway and retry. Once a connection is
     established, any send error, timeout, malformed reply, or ``ok: false`` response returns
     ``(None, True)`` so callers do not send a second copy of a request the gateway may already run.
-    Never raises."""
-    payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
-    if params:
-        payload["params"] = params
-    request = json.dumps(payload).encode("utf-8") + b"\n"
-    query = _query_windows_pipe_with_status if _IS_WINDOWS else _query_unix_socket_with_status
-    try:
-        raw, reached = query(Path(home), request, timeout)
-    except (OSError, RuntimeError, ValueError):
-        return None, True
-    if not raw:
-        return None, reached
-    try:
-        response = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return None, True
-    result = response.get("result") if isinstance(response, dict) and response.get("ok") is True else None
-    return (result if isinstance(result, dict) else None), True
+    With ``require_absent_pipe``, a Windows access refusal is inconclusive, not proof that a
+    legacy gateway has no listener. Never raises."""
+    result, reached, _error = query_gateway_control_response(
+        home, verb, params=params, timeout=timeout,
+        require_absent_pipe=require_absent_pipe, server_matches=server_matches,
+    )
+    return result, reached
 
 
 def query_gateway_control(home: Path, verb: str, *, params: Optional[dict[str, Any]] = None,
@@ -589,6 +713,86 @@ def _read_response_line(read: Callable[[], bytes], deadline: float) -> Optional[
     return b"".join(chunks).partition(b"\n")[0] or None
 
 
+def _system_unit_runs_home_as(home: Path, uid: int) -> bool:
+    """Whether a system unit file pins exactly ``home`` and runs as the account ``uid``. Only root writes
+    that directory, so unlike a file in the home it can vouch for an account that does not own the home.
+    Every unit counts, not only the name derived from this process's home: the updater asks about several
+    homes, and an operator's own unit has its own name. The home is the one systemd sets (the last
+    ``Environment=`` assignment). A home or account that cannot be read or found is no match."""
+    # Kept here, on names older releases have too: an updater still holds its old ``hermes_cli`` modules.
+    from hermes_cli import gateway as gw
+    from hermes_cli.gateway_systemd_unit_text import _unit_lines, account_ids, installed_unit_account
+    for unit_path in gw._SYSTEM_UNIT_DIR.glob("*.service"):
+        with contextlib.suppress(OSError, RuntimeError, ValueError):  # this unit only: another may match
+            section, pinned = "", ""
+            for line, _ in _unit_lines(unit_path.read_text(encoding="utf-8-sig")):
+                section = line if line.startswith("[") else section
+                key, _, value = line.partition("=")
+                if section == "[Service]" and key.strip() == "Environment":
+                    assignments = dict(token.partition("=")[::2] for token in shlex.split(value))
+                    pinned = assignments.get("HERMES_HOME", pinned if assignments else "")  # an empty line resets
+            # A specifier (``%h``) stays as written, so it matches no home.
+            if not pinned or Path(pinned.replace("%%", "%")).resolve() != home.resolve():
+                continue
+            # Last, for this home's units only: a network directory can take long to look up an account.
+            account = installed_unit_account(unit_path)
+            ids = account_ids(account) if account is not None else None
+            if ids is not None and ids[1] == uid:
+                return True
+    return False
+
+
+def _system_service_serves_home(sock: socket.socket, home: Path, path: Path, uid: int, deadline: float) -> bool:
+    """Whether the listener is a process of a system service that systemd started as the account ``uid``,
+    and that account published the socket in ``home``. This covers what the unit file alone does not show:
+    drop-ins, ``EnvironmentFile=``, specifiers, a ``--profile`` in ``ExecStart``. Two facts, because either
+    alone is too weak: root's configuration vouches for the account (other accounts may be able to write
+    in a shared home), and the entry in the home, which a gateway creates itself on every start, says
+    which home it serves (the account may run any service). Neither is taken from the process's own claims."""
+    entry = home / (_SOCKET_FILENAME if path.name == _SOCKET_FILENAME else _POINTER_FILENAME)
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        if not hasattr(socket, "SO_PEERCRED") or entry.lstat().st_uid != uid:
+            return False
+        # A pid reused since the listener started cannot help another account: ``uid`` is the kernel's too.
+        pid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+        # The outermost service, below slices only: a service or container names the groups inside its own.
+        # ``user@<uid>.service`` is the account's own service manager, so it vouches for nothing. Bytes, because
+        # a group name may hold any line end but "\n", and text mode would let it start a line of its own.
+        groups = Path(f"/proc/{pid}/cgroup").read_bytes().decode("utf-8", "replace")
+        unit = re.search(r"^(?:0:|\d+:name=systemd):(?:/[^/\n]+\.slice)*/_?(?!user@)([^/\n]+\.service)(?:/|$)",
+                         groups, re.MULTILINE)  # systemd puts "_" before a name the kernel reserves (memory.service)
+        if unit is None:
+            return False
+        # ``UID`` is what the running service was started as.
+        shown = subprocess.run(["systemctl", "show", "--property=UID", "--value", "--", unit[1]], check=False,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=min(deadline - time.monotonic(), sock.gettimeout() or _LISTENER_CHECK_SECONDS))
+        return shown.returncode == 0 and shown.stdout.strip() == str(uid)
+    return False
+
+
+def _listener_account_trusted(sock: socket.socket, home: Path, path: Path, deadline: float) -> bool:
+    """Whether the process listening on the connected ``sock`` runs as this user, as the owner of
+    ``home`` (a root CLI asking a service account's gateway) or as root. A root caller also accepts
+    the account a system service runs on ``home``, which need not own it. The pointer can outlive
+    the directory it names (a shared temp dir is emptied at boot), where any local account can then
+    bind that path; the kernel names who listens (``socket_peer_uid``). Platforms it cannot ask
+    keep the path alone, as before."""
+    from hermes_cli.gateway_runtime_discovery import socket_peer_uid
+    try:
+        uid = socket_peer_uid(sock)
+        trusted = uid is None or uid in {0, os.getuid()} or uid == home.stat().st_uid  # windows-footgun: ok — POSIX socket peer only
+    except OSError:
+        return False
+    if not trusted and os.getuid() == 0:  # windows-footgun: ok — POSIX socket peer only
+        with contextlib.suppress(AttributeError, ImportError, OSError):  # an updater's older modules lack some names
+            trusted = _system_unit_runs_home_as(home, uid)
+        trusted = trusted or _system_service_serves_home(sock, home, path, uid, deadline)
+    if not trusted:
+        logger.warning("Ignoring control socket %s: its listener runs as uid %s", path, uid)
+    return trusted
+
+
 def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
     path = resolve_client_socket_path(home)
     if path is None:
@@ -602,6 +806,12 @@ def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -
             sock.connect(str(path))
         except OSError:
             return None, False
+        deadline = time.monotonic() + _LISTENER_CHECK_SECONDS
+        if not _listener_account_trusted(sock, home, path, deadline):
+            return None, False  # nothing was sent: the same answer as no listener
+        if time.monotonic() >= deadline:  # the server may have hung up: sending now could lose the request
+            logger.warning("Control socket %s: checking its listener took too long, nothing was sent", path)
+            return None, False
         with contextlib.suppress(OSError):
             sock.sendall(request)
             return _read_response_line(lambda: sock.recv(65536), time.monotonic() + timeout), True
@@ -612,21 +822,29 @@ def _query_unix_socket(home: Path, request: bytes, timeout: float) -> Optional[b
     return _query_unix_socket_with_status(home, request, timeout)[0]
 
 
-def _query_windows_pipe_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
+def _query_windows_pipe_with_status(
+    home: Path, request: bytes, timeout: float, *, require_absent_pipe: bool = False,
+    server_matches: Callable[[int], bool] | None = None,
+) -> tuple[Optional[bytes], bool]:
     """The native overlapped client checks its deadline per I/O step, but SID verification and the
     connect/peer handshake are still synchronous calls into the pipe. Run the exchange on an
     abandoned-at-deadline worker so a peer that never answers costs ``timeout``, never forever —
     the bound ``_query_unix_socket`` already gets from ``sock.settimeout`` (#132547).
 
-    Returns ``(raw, reached)`` where ``reached=False`` only when ``CreateFile`` failed with
-    ``FileNotFoundError`` or ``PermissionError`` before any bytes were written."""
+    Returns ``(raw, reached)`` with ``reached=False`` for a missing pipe, or for an access or
+    peer refusal before writing unless the caller requires proof of absence."""
     from agent.deadline import run_bounded_sync
+    from gateway.runtime_bootstrap_windows import query_runtime_control
 
     def _exchange() -> tuple[Optional[bytes], bool]:
         try:
-            return _windows_pipe_exchange(home, request, timeout), True
-        except (FileNotFoundError, PermissionError):
+            if server_matches is not None:
+                return query_runtime_control(home, request, timeout, server_matches=server_matches), True
+            return query_runtime_control(home, request, timeout), True
+        except FileNotFoundError:
             return None, False
+        except PermissionError:
+            return None, require_absent_pipe
         except OSError:
             return None, True
 
@@ -636,14 +854,6 @@ def _query_windows_pipe_with_status(home: Path, request: bytes, timeout: float) 
 
 def _query_windows_pipe(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
     return _query_windows_pipe_with_status(home, request, timeout)[0]
-
-
-def _windows_pipe_exchange(home: Path, request: bytes, timeout: float) -> Optional[bytes]:  # pragma: no cover - wine2e lane
-    # The server is the native overlapped pipe worker; its client verifies the server's SID and
-    # speaks the same framing (a plain open() got no answer in the live Windows pipe test).
-    from gateway.runtime_bootstrap_windows import query_runtime_control
-
-    return query_runtime_control(Path(home), request, timeout)
 
 
 def identify_gateway(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
@@ -722,8 +932,8 @@ def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None,
                            timeout: float = 30.0) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to force plugin re-discovery for ``profile_home`` (default: ``home``)
     and re-wire its live adapters' plugin handlers now (#87770). Returns ``{"reloaded", "plugins",
-    "adapters_rewired", ...}`` or None when no gateway answers / it predates the verb — callers then
-    fall back to the restart hint. Tools and prompt sections of the reloaded plugin still apply next
+    "adapters_rewired", "platforms_restarted", ...}`` or None when no gateway answers / it predates the
+    verb — callers then fall back to the restart hint. Tools and prompt sections of the reloaded plugin still apply next
     session; only handlers go live."""
     params = {"home": str(profile_home or home)}
     return query_gateway_control(home, "reload-plugins", params=params, timeout=timeout)

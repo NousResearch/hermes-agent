@@ -1,6 +1,14 @@
 export const zhHantUpdateWait = {
   preflightHeading: (count: number) => `目前有 ${count} 項活躍工作正在執行`,
   preflightBody: '進行中的工作不會被自動中斷。現在開始更新會等待這些工作完成後再重新啟動。',
+  windowsAppBody:
+    'Hermes 會關閉並等待這些工作完成，最長 10 分鐘，然後更新並重新開啟。屆時仍在執行的工作將被停止。',
+  sourceAppBody:
+    'Hermes 會關閉並等待這些工作完成，通常最長 30 分鐘，然後更新並重新開啟。',
+  sourceStopNote:
+    '如果選擇停止，此應用程式或終端機中被中斷的回覆不會自動繼續，請重新傳送訊息。',
+  sourceConfirmBody:
+    '這會停止 Hermes 在這台電腦上執行的所有工作，包括此清單顯示之後啟動的工作。',
   preflightErrorHeading: '無法檢查活躍工作',
   retryCheck: '重新檢查',
   updateWhenIdle: '閒置時更新',
@@ -25,5 +33,12 @@ export const zhHantUpdateWait = {
   kindRoutine: '執行中的例行工作',
   kindSubagent: '子代理',
   kindProcess: '背景指令',
+  kindApi: 'API 請求',
+  kindDeferred: '上一輪遺留的工作',
+  kindMutation: '對話變更',
+  kindNotice: '待送達的子代理結果',
+  kindBackgroundPrompt: '背景提示',
+  kindSideQuestion: '附帶提問',
+  kindPreviewRestart: '預覽重新啟動',
   kindWork: '活躍工作'
 }

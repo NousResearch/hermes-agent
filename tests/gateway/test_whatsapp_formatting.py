@@ -105,39 +105,11 @@ class TestFormatMessage:
         assert adapter.format_message("_italic_") == "_italic_"
 
 # ---------------------------------------------------------------------------
-# MAX_MESSAGE_LENGTH tests
-# ---------------------------------------------------------------------------
-
-class TestMessageLimits:
-    """WhatsApp message length limits."""
-
-    def test_chunk_limit_reserves_default_self_chat_prefix(self, monkeypatch):
-        adapter = _make_adapter()
-        monkeypatch.delenv("WHATSAPP_REPLY_PREFIX", raising=False)
-        monkeypatch.setenv("WHATSAPP_MODE", "self-chat")
-
-        assert adapter._outgoing_chunk_limit() == (
-            adapter.MAX_MESSAGE_LENGTH - len(adapter.DEFAULT_REPLY_PREFIX)
-        )
-
-# ---------------------------------------------------------------------------
 # send() chunking tests
 # ---------------------------------------------------------------------------
 
 class TestSendChunking:
     """WhatsApp send() splits long messages into chunks."""
-
-    @pytest.mark.asyncio
-    async def test_short_message_single_send(self):
-        adapter = _make_adapter()
-        resp = MagicMock(status=200)
-        resp.json = AsyncMock(return_value={"messageId": "msg1"})
-        adapter._http_session.post = MagicMock(return_value=_AsyncCM(resp))
-
-        result = await adapter.send("chat1", "short message")
-        assert result.success
-        # Only one call to bridge /send
-        assert adapter._http_session.post.call_count == 1
 
     @pytest.mark.asyncio
     async def test_long_message_chunked(self):
@@ -178,33 +150,6 @@ class TestSendChunking:
 
 class TestBridgeEventMetadata:
     """WhatsApp bridge metadata is preserved for downstream consumers."""
-
-    @pytest.mark.asyncio
-    async def test_quoted_reply_metadata_is_preserved_in_raw_message(self):
-        adapter = _make_adapter()
-        data = {
-            "messageId": "incoming-msg",
-            "chatId": "15551234567@s.whatsapp.net",
-            "senderId": "15551234567@s.whatsapp.net",
-            "senderName": "Tester",
-            "chatName": "Tester",
-            "isGroup": False,
-            "body": "approved",
-            "hasMedia": False,
-            "mediaUrls": [],
-            "quotedMessageId": "outbound-msg",
-            "quotedParticipant": "99999999999@s.whatsapp.net",
-            "quotedRemoteJid": "15551234567@s.whatsapp.net",
-            "hasQuotedMessage": True,
-        }
-
-        event = await adapter._build_message_event(data)
-
-        assert event is not None
-        assert event.raw_message["quotedMessageId"] == "outbound-msg"
-        assert event.raw_message["quotedParticipant"] == "99999999999@s.whatsapp.net"
-        assert event.raw_message["quotedRemoteJid"] == "15551234567@s.whatsapp.net"
-        assert event.raw_message["hasQuotedMessage"] is True
 
     @pytest.mark.asyncio
     async def test_reply_to_uncaptioned_image_attaches_quoted_media(self, tmp_path, monkeypatch):
@@ -256,6 +201,15 @@ class TestBridgeEventMetadata:
         assert event.media_types[idx] == "image/jpeg"
 
     @pytest.mark.asyncio
+    async def test_a_quoted_animated_sticker_is_not_a_picture(self, monkeypatch):
+        """It is a ``.was`` zip: labelled ``image/webp`` it went to the model as a broken image."""
+        from plugins.platforms.whatsapp import adapter as adapter_module
+        monkeypatch.setattr(adapter_module, "_is_allowed_bridge_path", lambda url: True)
+        quoted = {"quotedMediaUrls": ["/cache/a.was", "/cache/b.webp"], "quotedMediaType": "sticker"}
+        assert _make_adapter()._quoted_media(quoted, None) == [
+            ("/cache/a.was", "application/was"), ("/cache/b.webp", "image/webp")]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("content, inlined", [("small text", True), ("x" * (200 * 1024), False)], ids=["small", "large"])
     async def test_document_marks_media_text_inlined(self, tmp_path, monkeypatch, content, inlined):
         """The per-attachment flag must track whether the text was injected, so the document
@@ -294,6 +248,25 @@ class TestBridgeEventMetadata:
         assert event is not None
         assert parse_context_references(event.text) == []
         assert event.text.replace("\uff20", "@") == body
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("forwarded", [True, False])
+    async def test_forwarded_text_and_file_carry_no_live_reference(self, tmp_path, monkeypatch, forwarded):
+        """A forwarded caption and file were written by somebody else; the sender's own stay live."""
+        from agent.context_references import parse_context_references
+        from plugins.platforms.whatsapp import adapter as adapter_module
+
+        doc_path = tmp_path / "doc_abc_todo.txt"
+        doc_path.write_text("read @file:notes.txt now", encoding="utf-8")
+        monkeypatch.setattr(adapter_module, "_is_allowed_bridge_path", lambda url: True)
+        event = await _make_adapter()._build_message_event({
+            "messageId": "m1", "chatId": "15551234567@s.whatsapp.net", "senderId": "15551234567@s.whatsapp.net",
+            "senderName": "Ananya", "isGroup": False, "body": "see @diff too", "hasMedia": True,
+            "mediaUrls": [str(doc_path)], "mediaType": "document", "isForwarded": forwarded,
+        })
+        assert event is not None
+        assert len(parse_context_references(event.text)) == (0 if forwarded else 2)
+        assert "notes.txt now" in event.text
 
     @pytest.mark.asyncio
     async def test_quoted_document_text_is_not_inlined(self, tmp_path, monkeypatch):

@@ -7,6 +7,8 @@ export const enGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes host',
   webappHostDesc:
     'The Webapp always runs on the Hermes host that serves it. The saved connections below are this machine\'s list, shared with the Hermes Desktop app; other gateways are reached through this host.',
+  useTokenInstead: 'Use a session token instead',
+  signInInstead: 'Sign in instead',
   webappOauthPaste: {
     title: 'Finish signing in',
     description:
@@ -53,6 +55,9 @@ export const enGatewayHost: GatewayHostTranslations = {
     modeLanDetail: url => `Devices on your Wi-Fi open ${url}. Use it only on a network you trust.`,
     lanUnencrypted: 'The connection is not encrypted: others on this network could read what you send and receive.',
     noLan: 'This computer has no network address other devices can reach.',
+    lanMovedTitle: 'Address changed',
+    lanMoved: origin =>
+      `Sign-in is still registered for ${origin}, an address this computer no longer has, so other devices can't sign in. Choose Stop, then Start, to register the new address.`,
     modePublic: 'My own URL',
     modePublicDetail: port =>
       `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`,
@@ -64,13 +69,14 @@ export const enGatewayHost: GatewayHostTranslations = {
     section: 'This computer',
     title: 'Remote execution',
     description:
-      'Let remote and Cloud agents run commands, edit files, and use apps on this computer. Command approvals still apply.',
-    modes: { off: 'Off', ask: 'Ask every time', always: 'Always allow' },
+      'Let remote and Cloud agents run commands, edit files, and use apps on this computer, through the same command approvals as anywhere else.',
+    overviewDescription: 'Run commands, edit files and use apps on this computer',
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:
       'Git for Windows is needed to run commands here. Install it from git-scm.com, then restart Hermes.',
     computerUseOn: 'Computer use available',
     computerUseOff: 'Computer use unavailable',
-    failed: 'Could not change this setting'
+    failed: 'Could not change this setting',
+    notAsked: 'Not asked yet: Hermes asks the first time this agent reaches for this computer.'
   }
 }

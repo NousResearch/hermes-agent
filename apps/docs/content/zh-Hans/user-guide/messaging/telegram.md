@@ -293,7 +293,7 @@ TELEGRAM_CRON_THREAD_ID=<topic_thread_id>
 
 你在 Telegram 上发送的语音消息会由 Hermes 配置的 STT（语音转文字）提供商自动转录，并作为文本注入对话。
 
-- `local` 在运行 Hermes 的机器上使用 `faster-whisper`——无需 API 密钥
+- `local` 在运行 Hermes 的机器上转录——无需 API 密钥
 - `groq` 使用 Groq Whisper，需要 `GROQ_API_KEY`
 - `openai` 使用 OpenAI Whisper，需要 `VOICE_TOOLS_OPENAI_KEY`
 
@@ -497,21 +497,20 @@ telegram:
 
 仅在旧版群组中（明确提及不应覆盖回复和唤醒词触发）才将 `exclusive_bot_mentions: false`。
 
-要运行多个智能体，每个智能体运行一次 gateway 命令。例如：
+要运行多个智能体，请为每个智能体配置自己的 bot token，并从默认智能体运行一个 gateway——它服务主机上的所有智能体。针对单个智能体的生命周期命令只作用于该智能体：
 
 ```bash
-# 默认配置文件
+# 主机 gateway（所有智能体）
 hermes gateway start
 hermes gateway status
-hermes gateway stop
 
-# 命名配置文件
-hermes -p research gateway start
+# 主机上的某个命名智能体
+hermes -p research gateway stop      # 让 research 下线；其他智能体继续运行
+hermes -p research gateway start     # 让它重新上线
 hermes -p research gateway status
-hermes -p research gateway stop
 ```
 
-对于小型固定机器人集群，使用 shell 循环或脚本，对默认智能体调用 `hermes gateway <action>`，对每个命名智能体调用 `hermes -p <profile> gateway <action>`。这比假设单个进程级命令在每个服务管理器上控制所有命名智能体更可靠。
+详见英文文档 “Running Many Gateways at Once” 中的 “Stopping one agent without stopping the host” 一节。
 
 ### 故障排除：私聊正常但群组无响应
 
@@ -1176,7 +1175,7 @@ telegram:
 | 机器人完全不响应 | 验证 `TELEGRAM_BOT_TOKEN` 是否正确。检查 `hermes gateway` 日志中的错误。 |
 | 机器人回复"unauthorized" | 你的用户 ID 不在 `TELEGRAM_ALLOWED_USERS` 中。用 @userinfobot 再次确认。 |
 | 机器人忽略群组消息 | 隐私模式可能已开启。禁用它（第三步）或将机器人设为群组管理员。**记住更改隐私设置后要移除并重新添加机器人。** |
-| 语音消息未转录 | 验证 STT 是否可用：安装 `faster-whisper` 进行本地转录，或在 `~/.hermes/.env` 中设置 `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`。 |
+| 语音消息未转录 | 验证 STT 是否可用：运行 `hermes tools` → 语音转文字以设置本地转录，或在 `~/.hermes/.env` 中设置 `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`。 |
 | 语音回复是文件而非气泡 | 安装 `ffmpeg`（Edge TTS Opus 转换所需）。 |
 | 机器人 token 被撤销/无效 | 通过 BotFather 的 `/revoke` 然后 `/newbot` 或 `/token` 生成新 token。更新你的 `.env` 文件。 |
 | Webhook 未接收更新 | 验证 `TELEGRAM_WEBHOOK_URL` 是否可公开访问（用 `curl` 测试）。确保你的平台/反向代理将来自 URL 端口的入站 HTTPS 流量路由到 `TELEGRAM_WEBHOOK_PORT` 配置的本地监听端口（两者不需要是相同的数字）。确保 SSL/TLS 已激活——Telegram 只向 HTTPS URL 发送。检查防火墙规则。 |
@@ -1237,3 +1236,7 @@ HERMES_TELEGRAM_NOTIFICATIONS=all
 切勿公开分享你的机器人 token。如果泄露，请立即通过 BotFather 的 `/revoke` 命令撤销。
 
 更多详情，请参阅[安全文档](../security.md)。你也可以使用 [DM 配对](./index.md#dm-pairing-alternative-to-allowlists) 进行更动态的用户授权方式。
+
+## 群组提及与话题环境变量
+
+`TELEGRAM_REQUIRE_MENTION` 和 `TELEGRAM_MENTION_PATTERNS` 控制提及要求和唤醒模式。`TELEGRAM_BOTS_REQUIRE_MENTION` 用于其他机器人发出的消息。`TELEGRAM_EXCLUSIVE_BOT_MENTIONS` 避免回复发给其他机器人的消息。`TELEGRAM_OBSERVE_UNMENTIONED_GROUP_MESSAGES` 控制是否保留未提及机器人的消息作为上下文。`TELEGRAM_ALLOWED_TOPICS` 限定允许的话题；`TELEGRAM_FREE_RESPONSE_TOPICS` 只免除提及要求，不绕过访问检查。

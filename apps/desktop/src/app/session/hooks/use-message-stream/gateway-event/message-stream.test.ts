@@ -11,9 +11,12 @@ import type { GatewayEventName } from '@hermes/shared'
 
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $billingBlocks, clearBillingBlock } from '@/store/billing-block'
+import { $notifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
 import {
+  $activeSessionId,
   $lastReadAtBySessionId,
   $messagingSessions,
   $selectedStoredSessionId,
@@ -270,5 +273,71 @@ describe('message.complete auth error surface enrichment', () => {
       provider: 'nous',
       providerLabel: 'Nous Portal'
     })
+  })
+})
+
+describe('billing wall', () => {
+  const event = (type: GatewayEventName, extra: Partial<GatewayEventContext['event']>, sessionId = 's1') => {
+    const ctx = context(type)
+    ctx.sessionId = sessionId
+    ctx.event = { ...extra, type }
+    ctx.payload = (
+      type === 'message.complete'
+        ? {
+            billing: { is_nous: false, message: 'Out of credits', provider: 'openrouter', provider_label: 'OpenRouter' },
+            text: 'completed'
+          }
+        : {}
+    ) as GatewayEventContext['payload']
+    handleMessageStreamEvent(ctx)
+  }
+
+  beforeEach(() => {
+    $billingBlocks.set({})
+    window.localStorage.clear()
+    $notifications.set([])
+  })
+
+  it.each([
+    ['the owner names the turn', { admission_id: 'a1' }, { admission_id: 'a2' }],
+    ['only the frame is stamped', { replay_epoch: 'e1', seq: 7 }, { replay_epoch: 'e1', seq: 9 }]
+  ])('stays dismissed for its failure and comes back for a new one: %s', (_name, failed, failedAgain) => {
+    event('message.complete', failed)
+    expect(Object.keys($billingBlocks.get())).toEqual(['s1'])
+
+    clearBillingBlock('s1')
+    event('message.complete', failed)
+    expect($billingBlocks.get()).toEqual({})
+    expect($notifications.get()).toEqual([])
+
+    event('message.complete', failedAgain)
+    expect(Object.keys($billingBlocks.get())).toEqual(['s1'])
+  })
+
+  it('ends when the next turn starts, not when the failed turn is sent again from its start', () => {
+    event('message.complete', { admission_id: 'a1' })
+    event('message.start', { admission_id: 'a1' })
+    expect(Object.keys($billingBlocks.get())).toEqual(['s1'])
+
+    event('message.start', { admission_id: 'a2' })
+    expect($billingBlocks.get()).toEqual({})
+  })
+
+  it('raises no toast over the banner of a chat in front that is not the main one', () => {
+    $activeSessionId.set('s2')
+    event('message.complete', { admission_id: 'b1' }, 's2')
+    expect(Object.keys($billingBlocks.get())).toEqual(['s2'])
+    expect($notifications.get()).toEqual([])
+    $activeSessionId.set(null)
+  })
+
+  it("keeps another machine's wall and toast when this one ends", () => {
+    event('message.complete', { admission_id: 'a1', connectionId: 'studio', profile: 'default' }, 's1')
+    event('message.complete', { admission_id: 'b1', connectionId: 'laptop', profile: 'default' }, 's2')
+    expect($notifications.get()).toHaveLength(2)
+
+    clearBillingBlock('s1')
+    expect(Object.keys($billingBlocks.get())).toEqual(['s2'])
+    expect($notifications.get()).toHaveLength(1)
   })
 })

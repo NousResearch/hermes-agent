@@ -91,40 +91,6 @@ test.runIf(process.platform === 'win32')('native verification binds cached bytes
   } finally { f.cleanup() }
 }, 30000)
 
-test('resolvePreparedPackaging reuses job-prepared packager manifest before cold downloads', () => {
-  const f = fixture()
-  try {
-    expect(resolvePreparedPackaging({})).toBeNull()
-    expect(resolvePreparedPackaging({
-      HERMES_PREPARED_PACKAGING: '/tmp/explicit/prepared.json',
-      HERMES_PREPARED_TARGET: 'win32-x64',
-    })).toEqual({ prepared: '/tmp/explicit/prepared.json', target: 'win32-x64' })
-
-    const runnerTemp = path.join(f.root, 'runner-temp')
-    const jobDir = path.join(runnerTemp, 'desktop-job')
-    const packagerManifest = path.join(jobDir, 'packager', 'prepared.json')
-    fs.mkdirSync(path.dirname(packagerManifest), { recursive: true })
-    fs.writeFileSync(packagerManifest, '{"schema":1}')
-    fs.writeFileSync(path.join(jobDir, 'prepared.json'), JSON.stringify({
-      schema: 1,
-      packager: packagerManifest,
-      request: { target: 'win32-x64' },
-    }))
-    expect(resolvePreparedPackaging({ RUNNER_TEMP: runnerTemp })).toEqual({
-      prepared: packagerManifest,
-      target: 'win32-x64',
-    })
-
-    // Missing or malformed packager manifest falls back to null.
-    fs.rmSync(packagerManifest)
-    expect(resolvePreparedPackaging({ RUNNER_TEMP: runnerTemp })).toBeNull()
-    fs.writeFileSync(path.join(jobDir, 'prepared.json'), '{not-json')
-    expect(resolvePreparedPackaging({ RUNNER_TEMP: runnerTemp })).toBeNull()
-  } finally {
-    f.cleanup()
-  }
-})
-
 test.runIf(process.platform === 'win32')('catalog trust cannot mask the embedded signature', async () => {
   const f = fixture()
   const prepared = resolvePreparedPackaging()

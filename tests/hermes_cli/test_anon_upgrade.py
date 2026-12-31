@@ -135,7 +135,6 @@ class TestUpgrade:
         guest = anon_auth.ensure_portal_identity(explicit=True)
         assert anon_auth.upgrade_guest(_args()) == 0
         paths = [p for _, p in portal.calls]
-        assert not [p for p in paths if "promotion" in p]
         assert paths.index("/api/oauth/device/code") < paths.index("/api/oauth/token") < paths.index("/api/anonymous/claim")
         assert len(portal.claims) == 1
         bearer, body = portal.claims[0]

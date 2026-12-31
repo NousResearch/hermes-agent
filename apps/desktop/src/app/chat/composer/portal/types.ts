@@ -4,7 +4,7 @@ import type { ReactNode, RefObject } from 'react'
 import type { ComposerAttachment } from '@/store/composer'
 import type { QueuedPromptEntry } from '@/store/composer-queue'
 
-import type { ConversationStatus } from '../hooks/use-voice-conversation'
+import type { ConversationStatus } from '../hooks/voice-conversation-status'
 import type { ChatBarState, VoiceActivityState, VoiceStatus } from '../types'
 
 /** The redesign composer's whole surface. Classic keeps its own tree and never reads this. */
@@ -54,12 +54,16 @@ export interface PortalComposerProps {
 export interface PortalConversation {
   active: boolean
   levelStore: ReadableAtom<number>
+  /** The user's mic loudness 0..1 (the strip's waveform); `levelStore` can follow the reply instead. */
+  micLevelStore: ReadableAtom<number>
   muted: boolean
   onEnd: () => void
   onStart: () => void
   onStopTurn: () => void
   onToggleMute: () => void
   status: ConversationStatus
+  /** What the user is saying that is not in the chat yet (display only; '' when nothing is). */
+  wordsStore: ReadableAtom<string>
 }
 
 export interface PortalDictation {

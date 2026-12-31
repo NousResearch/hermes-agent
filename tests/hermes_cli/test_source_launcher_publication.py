@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -245,6 +246,36 @@ def test_materializer_cli_refuses_missing_store_without_publishing(tmp_path, mon
     assert result.returncode == 1, result.stdout + result.stderr
     assert "store interpreter" in result.stderr
     assert not out.exists() or not list(out.iterdir())
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("launchers", ["current", "stale"])
+@pytest.mark.parametrize("local_bin", ["published", "blocked"])
+def test_materializer_cli_accepts_another_users_launchers(tmp_path, monkeypatch, caplog, launchers, local_bin):
+    """setup-hermes.sh stops when this command fails, so a launcher left to its owner is not a failure."""
+    repo, _home, _interpreter = fixture_tree(tmp_path, monkeypatch)
+    out = tmp_path / "bin"
+    kept = [Path(path) for path in _launchers.ensure_install_launchers(repo, out)]
+    if launchers == "stale":
+        for path in kept:
+            path.write_text(f'#!/bin/sh\nexec "{repo}/venv/bin/hermes" "$@"\n', encoding="utf-8")
+    before = {path: path.read_bytes() for path in kept}
+    if local_bin == "blocked":
+        (repo / ".hermes/bin/hermes").unlink()
+        (repo / ".hermes/bin/hermes").mkdir()
+    other_uid = out.stat().st_uid + 1
+    monkeypatch.setattr(os, "geteuid", lambda: other_uid)
+    script = str(repo / "hermes_cli/_launchers.py")
+    monkeypatch.setattr(sys, "argv", [script, str(out)])
+
+    if local_bin == "blocked":
+        with pytest.raises(SystemExit) as stopped:
+            runpy.run_path(script, run_name="__main__")
+        assert stopped.value.code == 1
+    else:
+        runpy.run_path(script, run_name="__main__")
+        assert all(str(path) in caplog.text for path in kept)
+    assert {path: path.read_bytes() for path in kept} == before
 
 
 @pytest.mark.platforms("posix")

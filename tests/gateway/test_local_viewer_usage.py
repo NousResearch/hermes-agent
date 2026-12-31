@@ -17,10 +17,13 @@ FIELDS = {'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tok
 
 
 def _agent():
-    compressor = SimpleNamespace(last_prompt_tokens=900, context_length=128000, _config_context_length=128000,
-                                 compression_count=1)
+    from agent.compaction.context_compressor import ContextCompressor
+    # A real engine: every usage surface reads it through the typed ``ContextSnapshot``.
+    compressor = ContextCompressor(model='fake-model', config_context_length=128000, quiet_mode=True)
+    compressor.update_from_response({'prompt_tokens': 900, 'completion_tokens': 0})
+    compressor.compression_count = 1
     return SimpleNamespace(
-        model='fake-model', provider='custom', session_id='sid',
+        model='fake-model', provider='custom', session_id='sid', _config_context_length=128000,
         session_input_tokens=100, session_output_tokens=40, session_cache_read_tokens=10,
         session_cache_write_tokens=5, session_prompt_tokens=115, session_completion_tokens=40,
         session_total_tokens=155, session_reasoning_tokens=3, session_api_calls=2,
@@ -54,23 +57,23 @@ def _turn(platform, published, agent):
 
 
 @pytest.mark.parametrize('platform', [Platform.LOCAL, Platform.TELEGRAM])
-def test_each_api_step_publishes_usage_only_for_local_viewers(platform):
+def test_each_api_step_publishes_usage_for_every_turn(platform):
+    """A messaging turn publishes the frames a local route's turn does: a messaging chat opened in a
+    local viewer (Hermes Desktop) reads its status bar off them (#175746)."""
     published = []
     turn = _turn(platform, published, _agent())
     turn._step_callback_sync(2, [])
     kinds = [kind for kind, _ in published]
-    if platform == Platform.LOCAL:
-        from gateway.session_usage import usage_stats
-        from tui_gateway.contracts.registry import EVENTS
-        frame = next(payload for kind, payload in published if kind == 'session.usage')
-        # One frame, both views: the loose counters the classic CLI / TUI mirror reads, and the TUI
-        # view the Desktop status bar reads (without it its meters sit at the empty placeholder).
-        assert {key: value for key, value in frame.items() if key != 'usage'} == usage_stats(_agent())
-        assert frame['api_calls'] == 2
-        assert frame['usage']['calls'] == 2 and frame['usage']['avg_tps'] == 10.0
-        EVENTS['session.usage'].payload.model_validate(frame)
-    else:
-        assert 'session.usage' not in kinds
+    from gateway.session_usage import usage_stats
+    from tui_gateway.contracts.registry import EVENTS
+    assert 'session.usage' in kinds
+    frame = next(payload for kind, payload in published if kind == 'session.usage')
+    # One frame, both views: the loose counters the classic CLI / TUI mirror reads, and the TUI
+    # view the Desktop status bar reads (without it its meters sit at the empty placeholder).
+    assert {key: value for key, value in frame.items() if key != 'usage'} == usage_stats(_agent())
+    assert frame['api_calls'] == 2
+    assert frame['usage']['calls'] == 2 and frame['usage']['avg_tps'] == 10.0
+    EVENTS['session.usage'].payload.model_validate(frame)
 
 
 @pytest.mark.asyncio
@@ -113,41 +116,6 @@ def test_completion_carries_main_tui_usage_from_the_turn_end_stats():
     EVENTS['message.complete'].payload.model_validate({'text': 'hi', 'usage': usage})
     # No turn-end stats (messaging turns, recovered results): no usage key, as before.
     assert 'usage' not in completion_payload(row, {'outcome': 'completed'}, 'hi', {'result': {}})
-
-
-def test_local_viewer_turn_end_records_stats_for_the_completion():
-    from gateway.session_results import execution_result
-    from gateway.session_usage import publish_usage
-    published = []
-    turn = _turn(Platform.LOCAL, published, _agent())
-    captured = {}
-    token = execution_result.set(captured)
-    try:
-        publish_usage(turn, _agent(), record=True)
-    finally:
-        execution_result.reset(token)
-    frame = published[-1][1]
-    # The captured stats stay the loose counters (``completion_payload`` maps them with
-    # ``tui_usage`` for ``message.complete``); only the published frame carries both views.
-    assert captured['session_usage'] == {key: value for key, value in frame.items() if key != 'usage'}
-    assert 'usage' in frame
-
-
-def test_usage_frame_carries_the_tui_view_the_desktop_status_bar_reads():
-    """The Desktop status bar reads only ``payload.usage`` (``lib/statusbar.tsx``): a frame carrying
-    the session-cumulative counters alone leaves its context / cache-hit / tokens-per-second meters
-    at the empty placeholder for the whole turn, because the embedded backend's tick
-    (``server._start_usage_ticker``) is the only producer of the nested view."""
-    from gateway.session_usage import usage_frame, usage_stats
-    from tui_gateway.contracts.registry import EVENTS
-    frame = usage_frame(usage_stats(_agent()))
-    EVENTS['session.usage'].payload.model_validate(frame)
-    # The classic CLI / TUI mirror (``hermes_cli.gateway_agent.apply_session_usage``) reads these.
-    assert frame['tokens_per_s'] == 10.0 and frame['context_length'] == 128000
-    # The Desktop status bar reads these: context bar, cache-hit rate, throughput.
-    usage = frame['usage']
-    assert usage['context_used'] == 900 and usage['context_max'] == 128000 and usage['context_percent'] == 1
-    assert usage['avg_tps'] == 10.0 and usage['cache_hit_pct'] == 9 and usage['compressions'] == 1
 
 
 def _parity_agents():
@@ -358,3 +326,45 @@ async def test_a_keep_alive_between_turns_moves_every_viewers_cache_deadline(tmp
     resident['agent'] = _agent()
     get_prompt_cache_warmer(agent)._announce()
     assert [f['params'] for f in frames if f['params']['type'] == 'session.usage'] == usage_frames
+
+
+@pytest.mark.asyncio
+async def test_a_request_going_out_on_the_managed_local_server_moves_every_viewers_cache_deadline(tmp_path, monkeypatch):
+    """A local model's reply can take minutes and nothing publishes between a send and its reply: the send's
+    own frame carries the unload counted from it, or the viewers' indicator runs down while the model works."""
+    import agent.prompt_cache_clock as clock
+    from agent.prompt_cache_lifecycle import start_in_flight_prompt_cache_warming
+    from agent.usage_pricing import CanonicalUsage
+    from gateway.session_usage import idle_usage_publisher
+    from hermes_cli.local_runtime import growth
+    from tests.gateway.test_surface_admission import _authority
+    from tui_gateway.contracts.registry import EVENTS
+
+    async def answer(event):
+        return 'ok'
+    authority = await _authority(tmp_path, monkeypatch, answer)
+    frames = []
+    authority.sessions['s'].event_stream.observers.add(frames.append)
+    agent = _agent()
+    agent.__dict__.update(provider='custom', base_url='http://127.0.0.1:18434/v1', model='qwen4-35b-a3b',
+                          api_mode='chat_completions', session_id='s', _session_db=None)
+    monkeypatch.setattr(growth, 'is_managed_endpoint', lambda base_url: base_url == agent.base_url)
+    request = {'model': agent.model, 'messages': [{'role': 'user', 'content': 'hi'}]}
+    now = [1_000.0]
+    monkeypatch.setattr(clock.time, 'time', lambda: now[0])
+    clock.record_attempt_sent(agent, request)
+    clock.record_cache_response(agent, CanonicalUsage(input_tokens=70_000), model=agent.model, provider=agent.provider,
+                                base_url=agent.base_url, api_mode=agent.api_mode)
+    idle_end = clock.prompt_cache_warm_until(agent)
+    agent.prompt_cache_callback = idle_usage_publisher((authority, 's', 1), agent)
+    monkeypatch.setattr(authority, 'agent', lambda ref: agent if ref.session_id == 's' else None)
+
+    now[0] = 1_600.0  # ten idle minutes, then the next message goes out
+    clock.record_attempt_sent(agent, request)
+    start_in_flight_prompt_cache_warming(agent, request)
+
+    usage_frames = [f['params'] for f in frames if f['params']['type'] == 'session.usage']
+    assert len(usage_frames) == 1
+    frame = usage_frames[0]
+    assert frame['payload']['usage']['cache_warm_until'] == frame['payload']['prompt_cache_warm_until'] == idle_end + 600
+    EVENTS['session.usage'].payload.model_validate(frame['payload'])

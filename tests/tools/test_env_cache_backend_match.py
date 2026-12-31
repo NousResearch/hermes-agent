@@ -153,11 +153,13 @@ def test_relative_paths_resolve_on_the_planned_backend_not_the_cached_one(ssh_pr
 
 def test_edit_preview_and_connector_staging_refuse_host_files_under_an_ssh_plan(ssh_profile, tmp_path):
     from agent.display import capture_local_edit_snapshot
-    from tools.connectors.gateway.files import FileInputError, _backend_path
+    from tools.connectors.gateway.errors import ToolGatewayError
+    from tools.connectors.gateway.file_paths import location
 
     host_file = tmp_path / "marker.txt"
     host_file.write_text("host contents\n", encoding="utf-8")
 
     assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="default") is None
-    with pytest.raises(FileInputError):
-        _backend_path(str(host_file), "default")
+    with pytest.raises(ToolGatewayError) as refused:
+        location(str(host_file), "default", writing=False)
+    assert refused.value.code == "FILE_NOT_ALLOWED"

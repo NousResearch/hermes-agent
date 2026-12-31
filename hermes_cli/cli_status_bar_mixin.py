@@ -40,6 +40,36 @@ def _finite(v):
     return None if v is None or v != v or v < 0 or v > 1e6 else v
 
 
+def _anchored_meter(agent, meter):
+    """Display-only anchoring of the bar's ``ContextSnapshot``: on reasoning models a long tool loop
+    replays the turn's thinking on every request, so the LAST request's prompt_tokens can exceed the
+    durable transcript by hundreds of K and the bar sawtooths at the turn boundary. Anchor on the
+    turn's FIRST response plus a delta estimate of appended messages. The compression trigger keeps
+    using real last-request usage. A snapshot awaiting its first post-compaction reading stays as is:
+    the anchor priced the pre-compaction transcript too."""
+    if meter.awaiting_real_usage:
+        return meter
+    try:
+        from dataclasses import replace
+
+        from agent.compaction.context_accounting import anchored_context_tokens, unpriced_delta
+
+        msgs = getattr(agent, "_session_messages", None)
+        msgs = msgs if isinstance(msgs, list) else []
+        anchor = getattr(agent, "_turn_base_usage_anchor", None)
+        if not isinstance(anchor, dict):
+            return meter
+        anchored = anchored_context_tokens(msgs, anchor, charge_stale_thinking=False)
+        if anchored is None or anchored <= 0:
+            return meter
+        window = meter.context_window
+        source = "provider_usage_plus_estimate" if unpriced_delta(msgs, anchor) else "provider_usage"
+        return replace(meter, prompt_tokens=anchored, usage_ratio=anchored / window if window else 0.0,
+                       source=source)
+    except Exception:  # health: allow BLE001 -- display-only anchoring; the unanchored meter is still right
+        return meter
+
+
 class CLIStatusBarMixin:
     """Status bar, spinner, turn-summary, pet pane, and prompt-stash rendering for the
     interactive CLI."""
@@ -243,7 +273,8 @@ class CLIStatusBarMixin:
         from cli import _reverse_alias_for_display, datetime, format_duration_compact
         agent = getattr(self, "agent", None)
         # Prefer the agent's model name — it updates on fallback; self.model never changes.
-        model_name = (getattr(agent, "model", None) or self.model or t("cli.shared.unknown"))
+        from hermes_cli.cli_info_mixin import startup_info
+        model_name = getattr(agent, "model", None) or startup_info(self).get("model") or self.model or t("cli.shared.unknown")
         # Friendly display: reverse-alias from config ``model_aliases:`` first (turns long
         # Palantir RIDs into the user's short name), else slash/length truncation.
         model_short = _reverse_alias_for_display(model_name)
@@ -347,48 +378,20 @@ class CLIStatusBarMixin:
         for key in _AGENT_COUNTERS:
             snapshot[key] = getattr(agent, key, 0) or 0
 
-        compressor = getattr(agent, "context_compressor", None)
-        if compressor:
-            # last_prompt_tokens parks at the -1 sentinel right after a compression until the
-            # next real API call; clamp so the bar never renders "-1/200K".
-            context_tokens = max(0, getattr(compressor, "last_prompt_tokens", 0) or 0)
-            from agent.context_breakdown import context_display_source
-            snapshot["context_estimated"] = context_display_source(compressor) != "provider_usage"
-            # Display-only anchoring: on reasoning models a long tool loop replays the turn's
-            # thinking on every request, so the LAST request's prompt_tokens can exceed the
-            # durable transcript by hundreds of K and the bar sawtooths at the turn boundary.
-            # Anchor on the turn's FIRST response plus a delta estimate of appended messages.
-            # The compression trigger keeps using real last-request usage.
-            try:
-                from agent.usage_anchor import anchored_context_tokens
-
-                _msgs = getattr(agent, "_session_messages", None)
-                _anchored = anchored_context_tokens(
-                    _msgs if isinstance(_msgs, list) else [],
-                    getattr(agent, "_turn_base_usage_anchor", None),
-                    charge_stale_thinking=False)
-                if _anchored is not None and _anchored > 0:
-                    context_tokens = _anchored
-                    anchor = agent._turn_base_usage_anchor
-                    delta = _msgs[int(anchor["base_count"]):] if isinstance(_msgs, list) and isinstance(anchor, dict) else []
-                    if delta and delta[0].get("role") == "assistant":
-                        delta = delta[1:]
-                    snapshot["context_estimated"] = bool(delta)
-            except Exception:
-                pass
-            context_length = max(0, getattr(compressor, "context_length", 0) or 0)
-            if context_length:
-                context_tokens = min(context_tokens, context_length)
-            snapshot["context_tokens"] = context_tokens
-            snapshot["context_length"] = context_length or None
-            from agent.context_pin import agent_context_marker
+        from agent.compaction.ui.display import context_snapshot
+        meter = context_snapshot(agent)
+        if meter is not None:
+            meter = _anchored_meter(agent, meter)
+            snapshot["context_estimated"] = meter.estimated
+            snapshot["context_tokens"] = meter.used_tokens
+            snapshot["context_length"] = meter.context_window or None
+            from agent.compaction.context_accounting import agent_context_marker
             marker = agent_context_marker(agent)
             snapshot["context_pinned"] = marker == "pinned"
             snapshot["context_fallback"] = marker == "fallback"
-            snapshot["compressions"] = getattr(compressor, "compression_count", 0) or 0
-            if context_length:
-                pct = round((context_tokens / context_length) * 100)
-                snapshot["context_percent"] = max(0, min(100, pct))
+            snapshot["compressions"] = meter.compression_count
+            if meter.context_window:
+                snapshot["context_percent"] = meter.percent
 
         # Cache-hit ratio since the last baseline reset (model switch and compression both
         # invalidate the prompt cache). hit = cache_read / prompt_tokens, where
@@ -463,6 +466,12 @@ class CLIStatusBarMixin:
         title = pending
         db = getattr(self, "_session_db", None)
         if not pending and db is not None and session_id:
+            reader_ready = getattr(db, "reader_ready", None)
+            if reader_ready is not None and not reader_ready(self._repaint_status_bar):
+                # Never wait for state.db in a paint (the first one draws the prompt). Only this session's
+                # own last title may stand in for it: a restored snapshot can replace the session.
+                same = getattr(self, "_status_bar_title_session_id", None) == session_id
+                return str(getattr(self, "_status_bar_title_cache", "") or "") if same else ""
             try:
                 title = str(db.get_session_title(self._title_session_id()) or "").strip()
             except Exception:
@@ -471,6 +480,11 @@ class CLIStatusBarMixin:
         self._status_bar_title_cache = title
         self._status_bar_title_checked_at = now
         return title
+
+    def _repaint_status_bar(self) -> None:
+        app = getattr(self, "_app", None)
+        if app is not None:
+            app.invalidate()
 
     @staticmethod
     def _status_bar_display_width(text: str) -> int:
@@ -1012,6 +1026,12 @@ class CLIStatusBarMixin:
         except Exception:
             self._voice_record_key_display_cache = "Ctrl+B"
 
+    def _voice_live_listening(self) -> bool:
+        """True while a live voice call (Grok Voice) owns the mic: there the record key pauses and
+        resumes listening and Ctrl+C ends the call, so the push-to-talk hints would lie."""
+        alive = getattr(self, "_voice_realtime_session_alive", None)
+        return bool(alive and alive())
+
     def _get_voice_status_fragments(self, width: Optional[int] = None):
         """Voice status bar fragments for the interactive TUI."""
         width = width or self._get_tui_terminal_width()
@@ -1020,6 +1040,9 @@ class CLIStatusBarMixin:
         if self._voice_recording:
             if compact:
                 return [("class:voice-status-recording", f" {t('cli.status_bar.voice_rec')} ")]
+            if self._voice_live_listening():  # the record key pauses a live call, never "stops" it
+                hint = f"{t('cli.status_bar.voice_rec')}  {t('cli.voice.realtime.record_key_hint', shortcut=label)}"
+                return [("class:voice-status-recording", f" {hint} ")]
             return [("class:voice-status-recording", f" {t('cli.status_bar.voice_rec_stop_hint', shortcut=label)} ")]
         if self._voice_processing:
             return [("class:voice-status",

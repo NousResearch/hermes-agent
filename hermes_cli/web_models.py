@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator, model_validator
 
 
 #: Blocks whose named entries ``PUT /api/config`` may remove (``unset``): the user-defined
@@ -209,6 +209,16 @@ class FsWriteText(BaseModel):
     content: str
     #: The session the file was read for: its /workspace is that session's sandbox.
     session_id: Optional[str] = None
+    #: *content* carries the file's own line endings: write it as is, with no newline translation.
+    exact: bool = False
+
+
+class ReportExportBody(BaseModel):
+    """A previewed Markdown report to export: *content* is the exact text the user approved."""
+    path: str
+    content: str
+    formats: list[str] = ["md", "docx", "pdf"]
+    session_id: Optional[str] = None
 
 
 class FsRename(BaseModel):
@@ -242,6 +252,7 @@ class GitWorktreeAddBody(BaseModel):
     branch: Optional[str] = None
     base: Optional[str] = None
     existingBranch: Optional[str] = None
+    ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str
@@ -265,21 +276,36 @@ class LearningNodeEdit(BaseModel):
     profile: Optional[str] = None
 
 class DebugShareRequest(BaseModel):
-    # Set by the client only after the user confirmed the public upload; missing/false is refused
-    # so an empty POST can never publish logs (#94876).
-    consent: bool = False
-    # Accepted for compatibility: the public summary carries no log text, so it is always "redacted".
-    redact: bool = True
-    lines: int = 200  # recent log lines scanned for the summary's error counts
+    # Set by the client only after the user confirmed the Nous-private notice (full logs go to
+    # Nous-internal storage); missing/false is refused so an empty POST uploads nothing (#94876).
+    # A legacy ``consent: true`` agreed to the old public-paste summary, not to sending full logs,
+    # so it is not accepted in its place, and an older backend refuses this body for lacking it.
+    nous_consent: bool = False
+    lines: int = 200  # log lines per file in the report section of the bundle
 
 class TTSSpeakRequest(BaseModel):
     text: str
 
 class VoiceLiveSessionRequest(BaseModel):
-    """POST /api/audio/voice-live/session: the renderer's WebRTC SDP offer plus optional prior
-    text turns (``{"type":"message","role":..,"content":[..]}``) to seed the live voice model."""
-    sdp: str
-    history: Optional[list[dict[str, Any]]] = None
+    """POST /api/audio/voice-live/session: open a session on one live voice engine.
+
+    ``engine`` names the row in ``speech.voice.live_engines.LIVE_ENGINES`` (``gpt-live`` when
+    absent: the original GPT-Live-only body). GPT-Live needs the renderer's WebRTC ``sdp`` offer;
+    the WebSocket engines mint a token instead. ``history`` seeds the voice model with prior text
+    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs."""
+    engine: str = "gpt-live"
+    sdp: str = ""
+    history: Optional[list[Any]] = None
+    model: Optional[str] = None
+    voice: Optional[str] = None
+    resume_handle: str = ""
+    no_search: bool = False
+
+class VoiceLiveReleaseRequest(BaseModel):
+    """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the
+    backend opened for it (``release_id`` from the session answer: GPT-Live on Nous credits)."""
+    engine: str = "gpt-live"
+    release_id: str = ""
 
 class TTSLeaseRequest(BaseModel):
     """POST /api/audio/tts-lease: ``lease`` names the toggle/surface holding the lease
@@ -297,6 +323,11 @@ class STTLeaseRequest(BaseModel):
 class OAuthSubmitBody(BaseModel):
     session_id: str
     code: str
+
+class OAuthStartBody(BaseModel):
+    # An external CLI's sign-in only: "primary" (the profile's own login, the default), "new" (another
+    # account joining the pool) or a pool row id (sign that account in again).
+    account: Optional[str] = None
 
 class BulkDeleteSessions(BaseModel):
     ids: list[str]
@@ -353,12 +384,20 @@ class SessionPrune(BaseModel):
     branch_like: Optional[str] = None
     min_tokens: Optional[int] = None
     max_tokens: Optional[int] = None
-    min_cost: Optional[float] = None
-    max_cost: Optional[float] = None
     min_tool_calls: Optional[int] = None
     max_tool_calls: Optional[int] = None
     include_archived: bool = False
     dry_run: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_removed_cost_filters(cls, data):
+        """Unknown fields are ignored by default; ignoring these would widen what gets deleted."""
+        from hermes_cli.session_filters import REMOVED_COST_FILTERS, removed_cost_filter_error
+        for name in REMOVED_COST_FILTERS:
+            if isinstance(data, dict) and data.get(name) is not None:
+                raise ValueError(removed_cost_filter_error(name))
+        return data
 
 class CronJobCreate(BaseModel):
     paused: StrictBool = False
@@ -472,6 +511,8 @@ class ImportRequest(BaseModel):
     force: bool = False
     # --keep-host: replace the agent but keep what its host provisioned (Hermes Cloud transfer/undo).
     keep_host: bool = False
+    # The same key again answers with the import it started (web_routers/import_ops.py).
+    request_key: Optional[str] = None
 
 class HookCreate(BaseModel):
     event: str
@@ -490,6 +531,10 @@ class SkillInstallRequest(BaseModel):
     profile: Optional[str] = None
 
 class SkillUninstallRequest(BaseModel):
+    name: str
+    profile: Optional[str] = None
+
+class SkillUpdateOneRequest(BaseModel):
     name: str
     profile: Optional[str] = None
 
@@ -550,11 +595,13 @@ class SkillToggle(BaseModel):
     name: str
     enabled: bool
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class SkillLock(BaseModel):
     name: str
     locked: bool
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class SkillCreate(BaseModel):
     name: str
@@ -566,6 +613,7 @@ class SkillContentUpdate(BaseModel):
     name: str
     content: str
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class ToolsetToggle(BaseModel):
     enabled: bool

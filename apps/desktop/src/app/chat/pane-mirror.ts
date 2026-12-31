@@ -9,9 +9,11 @@
 import type { ReadableAtom } from 'nanostores'
 import type { ReactElement, ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 
-import { setTreePaneParked } from '@/components/pane-shell/tree/parked-panes'
+import { setTreePaneParked, startTreePaneBody, startTreePaneOffscreen } from '@/components/pane-shell/tree/parked-panes'
+import { rememberPlace } from '@/components/pane-shell/tree/parked-places'
 import type { TabActionsMenu } from '@/components/pane-shell/tree/renderer/track-model'
 import {
+  $layoutTree,
   adoptContributedPanes,
   registerPaneCloser,
   removeTreePane,
@@ -48,11 +50,19 @@ export interface PaneMirror<T> {
   /** Chrome flag: the tile leaves the grid on a narrow viewport and is revealed as an edge
    *  overlay instead (see NarrowOverlays). Read on every sync like `width`. */
   collapsible?: (tile: T) => boolean | undefined
+  /** Sash-fold chrome (see PaneChrome.dragCollapseBelow): the length under which a deep drag
+   *  of the tile's zone seam folds it away. Static per mirror — folded into every pane's data. */
+  dragCollapseBelow?: string
+  /** How a deep sash drag folds the tile (see PaneChrome.onDragCollapse), bound to its key. */
+  onDragCollapse?: (key: string) => void
   title: (key: string) => string
   /** Custom lead NODE for the tile's tab (rendered before the label). A live,
    *  self-subscribing component (e.g. a session's status dot) so the strip needn't
    *  re-sync on status/color change — only `title` drives re-registration. */
   tabLead?: (key: string) => ReactNode
+  /** The SPOKEN twin of `tabLead` (see PaneChrome.tabDescription): the strip
+   *  points the tab's `aria-describedby` at it, so it self-subscribes too. */
+  tabDescription?: (key: string) => ReactNode
   /** Custom label NODE for the tile's tab, self-subscribing for the same reason
    *  as `tabLead` — a name that moves faster than re-registration (see
    *  PaneChrome.tabTitle). Falls back to `title`. */
@@ -82,9 +92,22 @@ export interface PaneMirror<T> {
    *  parked-panes.ts), and it re-docks with the same body when it returns.
    *  Asked again on every sync, so a tile that stops qualifying is disposed. */
   retain?: (key: string) => boolean
+  /** Asked as a tile leaves the source: true when it is only out of view (not closed) and its pane should
+   *  come back to where the user put it. */
+  keepsPlace?: (key: string) => boolean
+  /** The latest tile opened while its owner is off screen: its body starts at
+   *  once, retained like one that left the screen, instead of waiting for the
+   *  tile to be shown. Only tiles `retain` accepts. */
+  offscreenOpen?: ReadableAtom<null | T>
   /** Most retained tiles kept at once; the longest-retained is disposed
    *  first. Required with `retain`: every retained body costs memory. */
   retainLimit?: number
+  /** True while a retained tile must not be let go for the limit (it holds work
+   *  that a rebuild would lose). The next-longest retained one goes instead. */
+  held?: (key: string) => boolean | Promise<boolean>
+  /** Most retained tiles kept when `held` protects more than `retainLimit`: past
+   *  it the longest-retained goes even if held. Required with `held`. */
+  heldLimit?: number
 }
 
 function sameDock(a: DockHint, b: DockHint) {
@@ -96,7 +119,18 @@ function sameDock(a: DockHint, b: DockHint) {
 export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
   const registered = new Map<
     string,
-    { collapsible?: boolean; dispose: () => void; dock: DockHint; title: string; width?: string }
+    {
+      collapsible?: boolean
+      dispose: () => void
+      dock: DockHint
+      /** The component identity handed to the registry. Kept across
+       *  chrome-only re-registers: `ContribRender` mounts it with
+       *  `createElement(render)`, so a new arrow is a new component TYPE and
+       *  remounts the whole pane body (webview reload, lost scroll/focus). */
+      render: () => ReactNode
+      title: string
+      width?: string
+    }
   >()
   // Retained tiles, oldest first (Set order = the order they were parked).
   const parked = new Set<string>()
@@ -116,6 +150,7 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     tabDrag: cfg.tabDrag
       ? (event: ReactPointerEvent<HTMLElement>, onTap: () => void) => cfg.tabDrag!(key, event, onTap)
       : undefined,
+    tabDescription: cfg.tabDescription ? () => cfg.tabDescription!(key) : undefined,
     tabLead: cfg.tabLead ? () => cfg.tabLead!(key) : undefined,
     tabTitle: cfg.tabTitle ? () => cfg.tabTitle!(key) : undefined,
     tabTitleText: cfg.tabTitleText ? () => cfg.tabTitleText!(key) : undefined,
@@ -130,72 +165,180 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     removeTreePane(paneId(key))
   }
 
+  const disposeDownTo = (limit: number, spare?: (key: string) => boolean) => {
+    for (const key of [...parked]) {
+      if (parked.size <= limit) {
+        return
+      }
+
+      if (!spare?.(key)) {
+        dispose(key)
+      }
+    }
+  }
+
+  // A check that starts later knows more: it cancels the ones still waiting.
+  let limitCheck = 0
+
+  const disposeOverLimit = () => {
+    const check = ++limitCheck
+    const limit = cfg.retainLimit ?? 0
+    const { held } = cfg
+
+    if (!held) {
+      disposeDownTo(limit)
+
+      return
+    }
+
+    disposeDownTo(cfg.heldLimit ?? limit)
+
+    if (parked.size <= limit) {
+      return
+    }
+
+    const keys = [...parked]
+    const asked = keys.map(key => held(key))
+
+    const settle = (answers: readonly (boolean | Promise<boolean>)[]) => {
+      if (check !== limitCheck) {
+        return
+      }
+
+      const free = new Set(keys.filter((_, index) => answers[index] === false))
+
+      disposeDownTo(limit, key => !free.has(key))
+    }
+
+    if (asked.every(answer => typeof answer === 'boolean')) {
+      settle(asked)
+    } else {
+      // A live page answers later: a tile that docked again meanwhile has left
+      // `parked`, and one parked since was not asked about, so both stay.
+      void Promise.all(asked).then(settle)
+    }
+  }
+
+  const register = (tile: T) => {
+    const key = cfg.key(tile)
+    const title = cfg.title(key)
+    const width = cfg.width?.()
+    const collapsible = cfg.collapsible?.(tile)
+    const current = registered.get(key)
+    const dock = dockFor(tile)
+
+    // register() replaces same-id in place — safe for live title refreshes. A tile moved to
+    // another edge re-registers too: its dock hint is where a layout reset re-docks it.
+    if (
+      current &&
+      current.title === title &&
+      current.width === width &&
+      current.collapsible === collapsible &&
+      sameDock(current.dock, dock)
+    ) {
+      return
+    }
+
+    // `cfg` is fixed for the life of this mirror, so the first wrapper is
+    // stable; reusing it across title/width/dock refreshes keeps the pane
+    // body mounted instead of remounting it under a new component type.
+    const render = current?.render ?? (() => cfg.render(key))
+
+    const disposeRegistration = registry.register({
+      id: paneId(key),
+      area: 'panes',
+      title,
+      data: {
+        ...tabChrome(key),
+        collapsible,
+        dock,
+        dragCollapseBelow: cfg.dragCollapseBelow,
+        lifecycleKeepAlive: cfg.lifecycleKeepAlive?.(key),
+        minWidth: cfg.minWidth,
+        width,
+        newTab: cfg.newTab?.(key),
+        onDragCollapse: cfg.onDragCollapse?.bind(undefined, key),
+        // Every mirrored tile is a full workspace surface docked beside main —
+        // and closeable, which is what keeps its tab when it lands in a zone of
+        // its own (see strip-visibility.ts).
+        placement: 'main',
+        tabMenuPrefix: cfg.tabMenuPrefix?.(key)
+      },
+      render
+    })
+
+    registered.set(key, { collapsible, dispose: disposeRegistration, dock, render, title, width })
+
+    if (!current) {
+      registerPaneCloser(paneId(key), () => cfg.close(key))
+    }
+  }
+
+  const startOffscreen = (tile: null | T) => {
+    const key = tile ? cfg.key(tile) : ''
+
+    if (!tile || !cfg.retain?.(key)) {
+      return
+    }
+
+    // Docked already: a pinned page shows in every chat. Leave it where it is,
+    // but it may sit behind another tab, unloaded since the last restart.
+    if (registered.has(key) && !parked.has(key)) {
+      startTreePaneBody(paneId(key))
+
+      return
+    }
+
+    // Parked before it registers, or adoption would dock it into the chat on
+    // screen; and newest again, so the cap takes the longest-idle page first.
+    parked.delete(key)
+    parked.add(key)
+    startTreePaneOffscreen(paneId(key))
+    register(tile)
+    disposeOverLimit()
+  }
+
   const sync = () => {
     const tiles = cfg.source.get()
     const wanted = new Set(tiles.map(cfg.key))
     let unparked = false
 
-    const width = cfg.width?.()
+    // A tile whose pane already left the tree (its id changed there first) goes before its
+    // replacement registers, or adoption docks the old pane once more and the splits change size.
+    const inTree = new Set(treePanesWithPrefix(`${cfg.prefix}:`))
+
+    for (const key of [...registered.keys()]) {
+      if (!wanted.has(key) && !inTree.has(paneId(key)) && !cfg.retain?.(key)) {
+        dispose(key)
+      }
+    }
 
     for (const tile of tiles) {
       const key = cfg.key(tile)
-      const title = cfg.title(key)
-      const collapsible = cfg.collapsible?.(tile)
       const current = registered.get(key)
 
-      // A retained tile coming back keeps its registration — re-registering
-      // would remount its body — and re-docks where it fits NOW (its old
-      // anchor may have left the tree), before the tiles leaving below go.
+      // Re-dock a returning tile where it fits now (its old anchor may have
+      // left the tree), before the tiles leaving below go.
       if (current && parked.delete(key)) {
         Object.assign(current.dock, dockFor(tile))
         setTreePaneParked(paneId(key), false)
         unparked = true
       }
 
-      const dock = dockFor(tile)
-
-      // register() replaces same-id in place — safe for live title refreshes. A tile moved to
-      // another edge re-registers too: its dock hint is where a layout reset re-docks it.
-      if (
-        current &&
-        current.title === title &&
-        current.width === width &&
-        current.collapsible === collapsible &&
-        sameDock(current.dock, dock)
-      ) {
-        continue
-      }
-
-      const disposeRegistration = registry.register({
-        id: paneId(key),
-        area: 'panes',
-        title,
-        data: {
-          ...tabChrome(key),
-          collapsible,
-          dock,
-          lifecycleKeepAlive: cfg.lifecycleKeepAlive?.(key),
-          minWidth: cfg.minWidth,
-          width,
-          newTab: cfg.newTab?.(key),
-          // Every mirrored tile is a full workspace surface docked beside main —
-          // and closeable, which is what keeps its tab when it lands in a zone of
-          // its own (see strip-visibility.ts).
-          placement: 'main',
-          tabMenuPrefix: cfg.tabMenuPrefix?.(key)
-        },
-        render: () => cfg.render(key)
-      })
-
-      registered.set(key, { collapsible, dispose: disposeRegistration, dock, title, width })
-
-      if (!current) {
-        registerPaneCloser(paneId(key), () => cfg.close(key))
-      }
+      register(tile)
     }
 
     if (unparked) {
       adoptContributedPanes()
+    }
+
+    // Read together, before the first one goes: tabs of one zone are each other's place.
+    const tree = $layoutTree.get()
+
+    for (const key of registered.keys()) {
+      if (tree && !wanted.has(key) && inTree.has(paneId(key)) && cfg.keepsPlace?.(key)) {
+        rememberPlace(tree, paneId(key))
+      }
     }
 
     for (const key of [...registered.keys()]) {
@@ -216,9 +359,7 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
       dispose(key)
     }
 
-    for (const key of [...parked].slice(0, Math.max(0, parked.size - (cfg.retainLimit ?? 0)))) {
-      dispose(key)
-    }
+    disposeOverLimit()
 
     // Prune tree panes the SHARED tree persisted for a tile we never registered
     // this session and that isn't wanted now — a profile switch reloads with the
@@ -234,6 +375,7 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
   return () => {
     sync()
     cfg.source.listen(sync)
+    cfg.offscreenOpen?.listen(startOffscreen)
     cfg.also?.forEach(atom => atom.listen(sync))
   }
 }

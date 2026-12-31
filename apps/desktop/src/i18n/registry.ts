@@ -1,5 +1,5 @@
 /**
- * App-locale registry — the runtime half of the desktop catalog. `TRANSLATIONS`
+ * App-locale registry — the runtime half of the desktop catalog. `catalog.ts`
  * is what ships in the binary; this registry layers languages that arrive
  * later: a plugin's `host.i18n.registerAppLocale` / `ctx.i18n.registerAppLocale`
  * (source `plugin:<id>`), and the backend's `.desktop.yaml` language packs
@@ -16,6 +16,14 @@
  * presentation leaf, so a toggle flip re-resolves without a reload. Picker
  * metadata (endonym, English name, direction) is composed with the bundled
  * table in `./languages`.
+ *
+ * English and its redesign overlay are in the boot bundle; the other eight
+ * locales are code-split. Resolving one whose chunk has not landed answers
+ * with English for this tick and starts the import; `ensureBundledCopy` bumps
+ * the version once it arrives, so subscribers repaint in the target locale.
+ * An import that fails is retried once (`./lazy-store`); a locale whose retry
+ * also failed keeps English until `resetLazyCatalogs` — an explicit locale
+ * pick, a shell switch or a gateway reconnect — asks again.
  */
 
 import {
@@ -30,9 +38,23 @@ import { atom } from 'nanostores'
 
 import { portalPresentation } from '@/store/shell-presentation'
 
-import { isBundledLocale, TRANSLATIONS } from './catalog'
-import { redesignCatalog } from './redesign'
-import type { Locale, Translations } from './types'
+import {
+  bundledCatalog,
+  EN_CATALOG,
+  isBundledCatalogFailed,
+  isBundledCatalogLoaded,
+  isBundledLocale,
+  loadBundledCatalog,
+  resetBundledCatalogs
+} from './catalog'
+import {
+  isRedesignOverlayFailed,
+  isRedesignOverlayLoaded,
+  loadRedesignOverlay,
+  redesignCatalog,
+  resetRedesignOverlays
+} from './redesign'
+import type { BundledLocale, Locale, Translations } from './types'
 
 /** Who registered a language: the backend's pack layer, a plugin, or app code. */
 export type AppLocaleSource = 'app' | 'backend' | `plugin:${string}`
@@ -85,7 +107,7 @@ export function normalizeLocaleId(id: string): string {
 }
 
 function baseCatalog(id: Locale): Translations {
-  return isBundledLocale(id) ? TRANSLATIONS[id] : TRANSLATIONS.en
+  return (isBundledLocale(id) ? bundledCatalog(id) : undefined) ?? EN_CATALOG
 }
 
 function toTree(translations: AppLocaleRegistration['translations'], base: Translations): Record<string, unknown> {
@@ -173,24 +195,49 @@ export function unregisterAppLocaleSource(source: AppLocaleSource): void {
 }
 
 /** Atomically swap one source's whole set of languages — one version bump,
- *  so a refresh never paints an intermediate "no languages" state. */
+ *  so a refresh never paints an intermediate "no languages" state, and none
+ *  when the set is what the source already holds: every agent switch re-syncs
+ *  the backend layer, and a bump re-renders every translated component. */
 export function replaceAppLocaleSource(
   source: AppLocaleSource,
   registrations: ReadonlyArray<{ id: string } & AppLocaleRegistration>
 ): void {
-  dropSource(source)
-
-  for (const { id: rawId, ...registration } of registrations) {
+  const next = registrations.flatMap(({ id: rawId, ...registration }) => {
     const id = normalizeLocaleId(rawId)
 
-    if (id) {
-      const list = entries.get(id) ?? []
-      list.push(makeEntry(id, registration, source))
-      entries.set(id, list)
-    }
+    return id ? [makeEntry(id, registration, source)] : []
+  })
+
+  if (holdsExactly(source, next)) {
+    return
+  }
+
+  dropSource(source)
+
+  for (const entry of next) {
+    entries.set(entry.id, [...(entries.get(entry.id) ?? []), entry])
   }
 
   bump()
+}
+
+// Packs are flat strings, so their JSON is their identity.
+const entryIdentity = ({ endonym, englishName, id, rtl, translations }: Entry) =>
+  JSON.stringify([id, endonym, englishName, rtl, translations])
+
+/** `source` holds exactly `next`, each entry still last (winning) for its id. */
+function holdsExactly(source: AppLocaleSource, next: Entry[]): boolean {
+  const held = [...entries.values()].flat().filter(entry => entry.source === source)
+
+  return (
+    held.length === next.length &&
+    next.every(entry => {
+      const list = entries.get(entry.id)
+      const winner = list?.[list.length - 1]
+
+      return winner?.source === source && entryIdentity(winner) === entryIdentity(entry)
+    })
+  )
 }
 
 function dropSource(source: AppLocaleSource): boolean {
@@ -243,10 +290,92 @@ export function currentShellWording(): ShellWording {
   return shellWordingFor(portalPresentation())
 }
 
+/** Locales whose copy is still landing, keyed to the repaint that follows. Holds no load state
+ *  (the `lazy-store` instances own that): a second resolve — `resolveTranslations` also runs from
+ *  non-React translators on every call — joins the pending repaint instead of requesting again or
+ *  bumping twice for one landing. */
+const pendingRepaints = new Map<BundledLocale, Promise<void>>()
+
+/**
+ * Start the code-split chunks a resolution needs, without waiting. A chunk that is still in flight
+ * (or failed) is never requested again, and a locale's base catalog and overlay share ONE version
+ * bump, so a foreign-locale boot repaints once. That bump makes every subscriber re-resolve.
+ */
+function ensureBundledCopy(locale: Locale, shell: ShellWording): void {
+  if (!isBundledLocale(locale) || pendingRepaints.has(locale)) {
+    return
+  }
+
+  const loads: Promise<unknown>[] = []
+
+  if (!isBundledCatalogLoaded(locale) && !isBundledCatalogFailed(locale)) {
+    loads.push(loadBundledCatalog(locale))
+  }
+
+  if (shell === 'redesign' && !isRedesignOverlayLoaded(locale) && !isRedesignOverlayFailed(locale)) {
+    loads.push(loadRedesignOverlay(locale))
+  }
+
+  if (!loads.length) {
+    return
+  }
+
+  pendingRepaints.set(
+    locale,
+    Promise.all(loads).then(chunks => {
+      pendingRepaints.delete(locale)
+
+      // A failed chunk resolves `undefined`; only a landed one is worth a repaint.
+      if (chunks.some(chunk => chunk !== undefined)) {
+        bump()
+      }
+    })
+  )
+}
+
+/** Start `locale`'s missing copy; the promise settles once it landed or gave up, and is
+ *  `null` when there is nothing to wait for. A caller switching language waits on it so the
+ *  strings, the runtime locale and the document direction change together. */
+export function loadLocaleCopy(locale: Locale, shell: ShellWording = currentShellWording()): null | Promise<void> {
+  ensureBundledCopy(locale, shell)
+
+  return isBundledLocale(locale) ? (pendingRepaints.get(locale) ?? null) : null
+}
+
+/** Download `locale`'s copy before anything renders in it. No repaint: the provider that switches to
+ *  the locale finds the chunks in memory, or joins the same download. */
+export function warmLocaleCopy(locale: Locale): void {
+  if (!isBundledLocale(locale)) {
+    return
+  }
+
+  void loadBundledCatalog(locale)
+
+  if (currentShellWording() === 'redesign') {
+    void loadRedesignOverlay(locale)
+  }
+}
+
+/** Ask again for chunks whose imports gave up. An explicit locale pick or a shell switch is the user
+ *  saying "I want this wording now", and a gateway reconnect means the Webapp's chunk server is
+ *  back — a transient failure must not keep the window in English for the life of the window. The
+ *  bump is what makes subscribers resolve (and so request) again; nothing failed, nothing repaints. */
+export function resetLazyCatalogs(): void {
+  const catalogsFailed = resetBundledCatalogs()
+  const overlaysFailed = resetRedesignOverlays()
+
+  if (catalogsFailed || overlaysFailed) {
+    bump()
+  }
+}
+
 /** The merged catalog for `locale` in `shell`'s wording: bundled (or English),
  *  the redesign overlay when asked, then every registration layered on.
- *  Memoized per (locale, shell) and registry version. */
+ *  Memoized per (locale, shell) and registry version. A bundled locale whose
+ *  chunk has not loaded resolves to English now and repaints after the bump. */
 export function resolveTranslations(locale: Locale, shell: ShellWording = currentShellWording()): Translations {
+  ensureBundledCopy(locale, shell)
+
   const version = $appLocaleVersion.get()
   const cacheKey = `${shell}:${locale}`
   const cached = resolved.get(cacheKey)
@@ -275,4 +404,12 @@ export function resolveTranslations(locale: Locale, shell: ShellWording = curren
 export function resetAppLocaleRegistry(): void {
   entries.clear()
   bump()
+}
+
+/** The string trees every source registered for `locale`, in arrival order (last wins). For layers
+ *  that resolve their own slice of a pack, such as the redesigned shell's copy modules. */
+export function registeredTranslations(locale: string): Record<string, unknown>[] {
+  return (entries.get(normalizeLocaleId(locale)) ?? []).flatMap(entry =>
+    entry.translations ? [entry.translations] : []
+  )
 }

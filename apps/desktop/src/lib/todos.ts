@@ -282,6 +282,8 @@ function isConfirmedTodoResultPart(part: Record<string, unknown>): boolean {
 export function latestSessionTodoSnapshot(
   messages: readonly { parts?: unknown }[]
 ): null | { todos: TodoItem[]; revision: number } {
+  let latest: null | TodoItem[] = null
+
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const parts = messages[i]?.parts
 
@@ -297,15 +299,26 @@ export function latestSessionTodoSnapshot(
       }
 
       const todos = parseTodos(part.result)
+
+      if (todos === null) {
+        continue
+      }
+
+      // A legacy result can follow a revisioned one. Keep the latest list
+      // and look back only for the transcript's last known watermark.
       const revision = parseTodoRevision(part.result)
 
-      if (todos !== null && revision !== null) {
-        return { todos, revision }
+      if (revision !== null) {
+        return { todos: latest ?? todos, revision }
       }
+
+      latest ??= todos
     }
   }
 
-  return null
+  // Revision zero is the floor for legacy history. A paired empty result
+  // is an explicit clear, unlike an unused gateway store.
+  return latest === null ? null : { todos: latest, revision: 0 }
 }
 
 /** Current todo state for a whole transcript — the last list wins. */

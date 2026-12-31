@@ -102,16 +102,18 @@
 }
 /* Embedded editors size to their content: a grid item with min-height 0 would shrink under the
    body's scroll height and paint over the next section. */
-.agent-settings-body [data-slot='settings-content'] {
+:is(.agent-settings-body, .agent-page-scroll) [data-slot='settings-content'] {
+  flex: none;
   min-height: auto;
   overflow: visible;
 }
-.agent-settings-body [data-slot='settings-content'] > div {
+:is(.agent-settings-body, .agent-page-scroll) [data-slot='settings-content'] > div {
+  flex: none;
   height: auto;
   overflow: visible;
   padding: 0;
 }
-.agent-settings-card > [class~='@container'] {
+.agent-settings-card > .\@container {
   padding-inline: 0;
 }
 .agent-settings-main-model {
@@ -158,7 +160,9 @@
   gap: 0.5rem;
 }
 .agent-settings-instructions-section {
-  display: grid;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
   gap: 0.75rem;
 }
 .agent-settings-instructions-section > header h3 {
@@ -200,8 +204,10 @@
 .agent-settings-instructions {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
-  height: 20.125rem;
+  /* Fills the height the page has left; a short window keeps 322px and scrolls the page instead. */
+  flex: 1 0 20.125rem;
   min-width: 0;
+  min-height: 0;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
   background: var(--ui-bg-card);
@@ -242,7 +248,7 @@
     align-items: center;
   }
   .agent-settings-body [data-slot='settings-row']:not([data-wide]) > div > div:last-child:not(:first-child) {
-    max-width: 16rem;
+    max-width: 17rem;
     justify-self: end;
   }
 }
@@ -310,7 +316,7 @@
 }
 
 /* Artwork holds the 36px preview plus up to three action buttons (~440px): stay stacked and
-   start-aligned until the row can hold both columns cleanly, then lift the 16rem control cap
+   start-aligned until the row can hold both columns cleanly, then lift the 17rem control cap
    so the preview and buttons stay on one aligned row (HADESK-394). */
 .agent-avatar-setting-actions {
   display: inline-flex;
@@ -351,6 +357,26 @@
   }
 }
 
+/* With a photo the row carries four actions (artwork, pet, upload, remove: ~35rem), which no longer
+   fit beside a 12rem label below ~48rem. Stay stacked and start-aligned there, so Remove photo never
+   drops onto a second right-aligned line (HADESK-394). */
+@container (min-width: 42rem) and (max-width: 47.99rem) {
+  .agent-avatar-setting[data-photo] [data-slot='settings-row']:not([data-wide]) > div {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .agent-avatar-setting[data-photo]
+    [data-slot='settings-row']:not([data-wide])
+    > div
+    > div:last-child:not(:first-child) {
+    justify-self: stretch;
+    justify-content: flex-start;
+  }
+  .agent-avatar-setting[data-photo] .agent-avatar-setting-actions {
+    justify-content: flex-start;
+  }
+}
+
 .agent-avatar-picker-panel {
   padding: 0 0 0.75rem;
 }
@@ -369,7 +395,6 @@
 }
 /* Tools › Advanced (895:23456): key rows and the toolset config fields sit directly on the
    disclosure, under their group labels, not on a second card inside it. */
-.agent-settings-body .global-settings-disclosure-body .credential-keys-card,
 .agent-settings-body .global-settings-disclosure-body [data-slot='settings-content'] > div > .grid {
   padding: 0;
   border: 0;

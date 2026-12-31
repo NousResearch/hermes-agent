@@ -7,6 +7,12 @@ import type { App, Dialog, MessageBoxOptions } from 'electron'
 import type { InstallStamp } from './install-stamp'
 import { ephemeralMacBundleLocation, type MacEphemeralBundleLocation, resolveMacAppBundle } from './mac-bundle-location'
 import { isAutomatedDesktopLaunch, isStableBundledStamp } from './stable-bundle-guard'
+import {
+  formatStateCompatBlockDetail,
+  type StateCompatCheckResult,
+  type StateCompatStopClass,
+  unverifiedStateCompat
+} from './state-compat-guard'
 
 export { isAutomatedDesktopLaunch }
 
@@ -21,6 +27,13 @@ export interface MacApplicationsGuardPreference {
 
 export type MacApplicationsGuardResult =
   | { action: 'relaunching'; location: MacUnsafeBundleLocation; upgraded?: boolean }
+  | {
+      action: 'exit'
+      reason: 'state-compat-blocked'
+      location: MacUnsafeBundleLocation
+      stopClass: StateCompatStopClass
+      error?: string
+    }
   | {
       action: 'continue'
       reason:
@@ -78,6 +91,8 @@ export interface MacApplicationsGuardDeps {
   stopInstalledApp?: (destinationBundlePath: string) => Promise<MacInstalledStopResult>
   /** Optional hook invoked after a successful replace (e.g. refreshing ~/.local/bin CLI links). */
   afterReplace?: (destinationBundlePath: string) => Promise<void> | void
+  /** Fail-closed D7b saved-state compatibility check for bundled macOS copies (required at runtime). */
+  checkStateCompat?: () => Promise<StateCompatCheckResult>
   log: (message: string) => void
 }
 
@@ -609,12 +624,69 @@ async function runAfterReplaceHook(
   }
 }
 
+async function verifyMacStateCompat(
+  deps: Pick<MacApplicationsGuardDeps, 'appName' | 'dialog' | 'installStamp' | 'checkStateCompat' | 'log'>,
+  location: MacUnsafeBundleLocation
+): Promise<MacApplicationsGuardResult | null> {
+  if (deps.installStamp?.payload !== 'bundled') {
+    return null
+  }
+
+  let result: StateCompatCheckResult
+
+  try {
+    result = deps.checkStateCompat
+      ? await deps.checkStateCompat()
+      : unverifiedStateCompat('saved-state compatibility check is not configured')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+
+    result = unverifiedStateCompat(`saved-state compatibility check failed: ${message}`)
+  }
+
+  if (result.ok) {
+    return null
+  }
+
+  deps.log(`[install] move to /Applications blocked (${result.stopClass}): ${result.reason}`)
+
+  try {
+    await deps.dialog.showMessageBox({
+      type: 'warning',
+      title: deps.appName,
+      message: result.explanation.message,
+      detail: formatStateCompatBlockDetail(
+        result,
+        `Automatic activation paused. Any existing ${deps.appName} copy in Applications and its background service were left active.`
+      ),
+      buttons: ['Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+  } catch (dialogError) {
+    const message = dialogError instanceof Error ? dialogError.message : String(dialogError)
+
+    deps.log(`[install] could not display state-compat refusal dialog: ${message}`)
+  }
+
+  return {
+    action: 'exit',
+    reason: 'state-compat-blocked',
+    location,
+    stopClass: result.stopClass,
+    error: result.reason
+  }
+}
+
 async function attemptMoveToApplications(
   deps: Pick<
     MacApplicationsGuardDeps,
     | 'app'
     | 'appName'
     | 'dialog'
+    | 'installStamp'
+    | 'checkStateCompat'
     | 'exists'
     | 'log'
     | 'readBundleVersion'
@@ -638,6 +710,12 @@ async function attemptMoveToApplications(
 
   if (preflight) {
     return await reportInstalledCopyConflict(deps, location, runningVersion, preflight)
+  }
+
+  const compatBlocked = await verifyMacStateCompat(deps, location)
+
+  if (compatBlocked) {
+    return compatBlocked
   }
 
   if (moveNeedsAdmin(bundlePath, exists, deps.writable ?? isWritable)) {
@@ -862,6 +940,12 @@ export async function guardMacApplicationsLaunch(deps: MacApplicationsGuardDeps)
     }
 
     detectedLocation = check.location
+
+    const compatBlocked = await verifyMacStateCompat(deps, check.location)
+
+    if (compatBlocked) {
+      return compatBlocked
+    }
 
     const stableBundle = isStableBundledStamp(deps.installStamp)
     const upgrade = detectStableUpgrade(deps, check.bundlePath)

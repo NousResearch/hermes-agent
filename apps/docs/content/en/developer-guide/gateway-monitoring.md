@@ -313,8 +313,8 @@ test so the contract is asserted, not frozen as a count.
 
 ### Adding a content-free attribute to an existing event/span
 
-Add the key to the emitter's per-kind `keep_by_kind` allowlist in
-`agent/monitoring/otlp_exporter.py::_span_attrs` (unlisted keys are dropped), run
+Add the key to the per-kind `_KEEP_BY_KIND` allowlist in
+`agent/monitoring/otlp_exporter.py` (applied by `_span_attrs`; unlisted keys are dropped), run
 it through redaction if it is ever string-shaped, and — as with metrics — if the
 deployment's collector has a span-attribute `keep_keys(...)` allowlist, add the
 attribute there too or it is stripped in transit.
@@ -352,7 +352,8 @@ next beat without waiting out the minute.
 
 - **Only the deployment can turn it on.** There is no default URL and no
   `config.yaml` key. The variable is launch-only: a value in an agent's `.env` or
-  from a secret source is ignored, and the `.env` writers refuse it.
+  from a secret source is ignored, and the `.env` writers refuse it. A warm slot
+  starts reporting only after claim, using the same launch URL on restart.
 - **URL shape.** An absolute `https` URL whose `t` query parameter holds the
   credential, the shape of `GATEWAY_RELAY_SLEEP_URL`. The gateway moves the
   credential into `Authorization: Bearer` and sends to the URL without it. The

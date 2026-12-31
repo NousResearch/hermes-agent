@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
@@ -6,15 +7,15 @@ import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
 import { useI18n } from '@/i18n'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $connectionSockets } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { machineRowFacts, machineState, type MachineState } from '@/store/machine-status'
 import { $portalMachineOrder, compareMachineOrder, machineOrderKey } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
-import { secondaryWindowOwnerRoute } from '@/store/windows'
 
-import type { SimplifiedAgent, useSimplifiedAgents } from '../use-simplified-agents'
+import { sidebarConnectionFilter, type SimplifiedAgent, type useSimplifiedAgents } from '../use-simplified-agents'
 
 export function useMachineStatusText(): Record<MachineState, string> {
   const { t } = useI18n()
@@ -74,12 +75,12 @@ function installIdsOf(
 function addRosterMachines(
   machines: Map<string, ListedMachine>,
   sources: DesktopAgentRoster['sources'],
-  pinnedMachineKey: null | string,
+  allowed: (id: string) => boolean,
   shownInstallIds: Set<string>,
   installIds: ReadonlyMap<string, string>
 ) {
   for (const source of sources) {
-    if (pinnedMachineKey && machineOrderKey(source.connectionId) !== pinnedMachineKey) {
+    if (!allowed(source.connectionId)) {
       continue
     }
 
@@ -103,12 +104,12 @@ function addRosterMachines(
 function addRegistryMachines(
   machines: Map<string, ListedMachine>,
   connections: DesktopConnectionsRegistry['connections'],
-  pinnedMachineKey: null | string,
+  allowed: (id: string) => boolean,
   shownInstallIds: Set<string>,
   installIds: ReadonlyMap<string, string>
 ) {
   for (const connection of connections) {
-    if (pinnedMachineKey && machineOrderKey(connection.id) !== pinnedMachineKey) {
+    if (isAgentToolsOnlyConnection(connection) || !allowed(connection.id)) {
       continue
     }
 
@@ -161,11 +162,9 @@ function collectListedMachines(
     }
   }
 
-  const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId
-  const pinnedMachineKey = pinnedConnectionId ? machineOrderKey(pinnedConnectionId) : null
-
-  addRosterMachines(machines, roster?.sources ?? [], pinnedMachineKey, shownInstallIds, installIds)
-  addRegistryMachines(machines, registry?.connections ?? [], pinnedMachineKey, shownInstallIds, installIds)
+  const allowed = sidebarConnectionFilter(registry)
+  addRosterMachines(machines, roster?.sources ?? [], allowed, shownInstallIds, installIds)
+  addRegistryMachines(machines, registry?.connections ?? [], allowed, shownInstallIds, installIds)
 
   return machines
 }
@@ -181,6 +180,7 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
   const gatewayState = useStore($gatewayState)
   const registry = useStore($connectionsRegistry)
   const failures = useStore($cloudDialFailures)
+  const sockets = useStore($connectionSockets)
   const machineOrder = useStore($portalMachineOrder)
   const machines = collectListedMachines(agents, roster, registry)
 
@@ -196,7 +196,7 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
         selected,
         gatewayState,
         roster,
-        machineRowFacts(connectionId, registry, failures)
+        machineRowFacts(connectionId, registry, failures, sockets)
       )
       const machine = { connectionId, label, selected, state }
       const waitingFor = (waiting: string) => ({ ...machine, tip: `${t.profiles.newProfile} · ${waiting}`, waiting })

@@ -6,14 +6,17 @@ description: "How the ACP adapter works: lifecycle, sessions, event bridge, appr
 
 # ACP Internals
 
-The ACP adapter wraps Hermes' synchronous `AIAgent` in an async JSON-RPC stdio server.
+`hermes acp` is an async JSON-RPC stdio server that shows an editor the sessions of the profile's gateway daemon. The daemon runs the agent, its tools and its MCP servers; the ACP process never builds an `AIAgent`.
 
 Key implementation files:
 
 - `acp_adapter/entry.py`
-- `acp_adapter/server.py`
-- `acp_adapter/session.py`
-- `acp_adapter/events.py`
+- `acp_adapter/gateway_server.py`
+- `acp_adapter/gateway_reply.py`
+- `acp_adapter/gateway_commands.py`
+- `acp_adapter/gateway_session_meta.py`
+- `acp_adapter/catalog.py`
+- `acp_adapter/history.py`
 - `acp_adapter/permissions.py`
 - `acp_adapter/tools.py`
 - `acp_adapter/auth.py`
@@ -26,7 +29,7 @@ hermes acp / hermes-acp / python -m acp_adapter
   -> parse --version / --check / --setup before server startup
   -> load ~/.hermes/.env
   -> configure stderr logging
-  -> construct HermesACPAgent
+  -> construct GatewayACPAgent
   -> acp.run_agent(agent, use_unstable_protocol=True)
 ```
 
@@ -45,74 +48,47 @@ session-wide cancellation flag.
 
 ## Major components
 
-### `HermesACPAgent`
+### `GatewayACPAgent`
 
-`acp_adapter/server.py` implements the ACP agent protocol.
+`acp_adapter/gateway_server.py` implements the ACP agent protocol as a gateway client.
 
 Responsibilities:
 
 - initialize / authenticate
-- new/load/resume/fork/list/cancel session methods
-- prompt execution
-- session model switching
-- wiring sync AIAgent callbacks into ACP async notifications
+- new/load/resume/fork/list/cancel/close session methods
+- prompt submission, waiting for the submitted admission's result
+- session model, mode and config option changes
+- reconnecting to a restarted gateway and re-attaching the editor's sessions
 
-### `SessionManager`
+### Session listing and replay
 
-`acp_adapter/session.py` tracks live ACP sessions.
+`acp_adapter/catalog.py` lists stored ACP sessions read-only. On `session/load` and `session/resume`,
+`acp_adapter/history.py` turns the stored transcript into `session/update` notifications before the
+request is answered.
 
-Each session stores:
+### Event projection
 
-- `session_id`
-- `agent`
-- `cwd`
-- `model`
-- `history`
-- `cancel_event`
+`GatewayACPAgent` turns the gateway's session events into ACP `session/update` notifications;
+`acp_adapter/gateway_reply.py` groups reply text by `messageId` and shows each part once.
 
-The manager is thread-safe and supports:
-
-- create
-- get
-- remove
-- fork
-- list
-- cleanup
-- cwd updates
-
-### Event bridge
-
-`acp_adapter/events.py` converts AIAgent callbacks into ACP `session_update` events.
-
-Bridged callbacks:
-
-- `tool_progress_callback`
-- `thinking_callback` (currently set to `None` in the ACP bridge — reasoning is forwarded through `step_callback` instead)
-- `step_callback`
-
-Every ACP tool call reaches a terminal status: `tool.completed` closes the call with its own
-result (`completed` / `failed`), the `step_callback` `prev_tools` pass is only a fallback for
-runtimes that never project a completion, and anything still open when the turn ends —
-a denied or blocked call, an interrupted one — is marked `failed` before the response is
-returned.
-
-Because `AIAgent` runs in a worker thread while ACP I/O lives on the main event loop, the bridge uses:
-
-```python
-asyncio.run_coroutine_threadsafe(...)
-```
+Every ACP tool call reaches a terminal status: `tool.complete` closes the call with its own
+result (`completed` / `failed`), and anything still open when the turn ends (a denied or blocked
+call, an interrupted one) is marked `failed`. Calls are matched by their tool call id, so parallel
+calls to the same tool can finish in any order.
 
 ### Permission bridge
 
-`acp_adapter/permissions.py` adapts dangerous terminal approval prompts into ACP permission requests.
+`acp_adapter/permissions.py` builds the ACP permission request for a gateway approval prompt.
 
 Mapping:
 
 - `allow_once` -> Hermes `once`
+- `allow_session` -> Hermes `session`
 - `allow_always` -> Hermes `always`
 - reject options -> Hermes `deny`
 
-Timeouts and bridge failures deny by default.
+A dismissed card or a lost editor connection is not an answer: the prompt stays open in the gateway,
+where another client can still answer it.
 
 ### Tool rendering helpers
 
@@ -129,20 +105,14 @@ Examples:
 
 ```text
 new_session(cwd)
-  -> create SessionState
-  -> create AIAgent(platform="acp", enabled_toolsets=<_get_platform_tools(config, "acp"), as on the
-                   gateway: platform_toolsets.acp (default hermes-acp) plus the resolver's extras
-                   such as plugin toolsets, with its admitted MCP servers keyed mcp-<server>>,
-                   disabled_toolsets=<agent.disabled_toolsets>)
-  -> bind task_id/session_id to cwd override
+  -> gateway creates the session (source acp, editor cwd, editor MCP servers)
 
 prompt(..., session_id)
-  -> extract text from ACP content blocks
-  -> reset cancel event
-  -> install callbacks + approval bridge
-  -> run AIAgent in ThreadPoolExecutor
-  -> update session history
-  -> emit final agent message chunk
+  -> slash command? answer it through its gateway verb
+  -> otherwise convert the ACP content blocks and stage images
+  -> submit the prompt to the gateway
+  -> project the turn's events to the editor
+  -> return the admission's terminal outcome as stopReason
 ```
 
 A turn that ends in a terminal failure (provider refusal, non-retryable error, exhausted
@@ -154,15 +124,22 @@ repair is session rotation, not another row.
 
 ### Cancelation
 
-`cancel(session_id)`:
+`cancel(session_id)` cancels the prompts this editor submitted, and their response returns
+`stop_reason="cancelled"`. A turn another client started keeps running.
 
-- sets the session cancel event
-- calls `agent.interrupt()` when available
-- causes the prompt response to return `stop_reason="cancelled"`
+### Closing
+
+`session/close` (advertised as `sessionCapabilities.close`) lets the editor close one thread while it
+keeps running:
+
+- cancels this editor's work in the thread, detaches its subscription, and cleans local state
+- the gateway releases the editor's MCP servers and ends the session row once its queue is idle
+  (`end_reason: acp_disconnect`)
+- the transcript stays, and a later `session/load` attaches again
 
 ### Forking
 
-`fork_session()` deep-copies message history into a new live session, preserving conversation state while giving the fork its own session ID and cwd.
+`fork_session()` asks the gateway to branch the session: the fork keeps the history and gets its own session ID and cwd.
 
 ## Provider/auth behavior
 
@@ -179,25 +156,11 @@ So ACP advertises and uses the currently configured Hermes provider/credentials.
 
 ACP sessions carry an editor cwd.
 
-The session manager binds that cwd to the ACP session ID via task-scoped terminal/file overrides, so file and terminal tools operate relative to the editor workspace.
-
-## Duplicate same-name tool calls
-
-The event bridge tracks tool IDs FIFO per tool name, not just one ID per name. This is important for:
-
-- parallel same-name calls
-- repeated same-name calls in one step
-
-Without FIFO queues, completion events would attach to the wrong tool invocation.
-
-## Approval callback restoration
-
-ACP temporarily installs an approval callback on the terminal tool during prompt execution, then restores the previous callback afterward. This avoids leaving ACP session-specific approval handlers installed globally forever.
+The gateway keeps that cwd on the session, so file and terminal tools operate relative to the editor workspace.
 
 ## Current limitations
 
-- ACP sessions are persisted to the shared `~/.hermes/state.db` (through `persistence_assembly.open_persistence`) and transparently restored across process restarts; they appear in `session_search`
-- non-text prompt blocks are currently ignored for request text extraction
+- ACP sessions live in the profile's `state.db`, survive restarts and appear in `session_search`
 - editor-specific UX varies by ACP client implementation
 
 ## Related files

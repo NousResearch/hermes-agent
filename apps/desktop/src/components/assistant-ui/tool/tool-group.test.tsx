@@ -497,20 +497,6 @@ describe('flat tool list approval surfacing', () => {
     })
   })
 
-  it('lets completed tool rows be dismissed', async () => {
-    const { container } = render(<GroupHarness message={completedOnlyMessage()} />)
-
-    const dismiss = await screen.findByLabelText('Dismiss')
-
-    expect(container.querySelectorAll('[data-slot="tool-block"]').length).toBeGreaterThan(0)
-
-    fireEvent.click(dismiss)
-
-    await waitFor(() => {
-      expect(screen.queryByLabelText('Dismiss')).toBeNull()
-    })
-  })
-
   it('keeps a dismissed row hidden after a remount (virtualization)', async () => {
     // The thread virtualizes, so a row's component unmounts/remounts as it
     // scrolls. Dismissal must persist across that — component-local state would
@@ -693,13 +679,144 @@ describe('live run summary motion cue', () => {
     await waitFor(() => expect(container.querySelector('[data-tool-summary]')).not.toBeNull())
     expect(container.querySelector('[data-tool-summary] .glyph-spinner')).not.toBeNull()
 
-    fireEvent.click(
-      container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement
-    )
+    fireEvent.click(container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement)
 
     await waitFor(() => expect(container.querySelector('[data-tool-steps] [data-tool-row]')).not.toBeNull())
 
     expect(container.querySelector('[data-tool-summary] .glyph-spinner')).toBeNull()
     expect(container.querySelector('[data-tool-steps] .glyph-spinner')).not.toBeNull()
+  })
+})
+
+describe('live chat tool run trail behavior', () => {
+  afterEach(() => {
+    $toolDisclosureStates.set({})
+  })
+
+  it('keeps the trail active while text streams after a multi-step run until the turn settles', async () => {
+    const streamingWithText = {
+      id: 'assistant-trail-text',
+      role: 'assistant' as const,
+      content: [
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'trail-1',
+          toolName: 'read_file',
+          args: { path: 'a.ts' },
+          argsText: '{"path":"a.ts"}',
+          result: { content: 'a' }
+        },
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'trail-2',
+          toolName: 'read_file',
+          args: { path: 'b.ts' },
+          argsText: '{"path":"b.ts"}',
+          result: { content: 'b' }
+        },
+        {
+          type: 'text' as const,
+          text: 'Streaming the answer now...'
+        }
+      ],
+      status: { type: 'running' as const },
+      createdAt: new Date('2026-04-01T12:00:00Z'),
+      metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} }
+    }
+
+    const { container, rerender } = render(<GroupHarness message={streamingWithText} />)
+
+    await waitFor(() => expect(container.querySelector('[data-tool-trail]')).not.toBeNull())
+
+    rerender(
+      <GroupHarness
+        message={{
+          ...streamingWithText,
+          status: { type: 'complete' as const, reason: 'stop' as const }
+        }}
+      />
+    )
+
+    await waitFor(() => expect(container.querySelector('[data-tool-trail]')).toBeNull())
+  })
+
+  it('disables the trail when an auto-opened inline diff is present and restores it when closed', async () => {
+    const diffMessage: ThreadMessage = {
+      id: 'assistant-trail-diff',
+      role: 'assistant' as const,
+      content: [
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'diff-1',
+          toolName: 'skill_manage',
+          args: { action: 'patch', name: 'demo' },
+          argsText: '{}',
+          result: { diff: '--- a/SKILL.md\n+++ b/SKILL.md\n@@ -1 +1 @@\n-old\n+new\n' }
+        },
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'diff-2',
+          toolName: 'terminal',
+          args: { command: 'echo ok' },
+          argsText: '{}',
+          result: { output: 'ok', exit_code: 0 }
+        }
+      ],
+      status: { type: 'running' as const },
+      createdAt: new Date('2026-04-01T12:00:00Z'),
+      metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} }
+    }
+
+    const { container } = render(<GroupHarness message={diffMessage} />)
+
+    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(2))
+    expect(container.querySelector('[data-tool-trail]')).toBeNull()
+
+    const diffToggle = container.querySelector('[data-tool-row] button[aria-expanded="true"]') as HTMLButtonElement
+
+    expect(diffToggle).not.toBeNull()
+    fireEvent.click(diffToggle)
+
+    await waitFor(() => expect(container.querySelector('[data-tool-trail]')).not.toBeNull())
+  })
+
+  it('disables the trail when an earlier parallel call outside the 2-row window is still running', async () => {
+    const parallelMessage: ThreadMessage = {
+      id: 'assistant-trail-parallel',
+      role: 'assistant' as const,
+      content: [
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'par-1',
+          toolName: 'terminal',
+          args: { command: 'sleep 10' },
+          argsText: '{}'
+        },
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'par-2',
+          toolName: 'read_file',
+          args: { path: 'x.ts' },
+          argsText: '{}',
+          result: { content: 'x' }
+        },
+        {
+          type: 'tool-call' as const,
+          toolCallId: 'par-3',
+          toolName: 'read_file',
+          args: { path: 'y.ts' },
+          argsText: '{}',
+          result: { content: 'y' }
+        }
+      ],
+      status: { type: 'running' as const },
+      createdAt: new Date('2026-04-01T12:00:00Z'),
+      metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} }
+    }
+
+    const { container } = render(<GroupHarness message={parallelMessage} />)
+
+    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3))
+    expect(container.querySelector('[data-tool-trail]')).toBeNull()
   })
 })

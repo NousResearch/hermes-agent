@@ -149,6 +149,310 @@ def test_stage_commit_roundtrip_clears_changes(client, repo):
 
 
 
+def test_review_lists_new_files_a_repo_config_hides_because_revert_all_deletes_them(client, repo):
+    subprocess.run(["git", "config", "status.showUntrackedFiles", "no"], cwd=repo, check=True)
+    (Path(repo) / "new-work.txt").write_text("work\n", encoding="utf-8")
+
+    listed = client.get("/api/git/review/list", params={"path": str(repo), "scope": "uncommitted"}).json()["files"]
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": None}).raise_for_status()
+
+    assert not (Path(repo) / "new-work.txt").exists()
+    assert "new-work.txt" in [f["path"] for f in listed]
+
+
+def test_review_keeps_one_row_per_new_file_when_the_repo_asks_for_all(client, repo):
+    subprocess.run(["git", "config", "status.showUntrackedFiles", "all"], cwd=repo, check=True)
+    keep, drop = Path(repo) / "notes" / "sub" / "draft", Path(repo) / "notes" / "notes"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("keep\n", encoding="utf-8")
+    drop.write_text("drop\n", encoding="utf-8")
+
+    listed = client.get("/api/git/review/list", params={"path": str(repo), "scope": "uncommitted"}).json()["files"]
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "notes/notes"}).raise_for_status()
+
+    assert {"notes/notes", "notes/sub/draft"} <= {f["path"] for f in listed}
+    assert keep.exists() and not drop.exists()
+
+
+def _staged_names(repo: Path) -> list[str]:
+    out = subprocess.run(
+        ["git", "diff", "--cached", "--name-only"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout
+    return out.split()
+
+
+def test_revert_discards_a_new_file_that_is_already_staged(client, repo):
+    new = Path(repo) / "staged-new.txt"
+    new.write_text("fresh\n", encoding="utf-8")
+    client.post("/api/git/review/stage", json={"path": str(repo), "file": "staged-new.txt"}).raise_for_status()
+    assert _staged_names(repo) == ["staged-new.txt"]
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "staged-new.txt"}).raise_for_status()
+
+    assert not new.exists()
+    assert _staged_names(repo) == []
+    # The other rows are untouched.
+    assert (Path(repo) / "a.txt").read_text(encoding="utf-8") == "one\ntwo\nthree\n"
+    assert (Path(repo) / "new.py").exists()
+
+
+def test_revert_all_discards_a_new_file_that_is_already_staged(client, repo):
+    new = repo / "new2.py"
+    new.write_text("print(3)\n", encoding="utf-8")
+    client.post("/api/git/review/stage", json={"path": str(repo), "file": None}).raise_for_status()
+    assert set(_staged_names(repo)) == {"a.txt", "new.py", "new2.py"}
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": None}).raise_for_status()
+
+    assert _staged_names(repo) == []
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "one\ntwo\n"
+    assert not (repo / "new.py").exists() and not new.exists()
+
+
+def test_revert_works_in_a_repository_that_has_no_commits_yet(client, tmp_path):
+    root = tmp_path / "unborn"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "new.txt").write_text("fresh\n", encoding="utf-8")
+    client.post("/api/git/review/stage", json={"path": str(root), "file": "new.txt"}).raise_for_status()
+
+    client.post("/api/git/review/revert", json={"path": str(root), "file": None}).raise_for_status()
+
+    assert _staged_names(root) == []
+    assert not (root / "new.txt").exists()
+
+
+def test_revert_removes_force_added_ignored_files_without_touching_other_ignored_files(client, repo):
+    (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-qm", "add gitignore")
+
+    (repo / "keep.ignored").write_text("keep\n", encoding="utf-8")
+    (repo / "single.ignored").write_text("drop-one\n", encoding="utf-8")
+    _git(repo, "add", "-f", "single.ignored")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "single.ignored"}).raise_for_status()
+    assert not (repo / "single.ignored").exists()
+    assert (repo / "keep.ignored").exists()
+
+    (repo / "bulk.ignored").write_text("drop-all\n", encoding="utf-8")
+    _git(repo, "add", "-f", "bulk.ignored")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": None}).raise_for_status()
+    assert not (repo / "bulk.ignored").exists()
+    assert (repo / "keep.ignored").exists()
+
+
+def test_revert_surfaces_ls_files_lookup_failure_instead_of_skipping_checkout(client, repo, monkeypatch):
+    from hermes_cli import web_git
+
+    real_git_ok = web_git._git_ok
+    calls = 0
+
+    def fail_second_ls_files(cwd, args):
+        nonlocal calls
+        if args and args[0] == "ls-files":
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("ls-files lookup timed out")
+        return real_git_ok(cwd, args)
+
+    monkeypatch.setattr(web_git, "_git_ok", fail_second_ls_files)
+
+    refused = client.post("/api/git/review/revert", json={"path": str(repo), "file": "a.txt"})
+    assert refused.status_code == 400
+    assert "ls-files lookup timed out" in refused.json()["detail"]
+    assert (Path(repo) / "a.txt").read_text(encoding="utf-8") == "one\ntwo\nthree\n"
+
+
+def test_revert_from_subdirectory_uses_the_listed_root_path(client, repo):
+    sub = repo / "sub"
+    sub.mkdir()
+    (sub / "new.py").write_text("keep", encoding="utf-8")
+    _git(repo, "add", "new.py", "sub/new.py")
+    rows = client.get("/api/git/review/list", params={"path": str(sub), "scope": "uncommitted"}).json()["files"]
+    assert {row["path"] for row in rows} >= {"new.py", "sub/new.py"}
+
+    client.post("/api/git/review/revert", json={"path": str(sub), "file": "new.py"}).raise_for_status()
+
+    assert _staged_names(repo) == ["sub/new.py"]
+    assert not (repo / "new.py").exists()
+    assert (sub / "new.py").read_text(encoding="utf-8") == "keep"
+
+
+def test_revert_restores_both_ends_of_a_staged_rename_and_preserves_recreated_source(client, repo):
+    _git(repo, "checkout", "HEAD", "--", "a.txt")
+    (repo / "new.py").unlink()
+    _git(repo, "mv", "a.txt", "moved.txt")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "moved.txt"}).raise_for_status()
+
+    assert not (repo / "moved.txt").exists()
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "one\ntwo\n"
+    assert _staged_names(repo) == []
+
+    # Recreated source keeps its working-tree content.
+    _git(repo, "mv", "a.txt", "moved.txt")
+    (repo / "a.txt").write_text("recreated\n", encoding="utf-8")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "moved.txt"}).raise_for_status()
+
+    assert not (repo / "moved.txt").exists()
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "recreated\n"
+    assert _staged_names(repo) == []
+
+    # Hardlink and symlink recreated sources pointing at the destination must also be preserved.
+    _git(repo, "checkout", "HEAD", "--", "a.txt")
+    _git(repo, "mv", "a.txt", "moved.txt")
+    (repo / "moved.txt").write_text("hardlinked-edit\n", encoding="utf-8")
+    os.link(repo / "moved.txt", repo / "a.txt")
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "moved.txt"}).raise_for_status()
+    assert not (repo / "moved.txt").exists()
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "hardlinked-edit\n"
+
+    _git(repo, "checkout", "HEAD", "--", "a.txt")
+    _git(repo, "mv", "a.txt", "moved.txt")
+    (repo / "a.txt").symlink_to("moved.txt")
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "moved.txt"}).raise_for_status()
+    assert not (repo / "moved.txt").exists()
+    assert (repo / "a.txt").is_symlink()
+
+    # On a case-sensitive filesystem, recreating a case-differing source must also be preserved.
+    (repo / "a.txt").unlink()
+    _git(repo, "checkout", "HEAD", "--", "a.txt")
+    _git(repo, "mv", "a.txt", "A.txt")
+    if not (repo / "a.txt").exists():
+        (repo / "a.txt").write_text("case-recreated\n", encoding="utf-8")
+        client.post("/api/git/review/revert", json={"path": str(repo), "file": "A.txt"}).raise_for_status()
+        assert not (repo / "A.txt").exists()
+        assert (repo / "a.txt").read_text(encoding="utf-8") == "case-recreated\n"
+
+
+@pytest.mark.parametrize("target", ["foo", None])
+def test_revert_flattened_rename(client, repo, target):
+    folder = repo / "foo"
+    folder.mkdir()
+    (folder / "foo").write_text("original", encoding="utf-8")
+    _git(repo, "add", "foo/foo")
+    _git(repo, "commit", "-qm", "nested")
+    (folder / "foo").rename(repo / "temp")
+    folder.rmdir()
+    (repo / "temp").rename(folder)
+    _git(repo, "add", "-A", "--", "foo")
+    result = client.post("/api/git/review/revert", json={"path": str(repo), "file": target})
+    assert result.status_code == 200, result.text
+    assert (folder / "foo").read_text(encoding="utf-8") == "original"
+    assert _staged_names(repo) == []
+
+
+@pytest.mark.platforms("posix")
+def test_revert_preserves_symlink_at_rename_parent(client, repo):
+    parent = repo / "run"
+    parent.mkdir()
+    (parent / "a").write_text("original", encoding="utf-8")
+    _git(repo, "add", "run/a")
+    _git(repo, "commit", "-qm", "nested")
+    _git(repo, "mv", "run/a", "a")
+    parent.rmdir()
+    (repo / "other").mkdir()
+    parent.symlink_to("other", target_is_directory=True)
+    result = client.post("/api/git/review/revert", json={"path": str(repo), "file": "a"})
+    assert parent.is_symlink()
+    assert result.status_code == 400
+
+
+def test_revert_all_keeps_ignored_children_of_replaced_file(client, repo):
+    (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    entry = repo / "conf"
+    entry.write_text("staged", encoding="utf-8")
+    _git(repo, "add", "conf", ".gitignore")
+    _git(repo, "commit", "-qm", "ignore local files", "--", ".gitignore")
+    entry.unlink()
+    entry.mkdir()
+    (entry / "local.ignored").write_text("keep", encoding="utf-8")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": None}).raise_for_status()
+    assert (entry / "local.ignored").exists()
+
+
+def test_revert_rename_keeps_file_at_source_parent(client, repo):
+    (repo / "run").mkdir()
+    (repo / "run" / "a").write_text("original", encoding="utf-8")
+    _git(repo, "add", "run/a")
+    _git(repo, "commit", "-qm", "nested file")
+    _git(repo, "mv", "run/a", "a")
+    (repo / "run").rmdir()
+    (repo / "run").write_text("keep", encoding="utf-8")
+
+    result = client.post("/api/git/review/revert", json={"path": str(repo), "file": "a"})
+    assert result.status_code == 400
+    assert (repo / "run").read_text(encoding="utf-8") == "keep"
+    assert (repo / "a").exists()
+
+
+def test_revert_restores_staged_rename_from_subdirectory_with_diff_relative(client, repo):
+    sub = repo / "sub"
+    sub.mkdir()
+    (sub / "old.txt").write_text("nested\n", encoding="utf-8")
+    _git(repo, "add", "sub/old.txt")
+    _git(repo, "commit", "-qm", "add nested")
+    _git(repo, "config", "diff.relative", "true")
+    _git(repo, "mv", "sub/old.txt", "sub/new.txt")
+
+    client.post("/api/git/review/revert", json={"path": str(sub), "file": "sub/new.txt"}).raise_for_status()
+
+    assert not (sub / "new.txt").exists()
+    assert (sub / "old.txt").read_text(encoding="utf-8") == "nested\n"
+    assert _staged_names(repo) == []
+
+
+def test_revert_all_refuses_while_merge_or_sequencer_is_in_progress(client, repo):
+    (repo / "incoming.txt").write_text("theirs\n", encoding="utf-8")
+    _git(repo, "add", "incoming.txt")
+    (repo / ".git" / "MERGE_HEAD").write_text("0" * 40 + "\n", encoding="utf-8")
+
+    refused = client.post("/api/git/review/revert", json={"path": str(repo), "file": None})
+    assert refused.status_code == 400
+    assert "in progress" in refused.json()["detail"]
+    assert (repo / "incoming.txt").exists()
+
+    (repo / ".git" / "MERGE_HEAD").unlink()
+    (repo / ".git" / "sequencer").mkdir()
+
+    refused_seq = client.post("/api/git/review/revert", json={"path": str(repo), "file": None})
+    assert refused_seq.status_code == 400
+    assert "in progress" in refused_seq.json()["detail"]
+    assert (repo / "incoming.txt").exists()
+
+
+def test_revert_reports_a_git_failure_instead_of_succeeding(client, repo):
+    (Path(repo) / ".git" / "index.lock").write_text("", encoding="utf-8")
+
+    refused = client.post("/api/git/review/revert", json={"path": str(repo), "file": None})
+
+    assert refused.status_code == 400
+    assert "index.lock" in refused.json()["detail"]
+    assert (Path(repo) / "a.txt").read_text(encoding="utf-8") == "one\ntwo\nthree\n"
+
+
+def test_worktree_add_refuses_a_full_disk_with_507_until_told_to_ignore_it(client, repo):
+    from hermes_constants import get_hermes_home
+    # A margin no disk has: the real free space of the test disk is always short of it.
+    (get_hermes_home() / "config.yaml").write_text("worktree_min_free_gb: 1000000\n", encoding="utf-8")
+
+    refused = client.post("/api/git/worktree/add", json={"path": str(repo), "name": "full"})
+    assert refused.status_code == 507
+    detail = refused.json()["detail"]
+    assert detail["code"] == "worktree_low_disk"
+    assert detail["need_bytes"] == detail["floor_bytes"] + 2 * detail["checkout_bytes"] > detail["free_bytes"]
+    assert {"message", "path"} <= detail.keys()
+    assert not (repo / ".worktrees" / "full").exists()
+
+    added = client.post("/api/git/worktree/add", json={"path": str(repo), "name": "full", "ignoreDiskSpace": True})
+    assert added.status_code == 200
+    assert Path(added.json()["path"]).is_dir()
+
+
 def test_worktree_add_initializes_plain_folder(client, tmp_path):
     folder = tmp_path / "plain-project"
     folder.mkdir()

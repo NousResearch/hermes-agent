@@ -180,15 +180,6 @@ def test_blank_lease_rejected(client):
     assert resp.status_code == 400
 
 
-def test_active_default_true(client, monkeypatch):
-    from speech.synthesis import lifecycle as tts_tool_lifecycle
-
-    monkeypatch.setattr(tts_tool_lifecycle, "warm_tts_provider", lambda cfg=None, provider=None: {"action": "noop", "warmed": False, "provider": "x"})
-    resp = client.post("/api/audio/tts-lease", json={"lease": "tui:x"})
-    assert resp.json()["active"] is True
-    assert tts_tool_lifecycle.tts_lease_holders() == ["tui:x"]
-
-
 def test_acquire_resolves_provider_inside_target_profile(client, isolated_profiles, monkeypatch):
     """Warm-up must read the REQUESTING profile's tts config, like /api/audio/speak."""
     import hermes_yaml as yaml

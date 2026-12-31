@@ -16,7 +16,9 @@ import copy
 from pathlib import Path
 from typing import Any, Optional
 
-from hermes_cli.config_backend import config_cache_version, read_config_doc
+from home_retirement import per_home
+from hermes_cli.config_backend import config_cache_version, read_config_doc, versioned_cache_value
+from utils.files import _YAML_FILE_CACHE, _YAML_FILE_CACHE_LOCK
 from hermes_cli.config_read_errors import (
     _FIX_PERMS, _FIX_YAML, _backups_dir_display, _refuse_overwrite, _warn_config_parse_failure)
 
@@ -26,15 +28,13 @@ from hermes_cli.config_read_errors import (
 # inode + mtime and the cache key carries the racy content digest, so no writer invalidates it.
 # Not shared with that cache: the effective loader stores ``{}`` there for a non-mapping root,
 # which this guard must refuse.
-_STRICT_READ_CACHE: dict[str, tuple[Any, ...]] = {}
+_STRICT_READ_CACHE: dict[str, tuple[Any, ...]] = per_home({})
+per_home(_YAML_FILE_CACHE, _YAML_FILE_CACHE_LOCK)  # declared here: utils imports nothing of ours
 
 
 def _strict_read_cache_hit(path_key: str, cache_key: tuple[Any, ...]) -> Optional[dict[str, Any]]:
     """The cached parse for ``path_key`` if its cache version equals ``cache_key``, else ``None``."""
-    cached = _STRICT_READ_CACHE.get(path_key)
-    if cached is not None and cached[:len(cache_key)] == cache_key:
-        return cached[len(cache_key)]
-    return None
+    return versioned_cache_value(_STRICT_READ_CACHE, path_key, cache_key)
 
 
 def require_readable_strict_config(config_path: Path) -> dict[str, Any]:

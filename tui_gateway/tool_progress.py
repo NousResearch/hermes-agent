@@ -276,10 +276,11 @@ def _emit_tool_lifecycle(event, sid, name, args, payload):
         if transport is None:
             transport = current_transport() or _stdio_transport
     frame = _event_frame(event, sid, payload)
-    _stamp_event(frame)
+    from tui_gateway.transport import write_stamped
+    line = _stamp_event(frame)
     from tui_gateway.hosted_room_member_activity import project_room_member_activity
     project_room_member_activity(frame, _sessions)
-    transport.write(frame)
+    write_stamped(transport, frame, line)
 
 
 def _on_tool_start(sid: str, tool_call_id: str, name: str, args: dict):
@@ -330,6 +331,19 @@ def _prepare_tool_result_metadata(sid: str, tool_call_id: str, name: str, args: 
     return {"tool_result_metadata": metadata} if metadata else {}
 
 
+def _has_rounded_int(value) -> bool:
+    """Whether a decoded JSON *value* holds an integer that a double cannot."""
+    left = [value]  # a loop: a result may nest deeper than Python recurses
+    while left:
+        item = left.pop()
+        if isinstance(item, (dict, list)):
+            left.extend(item.values() if isinstance(item, dict) else item)
+        # The part above its trailing zero bits is what a double's 53 bits must hold.
+        elif isinstance(item, int) and item != 0 and (item // (item & -item)).bit_length() > 53:
+            return True
+    return False
+
+
 def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result: str):
     session = _sessions.get(sid)
     prepared = session.setdefault("tool_result_metadata", {}) if session is not None else {}
@@ -365,6 +379,11 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
     from tools.todo_tool import is_todo_tool_name
 
     todo_state = _normalize_todo_state(payload.get("result")) if is_todo_tool_name(name) else None
+    # JavaScript clients read numbers as doubles, which turn a 64-bit chat id into another one: send
+    # such a result as the tool's own text, the form they already take a non-JSON result in. Connector
+    # results stay structured: their secret fields are masked by key.
+    if not _connector_tool_lifecycle(name, args) and _has_rounded_int(payload["result"]):
+        payload["result"] = result
     if todo_state is not None:
         payload.update(todo_state)
         if session is not None:
@@ -395,14 +414,25 @@ def _progress_tool_progress(sid, name, preview, kw):
         _emit("tool.progress", sid, tool_progress_payload(name, preview, kw))
 
 
+def _output_risk_payload(name, kw) -> dict | None:
+    """The ``tool.output_risk`` payload for one progress callback, else ``None`` when it carries no risk metadata.
+
+    gateway/local_viewer_events.publish_progress reuses it so a gateway-owned run emits the identical shape.
+    """
+    metadata = kw.get("risk_metadata")
+    if not isinstance(metadata, dict):
+        return None
+    return {
+        "tool_id": str(kw.get("tool_call_id") or ""), "name": str(name), "risk": str(metadata.get("risk") or "low"),
+        "findings": [str(item) for item in metadata.get("findings", [])], "redacted": bool(metadata.get("redacted", False)),
+    }
+
+
 def _progress_output_risk(sid, name, preview, kw):
     # A risk badge on a tool row: tool chrome, so it follows display.tool_progress.
-    metadata = kw.get("risk_metadata")
-    if isinstance(metadata, dict) and _tool_progress_enabled(sid):
-        _emit("tool.output_risk", sid, {
-            "tool_id": str(kw.get("tool_call_id") or ""), "name": str(name), "risk": str(metadata.get("risk") or "low"),
-            "findings": [str(item) for item in metadata.get("findings", [])], "redacted": bool(metadata.get("redacted", False)),
-        })
+    payload = _output_risk_payload(name, kw)
+    if payload is not None and _tool_progress_enabled(sid):
+        _emit("tool.output_risk", sid, payload)
 
 
 def _progress_reasoning(sid, name, preview, kw):

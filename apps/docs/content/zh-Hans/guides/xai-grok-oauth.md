@@ -112,7 +112,7 @@ hermes config set model.provider xai-oauth
 model:
   default: grok-4.6
   provider: xai-oauth
-  base_url: https://api.x.ai/v1
+  base_url: https://cli-chat-proxy.grok.com/v1
 ```
 
 ### Provider 别名
@@ -120,10 +120,10 @@ model:
 以下所有别名均解析为 `xai-oauth`：
 
 ```bash
-hermes --provider xai-oauth        # 规范名称
-hermes --provider grok-oauth       # 别名
-hermes --provider x-ai-oauth       # 别名
-hermes --provider xai-grok-oauth   # 别名
+hermes chat --provider xai-oauth        # 规范名称
+hermes chat --provider grok-oauth       # 别名
+hermes chat --provider x-ai-oauth       # 别名
+hermes chat --provider xai-grok-oauth   # 别名
 ```
 
 ## 直连 xAI 工具（TTS / 图像 / 视频 / 转录 / X 搜索）
@@ -155,14 +155,13 @@ hermes tools
 | 工具 | 模型 | 说明 |
 |------|-------|-------|
 | 对话 | `grok-4.6` | 默认；固定在 OAuth 选择器顶部 |
-| 对话 | `grok-build-0.1` | 面向编程的 Grok Build 模型 |
 | 对话 | `grok-4.3` | 之前的默认 |
 | 对话 | `grok-4.20-0309-reasoning` | 推理变体 |
 | 对话 | `grok-4.20-0309-non-reasoning` | 非推理变体 |
 | 对话 | `grok-4.20-multi-agent-0309` | 多 agent 变体 |
 | 图像 | `grok-imagine-image` | 默认；约 5–10 秒 |
 | 图像 | `grok-imagine-image-2.0` | 版式/排版感知；最强画质；约 10–20 秒 |
-| 图像 | `grok-imagine-image-quality` | 更高保真度；约 10–20 秒 |
+| 图像 | `grok-imagine-image-quality` | 已于 2026-11-02 退役，xAI 以 2.0 低画质提供；`hermes migrate xai` 会改写 |
 | 视频 | `grok-imagine-video` | 文本转视频 |
 | 视频 | `grok-imagine-video-1.5-preview` | 图像转视频；日期别名 `grok-imagine-video-1.5-2026-05-30` |
 | TTS | （默认音色） | xAI `/v1/tts` 端点 |

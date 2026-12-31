@@ -89,3 +89,28 @@ def test_the_probe_says_when_the_cpu_engine_runs_the_model(monkeypatch, gpu, ins
 
     assert hw.probe_budget(planning=True).cpu_engine is on_cpu
     assert hw.probe_budget(planning=False).cpu_engine is on_cpu
+
+
+@pytest.mark.parametrize(("pool", "backend", "on_cpu"), [
+    ((96 * GIB, False), "cpu", True),     # local_runtime.backend: cpu beside a discrete NVIDIA card
+    ((128 * GIB, True), "cpu", True),     # the same on a unified-memory NVIDIA machine
+    ((96 * GIB, False), "cuda", False),
+    ((128 * GIB, True), "cuda", False),
+], ids=["discrete-cpu", "unified-cpu", "discrete-cuda", "unified-cuda"])
+def test_the_cpu_engine_beside_an_nvidia_gpu_is_budgeted_from_system_memory(monkeypatch, pool, backend,
+                                                                            on_cpu):
+    """nvidia-smi lists the card whichever engine runs; the CPU engine keeps the model in RAM."""
+    monkeypatch.setattr(hw, "_nvidia_vram", lambda: (96 * GIB, 90 * GIB, "NVIDIA RTX PRO 6000", None))
+    monkeypatch.setattr(hw, "_device_pool_view", lambda: pool)
+    monkeypatch.setattr(hw, "_ram_bytes", lambda: (64 * GIB, 50 * GIB))
+    monkeypatch.setattr(hw, "_accelerator_device", lambda **_: None)
+    monkeypatch.setattr(hw, "gpu_class", lambda: "nvidia")
+    monkeypatch.setattr(gpu_adapters, "windows_gpu_adapters", lambda: ())
+    monkeypatch.setattr(hw, "_configured_engine", lambda: Engine(backend, "b12969", Path("llama-server")))
+
+    for planning in (True, False):
+        budget = hw.probe_budget(planning=planning)
+        assert budget.cpu_engine is on_cpu
+        if on_cpu:
+            assert budget.uma and budget.total_device_bytes == 64 * GIB
+            assert budget.usable_vram_bytes <= (64 if planning else 50) * GIB

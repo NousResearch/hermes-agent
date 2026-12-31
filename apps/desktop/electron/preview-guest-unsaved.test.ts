@@ -1,0 +1,134 @@
+import { EventEmitter } from 'node:events'
+
+import type { BrowserWindow, WebContents } from 'electron'
+import { expect, it, vi } from 'vitest'
+
+import { announcePreviewNavigation, PREVIEW_LEAVE_CHANNEL, watchPreviewGuestLeave } from './preview-guest-leave-question'
+import { guardBrowserWindowClose, UNSAVED_ANSWER_MS, unsavedAmong } from './preview-guest-unsaved'
+
+vi.mock('electron', () => ({ webContents: { getAllWebContents: () => [] } }))
+vi.mock('./preview-guest-throttle', () => ({ isPreviewGuestSession: () => true }))
+
+/** A page whose frames answer as given. */
+function page(title: string, ...frames: (() => Promise<unknown>)[]) {
+  const owner = { isDestroyed: () => false, send: vi.fn() }
+
+  const guest = Object.assign(new EventEmitter(), {
+    getTitle: () => title,
+    getURL: () => 'https://docs.example/',
+    hostWebContents: owner,
+    id: 7,
+    ipc: new EventEmitter(),
+    isCrashed: () => false,
+    isDestroyed: () => false,
+    mainFrame: { framesInSubtree: frames.map(executeJavaScript => ({ executeJavaScript })) },
+    navigationHistory: { getActiveIndex: () => 0, getEntryAtIndex: () => undefined }
+  }) as unknown as WebContents
+
+  watchPreviewGuestLeave(guest)
+
+  return { guest, owner }
+}
+
+const yes = async () => true
+const no = async () => false
+const gone = async () => Promise.reject(new Error('frame is gone'))
+
+it('names the pages with something unsaved, also in a frame, and lets one go that does not answer', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const hung = page('Hung', () => new Promise(() => undefined))
+    const pages = [page('Plain', no), page('Report', no, gone, yes), hung, page('Form', yes)].map(({ guest }) => guest)
+    const unsaved = unsavedAmong(pages)
+    await vi.advanceTimersByTimeAsync(UNSAVED_ANSWER_MS)
+    expect((await unsaved).map(guest => guest.getTitle())).toEqual(['Report', 'Form'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+function browserWindow(answer: () => Promise<unknown>) {
+  const { guest, owner } = page('Form', answer)
+  let closed = false
+  let minimized = true
+
+  const win = Object.assign(new EventEmitter(), {
+    close: () => {
+      const event = { defaultPrevented: false, preventDefault: () => (event.defaultPrevented = true) }
+      win.emit('close', event)
+      closed ||= !event.defaultPrevented
+    },
+    isDestroyed: () => closed,
+    isMinimized: () => minimized,
+    isVisible: () => true,
+    restore: () => (minimized = false),
+    show: () => undefined,
+    webContents: owner
+  })
+
+  const leaving = { app: false }
+  guardBrowserWindowClose(win as unknown as BrowserWindow, () => leaving.app, () => [guest])
+
+    /** The window's part: the user answered, or the question went away. */
+  const reply = async (kind: 'move' | 'none') => {
+    const { question } = owner.send.mock.lastCall![1]
+    announcePreviewNavigation(owner as unknown as WebContents, guest, { kind, question })
+    await new Promise(resolve => setTimeout(resolve))
+  }
+
+  return { isClosed: () => closed, isMinimized: () => minimized, leaving, owner, reply, win }
+}
+
+it('holds the close of a popped-out window for unsaved text, on screen, until the user says Leave', async () => {
+  const { isClosed, isMinimized, owner, reply, win } = browserWindow(yes)
+
+  for (const kind of ['none', 'move'] as const) {
+    owner.send.mockClear()
+    win.close()
+    await vi.waitFor(() => expect(owner.send).toHaveBeenCalledOnce())
+    expect(owner.send.mock.lastCall).toMatchObject([PREVIEW_LEAVE_CHANNEL, { command: 'move', webContentsId: 7 }])
+    expect(isMinimized()).toBe(false)
+    expect(isClosed()).toBe(false)
+    await reply(kind)
+    expect(isClosed()).toBe(kind === 'move')
+  }
+})
+
+it('closes on a second request, not on the other half of a double click', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const { isClosed, owner, win } = browserWindow(yes)
+    win.close()
+    win.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(owner.send).toHaveBeenCalledOnce()
+
+    for (const [wait, closes] of [
+      [100, false],
+      [350, false],
+      [150, true]
+    ] as const) {
+      await vi.advanceTimersByTimeAsync(wait)
+      win.close()
+      expect(isClosed()).toBe(closes)
+    }
+
+    expect(owner.send).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('closes it without a word when nothing is unsaved, or when the whole app goes', async () => {
+  const quiet = browserWindow(no)
+  quiet.win.close()
+  await vi.waitFor(() => expect(quiet.isClosed()).toBe(true))
+  expect(quiet.owner.send).not.toHaveBeenCalled()
+
+  const { isClosed, leaving, win } = browserWindow(yes)
+  leaving.app = true
+  win.close()
+  expect(isClosed()).toBe(true)
+})

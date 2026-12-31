@@ -3,6 +3,7 @@ import * as React from 'react'
 import { cn } from '@/lib/utils'
 
 import { type ControlVariantProps, controlVariants } from './control'
+import { useFieldLabel } from './field-label'
 
 // `prefix`/`suffix` are DOM string attributes on the native element; we shadow
 // them with ReactNode adornments, so they're omitted from the base props.
@@ -18,6 +19,7 @@ type InputProps = Omit<React.ComponentProps<'input'>, 'size' | 'prefix' | 'suffi
 
 function Input({ className, containerClassName, prefix, suffix, size, type, ...props }: InputProps) {
   const grouped = prefix != null || suffix != null
+  const labelledBy = useFieldLabel(props)
 
   const field = (
     <input
@@ -42,6 +44,7 @@ function Input({ className, containerClassName, prefix, suffix, size, type, ...p
       spellCheck={false}
       type={type}
       {...props}
+      aria-labelledby={labelledBy}
     />
   )
 

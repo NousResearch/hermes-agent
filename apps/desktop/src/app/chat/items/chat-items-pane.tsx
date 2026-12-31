@@ -25,7 +25,7 @@ import { CRON_ROUTE } from '../../routes'
 import { routineNeedsAttention, routineTitle } from '../../routines/routine-model'
 import { describeSchedule } from '../../routines/routine-schedule'
 import { useRoutinesCopy } from '../../routines/routines-copy'
-import { selectRoutine } from '../../routines/routines-store'
+import { refOf, selectRoutine } from '../../routines/routines-store'
 import { useChatOwner } from '../use-chat-owner'
 
 import { type ChatItemsCopy, type ChatItemsTab, useChatItemsCopy } from './chat-items-copy'
@@ -139,7 +139,7 @@ function RoutineRow({ job }: { job: CronJob }) {
       icon={<PixelIcon name="clock" />}
       meta={describeSchedule(job.schedule, words, job.next_run_at)}
       onOpen={() => {
-        selectRoutine({ id: job.id, profile: job.profile ?? '' })
+        selectRoutine(refOf(job))
         navigate(CRON_ROUTE)
       }}
       title={routineTitle(job)}

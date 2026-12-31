@@ -1422,11 +1422,11 @@ def _purge_identity(canon: str) -> bool:
 
 
 def _live_default_multiplexer() -> bool:
-    """True when a live default gateway has recorded a served-profile set: every dir under
-    profiles/ is then served by it, so a profile-identity change must be unrouted first."""
+    """True when a default gateway is live: it may serve every dir under profiles/, so a profile-identity change must
+    be unrouted first. Its pid, not its served set: a starting gateway owns the homes before it publishes that."""
     try:
-        from hermes_cli.gateway_multiplex_served import recorded_served_profiles
-        return recorded_served_profiles() is not None
+        from hermes_cli.gateway_multiplex_served import live_default_gateway_pid
+        return live_default_gateway_pid() is not None
     except Exception:
         return False
 

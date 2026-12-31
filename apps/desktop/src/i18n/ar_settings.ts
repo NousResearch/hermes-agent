@@ -391,6 +391,9 @@ export const arSettings = {
       hideThreadTimelineDesc: 'إخفاء أشرطة التنقل على الحافة اليمنى لكل محادثة.',
       reasoningCollapsedTitle: 'طي التفكير افتراضيًا',
       reasoningCollapsedDesc: 'أبقِ التفكير المتدفق متاحًا دون توسيعه حتى تفتحه.',
+      turnWorkFoldTitle: 'طي الجولات المنتهية في سطر واحد',
+      turnWorkFoldDesc:
+        'عندما تنتهي الجولة، تُطوى صفوف الأدوات وما بينها من ملاحظات في سطر واحد «عمل». عطّل هذا الخيار للإبقاء على سجل العمل داخل المحادثة.',
       translucencyTitle: 'شفافية النافذة',
       translucencyDesc: 'إظهار سطح المكتب من خلال النافذة بالكامل، بما في ذلك النص.',
       translucencyGlassDesc: 'زجاج غير لامع: يظهر سطح المكتب كضبابية ناعمة بينما يبقى النص واضحًا.',
@@ -983,6 +986,18 @@ export const arSettings = {
       noResults: query => `لا توجد إعدادات مطابقة لـ "${query}"`,
       searchAll: 'البحث في جميع الإعدادات',
       agentPrefix: 'الوكيل'
+    },
+    localModels: {
+      hardwareTitleOn: machine => `عتاد ${machine}`,
+      installDetailOn: machine =>
+        `ينزّل محرك الاستدلال llama.cpp (بضع مئات من الميغابايت) على ${machine}. تعمل النماذج التي تنزّلها بالكامل على ${machine} ودون حساب.`,
+      quickstartDetailOn: (model, size, machine) =>
+        `نقرة واحدة تُعِدّ كل شيء على ${machine}: المحرك المحلي و${model} (تنزيل ${size}) والنموذج الافتراضي للمحادثات الجديدة.`,
+      quickstartDetailReadyOn: (model, machine) =>
+        `نقرة واحدة تجعل ${model} النموذج الافتراضي للمحادثات الجديدة. يعمل كل شيء على ${machine}.`
+    },
+    customEndpoints: {
+      emptyDescription: 'لكل وكيل نقاط نهايته المخصصة. أضف أدناه نقطة نهاية متوافقة مع OpenAI.'
     },
     profileScope: {
       appliesTo: 'ينطبق على',

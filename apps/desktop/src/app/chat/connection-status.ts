@@ -16,6 +16,7 @@ import { $signedOutMachines } from '@/store/machine-sign-in'
 import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $resumeExhaustedSessionId } from '@/store/session'
+import { useGatewaySilent } from '@/store/silent-gateways'
 
 export type ChatSignIn = Omit<HistorySignIn, 'storedSessionId'>
 
@@ -31,6 +32,8 @@ export interface ChatConnectionStatus {
   /** The strip is a calm "reconnecting this chat" (the machine answers and a
    *  re-attach is under way), not a failure. */
   reconnecting?: boolean
+  /** The machine is only slow: its gateway answers nobody, the connection is kept and goes on by itself. */
+  gatewaySilent?: boolean
   /** Immediate reason for read-only history and blocked Enter feedback. */
   notice: null | string
   /** The bounded retry gave up with nothing painted: the full-pane wall owns it. */
@@ -157,6 +160,11 @@ function connectionNotice({
   }
 
   return (resumeError || resumeExhausted) && hasPaintedTranscript ? t.desktop.sessionReconnectFailed : null
+}
+
+/** The calm line for a machine whose connection is open while its gateway answers nobody. */
+function silenceNotice(silent: boolean, state: string, failure: null | string, t: ReturnType<typeof useI18n>['t']): null | string {
+  return silent && state === 'open' && !failure ? t.notifications.errors.gatewayNoReply : null
 }
 
 /** Retry for one chat: re-arm its resume, and redial only a machine that is
@@ -303,7 +311,9 @@ export function useChatConnectionStatus({
   // happening in calm words. Failures keep their own specific copy.
   const notice = waiting ? t.desktop.chatReconnecting : failure
   const slow = useDelayedLoading(waiting && JSON.stringify([resolvedConnectionId, effectiveProfile, resumeId]), 2_000)
-  const banner = slow ? notice : failure
+  const silence = silenceNotice(useGatewaySilent(resolvedConnectionId ?? activeConnectionId), state, failure, t)
+  const gatewaySilent = silence !== null
+  const banner = silence ?? (slow ? notice : failure)
   const retry = useCallback(
     () =>
       retryChat({
@@ -322,7 +332,7 @@ export function useChatConnectionStatus({
     [stoppedMachine, retry]
   )
 
-  const reconnecting = waiting && Boolean(banner)
+  const reconnecting = (waiting || gatewaySilent) && Boolean(banner)
 
   // ChatViewContent re-renders for its own atoms; a fresh status object here
   // would defeat ChatBar's memo boundary on every one of those passes.
@@ -333,6 +343,7 @@ export function useChatConnectionStatus({
       connectionLost,
       connectionName,
       connectionUnusable,
+      gatewaySilent,
       historySignIn: signIn,
       notice,
       reconnecting,
@@ -346,6 +357,7 @@ export function useChatConnectionStatus({
       connectionLost,
       connectionName,
       connectionUnusable,
+      gatewaySilent,
       signIn,
       notice,
       reconnecting,

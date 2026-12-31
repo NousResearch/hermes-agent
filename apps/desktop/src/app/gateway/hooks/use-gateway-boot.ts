@@ -69,6 +69,7 @@ import {
   setPrimaryGateway,
   setPrimaryGatewayConnection
 } from '@/store/gateway'
+import { shownSocketState } from '@/store/gateway-dial-failures'
 import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/gateway-live-secondaries'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
@@ -89,6 +90,7 @@ import {
 } from '@/store/gateway-switch'
 import { forgetItemHistoryOwner } from '@/store/item-history'
 import { forgetItemIndexOwner } from '@/store/item-index'
+import { forgetLibraryKeep } from '@/store/library-keep'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import { machineSignedIn } from '@/store/machine-sign-in'
 import { noteMachineUpdating } from '@/store/machine-updating'
@@ -102,6 +104,7 @@ import {
   normalizeProfileKey,
   refreshActiveProfile
 } from '@/store/profile'
+import { $agentRenamed, type AgentRename } from '@/store/profile-owner-rename'
 import { requestBackendRestart } from '@/store/recovery-requests'
 import {
   $activeSessionId,
@@ -124,6 +127,7 @@ import {
   $sessionOwnerHoldRevision,
   $sessionTiles,
   $workingSessionIds,
+  followAgentRename,
   foregroundSessionScopes,
   forgetProfileOnlyRuntimeOwners,
   liveSessionScopes,
@@ -132,6 +136,7 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
+import { gatewayLiveness } from '@/store/silent-gateways'
 import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
@@ -146,7 +151,7 @@ import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { escalateLostConnection } from './reconnect-escalation'
 import { createReconnectGate } from './reconnect-gate'
-import { redialMovedProfile } from './redial-moved-profile'
+import { redialMovedProfile, takeRenamedAgent } from './redial-moved-profile'
 import { restoreSameBackendTranscript, snapshotOpenChat } from './same-backend-transcript'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
@@ -847,6 +852,12 @@ export function useGatewayBoot({
         return false
       }
 
+      await redialPrimarySocket(profile)
+
+      return true
+    }
+
+    const redialPrimarySocket = async (profile: string): Promise<void> => {
       // A reconnect still looking up the OLD route drops it and looks again.
       primaryRouteRevision += 1
       primaryReauth.clear()
@@ -857,7 +868,7 @@ export function useGatewayBoot({
       resetReconnectBackoff()
 
       if (wakeRecovery.isReconnecting()) {
-        return true
+        return
       }
 
       const shown = normalizeProfileKey($activeGatewayProfile.get())
@@ -871,15 +882,26 @@ export function useGatewayBoot({
           console.warn(`[gateway] redial of "${shown}" after "${profile}" moved failed`, error)
         })
       }
+    }
 
-      return true
+    const followRenamedAgent = async (rename: AgentRename): Promise<void> => {
+      const taken = !cancelled && takeRenamedAgent(rename, primaryConnection, gateway, next => void (primaryConnection = next))
+
+      // Boot and a connection switch dial by themselves, and ask main, which knows the new name.
+      if (taken && bootCompleted && !$gatewaySwitching.get()) {
+        await redialPrimarySocket(rename.to)
+      }
     }
 
     // Soft gateway-mode apply: main tore down the primary without reloading.
     // Wipe session lists so skeletons retrigger, then re-dial in place.
-    const softSwitch = async (detail?: { profile?: string }) => {
+    const softSwitch = async (detail?: { profile?: string; renamed?: AgentRename }) => {
       if (cancelled) {
         return
+      }
+
+      if (detail?.renamed) {
+        return followAgentRename(detail.renamed)
       }
 
       // Only one profile's backend moved. Any other apply raises its switch
@@ -1118,7 +1140,7 @@ export function useGatewayBoot({
     setFocusedRuntimeIdReader(() => $focusedRuntimeId.get())
     const gateway = adoptedFromHmr
       ? survivor!.gateway
-      : new HermesGateway({ dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
+      : new HermesGateway({ ...gatewayLiveness(() => primaryConnection, () => primaryConnection?.connectionId), dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store
@@ -1210,7 +1232,7 @@ export function useGatewayBoot({
     const offState = gateway.onState(st => {
       // Mirror to the composer only while the primary is the active profile —
       // a background secondary reconnect mustn't flip the foreground state.
-      reportPrimaryGatewayState(st)
+      reportPrimaryGatewayState(shownSocketState(gateway, st))
 
       if (st === 'open') {
         bootSnapshotSuperseded = true
@@ -1326,6 +1348,7 @@ export function useGatewayBoot({
 
     const offPowerResume = desktop.onPowerResume?.(() => void forceReconnectNow('power-resume'))
     const offConnectionApplied = desktop.onConnectionApplied?.(detail => void softSwitch(detail))
+    const offAgentRenamed = $agentRenamed.listen(rename => void (rename && followRenamedAgent(rename)))
 
     const startRequestReconnect = () => {
       clearReconnectTimer()
@@ -1496,6 +1519,7 @@ export function useGatewayBoot({
         forgetSessionOwnerHintsForConnection(payload.connectionId)
         forgetItemIndexOwner(payload.connectionId)
         clearRecentPagesForConnection(payload.connectionId)
+        forgetLibraryKeep(payload.connectionId)
       }
     })
 
@@ -1923,6 +1947,7 @@ export function useGatewayBoot({
       window.removeEventListener('focus', onFocus)
       offPowerResume?.()
       offConnectionApplied?.()
+      offAgentRenamed()
       offConnectionsChanged?.()
       offPrimaryRecovery()
       offGatewayReconnect()

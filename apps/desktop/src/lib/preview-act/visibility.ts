@@ -144,21 +144,26 @@ export function visibilityKit(
     }
 
     // Bare text has no element that scrolls just it into view.
-    const off = (top: number, height: number) => {
-      const { bottom, top: from } = rectOf(el)
+    const off = (at: { left: number; top: number }, width: number, height: number) => {
+      const { bottom, left, right, top } = rectOf(el)
+      const aside = left < at.left || right > at.left + width
 
-      return { behavior: 'instant', top: (from + bottom) / 2 - top - height / 2 } as const
+      return {
+        behavior: 'instant',
+        left: aside ? (left + right) / 2 - at.left - width / 2 : 0,
+        top: (top + bottom) / 2 - at.top - height / 2
+      } as const
     }
 
     for (const box of scrollers(el).boxes) {
-      box.scrollBy(off(box.getBoundingClientRect().top, box.clientHeight))
+      box.scrollBy(off(box.getBoundingClientRect(), box.clientWidth, box.clientHeight))
     }
 
     const view = viewOf(el)
     const frame = frameOf(el)
 
     if (view) {
-      view.scrollBy(off(0, view.innerHeight))
+      view.scrollBy(off({ left: 0, top: 0 }, view.innerWidth, view.innerHeight))
     }
 
     if (frame) {
@@ -305,7 +310,7 @@ export function visibilityKit(
     if (off === undefined) {
       const up = secrets.above(el)
 
-      off = Element.prototype.matches.call(el, '[aria-hidden="true"], [inert]') || (!!up && withheld(up))
+      off = Element.prototype.matches.call(el, '[aria-hidden="true"], [inert], hermes-annotate') || (!!up && withheld(up))
       unusable.set(el, off)
     }
 

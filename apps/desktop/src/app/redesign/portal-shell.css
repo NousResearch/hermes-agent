@@ -205,6 +205,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
     --corner-stroke-in: calc(var(--corner-r) - 0.75px);
     --corner-stroke-out: calc(var(--corner-r) - 0.25px);
     --corner-outer: calc(var(--corner-r) + 0.25px);
+    --corner-outside: var(--portal-surface-canvas);
 
     content: '';
     position: absolute;
@@ -221,14 +222,14 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
           circle at 100% 100%,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         0 0 / var(--corner-r) var(--corner-r) no-repeat,
       radial-gradient(
           circle at 0 100%,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         100% 0 / var(--corner-r) var(--corner-r) no-repeat;
   }
@@ -240,16 +241,40 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
           circle at 100% 0,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         0 100% / var(--corner-r) var(--corner-r) no-repeat,
       radial-gradient(
           circle at 0 0,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         100% 100% / var(--corner-r) var(--corner-r) no-repeat;
+  }
+
+  /* Whole-window Glass has no opaque canvas around the frame: a filled corner is a solid patch over
+     the material. Keep the rounded stroke and leave what is outside it clear. */
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-slot='layout-tree']::before,
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-slot='layout-tree']::after {
+    --corner-outside: transparent;
+  }
+
+  /* A minimized zone's strip is solid and reaches the frame's bottom corner: it rounds itself. */
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-tree-group][data-window-bottom][data-window-start]
+    > [data-slot='context-menu-trigger'] {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    border-end-start-radius: var(--frame-inner-radius);
+  }
+
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-tree-group][data-window-bottom][data-window-end]
+    > [data-slot='context-menu-trigger'] {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    border-end-end-radius: var(--frame-inner-radius);
   }
 
   /* The docked sidebar sits over artwork or native Glass, not a flat canvas. Round only the outer
@@ -1455,11 +1480,15 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   opacity: 1;
 }
 
-/* Chat tabs in Engineer mode: fixed-width 160px shrinking to ~100px, no chat icon, hover/focus × (Figma E3/N1). */
-:root[data-shell='portal'] [data-tree-group][data-zone-pane='workspace'] > [data-panel-header] [role='tab'] {
+/* Chat tabs in the zone of the main chat: one width, whichever tab is in front. They shrink only to
+   10rem, room for eight wide characters beside a status mark and the close button; then the row
+   scrolls. Tool and plugin tabs stay as wide as their name. */
+:root[data-shell='portal']
+  [data-tree-group][data-workspace-tabs]
+  > [data-panel-header]
+  [role='tab']:is([data-tree-tab='workspace'], [data-tree-tab^='session-tile:']) {
   flex: 0 1 11rem;
-  min-inline-size: 5rem;
-  max-inline-size: 11rem;
+  min-inline-size: 10rem;
 }
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-closeable]:focus-visible [data-slot='pane-tab-close'] {
   opacity: 1;
@@ -1825,7 +1854,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   width: min(24rem, calc(100vw - var(--workspace-left, 0px) - var(--workspace-right, 0px) - 2rem));
 }
 
-@supports (right: anchor(--a right, 0px)) and (width: anchor-size(--a width, 0px)) {
+/* Not Firefox: it measures this anchor (a size container) as 0px wide, which made every toast
+   there invisible. It keeps the edges above. */
+@supports (right: anchor(--a right, 0px)) and (width: anchor-size(--a width, 0px)) and (not (-moz-appearance: none)) {
   :where(:root[data-shell='portal']) .hermes-toast-region {
     right: calc(anchor(--portal-workspace right, var(--workspace-right, 0px)) + 1rem + var(--portal-safe-end));
     width: min(24rem, calc(anchor-size(--portal-workspace width, 100vw) - 2rem));

@@ -73,3 +73,32 @@ def test_a_standard_codex_chat_prefers_the_window_its_account_gave_it(tmp_path, 
              **({'context_length': saved} if saved else {})}
     config = {'model': {'default': model, 'provider': 'openai-codex'}}
     assert _idle_lookup(config, model, SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: route})) == expected
+
+
+@pytest.mark.parametrize(('provider', 'model', 'entry_url', 'expected'), [
+    ('openai-codex', 'acme-support-tuned', 'https://proxy.example/v1', 872_000),  # the entry owns the name
+    ('openai-codex', 'acme-support-tuned', 'https://moved.example/v1', 0),  # its address changed since
+    ('team-codex', 'gpt-6.3-astra-900k', 'https://proxy.example/v1', 872_000),  # a proxy under its own name
+    ('team-codex', 'gpt-6.3-astra-900k', 'https://moved.example/v1', 0),
+])
+def test_a_codex_entry_with_its_own_address_keeps_the_size_saved_there(
+    tmp_path, monkeypatch, provider, model, entry_url, expected,
+):
+    """Its turns run, and are recorded, as a bare ``custom`` endpoint."""
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    config = {'model': {'default': model, 'provider': provider},
+              'providers': {provider: {'base_url': entry_url, 'api_mode': 'codex_responses'}}}
+    row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
+        'model': model, 'provider': 'custom', 'base_url': 'https://proxy.example/v1', 'context_length': 872_000}})
+    assert _idle_lookup(config, model, row) == expected
+
+
+def test_codex_under_an_alias_uses_the_size_its_account_gave_it(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    model = 'gpt-6.3-astra-900k'
+    config = {'model': {'default': model, 'provider': 'chatgpt'}}
+    route = {'model': model, 'provider': 'openai-codex', 'base_url': 'https://chatgpt.com/backend-api/codex',
+             'context_length': 872_000}
+    assert _idle_lookup(config, model, SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: route})) == 872_000
+    config['model']['context_length'] = 700_000
+    assert _idle_lookup(config, model, SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: route})) == 700_000

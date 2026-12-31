@@ -85,7 +85,10 @@ export class OauthLoginFlights {
   private readonly interactiveHoldMs: number
   private readonly joinTimeoutMs: number
   private readonly inFlight = new Map<string, Flight>()
-  private readonly failures = new Map<string, { consecutive: number; blockedUntil: number; interactiveRequired?: boolean }>()
+  private readonly failures = new Map<
+    string,
+    { consecutive: number; blockedUntil: number; interactiveRequired?: boolean }
+  >()
 
   constructor(options: OauthLoginFlightsOptions = {}) {
     this.now = options.now ?? Date.now

@@ -13,9 +13,7 @@ import { isOtherCopy, type SessionCopy } from './session-copy'
 type RowOwner = SessionCopy | undefined
 
 const parkedCopyOf = (storedSessionId: string, owner: RowOwner) => (row: SessionInfo) =>
-  row.archived === true &&
-  sessionMatchesStoredId(row, storedSessionId) &&
-  !(owner && isOtherCopy(row, owner))
+  row.archived === true && sessionMatchesStoredId(row, storedSessionId) && !(owner && isOtherCopy(row, owner))
 
 /** The chat was restored: its parked archived copy must not outlive the archive. */
 export function retireArchivedOwnerRow(storedSessionId: string, owner: RowOwner): void {

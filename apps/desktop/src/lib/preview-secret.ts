@@ -199,11 +199,7 @@ export function secretKit(): SecretKit {
     const tag = node.tagName.toLowerCase()
     const type = (node.getAttribute('type') || '').toLowerCase()
 
-    if (
-      wasPasswordBox(node) ||
-      (tag === 'input' && type === 'hidden') ||
-      marked(node)
-    ) {
+    if (wasPasswordBox(node) || (tag === 'input' && type === 'hidden') || marked(node)) {
       return true
     }
 
@@ -479,10 +475,7 @@ export function secretKit(): SecretKit {
         const type = (node.getAttribute('type') || '').toLowerCase()
         const input = node.tagName.toLowerCase() === 'input'
 
-        const password =
-          wasPasswordBox(node) ||
-          marked(node) ||
-          surrounded(node)
+        const password = wasPasswordBox(node) || marked(node) || surrounded(node)
 
         if (!password || (input && type === 'hidden') || guarded.has(node) || !holds(node)) {
           return
@@ -493,7 +486,6 @@ export function secretKit(): SecretKit {
         for (const label of (node as HTMLInputElement).labels || none) {
           mark(label, node)
         }
-
 
         // Ids are scoped to the tree the field lives in.
         const home = node.getRootNode() as Document

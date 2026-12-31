@@ -19,7 +19,7 @@ afterEach(() => {
 // A parked body of another bot's chat keeps rendering while the rail shows the
 // next profile's bucket: rendering nothing would unmount its guest and the page
 // would reload when the user comes back to that bot.
-it("keeps rendering a hidden tab whose profile is out of view, and nothing once it is closed", () => {
+it('keeps rendering a hidden tab whose profile is out of view, and nothing once it is closed', () => {
   $selectedStoredSessionId.set('sess-a')
   openPreview({ kind: 'url', label: 'A', source: 'http://localhost:4321', url: 'http://localhost:4321' })
   const tabId = $previewTabs.get().at(-1)!.id

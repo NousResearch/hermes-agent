@@ -3,16 +3,21 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
 import { agentBackendProfile } from '@/store/fleet-roster'
 
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 /** The backend profile a roster row actually addresses (`targetProfile` wins on SSH aliases). */
-export function backendProfileOf(
-  agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>
-): string {
+export function backendProfileOf(agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>): string {
   const profile =
     agent.targetProfile ||
     agentBackendProfile({ connectionId: agent.connectionId, profile: agent.profile }) ||

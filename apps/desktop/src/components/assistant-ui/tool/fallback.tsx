@@ -84,6 +84,7 @@ import {
   cleanVisibleText,
   CONNECTION_CARD_KEY,
   countDiffLineStats,
+  failedCallNeedsUser,
   fileEditDiskPath,
   inlineDiffFromResult,
   isCardTool,
@@ -1508,8 +1509,8 @@ function toolRunTrailMeta(tools: readonly ToolPart[], entryIds: readonly string[
     visibleCount += 1
   }
 
-  const cutoff = Math.max(0, visibleCount - 2)
-  const hasError = tools.some(tool => Boolean(tool.isError))
+  const cutoff = Math.max(0, visibleCount - 1)
+  const hasError = tools.some(failedCallNeedsUser)
   const hasHiddenRunning = visibleRunningIndices.some(visibleIndex => visibleIndex < cutoff)
   const inlineDiffIds = tools.flatMap((tool, index) =>
     inlineDiffFromResult(toolResultRecord(tool)) ? [entryIds[index]] : []
@@ -1688,19 +1689,12 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const summarized = recordView
   const expanded = !summarized || count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
-  // Keep the scrolling-row reel active across the whole running turn until
-  // TurnWorkFold takes over. Disable when the user expanded the run, a row is
-  // open (explicitly or via an auto-opened inline diff), a tool failed (keep
-  // failures visible), or an earlier parallel call is still running outside.
-  const trailActive =
-    turnRunning &&
-    !summarized &&
-    count > 1 &&
-    !rowOpen &&
-    !persistedOpen &&
-    !representedByApproval &&
-    !hasHiddenRunning &&
-    !hasError
+  // Keep the scrolling-row reel eligible across the whole running turn until
+  // TurnWorkFold takes over. Separate eligibility from user expansion so the
+  // disclosure button stays mounted (preserving focus) and can toggle both ways.
+  const reelEligible =
+    turnRunning && !summarized && count > 1 && !rowOpen && !representedByApproval && !hasHiddenRunning && !hasError
+  const trailExpanded = Boolean(persistedOpen)
   const reduced = useReducedMotion()
 
   // The original runtime stays mounted while its summary owns the activity.
@@ -1715,16 +1709,17 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         enterRef={enterRef}
         expanded={expanded}
         live={live}
-        onExpandTrail={() => setToolDisclosureOpen(disclosureId, true)}
         onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
+        onToggleTrail={() => setToolDisclosureOpen(disclosureId, !trailExpanded)}
         reduced={Boolean(reduced)}
+        reelEligible={reelEligible}
         representedByApproval={Boolean(representedByApproval)}
         shouldAnimateIn={Boolean(currentTurn && approvalActivity && messageRunning && !reduced)}
         silentFlags={silentFlags}
         startedAt={startedAt}
         summarized={summarized}
         summary={summary}
-        trailActive={trailActive}
+        trailExpanded={trailExpanded}
         userDevice={userDevice}
       >
         {children}
@@ -1741,16 +1736,17 @@ function ToolRunFrame({
   enterRef,
   expanded,
   live,
-  onExpandTrail,
   onToggle,
+  onToggleTrail,
   reduced,
+  reelEligible,
   representedByApproval,
   shouldAnimateIn,
   silentFlags,
   startedAt,
   summarized,
   summary,
-  trailActive,
+  trailExpanded,
   userDevice
 }: PropsWithChildren<{
   collapsed: boolean
@@ -1759,16 +1755,17 @@ function ToolRunFrame({
   enterRef: EnterAnimationRef
   expanded: boolean
   live: boolean
-  onExpandTrail: () => void
   onToggle: () => void
+  onToggleTrail: () => void
   reduced: boolean
+  reelEligible: boolean
   representedByApproval: boolean
   shouldAnimateIn: boolean
   silentFlags: readonly boolean[]
   startedAt?: number
   summarized: boolean
   summary: string
-  trailActive: boolean
+  trailExpanded: boolean
   userDevice: boolean
 }>) {
   const instant = useDrawerMotionInstant()
@@ -1806,9 +1803,10 @@ function ToolRunFrame({
       )}
       <ToolDrawerBody focusRef={toggleRef} open={expanded}>
         <ToolRunTrail
-          active={trailActive}
+          active={reelEligible}
+          expanded={trailExpanded}
           instant={instant}
-          onToggleExpand={onExpandTrail}
+          onToggleExpand={onToggleTrail}
           silentFlags={silentFlags}
           summarized={summarized}
         >

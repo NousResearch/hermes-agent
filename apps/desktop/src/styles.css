@@ -3087,12 +3087,38 @@ button[data-slot='aui_msg-reactions'] svg {
   filter: blur(4px);
 }
 
-/* Logo visibility: max 2 marks at once (departing center -> prev + incoming center).
-   Lower preview is text-only; oldest mark fades out in first half, incoming fades in second half. */
-.tool-trail__row[data-tool-trail-pos='center'] [data-slot='tool-glyph'] {
-  opacity: 1;
-  transition: opacity calc(var(--tool-trail-duration, 650ms) * 0.5) var(--tool-trail-ease)
-    calc(var(--tool-trail-duration, 650ms) * 0.5);
+/* One-shot entrance for newly appended center rows and their marks:
+   - Row enters from adjacent depth (opacity 0.48, blur 2px -> sharp)
+   - Incoming mark fades in during the SECOND half of --tool-trail-duration
+     while the oldest offscreen mark fades out during the FIRST half, so at most
+     two logos appear in the viewport during a transition. */
+@keyframes tool-trail-row-enter {
+  from {
+    opacity: 0.48;
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+  }
+}
+
+@keyframes tool-trail-glyph-enter {
+  0%,
+  50% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.tool-trail__row[data-tool-trail-pos='center'][data-tool-trail-entering] {
+  animation: tool-trail-row-enter var(--tool-trail-duration, 650ms) var(--tool-trail-ease) both;
+}
+
+.tool-trail__row[data-tool-trail-pos='center'][data-tool-trail-entering] [data-slot='tool-glyph'] {
+  animation: tool-trail-glyph-enter var(--tool-trail-duration, 650ms) var(--tool-trail-ease) both;
 }
 
 .tool-trail__row[data-tool-trail-pos='prev'] [data-slot='tool-glyph'] {
@@ -3113,6 +3139,7 @@ button[data-slot='aui_msg-reactions'] svg {
 :root[data-renderer-animations-paused] .tool-trail__row,
 :root[data-renderer-animations-paused] [data-slot='tool-glyph'] {
   transition: none;
+  animation: none;
 }
 
 .tool-trail[data-tool-trail-instant] .tool-trail__row {
@@ -3124,6 +3151,7 @@ button[data-slot='aui_msg-reactions'] svg {
   .tool-trail__row,
   .tool-trail__row [data-slot='tool-glyph'] {
     transition: none;
+    animation: none;
   }
 
   .tool-trail__row {
@@ -3132,36 +3160,52 @@ button[data-slot='aui_msg-reactions'] svg {
 }
 
 /* Line-by-line response reveal (`tool-call-motion.md`):
+   Animates the rendered content itself per visual line band (works on opaque
+   themes, Portal artwork, and transparent Glass surfaces):
    320ms per line, lineIndex * 120ms delay, cubic-bezier(0.22, 0.65, 0.3, 1),
    vertical offset -7px -> 0px, opacity 15% -> 100%, clip-path top-to-bottom. */
-@keyframes response-line-reveal-clip {
+@keyframes response-line-reveal-content {
   from {
-    opacity: 0.85;
+    opacity: 0.15;
     transform: translateY(-7px);
-    clip-path: inset(0 0 0 0);
+    clip-path: inset(0 0 100% 0);
   }
   to {
-    opacity: 0;
+    opacity: 1;
     transform: translateY(0);
-    clip-path: inset(100% 0 0 0);
+    clip-path: inset(0 0 0 0);
   }
 }
 
-.response-reveal__line {
+.response-reveal__content {
+  opacity: 0;
+}
+
+.response-reveal__slice {
   position: absolute;
-  left: 0;
-  right: 0;
-  background: var(--ui-bg-canvas, transparent);
-  animation: response-line-reveal-clip 320ms cubic-bezier(0.22, 0.65, 0.3, 1) var(--response-line-delay, 0ms) both;
+  inset: 0;
+  overflow: hidden;
+}
+
+.response-reveal__slice-inner {
+  animation: response-line-reveal-content 320ms cubic-bezier(0.22, 0.65, 0.3, 1) var(--response-line-delay, 0ms) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .response-reveal__masks {
+  .response-reveal__content {
+    opacity: 1;
+  }
+
+  .response-reveal__slices {
     display: none;
   }
 }
 
-:root[data-renderer-animations-paused] .response-reveal__masks {
+:root[data-renderer-animations-paused] .response-reveal__content {
+  opacity: 1;
+}
+
+:root[data-renderer-animations-paused] .response-reveal__slices {
   display: none;
 }
 

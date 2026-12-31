@@ -42,6 +42,26 @@ def test_recipients_are_keyed_by_the_identity_their_turns_carry(tmp_path):
     assert recipient_key("ops@mini", sender) == recipient_key("ops", sender) == "bot:mini/ops"
 
 
+def test_combined_send_keeps_non_ascii_refusals_literal(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from bots import dm_chain
+    from bots.dm_delivery import Sender
+
+    monkeypatch.setattr(dm_chain, "recipient_key", lambda target, sender: f"bot:{target}")
+    refusal = "Déjà envoyé — 了解できません"
+    admission = SimpleNamespace(envelope=dict, refusal=None,
+                                refused={"bot:a": refusal, "bot:b": refusal}, notify_only=set())
+    monkeypatch.setattr(bot_chain, "admit_send", lambda agent, keys, body: admission)
+    sender = Sender(home=str(tmp_path), root=tmp_path, me="hermes", roster_homes={}, peers=[],
+                    teammates=[], task_id=None, agent=SimpleNamespace())
+
+    raw = dm_chain.send_gated(["a", "b"], False, "hi", lambda reply: "hi", sender)
+
+    assert refusal in raw and "\\u" not in raw
+    assert json.loads(raw)["fan_out"][0]["error"] == refusal
+
+
 def test_a_peer_reply_is_keyed_as_the_peers_author_id(tmp_path):
     """A peer dm reaches us as ``bot:<its hostname>/<profile>``; answering it by peer name is the reply."""
     from bots.dm_chain import recipient_key

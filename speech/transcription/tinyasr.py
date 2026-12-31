@@ -50,6 +50,9 @@ _VAD, _LID = "silero_vad.onnx", "tinylid.bin"
 _RATE = 16000
 # Seconds of speech below which a clip is judged only among the user's known languages.
 _SHORT_SPEECH_S = 3.0
+# How sure of another language the detector must be on such a clip when only English is known. On recordings cut
+# to 1-3 s, about 0.5% of English passed this as something else; unsure answers were wrong far more often.
+_SHORT_P = 0.7
 # A clip has to be this long and this clearly in a language before it counts as one the user speaks.
 _LEARN_SPEECH_S, _LEARN_P = 5.0, 0.9
 _MAX_LEARNED = 3
@@ -298,9 +301,10 @@ def _choose_language(engine: Path, pcm: Path, seconds: float, named: list[str]) 
     speech = float(found.get("speech") or 0)
     if speech < _SHORT_SPEECH_S and not named:
         known = _known_languages()
-        if len(known) == 1:
+        if len(known) > 1:
+            found = detect(known)
+        elif not found["language"] or found["p"] < _SHORT_P:
             return known[0], None, False
-        found = detect(known)
     if not found["language"]:
         return _fallback_language(named), None, False
     return found["language"], found["p"], not named and speech >= _LEARN_SPEECH_S and found["p"] >= _LEARN_P

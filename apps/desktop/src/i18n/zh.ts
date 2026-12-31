@@ -3889,6 +3889,7 @@ export const zhOverrides = {
     removeAttachment: label => `移除 ${label}`,
     dictating: '听写中',
     preparingAudio: '正在准备音频',
+    tapToHearReply: '点按即可听取回复',
     speakingResponse: '正在朗读回复',
     readingAloud: '朗读中',
     themeSuggestions: '桌面主题建议',

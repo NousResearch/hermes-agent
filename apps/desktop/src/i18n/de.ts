@@ -4445,6 +4445,7 @@ export const deOverrides = {
     removeAttachment: label => `${label} entfernen`,
     dictating: 'Diktiert',
     preparingAudio: 'Bereitet Audio vor',
+    tapToHearReply: 'Zum Anhören der Antwort tippen',
     speakingResponse: 'Spricht Antwort',
     readingAloud: 'Liest vor',
     themeSuggestions: 'Desktop-Theme-Vorschläge',

@@ -1476,6 +1476,7 @@
     "composer.switchingProfile",
     "composer.switchingProfileSlow",
     "composer.talkToHermes",
+    "composer.tapToHearReply",
     "composer.terminalSelectionMissingBody",
     "composer.terminalSelectionMissingTitle",
     "composer.themeSuggestions",

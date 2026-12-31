@@ -21,7 +21,9 @@ if (!fs.existsSync(mainBundle)) throw new Error('Build Desktop before running th
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-preview-ublock-smoke-'))
 try {
-  execFileSync(electronBinary, [mainBundle, `--user-data-dir=${userData}`], {
+  // Start the app by its folder, as `electron .` does: given the bundle, getAppPath() is dist/ and the
+  // guest preload resolves to dist/dist/.
+  execFileSync(electronBinary, [desktopRoot, `--user-data-dir=${userData}`], {
     cwd: desktopRoot,
     env: { ...process.env, HERMES_UBOL_SMOKE: '1', ELECTRON_RUN_AS_NODE: '' },
     stdio: 'inherit'

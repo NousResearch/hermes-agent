@@ -1,8 +1,8 @@
 name: yantrikdb
 repo: https://github.com/yantrikos/yantrikdb-hermes-plugin
-sha: 1ed6dde1398b659f8e74d0d95d90d86087307c4f
-version: "0.34.0"
-description: "Persistent memory for Hermes. Canonicalizes duplicate memories, surfaces contradictions between structured or recognized single-valued claims for review, and returns a why_retrieved reason list with every recall. Embedded by default: no server, no token, no GPU. Optional HTTP backend for HA clusters; pluggable embedders (bundled potion-2M default)."
+sha: f1e02cac97837cb0bde4fccf003e6d59c1d2c20b
+version: "0.39.1"
+description: "Persistent memory for Hermes. Surfaces contradictions between structured or recognized single-valued claims for review, and returns a why_retrieved reason list with every recall. Similar memories are merged only when asked. Embedded by default: no server, no token, no GPU. Optional HTTP backend for HA clusters; pluggable embedders (potion-base-8M by default, downloaded once; bundled potion-2M offline)."
 maintainer: yantrikos
 tier: community
 category: memory

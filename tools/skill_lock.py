@@ -20,7 +20,7 @@ import os
 import re
 import shlex
 from pathlib import PurePath
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from agent.skill_utils import get_all_skills_dirs
 
@@ -33,11 +33,22 @@ except ImportError:  # agent.skill_utils was loaded before an update: guard with
 _WRITES_EVERY_OPERAND = frozenset({
     "rm", "rmdir", "truncate", "shred", "touch", "chmod", "chown", "chgrp", "chattr",
     "setfacl", "mkdir", "mv", "patch", "dos2unix", "unix2dos", "xattr", "ed", "ex", "vi", "vim",
-    "nvim", "nano", "emacs"})
+    "nvim", "nano", "emacs", "remove-item", "del", "erase", "rd", "set-content", "add-content",
+    "clear-content", "out-file", "new-item", "move-item", "move", "rename-item", "ren", "tee-object",
+    "icacls", "attrib"})
 # Verbs that write only to their LAST operand (the destination).
-_WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp"})
+_WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp", "copy-item", "copy", "xcopy", "robocopy"})
 # Verbs that reach INTO a directory operand recursively, so an ancestor of a locked skill counts.
-_RECURSIVE = frozenset({"rm", "mv", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find"})
+_RECURSIVE = frozenset({
+    "rm", "mv", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find",
+    "remove-item", "del", "erase", "rd", "move-item", "move", "rename-item", "ren"})
+# cmd copy verbs take /switches anywhere, often after the destination.
+_CMD_COPIES = frozenset({"copy", "xcopy", "robocopy"})
+_CMD_SWITCH = re.compile(r"^//?-?[A-Za-z0-9]+[+-]?(?::.*)?$")  # also /-Y, /LOG+:FILE
+# `rmdir` empties a tree only when told to (cmd `/s`, PowerShell `-Recurse`).
+_RMDIR_TREE_FLAGS = frozenset({"/s", "//s", "-recurse", "-r"})
+# Copy-Item and New-Item parameters that take no value; any other parameter is followed by its value.
+_CMDLET_SWITCHES = ("-recurse", "-force", "-container", "-passthru", "-whatif", "-confirm", "-verbose", "-debug")
 _INPLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _GIT_MUTATIONS = frozenset({
     "add", "am", "apply", "checkout", "clean", "commit", "merge", "mv", "pull", "rebase", "reset",
@@ -113,6 +124,7 @@ def _record_path() -> str:
 
 
 def _inside(path: str, root: str) -> bool:
+    path, root = os.path.normcase(path), os.path.normcase(root)
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
@@ -143,7 +155,7 @@ def _hit(path: str, locked: list[tuple[str, str]], record: str, *, ancestor: str
     counts a directory ABOVE a locked skill (recursive deletes/moves); ``ancestor="skills"`` counts it
     only inside a skills root (a recursive copy or extraction there can merge into the skill)."""
     real = os.path.realpath(path)
-    if real == record or (ancestor == "any" and real != os.sep and _inside(record, real)):
+    if os.path.normcase(real) == os.path.normcase(record) or (ancestor == "any" and real != os.sep and _inside(record, real)):
         return RECORD_REFUSAL
     # A link INSIDE a locked skill resolves elsewhere, yet writing through it changes the skill:
     # judge the path as written and the entry's own place (parent resolved, last component kept) too.
@@ -222,6 +234,8 @@ def _expand(word: str, cwd: str, env: dict[str, str] | None = None) -> list[str]
     its literal directory prefix)."""
     env = env if env is not None else _shell_env()
     word = _VAR.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), word)
+    if os.name == "nt" and (msys := re.match(r"^/([A-Za-z])(/|$)", word)):
+        word = f"{msys.group(1)}:/{word[3:]}"
     home = env["HOME"]
     if word == "~" or word.startswith("~/"):
         word = home + word[1:]
@@ -233,51 +247,125 @@ def _expand(word: str, cwd: str, env: dict[str, str] | None = None) -> list[str]
     return [path[: min(path.index(ch) for ch in "*?[" if ch in path)].rsplit(os.sep, 1)[0] or os.sep]
 
 
-def _unquoted_newlines_to_semicolons(command: str) -> str:
-    """Newlines separate commands like ``;`` does; shlex would read them as plain whitespace."""
-    out, quote = [], None
-    for ch in command:
+# Unquoted text to rewrite before splitting into words, by the shell that reads it (`""` is the bash
+# command line). `fd`: the descriptor written against a redirection is not a word of the command, while
+# in `rm 2 > log` the 2 is a file, and the split words no longer show the difference; digits
+# after `<&` or `>&` are that operator's own operand and stay with it. `null`: that shell's null device; the same name is an
+# ordinary file in the others. `end`: ends a command, unless that shell's escape character stands before
+# the line end (`join`, `gap`). Any other escaped character passes as it is, so an escaped quote opens no string.
+_OWN_OPERAND, _FD_START = r"[<>]&[ \t]*[0-9]+", r"(?<![^\s;&|()<>])"
+_REWRITES = {
+    "": re.compile(rf"{_OWN_OPERAND}|(?P<join>\\\n)|\\.|(?P<fd>{_FD_START}(?<!\\[^\S\n])[0-9]+(?=[<>]))|(?P<end>\n)"),
+    "cmd": re.compile(
+        rf"{_OWN_OPERAND}|(?P<join>\^\r?(?:\n|\Z))|\^."
+        rf"|(?P<fd>{_FD_START}[0-9](?=[<>]))|(?P<null>(?<=>)[ \t]*nul:?(?![^\s;&|()<>]))|(?P<end>\n)", re.IGNORECASE),
+    # `${name}` is a variable; any other brace opens or closes a block of commands. A quote in a comment
+    # opens no string, and a here-string (`text`) is one word that ends only at its own mark.
+    "powershell": re.compile(
+        rf"{_OWN_OPERAND}|(?P<gap>`\r?(?:\n|\Z)|<\#(?s:.*?)(?:\#>|\Z)|(?<![^\s;&|(){{}}])\#[^\n]*)|`."
+        r"|(?P<text>@(?P<mark>['\"])[ \t]*\r?\n(?P<body>(?s:.*?))(?:(?<=\n)(?P=mark)@|\Z))"
+        r"|(?P<fd>(?<![^\s;&|()<>{])[1-6*](?=>))|(?P<null>(?<=>)[ \t]*\$null(?![^\s;&|()<>}]))|(?P<end>\n)"
+        r"|\$\{[^{}]*\}|(?P<open>\{)|(?P<close>\})|(?P<comma>,\s*)", re.IGNORECASE),
+}
+# Characters no command text carries, so a quoted brace or comma is not taken for one of a block or an array.
+_BLOCK_OPEN, _BLOCK_CLOSE, _COMMA = "\x02", "\x03", "\x04"
+_BLOCK = _BLOCK_OPEN + _BLOCK_CLOSE  # a whole block that is an argument
+_REWRITTEN = {"fd": " ", "null": "/dev/null", "end": ";", "join": "", "gap": " ",
+              "open": f" {_BLOCK_OPEN} ", "close": f" {_BLOCK_CLOSE} ", "comma": f" {_COMMA} "}
+# Each shell's quotes, its escape character and the quotes that one also works in. A backslash in
+# PowerShell / cmd text separates path parts, it never escapes; an apostrophe is a plain character in cmd.
+_QUOTING = {"": ("'\"", "\\", '"'), "powershell": ("'\"", "`", '"'), "cmd": ('"', "^", "")}
+# ... but a program that cmd starts (PowerShell, bash) takes it for a quote, so cmd text has a second reading.
+_CMD_READINGS = ("cmd", "cmd-program")
+_REWRITES["cmd-program"], _QUOTING["cmd-program"] = _REWRITES["cmd"], ("'\"", "^", "")
+
+
+def _rewrite_unquoted(command: str, shell: str) -> str:
+    """*command* with the ``_REWRITES`` of *shell* applied outside quotes, e.g. newlines separate
+    commands like ``;`` does; shlex would read them as plain whitespace."""
+    quotes, escape, escaped_in = _QUOTING[shell]
+    out: list[str] = []
+    quote, at = "", 0
+    while at < len(command):
+        ch = command[at]
+        if quote and ch == escape and quote in escaped_in:
+            out.append(command[at:at + 2])
+            at += 2
+            continue
+        if quote and shell in _CMD_READINGS and ch == "\n":  # cmd ends an open string with the line
+            out.append(quote)
+            quote = ""
         if quote:
-            quote = None if ch == quote else quote
-        elif ch in "'\"":
+            quote = "" if ch == quote else quote
+        elif ch in quotes:
             quote = ch
-        elif ch == "\n":
-            ch = ";"
+        elif m := _REWRITES[shell].match(command, at):
+            if m.lastgroup == "text":
+                out.append('"' + re.sub('["`]', r"`\g<0>", m["body"]) + '"')
+            else:
+                out.append(_REWRITTEN[m.lastgroup] if m.lastgroup else m.group())
+            at = m.end()
+            continue
         out.append(ch)
+        at += 1
+    if shell in _CMD_READINGS:
+        out.append(quote)
     return "".join(out)
 
 
-def _tokens(command: str) -> list[str]:
-    lexer = shlex.shlex(_unquoted_newlines_to_semicolons(command), posix=True, punctuation_chars=";&|<>()")
+def _tokens(command: str, shell: str = "") -> list[str]:
+    lexer = shlex.shlex(_rewrite_unquoted(command, shell), posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
     lexer.commenters = ""
+    lexer.quotes, lexer.escape, lexer.escapedquotes = _QUOTING[shell]
     try:
         return list(lexer)
     except ValueError:  # unbalanced quotes: fall back to whitespace words
         return command.split()
 
 
-def _segments(tokens: list[str]) -> Iterable[tuple[list[str], list[str], str]]:
-    """Yield ``(argv, redirect_targets, separator_that_ended_it)`` per simple command."""
+# What follows `>&` when no file is meant: a descriptor (`1`, `-`).
+_DESCRIPTOR = re.compile(r"[0-9]*-?")
+
+
+def _segments(tokens: list[str], env: dict[str, str]) -> Iterable[tuple[list[str], list[str], str]]:
+    """Yield ``(argv, redirect_targets, separator_that_ended_it)`` per simple command. The commands of a
+    PowerShell block come before the command the block belongs to, which goes on after it. *env* is read
+    when a command is reached, so the caller's assignments from the commands before it count."""
     argv: list[str] = []
     targets: list[str] = []
+    around: list[tuple[list[str], list[str]]] = []
     it = iter(tokens)
     for tok in it:
         if ">" in tok and set(tok) <= set("&>|0123456789"):
-            if not tok.endswith("&"):
-                target = next(it, "")
-                if target and not target.startswith("&") and target != "/dev/null":
-                    targets.append(target)
+            target = next(it, "")
+            if tok.endswith("&"):
+                value = _VAR.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), target)
+                if _DESCRIPTOR.fullmatch(value) or (value.startswith("$") and "/" not in value):  # `$fd`, not set here
+                    continue
+            if target and not target.startswith("&") and target != "/dev/null":
+                targets.append(target)
             continue
-        if tok in ("<", "<<", "<<<", "<<-"):
-            next(it, "")  # input file / heredoc delimiter / here-string: read, never written
+        if tok in ("<", "<<", "<<<", "<<-", "<&"):
+            next(it, "")  # input file / descriptor / heredoc delimiter / here-string: read, never written
             continue
         if tok and set(tok) <= set(";&|()"):
             yield argv, targets, tok
             argv, targets = [], []
             continue
+        if tok == _BLOCK_OPEN:
+            around.append((argv, targets))
+            argv, targets = [], []
+            continue
+        if tok == _BLOCK_CLOSE:
+            yield argv, targets, ""
+            argv, targets = around.pop() if around else ([], [])
+            if argv:  # the block is an argument (`-Path { ... }`), else the body of `if`, `&`, ...
+                argv.append(_BLOCK)
+            continue
         argv.append(tok)
     yield argv, targets, ""
+    yield from ((words, files, "") for words, files in around)  # blocks left open
 
 
 _XARGS_OPTIONS_WITH_ARG = frozenset({"-n", "-I", "-L", "-P", "-d", "-E", "-s", "-a"})
@@ -300,7 +388,119 @@ def _strip_wrappers(argv: list[str]) -> list[str]:
 
 
 def _operands(args: list[str]) -> list[str]:
-    return [a for a in args if a and not a.startswith("-")]
+    return [a for a in args if a and a != _COMMA and not a.startswith("-")]
+
+
+# cmd's one-letter switches. Git Bash spells drive F: as `/f`, so on Windows a switch kept as an
+# operand would name a whole drive.
+_CMD_LETTER_SWITCHES = {"del": "pfsqa", "erase": "pfsqa", "rd": "sq", "rmdir": "sq", "move": "y"}
+
+
+# PowerShell parameters whose value is no file the cmdlet writes.
+_VALUE_PARAMETERS = ("-value", "-encoding", "-filter", "-include", "-exclude", "-inputobject", "-itemtype",
+                     "-variable", "-width", "-erroraction", "-warningaction")
+
+
+def _mark_commas(words: list[str]) -> list[str]:
+    """Words bash split and PowerShell reads again: a comma at the end of one goes on with an array."""
+    marked: list[str] = []
+    for word in words:
+        body = word.strip(",")
+        marked += [_COMMA] * word.startswith(",") + [body] * bool(body or not word) + [_COMMA] * bool(body and word.endswith(","))
+    return marked
+
+
+def _arrays(args: list[str]) -> list[list[str]]:
+    """PowerShell arguments, each with every element of its array: `a, b` belongs to one parameter."""
+    groups: list[list[str]] = []
+    joined = False
+    for word in args:
+        if word != _COMMA:
+            if joined and groups:
+                groups[-1].append(word)
+            else:
+                groups.append([word])
+        joined = word == _COMMA
+    return groups
+
+
+# Verbs with no dash that PowerShell reads as a cmdlet. `cp` is left out: with a program's options after the
+# destination only the POSIX reading finds it.
+_CMDLET_ALIASES = frozenset({"copy", "del", "erase", "rd", "rmdir", "rm", "move", "mv", "ren", "mkdir", "tee"})
+
+
+def _powershell_arguments(verb: str, args: list[str]) -> list[str]:
+    """*args* as *verb* gets them: only a cmdlet takes arrays, another program gets `a,b` as one word.
+    A PowerShell started from here reads its words again, arrays included."""
+    if "-" in verb or verb in _CMDLET_ALIASES or verb in ("powershell", "pwsh"):
+        return args
+    return [",".join(group) for group in _arrays(args)]
+
+
+def _parameter_value(group: list[str], following: Iterator[list[str]]) -> list[str]:
+    """The value of the parameter *group* starts with: joined (`-Path:X`), else the next argument."""
+    joined = group[0].partition(":")[2]
+    return [joined, *group[1:]] if joined else next(following, [])
+
+
+def _without_parameter_values(groups: list[list[str]]) -> list[list[str]]:
+    """*groups* of a PowerShell cmdlet without the values of its ``_VALUE_PARAMETERS``, also shortened;
+    `-Fil` stays out because it is `-FilePath` for Out-File."""
+    kept: list[list[str]] = []
+    following = iter(groups)
+    for group in following:
+        name = group[0].lower().partition(":")[0]
+        if len(name) > 3 and not "-filepath".startswith(name) and any(
+                parameter.startswith(name) for parameter in _VALUE_PARAMETERS):
+            _parameter_value(group, following)
+        else:
+            kept.append(group)
+    return kept
+
+
+def _hard_link_target_named(groups: list[list[str]]) -> list[list[str]]:
+    """New-Item's `-Value` is the content of a file, but another name for `-Target` when it makes a link."""
+    if not any(word.lower().rpartition(":")[2] == "hardlink" for group in groups for word in group):
+        return groups
+    named = [(group, group[0].partition(":")) for group in groups]
+    return [["-target" + colon + joined, *group[1:]] if len(name) > 1 and "-value".startswith(name.lower()) else group
+            for group, (name, colon, joined) in named]
+
+
+def _new_item_paths(groups: list[list[str]]) -> list[str]:
+    """What ``New-Item [-Path] DIR -Name FILE`` creates: the name below every path. The value of any
+    other parameter counts by itself: a hard link to `-Target` is a second way to write that file."""
+    names: list[str] = []
+    paths: list[str] = []
+    others: list[str] = []
+    following = iter(groups)
+    for group in following:
+        name = group[0].lower().partition(":")[0]
+        if not name.startswith("-"):
+            paths += group
+        elif not any(switch.startswith(name) for switch in _CMDLET_SWITCHES):
+            value = _parameter_value(group, following)
+            (names if "-name".startswith(name) else paths if "-path".startswith(name) else others).extend(value)
+    if names:
+        paths = [path.rstrip("/\\") + "/" + names[0] if path else names[0] for path in paths or [""]]
+    return paths + others
+
+
+def _written_operands(verb: str, args: list[str], powershell: bool = False) -> list[str]:
+    """The operands of a verb that writes all of them; *powershell*: its aliases take cmdlet parameters."""
+    if "-" in verb or (powershell and verb in _CMDLET_ALIASES):
+        groups = _arrays(args if powershell else _mark_commas(args))
+        if verb in ("new-item", "mkdir"):
+            groups = _without_parameter_values(_hard_link_target_named(groups))
+            return [path for path in _new_item_paths(groups) if path]
+        groups = _without_parameter_values(groups)
+        args = [word for group in groups for word in group]
+    switches = {f"/{letter}" for letter in _CMD_LETTER_SWITCHES.get(verb, "")}
+    operands = [a for a in _operands(args) if a.lower() not in switches]
+    if verb == "move-item" or (powershell and verb == "move"):  # -Destination:DEST, also shortened
+        operands += [value for name, _, value in (a.partition(":") for a in args)
+                     if value and len(name) > 3 and "-destination".startswith(name.lower())]
+    return operands
 
 
 def _target_directory(args: list[str]) -> tuple[str | None, list[str]]:
@@ -317,12 +517,14 @@ def _target_directory(args: list[str]) -> tuple[str | None, list[str]]:
 
 
 class _Scope:
-    """What a command is checked against: its working dir, the locked skills and the lock record."""
+    """What a command is checked against: its working dir, the locked skills and the lock record, and
+    whether PowerShell reads its arguments."""
 
     def __init__(self, cwd: str, locked: list[tuple[str, str]], record: str, depth: int,
-                 env: dict[str, str] | None = None) -> None:
+                 env: dict[str, str] | None = None, powershell: bool = False) -> None:
         self.cwd, self.locked, self.record, self.depth = cwd, locked, record, depth
         self.env = env if env is not None else _shell_env()
+        self.powershell = powershell
 
     def hit(self, word: str, ancestor: str = "") -> str | None:
         return next((r for path in _expand(word, self.cwd, self.env)
@@ -342,17 +544,70 @@ def _check_unlock(verb: str, args: list[str], scope: _Scope) -> str | None:
 _RECURSIVE_COPY_FLAGS = re.compile(r"^(?:-[A-Za-z]*[rRa][A-Za-z]*|--recursive|--archive)$")
 
 
+def _copy_item_destination(args: list[str]) -> str | None:
+    """``Copy-Item [-Path] SRC [-Destination] DEST``: by name, else the second positional word (the first
+    when the source is named). A parameter that is not a switch takes the next word as its value."""
+    positional: list[list[str]] = []
+    source_named = False
+    following = iter(_arrays(args))
+    for group in following:
+        if not group[0].startswith("-"):
+            positional.append(group)
+            continue
+        name = group[0].lower().partition(":")[0]  # -Destination:DEST
+        if any(switch.startswith(name) for switch in _CMDLET_SWITCHES):
+            continue
+        value = _parameter_value(group, following)
+        if len(name) > 3 and "-destination".startswith(name):
+            return next(iter(value), None)
+        source_named = source_named or name in ("-path", "-literalpath")
+    return next((group[0] for group in positional[0 if source_named else 1:]), None)
+
+
+def _cmd_copy_operands(args: list[str]) -> list[str]:
+    return [a for a in _operands(args) if a != _BLOCK and not _CMD_SWITCH.match(a)]
+
+
+def _robocopy_deletes(args: list[str]) -> list[str]:
+    """The folders robocopy takes files away from: the source it moves, the destination it mirrors into."""
+    switches = {a.lower().lstrip("/") for a in args if a.startswith("/")}
+    if "l" in switches:  # only lists
+        return []
+    source, dest = (folders := _cmd_copy_operands(args))[:1], folders[1:2]
+    if "mov" in switches and not switches & {"s", "e", "mir", "move"}:
+        source = [f"{folder}/.usage.json" for folder in source]  # files of that folder only: the lock record is one
+    return source * bool(switches & {"mov", "move"}) + dest * bool(switches & {"mir", "purge"})
+
+
+def _destination(verb: str, args: list[str], powershell: bool) -> tuple[str | None, list[str]]:
+    """The written operand of a copy-like verb, plus the args that carry its flags."""
+    if verb == "copy-item" or (powershell and verb == "copy"):
+        return _copy_item_destination(args if powershell else _mark_commas(args)), args
+    args = [a for a in args if a != _BLOCK]
+    if verb in _CMD_COPIES:
+        ops = _cmd_copy_operands(args)
+        if verb == "robocopy":  # robocopy SOURCE DEST [FILE...]
+            return (ops[1] if len(ops) > 1 else None), args
+    else:
+        target, args = _target_directory(args)
+        if target is not None:
+            return target, args
+        ops = _operands(args)
+    return (ops[-1] if ops else None), args
+
+
 def _check_file_verbs(verb: str, args: list[str], scope: _Scope) -> str | None:
     if verb == "unlink":
         return next((r for word in _operands(args) for path in _expand(word, scope.cwd, scope.env)
                      if (r := _unlink_refusal(path, scope.locked, scope.record))), None)
     if verb in _WRITES_EVERY_OPERAND or verb == "tee":
-        return scope.first_hit(_operands(args), ancestor="any" if verb in _RECURSIVE else "")
+        deep = verb in _RECURSIVE or (verb == "rmdir" and any(a.lower() in _RMDIR_TREE_FLAGS for a in args))
+        return scope.first_hit(_written_operands(verb, args, scope.powershell), ancestor="any" if deep else "")
     if verb not in _WRITES_LAST_OPERAND:
         return None
-    target, rest = _target_directory(args)
-    ops = _operands(rest)
-    dest = target if target is not None else (ops[-1] if ops else None)
+    if verb == "robocopy" and (reason := scope.first_hit(_robocopy_deletes(args), ancestor="any")):
+        return reason
+    dest, rest = _destination(verb, args, scope.powershell)
     if dest is None:
         return None
     # A recursive copy into a directory above the skill merges into it; rsync is recursive with -a/-r.
@@ -391,7 +646,7 @@ def _check_find(verb: str, args: list[str], scope: _Scope) -> str | None:
         # Judge the executed command as if `{}` were a file in the locked skill.
         # With no skill on disk (a damaged record), the record is the only thing left to protect.
         target = os.path.join(scope.locked[0][1], "SKILL.md") if scope.locked else scope.record
-        probe = [w if w != "{}" else target for w in cmd]
+        probe = [w if w not in ("{}", _BLOCK) else target for w in cmd]
         writes = writes or (bool(probe) and _argv_refusal(
             probe, scope.cwd, scope.locked, scope.record, scope.depth, scope.env) is not None)
     return scope.first_hit(starts, ancestor="any") if writes else None
@@ -441,15 +696,74 @@ def _check_interpreter(verb: str, args: list[str], scope: _Scope) -> str | None:
     return None
 
 
+def _after_cmd_condition(argv: list[str]) -> list[str]:
+    """The command cmd runs after ``if [/i] [not] CONDITION``, ``else`` or ``for ... do``; a leading
+    ``@`` only keeps cmd from printing it."""
+    while argv:
+        argv = [argv[0].lstrip("@"), *argv[1:]]
+        if (head := argv[0].lower()) not in ("if", "else", "do"):
+            break
+        argv = argv[1:]
+        if head != "if":
+            continue
+        while argv and argv[0].lower() in ("/i", "not"):
+            argv = argv[1:]
+        if argv and argv[0].lower() in ("exist", "defined", "errorlevel", "cmdextversion"):
+            argv = argv[2:]
+        elif len(argv) > 1 and argv[1].lower() in ("==", "equ", "neq", "lss", "leq", "gtr", "geq"):
+            argv = argv[3:]
+        else:  # a==b
+            argv = argv[1:]
+    return argv
+
+
+# `$r = `, `$r=`, `[string]$script:r += `; bash text in double quotes spells the variable `\$r`.
+_POWERSHELL_VARIABLE = r"(?:\[[\w.\[\]]+\])?\\?\$[^\s=]*?"
+_POWERSHELL_ASSIGNMENT = re.compile(rf"(?:{_POWERSHELL_VARIABLE})?(?:[-+*/%]|\?\?)?=(.*)", re.DOTALL)
+
+
+def _after_powershell_assignment(argv: list[str]) -> list[str]:
+    """The command whose output ``$r = COMMAND`` (also chained) keeps."""
+    while argv and re.match(_POWERSHELL_VARIABLE, argv[0]):
+        operator = 0 if "=" in argv[0] else 1
+        if not (m := _POWERSHELL_ASSIGNMENT.fullmatch(argv[operator] if operator < len(argv) else "")):
+            break
+        argv = [m[1]] * bool(m[1]) + argv[operator + 1:]
+    return argv
+
+
+def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | None:
+    """``powershell -Command ...`` / ``cmd /c ...``: the words after the flag are that shell's command."""
+    if verb not in ("powershell", "pwsh", "cmd") or scope.depth >= 3:
+        return None
+    shell = "cmd" if verb == "cmd" else "powershell"
+    for i, arg in enumerate(args):
+        if arg.lower() in ("-c", "-command", "/c", "//c"):
+            inner = args[i + 1:]
+            # One quoted string is split the way that shell does, whatever follows it; unquoted
+            # words are that command's arguments.
+            if inner and (len(inner) == 1 or any(ch.isspace() for ch in inner[0])):
+                readings = _CMD_READINGS if shell == "cmd" and "'" in inner[0] else (shell,)
+                return next((r for reading in readings if (r := _command_refusal(
+                    inner[0], scope.cwd, scope.locked, scope.record, scope.depth + 1, reading))), None)
+            inner = _after_cmd_condition(inner) if shell == "cmd" else inner
+            inner = _after_powershell_assignment(_mark_commas(inner)) if shell == "powershell" else inner
+            return _argv_refusal(inner, scope.cwd, scope.locked, scope.record, scope.depth + 1, scope.env,
+                                 shell == "powershell") if inner else None
+    return None
+
+
 _ARGV_CHECKS = (_check_unlock, _check_file_verbs, _check_inplace, _check_find, _check_git,
-                _check_extract, _check_interpreter)
+                _check_extract, _check_interpreter, _check_windows_shell)
 
 
 def _argv_refusal(argv: list[str], cwd: str, locked, record, depth: int,
-                  env: dict[str, str] | None = None) -> str | None:
-    scope = _Scope(cwd, locked, record, depth, env)
-    verb = os.path.basename(argv[0])
-    return next((r for check in _ARGV_CHECKS if (r := check(verb, argv[1:], scope))), None)
+                  env: dict[str, str] | None = None, powershell: bool = False) -> str | None:
+    scope = _Scope(cwd, locked, record, depth, env, powershell)
+    # WSL and Git Bash start Windows programs by their file name (powershell.exe, cmd.exe).
+    verb = os.path.basename(argv[0]).lower().removesuffix(".exe")
+    args = _powershell_arguments(verb, argv[1:]) if powershell else argv[1:]
+    return next((r for check in _ARGV_CHECKS if (r := check(verb, args, scope))), None)
 
 
 def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:
@@ -482,12 +796,23 @@ def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
-def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> str | None:
+def _cd_target(argv: list[str], native: bool) -> str | None:
+    """Where a directory change goes. On the bash command line ``cd DIR`` / ``pushd DIR``: the first
+    word, as ever. In text for cmd / PowerShell the verb is any letter case, also ``chdir`` /
+    ``Set-Location`` / ``Push-Location``, and ``/d`` and dash parameters are not the directory."""
+    if not native:
+        return argv[1] if argv[0] in ("cd", "pushd") and len(argv) > 1 else None
+    if argv[0].lower() not in ("cd", "pushd", "chdir", "set-location", "push-location"):
+        return None
+    return next((a for a in argv[1:] if not a.startswith("-") and a.lower() not in ("/d", "//d")), None)
+
+
+def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, shell: str = "") -> str | None:
     if "<<" in command and (reason := _code_refusal(command, locked, record, cwd)):
         return reason  # heredoc-fed interpreter body
     env = _shell_env()
     subshells: list[str] = []  # cwd to restore when each ( ... ) closes
-    for argv, targets, separator in _segments(_tokens(command)):
+    for argv, targets, separator in _segments(_tokens(command, shell), env):
         words = argv[1:] if argv[:1] == ["export"] else argv
         if words and all(_ASSIGNMENT.match(w) for w in words):  # `p=...` / `export p=...` persist
             for w in words:
@@ -501,10 +826,12 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> 
             if reason := next((r for path in _expand(target, cwd, env)
                                if (r := _hit(path, locked, record))), None):
                 return reason
-        argv = _strip_wrappers(argv)
-        if argv and argv[0] in ("cd", "pushd") and len(argv) > 1:
-            cwd = _expand(argv[1], cwd, env)[0]
-        elif argv and (reason := _argv_refusal(argv, cwd, locked, record, depth, env)):
+        argv = _strip_wrappers(_after_powershell_assignment(argv) if shell == "powershell" else argv)
+        if shell in _CMD_READINGS:
+            argv = _after_cmd_condition(argv)
+        if argv and (directory := _cd_target(argv, bool(shell))) is not None:
+            cwd = _expand(directory, cwd, env)[0]
+        elif argv and (reason := _argv_refusal(argv, cwd, locked, record, depth, env, shell == "powershell")):
             return reason
         for ch in separator:
             if ch == "(":

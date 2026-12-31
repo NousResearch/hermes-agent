@@ -173,6 +173,20 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "them finish; a task with its own group returns alone when it finishes. Does not order "
                             "execution; if B needs A's output, dispatch B after A returns.",
                         ),
+                        "fork_from_parent": _p(
+                            "object",
+                            "Start this child WARM from the parent's own history up to a point instead of cold: {} "
+                            "for the parent's current tail, {\"after_turn\": <int>} for the end of a completed turn, "
+                            "or {\"through_row_id\": <int>} for an assistant row (its tool results ride along). The "
+                            "child's first request carries those rows as its history; the goal stays its user row. "
+                            "Use it when the child needs the context the brief would otherwise have to repeat.",
+                            properties={
+                                "after_turn": _p("integer", "Fork after this completed turn (counted from 1).", minimum=1),
+                                "through_row_id": _p("integer", "Fork through this assistant row id.", minimum=1),
+                            },
+                            additionalProperties=False,
+                            maxProperties=1,
+                        ),
                     },
                     "required": ["goal"],
                 },

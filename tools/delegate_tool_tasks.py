@@ -182,3 +182,29 @@ def _coerce_task_images(
             return [], err
         task_images.append(cleaned)
     return task_images, None
+
+
+def _coerce_task_forks(task_list: list[dict[str, Any]]) -> Optional[str]:
+    """Per-task validated ``fork_from_parent`` (session tree fork): ``{}`` for the parent's current tail,
+    ``{"after_turn": <int>}`` or ``{"through_row_id": <int>}``; any other shape fails the whole call before any
+    child spawns. The task dicts are read as given; the spawn reads the option through ``dict.get``."""
+    for i, task in enumerate(task_list):
+        fork = task.get("fork_from_parent")
+        if fork is None:
+            continue
+        problem: Optional[str] = None
+        if not isinstance(fork, dict):
+            problem = "must be an object"
+        else:
+            unknown = sorted(set(fork) - {"after_turn", "through_row_id"})
+            if unknown:
+                problem = f"has unknown key(s) {', '.join(unknown)}"
+            elif len(fork) > 1:
+                problem = "names both after_turn and through_row_id; name one"
+            else:
+                for key, value in fork.items():
+                    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                        problem = f"needs a positive integer {key}"
+        if problem:
+            return f"fork_from_parent {problem} (task {i + 1})"
+    return None

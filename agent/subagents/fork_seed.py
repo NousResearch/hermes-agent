@@ -16,9 +16,12 @@ from typing import Any, Optional
 from agent.message_sanitization import close_forked_prefix
 from persistence.conversation.messages import TranscriptRead, TranscriptView
 
-# The message-dict keys the request path reads (the same set the store-read repair pass and the API builders use).
+# The message-dict keys the request path reads: every key the store loader restores on a replay dict
+# (``_restore_optional_columns``) minus the storage-only ones (the persisted marker, the row snapshot, ``_row_id``,
+# the identity/uid columns, ``message_id``, ``_compressed_summary``), which name the parent's own rows.
 _SEED_KEYS = ("role", "content", "timestamp", "tool_calls", "tool_call_id", "tool_name", "api_content",
-              "display_kind", "display_metadata", "finish_reason", "reasoning")
+              "display_kind", "display_metadata", "finish_reason", "reasoning", "reasoning_content",
+              "reasoning_details", "codex_reasoning_items", "codex_message_items", "effect_disposition", "observed")
 
 
 def _message_dict(row: Any) -> dict[str, Any]:
@@ -26,8 +29,9 @@ def _message_dict(row: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key in _SEED_KEYS:
         value = getattr(row, key, None)
-        if value is not None:
-            out[key] = json.loads(json.dumps(value))
+        if value is None or (key == "observed" and not value):   # the loader restores `observed` only when it is set
+            continue
+        out[key] = json.loads(json.dumps(value))
     return out
 
 
@@ -59,19 +63,20 @@ def _restrict(rows: list, after_turn: Optional[int], through_row_id: Optional[An
 
 
 def read_fork_seed(parent_agent: Any, after_turn: Optional[int] = None, through_row_id: Optional[Any] = None) -> list[dict[str, Any]]:
-    """The parent's rows up to the boundary as fresh API-shaped message dicts; writes nothing.
+    """The parent's ACTIVE rows up to the boundary as fresh API-shaped message dicts; writes nothing.
 
-    The rows come through ``persistence.messages.read_transcript(parent_id, TranscriptRead(view=ALL))`` on
-    ``parent_agent.persistence`` / ``parent_agent.session_id``. A prefix ending on a raw ``tool`` row (the parent's
-    unfinished tail) goes through ``close_forked_prefix`` so the seed never ends on an unanswered tool call; a
-    tail of an assistant row with unanswered ``tool_calls`` is copied verbatim (the store-read repair pass
-    projects the orphan notice at request time).
+    The rows come through ``persistence.messages.read_transcript(parent_id, TranscriptRead(view=ACTIVE))`` on
+    ``parent_agent.persistence`` / ``parent_agent.session_id``: the rows the store verb copies and the parent's own
+    replay sends, never rewound ones. A prefix ending on a raw ``tool`` row (the parent's unfinished tail) goes
+    through ``close_forked_prefix`` so the seed never ends on an unanswered tool call; a tail of an assistant row
+    with unanswered ``tool_calls`` is copied verbatim (the store-read repair pass projects the orphan notice at
+    request time).
     """
     persistence = getattr(parent_agent, "persistence", None)
     parent_id = getattr(parent_agent, "session_id", None)
     if persistence is None or parent_id is None:
         raise ValueError("parent_agent exposes neither a persistence handle nor a session id")
-    rows = list(persistence.messages.read_transcript(parent_id, TranscriptRead(view=TranscriptView.ALL)))
+    rows = list(persistence.messages.read_transcript(parent_id, TranscriptRead(view=TranscriptView.ACTIVE)))
     prefix = _restrict(rows, after_turn, through_row_id)
     seed = [_message_dict(row) for row in prefix]
     if seed and seed[-1].get("role") == "tool":
@@ -84,15 +89,23 @@ def compose_warm_request(seed: list[dict[str, Any]], goal: str) -> list[dict[str
     return [dict(row) for row in seed] + [{"role": "user", "content": goal}]
 
 
-def warm_fork_gate(child_system_prompt: Any, child_tool_names: Any, parent_system_prompt: Any, parent_tool_names: Any) -> bool:
-    """True only when the child's system prompt bytes AND its sorted tool names equal the parent's.
+def _wire_bytes(tools: Any) -> str:
+    """The tool definitions as a request serializes them: wire order kept, nothing sorted."""
+    return json.dumps(list(tools or []), separators=(",", ":"), default=str)
+
+
+def warm_fork_gate(child_system_prompt: Any, child_tools: Any, parent_system_prompt: Any, parent_tools: Any) -> bool:
+    """True only when the child's system prompt bytes AND its tool definitions equal the parent's on the wire.
 
     The seed is the parent's transcript: it is only a faithful prefix for a child that reasons under the same
-    instructions with the same tools. Empty prompts or empty tool sets never pass.
+    instructions with the same tools, and a provider's cache key covers the serialized tools. The comparison is
+    therefore the JSON serialization of the two tool lists in wire order, never sorted names: the same names in
+    another order, or with one description changed, is a different request. Empty prompts or empty tool lists never
+    pass.
     """
     def prompt_bytes(prompt: Any) -> bytes:
         return prompt if isinstance(prompt, bytes) else str(prompt or "").encode()
 
-    child_names, parent_names = sorted(child_tool_names or ()), sorted(parent_tool_names or ())
-    return bool(child_names) and prompt_bytes(child_system_prompt) != b"" and \
-        prompt_bytes(child_system_prompt) == prompt_bytes(parent_system_prompt) and child_names == parent_names
+    child_text, parent_text = prompt_bytes(child_system_prompt), prompt_bytes(parent_system_prompt)
+    return bool(child_text) and bool(list(child_tools or [])) and child_text == parent_text and \
+        _wire_bytes(child_tools) == _wire_bytes(parent_tools)

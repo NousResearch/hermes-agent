@@ -6,7 +6,11 @@ request path's repair pass runs, the seed dicts are fresh objects, and the gate 
 from dataclasses import asdict
 import hashlib
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
+
+from tests.fakes.fake_llm_provider import Text
 
 from agent.subagents.fork_seed import compose_warm_request, read_fork_seed, warm_fork_gate
 from persistence import SessionId
@@ -149,12 +153,216 @@ def test_seed_dicts_are_fresh_objects(tmp_path):
 
 
 def test_warm_fork_gate_is_strict():
-    names = ["read_file", "terminal", "write_file"]
-    same = lambda order: list(order)
-    assert warm_fork_gate("SYS", names, "SYS", same(reversed(names))) is True
-    assert warm_fork_gate(b"SYS", names, "SYS", names) is True       # bytes and str compare by content
-    assert warm_fork_gate("SYS", names, "SYS ", names) is False       # prompt bytes differ
-    assert warm_fork_gate("SYS", names, "SYS", names[:-1]) is False   # tool names differ
-    assert warm_fork_gate("", names, "", names) is False              # an empty prompt never passes
-    assert warm_fork_gate("SYS", [], "SYS", []) is False              # an empty tool set never passes
-    assert warm_fork_gate(None, names, None, names) is False
+    tools = [{"type": "function", "function": {"name": "read_file", "description": "d1"}},
+             {"type": "function", "function": {"name": "terminal", "description": "d2"}}]
+
+    def copy(value):
+        return json.loads(json.dumps(value))
+
+    assert warm_fork_gate("SYS", copy(tools), "SYS", copy(tools)) is True            # equal lists pass
+    assert warm_fork_gate(b"SYS", copy(tools), "SYS", copy(tools)) is True           # bytes and str compare by content
+    described = copy(tools)
+    described[1]["function"]["description"] = "changed"
+    assert warm_fork_gate("SYS", copy(tools), "SYS", described) is False             # same names, same order, ONE description changed
+    assert warm_fork_gate("SYS", copy(tools), "SYS", list(reversed(copy(tools)))) is False  # same names in another order
+    assert warm_fork_gate("SYS", copy(tools), "SYS ", copy(tools)) is False           # prompt bytes differ
+    assert warm_fork_gate("SYS", copy(tools), "SYS", copy(tools)[:-1]) is False       # fewer tools
+    assert warm_fork_gate("", copy(tools), "", copy(tools)) is False                  # an empty prompt never passes
+    assert warm_fork_gate("SYS", [], "SYS", []) is False                              # an empty tool list never passes
+    assert warm_fork_gate(None, copy(tools), None, copy(tools)) is False
+
+
+def test_deactivated_row_is_absent_from_the_seed_and_not_counted(tmp_path):
+    db = _store(tmp_path)
+    rows = db.messages.read_transcript(PARENT, TranscriptRead(view=TranscriptView.ALL))
+    assert db.messages.deactivate_message(PARENT, rows[0].id) is True    # prompt 1 rewound
+    parent = _parent(db, PARENT)
+    tail = read_fork_seed(parent)                                       # boundary: the current tail
+    assert "prompt 1" not in json.dumps(tail) and len(tail) == 6        # 5 active rows + the closure
+    after_one = read_fork_seed(parent, after_turn=1)                    # boundary: after_turn=1 is now the LAST active turn: it runs to the tail
+    assert [m["content"] for m in after_one[:2]] == ["reply 1", "prompt 2"] and len(after_one) == 6
+    try:
+        read_fork_seed(parent, after_turn=2)                            # the rewound turn is not counted
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("after_turn=2 must be refused once turn 1 is rewound")
+    db.close()
+
+
+def test_seed_dict_carries_the_reasoning_keys_the_loader_restores(tmp_path):
+    db = _store(tmp_path)
+    db.messages.append_batch(PARENT, [NewMessage(role="user", content="prompt 3", timestamp=4.0),
+                                      NewMessage(role="assistant", content="reply 3", timestamp=4.5,
+                                                 reasoning_content="thought", reasoning_details='[{"type":"x"}]')])
+    last = db.messages.read_transcript(PARENT, TranscriptRead(view=TranscriptView.ALL))[-1]
+    seed = read_fork_seed(_parent(db, PARENT), through_row_id=last.id)  # boundary: through_row_id on the plain assistant row
+    assert seed[-1]["reasoning_content"] == "thought" and seed[-1]["reasoning_details"] == '[{"type":"x"}]'
+    assert "observed" not in seed[-1] and "_row_id" not in seed[-1]   # `observed` rides only when set; storage-only keys never
+    db.close()
+
+
+def _e2e_parent(home, srv, tools=None, turns=("prompt one", "prompt two")):
+    """A parent whose turns are real store rows. Every turn after the first runs on a RESUMED parent with
+    ``conversation_history=`` the rows ``get_resume_conversations(holder, "parent")`` loads (session_meta dropped;
+    the loader the CLI resume path ends in), so each recorded request carries the earlier turns in stored form."""
+    from persistence.sqlite.conversation._store.messages import get_resume_conversations
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+    db = open_persistence(profile_scope(home=home))
+    excluded = {"clarify", "delegate_task", "manage_connections", "memory"}
+
+    def build():
+        parent = AIAgent(provider="custom", base_url=srv.base_url, api_key="sk-fake-e2e", model="fake-model",
+                         session_db=db, persistence=db, session_id="parent", quiet_mode=True, platform="cli")
+        # The gate compares the wire tool bytes, so the parent carries exactly the tools a child gets: a real
+        # child's list when one was harvested, else the default list minus the tools a child never gets.
+        parent.tools = json.loads(json.dumps(tools)) if tools is not None else [
+            tl for tl in parent.tools if tl["function"]["name"] not in excluded]
+        parent._ensure_db_session()
+        return parent
+
+    parent = None
+    for n, prompt in enumerate(turns):
+        if parent is not None:
+            parent.close()
+        parent = build()
+        restored, _display = get_resume_conversations(db._bound_store().holder(), "parent")
+        restored = [m for m in restored if m.get("role") != "session_meta"]
+        srv.push(Text(f"reply {n + 1}"))
+        if restored:
+            parent.run_conversation(prompt, conversation_history=restored)
+        else:
+            parent.run_conversation(prompt)
+    return parent, db
+
+
+def _harvest_child_tools(home, srv, monkeypatch):
+    """The tools a real child gets, harvested through a plain task BEFORE the parent's turns."""
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+    db = open_persistence(profile_scope(home=home))
+    harvester = AIAgent(provider="custom", base_url=srv.base_url, api_key="sk-fake-e2e", model="fake-model",
+                        session_db=db, persistence=db, session_id="harvester", quiet_mode=True, platform="cli")
+    harvester._ensure_db_session()
+    _, built, _ = _delegate(harvester, db, srv, monkeypatch, [{"goal": "harvest"}], reply="harvest done")
+    tools = json.loads(json.dumps(built[0][2].tools))
+    harvester.close()
+    return tools
+
+
+def _children(db):
+    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    entries = db.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, include_children=True),
+                                        SessionWindow(limit=20, offset=0), compact_rows=True)
+    return [e.session for e in entries if str(e.session.session_id) != "parent"]
+
+
+def _delegate(parent, db, srv, monkeypatch, tasks, reply="child done"):
+    from agent.subagents import spawn
+    captured = []
+    original = spawn._build_children
+
+    def spy(*args, **kwargs):
+        out = original(*args, **kwargs)
+        captured.extend(out[0])
+        return out
+
+    monkeypatch.setattr(spawn, "_build_children", spy)
+    before = len(srv.main_requests())
+    srv.push(Text(reply))
+    result = spawn.delegate_task(tasks=tasks, parent_agent=parent)
+    return result, captured, srv.main_requests()[before:]
+
+
+def test_warm_child_first_request_is_the_parents_prefix_then_its_brief(tmp_path, monkeypatch):
+    from tests.e2e.core.history._helpers import NO_BACKGROUND_REVIEW, OFFLINE_CONFIG
+    from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+    home = Path(os.environ["HERMES_HOME"])
+    with FakeLLMServer([]) as srv:
+        write_hermes_home(home, srv.base_url, extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW)
+        child_tools = _harvest_child_tools(home, srv, monkeypatch)       # a real child's tools, before the parent's turns
+        parent, db = _e2e_parent(home, srv, tools=child_tools)
+        parent_request = srv.main_requests()[-1]                        # the parent's second-turn request
+        assert [m["role"] for m in parent_request["messages"]] == ["system", "user", "assistant", "user"]
+        result, built, requests = _delegate(parent, db, srv, monkeypatch, [{"goal": "audit it", "fork_from_parent": {"after_turn": 1}}])
+        assert built, result                                               # the call must build the child: surface a refusal otherwise
+        child = built[0][2]
+        assert child._warm_fork_gate == {"warm": True, "after_turn": 1, "through_row_id": None}
+        (request,) = requests
+        assert request["messages"][0] == parent_request["messages"][0]    # the parent's exact system bytes, on the wire
+        assert request["tools"] == parent_request["tools"]                # and its exact tool definitions
+        assert request["messages"][1:3] == parent_request["messages"][1:3]  # byte-equal prefix rows (after_turn=1) against the recorded parent request
+        assert request["messages"][3]["role"] == "user" and "audit it" in request["messages"][3]["content"]
+        assert len(request["messages"]) == 4
+        child_rows = db.messages.read_transcript(SessionId(str(child.session_id)), TranscriptRead(view=TranscriptView.ALL))
+        assert [r.role for r in child_rows] == ["user", "assistant"] and "prompt one" not in json.dumps([asdict(r) for r in child_rows], default=str)
+        assert db.sessions.get(SessionId(str(child.session_id))).fork_after_row_id is None   # a warm child stores no shared rows
+        assert '"ok": true' not in result and "error" not in result.lower()
+        parent.close()
+
+
+def test_tools_that_differ_leave_the_child_cold_with_the_prefix_still_sent(tmp_path, monkeypatch):
+    from tests.e2e.core.history._helpers import NO_BACKGROUND_REVIEW, OFFLINE_CONFIG
+    from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+    home = Path(os.environ["HERMES_HOME"])
+    with FakeLLMServer([]) as srv:
+        write_hermes_home(home, srv.base_url, extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW)
+        child_tools = _harvest_child_tools(home, srv, monkeypatch)
+        parent, db = _e2e_parent(home, srv, tools=child_tools)
+        parent.tools.append({"type": "function", "function": {"name": "extra_parent_tool", "parameters": {"type": "object"}}})
+        result, built, requests = _delegate(parent, db, srv, monkeypatch, [{"goal": "audit it", "fork_from_parent": {}}])
+        assert built, result
+        child = built[0][2]
+        assert child._warm_fork_gate["warm"] is False and child._delegate_fork_seed
+        (request,) = requests
+        # One more resumed parent turn, recorded AFTER the rows the tail boundary includes: every prefix row is in
+        # stored form on both sides of the comparison.
+        parent, db = _e2e_parent(home, srv, tools=child_tools, turns=("prompt three",))
+        tail_request = srv.main_requests()[-1]
+        assert [m["role"] for m in tail_request["messages"]] == ["system", "user", "assistant", "user", "assistant", "user"]
+        assert request["messages"][1:5] == tail_request["messages"][1:5]   # the whole tail rides as history, byte for byte
+        assert request["messages"][0] != tail_request["messages"][0]       # the child's own system text
+        parent.close()
+
+
+def test_a_changed_tool_description_leaves_the_child_cold_with_the_prefix_still_sent(tmp_path, monkeypatch):
+    from tests.e2e.core.history._helpers import NO_BACKGROUND_REVIEW, OFFLINE_CONFIG
+    from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+    home = Path(os.environ["HERMES_HOME"])
+    with FakeLLMServer([]) as srv:
+        write_hermes_home(home, srv.base_url, extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW)
+        child_tools = _harvest_child_tools(home, srv, monkeypatch)
+        parent, db = _e2e_parent(home, srv, tools=child_tools)
+        parent_request = srv.main_requests()[-1]
+        parent.tools[0]["function"]["description"] += " "                # same names, same order, one description changed
+        result, built, requests = _delegate(parent, db, srv, monkeypatch, [{"goal": "audit it", "fork_from_parent": {"after_turn": 1}}])
+        assert built, result
+        child = built[0][2]
+        assert child._warm_fork_gate["warm"] is False and child._delegate_fork_seed
+        (request,) = requests
+        assert request["messages"][1:3] == parent_request["messages"][1:3]  # the prefix still rides, byte for byte
+        assert request["messages"][0] != parent_request["messages"][0]      # the child's own system text
+        parent.close()
+
+
+def test_child_without_the_option_is_unchanged_and_a_malformed_option_refuses_the_call(tmp_path, monkeypatch):
+    from tests.e2e.core.history._helpers import NO_BACKGROUND_REVIEW, OFFLINE_CONFIG
+    from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+    home = Path(os.environ["HERMES_HOME"])
+    with FakeLLMServer([]) as srv:
+        write_hermes_home(home, srv.base_url, extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW)
+        parent, db = _e2e_parent(home, srv)
+        result, built, requests = _delegate(parent, db, srv, monkeypatch, [{"goal": "plain task"}])
+        assert built, result                                               # the call must build the child: surface a refusal otherwise
+        child = built[0][2]
+        assert not hasattr(child, "_delegate_fork_seed") and not hasattr(child, "_warm_fork_gate")
+        (request,) = requests
+        assert [m["role"] for m in request["messages"]] == ["system", "user"]
+        sessions_before = len(_children(db))
+        result, built, requests = _delegate(parent, db, srv, monkeypatch, [{"goal": "x", "fork_from_parent": {"after_turn": 0}}])
+        assert "fork_from_parent" in result and "tool_error" in result.lower() or "error" in result.lower()
+        assert built == [] and requests == [] and len(_children(db)) == sessions_before
+    from agent.delegation_provider import RESERVED_TASK_PARAMETERS
+    assert "fork_from_parent" in RESERVED_TASK_PARAMETERS     # a core-owned per-task name: the router admits it for every backend
+    parent.close()

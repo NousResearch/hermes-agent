@@ -1216,10 +1216,17 @@ class _ChildRun:
         # sent bare. Building the brief still registers its context prefix: the saved first turn starts with
         # it, so the rebuilt child keeps the cache breakpoint its first run wrote.
         _history = getattr(child, "_delegate_continue_history", None)
-        resume = {"conversation_history": _history} if isinstance(_history, list) else {}
+        _continued = isinstance(_history, list)
+        resume = {"conversation_history": _history} if _continued else {}
+        if not _continued:
+            # A warm fork child's first run starts from the parent's rows as its history: the SAME dict objects the
+            # spawn read (the flush stamps every history dict durable and writes none). The brief stays its user row.
+            _seed = getattr(child, "_delegate_fork_seed", None)
+            if isinstance(_seed, list) and _seed:
+                resume = {"conversation_history": _seed}
         from agent.subagents.progress import child_task_message
         _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None))
-        task_text = self.goal if resume else _brief
+        task_text = self.goal if _continued else _brief
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 
         def _run_with_thread_capture():

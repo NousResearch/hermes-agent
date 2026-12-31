@@ -58,12 +58,27 @@ export function InboxScroller({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     const scroller = ref.current!
     const place = places.get(inSplit)
+    const width = scroller.clientWidth
+
+    // The page mounts beside the chat list and is widened before it is painted: previews above the place
+    // that wrapped for that moment would leave it short. Reports once, with the width it is painted at.
+    const settled = new ResizeObserver(() => {
+      settled.disconnect()
+
+      if (place && scroller.clientWidth !== width) {
+        restorePlace(scroller, place)
+      }
+    })
 
     if (place) {
       restorePlace(scroller, place)
+      settled.observe(scroller)
     }
 
-    return () => void places.set(inSplit, readPlace(scroller))
+    return () => {
+      settled.disconnect()
+      places.set(inSplit, readPlace(scroller))
+    }
   }, [inSplit])
 
   return (

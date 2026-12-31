@@ -414,3 +414,37 @@ it('forgets the opened result once you scroll past it in an Inbox that stayed op
     undoLayout()
   }
 })
+
+it('holds the place when the page gets its full width right after it is back', async () => {
+  const undoLayout = layOutRows()
+  let widened = () => {}
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private callback: () => void) {}
+      disconnect() {}
+      observe(element: Element) {
+        if (element === scroller()) {
+          widened = this.callback
+        }
+      }
+    }
+  )
+
+  try {
+    vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue(results('a', 'b', 'c', 'd', 'e'))
+    await renderInbox(true)
+    scroller().scrollTop = 230
+    cleanup()
+    await renderInbox(true)
+    // Previews above the place wrapped at the first width, and do not any more.
+    scroller().scrollTop = 250
+    Object.defineProperty(scroller(), 'clientWidth', { value: 1200 })
+    widened()
+
+    expect(scroller().scrollTop).toBe(230)
+  } finally {
+    vi.unstubAllGlobals()
+    undoLayout()
+  }
+})

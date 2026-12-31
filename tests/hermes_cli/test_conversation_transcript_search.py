@@ -10,7 +10,7 @@ from persistence.conversation.messages import NewMessage
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import transcript_rows
-from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.fixtures.storage_seed import seed_messages, seed_session, settle_claim
 
 
 def _append(store, session_id, messages):
@@ -112,3 +112,22 @@ def test_a_hit_on_an_archived_copy_jumps_to_its_shown_row_and_foreign_rows_are_r
     assert client.get(f"/api/sessions/chat/messages/match?row_id={foreign}").status_code == 404
     assert client.get("/api/sessions/missing/messages/search?q=needle").status_code == 404
     assert client.get("/api/sessions/chat/messages/search?limit=101&q=needle").status_code == 422
+
+
+def test_search_reaches_the_messages_shown_from_before_an_overflow_reset(stores):
+    """A chat Hermes itself emptied at its context limit still shows its earlier messages, so search finds them."""
+    dbs, client = stores
+    db, fresh = dbs["default"], "20261230_120000_abcdef12"
+    seed_session(db, "full", "desktop", chat_id="full")
+    seed_messages(db, "full", {"role": "user", "content": "needle before the reset", "timestamp": 1})
+    epoch = db.runtime.begin_epoch(instance_id="overflow")
+    db.admissions.admit(epoch=epoch, principal_id="user", session_id="full", request_id="turn", payload={"text": "go"})
+    settle_claim(db, db.admissions.claim(epoch=epoch, session_id="full"), "failed",
+                 {"result": {"session_id": "full", "failed": True, "compression_exhausted": True}})
+    db.sessions.end("full", "session_reset")
+    seed_session(db, fresh, "desktop", chat_id="full", parent_session_id="full", model_config={"_reset_from": "full"})
+    seed_messages(db, fresh, {"role": "user", "content": "continue", "timestamp": 2})
+    hit, = client.get(f"/api/sessions/{fresh}/messages/search?q=needle").json()["results"]
+    jump = client.get(f"/api/sessions/{fresh}/messages/match?row_id={hit['row_id']}")
+    assert jump.status_code == 200, jump.text
+    assert [row["content"] for row in jump.json()["messages"]] == ["needle before the reset", "continue"]

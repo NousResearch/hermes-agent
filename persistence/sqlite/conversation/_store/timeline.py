@@ -381,7 +381,7 @@ def get_display_copies(db, session_id):
     """The resume lineage's displayed messages in display order, each as ``(shown row id, ids of every stored
     row folded into it)``: ids only, from one display-set read."""
     with db.transcript_read_snapshot():
-        listed = _display_copies(db, _resume_lineage_ids(db, session_id))
+        listed = _display_copies(db, _resume_lineage_ids(db, session_id, display=True))
     return [(row["id"], copies) for row, copies in listed]
 
 
@@ -390,8 +390,8 @@ def get_session_match_page(db, session_id, row_id, *, limit=120, tool_preview_ch
     """At most *limit* display rows starting at the displayed message stored row *row_id* was folded into (any
     copy, any segment of the resume lineage), else None. ``row_id`` in the pagination is the shown row."""
     with db.transcript_read_snapshot():
-        page = _lineage_prompt_page(db, _resume_lineage_ids(db, session_id), row_id, limit, tool_preview_chars,
-                                    extra_whole_tool_names, match=True)
+        page = _lineage_prompt_page(db, _resume_lineage_ids(db, session_id, display=True), row_id, limit,
+                                    tool_preview_chars, extra_whole_tool_names, match=True)
     if page is None:
         return None
     rows, offset, total = page

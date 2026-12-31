@@ -16,11 +16,9 @@ and per-path locks live in ``tools/builtin/files/state.py::FileLedger``.
 
 import contextlib
 import contextvars
-import hashlib
 import logging
 import os
 from pathlib import Path
-import stat
 import threading
 import time
 from typing import Any
@@ -29,7 +27,7 @@ from agent.coding_context import project_facts_for
 from agent.verification_evidence import mark_workspace_edited
 from terminal_backends.hosted_scope import current_sandbox_key, hosted_scope
 from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
-from tools.builtin.files.state import _evict_oldest
+from tools.builtin.files.state import _evict_oldest, host_snapshot
 
 logger = logging.getLogger("tools.builtin.files.tool")
 
@@ -312,26 +310,8 @@ def _is_unchanged(resolved: str, cached: tuple | None, metadata: tuple | None) -
 
 
 def _file_version(resolved: str) -> tuple | None:
-    """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host."""
-    if not _on_host(resolved):
-        return None
-    try:
-        if not stat.S_ISREG(os.stat(resolved).st_mode):
-            return None
-        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-        with os.fdopen(fd, "rb") as stream:
-            before = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before.st_mode):
-                return None
-            digest = hashlib.file_digest(stream, "sha256").digest()
-            after = os.stat(resolved)
-        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        version = tuple(getattr(before, name) for name in fields)
-        if version == tuple(getattr(after, name) for name in fields):
-            return (*version, digest)
-        return None
-    except OSError:
-        return None
+    """Byte snapshot of a host file; ``snapshot[:-1]`` is its ``_file_metadata``."""
+    return host_snapshot(resolved) if _on_host(resolved) else None
 
 
 def _note_read_coverage(

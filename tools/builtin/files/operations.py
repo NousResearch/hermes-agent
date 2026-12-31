@@ -1228,7 +1228,7 @@ class ShellFileOperations(FileOperations):
         try:
             with open(full, "rb") as fh:
                 sample = fh.read(1000)
-                st = self._page_stat(fh, st, tail)
+                ctime_ns, st = st.st_ctime_ns, self._page_stat(fh, st, tail)  # path ctime: see host_snapshot
                 file_size = st.st_size
                 binary = self._native_binary_page(path, sample, offset, limit, file_size, tail)
                 if binary is not None:
@@ -1285,7 +1285,7 @@ class ShellFileOperations(FileOperations):
         if tail is not None and tail_start(result.total_lines, tail, 1) != offset:
             return ReadResult()  # Line count changed after locating the suffix; retry via the counted path.
         result._tail_offset = offset if tail is not None else None
-        result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest())
+        result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, ctime_ns, digest.digest())
         return result
 
     @staticmethod

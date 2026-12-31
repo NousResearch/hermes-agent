@@ -126,7 +126,7 @@ function ContentsRow({
     ? copy.agentTargetRemote(profile.label)
     : folder
       ? copy.agentTargetLocal(profile.label, `${displayProfilePath(folder)}/plugins/`)
-      : copy.agentTargetUnknown(profile.label)
+      : copy.installsOnly(profile.label)
 
   const lines = [
     components.agent && {

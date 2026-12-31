@@ -935,7 +935,6 @@ export const esOverrides = {
         profileLabel: 'Instalar para el perfil',
         agentTargetLocal: (profile, dir) => `Se instala en el backend ${profile} (${dir})`,
         agentTargetRemote: profile => `Se instala en el backend ${profile} conectado`,
-        agentTargetUnknown: profile => `Se instala en el backend ${profile}`,
         toolsConnected: n => (n === 1 ? '1 herramienta conectada' : `${n} herramientas conectadas`),
         skillsReady: names => (names.length === 1 ? `skill ${names[0]} lista` : `${names.length} skills listas`),
         nextChat: 'más herramientas disponibles en tu próximo chat',

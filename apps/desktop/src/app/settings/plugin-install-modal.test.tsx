@@ -125,13 +125,16 @@ describe('A reviewed catalog pick', () => {
   })
 
   it.each([
-    ['the profiles have not loaded', [], 'default'],
-    ['the profile is not in the list', null, 'gone']
-  ])('names the profile without a folder when %s', async (_case, profiles, active) => {
-    if (profiles) {
-      $profiles.set(profiles)
-    }
-
+    ['the profiles have not loaded', () => $profiles.set([]), 'default', 'Hermes'],
+    ['the profile is not in the list', () => undefined, 'gone', 'gone'],
+    [
+      'the backend reports none',
+      () => $profiles.set($profiles.get().map(profile => ({ ...profile, path: '' }))),
+      'research',
+      'Research Bot'
+    ]
+  ])('names the agent without a folder when %s', async (_case, arrange, active, name) => {
+    arrange()
     $activeGatewayProfile.set(active)
     renderFlow()
     act(() => openPluginInstallRequest(BLENDER))
@@ -139,9 +142,8 @@ describe('A reviewed catalog pick', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Blender' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Advanced' }))
 
-    const line = await within(dialog).findByText(/^Installs into the .+ backend$/)
-    expect(line.textContent).toMatch(active === 'gone' ? /gone/i : /default|hermes/i)
-    expect(dialog.textContent).not.toContain('plugins/')
+    expect(await within(dialog).findByText(`Installs for ${name}.`)).toBeTruthy()
+    expect(dialog.textContent).not.toMatch(/backend|plugins\//)
   })
 
   it('shows only name, one line and Verified until Advanced reveals source, version and profile', async () => {

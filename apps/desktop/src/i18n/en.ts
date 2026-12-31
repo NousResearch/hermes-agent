@@ -914,7 +914,6 @@ export const en: Translations = {
         profileLabel: 'Install for profile',
         agentTargetLocal: (profile, dir) => `Installs into the ${profile} backend (${dir})`,
         agentTargetRemote: profile => `Installs into the connected ${profile} backend`,
-        agentTargetUnknown: profile => `Installs into the ${profile} backend`,
         toolsConnected: n => (n === 1 ? '1 tool connected' : `${n} tools connected`),
         skillsReady: names => (names.length === 1 ? `skill ${names[0]} ready` : `${names.length} skills ready`),
         nextChat: 'more tools available in your next chat',

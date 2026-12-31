@@ -648,11 +648,11 @@ def _cloud_stale_timeout(base: float, api_kwargs: dict) -> float:
     known reasoning models. ``model`` (OpenAI/Anthropic) wins over ``modelId`` (Bedrock);
     Bedrock's dotted, region-prefixed profile id can't match the floor's slug regex
     directly, so it is normalized as a fallback."""
-    from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor
+    from agent.reasoning_timeouts import get_bedrock_reasoning_stale_floor, get_reasoning_stale_timeout_floor
     timeout = _scale_stale_timeout_for_context(base, estimate_request_context_tokens(api_kwargs))
     floor = get_reasoning_stale_timeout_floor(api_kwargs.get("model") or api_kwargs.get("modelId") or "")
     if floor is None and api_kwargs.get("modelId"):
-        floor = _bedrock_reasoning_stale_floor(api_kwargs["modelId"])
+        floor = get_bedrock_reasoning_stale_floor(api_kwargs["modelId"])
     return timeout if floor is None else max(timeout, floor)
 
 
@@ -685,34 +685,6 @@ def _cloud_stale_timeout_for(agent, api_kwargs: dict) -> float:
     base, explicit_env = _stream_env_stale_base(agent.provider)
     timeout = _cloud_stale_timeout(base, api_kwargs)
     return timeout if explicit_env else cap_to_run_budget(agent, timeout)
-
-
-def _bedrock_reasoning_stale_floor(model_id: object) -> float | None:
-    """Map a Bedrock inference-profile id to its reasoning stale-timeout floor.
-
-    ``us.anthropic.claude-opus-4-6-v1:0`` -> strip the region prefix, then try the
-    segment after the provider namespace (``claude-opus-4-6-v1:0``) and the id with
-    the provider dot dashed (``deepseek-r1-v1:0``). The floor table mixes dashed
-    and dotted versions while Bedrock always dashes, so each candidate is also
-    tried with digit-dash-digit <-> digit-dot-digit swapped (version separators
-    only). First non-None wins; None for unknown models.
-    """
-    from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor
-    if not model_id or not isinstance(model_id, str):
-        return None
-    name = model_id.strip().lower()
-    for prefix in ("global.", "us.", "eu.", "apac.", "ap.", "au.", "jp.", "ca.", "sa.", "me.", "af."):
-        if name.startswith(prefix):
-            name = name[len(prefix):]
-            break
-    base_candidates = [name]
-    if "." in name:
-        base_candidates.append(name.rsplit(".", 1)[1])   # claude-opus-4-6-v1:0
-        base_candidates.append(name.replace(".", "-", 1))  # deepseek-r1-v1:0
-    candidates = dict.fromkeys(
-        form for cand in base_candidates
-        for form in (cand, re.sub(r"(?<=\d)-(?=\d)", ".", cand), re.sub(r"(?<=\d)\.(?=\d)", "-", cand)))
-    return next((f for f in map(get_reasoning_stale_timeout_floor, candidates) if f is not None), None)
 
 
 def _bedrock_converse_call(api_kwargs: dict, *, stream: bool, on_stream_denied=None, stale: float | None = None):

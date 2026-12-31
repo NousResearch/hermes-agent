@@ -60,3 +60,13 @@ def test_blocking_and_unblocking_retries_a_deferred_card_now(board):
     kb.block_task(board, tid, reason="retry")
     kb.unblock_task(board, tid)
     assert kbd.check_respawn_guard(board, tid) is None
+
+
+def test_a_deferred_card_whose_worker_already_opened_a_pr_gets_no_second_worker(board, monkeypatch):
+    tid = kb.create_task(board, title="long job", assignee="a")
+    kb.add_comment(board, tid, "a", "Opened https://github.com/example/repo/pull/7")
+    _worker_run(board, tid, 71000, "")
+    ended = time.time()
+    monkeypatch.setattr(kb.time, "time", lambda: ended + 301)
+    after = kbd.dispatch_once(board, dry_run=True)
+    assert dict(after.respawn_guarded).get(tid) == "active_pr" and not after.spawned

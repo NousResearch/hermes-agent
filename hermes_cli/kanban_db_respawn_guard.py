@@ -578,9 +578,10 @@ def check_respawn_guard(
         # Hold elapsed returns None here (not a fall-through): the stamped quota text would
         # otherwise re-trap the task in ``blocker_auth``.
         return rate_limit_hold(conn, task_id, latest_run, now, rl_cooldown, board=board)
-    if latest_run is not None and latest_run["outcome"] == "compression_deferred":
-        # Returns here like the quota wall: the worker's last words must not reach ``blocker_auth``.
-        return compression_hold(conn, task_id, latest_run, now, rl_cooldown) if rl_cooldown > 0 else None
+    if latest_run is not None and latest_run["outcome"] == "compression_deferred" and rl_cooldown > 0:
+        # Hold elapsed falls through: a PR this worker opened before it stopped still guards the card.
+        if (held := compression_hold(conn, task_id, latest_run, now, rl_cooldown)) is not None:
+            return held
 
     # 2. Quota / auth blocker: retrying immediately will not help.  The text
     #    judged is normally the LATEST ended run's own ``error`` (fallbacks in
@@ -598,7 +599,8 @@ def check_respawn_guard(
     #    as ``claude auth status`` (#117097).
     err = _blocker_evidence(row["last_failure_error"], latest_run)
     latest_outcome = latest_run["outcome"] if latest_run is not None else None
-    if err and latest_outcome != "crashed" and not infrastructure and _RESPAWN_BLOCKER_RE.search(err):
+    # A deferred run's text is the worker's last words too, never a diagnosis.
+    if err and latest_outcome not in ("crashed", "compression_deferred") and not infrastructure and _RESPAWN_BLOCKER_RE.search(err):
         return "blocker_auth"
 
     # Review-lane spawns stop here: a recent completed run and a fresh PR URL

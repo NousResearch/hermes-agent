@@ -6645,7 +6645,9 @@ def _recover_aux_response_message(response: Any) -> Optional[Any]:
 
 def _extract_aux_response_text(response: Any) -> str:
     """Text from Responses-style ``output_text`` or ``output[].content[].text``."""
-    output_text = _field(response, "output_text")
+    from agent.codex_responses_adapter import _safe_response_output_text
+
+    output_text = response.get("output_text") if isinstance(response, dict) else _safe_response_output_text(response)
     if isinstance(output_text, str) and output_text.strip():
         return output_text.strip()
     output = _field(response, "output")

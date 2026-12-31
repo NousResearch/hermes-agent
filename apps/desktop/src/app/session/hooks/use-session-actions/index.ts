@@ -1006,7 +1006,7 @@ export function useSessionActions({
             : requestGateway('session.close', { session_id: created.session_id })
 
           await closeCreated.catch(() => undefined)
-          return void notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
+          return void notify({ askHermes: false, kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
         }
 
         markSessionCreatedThisRun(stored)
@@ -1057,7 +1057,7 @@ export function useSessionActions({
 
         return { runtimeId: created.session_id, storedSessionId: stored }
       } catch (error) {
-        notifyError(error, copy.createSessionFailed)
+        notifyError(error, copy.createSessionFailed, { askHermes: false })
       }
     },
     [copy, requestGateway, updateSessionState]

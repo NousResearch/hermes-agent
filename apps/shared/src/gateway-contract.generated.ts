@@ -492,9 +492,10 @@ export interface ConfigGetParams {
   cwd?: string | null
   session_id?: string | null
 }
-/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). */
+/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when a write here would be refused (an administrator pin, or a package-managed install). */
 export interface ConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -6295,6 +6296,7 @@ export interface SessionReplaySnapshot {
 }
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -8535,6 +8537,8 @@ export interface BackendGatewayEventMap {
   'platforms.changed': ChangeSignalPayload
   /** A plugin posted a card into the session (a note, no model turn). */
   'plugin.card': PluginCardPayload
+  /** An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy. */
+  'plugins.changed': ChangeSignalPayload
   /** Close the preview pane or one tab. */
   'preview.close': PreviewClosePayload
   /** Open a URL / file in the desktop preview pane. */
@@ -8668,6 +8672,7 @@ export const GATEWAY_EVENT_TYPES = [
   'pet.hatch.progress',
   'platforms.changed',
   'plugin.card',
+  'plugins.changed',
   'preview.close',
   'preview.open',
   'preview.restart.complete',

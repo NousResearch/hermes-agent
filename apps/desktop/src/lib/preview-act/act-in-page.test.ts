@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { actEngineSource, actInPage, type PreviewActHolder } from './act-in-page'
+import { readPageText } from './page-text'
 
 /** jsdom lays nothing out, so every rect is 0×0 and the engine's visibility
  *  check would reject the whole page. Give elements a plausible box, honouring
@@ -115,6 +116,28 @@ describe('secret-shaped fields', () => {
     const injected = new Function('return ' + actEngineSource())() as typeof actInPage
 
     expect(leaks(injected(document, {}, { kind: 'elements' }))).toBe(false)
+  })
+
+  it('takes the guest preload at its word that a plain text field was a password box', () => {
+    page('<label for="p" id="echo">Made-Up-Secret-9</label><input id="p" /><input id="q" aria-label="Help on password" />')
+    const [box, search] = ['p', 'q'].map(id => document.getElementById(id) as HTMLInputElement)
+    box.value = 'Made-Up-Secret-9'
+    search.value = 'reset it'
+    const answer = (event: Event) => event.target === box && event.preventDefault()
+    window.addEventListener('hermes-was-password', answer, true)
+
+    try {
+      for (const look of [actInPage, new Function('return ' + actEngineSource())() as typeof actInPage]) {
+        const result = look(document, {}, { kind: 'elements' })
+
+        expect(leaks(result)).toBe(false)
+        expect(result.elements!.slice(-2).map(e => e.value)).toEqual(['filled', 'reset it'])
+      }
+
+      expect(leaks(readPageText(document))).toBe(false)
+    } finally {
+      window.removeEventListener('hermes-was-password', answer, true)
+    }
   })
 
   it('lists data-secret native controls without their contents', () => {
@@ -1018,6 +1041,32 @@ describe('locate aims at the part of the target that is on screen', () => {
     document.elementFromPoint = () => word
 
     expect(locate().blocked).toBe('is covered by div "Cookie notice" (selector to click it: #word)')
+  })
+
+  it('lists and keeps a control with something over its middle, and clicks it by its ref', () => {
+    const holder = page(
+      '<div><button id="pay" style="width: 300px">Pay</button><span id="chip">New</span></div><button>Other</button>'
+    )
+
+    const [pay, chip] = ['pay', 'chip'].map(id => document.getElementById(id)!)
+    const other = document.querySelectorAll('button')[1]
+    const clicked = vi.fn()
+    pay.addEventListener('click', clicked)
+    other.style.left = '400px'
+    document.elementFromPoint = x => (x >= 400 ? other : pay)
+    const { ref } = inventory(holder).elements![0]
+
+    document.elementFromPoint = x => (x >= 400 ? other : x > 100 && x < 200 ? chip : pay)
+
+    expect(inventory(holder).delta).toEqual({ same: 2 })
+    expect(inventory({}).elements!.map(e => e.label)).toEqual(['Pay', 'Other'])
+    expect(actInPage(document, holder, { kind: 'locate', ref }).point!.x).toBeLessThanOrEqual(100)
+    expect(actInPage(document, holder, { kind: 'click', ref }).success).toBe(true)
+    expect(clicked).toHaveBeenCalledOnce()
+
+    document.elementFromPoint = x => (x >= 400 ? other : chip)
+
+    expect(inventory(holder).delta).toEqual({ removed: [ref], same: 1 })
   })
 
   it.each([

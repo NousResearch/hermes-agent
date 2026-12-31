@@ -1436,9 +1436,39 @@ def _summarize_tool_result_unguarded(
     line_count = output_text.count("\n") + 1 if output_text.strip() else 0
     summarizer = _TOOL_RESULT_SUMMARIZERS.get(tool_name)
     if summarizer is not None:
-        return summarizer(tool_name, args, content, content_len, line_count)
-    first_arg = stub_arguments(args)
-    return f"[{tool_name}]{first_arg} ({content_len:,} chars result)" + _result_failure_suffix(content)
+        summary = summarizer(tool_name, args, content, content_len, line_count)
+    else:
+        first_arg = stub_arguments(args)
+        summary = f"[{tool_name}]{first_arg} ({content_len:,} chars result)" + _result_failure_suffix(content)
+    return with_persisted_output_path(summary, content)
+
+
+def with_persisted_output_path(summary: str, content: str) -> str:
+    """Shared summary boundary: keep the spillover pointer ``tools.results`` wrote into the result.
+
+    Every per-tool renderer and the generic fallback pass through here, so a result spilled to disk
+    keeps its ``Full output saved to: PATH`` reference after summarising. Idempotent: a summary that
+    already names the path is returned unchanged, so repeated pruning never duplicates the line. The
+    combined stub stays under ``_PRUNE_MIN_CHARS`` (the bound the terminal stub's docstring promises,
+    so a later pass never takes the stub for a result to summarise again): when the renderer's line
+    plus the path line would exceed the bound, the summary tail is shaved to fit the full path in.
+    """
+    from tools.results import _PERSISTED_PATH_RE, extract_persisted_path
+
+    path = extract_persisted_path(content) if isinstance(content, str) else None
+    if path is None and isinstance(content, str):
+        # Re-summarising an already-summarised stub: the block is gone but the stub may still
+        # carry the line; the same parser (minus its <persisted-output> gate) recovers the path.
+        match = _PERSISTED_PATH_RE.search(content)
+        path = match.group(1).strip() if match else None
+    if not path or path in summary:
+        return summary
+    line = f"Full output saved to: {path}"
+    limit = _PRUNE_MIN_CHARS - 1
+    if len(summary) + 1 + len(line) <= limit:
+        return f"{summary}\n{line}"
+    room = limit - 1 - len(line)
+    return f"{summary[:room].rstrip()}\n{line}" if room >= 20 else summary
 
 
 # ------------------------------------------------------------------------------------------------

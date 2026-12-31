@@ -149,17 +149,25 @@ it('keeps the flat list in classic', async () => {
   expect(screen.queryByRole('button', { name: /earlier/ })).toBeNull()
 })
 
-/** jsdom has no layout: every result row is 100px tall, in a 300px box that starts at y=0. */
-function layOutRows() {
+/** jsdom has no layout: every card is 100px tall and so is a folded row, unless told otherwise, in a 300px box
+ *  that starts at y=0. */
+function layOutRows(foldedHeight = 100) {
   let top = 0
+  const height = (holder: Element) => (holder.tagName === 'LI' ? foldedHeight : 100)
   const fakes: PropertyDescriptorMap = {
     clientHeight: { get: () => 300 },
     getBoundingClientRect: {
       value(this: Element) {
         const holder = this.closest('[data-inbox-key]')
-        const index = holder ? [...holder.ownerDocument.querySelectorAll('[data-inbox-key]')].indexOf(holder) : -1
 
-        return index === -1 ? new DOMRect(0, 0, 0, 300) : new DOMRect(0, index * 100 - top, 0, 100)
+        if (!holder) {
+          return new DOMRect(0, 0, 0, 300)
+        }
+
+        const all = [...holder.ownerDocument.querySelectorAll('[data-inbox-key]')]
+        const above = all.slice(0, all.indexOf(holder)).reduce((sum, row) => sum + height(row), 0)
+
+        return new DOMRect(0, above - top, 0, height(holder))
       }
     },
     scrollHeight: { get: () => 10_000 },
@@ -253,6 +261,26 @@ it("keeps a menu on the result it was opened for when a newer one takes the rout
   fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as read' }))
   const reads = vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')
   expect(reads.map(call => call[3])).toEqual([{ read: true, session_id: 'menu-5' }])
+})
+
+it('keeps the rows on screen in place when their own card gets a newer result and shrinks into the fold', async () => {
+  const page = layOutRows(40)
+
+  try {
+    const items = hourly('shrinks', 10)
+    serve(items)
+    await renderInbox()
+    fireEvent.click(fold('shrinks'))
+    // The card at 1000 is still partly on screen, above its older results.
+    page.scrollTo(30)
+    const row = () => screen.getByRole('button', { name: /shrinks at 998/ }).getBoundingClientRect().top
+    const before = row()
+    serve([result('shrinks', 2000), ...items])
+    await act(() => refreshInbox())
+    expect(row()).toBe(before)
+  } finally {
+    page.restore()
+  }
 })
 
 it('comes back to the same place after the routines on screen delivered', async () => {

@@ -27,7 +27,7 @@ function readPlace(scroller: HTMLElement): Place {
 
   return {
     // Without the elements, which are about to leave the page.
-    anchors: readAnchors(scroller).map(({ key, top }) => ({ key, top })),
+    anchors: readAnchors(scroller).map(({ key, top, weight }) => ({ key, top, weight })),
     focused: focused?.dataset.inboxKey,
     keys: rows.map(row => row.dataset.inboxKey!)
   }

@@ -856,7 +856,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         for index, entry in enumerate(questions):
             question = f"{entry['question']}{hint}"
             raw, answered = self._ask_clarify_question(
-                question, entry["choices"], bool(entry["multi_select"]), rearm=index == last)
+                question, entry["choices"], bool(entry["multi_select"]),
+                rearm=index == last, allow_other=bool(entry.get("allow_other", True)))
             if raw == CANCELLED:
                 reply["outcome"] = "cancelled"
                 break
@@ -870,7 +871,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             answers[entry["qid"]] = None if raw == SKIPPED else raw
         return reply
 
-    def _ask_clarify_question(self, question, choices, multi_select, rearm: bool = True) -> tuple[str, bool]:
+    def _ask_clarify_question(
+        self, question, choices, multi_select, rearm: bool = True, allow_other: bool = True,
+    ) -> tuple[str, bool]:
         """One card: register, send, wait, then retire it (no answer) or re-arm (answer).
         Returns ``(response, answered)``; the caller decides what "no answer" means."""
         from gateway.run_turn_runner_clarify_delivery import (
@@ -905,7 +908,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 return clarify_mod.CANCELLED, False
             entry = clarify_mod.register(
                 clarify_id=clarify_id, session_key=session_key, question=question, choices=choices,
-                multi_select=bool(multi_select),
+                multi_select=bool(multi_select), allow_other=bool(allow_other),
             )
         # Unlike approval, clarify passes reopen=True so the continuation re-opens a native stream
         # below the question; if the re-seed fails the consumer degrades to send() automatically.

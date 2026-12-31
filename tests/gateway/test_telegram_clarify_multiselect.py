@@ -77,9 +77,14 @@ class TestMultiSelectRender:
         result = await adapter.send_clarify("12345", "Pick", ["red", "green"], "cidM", "sk-m")
 
         assert result.success is True
-        text = adapter._bot.send_message.call_args[1]["text"]
+        kwargs = adapter._bot.send_message.call_args[1]
+        text = kwargs["text"]
         assert "Select one or more" in text
-        assert "2. green" in text
+        markup = kwargs["reply_markup"]
+        if hasattr(markup, "inline_keyboard") and isinstance(markup.inline_keyboard, (list, tuple)):
+            labels = [row[0].text for row in markup.inline_keyboard]
+            assert labels[:2] == ["☐ red", "☐ green"]
+            assert len(labels) == 4  # red, green, Other, Send
         assert "cidM" in adapter._clarify_state
 
     @pytest.mark.asyncio

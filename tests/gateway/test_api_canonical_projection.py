@@ -376,7 +376,7 @@ async def test_canonical_sse_projects_the_turn_reasoning(api, owner, path, body,
         holder = SimpleNamespace(
             _ctx=SimpleNamespace(
                 progress_callback=None, native_tool_start_callback=None, voice_ack_callback=None,
-                _voice_ack_guild=[None], voice_turn=False, _native_slack_task_cards=False,
+                _voice_ack_guild=[None], voice_turn=False, _interrupt_depth=0, _native_slack_task_cards=False,
                 native_tool_complete_callback=None, _step_callback_sync=None,
                 _hooks_ref=SimpleNamespace(loaded_hooks=[]), _status_callback_sync=None, _event_callback_sync=None,
                 _status_adapter=None, session_key='', user_config={}, source=event.source,

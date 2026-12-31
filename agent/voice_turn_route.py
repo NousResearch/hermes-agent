@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.quoted_memory_block import relabel_imitated_memory_block
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS
+from agent.turn_observer_lifecycle import note_live_voice_words
 from agent.turn_surface_tools import request_tools
 from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY
 
@@ -194,9 +195,10 @@ def flag_spoken_redirect(agent: Any, row: dict[str, Any]) -> dict[str, Any]:
 
 def note_leftover_aside(agent: Any, leftover: str, modes: Any) -> None:
     """The turn ended before taking these steers; they come back joined as the next turn
-    (``turn_finalizer._settle_leftover_steer``). That turn is a voice aside only when every part was said."""
-    mode = spoken_mode(modes)
-    agent._voice_aside_followup = (leftover.strip(), mode) if mode else None
+    (``turn_finalizer._settle_leftover_steer``). That turn is a voice aside only when every part was said;
+    one part from a live voice is enough for plugins to read it as ``voice-live``."""
+    mode, live = spoken_mode(modes), "live" in modes
+    agent._voice_aside_followup = (leftover.strip(), mode, live) if mode or live else None
 
 
 def take_voice_aside(agent: Any, text: Any) -> Optional[str]:
@@ -204,10 +206,14 @@ def take_voice_aside(agent: Any, text: Any) -> Optional[str]:
     leftover hand-back when *text* is it. Both are consumed: they are for the very next turn only."""
     explicit = vars(agent).pop("_voice_aside_pending", None)
     followup = vars(agent).pop("_voice_aside_followup", None)
+    words, mode, live = followup or (None, None, False)
     if explicit in VOICE_ASIDE_MODES:
-        return explicit
-    words, mode = followup or (None, None)
-    return mode if words and isinstance(text, str) and text.strip() == words else None
+        mode, live = explicit, explicit == "live"
+    elif not (words and isinstance(text, str) and text.strip() == words):
+        return None
+    if live:
+        note_live_voice_words(agent)
+    return mode
 
 
 def voice_turn_note(agent: Any) -> str:

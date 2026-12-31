@@ -382,3 +382,34 @@ def test_an_accepted_pick_is_what_the_next_message_runs_on_whenever_the_agent_is
     for text in ("PRIVATE one", "PRIVATE two"):
         assert app.turn(sid, text)["text"] == "answered by local"
     assert "PRIVATE" not in servers.custom_text()
+
+
+_SENT_WHILE_SETTLING = """
+import time
+from tui_gateway import server
+settle, calls = server._settle_unstarted_turn, []
+
+def settle_after_the_next_message(sid, session, *args, **kw):
+    calls.append(sid)
+    end = time.monotonic() + 60
+    while len(calls) == 1 and not session.get("queued_prompt") and time.monotonic() < end:
+        time.sleep(0.01)
+    return settle(sid, session, *args, **kw)
+
+server._settle_unstarted_turn = settle_after_the_next_message
+from tui_gateway.entry import main
+main()
+"""
+
+
+@pytest.mark.platforms("linux")
+def test_a_message_sent_as_the_refusal_of_the_last_one_appears_is_refused_too(rig):
+    """It was queued behind the turn that was still ending, and stayed there without an answer."""
+    servers, start = rig
+    servers.config("llamacpp")
+    app = start("-c", _SENT_WHILE_SETTLING)
+    sid = app.call("session.create", cols=80)["result"]["session_id"]
+    for text in ("PRIVATE one", "PRIVATE two"):
+        refused = app.turn(sid, text)
+        assert refused["status"] == "error" and "local model server" in refused["text"], refused
+    assert "PRIVATE" not in servers.custom_text()

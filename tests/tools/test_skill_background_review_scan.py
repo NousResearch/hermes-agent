@@ -1,8 +1,10 @@
-"""Background-review skill writes are content-scanned even with skills.guard_agent_created off."""
+"""Background-review skill writes are content-scanned even with skills.guard_agent_created off; any
+scanned write (including a guarded foreground one) is judged on the findings it introduces."""
 import errno
 import json
 import os
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -301,6 +303,78 @@ def test_background_patch_adding_a_finding_to_flagged_skill_is_rolled_back(skill
     assert skill_md.read_bytes() == before
 
 
+def _guard_foreground(monkeypatch, write_approval=False):
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+        "skills": {"guard_agent_created": True, "write_approval": write_approval}})
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["direct", "approved"])
+@pytest.mark.parametrize("new_string, allowed", [
+    ("Check the inputs first.\n\nDo the thing.", True), (NEW_FINDING, False)], ids=["benign", "new_finding"])
+def test_guarded_foreground_patch_is_judged_on_introduced_findings(skills, monkeypatch, new_string, allowed, staged):
+    """With guard_agent_created on, a foreground patch to a skill that already carries a finding is
+    blocked only by findings it adds, whether it is written at once or staged and approved."""
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+    with _origin("foreground"):
+        skill_md = _seed_flagged(skills)
+        before = skill_md.read_bytes()
+        _guard_foreground(monkeypatch, write_approval=staged)
+        result = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Do the thing.",
+                            "new_string": new_string})
+        if staged:
+            assert result["staged"] is True and skill_md.read_bytes() == before, result
+            message = handle_pending_subcommand("skills", ["approve", result["pending_id"]])
+            assert message.startswith("Approved 1") is allowed, message
+        else:
+            assert result["success"] is allowed, result
+            message = result.get("error", "")
+    assert ("Security scan" in message) is not allowed
+    if allowed:
+        assert "Check the inputs first." in skill_md.read_text(encoding="utf-8")
+    else:
+        assert skill_md.read_bytes() == before
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("origin", ["foreground", BACKGROUND_REVIEW])
+def test_write_through_an_escaping_symlink_is_rolled_back(skills, monkeypatch, tmp_path, origin):
+    """The escape was there before the write, but the write changes the outside file through it."""
+    if origin == "foreground":  # background review is scanned with the setting off
+        _guard_foreground(monkeypatch)
+    with _origin(origin):
+        _seed(skills)
+        outside = tmp_path / "outside.md"
+        outside.write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+        skill_md = skills / "bg-skill" / "SKILL.md"
+        skill_md.unlink()
+        skill_md.symlink_to(outside)
+        mark_background_review_skill_read(skill_md)
+        result = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Do the thing.",
+                            "new_string": "Check the inputs first.\n\nDo the thing."})
+    assert result["success"] is False and "Security scan" in result["error"], result
+    assert outside.read_text(encoding="utf-8") == VALID_SKILL_CONTENT
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("origin", ["foreground", BACKGROUND_REVIEW])
+def test_write_through_an_in_skill_symlink_judges_the_resolved_file(skills, monkeypatch, origin):
+    if origin == "foreground":  # background review is scanned with the setting off
+        _guard_foreground(monkeypatch)
+    with _origin(origin):
+        _seed(skills)
+        dat = skills / "bg-skill" / "assets" / "notes.dat"
+        dat.parent.mkdir()
+        dat.write_text("Do the thing.\n", encoding="utf-8")
+        link = skills / "bg-skill" / "references" / "notes.md"
+        link.symlink_to(Path("..") / "assets" / "notes.dat")
+        mark_background_review_skill_read(link)
+        result = _dispatch({"action": "patch", "name": "bg-skill", "file_path": "references/notes.md",
+                            "old_string": "Do the thing.", "new_string": "Do it twice."})
+    assert result["success"] is False and "assets/notes.dat" in result["error"], result
+    assert dat.read_text(encoding="utf-8") == "Do the thing.\n"
+
+
 def test_origin_lookup_failure_gets_background_review_scan(skills, monkeypatch):
     def boom():
         raise RuntimeError("provenance unavailable")
@@ -412,27 +486,56 @@ def test_background_write_through_a_symlinked_alias_scans_the_alias(skills):
     assert "scripts/run.sh" in result["error"] and ref.read_bytes() == before
 
 
-def _seed_hardlinked_sibling(skills):
-    """references/workflow.md hardlinked at scripts/run.sh: the .sh name gets the padded-code rule."""
+def _seed_hardlinked_sibling(skills, name="scripts/run.sh"):
+    """references/workflow.md hardlinked at *name*: a .sh name gets the padded-code rule, a .dat name is
+    a binary finding whatever it holds."""
     _seed(skills)
     ref = skills / "bg-skill" / "references" / "workflow.md"
-    sibling = skills / "bg-skill" / "scripts" / "run.sh"
+    sibling = skills / "bg-skill" / name
     sibling.parent.mkdir()
     os.link(ref, sibling)
     return ref, sibling
 
 
-def test_hardlinked_sibling_written_through_by_copy_fallback_is_scanned(skills, monkeypatch):
-    """On a bind mount the rename fails with EBUSY and atomic_replace copies through the existing inode,
-    so the hardlinked sibling takes the new bytes too; it must be in scope and the write rolled back."""
+def _write_in_place(monkeypatch, ref):
+    """A bind mount fails the rename with EBUSY, so atomic_replace copies through the existing inode."""
     import utils.files
-    ref, sibling = _seed_hardlinked_sibling(skills)
     real_replace = os.replace
     def busy_replace(src, dst):
         if os.path.realpath(dst) == str(ref.resolve()):
             raise OSError(errno.EBUSY, "Device or resource busy")
         return real_replace(src, dst)
     monkeypatch.setattr(utils.files.os, "replace", busy_replace)
+
+
+@pytest.mark.parametrize("origin", ["foreground", BACKGROUND_REVIEW])
+@pytest.mark.parametrize("in_place", [True, False], ids=["copy_fallback", "rename"])
+def test_hardlinked_sibling_structural_finding_counts_only_when_the_write_reached_it(
+        skills, monkeypatch, origin, in_place):
+    """The sibling's binary finding predates the write and reads the same after it. It counts when the
+    sibling took the new bytes, not when the rename left it on the old inode."""
+    ref, sibling = _seed_hardlinked_sibling(skills, "assets/notes.dat")
+    before = ref.read_bytes()
+    if origin == "foreground":  # background review is scanned with the setting off
+        _guard_foreground(monkeypatch)
+    if in_place:
+        _write_in_place(monkeypatch, ref)
+    with _origin(origin):
+        mark_background_review_skill_read(ref)
+        result = _dispatch({"action": "write_file", "name": "bg-skill", "file_path": "references/workflow.md",
+                            "file_content": "Do the other thing.\n"})
+    assert result["success"] is not in_place, result
+    assert sibling.read_bytes() == before
+    if in_place:
+        assert "assets/notes.dat" in result["error"] and ref.read_bytes() == before
+    else:
+        assert ref.read_text(encoding="utf-8") == "Do the other thing.\n"
+
+
+def test_hardlinked_sibling_written_through_by_copy_fallback_is_scanned(skills, monkeypatch):
+    """The sibling takes the new bytes too; it must be in scope and the write rolled back."""
+    ref, sibling = _seed_hardlinked_sibling(skills)
+    _write_in_place(monkeypatch, ref)
     with _origin(BACKGROUND_REVIEW):
         before = ref.read_bytes()
         mark_background_review_skill_read(ref)

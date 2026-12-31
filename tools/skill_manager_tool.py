@@ -75,16 +75,16 @@ def _scan_required() -> bool:
 
 
 def _security_scan_skill(skill_dir: Path, baseline: Optional[Counter] = None,
-                         files: Optional[list[Path]] = None) -> Optional[str]:
+                         files: Optional[list[Path]] = None, target: Optional[Path] = None) -> Optional[str]:
     """Post-write scan; error string if blocked, else None. An "ask" verdict
     (dangerous findings) is surfaced as an error so the agent can retry without them.
-    With a *baseline* (taken over *files*), only findings absent from it count."""
+    With a *baseline* (taken over *files*), only findings the write to *target* introduced count."""
     if not _scan_required():
         return None
     try:
         result = scan_skill(skill_dir, source="agent-created", files=files)
-        if baseline is not None and files is not None:
-            result = _introduced_findings(skill_dir, result, baseline, files)
+        if baseline is not None and target is not None:
+            result = _introduced_findings(skill_dir, result, baseline, files, target)
         allowed, reason = should_allow_install(result)
         if allowed is None:
             logger.warning("Agent-created skill blocked (dangerous findings): %s", reason)
@@ -476,7 +476,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
         original = target.read_text(encoding="utf-8-sig")
     if target == skill_dir / "SKILL.md" and (err := _description_budget_error(content, before=original)):
         return _err(err)
-    scope, baseline, scan_error = _scan_baseline(skill_dir, target)
+    scope, baseline, scan_error = _scan_baseline(skill_dir, target) if _scan_required() else (None, None, None)
     if scan_error:
         return _err(scan_error)
     from hermes_constants import mkdir_under_hermes_home
@@ -488,7 +488,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
             atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
     except provenance.CatalogError as exc:
         return _err(str(exc))
-    scan_error = _security_scan_skill(skill_dir, baseline, scope)
+    scan_error = _security_scan_skill(skill_dir, baseline, scope, target)
     if not scan_error:
         background_review_wrote(target, seen)
         return None

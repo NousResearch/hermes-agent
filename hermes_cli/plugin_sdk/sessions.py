@@ -611,6 +611,10 @@ class _HostFacts:
         self._check()
         return self._ctx.sessions.kanban_task()
 
+    def terminal_is_local(self) -> bool | None:
+        self._check()
+        return self._ctx.session_terminal_is_local()
+
 
 def bind_session(
     ctx: "Registrar",

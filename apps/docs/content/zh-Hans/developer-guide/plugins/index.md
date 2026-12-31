@@ -909,7 +909,7 @@ def register(ctx):
 | `ctx.post_message(text)` / `await ctx.apost_message(text)` | 向调用方会话发送一条可编辑的实时消息 | [插件](../../user-guide/features/plugins.md) |
 | `ctx.post_card(card, *, session_key=None, origin=None)` / `await ctx.apost_card(...)` | 在不触发模型轮次的情况下向会话发送卡片（需要 `conversation.cards` 能力） | [插件](../../user-guide/features/plugins.md) |
 | `ctx.call_mcp(server, tool, arguments=None, timeout=30)` | 调用插件 `mcp_allowlist` 中所列 MCP 服务器上的工具 | [插件](../../user-guide/features/plugins.md) |
-| `ctx.session_cwd()` / `ctx.session_surface()` | 调用方会话的工作目录，以及其客户端或消息平台 | [插件](../../user-guide/features/plugins.md) |
+| `ctx.session_cwd()` / `ctx.session_surface()` / `ctx.session_terminal_is_local()` | 调用方会话的工作目录、客户端或消息平台，以及其有效终端后端是否位于 Hermes 主机本地 | [插件](../../user-guide/features/plugins.md) |
 | `ctx.register_tts_provider(provider)` | 添加 Python 文本转语音引擎 | [语音与 TTS](../../user-guide/features/tts.md) |
 | `ctx.register_transcription_provider(provider)` | 添加 Python 语音转文本引擎 | [语音与 TTS](../../user-guide/features/tts.md) |
 

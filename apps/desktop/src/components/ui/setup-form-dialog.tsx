@@ -30,6 +30,8 @@ interface SetupFormDialogProps {
   onOpenBrowser: () => void
   open: boolean
   pending: boolean
+  /** Why the last try did not work, while the setup can still go on. */
+  problem?: string
   server: string
   status: ConnectionTargetState
   url?: null | string
@@ -48,6 +50,7 @@ export function SetupFormDialog({
   onOpenBrowser,
   open,
   pending,
+  problem,
   server,
   status,
   url
@@ -62,6 +65,7 @@ export function SetupFormDialog({
   }, [fields, open])
 
   const missingRequired = fields.some(field => field.required && !draft[field.name]?.trim())
+  const error = problem || (status === 'failed' ? detail : '')
   const awaitingBrowser = status === 'initiated' && Boolean(url)
 
   return (
@@ -83,7 +87,7 @@ export function SetupFormDialog({
           onChange={(name, value) => setDraft(current => ({ ...current, [name]: value }))}
         />
 
-        {status === 'failed' && detail ? <FieldHint error>{detail}</FieldHint> : null}
+        {error ? <FieldHint error>{error}</FieldHint> : null}
 
         {awaitingBrowser ? (
           <div className="grid min-w-0 gap-2">

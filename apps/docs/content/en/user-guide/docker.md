@@ -253,7 +253,7 @@ When a reverse proxy such as Traefik or nginx runs in another container, set `da
 
 ## Moving a dashboard backend to the gateway [#moving-a-dashboard-backend-to-the-gateway]
 
-The dashboard (the `dashboard` slot with `HERMES_DASHBOARD=1`, or the `dashboard` service of the repo's Compose files) is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the dashboard's address instead, so every chat runs in the gateway. `hermes gateway migrate --backends --apply` does not do this in a container: the slot and the sidecar are declared by the image and the Compose file, which it does not edit, so it exits 6 (also with `--detach`, which starts nothing), changes nothing and says why; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. These are the steps for a container. Run `hermes gateway migrate --backends --dry-run` in the container first to see the backend it found and its address.
+The dashboard (the `dashboard` slot with `HERMES_DASHBOARD=1`, or the `dashboard` service of the repo's Compose files) is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the dashboard's address instead, so every chat runs in the gateway. `hermes gateway migrate --backends --apply` does not do this in a container: the slot and the sidecar are declared by the image and the Compose file, which it does not edit, so it exits 6, changes nothing and says why; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. These are the steps for a container. Run `hermes gateway migrate --backends` in the container first to see the backend it found and its address.
 
 The image ships the Webapp prebuilt, so there is nothing to build. Keep the sign-in variables the dashboard used (`HERMES_DASHBOARD_BASIC_AUTH_*`, `HERMES_DASHBOARD_OAUTH_CLIENT_ID`, `HERMES_DASHBOARD_OIDC_*`) or the `dashboard.*` settings in `config.yaml`: the Webapp signs in with the same providers, and a non-loopback `webapp.host` requires one. See [What clients notice after the move](features/web-dashboard.md#after-the-move).
 
@@ -306,7 +306,7 @@ docker exec hermes hermes config set webapp.public_url https://dashboard.example
 
    ```sh
    docker exec hermes hermes webapp --status
-   docker exec hermes hermes gateway migrate --backends --dry-run
+   docker exec hermes hermes gateway migrate --backends
    ```
 
    A gateway that has just started takes a few seconds to serve the address: if `webapp --status` prints "The gateway is not running", wait 5 seconds and run it again.
@@ -1086,6 +1086,24 @@ docker run -d \
 The first boot with a new `PUID` re-owns the files UID 10000 left in the data directory, once, and records that in `/opt/data/.hermes-uid-remap`; later boots with the same `PUID` skip the walk, so restarts stay fast on large volumes. If you copy files owned by UID 10000 into the directory from the host afterwards (a backup restore, say), delete that file and restart to re-own them.
 
 `docker exec hermes <cmd>` automatically drops to UID 10000 too — see [`docker exec` automatically drops to the `hermes` user](#docker-exec-automatically-drops-to-the-hermes-user) for details and the per-invocation opt-out.
+
+### Starting the container non-root (`--user`, Kubernetes `runAsNonRoot`)
+
+Root is the default start because it lets the boot hook remap the `hermes` user (`PUID`/`PGID`) and fix the owner of the data volume. The container also starts as **UID 10000**, the `hermes` user, and then runs the same boot steps (settings upgrade, dependency refresh, default plugins, skills sync) without root:
+
+```yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10000
+  runAsGroup: 10000
+  fsGroup: 10000
+```
+
+With Docker, run `chown -R 10000:10000 ./data` once (use a folder that holds only Hermes data), then `docker run --user 10000:10000 -v ./data:/opt/data …`.
+
+- The data volume must already be writable by UID 10000; nothing in the container can change its owner. Any other UID is refused at boot.
+- Bot Screen also needs a private runtime directory. The one in the image belongs to root on this start, so set `XDG_RUNTIME_DIR=/opt/data/run`; Hermes creates it.
+- Dropping all capabilities or setting `allowPrivilegeEscalation: false` stops the container before Hermes starts, unless `/run` is also a volume UID 10000 can write.
 
 ### Shared data directory keeps resetting to `0700`
 

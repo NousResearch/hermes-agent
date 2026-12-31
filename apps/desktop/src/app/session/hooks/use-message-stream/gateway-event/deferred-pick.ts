@@ -1,6 +1,7 @@
 import { translateNow } from '@/i18n'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
+import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { releaseQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -94,7 +95,8 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
     }
 
     invalidate()
-    notifyError(new Error(String(update.reason ?? 'refused')), translateNow('desktop.modelSwitchFailed'))
+    const error = Object.assign(new Error(String(update.reason ?? 'refused')), { data: update })
+    notifyModelSwitchError(error, translateNow('desktop.modelSwitchFailed'), { connectionId: event.connectionId, profile })
 
     return true
   }
@@ -109,6 +111,7 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
 
     void surfaceModelSwitchConfirm({
       confirmMessage: typeof update.confirm_message === 'string' ? update.confirm_message : undefined,
+      owner: { connectionId, profile },
       failureMessage: translateNow('desktop.modelSwitchFailed'),
       // A newer pick replaced this one while the dialog was open: confirming it would undo that pick.
       isStale: () => $currentModel.get() !== before.model || $currentProvider.get() !== before.provider,

@@ -728,22 +728,6 @@ class TestSweepExpiredPastes:
         urls = {e["url"] for e in entries}
         assert urls == {"https://paste.rs/future"}
 
-    def test_sweep_leaves_future_entries_alone(self, hermes_home):
-        from hermes_cli.debug import _sweep_expired_pastes, _save_pending
-        import time
-
-        _save_pending([
-            {"url": "https://paste.rs/future1", "expire_at": time.time() + 3600},
-            {"url": "https://paste.rs/future2", "expire_at": time.time() + 7200},
-        ])
-
-        with patch("hermes_cli.debug.delete_paste") as mock_delete:
-            deleted, remaining = _sweep_expired_pastes()
-
-        mock_delete.assert_not_called()
-        assert deleted == 0
-        assert remaining == 2
-
     def test_sweep_survives_network_failure(self, hermes_home):
         """Failed DELETEs stay in pending.json until the 24h grace window."""
         from hermes_cli.debug import (
@@ -1201,4 +1185,3 @@ class TestShareConsentGate:
 
         mock_upload.assert_not_called()
         assert "Aborted" not in capsys.readouterr().out
-

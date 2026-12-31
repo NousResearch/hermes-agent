@@ -277,6 +277,34 @@ export const SETTINGS_MANIFEST = {
         description: t.settings.appearance.edgeHoverRevealDesc
       })
     },
+    composerAutopredict: appearanceSetting(
+      'chat-display',
+      [
+        'autopredict',
+        'auto predict',
+        'autocomplete',
+        'auto complete',
+        'autosuggest',
+        'auto suggest',
+        'ghost',
+        'ghost text',
+        'predict',
+        'prediction',
+        'suggest',
+        'suggestion',
+        'suggestions',
+        'history',
+        'prompt history',
+        'composer',
+        'inline',
+        'typeahead',
+        'prompt',
+        'next message',
+        'tab',
+        'right arrow'
+      ],
+      'composerAutopredict'
+    ),
     composerPopout: appearanceSetting(
       'window-layout',
       ['composer', 'floating', 'drag', 'popout', 'pop out', 'dock', 'lock', 'peel', 'input'],
@@ -333,6 +361,12 @@ export const SETTINGS_MANIFEST = {
       ['thinking', 'reasoning', 'collapse', 'expand', 'chain of thought', 'by default'],
       'reasoningCollapsed',
       'collapseThinking'
+    ),
+    turnWorkFold: redesignedAppearanceSetting(
+      'chat-display',
+      ['fold', 'worked for', 'work log', 'tool rows', 'narration', 'transcript'],
+      'turnWorkFold',
+      'turnWorkFold'
     ),
     embeds: redesignedAppearanceSetting(
       'chat-display',
@@ -392,6 +426,15 @@ export const SETTINGS_MANIFEST = {
       keywords: ['devtools', 'developer tools', 'f12', 'inspector', 'debug'],
       available: () => NATIVE_CONTROL_OFFERED.disableF12($portalShell.get()),
       copy: t => ({ label: t.settings.config.disableF12Title, description: t.settings.config.disableF12Desc })
+    },
+    alwaysExternalLinks: {
+      subpage: 'desktop',
+      keywords: ['link', 'links', 'open', 'browser', 'default browser', 'system browser', 'in-app browser', 'web'],
+      available: () => NATIVE_CONTROL_OFFERED.alwaysExternalLinks($portalShell.get()),
+      copy: t => ({
+        label: t.settings.config.alwaysExternalLinksTitle,
+        description: t.settings.config.alwaysExternalLinksDesc
+      })
     },
     quickEntry: {
       subpage: 'desktop',

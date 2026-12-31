@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 
 // Bridges WSL/POSIX paths into forms the *Windows host* can open, for the case
@@ -24,9 +24,9 @@ const WSL_MOUNT_RE = /^\/mnt\/([a-z])(?:\/(.*))?$/i
 // directory is literally `c:` — neither is the `C:` drive.
 const SHELL_DRIVE_RE = /^\/(?:(?:cygdrive\/|mnt\/)?([a-z])|([a-z]):)(?:\/+|$)/i
 
-let cachedDistro: null | string = null
-let cachedUncBase: null | string = null
-let cachedWslAvailability: null | boolean = null
+let cachedDistro: Promise<string> | undefined
+let cachedUncBase: Promise<string> | undefined
+let cachedWslAvailability: Promise<boolean> | undefined
 let wslAvailabilityRecheckAt = 0
 
 // A registry read that timed out or failed to start is not an answer: ask again
@@ -74,39 +74,50 @@ export function hasRegisteredWslDistribution(output: string, root: { long: strin
  * (#128770). A missing key or an access error is a definite "no" for the run;
  * a timeout or a failed start counts as "no" until it is checked again.
  */
-function isWslAvailable(): boolean {
-  if (cachedWslAvailability !== null && (!wslAvailabilityRecheckAt || Date.now() < wslAvailabilityRecheckAt)) {
-    return cachedWslAvailability
+function isWslAvailable(): Promise<boolean> {
+  if (wslAvailabilityRecheckAt && Date.now() >= wslAvailabilityRecheckAt) {
+    cachedWslAvailability = undefined
+    wslAvailabilityRecheckAt = 0
   }
 
-  if (!IS_WINDOWS) {
-    cachedWslAvailability = true
+  // File previews, media and pickers can reach the cold bridge together.
+  return (cachedWslAvailability ??= probeWslAvailability())
+}
 
+function queryWindows(file: string, args: string[], timeout: number, env = process.env): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(file, args, { encoding: 'utf8', env, timeout, windowsHide: true }, (error, stdout) => {
+      if (error) {
+        reject(error)
+      } else {
+        resolve(stdout)
+      }
+    })
+    child.stdin?.end()
+  })
+}
+
+async function probeWslAvailability(): Promise<boolean> {
+  if (!IS_WINDOWS) {
     return true
   }
 
   let uncertain = false
-
-  cachedWslAvailability = LXSS_ROOTS.some(root => {
+  for (const root of LXSS_ROOTS) {
     try {
-      const output = execFileSync('reg.exe', ['query', root.short, '/s'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 1000,
-        windowsHide: true
-      })
-
-      return hasRegisteredWslDistribution(output, root)
+      const output = await queryWindows('reg.exe', ['query', root.short, '/s'], 1000)
+      if (hasRegisteredWslDistribution(output, root)) {
+        return true
+      }
     } catch (error) {
-      // reg.exe ran and exited non-zero (missing key, access denied) only when an exit status is present.
-      uncertain ||= !(error instanceof Error && 'status' in error && typeof error.status === 'number')
-
-      return false
+      uncertain ||= !(error instanceof Error && 'code' in error && typeof error.code === 'number')
     }
-  })
-  wslAvailabilityRecheckAt = !cachedWslAvailability && uncertain ? Date.now() + WSL_AVAILABILITY_RETRY_MS : 0
+  }
 
-  return cachedWslAvailability
+  if (uncertain) {
+    wslAvailabilityRecheckAt = Date.now() + WSL_AVAILABILITY_RETRY_MS
+  }
+  return false
 }
 
 /**
@@ -146,7 +157,7 @@ function isWslBridgeLocal(profile?: null | string): boolean {
   return wslBridgeProfiles.get(key) ?? true
 }
 
-export function isWslBridgeActive(profile?: null | string): boolean {
+export async function isWslBridgeActive(profile?: null | string): Promise<boolean> {
   // A local backend doesn't imply this Windows host has WSL; remote
   // profiles short-circuit before the registry query.
   return isWslBridgeLocal(profile) && isWslAvailable()
@@ -171,61 +182,36 @@ export function parseDefaultDistro(raw: string): null | string {
 }
 
 /** Default WSL distro name (cached). Falls back to `Ubuntu`. */
-export function resolveDefaultWslDistro(): string {
-  if (cachedDistro) {
-    return cachedDistro
-  }
-
-  if (!IS_WINDOWS) {
-    cachedDistro = 'Ubuntu'
-
-    return cachedDistro
-  }
-
-  try {
-    const out = execFileSync('wsl.exe', ['-l', '-q'], {
-      encoding: 'utf8',
-      env: { ...process.env, WSL_UTF8: '1' },
-      // On WSL-less machines wsl.exe prints "The Windows Subsystem for Linux
-      // is not installed..." to stderr; stderr is inherited by default, so
-      // that banner leaks into whatever console the app is attached to
-      // (visible e.g. during the update hand-off). Discard it. (#80184)
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2000,
-      windowsHide: true
-    })
-
-    cachedDistro = parseDefaultDistro(out) || 'Ubuntu'
-  } catch {
-    cachedDistro = 'Ubuntu'
-  }
-
-  return cachedDistro
+export function resolveDefaultWslDistro(): Promise<string> {
+  return (cachedDistro ??= probeDefaultDistro())
 }
 
-// `\\wsl.localhost\<distro>` (Win11 / Win10 >= 21364) with a `\\wsl$\<distro>`
-// fallback for older builds. Probed once; defaults to wsl.localhost.
-function wslUncBase(distro: string): string {
-  if (cachedUncBase) {
-    return cachedUncBase
+async function probeDefaultDistro(): Promise<string> {
+  if (!IS_WINDOWS) {
+    return 'Ubuntu'
   }
+  try {
+    const out = await queryWindows('wsl.exe', ['-l', '-q'], 2000, { ...process.env, WSL_UTF8: '1' })
+    return parseDefaultDistro(out) || 'Ubuntu'
+  } catch {
+    return 'Ubuntu'
+  }
+}
 
+async function accessible(file: string): Promise<boolean> {
+  try {
+    await fs.promises.access(file)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function probeUncBase(distro: string): Promise<string> {
   const modern = `\\\\wsl.localhost\\${distro}`
   const legacy = `\\\\wsl$\\${distro}`
 
-  try {
-    if (!fs.existsSync(modern) && fs.existsSync(legacy)) {
-      cachedUncBase = legacy
-
-      return cachedUncBase
-    }
-  } catch {
-    // Network-path probe failed — prefer the modern form.
-  }
-
-  cachedUncBase = modern
-
-  return cachedUncBase
+  return !(await accessible(modern)) && (await accessible(legacy)) ? legacy : modern
 }
 
 /**
@@ -233,11 +219,11 @@ function wslUncBase(distro: string): string {
  * (drvfs mount), any other absolute POSIX path → `\\wsl.localhost\<distro>\...`.
  * Non-absolute or already-Windows paths pass through.
  */
-export function wslPosixToWindowsAccessible(
+export async function wslPosixToWindowsAccessible(
   posixPath: string,
   distro?: string,
-  resolveDistro: () => string = resolveDefaultWslDistro
-): string {
+  resolveDistro: () => string | Promise<string> = resolveDefaultWslDistro
+): Promise<string> {
   const value = String(posixPath || '').trim()
   const normalized = value.replace(/\\/g, '/')
 
@@ -255,15 +241,17 @@ export function wslPosixToWindowsAccessible(
 
   const relative = normalized.replace(/^\/+/, '').replace(/\//g, '\\')
 
-  return `${wslUncBase(distro ?? resolveDistro())}\\${relative}`
+  const name = distro ?? (await resolveDistro())
+  const base = await (cachedUncBase ??= probeUncBase(name))
+  return `${base}\\${relative}`
 }
 
 /** Native folder dialog `defaultPath`: open a WSL cwd in the Windows picker. */
-export function resolvePickerDefaultPath(
+export async function resolvePickerDefaultPath(
   defaultPath: string | undefined,
   distro?: string,
   profile?: null | string
-): string | undefined {
+): Promise<string | undefined> {
   if (!defaultPath) {
     return undefined
   }
@@ -283,7 +271,7 @@ export function resolvePickerDefaultPath(
 
   // `/mnt/<drive>` maps to the drive itself and needs no WSL; any other POSIX
   // path waits on a registered distribution.
-  return WSL_MOUNT_RE.test(value.replace(/\\/g, '/')) || isWslAvailable()
+  return WSL_MOUNT_RE.test(value.replace(/\\/g, '/')) || (await isWslAvailable())
     ? wslPosixToWindowsAccessible(value, distro)
     : defaultPath
 }
@@ -296,7 +284,10 @@ export function resolvePickerDefaultPath(
  * `\\wsl.localhost\<distro>\c\...`. The existence check keeps a real
  * single-letter WSL directory (`/e/projects`) on the WSL bridge.
  */
-export function shellDriveToNativePath(value: string, exists: (path: string) => boolean = fs.existsSync): null | string {
+export async function shellDriveToNativePath(
+  value: string,
+  exists: (path: string) => boolean | Promise<boolean> = accessible
+): Promise<null | string> {
   const drive = value.match(SHELL_DRIVE_RE)
 
   if (!drive) {
@@ -309,28 +300,22 @@ export function shellDriveToNativePath(value: string, exists: (path: string) => 
 
   const nativePath = `${letter.toUpperCase()}:/${value.slice(drive[0].length)}`
 
-  return exists(nativePath) ? nativePath : null
+  return (await exists(nativePath)) ? nativePath : null
 }
 
 /** fs read path: on Windows, make a WSL cwd readable via its UNC / drive form. */
-export function resolveLocalReadPath(dirPath: string, distro?: string, profile?: null | string): string {
+export async function resolveLocalReadPath(dirPath: string, distro?: string, profile?: null | string): Promise<string> {
   const value = String(dirPath || '').trim()
 
-  const nativeDrivePath = IS_WINDOWS ? shellDriveToNativePath(value) : null
+  if (!IS_WINDOWS || !value.startsWith('/')) {
+    return value
+  }
 
+  const owner = profile ?? activeWslBridgeProfile
+  const nativeDrivePath = await shellDriveToNativePath(value)
   if (nativeDrivePath) {
     return nativeDrivePath
   }
 
-  // In remote-gateway mode the POSIX paths belong to a host the Windows
-  // desktop cannot open locally — skip the WSL bridge entirely (no distro
-  // probe, no wsl.exe) so the file panel never spawns the install prompt on
-  // WSL-less machines. (#66433)
-  if (!isWslBridgeActive(profile)) {
-    return value
-  }
-
-  return IS_WINDOWS && value.startsWith('/') && !WIN_DRIVE_RE.test(value)
-    ? wslPosixToWindowsAccessible(value, distro)
-    : value
+  return (await isWslBridgeActive(owner)) ? wslPosixToWindowsAccessible(value, distro) : value
 }

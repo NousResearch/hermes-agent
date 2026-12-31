@@ -6,9 +6,12 @@ import { useI18n } from '@/i18n'
 import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
+import { stopVoicePlayback } from '@/lib/voice-playback'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
+import { countDictation } from '@/store/voice-owner'
+import { $voicePlayback } from '@/store/voice-playback'
 import { knownVoiceMaxRecordingSeconds, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
@@ -17,6 +20,7 @@ import type { VoiceActivityState, VoiceStatus } from '../types'
 import { useMicRecorder } from './use-mic-recorder'
 
 interface VoiceRecorderOptions {
+  onDictationChange?: (active: boolean) => void
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   focusInput: () => void
   onTranscript: (text: string) => void
@@ -47,6 +51,7 @@ interface Dictation {
 }
 
 export function useVoiceRecorder({
+  onDictationChange,
   onTranscribeAudio,
   focusInput,
   onTranscript,
@@ -62,6 +67,9 @@ export function useVoiceRecorder({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = owner ?? scope
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
+  // Transcribing takes a while: the send runs on the composer as it is by then (reply ended, file added).
+  const sendRef = useRef(onTranscriptAndSend)
+  sendRef.current = onTranscriptAndSend
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [partial, setPartial] = useState('')
@@ -77,6 +85,16 @@ export function useVoiceRecorder({
   const dictationRef = useRef<Dictation | null>(null)
   // A permission prompt owns the mic before the UI can report recording.
   const hasDictation = useCallback(() => dictationRef.current !== null, [])
+
+  // A take still open at unmount never reaches `finish`. Declared before the cleanup that drops it.
+  useEffect(
+    () => () => {
+      if (dictationRef.current) {
+        countDictation(-1)
+      }
+    },
+    []
+  )
 
   const clearTimers = () => {
     if (intervalRef.current) {
@@ -144,7 +162,7 @@ export function useVoiceRecorder({
     // whatever the person already typed); plain stop just closes silently.
     const settle = (text: string) => {
       if (andSend) {
-        onTranscriptAndSend?.(text)
+        sendRef.current?.(text)
 
         return
       }
@@ -187,13 +205,13 @@ export function useVoiceRecorder({
       }
 
       if (!transcript && !quiet) {
-        notify({ kind: 'warning', title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
+        notify({ kind: 'warning', durationMs: 0, title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
       }
 
       settle(transcript)
     } catch (error) {
       if (live()) {
-        notifyError(error, voiceCopy.transcriptionFailed)
+        notifyError(error, voiceCopy.transcriptionFailed, { durationMs: 0 })
       }
     } finally {
       if (live()) {
@@ -225,6 +243,8 @@ export function useVoiceRecorder({
   // shared model resident regardless.
   const finish = (dictation: Dictation) => {
     dictationRef.current = null
+    countDictation(-1)
+    onDictationChange?.(false)
     setPartial('')
     void dictation.live?.().then(session => session?.cancel())
     void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
@@ -246,6 +266,14 @@ export function useVoiceRecorder({
     const stream = liveStream(owner, () => dictationRef.current === dictation)
     dictation = { live: stream.session, liveComplete: stream.complete, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
+    countDictation(1)
+    onDictationChange?.(true)
+
+    // In this same press: a reply read aloud, or waiting for the browser's tap, must not talk over
+    // the dictation (the mic would write it down).
+    if ($voicePlayback.get().source === 'read-aloud') {
+      stopVoicePlayback()
+    }
 
     try {
       const ownerCap = readOwnerCap(owner)
@@ -260,7 +288,7 @@ export function useVoiceRecorder({
             setVoiceStatus('idle')
           }
 
-          notifyError(error, voiceCopy.recordingFailed)
+          notifyError(error, voiceCopy.recordingFailed, { durationMs: 0 })
         },
         // The OS ended the capture (device switch, another app took the mic): settle what was heard.
         onCaptureEnded: () => void stop(),
@@ -372,16 +400,13 @@ export function useVoiceRecorder({
   const cancel = () => {
     clearTimers()
     const dictation = dictationRef.current
-    dictationRef.current = null
-    setPartial('')
     setVoiceStatus('idle')
     // Synchronous teardown: the next dictation must not race the old MediaRecorder's onstop
     // ("Capture already started" AbortError on a quick re-click).
     handle.cancel()
 
     if (dictation) {
-      void dictation.live?.().then(session => session?.cancel())
-      void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
+      finish(dictation)
     }
   }
 
@@ -396,7 +421,18 @@ export function useVoiceRecorder({
 
   /** Turn dictation off for a hand-off (a call starting): resolves once the mic is released and the
    *  take's transcript is in the draft, or at once when nothing is being dictated. Never sends. */
-  const finishDictation = (): Promise<void> => stop(false, true)
+  const finishDictation = (superseded = false): Promise<void> => {
+    // A different composer already owns voice. Retire a pending open now, before
+    // it can publish `recording` and reclaim the mic. An open take still goes
+    // to its original draft, as does a same-composer handoff to Talk.
+    if (superseded && dictationRef.current?.opening) {
+      cancel()
+
+      return Promise.resolve()
+    }
+
+    return stop(false, true)
+  }
 
   const stopAndSend = () => {
     if (voiceStatus === 'recording') {
@@ -419,7 +455,10 @@ export function useVoiceRecorder({
  *  delay or block the take. null when the read fails (the take keeps the last known cap). */
 async function readOwnerCap(owner: ResolvedOwner): Promise<null | number> {
   try {
-    return rememberVoiceMaxRecordingSeconds(owner, await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
+    return rememberVoiceMaxRecordingSeconds(
+      owner,
+      await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' })
+    )
   } catch {
     return null
   }

@@ -54,6 +54,7 @@ _GENERATED_META_KEYS = frozenset({
     "fts_storage_version", "fts_optimize_available", "fts_rebuild_high_water", "fts_rebuild_progress",
     "fts_cjk_stale", "fts_cjk_rebuild_high_water", "fts_cjk_rebuild_progress", "telegram_dm_topic_schema_version",
     "fts_tool_full_content_high_water",  # retired marker; never copied into a recovered store
+    "fts_self_repair",  # an unfinished rebuild of the old file's search indexes
 })
 _SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _MINIMUM_SPACE_HEADROOM = 256 * 1024 * 1024
@@ -946,7 +947,7 @@ def _repair_out_of_window_timestamps(destination: sqlite3.Connection) -> int:
     verbatim, and one such row pins the session's recency and breaks every renderer that turns it into
     a date. A message takes its nearest valid neighbour's time in the same session (keeps the
     order), then its session's start, then now; ``started_at`` takes the earliest valid message; the
-    nullable ``ended_at``/``last_activity_at`` become NULL.
+    nullable ``ended_at``/``last_activity_at``/``turn_started_at`` become NULL.
     """
     message_columns, session_columns = _table_columns(destination, "messages"), _table_columns(destination, "sessions")
     ok = f"BETWEEN {EPOCH_MIN!r} AND {EPOCH_MAX!r}"
@@ -969,7 +970,7 @@ def _repair_out_of_window_timestamps(destination: sqlite3.Connection) -> int:
                 "UPDATE sessions SET started_at = COALESCE((SELECT MIN(m.timestamp) FROM messages m"
                 f" WHERE m.session_id = sessions.id AND m.timestamp {ok}), {now})",
             )
-        for column in ("ended_at", "last_activity_at"):
+        for column in ("ended_at", "last_activity_at", "turn_started_at"):
             if column in session_columns:
                 repaired += _reconcile(
                     destination, "sessions", f"NOT ({column} {ok})", f"UPDATE sessions SET {column} = NULL")
@@ -1062,10 +1063,10 @@ def _recover_via_lost_and_found(
     sqlite3_bin = find_sqlite3_cli()
     if sqlite3_bin is None:
         refusal = find_sqlite3_cli_refusal()
-        if refusal.get("reason") == "wal_reset_vulnerable":
+        if refusal.get("detail"):
             raise SessionRecoverySourceError(
                 "Partial recovery requires a page-level salvage shell, but "
-                "the only sqlite3 CLI on PATH is not safe to use for it: it "
+                "the only sqlite3 CLI on PATH cannot be used for it: it "
                 + refusal["detail"]
                 + ". The readable table schemas for: "
                 + ", ".join(missing_required)

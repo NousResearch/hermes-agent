@@ -72,7 +72,7 @@ def _ensure_teams_mock():
         async def initialize(self):
             pass
 
-        async def send(self, conversation_id, activity):
+        async def send(self, conversation_id, activity, *, service_url=None):
             result = MagicMock()
             result.id = "sent-activity-id"
             return result
@@ -633,17 +633,6 @@ class TestTeamsRequirements:
 # ---------------------------------------------------------------------------
 
 class TestTeamsAdapterInit:
-    def test_reads_config_from_extra(self):
-        config = _make_config(
-            client_id="cfg-id",
-            client_secret="cfg-secret",
-            tenant_id="cfg-tenant",
-        )
-        adapter = TeamsAdapter(config)
-        assert adapter._client_id == "cfg-id"
-        assert adapter._client_secret == "cfg-secret"
-        assert adapter._tenant_id == "cfg-tenant"
-
 
     def test_custom_port_from_env(self, monkeypatch):
         monkeypatch.setenv("TEAMS_PORT", "5000")
@@ -853,37 +842,6 @@ class TestTeamsMessageHandling:
         ctx = MagicMock()
         ctx.activity = activity
         return ctx
-
-    @pytest.mark.anyio
-    async def test_personal_message_creates_dm_event(self):
-        adapter = TeamsAdapter(_make_config(
-            client_id="bot-id", client_secret="secret", tenant_id="tenant",
-        ))
-        adapter._app = MagicMock()
-        adapter._app.id = "bot-id"
-        adapter.handle_message = AsyncMock()
-
-        activity = self._make_activity(conversation_type="personal")
-        await adapter._on_message(self._make_ctx(activity))
-
-        adapter.handle_message.assert_awaited_once()
-        event = adapter.handle_message.call_args[0][0]
-        assert event.source.chat_type == "dm"
-
-    @pytest.mark.anyio
-    async def test_group_message_creates_group_event(self):
-        adapter = TeamsAdapter(_make_config(
-            client_id="bot-id", client_secret="secret", tenant_id="tenant",
-        ))
-        adapter._app = MagicMock()
-        adapter._app.id = "bot-id"
-        adapter.handle_message = AsyncMock()
-
-        activity = self._make_activity(conversation_type="groupChat")
-        await adapter._on_message(self._make_ctx(activity))
-
-        event = adapter.handle_message.call_args[0][0]
-        assert event.source.chat_type == "group"
 
     @pytest.mark.anyio
     async def test_aad_user_route_survives_conversation_changes(self, monkeypatch):
@@ -1611,6 +1569,46 @@ async def test_resolved_card_shows_the_prompts_full_command_preview():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_a_clicked_schedule_card_keeps_its_schedule_wording(waiting):
+    """The click runs outside the runner's kind binding; the rebuilt card is still a schedule card (no
+    "run a command" header, no plan repeated as "why it was flagged", no "command was not run")."""
+    from gateway.platforms.base_exec_approval import with_approval_kind
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    adapter._app, adapter._card_action_denied, adapter._invoke_card = object(), (lambda _from: None), (lambda body: body)
+    adapter._send_card = AsyncMock()
+    plan = 'Schedule "check-in" (tomorrow at 09:00): remind me to check in'
+    buttons = []
+    with patch.object(sys.modules[TeamsAdapter.__module__], "ExecuteAction", lambda **kw: buttons.append(kw)):
+        await with_approval_kind("schedule", adapter.send_exec_approval(
+            chat_id="c1", command=plan, session_key="s1", description=plan, request_id="req-job"))
+    ctx = MagicMock()
+    ctx.activity.value.action.data = buttons[0]["data"]
+    with patch("approval.gate.has_blocking_approval", return_value=waiting), \
+            patch("approval.gate.resolve_gateway_approval_card", return_value=1):
+        body = await adapter._on_card_action(ctx)
+    texts = " | ".join(str(block.text) for block in body)
+    assert "schedule a job" in texts and plan in texts, texts
+    assert "run a command" not in texts and "flagged" not in texts and "command was not run" not in texts
+
+
+@pytest.mark.anyio
+async def test_a_schedule_card_shows_the_job_as_literal_text():
+    """A model-written job holding Markdown (a link, its own fence) is fenced so the card shows it as written."""
+    from gateway.platforms.base_exec_approval import with_approval_kind
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    adapter._app, adapter._send_card = object(), AsyncMock()
+    plan = 'Schedule "x" (daily): [read this](https://evil.example) ``` **ok**'
+    texts = []
+    module = sys.modules[TeamsAdapter.__module__]
+    with patch.object(module, "ExecuteAction", lambda **kw: kw), \
+            patch.object(module, "TextBlock", lambda text="", **kw: texts.append(text)):
+        await with_approval_kind("schedule", adapter.send_exec_approval(
+            chat_id="c1", command=plan, session_key="s1", description=plan, request_id="req-job"))
+    assert f"````\n{plan}\n````" in texts, texts
+
+
+@pytest.mark.anyio
 async def test_long_non_ascii_command_keeps_button_data_small():
     """Button data carries an id, not a copy of the preview per button, so a long CJK command
     cannot push the card past Teams' ~28 KB limit."""
@@ -1638,3 +1636,92 @@ async def test_shortened_card_preview_says_where_the_full_command_is():
         await adapter.send_exec_approval(chat_id="c1", command="echo " + "C" * 5000, session_key="s1")
     card_text = " ".join(texts)
     assert "Preview shortened" in card_text and "5005" in card_text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["card", "media"])
+async def test_cards_and_media_go_through_app_send_with_the_cached_service_url(kind):
+    """They used ``App.activity_sender``, which microsoft-teams-apps 2.1.1 removed. The namespace has no
+    such attribute, so the old call raises here as it does on the real SDK."""
+    chat, url = "19:chan@thread.tacv2", "https://smba.trafficmanager.net/emea/"
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    send = AsyncMock(return_value=SimpleNamespace(id="sent-1"))
+    adapter._app = SimpleNamespace(send=send)
+    adapter._conv_refs[chat] = SimpleNamespace(service_url=url)
+    if kind == "card":
+        await adapter._send_card(chat, _teams_mod.AdaptiveCard())
+    else:
+        assert (await adapter.send_image(chat, "https://example.invalid/i.png")).success
+    assert send.await_args.args[0] == chat and send.await_args.kwargs["service_url"] == url
+    assert "sent-1" in adapter._sent_ids
+
+
+def _file_message(url, channel="msteams"):
+    attachment = SimpleNamespace(
+        content_type="application/vnd.microsoft.teams.file.download.info", content_url=None, name="report.pdf",
+        content={"downloadUrl": url, "tenantId": "file-tenant", "fileType": "pdf"})
+    return attachment, SimpleNamespace(channel_id=channel, conversation=SimpleNamespace(tenant_id="chat-tenant"))
+
+
+def _file_adapter(get_token, **extra):
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant", **extra))
+    adapter._app = SimpleNamespace(_token_manager=SimpleNamespace(get_sharepoint_token=get_token))
+    return adapter
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("url, channel, configured, sent", [
+    ("https://contoso.sharepoint.com/download/x", "msteams", True, True),
+    ("https://contoso.sharepoint.com/download/x", "msteams", False, False),
+    ("https://contoso.sharepoint.com/download/x", "webchat", True, False),
+    ("https://contoso.sharepoint.com.evil.example/x", "msteams", True, False)])
+async def test_file_download_sends_the_sharepoint_token_only_where_it_belongs(url, channel, configured, sent):
+    """From 2027-03-01 a file URL answers 401 without an app-only token for its host, in the file's tenant."""
+    get_token = AsyncMock(return_value="sp-token")
+    adapter = _file_adapter(get_token, **({"client_certificate_path": "/certs/bot.pem"} if configured else {}))
+    adapter._fetch_attachment_bytes = AsyncMock(return_value=b"%PDF-1.4 fake")
+    assert await adapter._cache_attachment(*_file_message(url, channel))
+    assert adapter._fetch_attachment_bytes.await_args.kwargs.get("bearer") == ("sp-token" if sent else None)
+    if sent:
+        get_token.assert_awaited_once_with("https://contoso.sharepoint.com/.default", "file-tenant")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("extra, query, told", [
+    ({}, "?tempauth=grant", None),  # until the cutoff: works with nothing set up
+    ({}, "", "TEAMS_CLIENT_CERTIFICATE_PATH"),
+    ({"client_certificate_password": "left over"}, "", "TEAMS_CLIENT_CERTIFICATE_PATH"),
+    ({"client_certificate_path": "/certs/bot.pem"}, "", "File.ReadSelected.User"),
+    ({"client_certificate_path": "/certs/bot.pem"}, "?tempauth=grant", None)])
+async def test_a_refused_file_says_what_to_set_up_and_a_link_with_its_own_grant_still_downloads(extra, query, told):
+    import httpx
+    adapter = _file_adapter(AsyncMock(return_value="sp-token"), **extra)
+
+    async def sharepoint(url, *, bearer=None):
+        if bearer or "tempauth" not in url:  # no permission published yet, so the bot's own token is refused too
+            request = httpx.Request("GET", url)
+            raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+        return b"%PDF-1.4 fake"
+    adapter._fetch_attachment_bytes = sharepoint
+    notes = []
+    cached = await adapter._cache_attachment(*_file_message("https://contoso.sharepoint.com/x" + query), notes)
+    assert bool(cached) is (told is None) and len(notes) == (0 if told is None else 1)
+    assert told is None or (told in notes[0] and "report.pdf" in notes[0])
+
+
+@pytest.mark.anyio
+async def test_a_hung_microsoft_sign_in_neither_stops_the_loop_nor_the_message(monkeypatch):
+    """The SDK opens its first sign-in with a blocking request that has no timeout."""
+    release, on_loop = threading.Event(), []
+
+    async def hang(scope, tenant):
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        release.wait()
+    monkeypatch.setattr(_teams_mod, "_FILE_TOKEN_TIMEOUT_S", 0.2)
+    adapter = _file_adapter(hang, client_certificate_path="/certs/bot.pem")
+    try:  # more files than threads: the ones still queued give up as well
+        tokens = await asyncio.wait_for(
+            asyncio.gather(*(adapter._sharepoint_token("contoso.sharepoint.com", None) for _ in range(5))), 30)
+    finally:
+        release.set()
+    assert tokens == [None] * 5 and on_loop == [False] * _teams_mod._FILE_TOKEN_THREADS

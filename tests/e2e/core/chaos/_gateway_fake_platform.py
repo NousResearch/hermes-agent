@@ -16,6 +16,8 @@ carrying JSON lines.
                     between 100 ms event-loop ticks since the previous report (a sync call
                     blocking the gateway loop shows up here, not in the test's own timing)
                     {"ev": "disconnect"} from the real shutdown path
+                    {"ev": "send_held", "text": ...} when a send matching {"op": "hold_send",
+                    "match": ...} parks until {"op": "release_send"} (a slow platform send)
                     {"ev": "audit", "opens": [...]} answering {"op": "audit"}: every profile
                     ``.env`` / ``config.yaml`` opened ON the event-loop thread since
                     {"op": "audit_reset"} (recorded only with ``CHAOS_FAKE_LOOP_AUDIT=1``;
@@ -79,6 +81,9 @@ class ChaosFakeAdapter(BasePlatformAdapter):
         self._writer: Optional[asyncio.StreamWriter] = None
         self._tasks: list[asyncio.Task] = []
         self._seq = 0
+        self._hold_match = ""
+        self._send_release = asyncio.Event()
+        self._send_release.set()
 
     # -- wire ----------------------------------------------------------------
 
@@ -118,11 +123,25 @@ class ChaosFakeAdapter(BasePlatformAdapter):
                 continue
             if cmd.get("op") == "msg":
                 await self._inbound(cmd)
-            elif cmd.get("op") == "audit_reset":
-                _loop_audit["opens"] = []
-                self._emit({"ev": "audit_reset"})
-            elif cmd.get("op") == "audit":
-                self._emit({"ev": "audit", "opens": list(_loop_audit["opens"])})
+            elif handler := self._CONTROL_OPS.get(cmd.get("op")):
+                handler(self, cmd)
+
+    def _op_hold_send(self, cmd: dict[str, Any]) -> None:
+        self._hold_match = str(cmd.get("match") or "")
+        self._send_release.clear()
+
+    def _op_release_send(self, _cmd: dict[str, Any]) -> None:
+        self._send_release.set()
+
+    def _op_audit_reset(self, _cmd: dict[str, Any]) -> None:
+        _loop_audit["opens"] = []
+        self._emit({"ev": "audit_reset"})
+
+    def _op_audit(self, _cmd: dict[str, Any]) -> None:
+        self._emit({"ev": "audit", "opens": list(_loop_audit["opens"])})
+
+    _CONTROL_OPS = {"hold_send": _op_hold_send, "release_send": _op_release_send,
+                    "audit_reset": _op_audit_reset, "audit": _op_audit}
 
     async def _inbound(self, cmd: dict[str, Any]) -> None:
         chat = str(cmd.get("chat") or "chaos-chat")
@@ -171,6 +190,10 @@ class ChaosFakeAdapter(BasePlatformAdapter):
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        if self._hold_match and self._hold_match in content:
+            self._hold_match = ""
+            self._emit({"ev": "send_held", "chat": str(chat_id), "text": content})
+            await self._send_release.wait()
         self._seq += 1
         message_id = f"chaos-out-{self._seq}"
         self._emit({"ev": "send", "chat": str(chat_id), "text": content, "id": message_id})

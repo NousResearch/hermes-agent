@@ -16,6 +16,7 @@ import {
   $currentCwd,
   $currentModel,
   $currentProvider,
+  $messages,
   $selectedStoredSessionId,
   $sessions,
   applySessionTitle,
@@ -43,6 +44,7 @@ import {
   shouldHoldBackSessionInfoModel
 } from '../../model-pick-ledger'
 import { sessionInfoApprovalOwner } from '../../use-session-actions/runtime-owner'
+import { noteTurnSettled } from '../../use-session-actions/settled-turns'
 import {
   applySessionInfoStatePatch,
   hasSessionInfoStatePatch,
@@ -57,6 +59,20 @@ import {
 
 import { payTurnEndReport, runningEdge } from './turn-end-report'
 import type { GatewayEventContext } from './types'
+
+function noteIdleSessionInfoSettled(
+  sessionId: string,
+  event: { execution_generation?: number },
+  payload: { execution_generation?: number; running?: boolean } | undefined,
+  nextBusy: boolean | undefined
+): void {
+  const identified =
+    typeof event.execution_generation === 'number' || typeof payload?.execution_generation === 'number'
+
+  if (identified && payload?.running === false && nextBusy === false) {
+    noteTurnSettled(sessionId, false)
+  }
+}
 
 /**
  * Whether a `session.info` payload's `stored_session_id` may be treated as the
@@ -136,6 +152,14 @@ function maybeRebindPaneToRebuiltRuntime(ctx: GatewayEventContext): boolean {
   }
 
   const activeId = $activeSessionId.get()
+  // During reconnect the resume deliberately detaches the painted pane.
+  // A fresh runtime can announce metadata before its REST history arrives.
+  // Cache the event, but leave binding to resume: adopting it here would
+  // immediately sync an empty slice and re-enable Send on an unproven route.
+  if (!activeId && $messages.get().length) {
+    return false
+  }
+
   const oldState = activeId ? deps.sessionStateByRuntimeIdRef.current.get(activeId) : undefined
 
   // Only a dead old runtime may be adopted over: hijacking a streaming turn
@@ -835,6 +859,8 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         payload?.stored_session_id || undefined
       )
 
+      noteIdleSessionInfoSettled(sessionId, event, payload, nextState?.busy)
+
       if (endedLiveTurn) {
         // Stays unscoped, like the settle above: a background session's
         // sidebar row has to drop its working dot without the user opening
@@ -844,7 +870,6 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         // not one per tick.
         scheduleSessionsRefresh()
         void refreshBackgroundProcesses(sessionId)
-
         // The transcript catch-up IS scoped, and skipped when a streamed
         // bubble survived the settle (its late complete owns it, see above).
         // The stream died, but the turn itself may have completed and been

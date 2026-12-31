@@ -36,16 +36,23 @@ def test_turn_counts_attempts_and_real_dispatch(monkeypatch, policy):
 
 @pytest.mark.parametrize("segment", ["sequential", "parallel"])
 def test_a_malformed_call_is_an_attempt_not_a_refusal(monkeypatch, segment):
-    """One call with unparseable arguments beside one refused call is not "every call refused"."""
+    """One call with unparseable arguments beside one refused call is not "every call refused".
+
+    Turn validation now retries non-object arguments before any batch runs, so the executor's
+    own parse refusal (its last line of defense) is reached here by stubbing its parser."""
+    from agent import tool_executor
     from cron import scheduler
 
+    real_parse = tool_executor._parse_tool_arguments
+    monkeypatch.setattr(tool_executor, "_parse_tool_arguments",
+                        lambda raw: real_parse("[]" if "malformed" in (raw or "") else raw))
     agent = _loop_agent()
     monkeypatch.setattr("tools.calls.handle_function_call", MagicMock(return_value="probe ok"))
     monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks",
                         lambda *_a, **_k: ("policy says no", None))
     monkeypatch.setattr("agent.tool_executor._plan_tool_batch_segments",
                         lambda calls, **_k: [(segment, list(calls))])
-    calls = [_mock_tool_call(name=_PROBE, arguments="[]"), _mock_tool_call(name=_PROBE)]
+    calls = [_mock_tool_call(name=_PROBE, arguments='{"malformed": true}'), _mock_tool_call(name=_PROBE)]
     replies = MagicMock(side_effect=[
         _mock_response(content=None, finish_reason="tool_calls", tool_calls=calls),
         _mock_response(content="done"),

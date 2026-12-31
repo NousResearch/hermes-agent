@@ -13,10 +13,14 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import threading
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
-from tools.terminal_tool import _qualify_task_key, _resolve_container_alias
-from tools.user_device.routes import DeviceRoute, route_for_env_key, set_env_route
+from terminal_backends.environment import shell_state_scope
+from tools.terminal_tool import (
+    _qualify_task_key, _resolve_container_alias, _shell_state_chain, get_session_cwd,
+    record_session_cwd,
+)
+from tools.user_device.routes import DeviceRoute, MachineShell, current_machine_shell, route_for_env_key, set_env_route
 
 _lock = threading.Lock()
 _turn_routes: dict[str, DeviceRoute] = {}
@@ -84,6 +88,32 @@ def device_env_key(route: DeviceRoute, task_id: str) -> str:
 def ssh_machine_env_key(machine_id: str, task_id: str) -> str:
     """Isolated terminal/file environment key for ``(machine, chat)``."""
     return f"ssh-machine:{machine_id}:{_resolve_container_alias(task_id)}"
+
+
+def ssh_machine_shell_chain(env_task: str, owner: str, overrides: dict) -> tuple[str, ...]:
+    """Seed the caller's remote cwd once, under the machine bind lock, from its nearest ancestor."""
+    chain = tuple(f"ssh-child:{len(env_task)}:{env_task}:{task}" for task in _shell_state_chain(owner))
+    if chain and get_session_cwd(chain[0]) is None:
+        for ancestor in (*chain[1:], env_task):
+            if cwd := get_session_cwd(ancestor):
+                record_session_cwd(chain[0], cwd)
+                overrides.setdefault("ssh_child_cwds", set()).add(chain[0])
+                break
+    return chain
+
+
+@contextlib.contextmanager
+def bind_machine_shell(
+    env_task: str, chain: tuple[str, ...], record_cwd: Callable[[str, str], None],
+) -> Iterator[None]:
+    # File tools execute on the backend directly; terminal_tool also looks up the chain by task.
+    cwd = get_session_cwd(chain[0] if chain else env_task) or "~"
+    token = current_machine_shell.set(MachineShell(env_task, chain, cwd, record_cwd))
+    try:
+        with shell_state_scope(chain):
+            yield
+    finally:
+        current_machine_shell.reset(token)
 
 
 def register_env_route(env_task_id: str, route: DeviceRoute) -> None:

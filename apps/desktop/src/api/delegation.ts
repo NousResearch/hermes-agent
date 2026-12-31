@@ -15,6 +15,19 @@ export interface DelegationBackendInfo {
   route_keys?: string[]
 }
 
+/** One entry of a route's `fallback_providers` (stored as a list, or a single hand-written mapping). */
+export interface DelegationFallbackRoute {
+  provider?: string
+  model?: string
+  base_url?: string
+  api_key?: string
+  key_env?: string
+  api_key_env?: string
+  api_mode?: string
+  transport?: string
+  _fallback_key_id?: string
+}
+
 /** One entry of `delegation.backends.model_map.options`. Unknown keys round-trip untouched. */
 export interface DelegationModelRoute {
   name: string
@@ -26,7 +39,7 @@ export interface DelegationModelRoute {
   service_tier?: string
   /** Display-only preview when set; sending it back keeps the stored key. */
   api_key?: string
-  fallback_providers?: unknown[]
+  fallback_providers?: DelegationFallbackRoute | unknown[]
   [key: string]: unknown
 }
 

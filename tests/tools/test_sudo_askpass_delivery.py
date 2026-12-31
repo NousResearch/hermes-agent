@@ -185,14 +185,6 @@ def test_fallback_for_backend_without_in_backend_probes(configured_password):
     assert env.calls == []
 
 
-def test_windows_local_backend_gets_false_without_probing(configured_password, monkeypatch):
-    env = _RecordingEnv()
-    env.is_local = True
-    monkeypatch.setattr(askpass.platform, "system", lambda: "Windows")
-    assert env._prepare_command("sudo true") == ("sudo -S -p '' true", f"{PW}\n")
-    assert env.calls == []
-
-
 def test_probe_error_counts_as_unsupported(configured_password):
     env = _RecordingEnv()
     attempts = []

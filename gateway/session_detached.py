@@ -17,7 +17,7 @@ replies reach its viewers only, never the chat, which now gets only its new conv
   session's does: its sends publish nothing, viewers read the canonical event stream.
 
 The key carries no platform slot, so a reader that parses a chat out of a session key
-(``gateway.run._parse_session_key``) finds none and delivers nowhere. Its turns bind the session
+(``gateway.session.parse_session_key``) finds none and delivers nowhere. Its turns bind the session
 variables a Desktop session's turn binds (``session_env_source``), so a reminder, a kanban subscription
 or a ``send_message`` it starts names the app, never the chat. The chat naming the conversation again
 (``/resume``) moves it back onto the chat's route (``SessionAuthority.name_lane``).
@@ -212,6 +212,22 @@ def detached_live(authority, route):
 def own_detached_key(key, session_id) -> bool:
     """*key* is *session_id*'s own detached key (the route it was on while its chat was elsewhere)."""
     return isinstance(key, str) and detached_session_id(key) == session_id
+
+
+async def batch_admission_route(runner, first, size: int) -> str:
+    """Route whose admissions a batch led by *first* is checked against: its pinned conversation's.
+
+    A batch key carries ``parent_session_id``, so *first*'s pin is every entry's. A single entry keeps its
+    raw key because delivery follows the pin and checks admission again; an API (``origin_session_id``)
+    group delivers each entry on its own without reading the route. Restores the shared local route first;
+    the delegation group relies on it."""
+    from gateway.session_local_recovery import restore_completion_route
+    key = str(first.get('session_key') or '')
+    restore_completion_route(runner, key)
+    if size == 1 or first.get('origin_session_id'):
+        return key
+    routed = await follow_detached_pin(runner, first)
+    return str(routed.get('session_key') or '')
 
 
 async def follow_detached_pin(runner, evt):

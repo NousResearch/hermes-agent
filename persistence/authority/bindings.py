@@ -202,6 +202,18 @@ class BindingMarks:
 
 
 @dataclass(frozen=True, slots=True)
+class DeleteOwner:
+    """The local chat a delete of a row answers for: ``owner`` is its creation id (the row's own id outside a local
+    chat), and ``principal_id`` / ``route`` what the owner's stored receipt still names, read from its raw JSON so a
+    receipt missing any other field still names them; each is None when there is no receipt object to read or the
+    field is absent or not a string."""
+
+    owner: SessionId
+    principal_id: Optional[str] = None
+    route: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
 class LegacyAdoptionScan:
     """The legacy local rows ``hermes sessions adopt`` walks: ``session_ids`` every row whose source is a legacy local source, by start time then id; ``marked`` every id holding a creation receipt or a legacy binding."""
 
@@ -273,8 +285,8 @@ class SessionBindingRepository(Protocol):
         """A local ``/new``: one write. A missing parent or one ended by compression is ``admission_conflict``; no receipt for its owner is ``storage_unavailable``; a receipt whose tip is not the parent is ``admission_conflict``; running or unknown work on the owner or parent refuses (``session_busy``, ``unknown_execution``). Then the child row ``entry['session_id']`` (``_reset_from`` the parent, the policy's source, model and cwd), the parent ended ``session_reset`` with the conversation generation advanced, the receipt advanced to the child and the owner's runtime generation bumped."""
         ...
 
-    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
-        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` only while ``session_id`` has no queued, started or unknown admission and neither id a live worker; returns the rows stamped."""
+    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str, require_current_target: bool = False) -> int:
+        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` while ``session_id`` has no queued, started or unknown admission and neither id a live worker; a sweep that read ``target_id`` earlier passes ``require_current_target`` so a conversation a hand-off retired or moved meanwhile is not stamped; returns the rows stamped."""
         ...
 
     def bind_api(self, *, epoch: int, binding: NewApiBinding, gate: AdmissionGate = None, walked_from: SessionId | None = None) -> None:
@@ -297,6 +309,10 @@ class SessionBindingRepository(Protocol):
         """Every id holding a creation receipt, in store order."""
         ...
 
+    def acp_session_targets(self) -> list[tuple[SessionId, SessionId]]:
+        """``(logical_id, target_id)`` of every ACP policy receipt, in one read: rows stored as ``source='acp'``, rows a peer refresh relabelled ``source='local'`` with ``created_source='acp'``, and open legacy ``source='local'`` rows with no ``created_source`` that hold a receipt. The receipt's own ``policy.source`` decides, its ``entry['session_id']`` is the target, and a receipt without one is skipped."""
+        ...
+
     def list_lineages(self) -> list[LocalLineage]:
         """Every receipt's owner and lineage; undecodable receipts, non-string owners and non-list lineages are skipped and non-string members dropped."""
         ...
@@ -307,6 +323,10 @@ class SessionBindingRepository(Protocol):
 
     def lineage_owner(self, session_id: SessionId) -> SessionId:
         """The creation id whose receipt lineage holds the segment ``session_id`` (named by the row's ``chat_id``), else ``session_id``."""
+        ...
+
+    def delete_owner(self, session_id: SessionId) -> DeleteOwner:
+        """The creation id a delete of ``session_id`` answers for, with the principal and route its stored receipt names (``DeleteOwner``), in one read: ``lineage_owner``, except that a segment whose ``chat_id`` names a local root (a row carrying itself as ``chat_id``) that cannot vouch for it answers for that root, so the delete takes the whole chat or refuses: when the root's receipt is gone and the rows' verified lineage (each ``/new`` child naming its parent in ``_reset_from`` and each compression chain step, with the root's ``chat_id``, route and user; forks excluded) holds the segment, and whenever the receipt does not read as a receipt."""
         ...
 
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:

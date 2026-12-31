@@ -9,6 +9,7 @@ into remote backends (``credential_files._CACHE_DIRS``). Disk failures raise ``O
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -18,7 +19,8 @@ from hermes_dir_acl import make_user_dir
 
 __all__ = ["ensure_owned_private_dir", "ensure_spill_dir", "open_exclusive", "write_text_exclusive"]
 
-# O_NOFOLLOW is POSIX-only; on Windows O_EXCL alone already refuses every pre-existing path.
+# O_NOFOLLOW is POSIX-only. On Windows O_EXCL follows a dangling link and creates its target, so
+# ``open_exclusive`` looks for the link itself first.
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
@@ -75,6 +77,8 @@ def open_exclusive(path: Path, *, private: bool = True, overwrite: bool = False,
             if stat.S_ISDIR(st.st_mode):
                 raise OSError(f"refusing to overwrite a directory: {path}")
             os.unlink(path)
+    if not _O_NOFOLLOW and os.path.lexists(path):
+        raise FileExistsError(errno.EEXIST, "refusing to write to an existing path or link", str(path))
     mode = 0o600 if private else 0o666  # non-private honors umask
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, mode)
     try:

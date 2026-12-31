@@ -563,15 +563,18 @@ def _gh_authenticated() -> bool:
     field, so ``--json authenticated`` exits 1 even when logged in. Availability is resolved
     through shutil.which (the same probe every other doctor tool check uses); an OS-level
     launch failure (a Store/MSIX shim, a deleted binary) reads as "not authenticated" rather
-    than crashing the Skills Hub check.
+    than crashing the Skills Hub check. ``gh auth status`` exits 1 when ANY stored account is
+    stale, so ``gh api user`` then asks whether the login gh really uses works.
     """
     from hermes_cli.doctor_tools import _safe_which
 
     if not _safe_which("gh"):
         return False
     try:
-        result = subprocess.run(["gh", "auth", "status"], capture_output=True, timeout=10, check=False)
-        return result.returncode == 0
+        return any(
+            subprocess.run(["gh", *args], capture_output=True, timeout=10, check=False).returncode == 0
+            for args in (("auth", "status"), ("api", "user", "--silent"))
+        )
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -628,9 +631,9 @@ def _check_memory_provider(should_fix: bool, f: Finding) -> None:
         check_ok("Built-in memory active", "(no external provider configured — this is fine)")
         return
     from plugins.memory import parked_provider_notice
-    if parked_provider_notice(name):
+    if notice := parked_provider_notice(name):
         check_warn(f"{name} is turned off", "(plugins.disabled lists it, so built-in memory is used)")
-        f.manual_issues.append(f"Memory provider '{name}' is turned off — run: hermes plugins enable {name}")
+        f.manual_issues.append(notice.removeprefix("⚠ "))
         return
     checker, missing_row, missing_issue, label = _MEMORY_PROVIDER_CHECKS.get(name, (None, None, None, name))
     try:
@@ -676,6 +679,54 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
         f.manual_issues.append(f"Plugin '{name}' is in both plugins.enabled and plugins.disabled, so it is off. "
                                f"Turn it on with `hermes plugins enable {name}` (a memory provider also needs "
                                f"memory.provider set), or keep it off with `hermes plugins disable {name}`")
+
+
+@doctor_check("")  # best-effort: an unreadable plugin tree is discovery's finding
+def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
+    """Every copy that discovery accepts as overriding a bundled plugin in the ACTIVE profile (#125437 R),
+    matched by its path as discovered under the profile's plugin root (a linked checkout counts). Agent plugins
+    are loaded here, and one that fails says so with the remedy; dashboard overrides are listed neutrally."""
+    from hermes_cli import plugins_overrides
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from hermes_constants import get_hermes_home
+
+    root = get_hermes_home() / "plugins"
+    agents = plugins_overrides.agent_overrides(root)
+    dashboards = plugins_overrides.dashboard_overrides(root)
+    if not agents and not dashboards:
+        return
+    _section("Bundled Plugins With an Override")
+    if agents:
+        try:
+            discover_plugins()  # the load is attempted here, as at a start
+        except Exception as exc:  # health: allow BLE001 -- doctor reports; a plugin loader crash must not end the run
+            check_warn("Plugin discovery failed while checking overrides", f"({exc})")
+    manager = get_plugin_manager()
+    for key, path in agents:
+        plugin = manager._plugins.get(key)
+        if plugin is not None and getattr(plugin, "load_failed", False) \
+                and os.path.normcase(os.path.abspath(str(plugin.manifest.path or ""))) == os.path.normcase(os.path.abspath(path)):
+            check_warn(f"{key}: your copy at {path} failed to load", f"({plugin.error})")
+            f.manual_issues.append(plugins_overrides.message(key, path, plugin.error or "unknown error"))
+        else:
+            check_ok(f"{key}: your copy at {path} overrides the built-in copy")
+    for name, path in dashboards:
+        check_ok(f"{name} (dashboard): your copy at {path} overrides the built-in copy",
+                 "(its load errors show in the dashboard log)")
+
+
+@doctor_check("")  # best-effort: an unreadable install record is the plugins commands' finding
+def _check_enabled_plugins_missing(should_fix: bool, f: Finding) -> None:
+    """Enabled plugins Hermes installed whose folder was deleted: nothing loads, and nothing else says so."""
+    from hermes_cli.plugins_cmd import _discover_all_plugins, _read_install_metadata
+    from hermes_cli.plugins_cmd_listing import missing_enabled_plugins, reinstall_hint
+    missing = missing_enabled_plugins(_discover_all_plugins(), _read_install_metadata())
+    if not missing:
+        return
+    _section("Enabled Plugins With Missing Files")
+    for name, record in missing.items():
+        check_warn(f"{name} will not load", "(its installed files are gone)")
+        f.manual_issues.append(f"Plugin '{name}' is enabled but its files are gone. {reinstall_hint(name, record)}")
 
 
 @doctor_check("")  # best-effort: profile enumeration must never break doctor

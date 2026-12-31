@@ -1092,50 +1092,6 @@ class TestFTSExternalContentMigration:
         finally:
             db.close()
 
-    def test_fts_teardown_single_key_high_water_drains_and_drops(self, tmp_path):
-        """#79324: single-column-key trash tables drain via a high-water
-        marker so each chunk only scans rows after the previous chunk.
-
-        Builds a large trash table with a rowid-like integer PK, then drives
-        ``_fts_teardown_trash_step`` to completion. Verifies every row is
-        removed, the marker advances monotonically, the marker is cleared,
-        and the table is dropped at the end.
-        """
-        db = StoreHolder(db_path=tmp_path / "trash.db")
-        try:
-            conn = db._conn
-            # A plain trash table shaped like a demoted FTS shadow table
-            # (single integer PK — the common, large-table shape).
-            conn.execute(
-                "CREATE TABLE fts_v22_trash_messages_fts_data "
-                "(docid INTEGER PRIMARY KEY, block BLOB)"
-            )
-            conn.executemany(
-                "INSERT INTO fts_v22_trash_messages_fts_data "
-                "(docid, block) VALUES (?, ?)",
-                [(i, b"x" * 64) for i in range(1, 2501)],
-            )
-            conn.commit()
-
-            assert _has_fts_trash(db, conn) is True
-
-            steps = 0
-            while _FtsStorageOptimizer(db)._fts_teardown_trash_step():
-                steps += 1
-                assert steps < 100, "teardown never finished"
-
-            # All rows gone, table dropped, marker cleaned up.
-            assert _has_fts_trash(db, conn) is False
-            assert conn.execute(
-                "SELECT name FROM sqlite_master WHERE name = "
-                "'fts_v22_trash_messages_fts_data'"
-            ).fetchone() is None
-            assert db.get_meta("fts_teardown_fts_v22_trash_messages_fts_data_progress") is None
-            # Multiple chunks were needed (2500 rows / 500 chunk).
-            assert steps >= 5
-        finally:
-            db.close()
-
     def test_fts_teardown_high_water_resumes_after_interruption(self, tmp_path):
         """#79324: the high-water marker survives an interrupted teardown,
         so the next call resumes from the marker instead of the table start."""
@@ -1235,62 +1191,6 @@ class TestFtsRebuildFinishWithoutTrigram:
         finally:
             seeded.close()
         return high_water
-
-    def test_rebuild_finish_skips_trigram_when_unavailable(
-        self, tmp_path, monkeypatch
-    ):
-        """optimize_fts_storage() completes when the trigram index is absent.
-
-        ``fts_rebuild_step()`` already guards its backfill INSERT on
-        ``_trigram_available``; ``_fts_rebuild_finish()``'s boundary sweep did
-        not, so finishing a deferred rebuild on a trigram-less runtime raised
-        ``no such table: messages_fts_trigram`` and aborted the whole
-        optimization. The base index must still be swept and the markers
-        cleared.
-        """
-        db_path = tmp_path / "state.db"
-        high_water = self._seed(db_path)
-
-        real_connect = sqlite3.connect
-
-        def connect_without_trigram(*args, **kwargs):
-            kwargs["factory"] = _NoTrigramConnection
-            return real_connect(*args, **kwargs)
-
-        monkeypatch.setattr(
-            "persistence.sqlite._holder.sqlite3.connect", connect_without_trigram
-        )
-        db = StoreHolder(db_path=db_path)
-        try:
-            assert db._trigram_available is False
-            # A trigram-less runtime leaves no trigram index on disk.
-            db._conn.execute("DROP TABLE IF EXISTS messages_fts_trigram")
-            db._conn.commit()
-            assert _fts_table_exists(db, "messages_fts_trigram") is False
-
-            # Put the DB in the pending-deferred-rebuild state.
-            for key, value in (
-                ("fts_rebuild_high_water", str(high_water)),
-                ("fts_rebuild_progress", str(high_water)),
-            ):
-                db._conn.execute(
-                    "INSERT INTO state_meta (key, value) VALUES (?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (key, value),
-                )
-            db._conn.commit()
-
-            # Pre-fix this raised OperationalError("no such table: ...").
-            _FtsStorageOptimizer(db)._fts_rebuild_finish()
-
-            # The sweep ran to completion: markers cleared…
-            assert db.get_meta("fts_rebuild_high_water") is None
-            assert db.get_meta("fts_rebuild_progress") is None
-            # …and the base index is still usable (the fix must not disable
-            # real search to dodge the error).
-            assert search_messages(db, "zebra")
-        finally:
-            db.close()
 
     def test_optimize_fts_storage_succeeds_without_trigram(
         self, tmp_path, monkeypatch

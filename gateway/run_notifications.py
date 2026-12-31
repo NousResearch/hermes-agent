@@ -18,18 +18,23 @@ from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
 from agent.completion_notices.awaiting import release, take_ready
+from agent.completion_notices.rendering import OPT_IN_WAKE_TYPES, WAKE_NOTICE_KINDS, should_surface_notification
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
+from gateway.session_detached import batch_admission_route, detached_session_id, follow_detached_pin
+from gateway.session_local_recovery import restore_completion_route
+from gateway.session_private_reply import send_result_notice
 from gateway.run_profile_home import completion_event_scope_or_refuse
 from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_target_key, _send_error, _send_failed
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
 from gateway import run_notifications_ledger as _ledger
+from session_rules.automation import process_completion_identity
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -64,7 +69,7 @@ def _safe_delivery_transport(platform, config, adapters, *, profile: Optional[st
 
 _VIDEO_EXTS = {'.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp'}
 # Routing fields copied verbatim from a process watcher onto its synthetic completion event.
-_WATCHER_ROUTE_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id", "user_name")
+_WATCHER_ROUTE_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id", "user_name", "private_to", "borrowed_sender")
 _IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
 # Storage causes that clear on their own (one session's lease/compression, not the store): the
 # home-channel notice appends the operator restart tail for every OTHER cause.
@@ -173,9 +178,8 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
     proven_session_id = str(evt.get("proven_session_id") or "").strip()
     if proven_session_id:
         metadata["gateway_proven_session_id"] = proven_session_id
-    requester_user_id = str(evt.get("user_id") or "").strip()
-    if requester_user_id:
-        metadata["requester_user_id"] = requester_user_id
+    metadata.update({"requester_user_id" if key == "user_id" else key: value for key in ("user_id", "private_to", "borrowed_sender")
+                     if (value := str(evt.get(key) or "").strip())})
     if completion_ids := evt.get("completion_ids"):
         metadata["gateway_completion_ids"] = list(completion_ids)
     return metadata
@@ -185,7 +189,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
     """Process/completion/update notifications, media delivery and async-delegation delivery for GatewayRunner."""
 
     # Coalescing keys: process completions (short-window fan-in) and async delegations (+ parent session).
-    _COMPLETION_BATCH_KEY_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id")
+    _COMPLETION_BATCH_KEY_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id", "private_to", "borrowed_sender")
     _ASYNC_GROUP_KEY_FIELDS = ("session_key", "parent_session_id", "task_failure_notice", *_COMPLETION_BATCH_KEY_FIELDS[1:])
 
     @dataclasses.dataclass
@@ -252,14 +256,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         from urllib.parse import quote as _quote
         from gateway.runtime_footer import caption_landed, caption_with_footer
         captioned = False
-        with _log_suppressed(logging.WARNING, "Post-stream media extraction failed: %s"):
+        with _log_suppressed(logging.WARNING, "Post-stream media extraction failed: %s"), contextlib.ExitStack() as cleanup:
             # Capture [[as_document]] before extract_media strips it: images then go via send_document.
             force_document_attachments = "[[as_document]]" in response
             from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
             media_files, cleaned = adapter.extract_media(response)
             media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
-            from gateway.platforms.docker_media_paths import hand_back_unreadable_media
-            await hand_back_unreadable_media([p for p, _ in media_files])
+            from gateway.platforms.docker_media_paths import stage_docker_media
+            media_files, _ = await stage_docker_media(media_files, [], cleanup)
             # Strip image URLs (parity with the non-streaming chain); no extract_local_files here.
             # Do NOT deduplicate explicit MEDIA tags against prior turns here (#73771). This rescan is
             # already EXPLICIT-ONLY (see docstring): a MEDIA: directive in the final streamed reply is the
@@ -346,13 +350,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # a plain send here would duplicate it.
                 _reconciled = False
                 _sc_msg_id = getattr(stream_consumer, "message_id", None)
-                if (
-                    _sc_msg_id
-                    and _sc_msg_id != "__no_edit__"
-                    and not getattr(stream_consumer, "_turn_split_delivery", False)
-                ):
+                if (_sc_msg_id and _sc_msg_id != "__no_edit__"
+                        and not getattr(stream_consumer, "_turn_split_delivery", False)):
                     try:
-                        from gateway.run_turn_final_reconcile import TURN_REPLACED, edit_preview_to_final
+                        from gateway.run_turn_final_reconcile import TURN_REPLACED, edit_preview_to_final, may_show_whole
                         _edit_res = await edit_preview_to_final(
                             adapter, source.chat_id, _sc_msg_id, text_content, metadata,
                             still_current=getattr(stream_consumer, "_run_still_current", None))
@@ -362,10 +363,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                             return True
                         if getattr(_edit_res, "success", False):
                             _reconciled = True
-                            logger.info(
-                                "Queued-lane final reconciled by editing message %s in place (no duplicate send).",
-                                _sc_msg_id,
-                            )
+                            logger.info("Queued-lane final reconciled by editing message %s in place (no duplicate send).", _sc_msg_id)
+                        elif session_key and may_show_whole(_edit_res, text_content):
+                            _reconciled = True
+                            await self._ledger_uncertain_streamed_final(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                                self._queued_ledger_event(source, inbound_message_id, session_key), session_key, response, adapter)
                         else:
                             # P5(b): a DECLINE is not "editing unavailable". The
                             # send below re-delivers the whole response to the
@@ -644,7 +646,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
         Prefer the persisted session-store origin; the active foreground event causes cross-topic bleed.
         """
-        from gateway.run import _parse_session_key
+        from gateway.session import parse_session_key
         session_key = str(evt.get("session_key") or "").strip()
         derived = {}
         if session_key:
@@ -659,7 +661,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             cached_source = detached_live_source(self, session_key) or self._get_cached_session_source(session_key)
             if cached_source is not None:
                 return cached_source
-            derived = _parse_session_key(session_key) or {}
+            derived = parse_session_key(session_key) or {}
         profile = derived.get("profile")
         platform_name = str(evt.get("platform") or derived.get("platform") or "").strip().lower()
         chat_type = str(evt.get("chat_type") or derived.get("chat_type") or "").strip().lower()
@@ -690,7 +692,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             return None
 
         def _opt(field: str) -> Optional[str]:
-            return str(evt.get(field) or "").strip() or None
+            return str(evt.get(field) or derived.get(field) or "").strip() or None
 
         scope_id = _opt("scope_id")
         if scope_id is None and chat_type not in ("dm", "thread"):
@@ -729,10 +731,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if scope is None:
                 continue  # only this event: the rest of the batch still delivers
             async with scope:
-                from agent.completion_notices.rendering import should_surface_notification
                 if not should_surface_notification(evt):
                     continue
-                if self._load_background_notifications_mode() == "off":
+                if self._load_background_notifications_mode() == "off" and evt.get("type") not in OPT_IN_WAKE_TYPES:
                     continue
                 if evt.get("type") == "heartbeat":
                     from gateway.session_automation import deliver_heartbeat
@@ -827,21 +828,23 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         (the default profile's HTTP self-post). Blocking: reads served ``state.db`` files.
 
         A served profile's ``api_server`` turn binds the RAW session id as its session key, so its
-        completion event names no profile: the only ownership proof is the served profile's own
-        store, exactly the rung the Kanban notifier applies. An event whose source DOES name a
+        event names no profile: the process's own record decides, else the served profile's own store,
+        exactly the rung the Kanban notifier applies. An event whose source DOES name a
         served profile (structured key / persisted origin) must be owned by that profile or it
         raises ``LookupError`` — never a wake in the default profile's store.
         """
         if not getattr(self.config, "multiplex_profiles", False):
             return None
         from gateway.run import _multiplex_profile_homes
-        from gateway.wake import session_owned_by_profile
+        from gateway.wake import profile_that_started, session_owned_by_profile
         primary = getattr(self, "_primary_profile_name", None) or "default"
         hinted = str(getattr(self._build_process_event_source(evt), "profile", None) or "").strip()
         if hinted and hinted != primary:
             if session_owned_by_profile(self.config, hinted, raw_sid):
                 return hinted
             raise LookupError(f"session is not in served profile {hinted!r}'s own store")
+        if owner := profile_that_started(self.config, evt):  # ty: ignore[missing-attribute]
+            return owner if owner != primary else None
         return next((name for name, _home in _multiplex_profile_homes(self.config)
                      if name != primary and session_owned_by_profile(self.config, name, raw_sid)), None)
 
@@ -914,8 +917,6 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         gateway route or a refused notice pinned to a permanently-gone session (``_watch_pin_gone``).
         Not transactional: a crash after acceptance can replay (at-least-once).
         """
-        from gateway.session_detached import follow_detached_pin
-        from gateway.session_local_recovery import restore_completion_route
         from gateway.wake import WakeNotAccepted, adapter_supports_push, admit_internal_event
         restore_completion_route(self, str(evt.get("session_key") or ""))  # watch notices and heartbeats too
         queued, evt = evt, await follow_detached_pin(self, evt)  # the drain reads its verdict off *queued*
@@ -1034,13 +1035,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             return (evt_type, producer_id, "")
         # A liveness tick is one watch event like a match: without an identity the session authority
         # refuses it and the drain requeues it forever.
-        if evt_type in {"watch_match", "watch_disabled", "heartbeat"} and evt.get("event_id"):
+        if evt_type in {"watch_match", "watch_disabled", "heartbeat", *WAKE_NOTICE_KINDS} and evt.get("event_id"):
             return (evt_type, str(evt["session_id"]), str(evt["event_id"]))
         if evt_type == "completion":
-            producer_id = str(evt.get("session_id") or "")
-            started_at = evt.get("started_at")
-            if producer_id and started_at is not None:
-                return (evt_type, producer_id, started_at)
+            return process_completion_identity(str(evt.get("session_id") or ""), evt.get("started_at"))
         return None
 
     def _mark_completions_delivered_locked(self, identities) -> None:
@@ -1234,17 +1232,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         return claim
 
     def _completion_event_scope(self, evt: dict):
-        """Profile runtime scope of the session a completion event targets (a no-op context when the
-        event is the default profile's or the scope is already installed).
-
-        The pre-flight (``_classify_completion_target`` → ``_session_db``) and every durable-ledger op
-        (``agent.subagents.background`` → ``get_hermes_home()/state.db``) resolve from the ambient scope.
-        The supervised ``_async_delegation_watcher`` and startup-recovered process watchers run under
-        the ROOT scope, so a secondary profile's completion was looked up in the DEFAULT profile's
-        state.db — classified ``terminal`` and dropped, its ledger row stranded ``pending`` forever."""
+        """Bind the event's profile before the pre-flight, admission and durable-ledger reads: recovered
+        and supervised watchers start in launch scope, where a served profile's session looks gone."""
         from gateway.run import _async_profile_runtime_scope
         from hermes_constants import get_hermes_home_override
         source = self._build_process_event_source(evt)
+        # A detached key names its profile with no live mount (a restart) or chat fields; scope only.
+        key = str(evt.get("session_key") or "").strip()
+        if not getattr(source, "profile", None) and (sid := detached_session_id(key)):
+            if profile := cast(Any, self).session_store._named_profile_for_key(key):
+                source = SessionSource(platform=Platform.LOCAL, chat_id=sid, profile=profile)
         if source is None or not getattr(source, "profile", None):
             raw_sid = _raw_process_event_session_id(evt)
             if raw_sid and getattr(getattr(self, "config", None), "multiplex_profiles", False):
@@ -1292,13 +1289,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
     async def _deliver_completion_notification_scoped(
         self, synth_text: str, evt: dict, *, sibling_claims=(),
     ) -> Optional[bool]:
-        from gateway.session_local_recovery import restore_completion_route
         from gateway.wake import WakeNotAccepted
         from agent.completion_notices.rendering import should_surface_notification
         if not should_surface_notification(evt):
             return None  # Suppressed noise is terminal, not a consumed process result.
         restore_completion_route(self, str(evt.get("session_key") or ""))
-        from gateway.session_detached import follow_detached_pin
         evt = await follow_detached_pin(self, evt)
         identity = self._completion_delivery_identity(evt)
         claim = self._CompletionClaim()
@@ -1308,8 +1303,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if not claim.proceed:
                 return claim.early_result
             if getattr(self, 'session_authority', None) is not None:
-                from gateway.session_automation import completion_admission
-                if completion_admission(self, evt) is not None:
+                from gateway.session_automation import committed_completion
+                if await committed_completion(self, evt) is not None:
                     accepted = True  # Lost ACK: finish durable claims, never infer again.
                     return True
             if identity is not None:
@@ -1404,26 +1399,31 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 self._completion_notification_batch_tasks.pop(key, None)
             if not entries:
                 return
+            delivered = None
+            entries_to_deliver = entries
             if getattr(self, 'session_authority', None) is not None:
-                from gateway.session_automation import completion_admission, producer_identity
-                entries_to_deliver = [item for item in entries if completion_admission(self, item[1]) is None]
+                from gateway.session_automation import committed_completion, producer_identity
+                first = entries[0][1]
+                scope = await completion_event_scope_or_refuse(self, first, "process completion batch")
+                if scope is None:
+                    return
+                async with scope:
+                    route = await batch_admission_route(self, first, len(entries))
+                    entries_to_deliver = [item for item in entries
+                                          if await committed_completion(self, item[1], route=route) is None]
                 if not entries_to_deliver:
                     delivered = True
                     return
-            else:
-                entries_to_deliver = entries
             synth_text = (entries_to_deliver[0][0] if len(entries_to_deliver) == 1
                           else self._format_coalesced_process_completions(entries_to_deliver))
-            from agent.completion_notices.rendering import process_completion_display_text
-            display_text = process_completion_display_text([evt for _text, evt, _future in entries_to_deliver])
-            # A duplicate primary returns None from the dedupe seam; try the next identity so a fresh
-            # sibling is never discarded with it.
-            delivered = None
+            from agent.completion_notices.rendering import completion_succeeded, process_completion_display_text
+            batch = [evt for _text, evt, _future in entries_to_deliver]
+            facts = {"_display_text": process_completion_display_text(batch), "_all_succeeded": all(map(completion_succeeded, batch))}
+            # A duplicate primary returns None from the dedupe seam; try the next identity so a fresh sibling is kept.
             for _text, candidate_evt, _future in entries_to_deliver:
-                candidate_evt = dict(candidate_evt, _display_text=display_text)
+                candidate_evt = dict(candidate_evt, **facts)
                 if getattr(self, 'session_authority', None) is not None:
-                    candidate_evt = dict(candidate_evt, _automation_identities=[
-                        producer_identity(self, evt) for _text, evt, _future in entries_to_deliver])
+                    candidate_evt = dict(candidate_evt, _automation_identities=[producer_identity(self, evt) for evt in batch])
                 delivered = await self._deliver_completion_notification(synth_text, candidate_evt)
                 if delivered is not None:
                     break
@@ -1439,7 +1439,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             logger.exception("Coalesced process completion delivery failed")
             delivered = False
         finally:
-            # Never strand watcher futures: False = watcher retry path; None = ordinary dedupe result.
+            # Never strand watcher futures: False = retry; None = terminal (deduped, suppressed, no route, unserved).
             self._settle_batch_waiters(entries, delivered)
             # Do not remove a newer flush task that reused the same route key.
             if self._completion_notification_batch_tasks.get(key) is current_task:
@@ -1494,10 +1494,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if self._completion_notification_batches_stopping:
             return False
         # A route key alone is not ownership: /new can leave old and new pins
-        # in the same queue. Never settle one pin on another pin's acceptance.
-        key = self._event_route_key(
-            evt, (*self._COMPLETION_BATCH_KEY_FIELDS, "parent_session_id", "origin_session_id"),
-        )
+        # in the same queue, and two profiles can share an API session's id. Never settle one on another's acceptance.
+        key = self._event_route_key(evt, (*self._COMPLETION_BATCH_KEY_FIELDS, "parent_session_id", "origin_session_id", "owner_home"))
         future = asyncio.get_running_loop().create_future()
         self._completion_notification_batches.setdefault(key, []).append((synth_text, evt, future))
         if key not in self._completion_notification_batch_tasks:
@@ -1514,17 +1512,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         Such events only carry ``session_key`` (the daemon worker lacks per-message routing
         metadata). Best-effort: a CLI-origin event (empty session_key) is left as-is and won't route.
         """
-        from gateway.run import _parse_session_key
+        from gateway.session import parse_session_key
         if evt.get("platform"):
             return  # already enriched
-        parsed = _parse_session_key(evt.get("session_key", "") or "")
+        parsed = parse_session_key(evt.get("session_key", "") or "")
         if not parsed:
             return
         evt["platform"] = parsed.get("platform", "")
         evt["chat_type"] = parsed.get("chat_type", "")
         evt["chat_id"] = parsed.get("chat_id", "")
-        if parsed.get("thread_id"):
-            evt["thread_id"] = parsed["thread_id"]
+        evt.update({slot: parsed[slot] for slot in ("scope_id", "thread_id") if parsed.get(slot)})
 
     async def _deliver_async_delegation_group(self, group: list[dict]) -> Optional[bool]:
         """Deliver a same-session batch of async completions as ONE turn: the primary carries the
@@ -1540,9 +1537,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
     async def _deliver_async_delegation_group_scoped(self, group: list[dict]) -> Optional[bool]:
         from gateway.run import _format_gateway_process_notification
-        from gateway.session_local_recovery import restore_completion_route
         from terminal_backends.process_registry import process_registry as _pr
-        restore_completion_route(self, str(group[0].get("session_key") or ""))
+        route = await batch_admission_route(self, group[0], len(group))
         # API delivery does not start a model turn, so there is nothing to coalesce.
         # Keep each unit's stable identity with its row across partial delivery/retry.
         if group and group[0].get("origin_session_id"):
@@ -1559,8 +1555,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if not synth_text:
                 continue
             if getattr(self, 'session_authority', None) is not None:
-                from gateway.session_automation import completion_admission
-                if completion_admission(self, evt) is not None:
+                from gateway.session_automation import committed_completion
+                if await committed_completion(self, evt, route=route) is not None:
                     acknowledged = await self._deliver_completion_notification(synth_text, evt) is True or acknowledged
                     continue
             parent = str(evt.get("parent_session_id") or "")
@@ -1598,11 +1594,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         consolidated = "\n\n".join([header, *blocks])
         if getattr(self, 'session_authority', None) is not None:
             from gateway.session_automation import producer_identity
-            from agent.completion_notices.rendering import completion_resumes_parent, delegation_wakes_parent
-            primary_evt = dict(primary_evt, _automation_identities=[
-                producer_identity(self, event) for event in [primary_evt, *(e for e, _ in siblings)]],
-                # One admission carries the whole batch: a failed sibling wakes the parent too, and a
-                # sibling the parent carries on from resumes it under a cron-run primary.
+            from agent.completion_notices.rendering import completion_resumes_parent, completion_succeeded, delegation_wakes_parent
+            batch = [primary_evt, *(e for e, _ in siblings)]
+            # One admission carries the whole batch: a failed or carried-on-from sibling wakes the parent too.
+            primary_evt = dict(primary_evt, _all_succeeded=all(map(completion_succeeded, batch)), _automation_identities=[
+                producer_identity(self, event) for event in batch],
                 **({"_sibling_failed": True} if any(delegation_wakes_parent(e) for e, _ in siblings) else {}),
                 **({"_sibling_resumes": True} if any(completion_resumes_parent(e) for e, _ in siblings) else {}))
         delivered = await self._deliver_completion_notification(
@@ -1733,9 +1729,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
     def _redacted_output_tail(session, limit: int) -> str:
         """Last ``limit`` chars of process output through the secret redactors (unconditional floor)."""
         from gateway.run import _redact_gateway_user_facing_secrets
-        from utils.text import strip_ansi
         from terminal_backends.process_registry import transform_process_output
-        new_output = strip_ansi(session.output_buffer[-limit:]) if session.output_buffer else ""
+        from terminal_backends.process_registry_results import chat_hider, output_tail
+        new_output = output_tail(session, limit, chat_hider(session, _redact_gateway_user_facing_secrets))
         if new_output:
             from agent.redact import redact_terminal_output
             _command = getattr(session, "command", "") or ""
@@ -1761,22 +1757,25 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         from gateway.run import _non_conversational_metadata
         source = await asyncio.to_thread(self._build_process_event_source, watcher)
         adapter = self._resolve_injection_adapter(platform_name, source)
+        if platform_name == "webhook" and adapter and adapter.replies_on_github(chat_id):
+            return  # process receipts are runtime text: never a public PR comment
         if adapter and chat_id:
             with _log_suppressed(logging.ERROR, "Watcher delivery error: %s"):
                 send_meta = {"thread_id": thread_id} if thread_id else None
-                await adapter.send(
-                    chat_id, message_text, metadata=_non_conversational_metadata(send_meta, platform=platform_name),
-                )
+                await send_result_notice(
+                    adapter, source, watcher.get("private_to"), chat_id, message_text,
+                    metadata=_non_conversational_metadata(send_meta, platform=platform_name))
 
     @staticmethod
     def _build_process_completion_event(watcher: dict, session, session_id: str) -> dict:
         """Build the synthetic ``completion`` event for an agent-notify watcher."""
         from gateway.run import _redact_gateway_user_facing_secrets
         from agent.redact import redact_terminal_output
-        from utils.text import strip_ansi
         from terminal_backends.process_registry import COMPLETION_OUTPUT_CHARS, transform_process_output
+        from terminal_backends.process_registry_results import chat_hider, output_tail
         _command = getattr(session, "command", "") or ""
-        _raw = strip_ansi(session.output_buffer) if session.output_buffer else ""
+        _raw = output_tail(session, len(session.output_buffer),
+                           chat_hider(session, _redact_gateway_user_facing_secrets))
         _raw = transform_process_output(_raw, command=_command, returncode=session.exit_code,
                                         task_id=getattr(session, "task_id", "") or "") if _raw else _raw
         _raw = redact_terminal_output(_raw, _command)
@@ -1804,7 +1803,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             "type": "completion",
             "session_id": session_id,
             **{k: watcher.get(k, "") for k in _WATCHER_ROUTE_FIELDS},
-            "owner_task_id": getattr(session, "owner_task_id", "") or "",
+            "owner_task_id": getattr(session, "owner_task_id", "") or "", "owner_home": getattr(session, "owner_home", "") or "",
             "task_id": getattr(session, "task_id", "") or "",
             "message_id": str(watcher.get("message_id") or "").strip() or None,
             "started_at": getattr(session, "started_at", None),
@@ -1886,6 +1885,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if exit != 0) / off."""
         from terminal_backends.process_registry import process_registry
         from agent.completion_notices.rendering import format_process_notification, should_surface_notification
+        from agent.completion_notices.offload import built_with_siblings
         from gateway.session_finite import held_for_finite_turn
         session_id = watcher["session_id"]
         interval = watcher["check_interval"]
@@ -1928,9 +1928,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # Agent-notify: inject a synthetic message unless the agent already consumed the result via
                 # wait/log (poll() is read-only and deliberately does NOT mark consumed).
                 if agent_notify and not process_registry.is_completion_consumed(session_id):
-                    completion_evt = self._build_process_completion_event(watcher, session, session_id)
+                    completion_evt = await built_with_siblings(
+                        self.__dict__.setdefault("_completion_builds", {}), [watcher.get(k) for k in _WATCHER_ROUTE_FIELDS],
+                        self._build_process_completion_event, watcher, session, session_id)
                     synth_text = format_process_notification(completion_evt)
-                    if not synth_text:
+                    if not synth_text or process_registry.is_completion_consumed(session_id):
                         break
                     # Captured before injection: afterwards the key is busy either way (the injected
                     # turn itself installs the guard).
@@ -1957,11 +1959,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         continue
                     if (getattr(self, 'session_authority', None) is not None
                             and self._completion_delivery_identity(completion_evt) is not None):
-                        from gateway.session_automation import completion_admission
+                        from gateway.session_automation import committed_completion
                         try:
                             # The owning profile's authority, as on the delivery path.
                             async with self._completion_event_scope(completion_evt):
-                                committed = completion_admission(self, completion_evt) is not None
+                                committed = await committed_completion(self, completion_evt) is not None
                         except Exception:
                             # Failing open sends the notice; a dead watcher would send nothing.
                             logger.debug("Process watcher: admission recheck failed for %s", session_id,

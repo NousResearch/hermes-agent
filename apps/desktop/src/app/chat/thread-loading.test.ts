@@ -61,4 +61,18 @@ describe('routedSessionIsLoading', () => {
       })
     ).toBe(false)
   })
+
+  it('never raises the loader over a painted transcript through a reconnect or empty resume answer', () => {
+    // resumeSession now keeps the rows (and leaves the runtime momentarily
+    // unbound) for a same-chat re-resume; the thread must stay painted.
+    expect(
+      routedSessionIsLoading({
+        ...base,
+        activeSessionId: null,
+        knownHistory: true,
+        messagesEmpty: false,
+        resumeExhausted: false
+      })
+    ).toBe(false)
+  })
 })

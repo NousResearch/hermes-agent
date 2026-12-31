@@ -41,25 +41,29 @@ logger = logging.getLogger("gateway.run")
 _MAX_DELEGATE_PROVENANCE_HOPS = 16
 
 
-def _local_completion_card(evt: dict) -> dict[str, str]:
+def _local_completion_card(evt: dict) -> dict[str, str | bool]:
     """The card of a local process notice: the async-result card the in-process TUI wrote for a
     completion or async delegation (a gateway-side ``/review`` reports as one), and a liveness tick's
     one-line receipt. The claim's ``message.start`` carries it, and an idle classic CLI only opens a
-    turn that has one. ``{}`` for a watch match."""
+    turn that has one. A result card says when all its work succeeded. ``{}`` for a watch match."""
     from agent.completion_notices.rendering import (
-        PROCESS_COMPLETE_DISPLAY_KIND, async_delegation_display_text, process_completion_display_text)
+        PROCESS_COMPLETE_DISPLAY_KIND, async_delegation_display_text, completion_succeeded, process_completion_display_text)
+    succeeded = {"completion_succeeded": True} if completion_succeeded(evt) else {}
     evt_type = evt.get("type", "completion")
     if evt_type == "completion":
         return {"display_kind": PROCESS_COMPLETE_DISPLAY_KIND,
-                "display_text": evt.get("_display_text") or process_completion_display_text([evt])}
+                "display_text": evt.get("_display_text") or process_completion_display_text([evt]), **succeeded}
     if evt_type == "async_delegation":
-        return {"display_kind": "async_delegation_complete", "display_text": async_delegation_display_text(evt)}
+        return {"display_kind": "async_delegation_complete", "display_text": async_delegation_display_text(evt), **succeeded}
     if evt_type == "heartbeat":
         # The wake stays machinery (no bubble, and a quiet tick may end in silence); the receipt lets an
         # idle CLI open the turn with one line and show the agent's reply.
         from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
         from agent.completion_notices.rendering import heartbeat_display_text
         return {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND, "display_text": heartbeat_display_text(evt)}
+    from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
+    if (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:  # an idle classic CLI opens only a turn with a card
+        return {"display_kind": kind.display_kind, "display_text": kind.title(evt)}
     return {}
 
 

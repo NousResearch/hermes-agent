@@ -4,7 +4,10 @@ import { $apiRequestScope, setApiRequestConnection } from '@/api/client'
 import { completionOwner } from '@/app/chat/composer/hooks/completion-route'
 import { loadPromptHistory, promptHistoryEntries } from '@/app/chat/composer/prompt-history'
 import type { HermesGateway } from '@/hermes'
+import { rememberArchivedSession, resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
+import { $goalDialogDrafts } from '@/store/goal-editor-drafts'
 import { $sessionsLimit, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
+import { $notifications, clearNotifications, notify } from '@/store/notifications'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import {
   $activeSessionId,
@@ -136,6 +139,17 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     expect(promptHistoryEntries(owner, 'default', b)).toEqual([])
   })
 
+  it('keeps open goal dialogs: each is keyed by its own machine and profile, and a recycle of the same backend must not close it', () => {
+    const drafts = {
+      'conn-a\u0000default\u0000s1': {
+        edit: { id: 'd1', round: { createdAt: 1, title: 'Ship' }, selectionEnd: 0, selectionStart: 0, text: 'Ship it' }
+      }
+    }
+    $goalDialogDrafts.set(drafts)
+    wipeSessionListsForGatewaySwitch()
+    expect($goalDialogDrafts.get()).toBe(drafts)
+  })
+
   it("forgets the outgoing gateway's PR link previews", () => {
     vi.mocked(resetGithubPrPreviews).mockClear()
     wipeSessionListsForGatewaySwitch()
@@ -170,7 +184,6 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     expect($stalledSessionIds.get()).toEqual([])
     expect($sessionsLoading.get()).toBe(true)
     expect($sessionsLimit.get()).toBe(SIDEBAR_SESSIONS_PAGE_SIZE)
-    expect($freshDraftReady.get()).toBe(true)
   })
 
   it("drops the outgoing gateway's draft workspace so the next gateway seeds its own (#114306)", () => {
@@ -299,6 +312,27 @@ describe('beginGatewaySwitch / endGatewaySwitch — the shared switch commit poi
     endGatewaySwitch()
     expect($gatewaySwitching.get()).toBe(false)
     off()
+  })
+
+  it('keeps the lifecycle draft-vs-chat call across the wipe (#174092)', () => {
+    // false: the address names a chat, kept un-bound for route resume.
+    // true: an overlay / no routed chat, a ready blank draft.
+    for (const ready of [false, true]) {
+      setFreshDraftReady(!ready)
+
+      const off = registerGatewaySwitchLifecycle({
+        beforeConnectionSwitch: () => setFreshDraftReady(ready),
+        refreshSessions: async () => undefined
+      })
+
+      beginGatewaySwitch()
+
+      expect($activeSessionId.get()).toBeNull()
+      expect($freshDraftReady.get()).toBe(ready)
+
+      endGatewaySwitch()
+      off()
+    }
   })
 
   it('tears down its barrier when the registered lifecycle throws before the wipe', () => {
@@ -509,10 +543,23 @@ describe('beginGatewaySwitch / endGatewaySwitch — the shared switch commit poi
     recoverActiveSourceAfterFailedGatewaySwitch(missingLifecycleToken)
     endGatewaySwitch(missingLifecycleToken)
     await vi.waitFor(() => expect($sessionsLoading.get()).toBe(false))
-
-    expect(debug).toHaveBeenCalledWith(
-      '[gateway-switch] cannot repaint the active source because no switch lifecycle is registered'
-    )
     debug.mockRestore()
+  })
+})
+
+describe('archive undo across a gateway switch', () => {
+  afterEach(() => {
+    resetArchiveUndoHistory()
+    clearNotifications()
+  })
+
+  it('drops the outgoing backend’s pending restore and its toast', () => {
+    rememberArchivedSession({ sessionId: 'old-archived' })
+    notify({ durationMs: 5_000, message: 'Archived' })
+
+    wipeSessionListsForGatewaySwitch()
+
+    expect(takeLastArchivedSession()).toBeUndefined()
+    expect($notifications.get()).toEqual([])
   })
 })

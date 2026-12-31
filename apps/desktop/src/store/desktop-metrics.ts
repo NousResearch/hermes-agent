@@ -53,6 +53,7 @@ import {
   renameConnectionMetricsScope,
   setConnectionMetricsPermit
 } from './desktop-connection-metrics'
+import { closedQuickly, forgetOpenedAreas, markAreaOpened } from './desktop-metrics-areas'
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
 import {
@@ -408,7 +409,6 @@ const STATE_KEY = 'hermes.desktop.metrics.v1'
 const FRICTION_DAILY_CAP = 20
 const SLOW_FRAME_DAILY_CAP = 5
 const DISLIKE_DAILY_CAP = 20
-const QUICK_CLOSE_MS = 5000
 const RAGE_CLICK_WINDOW_MS = 1000
 const RAGE_CLICK_COUNT = 3
 /** A gap between interactions longer than this is idle, not active time. */
@@ -493,7 +493,6 @@ let preConsent: (() => void)[] | null = []
 let onboardingInFlight = new WeakMap<DesktopFrameMetrics, Set<string>>()
 let botCount = 0
 let lastInteractionAt = 0
-const areaOpenedAt = new Map<string, number>()
 const openFlows = new Map<DesktopFlowId, boolean>()
 let pendingDrop: { detail: BackendDisconnectDetail; timer: ReturnType<typeof setTimeout> } | null = null
 let lastBackendExitAt = 0
@@ -529,6 +528,13 @@ function ownsRequestScope(candidate: string | null): boolean {
 
 export function desktopMetricsEnabled(): boolean {
   return ownsRequestScope(boundOwner) && $desktopMetricsGate.get() === 'on'
+}
+
+/** On, and bound to this very agent (a page can edit one the window is not on). `''` is 'local'. */
+export function desktopMetricsEnabledFor(owner: { connectionId?: null | string; profile: string }): boolean {
+  const agent = `${owner.connectionId || 'local'}|${owner.profile.trim() || 'default'}`
+
+  return desktopMetricsEnabled() && boundOwner?.replace(/^\|/, 'local|') === agent
 }
 
 /** FNV-1a: the local key never carries a profile name. */
@@ -1082,13 +1088,17 @@ function takeCap(current: MetricsState, key: string, cap: number): boolean {
 
 // ── recording API (every entry point is a silent no-op unless on) ───────────
 
-/** An area opened. Reported once per UTC day; the open time also arms quick_close. */
-export function recordFeatureUse(area: DesktopFeatureArea, now = Date.now()): void {
+/** An area is in use. Reported once per UTC day; the open time also arms quick_close, unless the area
+ *  was already open (`opened` false: its tab was picked again). */
+export function recordFeatureUse(area: DesktopFeatureArea, now = Date.now(), opened = true): void {
   if (!desktopMetricsEnabled() || !frameMetrics?.isCurrent()) {
     return
   }
 
-  areaOpenedAt.set(area, now)
+  if (opened) {
+    markAreaOpened(area, now)
+  }
+
   void withMetaState(current => {
     if (current.areas.includes(area)) {
       return false
@@ -1106,11 +1116,7 @@ export function recordFeatureUse(area: DesktopFeatureArea, now = Date.now()): vo
 
 /** An area closed: within QUICK_CLOSE_MS of opening it is a quick_close dislike. */
 export function noteAreaClosed(area: DesktopFeatureArea, now = Date.now()): void {
-  const openedAt = areaOpenedAt.get(area)
-
-  areaOpenedAt.delete(area)
-
-  if (openedAt !== undefined && now - openedAt < QUICK_CLOSE_MS) {
+  if (closedQuickly(area, now)) {
     recordDislike('quick_close', area)
   }
 }
@@ -1713,7 +1719,7 @@ function tellMain(on: boolean): void {
 function forgetInMemory(): void {
   gateOwner += 1
   queue = []
-  areaOpenedAt.clear()
+  forgetOpenedAreas()
   openFlows.clear()
   recentClicks.clear()
   lastInteractionAt = 0
@@ -1730,7 +1736,7 @@ function forgetInMemory(): void {
 }
 
 // Connection counts ride the same consent permit as the frame collector.
-setConnectionMetricsPermit(() => desktopMetricsEnabled() && frameMetrics?.isCurrent() === true)
+setConnectionMetricsPermit(() => desktopMetricsEnabled() && (frameMetrics?.connectionPermit() ?? false))
 
 /** The user worked in the bound scope today (only while its collection is on). */
 function noteBoundConnection(now?: number): void {
@@ -1767,15 +1773,14 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
   async function withdrawCapturedConsent(decided: boolean): Promise<boolean> {
     const currentOwner = ownsView() && sameCohort(DesktopFrameMetrics.capture(key))
 
-    void purgeConnectionMetrics(ownerScope)
-
     if (currentOwner) {
       closeDesktopMetricsGate(decided)
     }
 
     const closedOwner = gateOwner
 
-    const revoked = await DesktopFrameMetrics.purge(key, captured)
+    const retirement = DesktopFrameMetrics.purge(key, captured)
+    const [revoked] = await Promise.all([retirement, purgeConnectionMetrics(ownerScope, captured.consent)])
     const current = DesktopFrameMetrics.capture(key)
     const after = revoked.after ?? captured
 
@@ -1914,8 +1919,8 @@ export function dropDesktopMetricsForProfile(profile: string, connectionId = 'lo
       $desktopMetricsGate.set(null)
     }
 
-    void purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
     void DesktopFrameMetrics.purge(key)
+    void purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
   }
 }
 
@@ -1983,7 +1988,7 @@ export function resetDesktopMetricsForTests(): void {
   frameMetrics?.stop()
   frameMetrics = null
   visibleMaxSpanMs = 0
-  areaOpenedAt.clear()
+  forgetOpenedAreas()
   openFlows.clear()
   recentClicks.clear()
   cancelPendingBackendDrop()

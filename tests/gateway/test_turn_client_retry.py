@@ -88,6 +88,18 @@ async def test_retry_keeps_the_first_reply_format_across_a_reconnect(tmp_path, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('first, retry', [({}, {'hud_origin': True}), ({'hud_origin': True}, {})])
+async def test_a_retry_across_a_gateway_upgrade_keeps_the_first_hud_origin(tmp_path, monkeypatch, first, retry):
+    """``hud_origin`` is sent only to a gateway that advertised it, so an upgrade between send and retry changes it."""
+    live = {'text': 'same words', 'surface': 'voice-live'}
+    authority = await _owner(tmp_path, monkeypatch)
+    sent = await _submit(authority, DESKTOP, **live, **first)
+    again = await _submit(authority, DESKTOP, **live, **retry)
+    assert again.get('result', {}).get('admission_id') == sent['result']['admission_id'], again
+    assert _rows(authority)['one']['surface_v1'] == {'surface': 'voice-live', 'client': DESKTOP, **first}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('changed', [{'text': 'other words'}, {'text': 'same words', 'surface': 'hud'},
                                      {'text': 'same words', 'surface': 'voice-live'}], ids=['text', 'hud', 'live'])
 async def test_a_retry_that_changes_anything_else_is_still_a_conflict(tmp_path, monkeypatch, changed):
@@ -95,12 +107,3 @@ async def test_a_retry_that_changes_anything_else_is_still_a_conflict(tmp_path, 
     assert 'result' in await _submit(authority, DESKTOP, text='same words')
     conflict = await _submit(authority, UPDATED, **changed)
     assert conflict['error']['message'] == 'admission_conflict', conflict
-
-
-@pytest.mark.asyncio
-async def test_an_unstamped_row_keeps_the_digest_it_had_before_the_stamp(tmp_path, monkeypatch):
-    """Control: an unannounced submit stores exactly the digest the base commit stores."""
-    authority = await _owner(tmp_path, monkeypatch)
-    assert 'result' in await _submit(authority, None, text='same words')
-    assert 'surface_v1' not in _rows(authority)['one']
-    assert _digest(authority, 'one') == UNSTAMPED_DIGEST

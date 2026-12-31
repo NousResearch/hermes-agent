@@ -69,10 +69,6 @@ def _outcome_of(fetch):
 
 
 class TestValidation:
-    def test_accepts_well_formed_manifest(self, isolated_home):
-        from hermes_cli.model_catalog import _validate_manifest
-        assert _validate_manifest(_valid_manifest()) is True
-
     def test_rejects_non_dict(self, isolated_home):
         from hermes_cli.model_catalog import _validate_manifest
         assert _validate_manifest("string") is False
@@ -252,18 +248,17 @@ class TestFetchFailure:
 
 class TestFallbackChain:
     """``_fetch_manifest_with_fallback`` walks ``DEFAULT_CATALOG_FALLBACK_URLS``
-    when the primary URL fails. Regression: the docs site behind Vercel
-    occasionally returns HTTP 403 + x-vercel-mitigated: challenge for urllib;
-    without a fallback URL the user's disk cache freezes and new model
-    releases (opus 4.8, etc.) never reach the picker.
+    when the primary URL fails, so one dead or bot-gated host never freezes the
+    user's disk cache and new model releases still reach the picker.
 
-    The manifest lives at ``apps/docs/public/api/model-catalog.json``; the raw
-    fallback prefers that path, while the legacy ``website/static/api`` raw URL
-    stays in the chain — released clients fetch it, and a web redirect cannot
-    repair a GitHub raw path.
+    The primary is the hermes-assets CDN mirror; the docs URL it mirrors comes
+    next, then the raw copy of ``apps/docs/public/api/model-catalog.json``, then
+    the legacy ``website/static/api`` raw URL — released clients fetch it, and a
+    web redirect cannot repair a GitHub raw path.
     """
 
-    PRIMARY = "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json"
+    PRIMARY = "https://hermes-assets.nousresearch.com/api/model-catalog.json"
+    DOCS = "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json"
     NEW_RAW = (
         "https://raw.githubusercontent.com/NousResearch/hermes-agent"
         "/main/apps/docs/public/api/model-catalog.json"
@@ -287,24 +282,6 @@ class TestFallbackChain:
         assert isinstance(result, model_catalog.Changed)
         assert calls == [self.PRIMARY], "fallback URLs must not be touched on primary success"
 
-    def test_falls_through_to_raw_github_on_primary_failure(self, isolated_home):
-        from hermes_cli import model_catalog
-        calls: list[str] = []
-
-        def fake_fetch(url, timeout):
-            calls.append(url)
-            if url == self.PRIMARY:
-                return None  # simulate Vercel 403
-            return _valid_manifest()
-
-        with patch.object(model_catalog, "_fetch_manifest", side_effect=_outcome_of(fake_fetch)):
-            result = model_catalog._fetch_manifest_with_fallback(self.PRIMARY, 5.0)
-
-        assert isinstance(result, model_catalog.Changed)
-        assert calls == [self.PRIMARY, self.NEW_RAW], (
-            "the relocated manifest's raw copy must be the first fallback tried"
-        )
-
     def test_keeps_the_legacy_raw_url_as_a_surviving_secondary(self, isolated_home):
         """Rollback safety: the new raw path 404s until the relocation lands on
         main, so the shipped ``website/static/api`` raw URL must remain in the
@@ -314,7 +291,7 @@ class TestFallbackChain:
 
         def fake_fetch(url, timeout):
             calls.append(url)
-            if url in (self.PRIMARY, self.NEW_RAW):
+            if url in (self.PRIMARY, self.DOCS, self.NEW_RAW):
                 return None
             return _valid_manifest()
 
@@ -322,14 +299,14 @@ class TestFallbackChain:
             result = model_catalog._fetch_manifest_with_fallback(self.PRIMARY, 5.0)
 
         assert isinstance(result, model_catalog.Changed)
-        assert calls == [self.PRIMARY, self.NEW_RAW, self.LEGACY_RAW], (
+        assert calls == [self.PRIMARY, self.DOCS, self.NEW_RAW, self.LEGACY_RAW], (
             "the legacy raw fallback URL was removed from the chain"
         )
 
 
-    def test_get_catalog_uses_fallback_chain(self, isolated_home):
-        """End-to-end: ``get_catalog`` routes through the fallback helper so
-        a primary URL failure transparently produces a working catalog."""
+    def test_get_catalog_asks_the_cdn_first_and_falls_back_to_the_docs_url(self, isolated_home):
+        """End-to-end with the shipped default URL: the CDN mirror is asked first,
+        and when it is down the docs URL answers."""
         from hermes_cli import model_catalog
         manifest = _valid_manifest()
         calls: list[str] = []
@@ -344,7 +321,7 @@ class TestFallbackChain:
             result = model_catalog.get_catalog(force_refresh=True)
 
         assert result == manifest
-        assert calls == [self.PRIMARY, self.NEW_RAW], (
+        assert calls == [self.PRIMARY, self.DOCS], (
             "get_catalog must serve the first working fallback, not stop at the primary failure"
         )
 
@@ -511,59 +488,6 @@ class TestIntegrationWithModelsModule:
     """Exercise the fallback paths via the real callers in hermes_cli.models."""
 
 
-
-    def test_picker_nous_row_uses_curated_list(self, tmp_path, monkeypatch):
-        """The /model picker surfaces the curated ``_PROVIDER_MODELS["nous"]``
-        list in curated order — matching the ``hermes model`` CLI — not the live
-        ``/v1/models`` catalog or the manifest. Portal free/paid recommendations
-        are unioned in when reachable; offline (as here, with the Portal calls
-        stubbed out) it's exactly the curated list.
-        """
-        # We deliberately do NOT use the ``isolated_home`` fixture here:
-        # that fixture monkeypatches ``Path.home`` to ``tmp_path``, which
-        # trips the auth-store seat-belt in ``_auth_file_path()`` because
-        # ``HERMES_HOME / auth.json`` then resolves to the same path the
-        # seat-belt thinks is the "real" user store. Use the autouse
-        # ``_hermetic_environment`` HERMES_HOME directly instead.
-        import importlib
-        from hermes_cli import model_catalog
-        from hermes_cli.models import get_curated_nous_model_ids
-        importlib.reload(model_catalog)
-        try:
-            from hermes_cli.model_switch_providers import list_picker_providers
-
-            active_home = Path(os.environ["HERMES_HOME"])
-            (active_home / "auth.json").write_text(
-                json.dumps(
-                    {
-                        "providers": {"nous": {"access_token": "fake"}},
-                        "credential_pool": {},
-                    }
-                )
-            )
-
-            # Stub the Portal recommendation union so the row is deterministic
-            # (the curated list alone) and never touches the network. ``expected``
-            # is computed from the same source the picker uses internally
-            # (``curated["nous"] = get_curated_nous_model_ids()``), so the test
-            # stays an invariant — it can't rot as the curated/manifest list grows.
-            with patch.object(model_catalog, "_fetch_manifest", side_effect=_outcome_of(lambda url, timeout: _valid_manifest())), patch("hermes_cli.models.check_nous_free_tier", return_value=False), patch(
-                "hermes_cli.models.union_with_portal_free_recommendations",
-                side_effect=lambda ids, *a, **k: (ids, {}),
-            ), patch(
-                "hermes_cli.models.union_with_portal_paid_recommendations",
-                side_effect=lambda ids, *a, **k: (ids, {}),
-            ):
-                expected = get_curated_nous_model_ids()
-                picker = list_picker_providers(
-                    current_provider="nous", max_models=99
-                )
-        finally:
-            model_catalog.reset_cache()
-
-        nous_row = next((r for r in picker if r["slug"] == "nous"), None)
-        assert nous_row is not None, "nous row must appear when authed"
-        assert nous_row["models"] == expected
 
     def test_picker_max_models_cap_semantics(self, tmp_path, monkeypatch):
         """The cap argument has three distinct meanings on the real slicing

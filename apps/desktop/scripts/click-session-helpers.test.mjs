@@ -4,7 +4,6 @@ import { test } from 'vitest'
 
 import {
   buildFindClickExpression,
-  CLICK_POLL_TIMEOUT_MS,
   evaluateJsonValue,
   pollUntil,
   POST_CLICK_READY_EXPRESSION
@@ -65,10 +64,4 @@ test('pollUntil returns false at the bound instead of hanging when never ready',
   )
   assert.ok(Date.now() - started >= 150, 'waited for the full bound')
   assert.ok(Date.now() - started < 3000, 'did not fall back to a fixed sleep')
-})
-
-test('default poll bound matches the old sleep ceiling', () => {
-  // The readiness poll replaces the fixed 3000ms sleep: same ceiling, but it
-  // exits early when the session is ready.
-  assert.equal(CLICK_POLL_TIMEOUT_MS, 3000)
 })

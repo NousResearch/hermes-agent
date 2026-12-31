@@ -1,7 +1,12 @@
 """#173689: a cron report in Bot Chat reaches clients without its model-facing wrapper."""
 
+import hashlib
 import json
+import sqlite3
+import threading
 import uuid
+
+import pytest
 
 from cron.scheduler_delivery import bot_chat_message
 from gateway.platforms.api_server import APIServerAdapter
@@ -55,8 +60,8 @@ def test_an_old_report_is_a_notice_only_with_proof_the_scheduler_delivered_it(mo
         or {"message": message, "status": "settled", "delivery_id": delivery_id}))
     assert delivery._deliver_to_bot_chat(job, BODY, "") is None
 
-    def stored(request_id):
-        route = json.dumps(["local", None, None, chat, None, request_id])
+    def stored(request_id, *route):
+        route = json.dumps([*(route or ("local", None, None, chat, None)), request_id])
         return {"role": "user", "content": sent["message"], "display_kind": "internal_notification",
                 "display_metadata": {"gateway_input_owner": str(uuid.uuid5(uuid.NAMESPACE_URL, route))}}
 
@@ -70,10 +75,106 @@ def test_an_old_report_is_a_notice_only_with_proof_the_scheduler_delivered_it(mo
         store.sessions.create(NewSession(chat, "local"))
         epoch = store.runtime.begin_epoch(instance_id="test")
         delivered, typed, pasted_to_peer = (stored(r) for r in (sent["request_id"], "api-admission", "bot:" + "a" * 64))
-        assert shown(delivered) == (sent["message"], None)  # the run alone is not proof: nothing was admitted
+        unadmitted = stored(sent["request_id"], "local", None, None, "another-chat", None)
+        assert shown(unadmitted) == (sent["message"], None)  # the run alone is not proof: nothing was admitted
         for request_id in (sent["request_id"], "api-admission", "bot:" + "a" * 64):
             store.admissions.admit(epoch=epoch, principal_id="automation:x", session_id=chat,
                                    request_id=request_id, payload={"text": sent["message"]})
     assert shown(delivered) == (BODY, "notice")
     for person in (typed, pasted_to_peer):  # the same words, whole, still the person's message
         assert shown(person) == (sent["message"], None)
+
+
+def _old_report(home, run_id, *route):
+    """``(request id, row)`` of a report v1.0.7 delivered for *run_id* over *route*."""
+    identity = json.dumps([str(home), "job1", run_id, str(home)], separators=(",", ":"))
+    request_id = "bot:" + hashlib.sha256(identity.encode()).hexdigest()
+    return request_id, {**ROW, "display_metadata": {
+        "gateway_input_owner": str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([*route, request_id])))}}
+
+
+def _store_opens(monkeypatch):
+    """The threads that opened a store to read proof."""
+    import persistence_assembly
+    opens, real = [], persistence_assembly.open_persistence_reader
+
+    def counted(*args, **kwargs):
+        opens.append(threading.get_ident())
+        return real(*args, **kwargs)
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", counted)
+    return opens
+
+
+@pytest.mark.asyncio
+async def test_resume_reads_all_proofs_of_a_page_once_and_off_the_loop(tmp_path, monkeypatch):
+    from cron.executions import create_execution
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tests.gateway.test_canonical_resume_display_projection import _native
+
+    store, native = await _native(tmp_path, monkeypatch)
+    home, epoch = tmp_path.resolve(), native.authority.epoch
+    seed_session(store, "chat", "tui", model="fake-model")
+    for _ in range(20):
+        run_id = create_execution("job1", source="test")["id"]
+        request_id, row = _old_report(home, run_id, "local", None, None, "chat", None)
+        store.admissions.admit(epoch=epoch, principal_id="automation:x", session_id="chat",
+                               request_id=request_id, payload={"text": row["content"]})
+        claim = store.admissions.claim(epoch=epoch, session_id="chat")
+        store.admissions.settle(epoch=epoch, admission_id=claim.admission_id, generation=claim.generation, outcome="completed")
+        seed_messages(store, "chat", row)
+    store.sessions.end("chat", "tui_shutdown")
+    opens = _store_opens(monkeypatch)
+    reply = await native.dispatch({"id": 1, "method": "session.resume", "params": {
+        "session_id": "chat", "display_projection": True, "source": "desktop"}})
+    assert "result" in reply, reply
+    reply = reply["result"]
+    for shown, text in ((reply["display_messages"], "text"), (reply["messages"], "display_content")):
+        assert [(m[text], m["display_metadata"]["presentation"]) for m in shown] == [(BODY, "notice")] * 20
+    assert len(opens) == 1
+    assert threading.get_ident() not in opens
+
+
+def test_a_busy_ledger_leaves_the_message_the_persons_and_is_asked_again(monkeypatch):
+    from cron.executions import create_execution
+    from hermes_constants import get_hermes_home
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    home = get_hermes_home().resolve()
+    request_id, row = _old_report(home, create_execution("job1", source="test")["id"], "local", None, None, "chat", None)
+    with open_persistence(profile_scope(home=home)) as store:
+        store.sessions.create(NewSession("chat", "local"))
+        store.admissions.admit(epoch=store.runtime.begin_epoch(instance_id="test"), principal_id="automation:x",
+                               session_id="chat", request_id=request_id, payload={"text": row["content"]})
+    real = sqlite3.connect
+
+    def busy(target, *args, **kwargs):
+        if "executions.db" in str(target):
+            raise sqlite3.OperationalError("database is locked")
+        return real(target, *args, **kwargs)
+    with monkeypatch.context() as patched:
+        patched.setattr(sqlite3, "connect", busy)
+        [shown] = _project_for_display([row], home=home)
+    assert "display_content" not in shown and "presentation" not in shown["display_metadata"]
+    [shown] = _project_for_display([row], home=home)
+    assert (shown["display_content"], shown["display_metadata"]["presentation"]) == (BODY, "notice")
+
+
+def test_a_report_into_a_chat_handed_to_a_messaging_app_is_recognised_by_its_saved_route():
+    from cron.executions import create_execution
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from hermes_constants import get_hermes_home
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    home = get_hermes_home().resolve()
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="1000", thread_id="7", user_id="1000")
+    request_id, row = _old_report(home, create_execution("job1", source="test")["id"], "telegram", None, None, "1000", "7")
+    with open_persistence(profile_scope(home=home)) as store:
+        store.sessions.create(NewSession("chat", "local"))
+        store.admissions.admit(
+            epoch=store.runtime.begin_epoch(instance_id="test"), principal_id="automation:x", session_id="chat",
+            request_id=request_id, payload={"text": row["content"], "native_text_v1": {"source": source.to_dict()}})
+    [shown] = _project_for_display([row], home=home)
+    assert (shown["display_content"], shown["display_metadata"]["presentation"]) == (BODY, "notice")

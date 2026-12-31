@@ -5,7 +5,9 @@ through the API, and anyone can paste a report, so neither the kind nor the text
 The row's ``gateway_input_owner`` does: it hashes the route and ``bot:<delivery id>``, and the delivery id
 hashes the job and the run. A run in the cron ledger, the admission under its id and the row's owner
 therefore agree for a delivered report only. Both hashes are spelled out here because they are the
-stored format of those releases. No proof (the run left the ledger, the home moved) leaves a row as it is.
+stored format of those releases. No proof (the run left the ledger, the home moved, a store is busy)
+leaves a row as it is. The proof reads other files, so an event loop asks ``holds_old_reports`` first and
+projects such a page in a thread.
 """
 from __future__ import annotations
 
@@ -22,6 +24,11 @@ from session_rules.bot_chat_cron import is_undeclared_cron_brief
 from session_rules.display_kinds import notice_presentation
 
 logger = logging.getLogger(__name__)
+
+#: A busy store is no proof for this read; the first one that waits this long ends the whole lookup.
+_WAIT_S = 0.2
+#: ``(home, owner) -> delivered``. An admission is written before its row, so an answer read once stays true.
+_answers: dict[tuple[Path, str], bool] = {}
 
 
 def _owner_of(message: Any) -> str | None:
@@ -40,7 +47,7 @@ def _delivery_ids(home: Path) -> Iterator[str]:
         ledger = source / "cron" / "executions.db"
         if not ledger.is_file():
             continue
-        with closing(sqlite3.connect(f"{ledger.as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
+        with closing(sqlite3.connect(f"{ledger.as_uri()}?mode=ro", uri=True, timeout=_WAIT_S)) as conn:
             runs = conn.execute("SELECT job_id, id FROM executions").fetchall()
         for job_id, run_id in runs:
             identity = json.dumps([str(source), job_id, run_id, str(home)], ensure_ascii=False, separators=(",", ":"))
@@ -50,17 +57,25 @@ def _delivery_ids(home: Path) -> Iterator[str]:
 def _delivered(home: Path, wanted: set[str]) -> set[str]:
     from persistence_assembly import open_persistence_reader
     found: set[str] = set()
-    with open_persistence_reader(home) as store:
+    with open_persistence_reader(home, patience_s=_WAIT_S) as store:
         for delivery_id in _delivery_ids(home):
             request_id = f"bot:{delivery_id}"
             for row in store.admissions.match(request_id=request_id):
-                chat = row.target_session_id
-                for profile in (None, home.name if home.parent.name == "profiles" else "default"):
-                    route = json.dumps(["local", profile, None, chat, None, request_id])
+                # The route it ran on: a chat moved to a messaging app keeps that app's, any other is local.
+                source = (row.payload.get("native_text_v1") or {}).get("source") or {
+                    "platform": "local", "chat_id": row.target_session_id}
+                for profile in (source.get("profile"), home.name if home.parent.name == "profiles" else "default"):
+                    route = json.dumps([source["platform"], profile, source.get("scope_id"), source["chat_id"],
+                                        source.get("thread_id"), request_id])
                     found.add(str(uuid.uuid5(uuid.NAMESPACE_URL, route)))
             if wanted <= found:
                 break
     return found & wanted
+
+
+def holds_old_reports(messages: list) -> bool:
+    """Whether *messages* has a row only the stores can tell apart, so projecting them reads files."""
+    return any(_owner_of(message) for message in messages)
 
 
 def declare_delivered_reports(messages: list, home: Path | str | None) -> list:
@@ -70,10 +85,15 @@ def declare_delivered_reports(messages: list, home: Path | str | None) -> list:
     if not wanted:
         return messages
     from hermes_constants import get_hermes_home
-    try:
-        delivered = _delivered(Path(home or get_hermes_home()).resolve(), wanted)
-    except Exception:  # unreadable evidence is no evidence; the history still opens
-        logger.debug("old cron reports left as stored: no readable delivery record", exc_info=True)
-        return messages
+    home = Path(home or get_hermes_home()).resolve()
+    if unread := {owner for owner in wanted if (home, owner) not in _answers}:
+        try:
+            delivered = _delivered(home, unread)
+        except Exception:  # unreadable evidence is no evidence; the history still opens
+            logger.debug("old cron reports left as stored: no readable delivery record", exc_info=True)
+        else:
+            if len(_answers) > 10_000:
+                _answers.clear()
+            _answers.update({(home, owner): owner in delivered for owner in unread})
     return [{**message, "display_metadata": {**message["display_metadata"], **notice_presentation()}}
-            if _owner_of(message) in delivered else message for message in messages]
+            if (owner := _owner_of(message)) and _answers.get((home, owner)) else message for message in messages]

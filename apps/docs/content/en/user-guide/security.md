@@ -971,7 +971,7 @@ terminal:
 
 The rule looks at names, so it also withholds some variables your tools may rely on, for example `SSH_AUTH_SOCK` (SSH agent), `GIT_AUTHOR_NAME`, `XAUTHORITY`, `AWS_SECRET_ACCESS_KEY` and `CLAUDE_CODE_OAUTH_TOKEN`. List the ones you need in `env_passthrough`. An empty value or `false` counts as `default`; any other value, such as a misspelling, counts as `strict`. This filter never withholds Hermes' process-wide settings (`PATH`, `LANG`, `HERMES_REDACT_SECRETS`), `HERMES_SESSION_KEY`, `HERMES_SHARED_AUTH_DIR` or the `BUZZ_*` variables of a Buzz agent. `execute_code` keeps its own rules; with `strict` it also goes without the variables a secret source supplies.
 
-It filters the variables Hermes hands to a command. A secret that your shell's startup files export, or that a command reads from a file, is not covered: this is not containment (see [SECURITY.md](https://github.com/NousResearch/hermes-agent/blob/main/SECURITY.md) §2.3). The [managed scope](./managed-scope.md) can set it for every agent on a machine.
+It filters the variables Hermes hands to a command. A secret that your shell's startup files export, or that a command reads from a file, is not covered: this is not containment (see [SECURITY.md](https://github.com/NousResearch/hermes-agent/blob/main/SECURITY.md) §2.3). The [managed scope](./managed-scope.md) can set it for every agent on a machine. While a config file cannot be read, its last known value stays; if there is none and the broken file names `env_filter`, or cannot be opened at all, commands run with `strict`.
 
 ### Credential File Passthrough (OAuth tokens, etc.) [#credential-file-passthrough]
 

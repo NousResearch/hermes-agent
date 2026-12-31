@@ -14,7 +14,7 @@ import pytest
 
 from agent import secret_scope
 from cron.scheduler_script import _run_job_script
-from hermes_cli import env_loader, managed_scope
+from hermes_cli import config, config_effective, env_loader, managed_scope
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends import command_env, env_passthrough, local
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
@@ -37,6 +37,7 @@ def home(_isolated_child_env, monkeypatch):  # health: allow F811 -- pytest fixt
     for name, value in VALUES.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(command_env, "_LAST_STRICT", {})
+    monkeypatch.setattr(command_env, "_LAST_MANAGED", {})
     managed_scope.invalidate_managed_cache()
     yield home
     managed_scope.invalidate_managed_cache()
@@ -176,6 +177,88 @@ def test_the_administrators_strict_survives_a_failed_read(home, monkeypatch, tmp
     assert _pick(local._make_run_env({})) == STRICT
     _config(managed, "env_filter: default")
     assert _pick(local._make_run_env({})) == VALUES
+
+
+BROKEN = "terminal: {env_filter: strict\n"
+
+
+@pytest.fixture
+def layers(home, monkeypatch, tmp_path):
+    """Writes the raw text of the ``user`` or ``managed`` config; ``None`` removes the file."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+
+    def write(layer, text):
+        path = (managed if layer == "managed" else home) / "config.yaml"
+        path.unlink(missing_ok=True) if text is None else path.write_text(text, encoding="utf-8")
+        env_passthrough._config_passthrough.clear()
+    return write
+
+
+@pytest.mark.parametrize("layer", ["user", "managed"])
+@pytest.mark.parametrize("text, strict", [
+    (BROKEN, True), ("- terminal: {env_filter: strict}\n", True), ("terminal: [\n", False), ("[]\n", False),
+    ("# env_filter: strict\nterminal: [\n", False), ("", False), (None, False),
+], ids=["broken", "not-a-mapping", "broken-without-it", "empty-list", "broken-template", "empty", "missing"])
+def test_a_config_unreadable_from_the_start_is_strict_if_it_may_say_so(layers, layer, text, strict):
+    """Somebody who never used the setting keeps their commands' variables when their file breaks."""
+    layers(layer, text)
+    assert _pick(local._make_run_env({})) == (STRICT if strict else VALUES)
+
+
+@pytest.mark.parametrize("layer", ["user", "managed"])
+def test_a_config_that_cannot_be_opened_is_strict(layers, home, layer):
+    folder = Path(os.environ["HERMES_MANAGED_DIR"]) if layer == "managed" else home
+    (folder / "config.yaml").mkdir()  # opening it fails on every system, for root too
+    assert _pick(local._make_run_env({})) == STRICT
+
+
+@pytest.mark.parametrize("layer", ["user", "managed"])
+@pytest.mark.parametrize("text", ["terminal: [\n", "[]\n"])
+def test_a_config_that_breaks_keeps_its_last_value(layers, layer, text):
+    layers(layer, "terminal: {env_filter: strict}\n")
+    assert _pick(local._make_run_env({})) == STRICT
+    layers(layer, text)
+    assert _pick(local._make_run_env({})) == STRICT
+    layers(layer, "terminal: {env_filter: default}\n")
+    assert _pick(local._make_run_env({})) == VALUES
+
+
+def test_what_the_administrator_removed_does_not_come_back(layers):
+    layers("managed", "terminal: {env_filter: strict}\n")
+    assert _pick(local._make_run_env({})) == STRICT
+    for text in ("", BROKEN):
+        layers("managed", text)
+        assert _pick(local._make_run_env({})) == VALUES
+
+
+def test_the_last_value_is_kept_as_it_was_resolved(layers, monkeypatch):
+    monkeypatch.setenv("FILTER_MODE", "default")
+    layers("managed", "terminal: {env_filter: '${FILTER_MODE}'}\n")
+    assert _pick(local._make_run_env({})) == VALUES
+    layers("managed", BROKEN)
+    assert _pick(local._make_run_env({})) == VALUES
+
+
+@pytest.mark.parametrize("good, broken, strict", [("{env_filter: strict}", "terminal: [\n", True), ("{timeout: 60}", BROKEN, False)])
+def test_a_new_process_goes_by_the_last_good_backup(layers, monkeypatch, good, broken, strict):
+    layers("user", f"terminal: {good}\n")
+    assert _pick(local._make_run_env({})) == (STRICT if strict else VALUES)
+    monkeypatch.setattr(command_env, "_LAST_STRICT", {})
+    config_effective._LAST_GOOD_USER_RAW.clear()
+    config._RAW_CONFIG_CACHE.clear()
+    layers("user", broken)
+    assert _pick(local._make_run_env({})) == (STRICT if strict else VALUES)
+
+
+@pytest.mark.parametrize("value, strict", [("strict", True), ("default", False)])
+def test_the_administrators_value_wins_while_the_users_file_is_broken(layers, value, strict):
+    layers("user", f"terminal: {{env_filter: {'default' if strict else 'strict'}}}\n")
+    assert _pick(local._make_run_env({})) == (VALUES if strict else STRICT)
+    layers("user", BROKEN)
+    layers("managed", f"terminal: {{env_filter: {value}}}\n")
+    assert _pick(local._make_run_env({})) == (STRICT if strict else VALUES)
 
 
 def test_an_explicit_value_for_one_command_is_kept(home):

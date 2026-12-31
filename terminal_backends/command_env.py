@@ -12,9 +12,9 @@ from pathlib import Path
 
 from agent.secret_scope import current_secret_scope
 from hermes_cli import managed_scope
-from hermes_cli.config import cfg_get
+from hermes_cli.config import cfg_get, get_config_path
 from hermes_cli.config_backend import ConfigBackendUnavailable
-from hermes_cli.config_effective import load_user_config_effective
+from hermes_cli.config_effective import load_user_config_effective, load_user_config_raw_last_good
 from hermes_cli.env_loader import source_supplied_names
 from hermes_cli.profile_env import is_global_env
 from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
@@ -77,29 +77,66 @@ def holds_password(name: str, value: str) -> bool:
 
 # Hermes' own settings whose names only look like a credential: a ``hermes`` a command runs reads them.
 _HERMES_SETTINGS = frozenset({"HERMES_SESSION_KEY", "HERMES_SHARED_AUTH_DIR"})
-_LAST_STRICT: dict[str, bool] = {}  # home key -> the last answer read from a config that could be read
+_LAST_STRICT: dict[str, bool] = {}  # home key -> the last answer of the profile's own config
+_LAST_MANAGED: dict[str, bool | None] = {}  # managed directory -> its last answer
+# A line that may set the filter in a file YAML cannot load. The installers' template mentions it in a comment.
+_ENV_FILTER_LINE_RE = re.compile(r"^(?!\s*#).*env_filter", re.MULTILINE)
 
 
-def _strict_filter() -> bool:
-    """``terminal.env_filter: strict``. An unknown value is strict too: a misspelling must not switch the
-    filter off. While a config file cannot be read, the last answer stays."""
-    key = hermes_home_key()
+def _may_set_filter(path: Path) -> bool:
+    """Whether the config file at *path*, which cannot be loaded, may set ``terminal.env_filter`` (as
+    ``approval.context`` asks for ``approvals.deny``): a broken file that does not name it changes nothing."""
     try:
-        config = load_user_config_effective(want_deepcopy=False)
-    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unknown means strict, see above
-        logger.warning("Cannot read terminal.env_filter", exc_info=True)
-        return _LAST_STRICT.get(key, True)
-    try:  # the loader goes on without a managed file it cannot read
-        config = managed_scope.apply_managed_overlay(config, strict=True)
-    except Exception:  # health: allow BLE001 -- whatever the managed read raises, the last answer stays
-        if key in _LAST_STRICT:
-            return _LAST_STRICT[key]
-    value = cfg_get(config, "terminal", "env_filter")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
+    except OSError:
+        return True
+    return "\x00" in text or _ENV_FILTER_LINE_RE.search(text) is not None  # NULs: UTF-16 hides the name
+
+
+def _is_strict(value: object) -> bool:
+    """An unknown value is strict too: a misspelling must not switch the filter off."""
     text = "default" if value is None or value is False else str(value).strip().lower() or "default"
     if text not in ("default", "strict"):
         logger.warning("terminal.env_filter must be default or strict, not %r: using strict", value)
-    _LAST_STRICT[key] = text != "default"
-    return _LAST_STRICT[key]
+    return text != "default"
+
+
+def _managed_strict() -> bool | None:
+    """The administrator's answer; None when the managed config does not set the filter. Read on its own:
+    the loader goes on without a managed file it cannot read."""
+    managed_dir = str(managed_scope.configured_managed_dir())
+    try:
+        value = cfg_get(managed_scope.apply_managed_overlay({}, strict=True), "terminal", "env_filter")
+    except Exception as exc:  # health: allow BLE001 -- whatever the managed read raises, the last answer stays
+        logger.warning("Cannot read terminal.env_filter from the managed config: %s", exc)
+        if managed_dir not in _LAST_MANAGED:
+            return _may_set_filter(Path(managed_dir) / "config.yaml") or None
+        return _LAST_MANAGED[managed_dir]
+    _LAST_MANAGED[managed_dir] = None if value is None else _is_strict(value)
+    return _LAST_MANAGED[managed_dir]
+
+
+def _strict_filter() -> bool:
+    """``terminal.env_filter: strict``. The administrator's answer wins, also while the profile's file is
+    broken. A file that cannot be read keeps its last answer (the profile's also the one in its last good
+    backup); without one, the filter is on if the file may set it."""
+    if (managed := _managed_strict()) is not None:
+        return managed
+    key = hermes_home_key()
+    try:
+        config = load_user_config_effective(fail_closed=True, want_deepcopy=False)
+        _LAST_STRICT[key] = _is_strict(cfg_get(config, "terminal", "env_filter"))
+        return _LAST_STRICT[key]
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- answered below; the loader reports it
+        if key in _LAST_STRICT:
+            return _LAST_STRICT[key]
+    try:  # an empty copy answers nothing: the loader also records one for a file that is not a mapping
+        if load_user_config_raw_last_good():
+            return _is_strict(cfg_get(load_user_config_effective(want_deepcopy=False), "terminal", "env_filter"))
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unknown means strict
+        logger.warning("Cannot read terminal.env_filter: using strict", exc_info=True)
+        return True
+    return _may_set_filter(get_config_path())
 
 
 def _credential_like(env: Mapping[str, str]) -> set[str]:

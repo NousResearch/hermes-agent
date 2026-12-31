@@ -25,9 +25,10 @@ from functools import partial
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 from persistence.core.errors import AuthorityRefusal
 
-from cron.inbox import INBOX_MARKER
+from cron.inbox import INBOX_MARKER, PREVIEW_CHARS
 from cron.scheduler_failure_copy import is_failure_notice
 from gateway.session_persistence import authority_persistence
+from gateway.text_preview import plain_preview
 from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
 
 # Creation labels whose clients may continue an inbox item (``SURFACES`` key -> continues).
@@ -95,6 +96,9 @@ def _item_from_record(record, *, unread_when_active: bool, live: frozenset[str])
     # run that is over on a chat the user is working in: ``_fill_replies`` puts the thread's outcome there.
     if continued and is_failure_notice(preview):
         preview = None
+    elif not marker.get('preview_plain') and not is_failure_notice(preview):
+        # Filed by an older version: raw Markdown, whitespace-collapsed and then cut.
+        preview = plain_preview(preview, collapsed=True, cut=len(preview) >= PREVIEW_CHARS)
     return {'session_id': str(record.session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
             'delivered_at': float(marker.get('delivered_at') or 0), 'preview': preview,
@@ -119,7 +123,9 @@ def _fill_replies(store, items):
     if waiting:
         outcomes = store.sessions.latest_outcomes([item['session_id'] for item in waiting])
         for item in waiting:
-            item['preview'] = outcomes.get(item['session_id'], '')
+            text = outcomes.get(item['session_id'], '')
+            shown = text.removesuffix('...')
+            item['preview'] = plain_preview(shown, collapsed=True, cut=shown != text) + text[len(shown):]
     return items
 
 

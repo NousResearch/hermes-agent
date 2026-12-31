@@ -761,7 +761,7 @@ class _Offline:
     """No network, scheduler, provider or tool access unless a test supplies that port."""
 
     request = call = _offline
-    list = transcript = usage = search = delete = lineage = last_messages = _offline
+    list = transcript = usage = prompt_cache = search = delete = lineage = last_messages = _offline
     providers = models = efforts = known = route = account_usage = normalize_provider = service_tier = _offline
     selected = select = section = config = update_config = task_choices = _offline
     create = update = pause = resume = remove = _offline

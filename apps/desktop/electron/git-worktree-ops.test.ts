@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import {
   addWorktree,
@@ -93,6 +93,24 @@ test('addWorktree: a non-Git folder with files is left alone until the user agre
     assert.ok(fs.existsSync(path.join(dir, '.git')))
     assert.ok(fs.existsSync(result.path))
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a missing folder or a repo git refuses keeps its real error, never the init question', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-owner-'))
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+
+  try {
+    await assert.rejects(addWorktree(path.join(dir, 'deleted'), { name: 'wt' }, 'git'), /ENOENT/)
+    // Git's own switch for "this repository belongs to somebody else"; a machine
+    // config that trusts every folder (safe.directory=*) would turn it off.
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(dir, 'no-such-config'))
+    await assert.rejects(addWorktree(dir, { name: 'wt' }, 'git'), /dubious ownership/)
+  } finally {
+    vi.unstubAllEnvs()
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

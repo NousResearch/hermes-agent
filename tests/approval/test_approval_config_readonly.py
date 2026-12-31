@@ -50,3 +50,11 @@ def test_readers_return_live_cache_without_corrupting_it(
     load_permanent_allowlist()
     assert _get_approval_config() == before
     assert hc.load_config_readonly()["approvals"]["mode"] == "manual"
+
+
+def test_ask_rule_saved_in_config_yaml_is_enforced(config_home):
+    """``approvals.ask`` from the real file, through the real loader: refused with nobody to answer, even in mode off."""
+    (config_home / "config.yaml").write_text("approvals:\n  mode: 'off'\n  ask: ['ssh *']\n")
+    hc._LOAD_CONFIG_CACHE.clear()
+    assert check_all_command_guards("ssh prod uptime", "local").get("user_ask") is True
+    assert check_all_command_guards("ls", "local")["approved"] is True

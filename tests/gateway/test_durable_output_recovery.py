@@ -155,16 +155,16 @@ def crash_after_stream_obligation_commit(tmp_path, source, key, boundary, fail_l
     runner._reply_is_private = lambda event: False
     assert asyncio.run(runner._mark_durable_active_turn(batch, key))
     assert spool.mark_durable_inbound_output_started(batch) == len(events)
-    response = "streamed final"
+    response = "Here is your plot.<|eos|>" if boundary == "auto-media-eos" else "streamed final"
     if boundary == "document":
         response += f"\nMEDIA:{tmp_path / 'deliverable.txt'}"
     elif boundary in ("image", "legacy-image", "followup", "repeat", "late-steer"):
         response += "\n![plot](https://example.org/plot.png)"
     prompt = {"role": "user", "content": batch.text}
-    if boundary not in ("legacy-image", "auto-media"):
+    if boundary not in ("legacy-image", "auto-media", "auto-media-eos"):
         prompt["display_metadata"] = {"original_inputs": batch.original_inputs()}
     store.append_to_transcript(entry.session_id, prompt)
-    if boundary == "auto-media":
+    if boundary in ("auto-media", "auto-media-eos"):
         tool_messages = [
             {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "image-call", "type": "function",
@@ -175,10 +175,11 @@ def crash_after_stream_obligation_commit(tmp_path, source, key, boundary, fail_l
         for message in tool_messages:
             store.append_to_transcript(entry.session_id, message)
     store.append_to_transcript(entry.session_id, {"role": "assistant", "content": response})
-    if boundary == "auto-media":
+    if boundary in ("auto-media", "auto-media-eos"):
         turn = object.__new__(TurnRunner)
         response = turn._append_auto_media_tags(response, {"messages": tool_messages}, [], set())
-        assert response == f"streamed final\nMEDIA:{tmp_path / 'plot.png'}"
+        expected_base = "Here is your plot.<|eos|>" if boundary == "auto-media-eos" else "streamed final"
+        assert response == f"{expected_base}\nMEDIA:{tmp_path / 'plot.png'}"
 
     if fail_lookup:
         assert store.latest_assistant_row_id(key) is not None
@@ -219,6 +220,7 @@ def crash_after_stream_obligation_commit(tmp_path, source, key, boundary, fail_l
     ("commit", False), ("document", False), ("image", False), ("legacy-image", False),
     pytest.param("legacy-image", True, id="transient-row-lookup"),
     pytest.param("auto-media", True, id="transient-row-lookup-with-auto-media"),
+    pytest.param("auto-media-eos", True, id="transient-row-lookup-with-auto-media-eos"),
 ])
 def test_confirmed_stream_survives_first_obligation_commit(world, tmp_path, boundary, fail_lookup):
     _, source, key = world
@@ -226,13 +228,13 @@ def test_confirmed_stream_survives_first_obligation_commit(world, tmp_path, boun
     if boundary == "document":
         document.write_text("synthetic deliverable", encoding="utf-8")
     image = tmp_path / "plot.png"
-    if boundary == "auto-media":
+    if boundary in ("auto-media", "auto-media-eos"):
         image.write_bytes(b"synthetic image")
     run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, boundary, fail_lookup)
 
     snapshot = restart(tmp_path, simulate_dead_owner=False)
     (oid, state), = snapshot["rows"]
-    if boundary == "auto-media":
+    if boundary in ("auto-media", "auto-media-eos"):
         assert snapshot["images"] == [[image.as_uri(), ""]]
     else:
         assert snapshot["images"] == ([["https://example.org/plot.png", "plot"]] if boundary.endswith("image") else [])
@@ -323,7 +325,8 @@ def test_crash_left_media_manifest_survives_inbound_spool_retirement(world, tmp_
 
 
 @pytest.mark.parametrize("finish_reason", [
-    "verification_required", "verify_hook_continue", "background_completion_pending", "kanban_terminal_required",
+    "verification_required", "verify_hook_continue", "background_completion_pending",
+    "kanban_terminal_required", "error", "reasoning_deadline_exceeded",
 ])
 def test_restart_quarantines_inbound_with_only_a_stop_gate_draft(world, tmp_path, finish_reason):
     _, source, key = world
@@ -631,3 +634,39 @@ async def test_live_eventless_steer_dispatches_both_images(world, tmp_path, term
         [("https://example.org/plot.png", "plot")], [("https://example.org/plot.png", "plot")],
     ]
     adapter._send_with_retry.assert_not_awaited()
+
+
+def test_crash_left_reply_recovers_retry_exhausted_tool_calls_finish_reason(world):
+    adapter, source, _ = world
+    runner = runner_for(adapter)
+    history = [
+        {"role": "user", "content": "Answer", "timestamp": 10.0},
+        {"role": "assistant", "content": "Completed answer", "finish_reason": "tool_calls", "timestamp": 11.0},
+    ]
+    assert runner._crash_left_reply(history, 9.0, source) == "Completed answer"
+
+
+def test_close_transcript_tail_promotes_verification_fallback_to_stop(world):
+    from agent.turn_finalizer import _close_transcript_tail
+
+    adapter, source, _ = world
+    runner = runner_for(adapter)
+    promoted = [
+        {"role": "user", "content": "Answer", "timestamp": 10.0},
+        {"role": "assistant", "content": "Verified draft", "finish_reason": "verification_required", "timestamp": 11.0},
+    ]
+    _close_transcript_tail(
+        SimpleNamespace(), promoted, "Verified draft", False, False, preserved_verification_fallback=True,
+    )
+    assert promoted[-1]["finish_reason"] == "stop"
+    assert runner._crash_left_reply(promoted, 9.0, source) == "Verified draft"
+
+    unpromoted = [
+        {"role": "user", "content": "Answer", "timestamp": 10.0},
+        {"role": "assistant", "content": "Unverified draft", "finish_reason": "verification_required", "timestamp": 11.0},
+    ]
+    _close_transcript_tail(
+        SimpleNamespace(), unpromoted, "Unverified draft", False, False, preserved_verification_fallback=False,
+    )
+    assert unpromoted[-1]["finish_reason"] == "verification_required"
+    assert runner._crash_left_reply(unpromoted, 9.0, source) is None

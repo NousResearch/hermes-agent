@@ -17,7 +17,6 @@ import time
 from contextlib import nullcontext, suppress
 from functools import partial
 from pathlib import Path
-from agent.compaction.assembly import _closes_turn
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
@@ -796,6 +795,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         silence marker on a machinery turn or on a turn the adapter reported as not addressed to the
         bot, a muted diagnostic wake); else the text to send, with any other bare silence marker
         replaced by the same notice the live path sends."""
+        from agent.compaction.assembly import _INTERIM_ASSISTANT_FLAGS, _NON_FINAL_FINISH_REASONS
         from gateway.delivery_ledger import crash_reply_text
         from gateway.response_filters import (
             is_intentional_silence_response, is_machinery_display_kind, silence_allowed,
@@ -803,9 +803,16 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         from gateway.run_turn import _unexpected_silence_reply
         from gateway.warning_notifications import diagnostic_turn_muted
         from session_rules.turns import is_interrupted_fragment as _interrupted_fragment
+        # A retry-exhausted final response may keep finish_reason="tool_calls" with no tool_calls,
+        # while error / deadline-exceeded partial fragments and unpromoted stop-gate drafts never close a turn.
+        non_final_reasons = (_NON_FINAL_FINISH_REASONS - {"tool_calls"}) | {
+            "error", "reasoning_deadline_exceeded",
+        }
         visible = [m for m in history if m.get("role") not in ("session_meta", "system")]
         last = visible[-1] if visible else {}
-        if (last.get("role") != "assistant" or not isinstance(last.get("content"), str) or not _closes_turn(last)
+        if (last.get("role") != "assistant" or last.get("tool_calls") or not isinstance(last.get("content"), str)
+                or not last["content"].strip() or last.get("finish_reason") in non_final_reasons
+                or any(last.get(flag) for flag in _INTERIM_ASSISTANT_FLAGS)
                 or _interrupted_fragment(last) or (coerce_epoch(last.get("timestamp")) or 0) < started):
             return None  # A stop gate can flush a draft before its continuation reaches the transcript.
         prompt = next((m for m in reversed(visible) if m.get("role") == "user"), {})

@@ -257,12 +257,16 @@ def crash_reply_id(session_key: str, token: str, content: str, inbound_ids: Opti
         # Live rendering may have changed the body of the same persisted reply.
         ref, content = f"{ref}:row:{row_id}", ""
     elif not inbound_ids:
-        # The gateway can append MEDIA tags after persisting the transcript.
-        # Strip them only for matching, so replay still has the attachment manifest.
+        # The gateway can append MEDIA tags after persisting the transcript, and
+        # chat surfaces strip terminal EOS/silence sentinels. Normalize both paths
+        # the same way for matching while keeping attachments on replay.
         from gateway.platforms.base import _strip_media_directives
         from gateway.response_filters import strip_trailing_silence_marker
+        from gateway.run import _sanitize_gateway_final_response
 
-        content = strip_trailing_silence_marker(_strip_media_directives(content).strip())
+        content = strip_trailing_silence_marker(
+            _sanitize_gateway_final_response(None, _strip_media_directives(content)).strip()
+        )
     return compute_obligation_id(session_key, ref, content, stable_inbound_id=inbound_ids[0] if inbound_ids else None)
 
 

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as sessionOwnerUtils from '@/app/session/hooks/use-session-actions/utils'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $clarifyRequests } from '@/store/clarify'
 import {
   clearComposerTerminalSelections,
@@ -26,11 +27,14 @@ import {
 } from '@/store/prompts'
 import { clearReplyTarget, setReplyTarget } from '@/store/reply-target'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
-import { $connection } from '@/store/session'
+import { $connection, setSessions } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 import { $setupBeatRequests, parkSetupBeat } from '@/store/setup-beat'
 import { $shellChoice } from '@/store/shell-variant'
+import type { SessionInfo } from '@/types/hermes'
 
-import { type ComposerTarget, requestComposerSubmit } from '../focus'
+import type { ClientSessionState } from '../../../types'
+import { composerSubmitOutcome, type ComposerTarget, requestComposerSubmit } from '../focus'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
 import type { returnSlashFiles } from './return-slash-files'
@@ -315,6 +319,65 @@ describe('useComposerSubmit external request routing', () => {
     }
   )
 
+  // A preview form shows "Sent" from this answer (#163477).
+  it.each([true, false])('answers an idle hidden request with whether the chat accepted it (%s)', async accepted => {
+    renderSubmitHook().onSubmit.mockResolvedValue(accepted)
+
+    await act(async () => {
+      requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
+      expect(await composerSubmitOutcome()).toBe(accepted)
+    })
+  })
+
+  it('refuses a hidden request a running scheduled job will not take, instead of queueing it', async () => {
+    setSessions([{ id: 'stored-session', source: 'cron' } as SessionInfo])
+    renderSubmitHook({ busy: true }).onSteerHidden.mockResolvedValue(false)
+
+    await act(async () => {
+      requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
+      expect(await composerSubmitOutcome()).toBe(false)
+    })
+
+    expect(getQueuedPrompts('stored-session')).toEqual([])
+    setSessions([])
+  })
+
+  // The send is accepted; the scheduled job's chat then ends that turn with its read-only card.
+  it.each([
+    ['cron_session_read_only', false],
+    [undefined, true]
+  ])('answers a hidden request to a finished scheduled job with how its turn ended (%s)', async (code, ran) => {
+    const turn = (over: Partial<ClientSessionState>) =>
+      $sessionStates.set({ 'runtime-session': { ...createClientSessionState('stored-session'), ...over } })
+
+    setSessions([{ id: 'stored-session', source: 'cron' } as SessionInfo])
+    renderSubmitHook().onSubmit.mockImplementation(async () => {
+      turn({ busy: true })
+
+      return true
+    })
+
+    await act(async () => {
+      requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
+      const outcome = composerSubmitOutcome()
+      await Promise.resolve()
+      turn({
+        messages: [
+          {
+            id: 'end',
+            parts: [],
+            role: 'assistant',
+            ...(code ? { error: 'refused', errorSurface: { code, layer: 'gateway', retryable: false } } : {})
+          }
+        ]
+      })
+      expect(await outcome).toBe(ran)
+    })
+
+    $sessionStates.set({})
+    setSessions([])
+  })
+
   it('drops an idle hidden request the gateway rejects instead of restoring it into the draft', async () => {
     const { onSteer, onSubmit, loadIntoComposer, stashAt } = renderSubmitHook({ busy: false })
     onSubmit.mockResolvedValue(false)
@@ -536,6 +599,7 @@ describe('useComposerSubmit external request routing', () => {
     requestComposerSubmit('do not send this', { target: 'main' })
 
     expect(disabled.onSubmit).not.toHaveBeenCalled()
+    expect(composerSubmitOutcome()).toBe(false)
   })
 })
 

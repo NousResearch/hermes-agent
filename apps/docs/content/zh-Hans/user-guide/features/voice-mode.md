@@ -45,12 +45,13 @@ Hermes Agent 支持在 CLI 和消息平台上进行完整的语音交互。通�
 
 | Extra | 包 | 用途 |
 |---|---|---|
-| `voice` | `sounddevice`、`numpy`，以及支持平台上的 Faster-Whisper | CLI 音频和本地 STT |
+| `voice` | `sounddevice`、`numpy` | CLI 麦克风和播放 |
+| `whisper` | `faster-whisper` | 可选的 Whisper 模型 |
 | `audio-io` | `sounddevice`、`numpy` | 不包含本地 STT 的麦克风和播放支持 |
 | `messaging` | `discord.py[voice]`、`python-telegram-bot`、`aiohttp` | Discord 和 Telegram |
 | `tts-premium` | `elevenlabs` | ElevenLabs TTS |
 
-原生 Windows ARM64 和 Intel macOS 不包含 Faster-Whisper，请使用云端或命令式 STT。
+本地语音转文字无需额外安装：引擎 TinyASR 在所有平台上随 Hermes 提供。可选的 Whisper 模型不支持 Intel macOS，Windows ARM64 仅支持 `base`。
 `all` 不代表所有语音或唤醒引擎。NeuTTS 是单独的可选运行时，首次使用会下载模型。
 
 :::info
@@ -82,7 +83,7 @@ sudo apt install espeak-ng   # for NeuTTS
 
 ```bash
 # 语音转文字（STT）— 本地提供商完全不需要密钥
-# 本地 Faster-Whisper 由 PM 在支持的目标上准备，无需 STT API key。
+# 本地引擎随 Hermes 提供，无需 STT API key。
 GROQ_API_KEY=your-key                 # Groq Whisper — 速度快，有免费额度（云端）
 VOICE_TOOLS_OPENAI_KEY=your-key       # OpenAI Whisper — 付费（云端）
 
@@ -92,7 +93,7 @@ ELEVENLABS_API_KEY=***           # ElevenLabs — 高级音质
 ```
 
 :::tip
-如果已安装 `faster-whisper`，语音模式的 STT 无需任何 API 密钥即可运行。模型（`base` 约 150 MB）会在首次使用时自动下载。
+语音模式的 STT 无需任何 API 密钥即可运行。所需语言的本地模型（约 35 MB）会在首次使用时自动下载。
 :::
 
 ---
@@ -334,7 +335,7 @@ Bot 会从以下路径自动加载编解码器：
 DISCORD_BOT_TOKEN=your-bot-token
 DISCORD_ALLOWED_USERS=your-user-id
 
-# 本地 Faster-Whisper 由 PM 在支持的目标上准备，无需 STT API key。
+# 本地引擎随 Hermes 提供，无需 STT API key。
 # GROQ_API_KEY=your-key            # 替代方案：云端，速度快，有免费额度
 
 # TTS — 可选。Edge TTS 和 NeuTTS 无需密钥。
@@ -424,7 +425,7 @@ stt:
                                     # （说话人分离、对齐、归档等）
   provider: "local"                  # "local"（免费）| "groq" | "openai" | "mistral" | "xai"
   local:
-    model: "base"                    # tiny, base, small, medium, large-v3, turbo
+    model: "tinyasr"                 # tinyasr，或 Whisper 尺寸：tiny, base, small, medium, large-v3, turbo
   # model: "whisper-1"              # 旧版：在未设置 provider 时使用
 
 # 文字转语音（TTS）
@@ -450,7 +451,7 @@ tts:
 
 ```bash
 # 语音转文字提供商（本地无需密钥）
-# 本地 Faster-Whisper 由 PM 在支持的目标上准备，无需 STT API key。
+# 本地引擎随 Hermes 提供，无需 STT API key。
 GROQ_API_KEY=...                    # Groq Whisper（速度快，有免费额度）
 VOICE_TOOLS_OPENAI_KEY=...         # OpenAI Whisper（付费）
 
@@ -524,7 +525,7 @@ Bot 在服务器频道中默认需要 @提及。请确认：
 
 ### Bot 能听到我说话但不响应
 
-- 验证 STT 是否可用：安装 `faster-whisper`（无需密钥）或设置 `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
+- 验证 STT 是否可用：运行 `hermes tools` → 语音转文字（本地无需密钥），或设置 `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
 - 检查 LLM 模型是否已配置且可访问
 - 查看 gateway 日志：`tail -f ~/.hermes/logs/gateway.log`
 

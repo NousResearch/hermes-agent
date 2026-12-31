@@ -694,3 +694,23 @@ def test_a_skill_installed_in_another_sessions_repo_broadcasts_skills_changed(wa
 
 def test_projects_sig_omits_profiles_with_no_store(watcher_home):
     assert server._projects_sig() == {}
+
+
+def test_a_plugin_page_replaced_by_an_update_broadcasts_plugins_changed(watcher_home):
+    """An app runs a copy of a plugin's page, so an update from a terminal or the daily check has to be told to it.
+    What the plugin writes beside its page (its data, bytecode) is not an update."""
+    home, events = watcher_home
+    package = home / "plugins" / "board"
+    (package / "desktop").mkdir(parents=True)
+    (package / "plugin.yaml").write_text("name: board\nversion: 1.0.0\n")
+    (package / "desktop" / "plugin.js").write_text("export default 1")
+    server._broadcast_watched_changes(now=0.0)
+    (package / "notes.json").write_text("{}")
+    server._broadcast_watched_changes(now=60.0)
+    assert _event_payloads(events, "plugins.changed") == []
+
+    (package / "desktop" / "plugin.js").write_text("export default 'two'")
+    server._broadcast_watched_changes(now=120.0)
+    server._broadcast_watched_changes(now=180.0)
+
+    assert _event_payloads(events, "plugins.changed") == [{}]

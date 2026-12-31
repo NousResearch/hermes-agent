@@ -1974,27 +1974,3 @@ class LlamaCppCpu(LlamaCpp):
         "darwin-x64": "macos-x64",
         "darwin-arm64": "macos-arm64",
     }
-
-
-@register
-class WhisperCppCpu(BinaryPackage):
-    """Native local STT for Windows ARM64, where faster-whisper has no wheel."""
-
-    name = "whispercpp-cpu"
-    optional = True
-    gaps = {target: "uses the existing faster-whisper provider" for target in ALL_TARGETS
-            if target != "win32-arm64"}
-    binary_rel = {"win32-arm64": "whisper-cli.exe"}
-    probe_args = ["--help"]
-    url = "https://github.com/ggml-org/whisper.cpp/releases/download/{version}/whisper-bin-win-cpu-arm64.zip"
-
-    def fetch_urls(self, version: str, target: str) -> list[str]:
-        return [self.fetch_url(version, target), _VC_RUNTIME[target]]
-
-    def unpack(self, archive: Path, staged: Path, target: str) -> None:
-        if archive.name.endswith(".vsix"):
-            _unpack_vc_runtime(self.name, archive, staged, target)
-            return
-        super().unpack(archive, staged, target)
-        # Before the runtime merges in beside Release/, which would leave stage() nothing to hoist.
-        flatten_single_dir(staged)

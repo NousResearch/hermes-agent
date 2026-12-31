@@ -16,6 +16,7 @@ import weakref
 
 from gateway.session_operator import is_viewer_input
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -180,25 +181,73 @@ async def fork(authority, ref, row, data):
                                      client_local=client.client_local, desktop_local=client.desktop_local)
     await tracked_write(authority, partial(_commit_and_seed, authority, staged, ref.session_id))
     forked = restore_local_session(authority, staged['session_id'])
-    await _open_for(client, forked)
-    if _stopped(authority, ref, row):  # last await before admission: a Stop during the copy or the open
+    opened = await _open_for(client, forked)
+    if _stopped(authority, ref, row):  # a Stop during the copy or the open
+        await _hand_back(client, forked, opened)
         return STOPPED
-    await authority.submit(client.actor, Submission(uuid.uuid4().hex, forked, payload, 'queue'))
+    receipt = await authority.submit(client.actor, Submission(uuid.uuid4().hex, forked, payload, 'queue'))
+    if _stopped(authority, ref, row) and await _carry_stop(authority, client.actor, forked, receipt.admission_id):
+        await _hand_back(client, forked, opened)
+        return STOPPED
     return forked
+
+
+def _live(connection):
+    """Whether *connection* is still open: its close (``AuthorityConnection._release``) drops its
+    transport from the owner's event routes."""
+    return connection.authority.events.get(connection.actor.transport_id) is connection.transport
 
 
 async def _open_for(client, forked):
     """Open the new chat on the connection that typed the reply before anything runs there, as that
     client's own ``session.create`` does: a question the first turn asks then reaches its window
-    instead of finding no viewer. A connection that closed meanwhile opens nothing, and a failed open
-    costs only that; the reply runs either way."""
+    instead of finding no viewer. Returns the subscription it opened, or None.
+
+    A connection that closes before or during the open has torn down without this attachment, so it
+    is handed back here; else the chat would count as watched by a window that is gone. A failed open
+    costs only the open; the reply runs either way."""
     connection = client.connection()
     if connection is None:
-        return
+        return None
     try:
         await connection.resume(forked, {'omit_messages': True})
     except Exception:  # health: allow BLE001 -- the reply still runs; only its first question may find no viewer
         logger.warning('Could not open the continued chat %s for its client', forked.session_id, exc_info=True)
+        return None
+    opened = connection.subscriptions.get(forked.session_id)
+    if not _live(connection):
+        await _hand_back(client, forked, opened)
+        return None
+    return opened
+
+
+async def _hand_back(client, forked, subscription):
+    """Drop the viewer ``_open_for`` attached to a chat its window will not show (a stopped reply, a
+    closed connection), as a dropped socket's teardown does: the owner then sees the chat unwatched
+    and arms its orphan close."""
+    connection = client.connection()
+    if connection is None or subscription is None:
+        return
+    if connection.subscriptions.get(forked.session_id) == subscription:
+        del connection.subscriptions[forked.session_id]
+    try:
+        await connection.authority.detach(connection.actor, subscription, orphaned=True)
+    except AuthorityRefusal:  # already detached (the session closed or was evicted)
+        pass
+
+
+async def _carry_stop(authority, actor, forked, admission_id):
+    """A Stop that landed while the reply was being admitted: withdraw it from the new chat, or stop it
+    there if its turn already started. False when that failed, so the caller points at the chat where
+    the reply may still run rather than reporting it stopped."""
+    try:
+        started = await authority.cancel_or_claimed(actor, forked, admission_id)
+        if started is not None:
+            await authority.interrupt(actor, forked, started['generation'])
+        return True
+    except AuthorityRefusal:
+        logger.warning('Stop for continued chat %s not carried over', forked.session_id, exc_info=True)
+        return False
 
 
 def _note_pointer(authority, ref, row, text, forked):

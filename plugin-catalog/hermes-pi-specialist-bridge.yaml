@@ -1,0 +1,30 @@
+name: hermes-pi-specialist-bridge
+repo: https://github.com/micahjatau/hermes-pi-specialist-bridge
+sha: e7f21928cd8ec532bda1cb8b49b3bec9cddae818
+description: "Explicitly invoke and review configured Pi specialist workflows from Hermes CLI with native approvals."
+maintainer: Micah Jatau
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+version: "0.1.0-alpha.2"
+readme: true
+platforms:
+  - linux
+known_issues:
+  - "Pi runs with host-user permissions; workspace checks are not an OS sandbox."
+  - "Per-conversation/workspace session cache persists under the configured root without automatic retention or deletion."
+capabilities:
+  provides_tools:
+    - pi_specialist_cancel
+    - pi_specialist_cleanup
+    - pi_specialist_handoff
+    - pi_specialist_list
+    - pi_specialist_result
+    - pi_specialist_status
+    - pi_specialist_submit
+    - pi_specialist_usage
+  provides_hooks:
+    - on_session_finalize
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

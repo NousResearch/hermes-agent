@@ -54,6 +54,7 @@ export const deDelegationRouting: DelegationRoutingTranslations = {
   deleteConfirmNextDefault: name => `Sie ist die Standardroute, daher wird „${name}“ zum Standard.`,
   deleteConfirmAction: 'Route löschen',
   saveFailed: 'Routen konnten nicht gespeichert werden',
+  aliasRoute: name => `Modellalias ${name}`,
   baseUrlRoute: url => `Endpunkt ${url}`,
 
   dialogNew: 'Neue Modellroute',

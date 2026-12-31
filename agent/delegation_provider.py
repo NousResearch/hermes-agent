@@ -19,6 +19,10 @@ Route vocabulary (:meth:`DelegationProvider.route_task` returns a dict with any 
   section and resolved by the same credential resolver ``delegation.*`` uses (empty route = the
   child inherits the parent's route, like an empty ``delegation`` section). An unknown
   ``reasoning_effort`` refuses the task.
+* ``model_alias`` - the name of a ``model_aliases`` entry in config.yaml. Core reads the entry when the child is
+  spawned and fills in its model, provider, endpoint and key, so the route follows later edits and the
+  provider never handles the key. An unknown name refuses the task, and so does ``model``, ``provider``,
+  ``base_url`` or ``api_key`` beside it. A plain ``model`` is never read as an alias.
 * ``service_tier`` - ``normal``, ``fast`` or ``ultrafast``, checked like ``/fast`` against the
   resolved route (and, for ultrafast, the Codex account); a tier the route does not offer refuses
   the task, and the tier is re-applied after the child is built.
@@ -60,7 +64,7 @@ RESERVED_TASK_PARAMETERS = frozenset({
 
 #: Keys a route may carry; anything else in a provider's answer is ignored.
 ROUTE_KEYS = frozenset({
-    "model", "provider", "base_url", "api_key", "api_mode", "request_overrides",
+    "model", "model_alias", "provider", "base_url", "api_key", "api_mode", "request_overrides",
     "reasoning_effort", "service_tier", "fallback_providers", "profile", "label", "instructions", "toolsets",
 })
 

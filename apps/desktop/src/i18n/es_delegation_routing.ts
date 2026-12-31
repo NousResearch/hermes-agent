@@ -57,6 +57,7 @@ export const esDelegationRouting: DelegationRoutingTranslations = {
   deleteConfirmNextDefault: name => `Es la ruta predeterminada, así que “${name}” pasa a ser la predeterminada.`,
   deleteConfirmAction: 'Eliminar ruta',
   saveFailed: 'No se pudieron guardar las rutas',
+  aliasRoute: name => `alias de modelo ${name}`,
   baseUrlRoute: url => `endpoint ${url}`,
 
   dialogNew: 'Nueva ruta de modelo',

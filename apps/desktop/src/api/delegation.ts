@@ -33,7 +33,10 @@ export interface DelegationModelRoute {
   name: string
   description: string
   provider?: string
-  model: string
+  /** Absent on a route that follows `model_alias`. */
+  model?: string
+  /** A `model_aliases` name that supplies the model, provider, endpoint and key; never beside `model`/`provider`. */
+  model_alias?: string
   base_url?: string
   reasoning_effort?: string
   service_tier?: string

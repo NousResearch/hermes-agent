@@ -459,7 +459,8 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides, parent_bas
         configured_provider=v["provider"] if provider == _RUNTIME_PROVIDER_CUSTOM else None,
     )
 
-def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_base_url: Optional[str] = None) -> dict:
+def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_base_url: Optional[str] = None,
+                                  explicit_api_key: Optional[str] = None) -> dict:
     """``delegation.provider`` branch: full bundle via the runtime provider system. ``explicit_base_url`` is handed
     to the resolver the way the main agent hands it ``model.base_url``: the provider keeps its own key on it."""
     configured_provider = v["provider"]
@@ -467,7 +468,7 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
         from hermes_cli.runtime_provider import _is_other_provider_inference_host, resolve_runtime_with_fallback  # health: allow PLC0415 -- keep model_tools startup lazy (~150 ms)
         runtime, backup = resolve_runtime_with_fallback(
             {"fallback_providers": v.get("fallback_providers")}, requested=configured_provider,
-            target_model=v["model"], explicit_base_url=explicit_base_url)
+            target_model=v["model"], explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key)
         if backup:
             configured_provider = backup["provider"]
             v = backup
@@ -544,13 +545,14 @@ def _resolver_kept_endpoint(named: dict, configured_url: str) -> bool:
         return (url or "").rstrip("/").removesuffix("/v1")
     return sans_version(named["base_url"]) == sans_version(expected)
 
-def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
+def _resolve_delegation_credentials(cfg: dict, parent_agent, *, provider_api_key: Optional[str] = None) -> dict:
     """Child credential bundle from the ``delegation`` config section. Three branches: ``base_url`` set → direct
     endpoint (``api_key`` None means inherit the parent's key, so providers keyed outside OPENAI_API_KEY work; a
     named provider instead resolves its own key with base_url as the explicit endpoint);
     ``provider`` set → full bundle via the runtime provider system (same path as CLI/gateway startup); neither →
-    None values, child inherits everything. ``request_overrides`` is honored on every branch. Raises ValueError
-    with a user-facing message."""
+    None values, child inherits everything. ``request_overrides`` is honored on every branch.
+    ``provider_api_key`` is a model alias's own key for the ``provider`` branch, which otherwise uses the provider's
+    (``delegation.api_key`` counts only beside ``base_url``). Raises ValueError with a user-facing message."""
     values = {k: str(cfg.get(k) or "").strip() or None for k in ("model", "provider", "base_url", "api_key")}
     values["api_mode"] = str(cfg.get("api_mode") or "").strip().lower() or None
     explicit_request_overrides = cfg.get("request_overrides") if isinstance(cfg.get("request_overrides"), dict) else None
@@ -571,7 +573,7 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             values["model"], None, None, None, None,
             _merge_request_overrides(getattr(parent_agent, "request_overrides", None), explicit_request_overrides),
         )
-    return _runtime_provider_credentials(values, explicit_request_overrides)
+    return _runtime_provider_credentials(values, explicit_request_overrides, explicit_api_key=provider_api_key)
 
 class UnreadableDelegationConfig(dict):
     """The ``delegation`` section served when config.yaml exists but could not be read and nothing of it was

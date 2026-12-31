@@ -46,6 +46,7 @@ export const arDelegationRouting: DelegationRoutingTranslations = {
   deleteConfirmNextDefault: name => `هذا هو المسار الافتراضي، لذا يصبح «${name}» هو الافتراضي.`,
   deleteConfirmAction: 'حذف المسار',
   saveFailed: 'تعذّر حفظ المسارات',
+  aliasRoute: name => `الاسم المستعار للنموذج ${name}`,
   baseUrlRoute: url => `نقطة النهاية ${url}`,
 
   dialogNew: 'مسار نموذج جديد',

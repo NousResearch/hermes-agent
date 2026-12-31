@@ -38,6 +38,7 @@ export interface DelegationRoutingTranslations {
   deleteConfirmNextDefault: (name: string) => string
   deleteConfirmAction: string
   saveFailed: string
+  aliasRoute: (name: string) => string
   baseUrlRoute: (url: string) => string
 
   dialogNew: string

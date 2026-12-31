@@ -254,6 +254,7 @@ def _build_child_agent(
     override_reasoning_effort: Any = None,
     profile_home: Optional[Path] = None,
     override_service_tier: Optional[str] = None,  # a route's checked speed tier (agent/subagents/tuning.py)
+    override_own_key: bool = False,  # the route's key is its own (a model alias's): no pool key replaces it
     route_instructions: Optional[str] = None,  # a route's standing instructions (system prompt addendum)
     route_toolsets: Optional[list[str]] = None,  # a route's toolset cap, used when no explicit toolsets are given
     # action='continue' rebuilds a finished child under its own id and session (agent/subagents/continuation.py).
@@ -413,7 +414,7 @@ def _build_child_agent(
                 raise
         # Shared pool lets children rotate credentials on rate limits. A profile child loads ITS profile's pool
         # (inside the scope) and never shares the launching parent's.
-        child_pool = _resolve_child_credential_pool(
+        child_pool = None if override_own_key else _resolve_child_credential_pool(
             rt["provider"], None if profile_home is not None else parent_agent, rt["base_url"],
             effective_requested_provider=rt.get("requested_provider"),
         )
@@ -577,7 +578,7 @@ def _credential_overrides(creds: dict[str, Any], routing_cfg: dict[str, Any]) ->
         "override_acp_command": creds.get("command"),
         "override_acp_args": creds.get("args"),
         "override_service_tier": creds.get("service_tier"),
-        "routing_cfg": routing_cfg,
+        "routing_cfg": routing_cfg, **({"override_own_key": True} if creds.get("own_key") else {}),
     }
 
 

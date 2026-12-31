@@ -130,6 +130,24 @@ describe('model route dialog: Daybreak', () => {
   })
 })
 
+describe('model route dialog: model alias', () => {
+  it('saves an edit of a route that follows a model alias without asking for a provider or model', async () => {
+    const onSave = mount({ name: 'coder', description: 'Code', model_alias: 'lab' })
+
+    await screen.findByText('model alias lab')
+    fireEvent.change(screen.getByLabelText('When to use it'), { target: { value: 'Writes code' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0]).toEqual({
+      name: 'coder',
+      original_name: 'coder',
+      description: 'Writes code',
+      model_alias: 'lab'
+    })
+  })
+})
+
 const contextField = () => screen.queryByRole('combobox', { name: /Context/ })
 const modelField = () => screen.getByRole('combobox', { name: 'Model' })
 

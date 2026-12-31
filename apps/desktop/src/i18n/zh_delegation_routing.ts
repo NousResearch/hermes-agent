@@ -45,6 +45,7 @@ export const zhDelegationRouting: DelegationRoutingTranslations = {
   deleteConfirmNextDefault: name => `它是默认路由，因此“${name}”将成为默认路由。`,
   deleteConfirmAction: '删除路由',
   saveFailed: '无法保存路由',
+  aliasRoute: name => `模型别名 ${name}`,
   baseUrlRoute: url => `端点 ${url}`,
 
   dialogNew: '新建模型路由',

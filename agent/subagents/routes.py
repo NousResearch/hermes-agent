@@ -23,6 +23,7 @@ from agent.delegation_provider import (
 from hermes_cli.fallback_config import get_fallback_chain
 from hermes_cli.model_normalize import startup_model, startup_spelling
 from agent.subagents.config import _resolve_delegation_credentials, child_api_mode, child_endpoint
+from agent.subagents.route_alias import alias_credentials, names_alias
 from tools.delegate_tool_tasks import named_route_fields, names_route
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -264,7 +265,8 @@ def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> Ta
     if route.get("profile"):
         return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
     instructions, toolsets = _route_persona(route)
-    creds = _resolve_delegation_credentials(route, parent_agent)
+    creds = (alias_credentials(route, parent_agent) if names_alias(route)
+             else _resolve_delegation_credentials(route, parent_agent))
     configured_provider = creds.pop("configured_provider", None)
     if route.get("service_tier") not in (None, ""):
         from agent.subagents.tuning import task_service_tier

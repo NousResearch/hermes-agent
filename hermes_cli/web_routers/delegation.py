@@ -459,6 +459,23 @@ def _clean_fallback_providers(
     return restored
 
 
+def _route_target(entry: dict, row: dict[str, Any], label: str) -> dict[str, str]:
+    """The ``model_alias`` a route follows, if any; else *row* must name its own model and provider or endpoint."""
+    from agent.subagents.route_alias import ALIAS_OWNED_KEYS
+
+    alias = _text(entry, "model_alias")
+    if alias:
+        if any(entry.get(key) for key in ALIAS_OWNED_KEYS):
+            raise _bad_request(f"{label} follows the model alias {alias!r}, so it takes no model, provider, "
+                               "endpoint or key of its own.")
+        return {"model_alias": alias}
+    if not row.get("model"):
+        raise _bad_request(f"{label} needs a model.")
+    if not (row.get("provider") or row.get("base_url")):
+        raise _bad_request(f"{label} needs a provider.")
+    return {}
+
+
 def _clean_model_option(index: int, entry: dict, stored: dict[str, tuple[dict, dict]],
                         declared: tuple[str, ...] = ()) -> dict[str, Any]:
     from agent.delegation_provider import ROUTE_KEYS
@@ -472,10 +489,7 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, tuple[dict, d
     label = f"Route {row['name']!r}"
     if not row.get("description"):
         raise _bad_request(f"{label} needs a description: it is what the agent reads to choose it.")
-    if not row.get("model"):
-        raise _bad_request(f"{label} needs a model.")
-    if not (row.get("provider") or row.get("base_url")):
-        raise _bad_request(f"{label} needs a provider.")
+    row.update(_route_target(entry, row, label))
     effort = _text(entry, "reasoning_effort")
     if effort:
         if parse_reasoning_effort(_expand_env_vars(effort).strip()) is None:
@@ -492,7 +506,7 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, tuple[dict, d
             raise _bad_request(f"{label}: unknown service tier {tier!r}. Use normal, fast or ultrafast.")
         row["service_tier"] = tier
     # Route fields the editor never touches (request_overrides, label, profile) round-trip as stored.
-    validated = {*_OPTION_TEXT_KEYS, "api_key", "reasoning_effort", "service_tier", "fallback_providers"}
+    validated = {*_OPTION_TEXT_KEYS, "api_key", "model_alias", "reasoning_effort", "service_tier", "fallback_providers"}
     for field in sorted(ROUTE_KEYS - validated):
         if entry.get(field) not in (None, "", [], {}):
             row[field] = entry[field]

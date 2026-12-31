@@ -339,6 +339,19 @@ class HostModels:
                 url = _address(preview_base_url(provider, model, {**config, "model": _main_model(config)}))
         return ModelRoute(provider, model, url if url.startswith(("http://", "https://")) else "")
 
+    def alias(self, name: str) -> "ModelRoute | None":
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.model_switch_providers import configured_alias
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_sdk.models import ModelRoute
+
+        with _plugin_home_scope(self._home()):
+            alias = configured_alias(name, dict(load_config_readonly() or {}))
+        if alias is None:
+            return None
+        # An endpoint speaks for itself: Hermes resolves it by its host, never by the entry's provider label.
+        return ModelRoute("custom" if alias.base_url else alias.provider, alias.model, _address(alias.base_url))
+
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from agent.account_usage import fetch_account_usage
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -398,6 +411,13 @@ class _Models:
 
         self._check()
         return _rebuilt(ModelRoute, self._ctx.models.route())
+
+    def alias(self, name: str) -> "ModelRoute | None":
+        from hermes_sdk.models import ModelRoute
+
+        self._check()
+        found = self._ctx.models.alias(name)
+        return None if found is None else _rebuilt(ModelRoute, found)
 
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from hermes_sdk.models import AccountUsage, UsageWindow

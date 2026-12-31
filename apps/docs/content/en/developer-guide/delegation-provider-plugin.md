@@ -113,6 +113,11 @@ A route is a dict with any of:
   A `reasoning_effort` that is not a known level (`none`, `minimal`, `low`, `medium`, `high`,
   `xhigh`, ...) refuses the task with a tool error instead of falling back to the parent's level; the
   `delegation.reasoning_effort` value itself keeps its usual warn-and-inherit rule.
+- `model_alias`: the name of a `model_aliases` entry in `config.yaml` (any letter case). Core reads the entry
+  when the child is spawned and fills in its model, provider, endpoint and key, so the route follows later
+  edits and your plugin never handles the key. A name that is not configured refuses the task, and so does
+  `model`, `provider`, `base_url` or `api_key` beside it. A plain `model` is never read as an alias. To show
+  or check what a name runs on, SDK plugins call `ctx.services.models.alias(name)`.
 - `service_tier`: `normal`, `fast` or `ultrafast`. Core checks it against the resolved route with the
   same gates as `/fast` (and, for `ultrafast`, the signed-in Codex account's catalog). A tier the
   route does not offer refuses the task; otherwise it applies to that child only and is re-applied

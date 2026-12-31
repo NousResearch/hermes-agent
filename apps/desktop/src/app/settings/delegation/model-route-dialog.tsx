@@ -27,6 +27,7 @@ import { RouteFallbacks } from './route-fallbacks'
 import {
   draftFromRoute,
   emptyRouteDraft,
+  followedAlias,
   type ModelRouteDraft,
   type RouteField,
   routeFromDraft,
@@ -59,7 +60,8 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
   const [submitted, setSubmitted] = useState(false)
   const [touched, setTouched] = useState<Partial<Record<RouteField, boolean>>>({})
   const [busy, setBusy] = useState(false)
-  const errors = validateRouteDraft(draft, taken, Boolean(route?.base_url))
+  const alias = followedAlias(draft, route)
+  const errors = validateRouteDraft(draft, taken, Boolean(route?.base_url), Boolean(alias))
 
   const resolveProvider = (provider: string) =>
     resolveCatalogProvider(providers, provider, provider === (route?.provider ?? '') ? route?.base_url : undefined)
@@ -210,8 +212,11 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
                   ))}
                 </SelectContent>
               </Select>
-              {errorFor('provider') && <FieldHint error>{errorFor('provider')}</FieldHint>}
-              {route?.base_url && !draft.provider && <FieldHint>{r.baseUrlRoute(route.base_url)}</FieldHint>}
+              <ProviderHints
+                alias={alias}
+                baseUrl={draft.provider ? undefined : route?.base_url}
+                error={errorFor('provider')}
+              />
             </Field>
             <Field htmlFor="delegation-route-model" label={r.modelLabel}>
               <div className="min-w-0" id="delegation-route-model">
@@ -303,6 +308,19 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** What stands in for a provider the route does not name: the alias it follows, or its own endpoint. */
+function ProviderHints({ alias, baseUrl, error }: { alias?: string; baseUrl?: string; error: null | string }) {
+  const r = useI18n().t.settings.model.subagents.routing
+
+  return (
+    <>
+      {error && <FieldHint error>{error}</FieldHint>}
+      {alias && <FieldHint>{r.aliasRoute(alias)}</FieldHint>}
+      {baseUrl && <FieldHint>{r.baseUrlRoute(baseUrl)}</FieldHint>}
+    </>
   )
 }
 

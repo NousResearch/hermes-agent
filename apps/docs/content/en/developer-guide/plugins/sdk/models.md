@@ -405,6 +405,19 @@ ModelFacts.route() -> ModelRoute
 
 See [`ModelRoute`](./models.md#model-route).
 
+### ModelFacts.alias [#model-facts-alias]
+
+What the `model_aliases` entry *name* runs on now (any letter case), or None when there is no such entry.
+
+`provider` is `custom` for an entry with its own endpoint. The answer never includes the entry's key: a
+delegation route that should follow the entry returns `{"model_alias": name}`, and Hermes adds the key.
+
+```python
+ModelFacts.alias(name: str) -> ModelRoute | None
+```
+
+See [`ModelRoute`](./models.md#model-route).
+
 ### ModelFacts.account_usage [#model-facts-account-usage]
 
 Read *provider*'s account limits with the profile's sign-in, without refreshing or rotating it.

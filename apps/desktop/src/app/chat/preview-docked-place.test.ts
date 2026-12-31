@@ -193,6 +193,26 @@ it('brings a page back beside the zone that is left of its neighbour', () => {
   expect(shape(findParentSplit($layoutTree.get()!, zoneOf(page)!.id)!)).toEqual({ column: [['workspace'], [page]] })
 })
 
+it('hides and shows a page stacked below Overview with the sidebar, in place', () => {
+  const page = open('https://example.com/')
+  dock(page, 'portal-overview', 'bottom', [1, 2])
+  moveTreePane('notes', { groupId: zoneOf(page)!.id, pos: 'center' })
+  const docked = sized($layoutTree.get()!)
+
+  for (let press = 0; press < 2; press++) {
+    toggleDeveloperToolPanel()
+    expect($developerToolShown.get()).toBe(false)
+    expect(['portal-overview', page, 'notes', 'tasks'].filter(isPaneVisible)).toEqual([])
+    expect($collapsedTreeSides.get().has('right')).toBe(true)
+
+    toggleDeveloperToolPanel()
+    expect($developerToolShown.get()).toBe(true)
+    expect(isPaneVisible('portal-overview')).toBe(true)
+    expect([page, 'notes'].some(isPaneVisible)).toBe(true)
+    expect(sized($layoutTree.get()!)).toEqual(docked)
+  }
+})
+
 it.each([
   ['closed', (tabId: string) => closeRightRailTab(tabId)],
   ['closed with its chat', () => prunePreviewTabsForSession('chat-a')]

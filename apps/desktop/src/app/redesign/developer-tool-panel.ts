@@ -17,7 +17,7 @@ import {
   rowHoldingChat,
   type SplitNode
 } from '@/components/pane-shell/tree/model'
-import { provideOwnColumn } from '@/components/pane-shell/tree/own-column'
+import { provideSpotOwner, type SpotOwner } from '@/components/pane-shell/tree/own-column'
 import { registerPresetSizeSource } from '@/components/pane-shell/tree/presets'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
@@ -35,6 +35,7 @@ import {
   displayedPaneInGroup,
   isCollapsePane,
   isPaneVisible,
+  isSessionStripPane,
   markActivePreset,
   moveTreePane,
   noteActiveTreeGroup,
@@ -210,19 +211,23 @@ export function keepsOwnSpot(tree: LayoutNode | null, paneId: string): boolean {
   )
 }
 
-// The column Overview stands in is the sidebar: a tool the user stacked above or below Overview keeps
-// its spot there, but goes and comes with the sidebar. Everywhere else a kept tool stays on screen.
-function standsOutsideSidebar(tree: LayoutNode, paneId: string): boolean {
+// Decided here for the hide list, the column's collapse and the button. The column Overview stands in is
+// the sidebar: whatever the user stacked above or below Overview keeps its spot there, but goes and comes
+// with the sidebar (a chat stays). Everywhere else a kept tool stays on screen.
+function spotOwner(tree: LayoutNode, paneId: string): SpotOwner {
   const column = rowHoldingChat(tree)?.children.find(child => findGroupOfPane(child, OVERVIEW_PANE_ID))
-  const inSidebar = column && !findGroupOfPane(column, 'workspace') && findGroupOfPane(column, paneId)
 
-  return !inSidebar && keepsOwnSpot(tree, paneId)
+  if (column && !findGroupOfPane(column, 'workspace') && findGroupOfPane(column, paneId)) {
+    return paneId === 'sessions' || isSessionStripPane(paneId) ? null : 'sidebar'
+  }
+
+  return keepsOwnSpot(tree, paneId) ? 'user' : null
 }
 
-provideOwnColumn(paneIds => {
+provideSpotOwner(paneId => {
   const tree = panelDocked() ? $layoutTree.get() : null
 
-  return Boolean(tree && paneIds.some(id => standsOutsideSidebar(tree, id)))
+  return tree && spotOwner(tree, paneId)
 })
 
 // A tool the APP puts back in the layout (closed, then opened again) is not where the user dragged it:
@@ -456,6 +461,12 @@ function gatherTools(paneId: string): void {
 
   const main = findGroupOfPane(tree, 'workspace')
   const panel = toolPanel(tree)
+
+  // A plugin's tab the sidebar brought back above or below Overview stands where it should.
+  if (!isTool(paneId) && !panel?.panes.includes(paneId) && spotOwner(tree, paneId) === 'sidebar') {
+    return
+  }
+
   const panelInRoot = isRightRootPanel(panel, tree)
   const trappedInSessions = toolsTrappedInSessions(tree)
 
@@ -549,12 +560,7 @@ export function hideDeveloperToolPanel(paneId: string): boolean {
   }
 
   for (const id of panel.panes) {
-    if (isTool(id)) {
-      hideTool(id)
-    } else if (!$hiddenTreePanes.get().has(id)) {
-      stowed.add(id)
-      setTreePaneHidden(id, true)
-    }
+    hideTool(id)
   }
 
   return true
@@ -565,7 +571,11 @@ export function hideDeveloperToolPanel(paneId: string): boolean {
 function hideTool(id: string): void {
   if (BUILT_IN_TOOLS.includes(id) && $panesWithCloser.get().has(id)) {
     closeTreePane(id)
-  } else {
+  } else if (!$hiddenTreePanes.get().has(id)) {
+    if (!isTool(id)) {
+      stowed.add(id)
+    }
+
     setTreePaneHidden(id, true)
   }
 }
@@ -593,8 +603,8 @@ function painted(id: string, displayed?: Map<GroupNode, string>): boolean {
   return front === id
 }
 
-// The side on screen: built-in tools inside the chat row, and every tab of the side
-// panel. Dedicated bottom-band tools (Terminal deck, Quad), tools the user docked elsewhere and
+// The side on screen: everything in the sidebar's column, built-in tools inside the chat row, and every
+// tab of the side panel. Dedicated bottom-band tools (Terminal deck, Quad), tools the user docked elsewhere and
 // user-tiled Browser zones own themselves.
 const shownTools = (): string[] => {
   const tree = $layoutTree.get()
@@ -606,12 +616,12 @@ const shownTools = (): string[] => {
   const panel = toolPanel(tree)
   const displayed = new Map<GroupNode, string>()
 
-  return allPaneIds(tree).filter(
-    id =>
-      !standsOutsideSidebar(tree, id) &&
-      (BUILT_IN_TOOLS.includes(id) || panel?.panes.includes(id)) &&
-      painted(id, displayed)
-  )
+  return allPaneIds(tree).filter(id => {
+    const owner = spotOwner(tree, id)
+    const inSide = owner === 'sidebar' || (!owner && (BUILT_IN_TOOLS.includes(id) || panel?.panes.includes(id)))
+
+    return inSide && painted(id, displayed)
+  })
 }
 
 /** Whether a tool is on screen beside the chat: what the band's right sidebar button says and flips
@@ -838,15 +848,18 @@ function hideSidePanel(shown: string[]): void {
   const front = [panel?.active, panel && displayedPaneInGroup(panel)].find(id => id && shown.includes(id))
   // Hide closes every tool in each zone it hides, the tabs behind the front one too.
   const zones = tree ? shown.map(id => findGroupOfPane(tree, id)?.panes ?? []) : []
-  const behind = [...new Set(zones.flat())].filter(id => isTool(id) && !shown.includes(id) && toolOpen(id))
+  const behind = [...new Set(zones.flat())].filter(
+    id => (isTool(id) || spotOwner(tree!, id) === 'sidebar') && !shown.includes(id) && toolOpen(id)
+  )
+
   rememberHidden($focusedStoredSessionId.get(), {
     front: front ?? shown[0]!,
     tools: [...shown, ...behind]
   })
 
-  // Every zone showing a tool, so one press leaves the side empty: the panel as a whole, and a tool
-  // standing alone in a zone of its own (not yet gathered) by itself.
-  for (const tool of shown) {
+  // Every zone showing a tool, so one press leaves the side empty: the panel as a whole, and a tool in a
+  // zone of its own by itself, then the tab that takes its place there.
+  for (const tool of [...shown, ...behind]) {
     if (painted(tool) && !hideDeveloperToolPanel(tool)) {
       hideTool(tool)
     }

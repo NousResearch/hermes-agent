@@ -144,8 +144,9 @@ const userDisposers = new Map<string, () => void>()
 /** The saved layouts this window lists: the stored ones as last read, plus what storage refused. */
 const userPresets: Record<string, StoredPreset> = {}
 
-/** Changes made here that storage refused, by id (no `saved`: a delete), and the entry they were made on. */
-const refused = new Map<string, { saved?: StoredPreset; was?: string }>()
+/** Saves that storage refused, by name, and the stored entry each was made on: listed in this window, and written
+ *  with its next change unless another window saved or deleted that name first. */
+const refused = new Map<string, { id: string; saved: StoredPreset; was?: string }>()
 
 function storedRecord(): null | Record<string, unknown> {
   const stored = readJson<Record<string, unknown>>(USER_KEY)
@@ -198,10 +199,11 @@ function healStoredPresets() {
   }
 }
 
-function freeId(base: string, taken: Record<string, unknown>): string {
-  let id = base
+/** Slugs are lossy: a name keeps the id it is stored under, else gets one nobody has. */
+function idFor(name: string, base: string, record: Record<string, unknown>): string {
+  let id = Object.keys(record).find(key => readPreset(record[key])?.name === name) ?? base
 
-  for (let suffix = 2; id in taken; suffix++) {
+  for (let suffix = 2; id in record && readPreset(record[id])?.name !== name; suffix++) {
     id = `${base}-${suffix}`
   }
 
@@ -214,14 +216,13 @@ export function refreshUserPresets(): Record<string, unknown> {
   const stored = storedRecord()
   const record: Record<string, unknown> = stored ?? { ...userPresets }
 
-  for (const [id, { saved, was }] of stored ? refused : []) {
-    const now = JSON.stringify(record[id])
+  for (const [name, { id: base, saved, was }] of stored ? refused : []) {
+    const id = idFor(name, base, record)
 
-    // Changed elsewhere since: that one stays, and a layout refused here goes beside it.
-    if (saved && now !== JSON.stringify(saved)) {
-      record[now === was ? id : freeId(id, record)] = saved
-    } else if (!saved && now === was) {
-      delete record[id]
+    if (JSON.stringify(record[id]) === was) {
+      record[id] = saved
+    } else {
+      refused.delete(name)
     }
   }
 
@@ -240,18 +241,6 @@ export function refreshUserPresets(): Record<string, unknown> {
   }
 
   return record
-}
-
-/** Store one change to `record`, as `refreshUserPresets` just read it. */
-function storeChange(record: Record<string, unknown>, id: string, saved?: StoredPreset) {
-  const was = JSON.stringify(storedRecord()?.[id])
-  const { [id]: _replaced, ...rest } = record
-
-  if (writeKey(USER_KEY, JSON.stringify(saved ? { ...record, [id]: saved } : rest))) {
-    refused.clear()
-  } else {
-    refused.set(id, { saved, was })
-  }
 }
 
 function keepUserPreset(id: string, preset: StoredPreset) {
@@ -317,9 +306,9 @@ export function saveLayoutPresetTree(
       .replace(/^-+|-+$/g, '') || Date.now().toString(36)
   }`
 
-  // Slugs are lossy. Reuse the saved name's ID even if a lower suffix was freed.
   const record = refreshUserPresets()
-  const id = Object.keys(userPresets).find(key => userPresets[key].name === trimmed) ?? freeId(base, record)
+  const id = idFor(trimmed, base, record)
+  const { was } = refused.get(trimmed) ?? { was: JSON.stringify(record[id]) }
 
   const preset = {
     name: trimmed,
@@ -328,7 +317,12 @@ export function saveLayoutPresetTree(
     tree: geometry
   }
 
-  storeChange(record, id, preset)
+  if (writeKey(USER_KEY, JSON.stringify({ ...record, [id]: preset }))) {
+    refused.clear()
+  } else {
+    refused.set(trimmed, { id, saved: preset, was })
+  }
+
   keepUserPreset(id, preset)
   markActivePreset(id)
 
@@ -370,10 +364,15 @@ export function deleteUserPreset(id: string) {
   const name = userPresets[id]?.name
   const record = refreshUserPresets()
 
-  // Another window may have deleted it, and given its id to another layout.
+  // Another window may have deleted it, and given its id to another layout. A delete that storage refuses
+  // did not happen: the layout stays listed.
   if (name !== undefined && userPresets[id]?.name === name) {
-    storeChange(record, id)
-    forgetUserPreset(id)
+    delete record[id]
+
+    if (writeKey(USER_KEY, JSON.stringify(record))) {
+      refused.clear()
+      forgetUserPreset(id)
+    }
   }
 }
 

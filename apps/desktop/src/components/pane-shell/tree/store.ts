@@ -18,6 +18,7 @@ import { clearAllPaneSizeOverrides } from '@/store/panes'
 import { $portalShell } from '@/store/shell-variant'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
+import { $layoutEditRevealsHidden } from '../edit-mode'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
 
 import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
@@ -690,18 +691,19 @@ export function shownPanesInGroup(group: { panes: readonly string[] }): string[]
 /** The tab a zone paints: its active one, or, while that can't show (hidden or unregistered), the one
  *  TreeGroup stands in for it: the workspace's remembered tab, else the first shown. */
 export function displayedPaneInGroup(group: { active?: string; panes: readonly string[] }): string {
-  return resolveGroupNow(group, workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get())).activeId
+  return resolveGroupNow(group).activeId
 }
 
-// The store's inputs to the renderer's resolver; `memoryKey` adds the workspace's remembered tab.
-function resolveGroupNow(group: { active?: string; panes: readonly string[] }, memoryKey?: string) {
+// The store's inputs to the renderer's resolver.
+function resolveGroupNow(group: { active?: string; panes: readonly string[] }, revealsHidden = false) {
   const registered = registry.getArea('panes')
 
   return resolveDisplayedGroupPanes(group, {
     hiddenPanes: $hiddenTreePanes.get(),
-    memoryKey,
+    memoryKey: workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get()),
     narrow: isNarrowViewport(),
     paneFor: id => contributionById(registered, id),
+    revealsHidden,
     routeCollapsed: $routeCollapsedPanes.get()
   })
 }
@@ -711,16 +713,7 @@ function resolveGroupNow(group: { active?: string; panes: readonly string[] }, m
  *  inputs, so the toggle command and the strip on screen cannot disagree about
  *  which way "toggle" points. */
 export function tabStripVisibleForGroup(group: GroupNode): boolean {
-  const registered = registry.getArea('panes')
-  const shown = shownPanesInGroup(group)
-
-  return tabStripVisibleForZone({
-    active: group.active,
-    isCollapsePane,
-    mode: group.tabStrip,
-    paneFor: (id: string) => contributionById(registered, id),
-    shown
-  })
+  return tabStripVisibleForZone({ ...stripZoneNow(group, false), active: group.active })
 }
 
 /** Remove a pane from the tree WITHOUT a dismissal record — for surfaces
@@ -1933,29 +1926,34 @@ export function setTreeGroupTabStrip(groupId: string, tabStrip: TabStripMode | u
  * eligibility of any tab verb — the whole point of the command is to reach a
  * zone showing no chrome, so it must not require the chrome it restores.
  */
-export const tabStripTargetGroup = () => tabTargetGroup(candidate => shownPanesInGroup(candidate).length > 0)
+export const tabStripTargetGroup = () => tabTargetGroup(candidate => stripZoneNow(candidate).shown.length > 0)
 
 /** Is the toggle's target zone currently showing a strip? Null when no zone
  *  qualifies — the ⌘K row reads this to describe what pressing it will do. */
 export function targetZoneTabStripVisible(): boolean | null {
   const group = tabStripTargetGroup()
 
-  return group ? tabStripVisibleForGroup(group) : null
+  return group ? tabStripVisibleForZone(stripZoneNow(group)) : null
 }
 
-/** Flip a zone's strip against what is currently displayed (`opts`: edit-mode displayed panes).
- *  Null, and nothing stored, for a strip that has to stay (its zone's last handle). */
-export function toggleGroupTabStrip(
-  group: GroupNode,
-  opts?: Partial<Pick<Parameters<typeof tabStripVisibleForZone>[0], 'active' | 'paneFor' | 'shown'>>
-): TabStripMode | null {
-  const zone = {
-    active: opts?.active ?? group.active,
+/** The zone as the strip verbs see it: the tabs on screen, closed tools that layout editing reveals included. */
+export function stripZoneNow(group: GroupNode, revealsHidden = $layoutEditRevealsHidden.get()) {
+  const registered = registry.getArea('panes')
+  const { activeId: active, shown } = resolveGroupNow(group, revealsHidden)
+
+  return {
+    active,
     isCollapsePane,
     mode: group.tabStrip,
-    paneFor: opts?.paneFor ?? ((id: string) => contributionById(registry.getArea('panes'), id)),
-    shown: opts?.shown ?? shownPanesInGroup(group)
+    paneFor: (id: string) => contributionById(registered, id),
+    shown
   }
+}
+
+/** Flip a zone's strip against what is on screen. Null, and nothing stored, for a strip that has to
+ *  stay (its zone's last handle). */
+export function toggleGroupTabStrip(group: GroupNode): TabStripMode | null {
+  const zone = stripZoneNow(group)
 
   if (tabStripPinnedForZone(zone)) {
     return null

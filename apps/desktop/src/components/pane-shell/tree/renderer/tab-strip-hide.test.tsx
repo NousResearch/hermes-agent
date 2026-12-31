@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { setInterfaceMode } from '@/store/interface-mode'
 
+import { $layoutEditMode } from '../../edit-mode'
 import { group, type GroupNode, split } from '../model'
 import {
+  $hiddenTreePanes,
   $layoutTree,
   markCollapsePane,
   noteActiveTreeGroup,
   registerPaneCloser,
   setTreeGroupTabStrip,
   tabStripVisibleForGroup,
+  targetZoneTabStripVisible,
   toggleTargetZoneTabStrip
 } from '../store'
 
@@ -59,6 +63,7 @@ describe('tab strip hide grammar', () => {
     expect(toggleTargetZoneTabStrip()).toBe('always')
     expect(tabStripVisibleForGroup(groupNode())).toBe(true)
   })
+
   // #171479: the last pane's strip never hides, so a stored choice would only take effect later,
   // when a second tab arrives.
   it('stores nothing for a zone whose strip has to stay', () => {
@@ -68,5 +73,23 @@ describe('tab strip hide grammar', () => {
     expect(toggleTargetZoneTabStrip()).toBeNull()
     expect(groupNode().tabStrip).toBeUndefined()
     expect(tabStripVisibleForGroup(groupNode())).toBe(true)
+  })
+  // Layout editing shows closed tools as tabs too, so the zone has two and the first press hides them.
+  it('counts the closed tools layout editing reveals', () => {
+    setInterfaceMode('advanced')
+    $hiddenTreePanes.set(new Set(['terminal']))
+    expect(toggleTargetZoneTabStrip()).toBeNull()
+
+    $layoutEditMode.set(true)
+
+    try {
+      expect(targetZoneTabStripVisible()).toBe(true)
+      expect(toggleTargetZoneTabStrip()).toBe('never')
+      expect(targetZoneTabStripVisible()).toBe(false)
+      expect(toggleTargetZoneTabStrip()).toBe('always')
+    } finally {
+      $layoutEditMode.set(false)
+      $hiddenTreePanes.set(new Set())
+    }
   })
 })

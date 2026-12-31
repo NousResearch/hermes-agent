@@ -119,6 +119,43 @@ describe('two windows open since before the other one saved', () => {
     expect(names()).toEqual(['From a newer version', 'New'])
   })
 
+  const refusing = (change: () => void) => {
+    const full = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+
+    change()
+    full.mockRestore()
+  }
+
+  it('drops a refused save once the other window deleted or saved that layout', async () => {
+    const [a, b] = [await openWindow(), await openWindow()]
+    const gone = a.saveLayoutPresetTree('Gone', chat)!
+    refusing(() => b.saveLayoutPresetTree('Gone', group(['sessions'])))
+    a.deleteUserPreset(gone)
+    b.saveLayoutPresetTree('Work (6)', chat)
+    expect(names()).toEqual(['Work (6)'])
+
+    // The other window saves the same name, under another id.
+    refusing(() => b.saveLayoutPresetTree('Work_6', group(['sessions'])))
+    a.saveLayoutPresetTree('Work-6', chat)
+    a.saveLayoutPresetTree('Work_6', chat)
+    b.saveLayoutPresetTree('Later', chat)
+    expect(names()).toEqual(['Work (6)', 'Work-6', 'Work_6', 'Later'])
+    expect(Object.values(storedPresets())[2].tree).toMatchObject({ panes: ['workspace'] })
+  })
+
+  it('a delete storage refuses did not happen, and is not repeated later', async () => {
+    const [a, b] = [await openWindow(), await openWindow()]
+    const id = a.saveLayoutPresetTree('Kept', chat)!
+    b.refreshUserPresets()
+    refusing(() => b.deleteUserPreset(id))
+    a.deleteUserPreset(id)
+    a.saveLayoutPresetTree('Kept', chat)
+    b.saveLayoutPresetTree('Later', chat)
+    expect(names()).toEqual(['Kept', 'Later'])
+  })
+
   it('holds a layout storage refuses until a later save, beside what came in meanwhile', async () => {
     const [a, b] = [await openWindow(), await openWindow()]
 

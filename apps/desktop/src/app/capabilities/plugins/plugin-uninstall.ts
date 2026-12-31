@@ -107,7 +107,7 @@ export async function runAgentPluginUninstall(
   notify({ kind: 'success', message: p.uninstalled(row.name) })
   void rescanAll(request, scope, owner)
     .then(() => (grants === null ? false : revokeGrantsIfUninstalled(grants)))
-    .catch(error => notifyError(error, p.folderAccess.revokeFailed(row.name)))
+    .catch(error => notifyError(error, p.folderAccess.revokeFailed(row.name), { durationMs: 0 }))
     .then(offerLeftoverAccess)
 
   return true

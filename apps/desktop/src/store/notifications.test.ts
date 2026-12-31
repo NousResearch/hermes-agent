@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { GatewayTransportError, JsonRpcGatewayError } from '@hermes/shared'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
@@ -17,10 +18,12 @@ import {
 } from './notifications'
 import { $backendRestartRequest, $routeRequest } from './recovery-requests'
 import { $connection } from './session'
+import { providePortalPresentation } from './shell-presentation'
 
 const initialConnection = $connection.get()
 
 beforeEach(() => {
+  providePortalPresentation(atom(false))
   clearNotifications()
 })
 
@@ -479,37 +482,30 @@ test.each([
   }
 })
 
-test('a plain error toast clears itself, an error with an action stays', () => {
-  vi.useFakeTimers()
+// The redesign's toasts; the classic shell keeps every error until it is closed.
+const inRedesign = () => providePortalPresentation(atom(true))
 
-  try {
-    notify({ kind: 'error', message: 'Plain failure' })
-    notify({ action: { label: 'Fix', onClick: () => undefined }, kind: 'error', message: 'Needs a click' })
-    expect($notifications.get()).toHaveLength(2)
-    vi.advanceTimersByTime(8_500)
-    expect($notifications.get().map(item => item.message)).toEqual(['Needs a click'])
-  } finally {
-    vi.useRealTimers()
-  }
+test('the same error again replaces itself and is counted; one that differs in anything stays its own', () => {
+  inRedesign()
+  const failure = { kind: 'error', message: 'Same thing', title: 'Oops' } as const
+  notify(failure)
+  notify({ ...failure, detail: 'another cause' })
+  notify({ ...failure, action: { label: 'Fix', onClick: () => undefined } })
+  notify(failure)
+
+  expect($notifications.get().map(item => [item.detail, item.action?.label, item.count])).toEqual([
+    [undefined, undefined, 2],
+    [undefined, 'Fix', undefined],
+    ['another cause', undefined, undefined]
+  ])
 })
 
-test('the same error fired twice replaces itself instead of stacking', () => {
-  notify({ kind: 'error', message: 'Same thing', title: 'Oops' })
-  notify({ kind: 'error', message: 'Same thing', title: 'Oops' })
-  expect($notifications.get()).toHaveLength(1)
-})
-
-test('two toasts with the same words but different buttons stay separate', () => {
-  notify({ kind: 'error', message: 'Same thing', title: 'Oops' })
-  notify({ action: { label: 'Fix', onClick: () => undefined }, kind: 'error', message: 'Same thing', title: 'Oops' })
-  expect($notifications.get()).toHaveLength(2)
-})
-
-test('local paths are cut from the headline and kept under Details', () => {
-  notify({ kind: 'error', message: 'No key in ~/Code/stage/home/.env or /home/someone/x/config.yaml' })
+test('local paths are cut from the headline and the whole sentence stays under Details', () => {
+  inRedesign()
+  notify({ detail: 'EACCES', kind: 'error', message: 'No key in ~/Code/stage/home/.env or /home/someone/x/config.yaml' })
 
   const [toast] = $notifications.get()
   expect(toast?.message).toBe('No key in …/.env or …/config.yaml')
-  expect(toast?.detail).toContain('~/Code/stage/home/.env')
+  expect(toast?.detail).toBe('No key in ~/Code/stage/home/.env or /home/someone/x/config.yaml\nEACCES')
   expect(scrubLocalPaths('ratio 3/4, ~ 5 min')).toBe('ratio 3/4, ~ 5 min')
 })

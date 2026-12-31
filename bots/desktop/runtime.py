@@ -34,6 +34,16 @@ from hermes_constants import get_hermes_home
 from bots.desktop import placement
 
 
+# The host this runtime runs on. A test that simulates a Linux host (fake Xvnc launcher, patched
+# missing_binaries) patches this, so the macOS branches stay reachable only on a real Mac.
+_HOST_PLATFORM = sys.platform
+
+
+def is_mac_host() -> bool:
+    """True on a macOS host running the mac_screen.py display mirror."""
+    return _HOST_PLATFORM == "darwin"
+
+
 def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
     """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
 
@@ -78,10 +88,13 @@ def state_dir() -> Path:
 
 
 def is_supported_host() -> bool:
-    return sys.platform.startswith("linux")
+    # macOS: bots/desktop/mac_screen.py mirrors the Mac's real display over RFB for the Screen pane (no Xvnc).
+    return _HOST_PLATFORM.startswith("linux") or is_mac_host()
 
 
 def missing_binaries() -> list[str]:
+    if is_mac_host():
+        return []  # no Xvnc/Xfce on macOS; the mirror is a stdlib RFB server fed by cua-driver
     return [b for b in REQUIRED_BINARIES if shutil.which(b) is None]
 
 
@@ -610,7 +623,15 @@ def _owned_sandbox_env():
 
 
 def is_running() -> bool:
+    if is_mac_host():
+        return _mac_running()
     return bool(published_env().get("DISPLAY"))
+
+
+def _mac_running() -> bool:
+    """The macOS mirror is up: its mac_screen process is alive and published rfb.sock. (A mac screen's env
+    file only carries HERMES_BD_MAC=1 — there is no X DISPLAY to key on.)"""
+    return _launcher_pid() is not None and (state_dir() / "rfb.sock").exists()
 
 
 def open_rfb_stream() -> subprocess.Popen:
@@ -639,6 +660,8 @@ def status(profile: Optional[str] = None) -> DesktopStatus:
         # A screen already running inside a sandbox is reported (and stoppable) even after the placement
         # setting moved: the recorded owner wins over the current policy until it is stopped.
         return _sandbox_status(profile, where)
+    if is_mac_host():
+        return _mac_status(profile)
     missing: list[str] = missing_binaries() if is_supported_host() else list(REQUIRED_BINARIES)
     pid = _launcher_pid()
     env = published_env()
@@ -661,6 +684,95 @@ def status(profile: Optional[str] = None) -> DesktopStatus:
         memory_available_mb=mem.available_mb,
         memory_limit_mb=mem.limit_mb,
     )
+
+
+def _mac_status(profile: Optional[str] = None) -> DesktopStatus:
+    """Status of the macOS Screen: this Mac's real display mirrored by bots/desktop/mac_screen.py over RFB on
+    bot-desktop/rfb.sock. Nothing to install (stdlib + Pillow already present) and no display to allocate."""
+    from browser import desktop_profile as _bd_browser
+    pid = _launcher_identity()
+    sock = state_dir() / "rfb.sock"
+    running = pid is not None and sock.exists()
+    return DesktopStatus(
+        profile=profile or _profile_name(),
+        supported=True,
+        installed=True,
+        missing=[],
+        running=running,
+        pid=pid[0] if running else None,
+        display="macOS" if running else None,
+        socket=str(sock) if running else None,
+        geometry=geometry(),
+        install_command=None,
+        browser=_bd_browser.executable(),
+        blocker=None,
+        memory_available_mb=None,
+        memory_limit_mb=None,
+    )
+
+
+def _start_mac(wait_seconds: float = 15.0) -> DesktopStatus:
+    """Start this profile's macOS Screen (idempotent): bots/desktop/mac_screen.py, an RFB 3.8 mirror of the Mac's
+    display fed by cua-driver get_desktop_state. Detached like the Linux launcher (own session, launcher.pid
+    carrying create_time) so it outlives the gateway call that started it."""
+    sd = state_dir()
+    sd.mkdir(parents=True, exist_ok=True)
+    os.chmod(sd, 0o700)
+    with _flocked(sd / "start.lock"):
+        if _mac_running():
+            return _mac_status()
+        env_file, sock = sd / "env", sd / "rfb.sock"
+        env_file.unlink(missing_ok=True)
+        sock.unlink(missing_ok=True)
+        from terminal_backends.local import served_profile_child_env
+        child_env = served_profile_child_env(inherit_credentials=False)
+        child_env["HOME"] = child_env["HERMES_REAL_HOME"]
+        cua = os.environ.get("HERMES_CUA_DRIVER_CMD") or "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
+        child_env.update({
+            "HERMES_BD_PROFILE": _profile_name(),
+            "HERMES_BD_SOCKET": str(sock),
+            "HERMES_BD_ENV_FILE": str(env_file),
+            "HERMES_BD_STATE": str(sd),
+            "HERMES_BD_CUA_BIN": cua,
+        })
+        (sd / "launcher.log").unlink(missing_ok=True)
+        log = open(sd / "launcher.log", "wb")  # noqa: SIM115 — closed right after Popen, like _spawn_and_wait
+        proc = subprocess.Popen(  # detached-spawn: ok — per-profile screen, outlives its starter
+            [sys.executable, str(Path(__file__).with_name("mac_screen.py"))],
+            env=child_env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            start_new_session=True, close_fds=True)
+        log.close()
+        born = _create_time(proc.pid)
+        (sd / "launcher.pid").write_text(f"{proc.pid} {born if born is not None else 0}", encoding="utf-8")
+        deadline = time.monotonic() + wait_seconds
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                tail = (sd / "launcher.log").read_bytes()[-2000:].decode("utf-8", "replace")
+                raise RuntimeError(f"macOS Screen exited with {proc.returncode}:\n{tail}")
+            if env_file.exists() and sock.exists():
+                touch_activity()
+                reap_in_background(proc)
+                return _mac_status()
+            time.sleep(0.1)
+        _kill_group_then_wait(proc.pid, proc.pid)
+        proc.wait()
+        for name in ("launcher.pid", "env", "rfb.sock"):
+            (sd / name).unlink(missing_ok=True)
+        raise RuntimeError(f"macOS Screen did not publish its socket within {wait_seconds:.0f}s (see {sd / 'launcher.log'})")
+
+
+def _stop_mac(sd: Path) -> bool:
+    """Stop the macOS Screen process (its own session group); True when a live one was signalled."""
+    pid = _launcher_pid()
+    for name in ("env", "rfb.sock"):
+        (sd / name).unlink(missing_ok=True)
+    if pid is None:
+        (sd / "launcher.pid").unlink(missing_ok=True)
+        return False
+    _kill_group_then_wait(pid, pid, grace=5.0)
+    for name in ("launcher.pid", "env", "activity"):
+        (sd / name).unlink(missing_ok=True)
+    return True
 
 
 def _sandbox_status(profile: Optional[str], where) -> DesktopStatus:
@@ -744,6 +856,8 @@ def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
         raise RuntimeError(where.reason)
     if where.where == placement.TERMINAL:
         return _start_in_sandbox(wait_seconds)
+    if is_mac_host():
+        return _start_mac(wait_seconds)
     if not is_supported_host():
         raise RuntimeError("Bot Desktop runs on Linux gateway hosts only")
     missing = missing_binaries()
@@ -929,6 +1043,8 @@ def stop(still_due: Optional[Callable[[], bool]] = None) -> bool:
         if still_due is not None and not still_due():
             logger.info("Bot Desktop for profile %s changed while the idle stop waited; kept", _profile_name())
             return False
+        if is_mac_host():
+            return _stop_mac(sd)
         return _stop_locked(sd)
 
 

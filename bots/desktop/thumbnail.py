@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import io
 import os
+import sys
 import threading
 from typing import Optional
 
@@ -20,6 +21,16 @@ _grab_lock = threading.Lock()
 
 def thumbnail_data_url(max_size: tuple[int, int] = THUMB_MAX, quality: int = 72) -> Optional[str]:
     """``data:image/jpeg;base64,...`` of the running screen, or ``None`` when no screen is up."""
+    if runtime.is_mac_host():
+        # macOS mirror: there is no X DISPLAY; one cua-driver desktop grab via mac_screen (it publishes
+        # HERMES_BD_MAC=1 instead of DISPLAY), only while the mirror process is actually up.
+        if not runtime.is_running():
+            return None
+        try:
+            from bots.desktop import mac_screen
+            return mac_screen.thumbnail_data_url(max_size, quality)
+        except Exception:
+            return None
     env = runtime.published_env()
     display = env.get("DISPLAY")
     if not display:

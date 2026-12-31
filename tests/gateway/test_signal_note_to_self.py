@@ -1,11 +1,19 @@
-"""signal.note_to_self: YAML → PlatformConfig.extra → SignalAdapter → _handle_envelope (issue #121970)."""
+"""signal.note_to_self: YAML -> PlatformConfig.extra -> SignalAdapter -> _handle_envelope (issue #121970).
+
+Also pins the shared boolean-extra parsing for the sibling keys (ignore_stories,
+require_mention): same TRUTHY/FALSY vocabulary, quoted "false" reads as off, and
+unrecognized tokens fall back to the default with a warning instead of flipping silently.
+"""
+
+import logging
 
 import pytest
 
 from gateway.config import Platform, load_gateway_config
-from gateway.platforms.signal import SignalAdapter
+from plugins.platforms.signal.adapter import SignalAdapter
+from tests.gateway.test_signal import _make_signal_adapter
 
-ACCOUNT = "+15551234567"
+ACCOUNT = "+155****4567"
 GROUP_ID = "abc123=="
 
 
@@ -27,9 +35,13 @@ def _write_profile(tmp_path, name, note_to_self_line):
 
 
 def _load_adapter(monkeypatch, home):
+    """YAML -> adapter for the wiring cases; authorization affirmed like the runner."""
     monkeypatch.setenv("HERMES_HOME", str(home))
     pc = load_gateway_config().platforms[Platform.SIGNAL]
     adapter = SignalAdapter(pc)
+    # Without an affirmative check, attachment collection is skipped for any reason
+    # other than the opt-out, so the disabled case proves nothing.
+    adapter.set_authorization_check(lambda *args, **kwargs: True)
     captured = []
 
     async def fake_handle(event):
@@ -39,36 +51,40 @@ def _load_adapter(monkeypatch, home):
     return adapter, captured
 
 
+def _sync_envelope(ts, sent_message):
+    return {
+        "envelope": {
+            "sourceNumber": ACCOUNT,
+            "sourceUuid": "uuid-self",
+            "timestamp": ts,
+            "syncMessage": {"sentMessage": sent_message},
+        }
+    }
+
+
 def _self_sync(ts, text="note to self", attachments=None):
-    sent = {"destinationNumber": ACCOUNT, "destination": ACCOUNT, "timestamp": ts, "message": text}
+    sent_message = {
+        "destinationNumber": ACCOUNT,
+        "destination": ACCOUNT,
+        "timestamp": ts,
+        "message": text,
+    }
     if attachments:
-        sent["attachments"] = attachments
-    return {"envelope": {"sourceNumber": ACCOUNT, "sourceUuid": "uuid-self", "timestamp": ts,
-                         "syncMessage": {"sentMessage": sent}}}
+        sent_message["attachments"] = attachments
+    return _sync_envelope(ts, sent_message)
 
 
 def _group_sync(ts, group_id=GROUP_ID, text="ping the group", destination=None):
-    return {"envelope": {"sourceNumber": ACCOUNT, "sourceUuid": "uuid-self", "timestamp": ts,
-                         "syncMessage": {"sentMessage": {
-                             "destinationNumber": destination, "destination": destination, "timestamp": ts,
-                             "message": text, "groupInfo": {"groupId": group_id, "type": "DELIVER"}}}}}
+    return _sync_envelope(ts, {
+        "destinationNumber": destination,
+        "destination": destination,
+        "timestamp": ts,
+        "message": text,
+        "groupInfo": {"groupId": group_id, "type": "DELIVER"},
+    })
 
 
-@pytest.mark.parametrize("line, expected", [
-    (None, True),
-    ("note_to_self: true", True),
-    ("note_to_self: false", False),
-    ('note_to_self: "false"', False),
-    ("note_to_self: 'no'", False),
-])
-def test_yaml_value_reaches_adapter(monkeypatch, tmp_path, line, expected):
-    adapter, _ = _load_adapter(monkeypatch, _write_profile(tmp_path, "p", line))
-    assert adapter.note_to_self is expected
-
-
-@pytest.mark.asyncio
-async def test_disabled_drops_self_chat_before_attachment_fetch(monkeypatch, tmp_path):
-    adapter, captured = _load_adapter(monkeypatch, _write_profile(tmp_path, "p", 'note_to_self: "false"'))
+def _stub_collect(monkeypatch, adapter):
     fetched = []
 
     async def fake_collect(attachments_data):
@@ -76,15 +92,109 @@ async def test_disabled_drops_self_chat_before_attachment_fetch(monkeypatch, tmp
         return [], []
 
     monkeypatch.setattr(adapter, "_collect_attachments", fake_collect)
-    await adapter._handle_envelope(_self_sync(1000, attachments=[{"id": "att1", "contentType": "image/png"}]))
-    assert captured == []
-    assert fetched == []
+    return fetched
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        (None, True),
+        ("note_to_self: true", True),
+        ("note_to_self: false", False),
+        ('note_to_self: "false"', False),
+        ("note_to_self: 'no'", False),
+    ],
+)
+def test_yaml_value_reaches_adapter(monkeypatch, tmp_path, line, expected):
+    adapter, _ = _load_adapter(monkeypatch, _write_profile(tmp_path, "p", line))
+    assert adapter.note_to_self is expected
+
+
+@pytest.mark.parametrize(
+    "key, value, expected",
+    [
+        ("ignore_stories", "false", False),
+        ("ignore_stories", "no", False),
+        ("ignore_stories", "true", True),
+        ("require_mention", "false", False),
+        ("require_mention", "no", False),
+        ("require_mention", "true", True),
+        ("require_mention", True, True),
+        ("require_mention", False, False),
+        ("note_to_self", "false", False),
+        ("note_to_self", True, True),
+        ("note_to_self", False, False),
+        ("note_to_self", 0, False),
+        ("note_to_self", 1, True),
+        ("note_to_self", float("nan"), True),
+        ("note_to_self", ["x"], True),
+    ],
+)
+def test_sibling_bool_keys_parse_quoted_tokens(monkeypatch, key, value, expected):
+    adapter = _make_signal_adapter(monkeypatch, **{key: value})
+    assert getattr(adapter, key) is expected
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [
+        ("ignore_stories", True),
+        ("require_mention", False),
+        ("note_to_self", True),
+    ],
+)
+def test_unrecognized_bool_token_falls_back_to_default(monkeypatch, key, expected, caplog):
+    with caplog.at_level(logging.WARNING, logger="plugins.platforms.signal.adapter"):
+        adapter = _make_signal_adapter(monkeypatch, **{key: "flase"})
+    assert getattr(adapter, key) is expected
+    assert any(
+        f"unrecognized {key}=" in record.getMessage() for record in caplog.records
+    )
+
+
+def test_require_mention_typo_falls_back_to_env_default(monkeypatch, caplog):
+    monkeypatch.setenv("SIGNAL_REQUIRE_MENTION", "true")
+    with caplog.at_level(logging.WARNING, logger="plugins.platforms.signal.adapter"):
+        adapter = _make_signal_adapter(monkeypatch, require_mention="flase")
+    assert adapter.require_mention is True
+    assert "unrecognized require_mention=" in caplog.text
+
+
+def test_platforms_extra_form_reaches_adapter(monkeypatch, tmp_path):
+    home = tmp_path / "p"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "platforms:\n  signal:\n    enabled: true\n    extra:\n      note_to_self: false\n"
+    )
+    adapter, _ = _load_adapter(monkeypatch, home)
+    assert adapter.note_to_self is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "line, expect_collected",
+    [("note_to_self: true", True), ('note_to_self: "false"', False)],
+)
+async def test_self_chat_attachment_collection_follows_opt_out(
+    monkeypatch, tmp_path, line, expect_collected
+):
+    adapter, captured = _load_adapter(monkeypatch, _write_profile(tmp_path, "p", line))
+    fetched = _stub_collect(monkeypatch, adapter)
+    await adapter._handle_envelope(
+        _self_sync(1000, attachments=[{"id": "att1", "contentType": "image/png"}])
+    )
+    assert len(captured) == (1 if expect_collected else 0)
+    assert len(fetched) == (1 if expect_collected else 0)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("destination", [None, ACCOUNT])
-async def test_disabled_still_dispatches_allowed_group(monkeypatch, tmp_path, destination):
-    adapter, captured = _load_adapter(monkeypatch, _write_profile(tmp_path, "p", "note_to_self: false"))
+async def test_disabled_still_dispatches_allowed_group(
+    monkeypatch, tmp_path, destination
+):
+    adapter, captured = _load_adapter(
+        monkeypatch, _write_profile(tmp_path, "p", "note_to_self: false")
+    )
     await adapter._handle_envelope(_group_sync(2000, destination=destination))
     assert len(captured) == 1
     assert captured[0].source.chat_id == f"group:{GROUP_ID}"
@@ -92,22 +202,30 @@ async def test_disabled_still_dispatches_allowed_group(monkeypatch, tmp_path, de
 
 @pytest.mark.asyncio
 async def test_disabled_still_filters_disallowed_group(monkeypatch, tmp_path):
-    adapter, captured = _load_adapter(monkeypatch, _write_profile(tmp_path, "p", "note_to_self: false"))
+    adapter, captured = _load_adapter(
+        monkeypatch, _write_profile(tmp_path, "p", "note_to_self: false")
+    )
     await adapter._handle_envelope(_group_sync(2500, group_id="other=="))
     assert captured == []
 
 
 @pytest.mark.asyncio
 async def test_disabled_still_applies_group_mention_rules(monkeypatch, tmp_path):
-    adapter, captured = _load_adapter(monkeypatch, _write_profile(tmp_path, "p", "note_to_self: false"))
+    adapter, captured = _load_adapter(
+        monkeypatch, _write_profile(tmp_path, "p", "note_to_self: false")
+    )
     adapter.require_mention = True
-    await adapter._handle_envelope(_group_sync(2750, text="unmentioned group message"))
+    await adapter._handle_envelope(
+        _group_sync(2750, text="unmentioned group message")
+    )
     assert captured == []
 
 
 @pytest.mark.asyncio
 async def test_disabled_still_suppresses_group_echo(monkeypatch, tmp_path):
-    adapter, captured = _load_adapter(monkeypatch, _write_profile(tmp_path, "p", "note_to_self: false"))
+    adapter, captured = _load_adapter(
+        monkeypatch, _write_profile(tmp_path, "p", "note_to_self: false")
+    )
     adapter._track_sent_timestamp({"timestamp": 3000})
     await adapter._handle_envelope(_group_sync(3000, text="bot's own reply"))
     assert captured == []

@@ -120,7 +120,9 @@ export function selectionDiffRows(diff: string, side: ReviewSide, line: number, 
   const span = selectionRows(sideIndex(rows, side), line, endLine)
   const marker = { add: '+', context: ' ', remove: '-' } as const
 
-  return span ? rows.slice(span[0], span[1] + 1).map(row => `${marker[row.kind]}${row.text}`) : []
+  return span
+    ? rows.slice(span[0], span[1] + 1).map(row => (isSeparator(row) ? '...' : `${marker[row.kind]}${row.text}`))
+    : []
 }
 
 /** Re-read an anchor against the file's current diff. Same revision → as is.

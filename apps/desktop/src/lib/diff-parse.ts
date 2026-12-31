@@ -70,7 +70,13 @@ function parseHunks(diff: string): ParsedHunk[] {
       continue
     }
 
-    if (!active || line.startsWith('\\')) {
+    // A file that changed type prints a second file header after its first hunk.
+    if (line.startsWith('diff --git ')) {
+      active = null
+    }
+
+    // An empty line once the hunk is complete is the diff's own final newline, not a row.
+    if (!active || line.startsWith('\\') || (line === '' && oldLeft <= 0 && newLeft <= 0)) {
       continue
     }
 

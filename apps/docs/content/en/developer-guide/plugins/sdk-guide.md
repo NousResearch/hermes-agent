@@ -77,7 +77,7 @@ hermes plugins manifest ./reply-note --check
 hermes plugins validate ./reply-note --require-sdk
 ```
 
-The first command updates `provides_tools`, `provides_hooks` and `provides_middleware` from the exported `plugin`. This example publishes `attach_note` and `transform_llm_output`. Empty lists can be absent. Keep the package name, version, description, dependencies and environment declarations in YAML. Review the diff and commit the manifest with the Python changes. Neither `--check` nor validation repairs stale files.
+The first command updates `provides_tools`, `provides_hooks`, `provides_middleware` and `provides_ingress` from the exported `plugin`. This example publishes `attach_note` and `transform_llm_output`. Empty lists can be absent. Keep the package name, version, description, dependencies and environment declarations in YAML. Review the diff and commit the manifest with the Python changes. Neither `--check` nor validation repairs stale files.
 
 `--require-sdk` accepts Hermes imports only from `hermes_sdk` and its [public SDK modules](./sdk/index.md). Use relative imports for your own files. The rule covers helpers, type-only imports and fallback branches. The [legacy import list](./public-api.md) still applies to ordinary `register(ctx)` validation. A standalone `dashboard/plugin_api.py` runs separately. If the SDK package imports that entry point, it must follow the same SDK rule. Shared Python helpers always count.
 
@@ -226,6 +226,11 @@ sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 if the listener stops unexpectedly. Import the records from `hermes_sdk.platform`.
 Set `cards=True` only if the transport renders `ApprovalCard` and `ClarifyCard` payloads.
 
+A transport that forwards events, such as an alert for the user's home chat, can also declare `chats` in `connect`.
+`await chats.resolve("telegram")` finds the profile's home chat, and `await chats.deliver("telegram", chat, text)`
+sends to it through the connected platform. Fall back when `resolve` returns `None` or the receipt is not a success.
+Only bundled plugins and catalog plugins at tier verified or official can use it; others get a `PermissionError`.
+
 For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
 `@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.
 The host checks access before calling either handler. Use `services.media.save_inbound`
@@ -274,6 +279,35 @@ process handles and requires `in_process`.
 `BrowserPageBackend` requires `in_process` and a bundled, verified or official
 plugin. Its `evaluate` method returns a `PageValue`.
 
+### Consume Microsoft Graph notifications
+
+A plugin can take the change notifications that the [Microsoft Graph listener](../../user-guide/messaging/msgraph-webhook.md) receives for a profile. The source must be in `plugin.yaml`; `hermes plugins manifest` writes it:
+
+```yaml
+provides_ingress: [msgraph_webhook]
+```
+
+```python
+from hashlib import sha256
+
+from hermes_sdk import Plugin, Services
+from hermes_sdk.platform import IngressNotification
+
+plugin = Plugin()
+
+@plugin.ingress_consumer("msgraph_webhook")
+def accept(services: Services, notification: IngressNotification) -> None:
+    job = sha256(notification.notification_id.encode()).hexdigest()  # an ID can hold characters a key cannot
+    services.state.set(f"job.{job}", dict(notification.payload))
+```
+
+- Hermes checks the source address, resource and `clientState` first. The payload arrives without `clientState`.
+- Returning acknowledges the notification, and it never starts an agent turn. Store the work, return, and process it later.
+- If the handler raises or takes longer than 10 seconds, Hermes answers 503 and Graph sends the notification again. A synchronous handler keeps running after the timeout, so use `notification_id` to skip work you already accepted. When your plugin cannot run and a retry would not help, return normally.
+- Each profile has one consumer. A second plugin that declares one does not load.
+- Only plugins bundled with Hermes or installed from the catalog at tier official or verified, at the reviewed pin, can register a consumer. No setting changes that.
+- It works in both `plugins.isolation` modes. Only Microsoft Graph has this seam; the generic `webhook` platform does not.
+
 ## Outside the current SDK
 
 - **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.
@@ -306,6 +340,24 @@ def watch(ctx: CliContext, args):
 ```
 
 Call `echo` and `wait` on the handler thread. The first Ctrl-C wakes `wait` for cleanup. A second exits with status 130. A hosted handler cannot read the terminal's stdin.
+
+### Send to other chats from a command
+
+`ctx.outbound.channels()` lists the chats this profile can send to, and `ctx.outbound.send(target, text)` sends
+as `hermes send` does, without a running gateway where the platform allows that. Check the result's `ok` and
+`warnings`. Calls work from any thread until the command ends. A running gateway
+also adds the message to the target chat's history, and `mirrored` says whether it did. Only bundled plugins and catalog plugins at tier verified or official can use it.
+
+```python
+from hermes_sdk import CliArgument, CliContext, CliResult, Plugin
+
+plugin = Plugin()
+
+@plugin.cli_command("report share", arguments=(CliArgument("target"),))
+def share(ctx: CliContext, args):
+    outcome = ctx.outbound.send(args["target"], "Weekly report", attachments=[("report.txt", b"All good")])
+    return CliResult("Sent" if outcome.ok else outcome.error or "Not sent", 0 if outcome.ok else 1)
+```
 
 ## Use a declared OAuth client
 

@@ -352,6 +352,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._approval_transports: dict[str, Any] = {}
         self._slack_action_handlers: list[tuple] = []
         self._platform_handler_factories: dict[str, list[tuple]] = {}
+        self._ingress_consumers: dict[str, Any] = {}  # webhook source -> gateway IngressConsumer
+        self._ingress_manifests: list[PluginManifest] = []  # selected plugins declaring ``provides_ingress``
         # Process-owned discovery listeners (``on_plugin_loaded``, ``on_plugins_reloaded``); never cleared by unload().
         self._plugin_loaded_listeners: list[Callable] = []
         self._plugins_reloaded_listeners: list[Callable] = []
@@ -670,6 +672,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                            ", ".join(stale_relay_keys), RELAY_PLUGINS_CONFIG_ENV)
         # Gate the winners, then load survivors in requires_plugins order (see resolve_plugin_load_order).
         to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
+        self._ingress_manifests.extend(m for m in to_load.values() if m.provides_ingress)
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)

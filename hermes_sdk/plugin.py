@@ -28,7 +28,17 @@ from .invocation import HookContext
 from .snapshots import ModelOutput
 from .hooks import Hook, OutputHook, model
 from .middleware import Middleware, MiddlewareContext, Next, _TARGETS
-from .platform import Button, ButtonHandler, HttpMethod, HttpRoute, Platform, RouteHandler
+from .platform import (
+    Button,
+    ButtonHandler,
+    HttpMethod,
+    HttpRoute,
+    IngressConsumer,
+    IngressHandler,
+    IngressSource,
+    Platform,
+    RouteHandler,
+)
 from .services import ModelServices, Services, SetupContext
 
 if TYPE_CHECKING:
@@ -142,7 +152,7 @@ class Plugin:
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
         self._platforms: dict[str, Platform] = {}
-        self._endpoints: dict[str, Button | HttpRoute] = {}
+        self._endpoints: dict[str, Button | HttpRoute | IngressConsumer] = {}
         self._subscriptions: list[Subscription] = []
         self._wrappers: list[Wrapper] = []
         self._setup: Setup | None = None
@@ -479,7 +489,7 @@ class Plugin:
         """Platform declarations in registration order."""
         return tuple(self._platforms.values())
 
-    def _endpoint(self, key: str, endpoint: Button | HttpRoute) -> None:
+    def _endpoint(self, key: str, endpoint: Button | HttpRoute | IngressConsumer) -> None:
         declaration(endpoint.callback).bind(None, None)
         if key in self._endpoints:
             raise ValueError(f"Duplicate endpoint: {key}")
@@ -510,9 +520,28 @@ class Plugin:
 
         return declare
 
+    def ingress_consumer(self, source: IngressSource) -> Callable[[IngressHandler], IngressHandler]:
+        """Take every verified Microsoft Graph change notification of this profile, instead of the agent.
+
+        The handler gets (Services, IngressNotification) after Hermes checked the sender and removed the
+        shared secret. Store the work, then return: that acknowledges the notification, and it never
+        starts an agent turn. If the handler raises, or takes longer than 10 seconds, Hermes answers 503
+        and Graph sends the notification again. Return normally for work you want to drop.
+
+        `source` is `"msgraph_webhook"`. List it under `provides_ingress` in `plugin.yaml`. A profile has
+        one consumer per source. Only bundled plugins and catalog installs at tier official or verified
+        can register one.
+        """
+
+        def declare(fn: IngressHandler) -> IngressHandler:
+            self._endpoint(f"ingress {source}", IngressConsumer(source, fn))
+            return fn
+
+        return declare
+
     @property
-    def endpoints(self) -> tuple[Button | HttpRoute, ...]:
-        """Button and API route declarations in registration order."""
+    def endpoints(self) -> tuple[Button | HttpRoute | IngressConsumer, ...]:
+        """Button, API route and webhook consumer declarations in registration order."""
         return tuple(self._endpoints.values())
 
     @property
@@ -780,4 +809,7 @@ class Plugin:
                 {item.target.name for item in self._wrappers}
             ),
             "provides_hooks": sorted({item.hook.name for item in self._subscriptions}),
+            "provides_ingress": sorted(
+                item.source for item in self._endpoints.values() if isinstance(item, IngressConsumer)
+            ),
         }

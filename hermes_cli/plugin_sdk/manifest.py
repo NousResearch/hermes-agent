@@ -18,7 +18,7 @@ def capability_lists(recorded: dict[str, Any]) -> dict[str, list[str]]:
             "Export a module-level hermes_sdk.Plugin as 'plugin' instead of register(ctx)"
         )
     result = {}
-    for kind in ("tools", "hooks", "middleware"):
+    for kind in ("tools", "hooks", "middleware", "ingress"):
         field = "provides_" + kind
         bound = set(recorded[kind])
         if sorted(bound) != declared.get(field):

@@ -148,7 +148,19 @@ def register(ctx):
 """
 
 
+_TERMINAL = """
+def run(values, *, cli_echo, cli_wait, cli_choose, cli_checklist, cli_ask, cli_confirm, cli_model,
+        cli_interactive, cli_read_input, cli_open_browser):
+    return 'terminal only', 0
+def register(ctx):
+    ctx.register_cli_action('desk', [{'description': 'Desk', 'fields': [], 'path': (), 'handler': run,
+                                      'terminal': True}])
+"""
+
+
 def test_a_handler_gets_the_new_keywords_only_when_it_asks(activate, monkeypatch, capsys):
+    activate(desk=_TERMINAL)
+    assert _run(capsys, monkeypatch, "desk") == "terminal only"
     activate(desk=_OLDER)
     assert _run(capsys, monkeypatch, "desk") == "told\nok"
     monkeypatch.setattr(sys, "stdin", io.StringIO("piped"))

@@ -19,12 +19,14 @@ if TYPE_CHECKING:
         Authorized,
         ButtonPress,
         ChatInfo,
+        ChatRouting,
         ClarifyCard,
         DeleteTransport,
         Dispatch,
         EditTransport,
         HomeChat,
         Inbound,
+        IngressNotification,
         IntakeAllowed,
         Media,
         Outbound,
@@ -48,12 +50,14 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "Authorized",
     "ButtonPress",
     "ChatInfo",
+    "ChatRouting",
     "ClarifyCard",
     "DeleteTransport",
     "Dispatch",
     "EditTransport",
     "HomeChat",
     "Inbound",
+    "IngressNotification",
     "IntakeAllowed",
     "Media",
     "Outbound",
@@ -100,6 +104,7 @@ __all__ = [
     "ButtonPress",
     "CardAdapter",
     "ChatInfo",
+    "ChatRouting",
     "ClarifyCard",
     "DeleteTransport",
     "Dispatch",
@@ -107,6 +112,9 @@ __all__ = [
     "HomeChat",
     "HttpMethod",
     "Inbound",
+    "IngressHandler",
+    "IngressNotification",
+    "IngressSource",
     "IntakeAllowed",
     "Media",
     "Outbound",
@@ -260,6 +268,11 @@ _ENV_FIELDS = (
     "dm_policy_env",
     "group_policy_env",
 )
+_ALLOWLIST_FIELDS = (
+    *(name for name in _ENV_FIELDS if name != "home_channel_env"),
+    "access_policy",
+    "allowlist_suppresses_pairing",
+)
 _CALLBACK_FIELDS = (
     "available",
     "create",
@@ -310,6 +323,14 @@ class Platform:
     `<NAME>_ALLOW_ALL_USERS`, or the gateway refuses to start. `access_policy_case_insensitive`
     ignores case when it looks up an ID in those lists, and `access_policy_wildcard` lets the entry
     `*` match every ID.
+
+    `trusted_inbound` is for a platform whose messages all come from one service that the transport
+    has authenticated, such as an event bus or a signed webhook. User allowlists and pairing then do not
+    apply. Never set it for a chat platform: anyone who can write there would reach the agent. Hermes
+    accepts it only from bundled plugins and from official or verified catalog plugins installed at the
+    reviewed version; any other plugin that sets it fails to load. It cannot name a platform that ships
+    with Hermes, and it cannot be combined with `access_policy` or the allowlist fields above.
+
     `streaming_voice` plays spoken replies while they are generated; `create` must then
     return a `VoiceTransport`.
 
@@ -367,6 +388,7 @@ class Platform:
     dm_policy_env: str = ""
     group_policy_env: str = ""
     allowlist_suppresses_pairing: bool = False
+    trusted_inbound: bool = False
     credential: (
         Callable[[Services], str | None]
         | Callable[[Services, "PlatformSettings"], str | None]
@@ -419,6 +441,10 @@ class Platform:
             raise ValueError(
                 "access_policy_case_insensitive and access_policy_wildcard need access_policy"
             )
+        if self.trusted_inbound and (
+            unused := [name for name in _ALLOWLIST_FIELDS if getattr(self, name)]
+        ):
+            raise ValueError(f"trusted_inbound skips allowlists; remove {', '.join(unused)}")
         if self.send_policy is not None:
             if self.standalone_send is None:
                 raise ValueError("send_policy needs standalone_send")
@@ -444,6 +470,10 @@ RouteHandler = Callable[[Services, "RouteRequest"], "RouteResponse | Awaitable[R
 """Handles an authorized API route request, synchronously or not."""
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 """HTTP methods a plugin route can serve."""
+IngressHandler = Callable[[Services, "IngressNotification"], None | Awaitable[None]]
+"""Accepts a verified webhook notification, synchronously or not. Returning acknowledges it."""
+IngressSource = Literal["msgraph_webhook"]
+"""Webhook sources a plugin can consume. Only Microsoft Graph has one."""
 
 _PREFIX = re.compile(r"[a-z][a-z0-9-]{3,15}")
 _PATH = re.compile(r"(?:/[A-Za-z0-9._~-]+|/\{[a-z_][a-z0-9_]*\})+")
@@ -491,3 +521,13 @@ class HttpRoute:
             raise ValueError(
                 "A route path starts with / and uses plain segments or {name} parameters"
             )
+
+
+@record(frozen=True, slots=True)
+class IngressConsumer:
+    source: IngressSource
+    callback: IngressHandler
+
+    def __post_init__(self) -> None:
+        if self.source != "msgraph_webhook":
+            raise ValueError(f"Unsupported webhook source: {self.source}")

@@ -86,6 +86,7 @@ A `PluginAdapter` for transports that render approval and clarify buttons.
 
 ```python
 class CardAdapter(PluginAdapter):
+    check_outbound: Callable[[], None] | None = None
     opus_voice = False
 ```
 
@@ -206,6 +207,37 @@ A chat's display name and kind.
 ```python
 ChatInfo(name: str, kind: Literal['dm', 'group', 'channel', 'forum'])
 ```
+
+## ChatRouting [#chat-routing]
+
+Sends to other chats of the profile that owns this connection, on any platform it has connected.
+
+`from hermes_sdk.platform import ChatRouting`
+
+```python
+@dataclass(frozen=True, slots=True)
+class ChatRouting: ...
+```
+
+### ChatRouting.resolve [#chat-routing-resolve]
+
+Find where a message for `platform` would go. Without `chat_id`, that is the profile's home chat.
+
+```python
+ChatRouting.resolve(platform: str, *, chat_id: str | None = None, thread_id: str | None = None) -> HomeChat | None
+```
+
+See [`HomeChat`](./platform.md#home-chat).
+
+### ChatRouting.deliver [#chat-routing-deliver]
+
+Send `text` to `target` as written: a `MEDIA:` tag in it attaches nothing.
+
+```python
+ChatRouting.deliver(platform: str, target: HomeChat, text: str) -> Receipt
+```
+
+See [`HomeChat`](./platform.md#home-chat), [`Receipt`](./platform.md#receipt).
 
 ## ClarifyCard [#clarify-card]
 
@@ -405,6 +437,38 @@ Inbound(
 
 See [`Attachment`](./platform.md#attachment).
 
+## IngressHandler [#ingress-handler]
+
+Accepts a verified webhook notification, synchronously or not. Returning acknowledges it.
+
+`from hermes_sdk.platform import IngressHandler`
+
+```python
+IngressHandler = Callable[[Services, 'IngressNotification'], None | Awaitable[None]]
+```
+
+See [`Services`](./services.md#services), [`IngressNotification`](./platform.md#ingress-notification).
+
+## IngressNotification [#ingress-notification]
+
+One webhook notification Hermes already verified, without the shared secret it carried.
+
+`from hermes_sdk.platform import IngressNotification`
+
+```python
+IngressNotification(source: str, notification_id: str, payload: Mapping[str, object])
+```
+
+## IngressSource [#ingress-source]
+
+Webhook sources a plugin can consume. Only Microsoft Graph has one.
+
+`from hermes_sdk.platform import IngressSource`
+
+```python
+IngressSource = Literal['msgraph_webhook']
+```
+
 ## IntakeAllowed [#intake-allowed]
 
 Asks whether `access_policy` lets a message in, before the transport downloads its files.
@@ -492,6 +556,14 @@ policy needs `GATEWAY_ALLOW_ALL_USERS` or `allow_all_env`, which defaults to
 `<NAME>_ALLOW_ALL_USERS`, or the gateway refuses to start. `access_policy_case_insensitive`
 ignores case when it looks up an ID in those lists, and `access_policy_wildcard` lets the entry
 `*` match every ID.
+
+`trusted_inbound` is for a platform whose messages all come from one service that the transport
+has authenticated, such as an event bus or a signed webhook. User allowlists and pairing then do not
+apply. Never set it for a chat platform: anyone who can write there would reach the agent. Hermes
+accepts it only from bundled plugins and from official or verified catalog plugins installed at the
+reviewed version; any other plugin that sets it fails to load. It cannot name a platform that ships
+with Hermes, and it cannot be combined with `access_policy` or the allowlist fields above.
+
 `streaming_voice` plays spoken replies while they are generated; `create` must then
 return a `VoiceTransport`.
 
@@ -541,6 +613,7 @@ class Platform:
     dm_policy_env: str = ''
     group_policy_env: str = ''
     allowlist_suppresses_pairing: bool = False
+    trusted_inbound: bool = False
     credential: Callable[[Services], str | None] | Callable[[Services, PlatformSettings], str | None] | None = None
     standalone_send: Callable[[Services, Outbound], Receipt | Awaitable[Receipt]] | Callable[[Services, Outbound, PlatformSettings], Receipt | Awaitable[Receipt]] | None = None
     send_policy: SendPolicy | None = None
@@ -682,6 +755,12 @@ PluginAdapter(config: PlatformConfig, platform: Platform, transport: PlatformAda
 ```
 
 See [`Platform`](./platform.md#platform), [`PlatformAdapter`](./platform.md#platform-adapter).
+
+### PluginAdapter.check_outbound [#plugin-adapter-check-outbound]
+
+```python
+PluginAdapter.check_outbound: Callable[[], None] | None = None
+```
 
 ### PluginAdapter.opus_voice [#plugin-adapter-opus-voice]
 

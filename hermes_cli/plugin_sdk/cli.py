@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from hermes_cli.plugin_sdk.outbound import CommandOutbound
     from hermes_sdk.commands import CliUI
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,8 @@ def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...]
         destinations.append(dest)
     if action is not None:
         handler = action["handler"] if action.get("terminal") else _without_terminal(action["handler"])
-        parser.set_defaults(_plugin_action=handler, _plugin_arguments=tuple(destinations))
+        parser.set_defaults(_plugin_action=handler, _plugin_arguments=tuple(destinations),
+                            _plugin_outbound=action.get("outbound", False))
     if not children:
         return
     commands = parser.add_subparsers(required=action is None)
@@ -107,16 +109,23 @@ def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str
     return parser.add_argument(name, *field.get("aliases", ()), **options).dest
 
 
-def run_action(namespace: argparse.Namespace) -> int:
+def run_action(namespace: argparse.Namespace, outbound: "CommandOutbound | None" = None) -> int:
     """``func`` of ``hermes <name>``: run the selected handler, print its text, exit with its status."""
+    messaging = {}
+    if outbound is not None and namespace._plugin_outbound:
+        messaging = {"cli_channels": outbound.channels, "cli_send": outbound.send}
     values = {
         key: tuple(value) if isinstance(value, list) else value
         for key in namespace._plugin_arguments
         for value in (vars(namespace)[key],)
     }
-    outcome = _run_interruptible(namespace._plugin_action, values, lambda interrupted: {
-        "cli_interactive": _interactive(), "cli_read_input": partial(_read_input, interrupted),
-        "cli_open_browser": _open_browser})
+    try:
+        outcome = _run_interruptible(namespace._plugin_action, values, lambda interrupted: {
+            "cli_interactive": _interactive(), "cli_read_input": partial(_read_input, interrupted),
+            "cli_open_browser": _open_browser, **messaging})
+    finally:
+        if outbound is not None:
+            outbound.close()
     if outcome is None:
         return 0
     text, status = outcome

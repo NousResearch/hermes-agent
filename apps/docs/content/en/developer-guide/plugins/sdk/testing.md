@@ -157,6 +157,42 @@ Mark the client signed out. `False` when it already was.
 FakeOAuth.sign_out(client: str) -> bool
 ```
 
+## FakeOutbound [#fake-outbound]
+
+Records what a command sends to other chats. Pass it as `TestHost(plugin, outbound=...)`.
+
+`from hermes_sdk.testing import FakeOutbound`
+
+```python
+FakeOutbound(channels: Sequence[Channel] = (), *, error: str | None = None)
+```
+
+See [`Channel`](./commands.md#channel).
+
+### FakeOutbound.known [#fake-outbound-known]
+
+```python
+FakeOutbound.known = tuple(channels)
+```
+
+### FakeOutbound.sent [#fake-outbound-sent]
+
+Each `(target, text, attachments)` in order.
+
+```python
+FakeOutbound.sent: list[tuple[str, str, tuple[tuple[str, bytes], ...]]] = []
+```
+
+### FakeOutbound.to_outbound [#fake-outbound-to-outbound]
+
+Build the handle `CliContext.outbound` returns.
+
+```python
+FakeOutbound.to_outbound() -> CliOutbound
+```
+
+See [`CliOutbound`](./commands.md#cli-outbound).
+
 ## FakePolicy [#fake-policy]
 
 In-memory `PolicyService` with configurable denials and blocked hosts.
@@ -561,10 +597,10 @@ ordering or `plugin_host` subprocess RPC.
 `from hermes_sdk.testing import TestHost`
 
 ```python
-TestHost(plugin: Plugin, *, services: FakeServices | None = None, plugin_id: str = 'test-plugin', ui: CliUI | None = None, interrupt_after: int = 0)
+TestHost(plugin: Plugin, *, services: FakeServices | None = None, plugin_id: str = 'test-plugin', ui: CliUI | None = None, interrupt_after: int = 0, outbound: FakeOutbound | None = None)
 ```
 
-See [`Plugin`](./plugin.md#plugin), [`FakeServices`](./testing.md#fake-services), [`CliUI`](./commands.md#cli-ui).
+See [`Plugin`](./plugin.md#plugin), [`FakeServices`](./testing.md#fake-services), [`CliUI`](./commands.md#cli-ui), [`FakeOutbound`](./testing.md#fake-outbound).
 
 ### TestHost.echoed [#test-host-echoed]
 

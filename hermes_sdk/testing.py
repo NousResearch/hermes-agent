@@ -22,7 +22,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Never, Self, get_args
 from urllib.parse import urlsplit
 
-from .commands import CliCommand, CliContext, CliUI, CliValue, SlashCommand
+from .commands import Channel, CliCommand, CliContext, CliOutbound, CliUI, CliValue, SlashCommand
 from .hooks import Hook, lower
 from .invocation import CommandContext, HookContext, ToolCall
 from .models import ModelFacts
@@ -51,6 +51,7 @@ __all__ = [
     "FakeEvents",
     "FakeLlm",
     "FakeOAuth",
+    "FakeOutbound",
     "FakePolicy",
     "FakeRedaction",
     "FakeSecrets",
@@ -1014,6 +1015,31 @@ def _parse_cli_args(
     }
 
 
+class FakeOutbound:
+    """Records what a command sends to other chats. Pass it as `TestHost(plugin, outbound=...)`."""
+
+    def __init__(self, channels: Sequence[Channel] = (), *, error: str | None = None) -> None:
+        self.known = tuple(channels)
+        self.error = error
+        """When set, every send fails with this text."""
+        self.sent: list[tuple[str, str, tuple[tuple[str, bytes], ...]]] = []
+        """Each `(target, text, attachments)` in order."""
+
+    def to_outbound(self) -> CliOutbound:
+        """Build the handle `CliContext.outbound` returns."""
+
+        def channels(platform: str | None) -> list[dict[str, str]]:
+            return [{"target": item.target, "platform": item.platform, "name": item.name, "chat_type": item.chat_type}
+                    for item in self.known if platform in (None, item.platform)]
+
+        def send(target: str, text: str, attachments: list[tuple[str, bytes]]) -> dict[str, object]:
+            self.sent.append((target, text, tuple(attachments)))
+            return {"ok": self.error is None, "error": self.error,
+                    "message_id": f"sent-{len(self.sent)}" if self.error is None else None}
+
+        return CliOutbound(channels, send)
+
+
 class TestHost:
     """Run one plugin offline with a disposable profile.
 
@@ -1042,6 +1068,7 @@ class TestHost:
         plugin_id: str = "test-plugin",
         ui: CliUI | None = None,
         interrupt_after: int = 0,
+        outbound: FakeOutbound | None = None,
     ) -> None:
         if type(interrupt_after) is not int or interrupt_after < 0:
             raise ValueError("interrupt_after must be a nonnegative number of waits")
@@ -1051,6 +1078,7 @@ class TestHost:
         self._bound = self.services.to_services()
         self._session = self.services.session.to_session_service()
         self._ui = ui
+        self._outbound = None if outbound is None else outbound.to_outbound()
         self._interrupt_after = interrupt_after
         self._finalizers = ExitStack()
         self._finalizers.callback(self.services.dispose)
@@ -1221,7 +1249,7 @@ class TestHost:
                 self.plugin_id,
                 self._bound,
                 _echo=self.echoed.append,
-                _wait=wait, ui=self._ui,
+                _wait=wait, ui=self._ui, _outbound=self._outbound,
             )
             return command.callback(ctx, values)
         normalized = name.removeprefix("/").lower()

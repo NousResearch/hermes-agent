@@ -26,7 +26,9 @@ from gateway.platforms._shared import secrets_match
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, is_network_accessible,
 )
+from gateway.platform_adapter import IngressNotification
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.ingress_consumer import deliver, ingress_owner
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 from datetime import UTC
 
@@ -83,6 +85,10 @@ def _prefix_match(resource: str, prefix: str) -> bool:
     return resource == prefix or resource.startswith(f"{prefix}/")
 
 
+def _digest(notification: dict[str, Any]) -> str:
+    return sha1(json.dumps(notification, sort_keys=True).encode("utf-8"), usedforsecurity=False).hexdigest()
+
+
 def _render_template(template: str, payload: dict[str, Any]) -> str:
     """Substitute ``{dotted.key}`` placeholders from *payload*; unknown keys stay literal."""
 
@@ -129,6 +135,7 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
         self._profile_home: Optional[Path] = None
         self._pipeline_selected = False  # the last selection read cleanly; a broken edit keeps it
         self._unbound_pipeline_warned = False
+        self._missing_consumer_warned = ""
         self._seen_receipts: set[str] = set()
         self._seen_receipt_order: deque[str] = deque()
         self._accepted_count = self._duplicate_count = 0
@@ -212,7 +219,11 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
         receipt_key = f"id:{explicit_id}" if (explicit_id := str(notification.get("id") or "").strip()) else None
         if self._notification_scheduler is not None and receipt_key in self._seen_receipts:
             return "duplicate"
-        await self._schedule_notification(notification, self._build_message_event(notification, receipt_key))
+        outcome = None if self._notification_scheduler is not None else await self._offer(notification, receipt_key)
+        if outcome == "duplicate":
+            return outcome
+        if outcome is None:
+            await self._schedule_notification(notification, self._build_message_event(notification, receipt_key))
         if receipt_key is not None:
             self._remember_receipt(receipt_key)
         self._accepted_count += 1
@@ -300,7 +311,7 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
             self._seen_receipts.discard(self._seen_receipt_order.popleft())
 
     def _build_message_event(self, notification: dict[str, Any], receipt_key: Optional[str]) -> MessageEvent:
-        message_id = receipt_key or f"sha1:{sha1(json.dumps(notification, sort_keys=True).encode('utf-8'), usedforsecurity=False).hexdigest()}"
+        message_id = receipt_key or f"sha1:{_digest(notification)}"
         source = self.build_source(
             chat_id=f"msgraph:{notification.get('subscriptionId', 'unknown')}", chat_name="msgraph/webhook",
             chat_type="webhook", user_id="msgraph", user_name="Microsoft Graph")
@@ -334,6 +345,30 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
                                "needs plugins.isolation: in_process.")
             return
         await self._admit_notification(event)
+
+    async def _offer(self, notification: dict[str, Any], receipt_key: Optional[str]) -> Optional[str]:
+        """Give a verified notification to the plugin that consumes this source in the owning profile. ``None``
+        when none does. A consumer that raises or times out raises here, which answers 503."""
+        home, source = self._profile_home, self.platform.value
+        if home is None:
+            return None
+        owner = await ingress_owner(home, source)
+        if owner.consumer is None:
+            if not owner.missing:
+                return None
+            if self._missing_consumer_warned != owner.missing:
+                self._missing_consumer_warned = owner.missing
+                logger.warning("[msgraph_webhook] Plugin '%s' consumes Graph notifications for this profile but is not "
+                               "serving them, so they are acknowledged and not processed (never sent to the agent). "
+                               "`hermes plugins list` shows why.", owner.missing)
+            return "accepted"
+        self._missing_consumer_warned = ""
+        if receipt_key in self._seen_receipts:
+            return "duplicate"
+        payload = {key: value for key, value in notification.items() if key != "clientState"}
+        notification_id = str(notification.get("id") or "").strip() or f"sha1:{_digest(payload)}"
+        await deliver(home, owner.consumer, IngressNotification(source, notification_id, payload))
+        return "accepted"
 
     def _pipeline_expected(self) -> bool:
         from hermes_cli.left_core_migration import teams_pipeline_selected

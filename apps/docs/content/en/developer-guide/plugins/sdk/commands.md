@@ -82,6 +82,16 @@ class CliContext:
 
 See [`Services`](./services.md#services), [`CliUI`](./commands.md#cli-ui).
 
+### CliContext.outbound [#cli-context-outbound]
+
+Sending to other chats. Only a command the user runs has it; a `Platform`'s `setup` does not.
+
+```python
+CliContext.outbound: CliOutbound
+```
+
+See [`CliOutbound`](./commands.md#cli-outbound).
+
 ### CliContext.interactive [#cli-context-interactive]
 
 Whether a person can answer at this terminal; the same fact as `ui.interactive`.
@@ -259,6 +269,60 @@ CommandContext.ask_choice(title: str, choices: Sequence[Choice]) -> str | None
 
 See [`Choice`](./services.md#choice).
 
+## Channel [#channel]
+
+A chat Hermes can send to. Pass `target` to `CliOutbound.send`.
+
+`from hermes_sdk.commands import Channel`
+
+```python
+Channel(
+    target: str,
+    platform: str,
+    name: str,
+    chat_type: str,
+)
+```
+
+## CliOutbound [#cli-outbound]
+
+Sends messages to chats of this profile while the command runs, from any of its threads.
+
+Only plugins bundled with Hermes or installed from the plugin catalog at tier verified or official may
+use it; both methods raise `PermissionError` for any other plugin.
+
+`from hermes_sdk.commands import CliOutbound`
+
+```python
+@dataclass(frozen=True, slots=True)
+class CliOutbound: ...
+```
+
+### CliOutbound.channels [#cli-outbound-channels]
+
+List the chats Hermes knows, on every platform or one.
+
+```python
+CliOutbound.channels(*, platform: str | None = None) -> tuple[Channel, ...]
+```
+
+See [`Channel`](./commands.md#channel).
+
+### CliOutbound.send [#cli-outbound-send]
+
+Send as `hermes send` does. `target` is `platform`, `platform:chat` or `platform:chat:thread`.
+
+A bare platform is its home chat. `attachments` are `(file name, content)` pairs. A
+`MEDIA:<path>` tag in `text` also attaches that file when Hermes' media rules allow it, so do not pass
+on text you do not trust without removing such tags. A running gateway copies the message into the
+target chat's history; `mirrored` says whether it did. After a timeout the message may still arrive.
+
+```python
+CliOutbound.send(target: str, text: str, *, attachments: Sequence[tuple[str, bytes]] = ()) -> SendOutcome
+```
+
+See [`SendOutcome`](./commands.md#send-outcome).
+
 ## CliStyle [#cli-style]
 
 How `CliContext.echo` shows a line: Hermes' own indent or symbol, and its color where the terminal has one.
@@ -290,3 +354,22 @@ RpcContext(session_id: str, services: Services)
 ```
 
 See [`Services`](./services.md#services).
+
+## SendOutcome [#send-outcome]
+
+What happened to one message. `warnings` name parts Hermes left out, such as a file the platform cannot take.
+
+`mirrored` is `True` when the gateway confirmed a copy in the target chat's history, so its agent knows
+what was sent. It is `False` without a running gateway, without a session for that chat, or for text over 40 KiB.
+
+`from hermes_sdk.commands import SendOutcome`
+
+```python
+SendOutcome(
+    ok: bool,
+    message_id: str | None = None,
+    error: str | None = None,
+    warnings: tuple[str, ...] = (),
+    mirrored: bool = False,
+)
+```

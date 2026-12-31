@@ -292,6 +292,11 @@ is the reference consumer.
 | `shared_env_prefixes` | `tuple[str, ...] = ()` | Env prefixes the platform shares with a non-channel capability, such as the same plugin's tools (Home Assistant: `('HASS_',)`). [Agent clones](../user-guide/profiles.md) strip keys under these prefixes only when the source agent actually runs the adapter, so an agent that only uses the tools keeps its credentials. |
 | `credential_exclusive` | `bool = True` | `False` when the credential is not a single-owner bot identity, so every agent may hold the same value (a push-relay install key, where each agent's adapter delivers on its own). A multiplexed gateway then never parks a second agent's adapter over it, and `hermes profile list`, `hermes profile create --clone-channels`, `hermes gateway migrate --multiplex`, `hermes doctor` and `hermes gateway status` report no shared credential for the platform. Leave it `True` for any chat bot token. |
 
+SDK plugins set [`Platform(trusted_inbound=True)`](./plugins/sdk/platform.md) instead. That option is stricter than
+the `register_platform` field: Hermes accepts it only from bundled plugins and from official or verified catalog
+plugins installed at the reviewed version, and refuses it next to any allowlist field. Any other plugin that
+sets it fails to load with the reason.
+
 ```python
 import dataclasses
 

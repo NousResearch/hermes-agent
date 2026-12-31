@@ -79,7 +79,8 @@ def _media(path: str, is_voice: bool, force_document: bool) -> Media:
 
 class StandaloneSender:
     """A ``PlatformEntry.standalone_sender_fn``: the text first, then each file, stopping at the first failure.
-    The answer says what already landed, so a caller never repeats a message the chat shows."""
+    The answer says what already landed, so a caller never repeats a message the chat shows. ``final: False`` in
+    it means the transport took a file over and still reads it."""
 
     def __init__(self, send: Send, *, opus_voice: bool = False) -> None:
         self._send = send
@@ -99,6 +100,7 @@ class StandaloneSender:
         sender = sender_facts()
         facts = {key: value for key, value in (("notify", notify), ("job_id", job_id)) if value is not None}
         outcome, message_id = DeliveryOutcome(), None
+        taken_over: dict[str, object] = {}
 
         async def deliver(text: str, media: Media | None) -> Receipt:
             return await self._send(Outbound(
@@ -112,7 +114,10 @@ class StandaloneSender:
                 else:
                     receipt = await deliver(text, media)
             except Exception as exc:  # health: allow BLE001 -- plugin code; the caller needs what landed before it
-                return outcome.failure(send_error(f"{type(exc).__name__}: {exc}"), never_sent=request_never_left(exc))
+                return {**outcome.failure(send_error(f"{type(exc).__name__}: {exc}"),
+                                          never_sent=request_never_left(exc)), **taken_over}
+            if media is not None and not receipt.final:
+                taken_over["final"] = False
             ids = [item for item in receipt.delivered_ids if item]
             # ``final=False``: the transport took the message over and delivers it itself.
             for landed in ids or ((receipt.message_id,) if receipt.success or not receipt.final else ()):
@@ -125,7 +130,8 @@ class StandaloneSender:
                 if receipt.permanent:
                     failure.pop("retryable", None)
                     failure["permanent"] = True  # nothing was sent, yet nobody may queue it for later either
-                return failure
+                return {**failure, **taken_over}
             message_id = receipt.message_id or (ids[-1] if ids else message_id)  # the newest part, as ``send_result``
         media_delivered = {"media_delivered": True} if payloads else {}
-        return {"success": True, "message_id": message_id, **media_delivered, **outcome.split_fields()}
+        return {"success": True, "message_id": message_id, **media_delivered, **outcome.split_fields(),
+                **taken_over}

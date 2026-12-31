@@ -329,7 +329,7 @@ provider_kind = options["kind"] == "model-provider"
 registration_shapes = options.get("registration_shapes", {})
 
 recorded = {"tools": [], "memory_tools": [], "hooks": [], "middleware": [], "commands": [], "providers": [],
-            "trusted_inbound": []}
+            "trusted_inbound": [], "ingress": []}
 
 
 def _registration(method, key=""):
@@ -395,6 +395,15 @@ class RecordingContext:
         if kwargs.get("trusted_inbound"):
             recorded["trusted_inbound"].append(str(name))
         return _registration("register_platform", name)
+
+    def register_sdk_platform(self, name, *args, **kwargs):
+        if kwargs.get("trusted_inbound"):
+            recorded["trusted_inbound"].append(str(name))
+        return _registration("register_sdk_platform", name)
+
+    def register_sdk_ingress_consumer(self, source, take):
+        recorded["ingress"].append(str(source))
+        return _registration("register_sdk_ingress_consumer", source)
 
     def get_config(self, key, default=None):
         # Mirrors PluginContext.get_config with no config on disk: the DEFAULT, never None —
@@ -647,6 +656,7 @@ def _check_capabilities(
         ("tools", "provides_tools"),
         ("hooks", "provides_hooks"),
         ("middleware", "provides_middleware"),
+        ("ingress", "provides_ingress"),
     ):
         declared = set(_declared_list(manifest, manifest_key))
         actual = set(recorded.get(kind) or [])

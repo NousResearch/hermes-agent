@@ -65,6 +65,8 @@ _ABANDON_ACK_SECS = 1.0
 # invocation runs: the middleware continuation, and a CLI action's terminal line and Ctrl-C wait.
 _CONTINUATIONS = ("next_call", "cli_echo", "cli_wait", "cli_choose", "cli_checklist", "cli_ask", "cli_confirm", "cli_model",
                   "cli_read_input", "cli_open_browser")
+# The same lifetime, but callable from any thread the command starts.
+_COMMAND_CALLS = ("cli_channels", "cli_send")
 # A host that dies is restarted (its plugins reloaded) at most this many times per window; a plugin
 # that kills the host while loading is not reloaded, so one bad plugin cannot crash-loop the rest.
 _RESTART_BUDGET = 3
@@ -656,7 +658,8 @@ class PluginHost:
 
     def invoke(self, ref: int, args: tuple, kwargs: dict, *, generation: Optional[int] = None,
                returns: Optional[type] = None) -> Any:
-        continuations = {name: kwargs[name] for name in _CONTINUATIONS if callable(kwargs.get(name))}
+        continuations = {name: kwargs[name] for name in (*_CONTINUATIONS, *_COMMAND_CALLS)
+                         if callable(kwargs.get(name))}
         if not continuations:
             return self._call("invoke", {"ref": ref, "args": encode(list(args)), "kwargs": encode(kwargs),
                                          "report_delivery": on_event_delivered.get() is not None},
@@ -664,7 +667,8 @@ class PluginHost:
         # A continuation must not be guessable from a provider callback's sequential ref.
         ids = {name: -1 - secrets.randbits(128) for name in continuations}
         for name, fn in continuations.items():
-            self._host_callables[ids[name]] = _ContinuationRef(fn, self._channel)
+            self._host_callables[ids[name]] = (
+                _StrongRef(fn) if name in _COMMAND_CALLS else _ContinuationRef(fn, self._channel))
         try:
             def encode_continuation(value: Any) -> Optional[dict]:
                 name = next((name for name, fn in continuations.items() if value is fn), None)

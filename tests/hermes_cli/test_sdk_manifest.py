@@ -80,6 +80,20 @@ def test_author_updates_manifest_and_check_never_repairs_drift(tmp_path, capsys)
     assert manifest.read_bytes() == current
 
 
+def test_the_manifest_names_the_webhook_source_a_plugin_consumes(tmp_path, capsys):
+    root, manifest = str(tmp_path), tmp_path / "plugin.yaml"
+    manifest.write_text("name: meetings\nversion: 1.0.0\ndescription: Meetings\n")
+    (tmp_path / "__init__.py").write_text(
+        "from hermes_sdk import Plugin\nplugin = Plugin()\n"
+        "@plugin.ingress_consumer('msgraph_webhook')\ndef take(services, notification): pass\n")
+    with pytest.raises(SystemExit, match="1"):
+        _cli("manifest", root, "--check")
+    assert "Stale provides_ingress" in capsys.readouterr().err
+    _cli("manifest", root)
+    assert hermes_yaml.safe_load(manifest.read_text())["provides_ingress"] == ["msgraph_webhook"]
+    _cli("manifest", root, "--check")
+
+
 def test_only_strict_validation_rejects_legacy_public_imports(tmp_path, capsys):
     (tmp_path / "plugin.yaml").write_text(
         "name: voice\nversion: 1.0.0\ndescription: Voice\n"

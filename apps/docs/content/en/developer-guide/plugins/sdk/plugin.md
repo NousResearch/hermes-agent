@@ -310,12 +310,31 @@ Plugin.http_route(method: HttpMethod, path: str) -> Callable[[RouteHandler], Rou
 
 See [`HttpMethod`](./platform.md#http-method), [`RouteHandler`](./platform.md#route-handler).
 
-### Plugin.endpoints [#plugin-endpoints]
+### Plugin.ingress_consumer [#plugin-ingress-consumer]
 
-Button and API route declarations in registration order.
+Take every verified Microsoft Graph change notification of this profile, instead of the agent.
+
+The handler gets (Services, IngressNotification) after Hermes checked the sender and removed the
+shared secret. Store the work, then return: that acknowledges the notification, and it never
+starts an agent turn. If the handler raises, or takes longer than 10 seconds, Hermes answers 503
+and Graph sends the notification again. Return normally for work you want to drop.
+
+`source` is `"msgraph_webhook"`. List it under `provides_ingress` in `plugin.yaml`. A profile has
+one consumer per source. Only bundled plugins and catalog installs at tier official or verified
+can register one.
 
 ```python
-Plugin.endpoints: tuple[Button | HttpRoute, ...]
+Plugin.ingress_consumer(source: IngressSource) -> Callable[[IngressHandler], IngressHandler]
+```
+
+See [`IngressSource`](./platform.md#ingress-source), [`IngressHandler`](./platform.md#ingress-handler).
+
+### Plugin.endpoints [#plugin-endpoints]
+
+Button, API route and webhook consumer declarations in registration order.
+
+```python
+Plugin.endpoints: tuple[Button | HttpRoute | IngressConsumer, ...]
 ```
 
 ### Plugin.surfaces [#plugin-surfaces]
@@ -557,19 +576,23 @@ _HOST_SHORT_OPTIONS = frozenset({'-h', '-p', '-c', '-r'})
 _HOST_OPTIONS = _HOST_SHORT_OPTIONS | {'--help', '--profile', '--continue', '--resume'}
 CliScalar = str | int | float | bool
 CliValue = CliScalar | tuple[CliScalar, ...] | None
+_Answer = TypeVar('_Answer')
 CliStyle = Literal['info', 'success', 'warning', 'error', 'header']
 SlashHandler = Callable[[CommandContext, str], str | None | Awaitable[str | None]]
 CliHandler = Callable[[CliContext, Mapping[str, CliValue]], str | CliResult | None]
 IdleHandler = Callable[[Services, 'IdleTaskRun'], str | None]
 Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc | LocaleDir | IdleTask
-_GATEWAY_ADAPTER_EXPORTS = frozenset({'ApprovalCard', 'Attachment', 'Authorized', 'ButtonPress', 'ChatInfo', 'ClarifyCard', 'DeleteTransport', 'Dispatch', 'EditTransport', 'HomeChat', 'Inbound', 'IntakeAllowed', 'Media', 'Outbound', 'PlatformAdapter', 'PlatformSettings', 'ProcessingTransport', 'Receipt', 'ReportFailure', 'ReportStatus', 'ResumeTransport', 'RouteRequest', 'RouteResponse', 'TypingTransport', 'VoiceTransport'})
+_GATEWAY_ADAPTER_EXPORTS = frozenset({'ApprovalCard', 'Attachment', 'Authorized', 'ButtonPress', 'ChatInfo', 'ChatRouting', 'ClarifyCard', 'DeleteTransport', 'Dispatch', 'EditTransport', 'HomeChat', 'Inbound', 'IngressNotification', 'IntakeAllowed', 'Media', 'Outbound', 'PlatformAdapter', 'PlatformSettings', 'ProcessingTransport', 'Receipt', 'ReportFailure', 'ReportStatus', 'ResumeTransport', 'RouteRequest', 'RouteResponse', 'TypingTransport', 'VoiceTransport'})
 _PLUGIN_ADAPTER_EXPORTS = frozenset({'PluginAdapter', 'CardAdapter'})
 _ENV_NAME = re.compile('[A-Z][A-Z0-9_]*')
 _ENV_FIELDS = ('home_channel_env', 'allowed_users_env', 'allow_all_env', 'allow_bots_env', 'group_allowed_chats_env', 'dm_policy_env', 'group_policy_env')
+_ALLOWLIST_FIELDS = (*(name for name in _ENV_FIELDS if name != 'home_channel_env'), 'access_policy', 'allowlist_suppresses_pairing')
 _CALLBACK_FIELDS = ('available', 'create', 'configured', 'seed', 'credential', 'standalone_send', 'parse_target', 'target_ref_syntax', 'config_connected', 'binds_port', 'setup')
 ButtonHandler = Callable[[Services, 'ButtonPress'], str | None | Awaitable[str | None]]
 RouteHandler = Callable[[Services, 'RouteRequest'], 'RouteResponse | Awaitable[RouteResponse]']
 HttpMethod = Literal['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+IngressHandler = Callable[[Services, 'IngressNotification'], None | Awaitable[None]]
+IngressSource = Literal['msgraph_webhook']
 _PREFIX = re.compile('[a-z][a-z0-9-]{3,15}')
 _PATH = re.compile('(?:/[A-Za-z0-9._~-]+|/\\{[a-z_][a-z0-9_]*\\})+')
 _TELEGRAM_DATA_BYTES = 64

@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, get_args
 
 from .invocation import CommandContext
 from .services import Choice, Services
@@ -14,14 +14,17 @@ if TYPE_CHECKING:
     from hermes_cli.plugins_idle_tasks import IdleTaskRun
 
 __all__ = [
+    "Channel",
     "CliArgument",
     "CliContext",
+    "CliOutbound",
     "CliResult",
     "CliStyle",
     "CliUI",
     "CliValue",
     "CommandContext",
     "RpcContext",
+    "SendOutcome",
 ]
 
 
@@ -59,6 +62,8 @@ _HOST_OPTIONS = _HOST_SHORT_OPTIONS | {"--help", "--profile", "--continue", "--r
 CliScalar = str | int | float | bool
 CliValue = CliScalar | tuple[CliScalar, ...] | None
 """A parsed CLI value: a scalar, a tuple for a repeated option, or `None` when omitted."""
+
+_Answer = TypeVar("_Answer")
 
 CliStyle = Literal["info", "success", "warning", "error", "header"]
 """How `CliContext.echo` shows a line: Hermes' own indent or symbol, and its color where the terminal has one."""
@@ -284,6 +289,70 @@ class CliUI:
 
 
 @dataclass(frozen=True, slots=True)
+class Channel:
+    """A chat Hermes can send to. Pass `target` to `CliOutbound.send`."""
+
+    target: str
+    platform: str
+    name: str
+    chat_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class SendOutcome:
+    """What happened to one message. `warnings` name parts Hermes left out, such as a file the platform cannot take.
+
+    `mirrored` is `True` when the gateway confirmed a copy in the target chat's history, so its agent knows
+    what was sent. It is `False` without a running gateway, without a session for that chat, or for text over 40 KiB.
+    """
+
+    ok: bool
+    message_id: str | None = None
+    error: str | None = None
+    warnings: tuple[str, ...] = ()
+    mirrored: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class CliOutbound:
+    """Sends messages to chats of this profile while the command runs, from any of its threads.
+
+    Only plugins bundled with Hermes or installed from the plugin catalog at tier verified or official may
+    use it; both methods raise `PermissionError` for any other plugin.
+    """
+
+    _channels: Callable[[str | None], Sequence[Mapping[str, str]] | None] = field(repr=False)
+    _send: Callable[[str, str, list[tuple[str, bytes]]], Mapping[str, Any] | None] = field(repr=False)
+
+    def channels(self, *, platform: str | None = None) -> tuple[Channel, ...]:
+        """List the chats Hermes knows, on every platform or one."""
+        return tuple(Channel(**row) for row in self._open(self._channels(platform)))
+
+    def send(self, target: str, text: str, *, attachments: Sequence[tuple[str, bytes]] = ()) -> SendOutcome:
+        """Send as `hermes send` does. `target` is `platform`, `platform:chat` or `platform:chat:thread`.
+
+        A bare platform is its home chat. `attachments` are `(file name, content)` pairs. A
+        `MEDIA:<path>` tag in `text` also attaches that file when Hermes' media rules allow it, so do not pass
+        on text you do not trust without removing such tags. A running gateway copies the message into the
+        target chat's history; `mirrored` says whether it did. After a timeout the message may still arrive.
+        """
+        if not isinstance(target, str) or not isinstance(text, str):
+            raise TypeError("target and text must be text")
+        files = [(str(name), bytes(data)) for name, data in attachments]
+        if not target.strip() or not (text.strip() or files):
+            raise ValueError("send needs a target and a message or a file")
+        answer = self._open(self._send(target, text, files))
+        return SendOutcome(answer["ok"], answer.get("message_id"), answer.get("error"),
+                           tuple(answer.get("warnings") or ()), answer.get("mirrored") is True)
+
+    @staticmethod
+    def _open(answer: _Answer | None) -> _Answer:
+        if answer is None:  # a call that came after the command, from the plugin host
+            raise RuntimeError("The command has finished")
+        return answer
+
+
+@dataclass(frozen=True, slots=True)
 class CliContext:
     """A CLI invocation has a profile but no active chat.
 
@@ -300,6 +369,14 @@ class CliContext:
         default=_never_interrupted, repr=False
     )
     _styled: Callable[[str, CliStyle], object] | None = field(default=None, kw_only=True, repr=False)
+    _outbound: CliOutbound | None = field(default=None, kw_only=True, repr=False)
+
+    @property
+    def outbound(self) -> CliOutbound:
+        """Sending to other chats. Only a command the user runs has it; a `Platform`'s `setup` does not."""
+        if self._outbound is None:
+            raise RuntimeError("Only a command the user runs can send to other chats")
+        return self._outbound
 
     @property
     def interactive(self) -> bool:

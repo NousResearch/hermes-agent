@@ -38,7 +38,7 @@ _KNOWN_MANIFEST_FIELDS: set[str] = {
     "manifest_version", "api_version", "requires_plugins", "python_dependencies", "config_schema",
     "license", "homepage", "tags", "capabilities", "emits", "listens", "hermes", "depends",
     "requires_hermes", "python_runtime", "telemetry_namespace", "provides_locales", "requires_auth", "oauth", "config_keys",
-    "provides_model_providers", "legacy_config_key",
+    "provides_model_providers", "legacy_config_key", "provides_ingress",
 }
 
 # Highest manifest schema version this Hermes understands.
@@ -466,6 +466,9 @@ class PluginManifest:
     # Directories directly inside the plugin, each a ``kind: model-provider`` package that provider discovery
     # loads from there only while this plugin passes its own load gate.
     provides_model_providers: list[str] = field(default_factory=list)
+    # Core webhook sources this plugin consumes (``msgraph_webhook``). Read from the manifest, so Hermes keeps
+    # their notifications from the agent even while the enabled plugin fails to load.
+    provides_ingress: list[str] = field(default_factory=list)
     telemetry_namespace: str = ""
 
 
@@ -695,6 +698,7 @@ def parse_manifest_file(
             provides_tools=data.get("provides_tools", []),
             provides_middleware=data.get("provides_middleware", []),
             telemetry_namespace=data.get("telemetry_namespace", ""),
+            provides_ingress=_env_name_list(data.get("provides_ingress")),
             provides_model_providers=companion_providers(data.get("provides_model_providers"), plugin_dir),
             # ``hooks:`` is the spelling the bundled manifests carried for months; external copies of it
             # must keep declaring the same thing (#108371).

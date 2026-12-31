@@ -9,6 +9,7 @@ a patch on ``hermes_cli.plugins.<name>`` reaches ctx methods as it did when the 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import json
 from functools import cached_property
@@ -28,7 +29,9 @@ from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
-    from gateway.platform_adapter import ButtonPress, PlatformAdapter, PlatformSettings, RouteRequest, RouteResponse
+    from gateway.platform_adapter import (
+        ButtonPress, IngressNotification, PlatformAdapter, PlatformSettings, RouteRequest, RouteResponse,
+    )
     from gateway.platforms.plugin import ApiRoute, TelegramButtons
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
@@ -806,6 +809,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
         from hermes_cli.plugin_sdk.cli import add_actions, literal_description, literal_help, run_action
         from hermes_cli.plugin_sdk.cli_aliases import register_with_aliases
+        from hermes_cli.plugin_sdk.outbound import CommandOutbound
+
+        def run(namespace: argparse.Namespace) -> int:
+            return run_action(namespace, CommandOutbound(self.manifest, self._manager.owner_home))
 
         def setup(parser: argparse.ArgumentParser) -> None:
             add_actions(parser, actions)
@@ -814,7 +821,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         root = next((action for action in actions if not action["path"]), None)
         description = root["description"] if root is not None else self.manifest.description
         return register_with_aliases(self, name, root, lambda word: self.register_cli_command(
-            word, literal_help(description), setup, run_action, literal_description(description)))
+            word, literal_help(description), setup, run, literal_description(description)))
 
     @_serialized_replacement
     def register_cli_command(
@@ -977,14 +984,21 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def register_sdk_platform(
         self, name: str, label: str, *, available: Callable[[], bool],
         create: Callable[[PlatformSettings], PlatformAdapter], required_env: Sequence[str] = (),
-        **declared: Any,
+        trusted_inbound: bool = False, **declared: Any,
     ) -> PluginRegistration | None:
         """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy.
-        ``required_env`` names must be in the manifest. ``declared`` is the rest of the declaration
-        (``hermes_cli.plugin_sdk.platform_entry``)."""
-        from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names
+        ``required_env`` names must be in the manifest. ``trusted_inbound`` needs a bundled or reviewed
+        catalog plugin, unlike the ungated ``register_platform`` field. ``declared`` is the rest of the
+        declaration (``hermes_cli.plugin_sdk.platform_entry``)."""
+        from hermes_cli.plugin_sdk.outbound import check_outbound
+        from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names, trusted_inbound_refusal
 
+        if trusted_inbound and (why := trusted_inbound_refusal(self.manifest, name, self._manager.owner_home)):
+            raise self._refuse(f"platform '{name}': {why}")
         factory, fields = platform_entry(name, label, create, **declared)
+        factory = dataclasses.replace(factory, check_outbound=lambda: check_outbound(
+            self.manifest, self._manager.owner_home))
+        fields["trusted_inbound"] = trusted_inbound
         fields["required_env"] = required_env_names(self.manifest, required_env)
         return self.register_platform(name, label, factory, available, **fields)
 
@@ -1023,6 +1037,29 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
         route = ApiRoute(self.plugin_id, method, path, serve)
         return self._track_platform_handler("api_server", route, f"route:{method} {path}")
+
+    def register_sdk_ingress_consumer(
+        self, source: str, take: Callable[[IngressNotification], None | Awaitable[None]],
+    ) -> PluginRegistration:
+        """Hand each verified *source* notification of this profile to ``take`` instead of the agent. Raises
+        ``ValueError`` when the manifest does not declare the source, the plugin's provenance does not allow
+        it, or another plugin consumes it."""
+        from gateway.platforms.ingress_consumer import IngressConsumer, consumer_refusal
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        # The declaration keeps notifications from the agent while this plugin is enabled but failed to load.
+        if source not in self.manifest.provides_ingress:
+            raise self._refuse(f"a consumer for '{source}' without `provides_ingress: [{source}]` in plugin.yaml")
+        with _plugin_home_scope(self._manager.owner_home):
+            refusal = consumer_refusal(self.manifest)
+        if refusal:
+            raise self._refuse(f"a consumer for '{source}': {refusal}")
+        consumers = self._manager._ingress_consumers
+        if (current := consumers.get(source)) is not None:
+            raise self._refuse(f"a consumer for '{source}', which plugin '{current.plugin}' consumes")
+        return self._register_entry("ingress_consumer", source, consumers,
+                                    IngressConsumer(source, self.plugin_id, take, self._manager.home_path),
+                                    "Plugin %s registered ingress consumer: %s", source)
 
     def _track_platform_handler(
         self, platform: str, factory: TelegramButtons | ApiRoute, key: str,

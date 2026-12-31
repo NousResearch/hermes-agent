@@ -505,6 +505,56 @@ const previewRead: Handler = ({ isActiveSession, request, sessionId }) => {
   })()
 }
 
+// Two sockets to the same gateway can both be attached to this chat (#120005).
+// Event dedupe doesn't see server requests. Arming a second controller for the
+// same live frame cancels the first, whose 'interrupted' reply wins the race.
+// Claim only after the window's ownership check, before any local or pop-out work.
+type PreviewReply = Pick<ScopedServerRequest, 'respond' | 'decline'>
+const previewDeliveries = new Map<string, { profile: string; routes: PreviewReply[] } | null>()
+
+function retirePreviewDelivery(key: string) {
+  // Keep only the ID through the gateway's 45 s action deadline: a slower
+  // socket can deliver even after the click. Never cache page or vault data.
+  previewDeliveries.set(key, null)
+  setTimeout(() => previewDeliveries.delete(key), 45_000)
+}
+
+const previewActOnce: Handler = ctx => {
+  const { request, sessionId } = ctx
+  const key = JSON.stringify([request.connectionId, sessionId, request.id])
+  const previous = previewDeliveries.get(key)
+  const route = { respond: request.respond, decline: request.decline }
+
+  if (previous !== undefined) {
+    if (previous && previous.profile === request.profile) {
+      // The original socket may disconnect before the answer is ready.
+      previous.routes.push(route)
+    } else {
+      request.decline?.('This window already handled the preview request.')
+    }
+
+    return
+  }
+
+  const routes = [route]
+  previewDeliveries.set(key, { profile: request.profile, routes })
+  previewAct({
+    ...ctx,
+    request: {
+      ...request,
+      respond: result => {
+        retirePreviewDelivery(key)
+
+        return routes.some(peer => peer.respond(result) !== false)
+      },
+      decline: message => {
+        retirePreviewDelivery(key)
+        routes.forEach(peer => peer.decline?.(message))
+      }
+    }
+  })
+}
+
 const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   // drive_preview tool: click/type/scroll/press inside the guest page. Every
   // chat open in this window drives its OWN page, in front or not, so a task
@@ -949,7 +999,7 @@ export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
   clarify,
   'display.install.sudo': displayInstallSudo,
   'plugin.request': pluginRequest,
-  'preview.act': previewAct,
+  'preview.act': previewActOnce,
   'preview.read': previewRead,
   'preview.tab': previewTab,
   secret,

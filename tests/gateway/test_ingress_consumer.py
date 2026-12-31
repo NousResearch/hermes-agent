@@ -1,8 +1,10 @@
 """Plugins that consume verified Microsoft Graph notifications: real adapter, HTTP listener and plugin loaders."""
 
+import asyncio
 import json
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import aiohttp
@@ -16,6 +18,7 @@ from hermes_cli import plugins
 from hermes_cli.plugin_validate import validate_plugin_dir
 from hermes_cli.plugins_loader import _plugin_home_scope
 from hermes_sdk import Plugin
+from tests.waiting import async_wait_until
 
 _SECRET = "expected-client-state"
 _SOURCE = "msgraph_webhook"
@@ -159,25 +162,82 @@ async def test_a_consumer_that_takes_too_long_makes_graph_retry(profiles, monkey
         assert listener.turns == []
 
 
-@pytest.mark.anyio
-async def test_hung_calls_keep_a_bounded_number_of_threads():
-    release, started = threading.Event(), []
-
+def _hung(started: list, release: threading.Event):
     def take(_notification):
         started.append(1)
-        release.wait(20)
+        assert release.wait(60)
 
-    consumer = ingress_consumer.IngressConsumer(_SOURCE, "meetings", take)
-    original, ingress_consumer.DELIVERY_TIMEOUT_SECONDS = ingress_consumer.DELIVERY_TIMEOUT_SECONDS, 0.1
+    return take
+
+
+@pytest.mark.anyio
+async def test_a_reloaded_consumer_shares_the_slots_its_hung_calls_hold(tmp_path, monkeypatch):
+    release, started, after = threading.Event(), [], []
+    limit = ingress_consumer._MAX_RUNNING
+    old = ingress_consumer.IngressConsumer(_SOURCE, "meetings", _hung(started, release), tmp_path)
+    monkeypatch.setattr(ingress_consumer, "DELIVERY_TIMEOUT_SECONDS", 2.0)
     try:
-        for _ in range(ingress_consumer._MAX_RUNNING + 3):
-            with pytest.raises(TimeoutError):
-                await consumer.deliver(None)
-        assert len(started) == ingress_consumer._MAX_RUNNING
+        assert {type(result) for result in await asyncio.gather(
+            *(old.deliver(None) for _ in range(limit)), return_exceptions=True)} == {TimeoutError}
+        assert len(started) == limit
+        reloaded = ingress_consumer.IngressConsumer(_SOURCE, "meetings", after.append, tmp_path)
+        other = ingress_consumer.IngressConsumer(_SOURCE, "meetings", after.append, tmp_path / "other")
+        # A second event loop meets the same limit; another profile has its own.
+        results = await asyncio.gather(reloaded.deliver(1), asyncio.to_thread(asyncio.run, reloaded.deliver(2)),
+                                       other.deliver(3), return_exceptions=True)
+        assert [type(result) for result in results] == [TimeoutError, TimeoutError, type(None)] and after == [3]
     finally:
-        ingress_consumer.DELIVERY_TIMEOUT_SECONDS = original
         release.set()
-    await consumer.deliver(None)  # the slots come back when the calls end
+    monkeypatch.setattr(ingress_consumer, "DELIVERY_TIMEOUT_SECONDS", 30.0)
+    await reloaded.deliver(4)  # the slots come back when the calls end
+    assert after == [3, 4]
+
+
+@pytest.mark.anyio
+async def test_a_hung_consumer_leaves_the_default_workers_free(tmp_path):
+    release, started = threading.Event(), []
+    default = ThreadPoolExecutor(1)
+    asyncio.get_running_loop().set_default_executor(default)
+    consumer = ingress_consumer.IngressConsumer(_SOURCE, "meetings", _hung(started, release), tmp_path)
+    call = asyncio.ensure_future(consumer.deliver(None))
+    try:
+        await async_wait_until(lambda: started, what="the consumer to start")
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5) == "free"
+    finally:
+        release.set()
+        await call
+
+
+@pytest.mark.anyio
+async def test_an_async_consumer_keeps_its_slot_until_it_finishes(tmp_path):
+    limit = ingress_consumer._MAX_RUNNING
+    gates, started, running, peaks = [asyncio.Event() for _ in range(limit + 2)], [], set(), []
+
+    async def take(number):
+        started.append(number)
+        running.add(number)
+        peaks.append(len(running))
+        try:
+            await gates[number].wait()
+        finally:
+            running.remove(number)
+
+    consumer = ingress_consumer.IngressConsumer(_SOURCE, "meetings", take, tmp_path)
+    calls = [asyncio.ensure_future(consumer.deliver(number)) for number in range(limit + 1)]
+    try:
+        await async_wait_until(lambda: len(started) == limit, what="every slot to be taken")
+        gates[0].set()
+        await calls[0]
+        await async_wait_until(lambda: limit in started, what="the waiting call to start")
+        calls[1].cancel()  # as at the timeout
+        await asyncio.wait([calls[1]], timeout=5)
+        calls.append(asyncio.ensure_future(consumer.deliver(limit + 1)))
+        await async_wait_until(lambda: limit + 1 in started, what="the cancelled call's slot")
+        assert max(peaks) == limit
+    finally:
+        for gate in gates:
+            gate.set()
+        await asyncio.gather(*calls, return_exceptions=True)
 
 
 @pytest.mark.anyio

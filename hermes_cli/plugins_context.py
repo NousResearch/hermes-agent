@@ -1058,7 +1058,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         if (current := consumers.get(source)) is not None:
             raise self._refuse(f"a consumer for '{source}', which plugin '{current.plugin}' consumes")
         return self._register_entry("ingress_consumer", source, consumers,
-                                    IngressConsumer(source, self.plugin_id, take),
+                                    IngressConsumer(source, self.plugin_id, take, self._manager.home_path),
                                     "Plugin %s registered ingress consumer: %s", source)
 
     def _track_platform_handler(

@@ -22,6 +22,7 @@ from typing import Any, Optional
 from agent.system_prompt import is_bot_chat
 from bots.dm_delivery import MESSAGE_MAX_CHARS, Sender, _default_home, _err
 from bots.roster_probe import BOT_CHAT_TITLE
+from tools.toolsets import disabled_function_names
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,8 @@ def message_agent_authorized(agent: Any) -> bool:
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
         from bots.roster_probe import BOT_CHAT_TITLE, is_bot_mode_managed
+        if MESSAGE_AGENT_TOOL_NAME in disabled_function_names():
+            return False
 
         # Managed-install check, NOT section non-emptiness: a SOUL.md carrying the
         # legacy protocol text gets an empty section but must still get the tool.

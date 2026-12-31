@@ -26,6 +26,7 @@ from gateway.session_prompt_pin import PROMPT_PIN_VERSION, sanitize_prompt_pin
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
 from hermes_cli.observability.shared_metrics_busy import observe_running_chats
+from tools.toolsets import disabled_function_names
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -79,6 +80,8 @@ class GatewayAgentCacheMixin:
             out["tools.registry_generation"] = getattr(registry, "_generation", None)
         except Exception:
             out["tools.registry_generation"] = None
+        # The agent reads this list live, while a CLI or Desktop chat's *user_config* is frozen at its start.
+        out["tools.disabled_functions"] = sorted(disabled_function_names())
         for key, value in cls._memory_provider_identity_signature(cfg_get(cfg, "memory", "provider")).items():
             out[f"memory.{key}"] = value
         return out

@@ -50,3 +50,24 @@ def test_a_refused_call_is_reported_to_plugins_as_blocked(disable, monkeypatch):
     assert "tools.disabled_functions" in result["error"]
     assert [(name, e["tool_name"], e["status"], e["error_type"]) for name, e in seen] == [
         ("post_tool_call", "web_extract", "blocked", "tool_disabled")]
+
+
+def test_an_edited_list_rebuilds_the_agent_of_an_open_chat(disable):
+    """A CLI chat runs on the config frozen at its start; the list is read live, so it must still count."""
+    from gateway.run import GatewayRunner
+    frozen = {"tools": {"disabled_functions": []}}
+    before = GatewayRunner._extract_cache_busting_config(frozen)
+    disable("web_extract")
+    assert GatewayRunner._extract_cache_busting_config(frozen) != before
+
+
+def test_a_bot_chat_does_not_add_a_disabled_message_agent_back(disable, monkeypatch):
+    from types import SimpleNamespace
+    from bots import roster_probe
+    from tools import message_agent_tool
+    monkeypatch.setattr(roster_probe, "is_bot_mode_managed", lambda *_: True)
+    monkeypatch.setattr(message_agent_tool, "_session_title", lambda _agent: roster_probe.BOT_CHAT_TITLE)
+    agent = SimpleNamespace(tools=[], valid_tool_names=set())
+    assert message_agent_tool.message_agent_authorized(agent)
+    disable("message_agent")
+    assert not message_agent_tool.ensure_message_agent_tool(agent) and not agent.tools

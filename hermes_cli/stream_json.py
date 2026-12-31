@@ -94,6 +94,10 @@ class StreamJsonEmitter:
                               "total": data.get("total_tokens") or 0, "cache_read": data.get("cache_read_tokens") or 0,
                               "cache_write": data.get("cache_write_tokens") or 0},
                    "duration_ms": int((time.time() - self._start) * 1000)}
+        for key in ("model", "provider", "requested_model", "served_model"):
+            value = str(data.get(key) or "")
+            if value and "://" not in value:  # a routing proxy can report its address as the served model
+                payload[key] = value
         if data.get("error"):
             payload["error"] = str(data["error"])
         if data.get("replay_gap"):

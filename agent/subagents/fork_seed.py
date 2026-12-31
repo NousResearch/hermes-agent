@@ -14,72 +14,96 @@ import json
 from typing import Any, Optional
 
 from agent.message_sanitization import close_forked_prefix
-from persistence.conversation.messages import TranscriptRead, TranscriptView
 
 # The message-dict keys the request path reads: every key the store loader restores on a replay dict
 # (``_restore_optional_columns``) minus the storage-only ones (the persisted marker, the row snapshot, ``_row_id``,
 # the identity/uid columns, ``message_id``, ``_compressed_summary``), which name the parent's own rows.
-_SEED_KEYS = ("role", "content", "timestamp", "tool_calls", "tool_call_id", "tool_name", "api_content",
-              "display_kind", "display_metadata", "finish_reason", "reasoning", "reasoning_content",
-              "reasoning_details", "codex_reasoning_items", "codex_message_items", "effect_disposition", "observed")
-
-
-def _message_dict(row: Any) -> dict[str, Any]:
-    """One transcript row as a fresh API-shaped message dict; absent keys are left out, values deep-copied."""
-    out: dict[str, Any] = {}
-    for key in _SEED_KEYS:
-        value = getattr(row, key, None)
-        if value is None or (key == "observed" and not value):   # the loader restores `observed` only when it is set
-            continue
-        out[key] = json.loads(json.dumps(value))
-    return out
-
-
 def _restrict(rows: list, after_turn: Optional[int], through_row_id: Optional[Any]) -> list:
-    """The parent's rows up to the boundary, with the store verb's attachment rule: an ``after_turn`` boundary ends
-    on that completed turn's last row; a ``through_row_id`` assistant boundary carries its directly following tool
-    rows; no boundary means the parent's current tail."""
+    """The parent's replay dicts (each carrying ``_row_id``) up to the boundary, with the store verb's attachment rule.
+
+    ``after_turn`` counts completed turns from 1 (a turn starts at a ``user`` dict); the last counted turn ends at its
+    last dict, so rows of an unfinished tail that belong to no completed turn (a trailing ``tool`` result) are not
+    taken. ``through_row_id`` names an assistant dict and carries the ``tool`` dicts that directly follow it. No
+    boundary means the parent's current tail."""
     if after_turn is not None and through_row_id is not None:
         raise ValueError("after_turn and through_row_id are exclusive: name one boundary")
     if after_turn is not None:
         if after_turn < 1:
             raise ValueError("after_turn counts completed turns from 1")
-        starts = [index for index, row in enumerate(rows) if row.role == "user"]
+        starts = [index for index, row in enumerate(rows) if row.get("role") == "user"]
         if after_turn > len(starts):
             raise ValueError(f"after_turn={after_turn} is not a completed turn: the parent has {len(starts)} user turns")
-        cut = starts[after_turn] if after_turn < len(starts) else len(rows)
-        if not any(row.role == "assistant" for row in rows[starts[after_turn - 1]:cut]):
+        if after_turn < len(starts):
+            cut = starts[after_turn]
+        else:
+            cut = len(rows)
+            while cut > starts[-1] and rows[cut - 1].get("role") == "tool":   # an unfinished tail's tool results
+                cut -= 1
+        kept = rows[starts[after_turn - 1]:cut]
+        if not any(row.get("role") == "assistant" for row in kept):
             raise ValueError(f"after_turn={after_turn} is not a completed turn: no assistant row in it")
         return rows[:cut]
     if through_row_id is not None:
-        index = next((i for i, row in enumerate(rows) if row.id == through_row_id), None)
-        if index is None or rows[index].role != "assistant":
+        index = next((i for i, row in enumerate(rows) if row.get("_row_id") == through_row_id), None)
+        if index is None or rows[index].get("role") != "assistant":
             raise ValueError("through_row_id must name an assistant row of the parent")
         end = index + 1
-        while end < len(rows) and rows[end].role == "tool":
+        while end < len(rows) and rows[end].get("role") == "tool":
             end += 1
         return rows[:end]
     return rows
 
 
-def read_fork_seed(parent_agent: Any, after_turn: Optional[int] = None, through_row_id: Optional[Any] = None) -> list[dict[str, Any]]:
-    """The parent's ACTIVE rows up to the boundary as fresh API-shaped message dicts; writes nothing.
+def _require_merged_group_answered(prefix: list, after_turn: Optional[int], through_row_id: Optional[Any]) -> None:
+    """The replay merges consecutive assistant rows into one dict (a reply and the tool call that followed it). A
+    boundary that keeps such a dict without the ``tool`` rows answering its calls would hand the child a fabricated
+    unanswered call: that boundary is a typed refusal, never a silent strip."""
+    if not prefix:
+        return
+    last = prefix[-1]
+    calls = [call.get("id") for call in (last.get("tool_calls") or []) if isinstance(call, dict)]
+    if not calls:
+        return
+    answered = {row.get("tool_call_id") for row in prefix if row.get("role") == "tool"}
+    if any(call not in answered for call in calls):
+        raise ValueError(f"the boundary ({'after_turn=' + str(after_turn) if after_turn is not None else 'through_row_id=' + str(through_row_id)}) "
+                         f"splits a merged assistant row (row {_row_id_of(last)}): its tool call has no result on the kept side")
 
-    The rows come through ``persistence.messages.read_transcript(parent_id, TranscriptRead(view=ACTIVE))`` on
-    ``parent_agent.persistence`` / ``parent_agent.session_id``: the rows the store verb copies and the parent's own
-    replay sends, never rewound ones. A prefix ending on a raw ``tool`` row (the parent's unfinished tail) goes
-    through ``close_forked_prefix`` so the seed never ends on an unanswered tool call; a tail of an assistant row
-    with unanswered ``tool_calls`` is copied verbatim (the store-read repair pass projects the orphan notice at
-    request time).
+
+def _row_id_of(row: Any) -> Any:
+    return row.get("_row_id") if isinstance(row, dict) else getattr(row, "row_id", None)
+
+
+def read_fork_seed(parent_agent: Any, after_turn: Optional[int] = None, through_row_id: Optional[Any] = None) -> list[dict[str, Any]]:
+    """The parent's replay rows up to the boundary as fresh API-shaped message dicts; writes nothing.
+
+    The rows come through the canonical replay conversion, the Protocol verb
+    ``messages.read_resume_conversations(parent_id).model`` (the loader the CLI resume path reaches), each record
+    emitted as ``as_openai_message()``: the wire form the parent's own resumed replay sends, with the sidecars
+    decoded (``reasoning_content``, ``reasoning_details``, ``codex_reasoning_items``, ``codex_message_items``), no
+    ``session_meta`` row, and consecutive assistant rows merged into one dict the way the replay sends them. The
+    prefix is restricted by ``_row_id`` with the store verb's attachment rule; a boundary that splits a merged
+    assistant group is refused (``_require_merged_group_answered``). The parent-row keys (``_row_id``,
+    ``message_uid``, ``_tool_call_uids``, ``_tool_call_uid``) are dropped and the born-durable marker stays. A prefix
+    ending on a raw ``tool`` row (a stored tool result with no closing assistant row) goes through
+    ``close_forked_prefix``; the conversion's own orphan-recovery row for an unanswered call (no row id) is
+    already the closure the parent's replay sends.
     """
     persistence = getattr(parent_agent, "persistence", None)
     parent_id = getattr(parent_agent, "session_id", None)
     if persistence is None or parent_id is None:
         raise ValueError("parent_agent exposes neither a persistence handle nor a session id")
-    rows = list(persistence.messages.read_transcript(parent_id, TranscriptRead(view=TranscriptView.ACTIVE)))
+    rows = [dict(record.as_openai_message(), _row_id=record.row_id)
+            for record in persistence.messages.read_resume_conversations(parent_id).model]
     prefix = _restrict(rows, after_turn, through_row_id)
-    seed = [_message_dict(row) for row in prefix]
-    if seed and seed[-1].get("role") == "tool":
+    _require_merged_group_answered(prefix, after_turn, through_row_id)
+    seed = []
+    for row in prefix:                                     # fresh dicts; the parent-row keys dropped, the marker kept
+        fresh = json.loads(json.dumps(row, default=str))
+        for key in ("_row_id", "message_uid", "_tool_call_uids", "_tool_call_uid"):
+            fresh.pop(key, None)
+        seed.append(fresh)
+    if prefix and prefix[-1].get("role") == "tool" and _row_id_of(prefix[-1]) is not None:
         close_forked_prefix(seed)
     return seed
 

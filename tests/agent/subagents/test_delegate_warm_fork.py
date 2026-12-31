@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from tests.fakes.fake_llm_provider import Text
 
 from agent.subagents.fork_seed import compose_warm_request, read_fork_seed, warm_fork_gate
+import pytest
+
 from persistence import SessionId
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import NewSession
@@ -41,6 +43,20 @@ def _unanswered(messages):
     answered = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
     return [call.get("id") for m in messages if m.get("role") == "assistant" for call in (m.get("tool_calls") or ())
             if call.get("id") not in answered]
+
+
+def _replay(db, session_id):
+    """The parent's resumed replay on the wire: the Protocol verb's model records as ``as_openai_message()`` rows,
+    each carrying its ``_row_id`` the way the seed's boundary restriction sees them."""
+    return [dict(r.as_openai_message(), _row_id=r.row_id) for r in db.messages.read_resume_conversations(session_id).model]
+
+
+_PARENT_ROW_KEYS = ("_row_id", "message_uid", "_tool_call_uids", "_tool_call_uid")
+
+
+def _wire(replay_row):
+    """A replay dict as the seed carries it: the parent-row keys dropped, the born-durable marker kept."""
+    return {k: v for k, v in replay_row.items() if k not in _PARENT_ROW_KEYS and (not k.startswith("_") or k == "_db_persisted")}
 
 
 def _store(tmp_path):
@@ -82,11 +98,11 @@ def test_seed_read_writes_nothing(tmp_path):
     db = _store(tmp_path)
     before = (_rows_digest(db, PARENT), _rows_digest(db, U1_PARENT))
     parent = _parent(db, PARENT)
-    rows = db.messages.read_transcript(PARENT, TranscriptRead(view=TranscriptView.ALL))
+    rows = _replay(db, PARENT)
     read_fork_seed(parent)                                            # boundary: the parent's current tail
     read_fork_seed(parent, after_turn=1)                              # boundary: after_turn=1
-    read_fork_seed(parent, through_row_id=rows[1].id)                # boundary: through_row_id on a plain assistant row
-    read_fork_seed(parent, through_row_id=rows[4].id)                # boundary: through_row_id on the assistant that carries tool rows
+    read_fork_seed(parent, through_row_id=rows[1]["_row_id"])        # boundary: through_row_id on a plain assistant row
+    read_fork_seed(parent, through_row_id=rows[3]["_row_id"])        # boundary: through_row_id on the merged assistant row (reply 2 + its tool call)
     read_fork_seed(_parent(db, U1_PARENT))
     assert (_rows_digest(db, PARENT), _rows_digest(db, U1_PARENT)) == before
     db.close()
@@ -95,13 +111,28 @@ def test_seed_read_writes_nothing(tmp_path):
 def test_boundaries_follow_the_verb_attachment_rule(tmp_path):
     db = _store(tmp_path)
     parent = _parent(db, PARENT)
-    rows = db.messages.read_transcript(PARENT, TranscriptRead(view=TranscriptView.ALL))
-    assert len(read_fork_seed(parent, after_turn=2)) == 7             # the last turn runs to the tail: 6 rows + the closure of its raw tool tail
-    assert len(read_fork_seed(parent)) == 7                           # no boundary: the current tail, closed the same way
-    carried = read_fork_seed(parent, through_row_id=rows[4].id)       # the assistant row with tool_calls carries its tool rows, then the closure
-    assert [m["role"] for m in carried] == ["user", "assistant"] * 2 + ["assistant", "tool", "assistant"]
-    for bad in ({"after_turn": 0}, {"after_turn": 3}, {"through_row_id": rows[0].id},
-                {"after_turn": 1, "through_row_id": rows[1].id}):
+    rows = _replay(db, PARENT)
+    assert [r["role"] for r in rows] == ["user", "assistant", "user", "assistant", "tool"]   # the replay merges the consecutive assistant rows
+    assert rows[3]["_row_id"] == 4 and rows[3]["tool_calls"][0]["id"] == "c1"               # the merged dict keeps row 4's id and carries the call
+    assert rows[4]["_row_id"] == 6                                                          # then the tool result
+    seed = read_fork_seed(parent)                                       # boundary: the parent's current tail
+    assert [m["role"] for m in seed] == [r["role"] for r in rows] + ["assistant"]   # the replay rows, then the closure of the raw tool tail
+    assert seed[3]["tool_calls"][0]["id"] == "c1"                       # the merged dict rides as the replay sends it
+    assert seed[-2]["role"] == "tool" and seed[-2]["tool_call_id"] == "c1"
+    last = seed[-1]                                                  # the hidden interrupted closure row
+    assert last["role"] == "assistant" and last.get("display_kind") == "hidden"
+    assert last["content"] == "" and "interrupt" in last["api_content"]
+    assert _rows_digest(db, PARENT)[0] == 6                          # the parent keeps its own 6 rows: the closure lives in the seed only
+    after_one = read_fork_seed(parent, after_turn=1)                   # a boundary before the merged group: the replay's first two dicts
+    assert after_one == [_wire(r) for r in rows[:2]]
+    assert all(not any(k in m for k in _PARENT_ROW_KEYS) for m in seed + after_one)   # no parent-row key in any seed dict
+    carried = read_fork_seed(parent, through_row_id=rows[3]["_row_id"])   # the merged assistant row carries its tool row, then the closure
+    assert [m["role"] for m in carried] == ["user", "assistant", "user", "assistant", "tool", "assistant"]
+    with pytest.raises(ValueError) as split:                           # after_turn=2 keeps the merged dict without its tool row
+        read_fork_seed(parent, after_turn=2)
+    assert "after_turn=2" in str(split.value) and "row 4" in str(split.value)
+    for bad in ({"after_turn": 0}, {"after_turn": 3}, {"through_row_id": rows[0]["_row_id"]},
+                {"after_turn": 1, "through_row_id": rows[1]["_row_id"]}):
         try:
             read_fork_seed(parent, **bad)
         except ValueError:
@@ -111,31 +142,16 @@ def test_boundaries_follow_the_verb_attachment_rule(tmp_path):
     db.close()
 
 
-def test_u2_tail_seed_ends_on_the_hidden_closure_with_no_unanswered_call(tmp_path):
-    db = _store(tmp_path)
-    seed = read_fork_seed(_parent(db, PARENT))                       # boundary: the parent's current (unfinished) tail
-    assert _unanswered(seed) == []
-    assert seed[-2]["role"] == "tool" and seed[-2]["tool_call_id"] == "c1"
-    last = seed[-1]                                                  # the hidden interrupted closure row
-    assert last["role"] == "assistant" and last.get("display_kind") == "hidden"
-    assert last["content"] == "" and "interrupt" in last["api_content"]
-    assert _rows_digest(db, PARENT)[0] == 6                          # the parent keeps its own 6 rows: the closure lives in the seed only
-    db.close()
-
-
 def test_u1_tail_is_copied_verbatim_and_projects_the_orphan_notice(tmp_path):
     db = _store(tmp_path)
     seed = read_fork_seed(_parent(db, U1_PARENT))                    # boundary: the parent's current (U1) tail
-    rows = db.messages.read_transcript(U1_PARENT, TranscriptRead(view=TranscriptView.ALL))
-    assert len(seed) == len(rows) == 5                               # verbatim: no closure row appended
-    assert seed[-1]["tool_calls"][0]["id"] == "c9" and seed[-1]["role"] == "assistant"
-    # The request path: every row born durable, then the store-read repair pass.
-    stamped = [{**m, _DB_PERSISTED_MARKER: True} for m in seed]
-    repair_message_sequence(None, stamped, store_read=True)
-    notices = [m for m in stamped if is_projected_orphan(m)]
-    assert len(notices) == 1 and "write_file" in json.dumps(notices[0])
-    assert _unanswered(stamped) == []
-    assert seed[-1]["role"] == "assistant"                           # the repair pass worked on the stamped copies
+    replay = _replay(db, U1_PARENT)
+    assert [m["role"] for m in seed] == [m["role"] for m in replay] == ["user", "assistant", "user", "assistant", "tool"]
+    assert any(m.get("tool_calls") and m["tool_calls"][0]["id"] == "c9" for m in seed)   # the U1 call rides in the merged dict
+    assert "Orphan recovery" in seed[-1]["content"] and seed[-1]["tool_call_id"] == "c9"   # the conversion's closure
+    assert len(seed) == len(replay)                                   # no closure row appended: the orphan row is the closure
+    assert _unanswered(seed) == []                                    # nothing for a repair pass to close
+    assert _rows_digest(db, U1_PARENT)[0] == 5                       # the parent keeps its own 5 rows
     db.close()
 
 
@@ -176,11 +192,14 @@ def test_deactivated_row_is_absent_from_the_seed_and_not_counted(tmp_path):
     db = _store(tmp_path)
     rows = db.messages.read_transcript(PARENT, TranscriptRead(view=TranscriptView.ALL))
     assert db.messages.deactivate_message(PARENT, rows[0].id) is True    # prompt 1 rewound
+    replay = _replay(db, PARENT)
     parent = _parent(db, PARENT)
     tail = read_fork_seed(parent)                                       # boundary: the current tail
-    assert "prompt 1" not in json.dumps(tail) and len(tail) == 6        # 5 active rows + the closure
-    after_one = read_fork_seed(parent, after_turn=1)                    # boundary: after_turn=1 is now the LAST active turn: it runs to the tail
-    assert [m["content"] for m in after_one[:2]] == ["reply 1", "prompt 2"] and len(after_one) == 6
+    assert "prompt 1" not in json.dumps(tail) and len(tail) == len(replay) + 1   # the replay rows + the closure
+    with pytest.raises(ValueError) as split:                           # after_turn=1 is now the last completed turn and ends
+        read_fork_seed(parent, after_turn=1)                            # on the merged dict without its tool row: refused
+    assert "after_turn=1" in str(split.value)
+    assert [m["content"] for m in tail[:2]] == ["reply 1", "prompt 2"]  # the rewound prompt is gone, the rest rides
     try:
         read_fork_seed(parent, after_turn=2)                            # the rewound turn is not counted
     except ValueError:
@@ -195,9 +214,9 @@ def test_seed_dict_carries_the_reasoning_keys_the_loader_restores(tmp_path):
     db.messages.append_batch(PARENT, [NewMessage(role="user", content="prompt 3", timestamp=4.0),
                                       NewMessage(role="assistant", content="reply 3", timestamp=4.5,
                                                  reasoning_content="thought", reasoning_details='[{"type":"x"}]')])
-    last = db.messages.read_transcript(PARENT, TranscriptRead(view=TranscriptView.ALL))[-1]
-    seed = read_fork_seed(_parent(db, PARENT), through_row_id=last.id)  # boundary: through_row_id on the plain assistant row
-    assert seed[-1]["reasoning_content"] == "thought" and seed[-1]["reasoning_details"] == '[{"type":"x"}]'
+    last = _replay(db, PARENT)[-1]
+    seed = read_fork_seed(_parent(db, PARENT), through_row_id=last["_row_id"])  # boundary: through_row_id on the plain assistant row
+    assert seed[-1]["reasoning_content"] == "thought" and seed[-1]["reasoning_details"] == [{"type": "x"}]   # decoded, as the replay sends it
     assert "observed" not in seed[-1] and "_row_id" not in seed[-1]   # `observed` rides only when set; storage-only keys never
     db.close()
 

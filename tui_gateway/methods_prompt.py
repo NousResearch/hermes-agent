@@ -4,12 +4,20 @@ Bodies are rebound onto server.py's globals at install time (see
 method_ctx.bind_module), so they reference server.py globals bare.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import contextlib
 
 from tui_gateway import user_device_sidecar
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace, not imported at runtime.
+    from collections.abc import Callable
+
+    _ok: Callable[[Any, dict], dict]
+    _err: Callable[..., dict]
+    _sess: Callable[[dict, Any], tuple[Any, Any]]
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -220,19 +228,8 @@ def _pending_reaction_notes(session: dict) -> str:
     except Exception:
         logger.debug("Failed to read pending reactions", exc_info=True)
         return ""
-    notes = []
-    for entry in pending or ():
-        snippet = (entry.text or "").strip().replace("\n", " ")
-        if len(snippet) > 120:
-            snippet = snippet[:120] + "…"
-        emoji = entry.emoji or ""
-        whose = "their own" if entry.role == "user" else "your"
-        if snippet:
-            notes.append(f'[The user reacted {emoji} to {whose} message: "{snippet}"]')
-        else:
-            # Attachment-only / tool-call-only rows: no quote beats an empty quote.
-            notes.append(f"[The user reacted {emoji} to {whose} earlier message]")
-    return "\n".join(notes)
+    from gateway.reaction_notes import reaction_notes_text
+    return reaction_notes_text(pending)
 
 
 # ── prompt.submit pieces ────────────────────────────────────────────────────
@@ -269,7 +266,7 @@ def _typed_stop_phrase_response(rid, text, sid=None):
     return _ok(rid, {"voice_stopped": True}) if _consume_typed_stop_phrase(text, sid) else None
 
 
-_HOSTED_TASK_FIELDS = {"room_id", "task_id", "thread_id", "turn_id", "execution_generation", "member_id"}
+_HOSTED_TASK_FIELDS = {"room_id", "task_id", "thread_id", "turn_id", "execution_generation", "member_id", "owner"}
 
 
 def _hosted_submit_error(rid, session, hosted_task, hosted_terminal_callback, hosted_images=None):
@@ -569,15 +566,17 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
                     if durable_rebind_history is None:
                         raise RuntimeError("could not load durable row identities for truncation")
                     old_active_row_ids.update(_row_ids_of(durable_rebind_history))
-                old_survivor_row_ids = [_message_row_id(message) for message in truncated]
+                from session_rules.recovery import without_projected_orphans
+                durable = without_projected_orphans(truncated)
+                old_survivor_row_ids = [_message_row_id(message) for message in durable]
                 # Only the live rows: a bare replace would DELETE the compaction archive (active=0
                 # rows) on every edit.  Archived, not deleted: a mis-aimed cut stays recoverable.
                 replaced = persistence.messages.replace_transcript(
-                    truncation_key, [_new_message(message) for message in truncated], ReplaceMode.ARCHIVE_DROPPED,
+                    truncation_key, [_new_message(message) for message in durable], ReplaceMode.ARCHIVE_DROPPED,
                     reject_active_turn_lease=True)
                 # The row state the write gave each message: a kept row only its id and uid, an inserted row
                 # its stored timestamp, ownership version and tool-call uids as well.
-                for message, row in zip(truncated, replaced.rows):
+                for message, row in zip(durable, replaced.rows):
                     message["_row_id"] = int(row.id)
                     if row.message_uid:
                         message["message_uid"] = row.message_uid
@@ -603,13 +602,17 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
                 fields["survivor_row_id_map"] = row_id_map = {
                     str(old_row_id): new_row_id
                     for old_row_id, new_row_id in zip(
-                        old_survivor_row_ids, (_message_row_id(message) for message in truncated))
+                        old_survivor_row_ids, (_message_row_id(message) for message in durable))
                     if isinstance(old_row_id, int) and isinstance(new_row_id, int)
                     and old_row_id in requested_rebind_ids}
                 for dropped_row_id in requested_rebind_ids.intersection(old_active_row_ids):
                     row_id_map.setdefault(str(dropped_row_id), None)
     session["history"] = truncated
     session["history_version"] = int(session.get("history_version", 0)) + 1
+    # The removed turn may hold the result an "unchanged" stub points at.
+    from agent.tool_guardrails import _reset_read_dedup_caches
+    read_key = session.get("session_key") or sid
+    _reset_read_dedup_caches(read_key, session_id=read_key)
     return None, fields
 
 
@@ -641,7 +644,7 @@ def _reopen_if_finalized(db, session_id: str) -> None:
             persistence.sessions.reopen(session_id)
 
 
-def _persist_session_row_for_submit(rid, session, text=None, display_kind=None):
+def _persist_session_row_for_submit(rid, session, text=None, display_kind=None, display_metadata=None):
     """Lazily persist the DB row now that the user sent a message (a branch becomes real
     here), then the message itself (#111868: a freeze during the first build must leave a
     resumable transcript); the error reply is the only user-visible signal (desktop maps it to a toast)."""
@@ -661,7 +664,7 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None):
             with _session_db(session) as db:
                 if db is not None:
                     _reopen_if_finalized(db, str(session.get("session_key") or ""))
-            _persist_submit_user_row(session, text, display_kind)
+            _persist_submit_user_row(session, text, display_kind, display_metadata=display_metadata)
             return None
     except Exception as exc:
         failure = describe_storage_failure(exc)
@@ -678,15 +681,71 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None):
                 f"Session storage could not be written, so this message was not saved. Cause: {failure.gloss}. "
                 f"{failure.action} Then send your message again.",
                 data=_storage_error_data(failure, _store_error_text(exc)))
-    # No turn thread will start, so neither resume nor the busy queue may see
-    # this rejected prompt as live. Release the slot a turn would normally own.
+    # No turn thread will start: release the slot a turn would normally own (the caller settles the claim).
     with session["history_lock"]:
-        session["running"] = False
-        session["last_active"] = time.time()
-        session.pop("_hosted_room_task", None)
-        _clear_inflight_turn(session)
         _release_active_session_slot(session)
     return error
+
+
+def _drain_after_stop(rid, sid, session) -> None:
+    """Run a prompt queued after the Stop that settled a turn before its body ran. The Stop may have ended the wait
+    for a deferred build that is still running (or, after a failed save, never started): the queued prompt waits for
+    it as the stopped one would have (admitted with no agent, it would be consumed as a missing-agent error), and a
+    wait that gives up ends it with the usual retryable timeout, its text kept for resume."""
+    unready_error = None
+    if (session.get("queued_prompt") and session.get("agent") is None
+            and (ready := session.get("agent_ready")) is not None):
+        _start_agent_build(sid, session)  # ty: ignore[unresolved-reference]  # server globals; once: a no-op if started
+        if not ready.wait(timeout=(cap := _agent_build_wait_cap())):  # ty: ignore[unresolved-reference]  # server globals
+            unready_error = _agent_init_timeout_message(cap)  # ty: ignore[unresolved-reference]  # server globals
+    with _sessions_lock:  # ty: ignore[unresolved-reference]  # server globals
+        if _sessions.get(sid) is not session:  # ty: ignore[unresolved-reference]  # server globals
+            return  # closed or replaced while it waited
+    _drain_queued_prompt(rid, sid, session, unready_error=unready_error)  # ty: ignore[unresolved-reference]  # server globals
+
+
+def _settle_failed_submit(rid, sid, session, claim, error: str, *, on_turn_thread: bool = False) -> None:
+    """Settle a submit whose turn failed before its body ran; a claim the user already stopped settles as cancelled
+    (``_settle_unstarted_turn``) and a prompt queued after that Stop still runs. Only the turn thread may wait for
+    the build: from the RPC thread a drain that must wait runs on its own thread."""
+    if not _settle_unstarted_turn(sid, session, claim, error=error) or claim is None or claim.reason is None:  # ty: ignore[unresolved-reference]  # server globals
+        return
+    if on_turn_thread or session.get("agent") is not None or session.get("agent_ready") is None:
+        _drain_after_stop(rid, sid, session)
+        return
+    from agent.memory_provider import spawn_context_thread  # bodies run on server.py's globals
+    drain = spawn_context_thread(_drain_after_stop, args=(rid, sid, session), name=f"prompt-drain-{sid}")
+    try:
+        drain.start()
+    except RuntimeError:
+        # Still queued, never consumed: the next turn this session settles drains it.
+        logger.warning("could not start the post-Stop drain for %s", sid, exc_info=True)  # ty: ignore[unresolved-reference]  # server globals
+
+
+def _run_submit_turn_thread(rid, sid, session, *args) -> None:
+    """prompt.submit's turn thread. Stop never frees a held claim, so a thread that dies before a turn worker
+    took its claim over (``_run_thread`` is still this thread) releases it here instead of wedging ``running``."""
+    claim = session.get("_turn_claim")
+    try:
+        _run_after_agent_ready(rid, sid, session, *args)
+    except BaseException as exc:
+        if session.get("_run_thread") is threading.current_thread():  # ty: ignore[unresolved-reference]  # server globals
+            _settle_failed_submit(rid, sid, session, claim, str(exc) or type(exc).__name__, on_turn_thread=True)
+        raise
+
+
+def _start_submit_turn_thread(rid, sid, session, run_thread) -> None:
+    """Publish and start prompt.submit's turn thread. The handle lets session.interrupt tell a live turn from a
+    stuck ``running`` flag; a thread that never starts settles its submit's claim here (no one else will)."""
+    claim, previous_thread = session.get("_turn_claim"), session.get("_run_thread")
+    session["_run_thread"] = run_thread
+    try:
+        run_thread.start()
+    except BaseException as exc:
+        if session.get("_run_thread") is run_thread:
+            session["_run_thread"] = previous_thread
+        _settle_failed_submit(rid, sid, session, claim, str(exc) or type(exc).__name__)
+        raise
 
 
 def _run_after_agent_ready(
@@ -698,31 +757,40 @@ def _run_after_agent_ready(
     # The wait delivers the prompt when the still-running build completes, honors a cancel promptly, notices
     # the user once past the slow threshold, and only errors when the build itself fails or the bounded cap
     # expires. See #63078.
+    claim = session.get("_turn_claim")  # this submit's: it holds ``running`` until it settles
+    if claim is not None:
+        # The receipt is this thread's from here on; a synchronous submit failure answers the room by its RPC error.
+        claim.terminal_callback = hosted_terminal_callback
     err = _wait_agent_for_prompt(session, rid, sid)
-    if err:
+    with session["history_lock"]:
+        # Stop first: a build that failed after the Stop does not turn the cancelled turn into a failed one.
+        cancelled = bool(session.get("_turn_cancel_requested")) or (claim is not None and claim.reason is not None)
+        abandoned = cancelled or not session.get("running")
+    if err and not cancelled:
         # Terminal frame + retained snapshot (not a bare "error" event): the snapshot is
         # the only way resume shows this to a disconnected client.
+        message = (err.get("error") or {}).get("message", "agent initialization failed")
         _emit_terminal_turn_error(
-            sid, session, (err.get("error") or {}).get("message", "agent initialization failed"),
+            sid, session, message,
             error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True})
-        with session["history_lock"]:
-            session["running"] = False
-            session["last_active"] = time.time()
+        settled = _settle_unstarted_turn(sid, session, claim, error=message)  # ty: ignore[unresolved-reference]  # server globals
         _emit("session.info", sid, _session_info(session.get("agent"), session))
+        if settled and claim is not None and claim.reason is not None:  # a Stop while this failure settled
+            _drain_after_stop(rid, sid, session)
         return
-    with session["history_lock"]:
-        if session.get("_turn_cancel_requested") or not session.get("running"):
-            session["running"] = False
-            _clear_inflight_turn(session)
-            # Without this emit the turn vanishes silently after {"status": "streaming"}.
-            _emit("error", sid, {"message": (
-                "Turn cancelled before the agent was ready"
-                if session.get("_turn_cancel_requested")
-                else "Session no longer running before the agent was ready")})
-            return
+    if abandoned:
+        # Without this emit the turn vanishes silently after {"status": "streaming"}.
+        _emit("error", sid, {"message": (
+            "Turn cancelled before the agent was ready" if cancelled
+            else "Session no longer running before the agent was ready")})
+        if _settle_unstarted_turn(sid, session, claim) and cancelled:  # ty: ignore[unresolved-reference]  # server globals
+            _drain_after_stop(rid, sid, session)
+        return
     _run_prompt_submit(
         rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
-        image_paths=hosted_images, terminal_callback=hosted_terminal_callback, turn_author=turn_author)
+        image_paths=hosted_images, terminal_callback=hosted_terminal_callback, turn_author=turn_author,
+        user_prompt=True,
+        goal_reply=None if display_kind or turn_author or hosted_terminal_callback else text)
 
 
 _TRUNCATION_PARAMS = (
@@ -763,7 +831,7 @@ def _submit_to_ledger_owner(rid, sid, session, text, params, refusal) -> dict:
             why = "an image cannot join its queue, so it was removed from this message"
     else:
         try:
-            receipt = owner_forward.forward_prompt(sid, session, text)
+            receipt = owner_forward.forward_prompt(sid, session, text, goal_resume=params.get("goal_resume"))
         except owner_forward.OwnerNotRunning:
             return not_owned  # no gateway runs the ledger's work: it will not end on its own
         except owner_forward.OwnerUnconfirmed:
@@ -800,7 +868,8 @@ def _unstage_refused_images(session) -> int:
 
 
 def _lock_in_submit_turn(
-    rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind):
+    rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind, *,
+    take_attachments: bool = True):
     """Under ``history_lock``: refuse watch-child races / malformed truncation / lost ownership, apply
     the cut, mark the turn running + in flight.  Returns ``(err, survivor_fields)``; ``err`` is the
     ownership refusal itself (a str) when an idle-released lease cannot be re-claimed."""
@@ -831,7 +900,9 @@ def _lock_in_submit_turn(
             if err is not None:
                 return err, {}
         session["running"] = True
-        session.pop("_notif_turn_claim", None)  # a stale dispatcher claim never releases this turn
+        # This turn's claim: the user's Stop cancels it. It takes the staged attachments now, so one staged
+        # from here on (after a Stop too) is the next prompt's.
+        session["_turn_claim"] = TurnClaim(session, take_attachments=take_attachments)  # ty: ignore[unresolved-reference]  # server globals
         session["_turn_cancel_requested"] = False
         session["last_active"] = time.time()
         if hosted_task is not None:
@@ -845,11 +916,18 @@ def _claim_submit_turn(
     internal_hosted_submit):
     """``_lock_in_submit_turn``, with an ownership refusal answered like the precheck's (outside history_lock:
     the ledger-owner forward and image unstaging take it)."""
+    original = text
+    if token := params.get("goal_resume"):
+        media = bool(session.get("attached_images") or session.get("attached_media"))
+        text = _resolved_resume_text(session, text, token, media=media)  # ty: ignore[unresolved-reference]  # server globals
+        if text is None:
+            return _ok(rid, {"status": "cancelled"}), {}, None  # ty: ignore[unresolved-reference]  # server globals
     err, fields = _lock_in_submit_turn(
-        rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind)
+        rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
+        take_attachments=not internal_hosted_submit)
     if isinstance(err, str):  # the idle reaper released the lease after the precheck; nothing was written
-        return _slot_refusal(rid, sid, session, text, params, err, internal_hosted_submit), {}
-    return err, fields
+        return _slot_refusal(rid, sid, session, original, params, err, internal_hosted_submit), {}, None
+    return err, fields, text
 
 
 # Per-turn client surfaces that carry a model-bound note (session_notifications._hud_surface_note);
@@ -867,11 +945,13 @@ def _(rid, params: dict) -> dict:
     # whitelisted to "hidden" — this RPC must not mint kinds.
     display_kind = "hidden" if params.get("display_kind") == "hidden" else None
     title_preview = params.get("title_preview")
-    display_metadata = (
-        {"title_preview": title_preview[:1000]}
-        if isinstance(title_preview, str) and title_preview.strip()
-        else None
-    )
+    from agent.reply_quote import REPLY_METADATA_KEY, normalize_reply_to
+    reply_to = normalize_reply_to(params.get("reply_to"))
+    display_metadata = {
+        **({"title_preview": title_preview[:1000]}
+           if isinstance(title_preview, str) and title_preview.strip() else {}),
+        **({REPLY_METADATA_KEY: reply_to} if reply_to else {}),
+    } or None
     if (stopped := _typed_stop_phrase_response(rid, text, sid)) is not None:
         return stopped
     if params.get("interrupted"):
@@ -904,12 +984,12 @@ def _(rid, params: dict) -> dict:
         return _slot_refusal(rid, sid, session, text, params, limit_message, internal_hosted_submit)
     # Rewritten every submit: a session alternates app window / HUD / live voice; a stale value misinforms.
     session["client_surface"] = params.get("surface") if params.get("surface") in _CLIENT_SURFACES else ""
-    # Live-voice delegations carry the recent spoken transcript for the MODEL INPUT only (the persisted
-    # user row stays the words the user said); anything else clears it.
-    voice_context = params.get("voice_context")
-    session["voice_live_context"] = (
-        voice_context[-6000:] if session["client_surface"] == "voice-live" and isinstance(voice_context, str) else "")
+    # A live-voice delegation's spoken transcript rides THIS turn's envelope (session_notifications).
+    from tui_gateway.session_notifications import bind_voice_live_turn  # bodies run on server.py's globals
+    display_metadata = bind_voice_live_turn(session, params.get("voice_context"), display_metadata)
     session["voice_turn"] = params.get("voice_turn") is True
+    from tui_gateway.session_notifications import from_hud  # bodies run on server.py's globals
+    hud_turn = from_hud(session["client_surface"], params)
     # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
     from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
     session["voice_aside"] = voice_aside_mode(params.get("voice_aside"))
@@ -952,18 +1032,21 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 4009, "session busy")
         busy_response = _handle_busy_submit(
             rid, sid, session, text, busy_transport, queued=bool(params.get("queued")), turn_author=turn_author,
-            display_kind=display_kind)
+            display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"),
+            hud_turn=hud_turn)
         if busy_response is not None:
             return busy_response
     raw_rebind_ids = params.get("rebind_survivor_row_ids")
     requested_rebind_ids = (
         {r for r in raw_rebind_ids if isinstance(r, int) and not isinstance(r, bool)}
         if isinstance(raw_rebind_ids, list) else None)
-    err, survivor_fields = _claim_submit_turn(
+    err, survivor_fields, text = _claim_submit_turn(
         rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
         internal_hosted_submit)
     if err is not None:
         return err
+    claim = session["_turn_claim"]  # its hosted receipt is assigned once a turn thread owns it (_run_after_agent_ready)
+    session["hud_turn"] = hud_turn  # only now: a queued or refused prompt never marks another's turn
     if turn_isolation:
         if turn_author:
             logger.debug("isolated compute turns carry no author yet; the turn from %s runs unattributed",
@@ -982,8 +1065,11 @@ def _(rid, params: dict) -> dict:
             logger.debug("finalized-session reopen before isolated dispatch failed for %s",
                          sid, exc_info=True)
         isolated_response = _submit_prompt_to_compute_host(
-            rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata)
+            rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
+            image_paths=[*(claim.images or ()), *(claim.media or ())],  # what this claim took; inline keeps them on failure
+            **({"goal_reply": ""} if turn_author or internal_hosted_submit else {}))
         if not isolated_response.get("error"):
+            claim.take_attachments()  # carried by the frame, or dropped with the claim a Stop cancelled before it
             # The truncation already happened inline above (memory + DB).
             isolated_response["result"].update(survivor_fields)
             return isolated_response
@@ -998,7 +1084,9 @@ def _(rid, params: dict) -> dict:
         logger.warning(
             "compute-host dispatch failed for session %s; falling back inline: %s", sid,
             isolated_response["error"].get("message", "unknown error"))
-    if (err := _persist_session_row_for_submit(rid, session, text, display_kind)) is not None:
+    if (err := _persist_session_row_for_submit(rid, session, text, display_kind, display_metadata)) is not None:
+        # No turn thread will start, so neither resume nor the busy queue may see this rejected prompt as live.
+        _settle_failed_submit(rid, sid, session, claim, err["error"]["message"])
         return err
     # Capture before starting the worker: it consumes the staging dict and may finish before the RPC returns.
     staged_user = session.get("_submit_user_row") or {}
@@ -1008,13 +1096,11 @@ def _(rid, params: dict) -> dict:
     if not _restart_completed_failed_agent_build(sid, session, session.get("agent_ready")):
         _start_agent_build(sid, session)
     run_thread = threading.Thread(
-        target=lambda: _run_after_agent_ready(
+        target=lambda: _run_submit_turn_thread(
             rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author,
             hosted_images),
         daemon=True, name=f"prompt-submit-{sid}")
-    # Handle lets session.interrupt tell a live turn from a stuck `running` flag.
-    session["_run_thread"] = run_thread
-    run_thread.start()
+    _start_submit_turn_thread(rid, sid, session, run_thread)
     return _ok(rid, {"status": "streaming", **survivor_fields})
 
 
@@ -1229,7 +1315,8 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {
             "attached": True, "filename": display_name, "pages_attached": len(attached_pages),
             "pages": attached_pages, "count": len(session["attached_images"]),
-            "text": f"[User attached PDF: {display_name} ({len(attached_pages)} page(s))]"})
+            "text": f"[User attached PDF: {display_name} "
+                    f"({_pdf_pages_note(session, pdf_path, display_name, attached_pages)})]"})
 
 
 @method("file.attach")
@@ -1307,21 +1394,26 @@ def _(rid, params: dict) -> dict:
     session, text, parent, task_id, err = _side_agent_args(rid, params, "bg")
     if err:
         return err
+    files, err = _side_agent_files(rid, session, params)
+    if err:
+        return err
 
     def body():
         from run_agent import AIAgent
+        from tui_gateway.side_attachments import side_run_message
         kwargs = _background_agent_kwargs(session["agent"], task_id)
         with _side_agent_session_db(kwargs.get("session_db")) as session_db, _persistence_for(session_db) as persistence:
             agent = AIAgent(**{**kwargs, "session_db": session_db, "persistence": persistence})
             try:
-                result = agent.run_conversation(user_message=text, task_id=task_id)
+                result = agent.run_conversation(
+                    user_message=side_run_message(agent, text, files), task_id=task_id)
             finally:
                 # AIAgent.close() is the owner boundary (memory shutdown, tool
                 # subprocesses, httpx clients); an unclosed side agent leaks
                 # all of them for the gateway's life (#50197).
                 with contextlib.suppress(Exception):
                     agent.close()
-        return _final_response_text(result)
+        return _background_answer(result)
 
     return _spawn_side_agent(rid, session, task_id, parent, "background.complete", body)
 
@@ -1333,6 +1425,9 @@ def _(rid, params: dict) -> dict:
     session, text, parent, task_id, err = _side_agent_args(rid, params, "btw")
     if err:
         return err
+    files, err = _side_agent_files(rid, session, params)
+    if err:
+        return err
     agent = session.get("agent")
     snapshot = list(getattr(agent, "_session_messages", None) or session.get("history") or [])
     main_runtime = {
@@ -1341,8 +1436,9 @@ def _(rid, params: dict) -> dict:
 
     def body():
         from agent.side_question import answer_side_question
+        extra = {"attachments": files} if files else {}
         return answer_side_question(
-            text, snapshot, parent_agent=agent, main_runtime=main_runtime) or ""
+            text, snapshot, parent_agent=agent, main_runtime=main_runtime, **extra) or ""
 
     return _spawn_side_agent(
         rid, session, task_id, parent, "btw.complete", body, extra={"question": text})
@@ -1442,7 +1538,7 @@ def _(rid, params: dict) -> dict:
     # on `_wait_agent` (up to 30 s) while a cold agent build is still in flight (#164776).
     if (session.get("agent") is None and session.get("agent_ready") is not None
             and not session.get("_compute_host_active")):
-        return _ok(rid, {"approvals": []})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        return _ok(rid, {"approvals": []})
     return _approval_reply(
         rid, "approvals", lambda a: a.list_gateway_approvals(session["session_key"]))
 
@@ -1468,11 +1564,25 @@ def _(rid, params: dict) -> dict:
         session = _approval_respond_session_fallback(params)
         if session is None:
             return err
-    return _approval_reply(
-        rid, "resolved",
-        lambda a: a.resolve_gateway_approval(
+    def settle(gate) -> int:  # a malformed or out-of-range job selection settles nothing (5004)
+        return gate.resolve_gateway_approval(  # it checks the selection against the card it settles
             session["session_key"], params.get("choice", "deny"),
-            resolve_all=params.get("all", False), request_id=params.get("request_id")))
+            resolve_all=params.get("all", False), request_id=params.get("request_id"),
+            **_approval_contract.approval_answer(params))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    return _approval_reply(rid, "resolved", settle)
+
+
+@method("approval.save_rule")
+def _(rid, params: dict) -> dict:
+    """Turn an expired approval's proposed rule into this profile's saved rule for next time. The
+    expired action stays refused: this writes the rule and nothing else."""
+    session, err = _sess(params, rid)
+    if err:
+        return err
+    if not isinstance(request_id := params.get("request_id"), str) or not request_id:
+        return _err(rid, 4006, "request_id required")
+    from approval.expired_rules import save_rule
+    return _ok(rid, save_rule(session["session_key"], request_id))
 
 
 # ── attachments ─────────────────────────────────────────────────────────────
@@ -1520,6 +1630,36 @@ def _pdf_attach_source(rid, params, td_path, raw_path, raw_b64):
     return pdf, pdf.name, None
 
 
+def _pdf_pages_note(session, pdf_path, display_name, attached_pages) -> str:
+    """``3 page(s)``, or which pages of how many when some were left out, plus where the agent can
+    read the rest."""
+    import importlib
+    import re
+    import subprocess
+    from hermes_cli._subprocess_compat import windows_hide_flags
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+    srv: Any = importlib.import_module("tui_gateway.server")  # attachment helpers are published there
+    count = f"{len(attached_pages)} page(s)"
+    try:
+        info = subprocess.run(
+            ["pdfinfo", str(pdf_path)], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+            encoding="utf-8", errors="replace", creationflags=windows_hide_flags(), check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return count  # poppler without pdfinfo: the total is unknown
+    total = re.search(r"^Pages:\s+(\d+)", info, re.MULTILINE)
+    if total is None or int(total[1]) <= len(attached_pages):
+        return count
+    note = f"pages {attached_pages[0]['page']}-{attached_pages[-1]['page']} of {total[1]} attached as images"
+    root = srv._session_home_dir(session, "attachments")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        stored = srv.stage_image_bytes(root, pdf_path.read_bytes(), ".pdf", prefix="pdf")
+    except OSError:
+        return note
+    visible = to_agent_visible_cache_path(str(stored), host_spill=True)
+    return f"{note}; read_file the full PDF at {visible}" if visible else note
+
+
 def _pdf_page_range(rid, params):
     """Validate first/last page against the per-call cap: ``(first, last, err)``."""
     try:
@@ -1543,6 +1683,14 @@ def _pdf_page_range(rid, params):
 
 def _final_response_text(result) -> str:
     return (result.get("final_response", str(result)) if isinstance(result, dict) else str(result))
+
+
+def _background_answer(result) -> dict:
+    """``background.complete``'s fields for a finished ``/bg`` run, shared with the gateway's transport.
+    ``silent`` marks an answer the task tagged as not for the chat; its own session keeps the text."""
+    from gateway.response_filters import is_silent_task_result
+    text = str(_final_response_text(result) or "")
+    return {"text": text, **({"silent": True} if is_silent_task_result(result, text) else {})}
 
 
 def _preview_restart_prompt(url: str, cwd: str, context: str, has_history: bool) -> str:
@@ -1589,8 +1737,9 @@ def _spawn_side_agent(
         # the task_id and tear down the very server the restart just started.
         try:
             with _session_profile_runtime_scope(session):
-                text = body()
-            _emit(event, parent, {"task_id": task_id, **extra, "text": text})
+                answer = body()
+            fields = answer if isinstance(answer, dict) else {"text": answer}
+            _emit(event, parent, {"task_id": task_id, **extra, **fields})
         except Exception as e:
             _emit(event, parent, {"task_id": task_id, **extra, "text": f"error: {e}"})
         finally:
@@ -1612,6 +1761,27 @@ def _side_agent_args(rid, params, prefix):
     if not text:
         return None, None, None, None, _err(rid, 4012, "text required")
     return session, text, parent, f"{prefix}_{uuid.uuid4().hex[:6]}", None
+
+
+def _side_agent_files(rid, session, params):
+    """``(paths, err)`` for a side verb's explicit ``attachments: [{path, mime}]``
+    (``tui_gateway/side_attachments.py``). A named file must be one this session admitted through
+    ``image.attach`` / ``media.attach``. The side agent claims exactly the queue entries it names —
+    so they do not ride the next main turn as well — and never touches the rest of the queue."""
+    from tui_gateway.side_attachments import check_session_files, parse_side_attachments
+    try:
+        items = parse_side_attachments(params.get("attachments"))
+        if not items:
+            return [], None
+        queued = [*(session.get("attached_images") or ()), *(session.get("attached_media") or ())]
+        files = check_session_files(items, queued)
+    except ValueError as exc:
+        return None, _err(rid, 4016, str(exc))  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    named = {raw for raw, _mime in items}
+    for key in ("attached_images", "attached_media"):
+        if session.get(key):
+            session[key] = [path for path in session[key] if path not in named]
+    return files, None
 
 
 _PREVIEW_RESTART_RULES = (

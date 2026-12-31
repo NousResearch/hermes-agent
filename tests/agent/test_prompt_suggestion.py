@@ -115,6 +115,61 @@ def test_a_provider_that_reports_no_cache_gets_no_request(provider):
     assert take_capture(parent) is None, "the prediction would replay the whole transcript uncached"
 
 
+@pytest.mark.parametrize("base_url", [
+    "http://127.0.0.1:18434/v1", "http://192.168.1.20:8000/v1", "http://ollama:11434/v1",
+])
+def test_a_model_on_a_local_server_gets_no_request(provider, base_url):
+    """A local server answers a conversation from one slot or queue. The prediction would hold it
+    for up to its timeout, and a message sent meanwhile is read again from the start."""
+    parent = _local_parent()
+    parent.base_url = base_url
+    _run_parent_turn(parent, provider)
+    assert take_capture(parent) is None
+
+
+def test_a_provider_that_declares_its_cache_keeps_the_request_on_a_local_address(provider, monkeypatch):
+    """An external process is addressed locally while the cache behind it is the hosted API's."""
+    monkeypatch.setattr(prompt_suggestion, "declared_cache_spec", lambda provider, base_url="": "anthropic_spec")
+    parent = _local_parent()
+    parent.base_url = "http://127.0.0.1:18434/v1"
+    _run_parent_turn(parent, provider)
+    assert take_capture(parent) is not None
+
+
+@pytest.mark.parametrize("declared, args_override, expected", [
+    ({}, "", None),
+    ({"process_runs_own_tools": True}, "", None),
+    ({"process_runs_own_tools": False}, "", "now write the tests"),
+    ({"process_runs_own_tools": False}, "--tools Bash", None),
+])
+def test_an_external_process_predicts_only_when_it_runs_no_tools_of_its_own(
+        provider, monkeypatch, declared, args_override, expected):
+    import providers
+    from providers.base import ProviderProfile
+
+    class _ProcessProfile(ProviderProfile):
+        def create_client(self, **_kwargs):
+            return provider.client
+
+    profile = _ProcessProfile(name="test-process", auth_type="external_process", base_url="process://test-process",
+                              process_command="test-process", process_args_env_var="TEST_PROCESS_ARGS",
+                              supports_streaming=False)
+    monkeypatch.setenv("TEST_PROCESS_ARGS", args_override)
+    profile.prompt_cache_spec = "anthropic_spec"
+    for name, value in declared.items():  # as an out-of-tree plugin declares it: after construction
+        setattr(profile, name, value)
+    monkeypatch.setitem(providers._REGISTRY, "test-process", profile)
+    parent = _local_parent(provider="test-process", base_url="process://test-process")
+    _run_parent_turn(parent, provider)
+    capture = take_capture(parent)
+    assert capture is not None
+    sent = len(provider.requests)
+    provider.replies.append(_response("now write the tests", usage=_usage()))
+
+    assert predict(capture) == expected
+    assert len(provider.requests) - sent == (0 if expected is None else 1)
+
+
 def test_a_later_turn_voids_the_earlier_capture(provider):
     parent = _local_parent()
     _run_parent_turn(parent, provider)

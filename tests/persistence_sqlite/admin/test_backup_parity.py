@@ -1,7 +1,5 @@
-"""``BackupAdmin`` against the legacy backup, restore and downgrade-guard functions: each case builds two identical
-files (or hands the same file twice), runs the legacy function on one and the admin method on the other, and
-compares the results and the files they leave. The restore, row-count and downgrade-guard functions are main's, from
-``_main_reference``."""
+"""``BackupAdmin`` on real files. Backup, pre-flight and file verification are compared with their second live
+implementation in ``hermes_cli`` (``backup_sqlite`` / ``backup_integrity``, which must load without the backend)."""
 
 from __future__ import annotations
 
@@ -21,15 +19,12 @@ import pytest
 
 from hermes_cli.backup import verify_sqlite_integrity
 from hermes_cli.backup_sqlite import _safe_copy_db, preflight_state_db
-from persistence import PermanentStoreError, ProfileScope
+from persistence import PermanentStoreError, PersistenceError, ProfileScope
 from persistence.sqlite import SQLiteBackend
 from persistence.sqlite.admin import SQLiteStoreAdmin
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.hermes_cli.test_session_recovery import _corrupt_middle_table_leaf, _make_page_spanning_source
 from tests.waiting import wait_until
-from tests.persistence_sqlite.admin._main_reference import (
-    _count_session_rows, _has_ledger_rows, _pre_runtime_snapshot, _safe_restore_db,
-)
 
 _DUMPED = ("sessions", "messages", "runtime_epoch")
 
@@ -141,7 +136,6 @@ def test_preflight_backup_publishes_and_prunes_the_same(tmp_path):
     assert Path(admin["path"]).parent == homes[1] and Path(legacy["path"]).parent == homes[0]
     assert [name in left[1] for name in old] == [name in left[0] for name in old] == [False, False, True]
     assert _dump(Path(admin["path"])) == _dump(Path(legacy["path"])) == _dump(seed)
-
 
 
 def test_preflight_backup_reclaims_abandoned_staging_the_same(tmp_path):
@@ -467,18 +461,12 @@ def test_verify_file_matches(tmp_path, build, valid):
 # restore_from
 
 
-def _restore_pair(tmp_path, *, destination_epochs: int, snapshot_epochs: int):
-    """Two identical (destination, snapshot) pairs: the destination holds more sessions than the snapshot."""
-    snapshot_seed = _store_seed(tmp_path / "snapshot-seed" / "state.db", sessions=1, epochs=snapshot_epochs)
-    destination_seed = _store_seed(tmp_path / "destination-seed" / "state.db", sessions=3,
-                                   epochs=destination_epochs)
-    pairs = []
-    for side in ("legacy", "admin"):
-        destination, snapshot = tmp_path / side / "state.db", tmp_path / f"{side}-snapshots" / "state.db"
-        _clone(destination_seed, destination)
-        _clone(snapshot_seed, snapshot)
-        pairs.append((destination, snapshot))
-    return pairs
+def _restore_pair(tmp_path, *, destination_epochs: int, snapshot_epochs: int) -> tuple[Path, Path]:
+    """``(destination, snapshot)``: the destination holds more sessions than the snapshot."""
+    snapshot, destination = tmp_path / "snapshots" / "state.db", tmp_path / "home" / "state.db"
+    _clone(_store_seed(tmp_path / "snapshot-seed" / "state.db", sessions=1, epochs=snapshot_epochs), snapshot)
+    _clone(_store_seed(tmp_path / "destination-seed" / "state.db", sessions=3, epochs=destination_epochs), destination)
+    return destination, snapshot
 
 
 def _messages(caplog) -> list[str]:
@@ -486,86 +474,60 @@ def _messages(caplog) -> list[str]:
 
 
 def test_restore_from_restores_the_snapshot_pages(tmp_path):
-    (legacy_dst, legacy_snap), (admin_dst, admin_snap) = _restore_pair(tmp_path, destination_epochs=0,
-                                                                         snapshot_epochs=0)
-    before = _dump(admin_dst)
-    assert _safe_restore_db(legacy_snap, legacy_dst) is True
-    assert SQLiteStoreAdmin(admin_dst, read_only=False).restore_from(admin_snap) is True
-    assert _dump(admin_dst) == _dump(legacy_dst) == _dump(admin_snap) != before
-    assert (admin_dst.stat().st_mode & 0o777) == (legacy_dst.stat().st_mode & 0o777)
+    destination, snapshot = _restore_pair(tmp_path, destination_epochs=0, snapshot_epochs=0)
+    before = _dump(destination)
+    assert SQLiteStoreAdmin(destination, read_only=False).restore_from(snapshot) is True
+    assert _dump(destination) == _dump(snapshot) != before
 
 
 def test_restore_from_stages_the_destination_epoch_floor_into_a_copy(tmp_path):
-    (legacy_dst, legacy_snap), (admin_dst, admin_snap) = _restore_pair(tmp_path, destination_epochs=3,
-                                                                         snapshot_epochs=1)
-    snapshot_before = _digest(admin_snap)
-    assert _safe_restore_db(legacy_snap, legacy_dst) is True
-    assert SQLiteStoreAdmin(admin_dst, read_only=False).restore_from(admin_snap) is True
-    assert _dump(admin_dst) == _dump(legacy_dst)
-    assert _dump(admin_dst)["runtime_epoch"] == [(1, 3, "offline-restore")]
-    assert _dump(admin_dst)["sessions"] == _dump(admin_snap)["sessions"]
-    assert _digest(admin_snap) == snapshot_before
-    assert _dump(admin_snap)["runtime_epoch"] == [(1, 1, "owner")]
-    assert sorted(p.name for p in admin_dst.parent.iterdir()) == sorted(p.name for p in legacy_dst.parent.iterdir())
-    assert not list(admin_dst.parent.glob(".restore-epoch-*"))
+    destination, snapshot = _restore_pair(tmp_path, destination_epochs=3, snapshot_epochs=1)
+    snapshot_before = _digest(snapshot)
+    assert SQLiteStoreAdmin(destination, read_only=False).restore_from(snapshot) is True
+    assert _dump(destination)["runtime_epoch"] == [(1, 3, "offline-restore")]
+    assert _dump(destination)["sessions"] == _dump(snapshot)["sessions"]
+    assert _digest(snapshot) == snapshot_before
+    assert _dump(snapshot)["runtime_epoch"] == [(1, 1, "owner")]
+    assert not list(destination.parent.glob(".restore-epoch-*"))
 
 
 def test_restore_from_keeps_a_higher_snapshot_epoch(tmp_path):
-    (legacy_dst, legacy_snap), (admin_dst, admin_snap) = _restore_pair(tmp_path, destination_epochs=1,
-                                                                         snapshot_epochs=2)
-    assert _safe_restore_db(legacy_snap, legacy_dst) is True
-    assert SQLiteStoreAdmin(admin_dst, read_only=False).restore_from(admin_snap) is True
-    assert _dump(admin_dst) == _dump(legacy_dst) == _dump(admin_snap)
-    assert _dump(admin_dst)["runtime_epoch"] == [(1, 2, "owner")]
+    destination, snapshot = _restore_pair(tmp_path, destination_epochs=1, snapshot_epochs=2)
+    assert SQLiteStoreAdmin(destination, read_only=False).restore_from(snapshot) is True
+    assert _dump(destination) == _dump(snapshot)
+    assert _dump(destination)["runtime_epoch"] == [(1, 2, "owner")]
 
 
 def test_restore_from_refuses_an_unreadable_destination_epoch(tmp_path, caplog):
-    caplog.set_level(logging.DEBUG)
     snapshot = _store_seed(tmp_path / "snapshots" / "state.db")
-    results, logs = {}, {}
-    for side in ("legacy", "admin"):
-        destination = tmp_path / side / "state.db"
-        destination.parent.mkdir()
-        destination.write_bytes(b"not a database " * 300)
-        caplog.clear()
-        if side == "legacy":
-            results[side] = _safe_restore_db(snapshot, destination)
-        else:
-            results[side] = SQLiteStoreAdmin(destination, read_only=False).restore_from(snapshot)
-        logs[side] = [m.replace(str(destination), "<dst>") for m in _messages(caplog)]
-        assert destination.read_bytes() == b"not a database " * 300
-    assert results == {"legacy": False, "admin": False}
-    assert logs["admin"] == logs["legacy"]
-    assert logs["admin"] == [
-        "Cannot read the canonical runtime epoch at <dst>; refusing in-place restore. Use `hermes sessions recover "
-        "--source <snapshot> --output <separate-path>` to salvage transcripts into a separate output."
-    ]
+    destination = tmp_path / "home" / "state.db"
+    destination.parent.mkdir()
+    destination.write_bytes(b"not a database " * 300)
+    caplog.clear()
+    assert SQLiteStoreAdmin(destination, read_only=False).restore_from(snapshot) is False
+    assert destination.read_bytes() == b"not a database " * 300
+    [message] = _messages(caplog)
+    assert str(destination) in message and "hermes sessions recover" in message
 
 
 def test_restore_from_refuses_a_zeroed_snapshot(tmp_path, caplog):
-    caplog.set_level(logging.DEBUG)
-    (legacy_dst, _), (admin_dst, _) = _restore_pair(tmp_path, destination_epochs=0, snapshot_epochs=0)
+    destination, _ = _restore_pair(tmp_path, destination_epochs=0, snapshot_epochs=0)
     snapshot = _zeroed(tmp_path / "zeroed" / "state.db")
-    before = _digest(admin_dst)
+    before = _digest(destination)
     caplog.clear()
-    assert _safe_restore_db(snapshot, legacy_dst) is False
-    legacy_logs = _messages(caplog)
-    caplog.clear()
-    assert SQLiteStoreAdmin(admin_dst, read_only=False).restore_from(snapshot) is False
-    assert _messages(caplog) == legacy_logs and legacy_logs
-    assert _digest(admin_dst) == before
+    assert SQLiteStoreAdmin(destination, read_only=False).restore_from(snapshot) is False
+    assert _messages(caplog)
+    assert _digest(destination) == before
 
 
 def test_restore_from_refuses_while_maintenance_is_reserved(tmp_path, caplog):
     from gateway.runtime_ownership import exclusive_maintenance
 
-    caplog.set_level(logging.DEBUG)
-    (legacy_dst, legacy_snap), (admin_dst, admin_snap) = _restore_pair(tmp_path, destination_epochs=0,
-                                                                         snapshot_epochs=0)
+    destination, snapshot = _restore_pair(tmp_path, destination_epochs=0, snapshot_epochs=0)
     held, release, done = threading.Event(), threading.Event(), threading.Event()
 
     def hold() -> None:
-        with exclusive_maintenance([legacy_dst.parent, admin_dst.parent]):
+        with exclusive_maintenance([destination.parent]):
             held.set()
             release.wait(10)
         done.set()
@@ -574,15 +536,11 @@ def test_restore_from_refuses_while_maintenance_is_reserved(tmp_path, caplog):
     worker.start()
     try:
         assert held.wait(10)
-        before = _digest(admin_dst)
+        before = _digest(destination)
         caplog.clear()
-        assert _safe_restore_db(legacy_snap, legacy_dst) is False
-        legacy_logs = [m.replace(str(legacy_dst.parent), "<home>") for m in _messages(caplog)]
-        caplog.clear()
-        assert SQLiteStoreAdmin(admin_dst, read_only=False).restore_from(admin_snap) is False
-        assert [m.replace(str(admin_dst.parent), "<home>") for m in _messages(caplog)] == legacy_logs
-        assert legacy_logs
-        assert _digest(admin_dst) == before
+        assert SQLiteStoreAdmin(destination, read_only=False).restore_from(snapshot) is False
+        assert _messages(caplog)
+        assert _digest(destination) == before
     finally:
         release.set()
         worker.join(10)
@@ -590,11 +548,11 @@ def test_restore_from_refuses_while_maintenance_is_reserved(tmp_path, caplog):
 
 
 def test_restore_from_on_a_read_only_handle_refuses(tmp_path):
-    (_, _), (admin_dst, admin_snap) = _restore_pair(tmp_path, destination_epochs=0, snapshot_epochs=0)
-    before = _digest(admin_dst)
+    destination, snapshot = _restore_pair(tmp_path, destination_epochs=0, snapshot_epochs=0)
+    before = _digest(destination)
     with pytest.raises(PermanentStoreError):
-        SQLiteStoreAdmin(admin_dst).restore_from(admin_snap)
-    assert _digest(admin_dst) == before
+        SQLiteStoreAdmin(destination).restore_from(snapshot)
+    assert _digest(destination) == before
 
 
 # session_row_counts
@@ -615,7 +573,7 @@ def _plain(path: Path) -> Path:
 ], ids=["seeded", "missing", "not-a-session-store", "zeroed"])
 def test_session_row_counts_match(tmp_path, build, expected):
     path = build(tmp_path / "state.db")
-    assert SQLiteStoreAdmin(path).session_row_counts() == _count_session_rows(path) == expected
+    assert SQLiteStoreAdmin(path).session_row_counts() == expected
 
 
 # has_runtime_ledger_rows
@@ -640,20 +598,10 @@ def _ledger(path: Path, table: str) -> Path:
 ], ids=["missing", "empty-ledgers", "no-ledger-tables", "zeroed", "admission-row", "execution-row"])
 def test_has_runtime_ledger_rows_matches(tmp_path, build, expected):
     path = build(tmp_path / "state.db")
-    assert SQLiteStoreAdmin.has_runtime_ledger_rows(path) is _has_ledger_rows(path) is expected
-
+    assert SQLiteStoreAdmin.has_runtime_ledger_rows(path) is expected
 
 
 # has_runtime_ledger_table
-
-
-def _snapshot(home: Path, name: str, build) -> Path:
-    from hermes_cli.backup import _quick_snapshot_root
-
-    path = _quick_snapshot_root(home) / name / "state.db"
-    path.parent.mkdir(parents=True)
-    build(path)
-    return path
 
 
 def _sessions_only(path: Path) -> Path:
@@ -662,21 +610,13 @@ def _sessions_only(path: Path) -> Path:
     return path
 
 
-def test_has_runtime_ledger_table_answers_the_downgrade_guard_snapshot_probe(tmp_path):
-    with_ledger, home = tmp_path / "with" / "home", tmp_path / "without" / "home"
-    current = _snapshot(with_ledger, "20260101", _store_seed)
-    assert _pre_runtime_snapshot(with_ledger) is None
-    assert SQLiteStoreAdmin.has_runtime_ledger_table(current) is True
-    old = _snapshot(home, "20260101", _sessions_only)
-    assert _pre_runtime_snapshot(home) == "20260101"
-    assert SQLiteStoreAdmin.has_runtime_ledger_table(old) is False
+def test_has_runtime_ledger_table_tells_a_pre_runtime_store_from_a_current_one(tmp_path):
+    assert SQLiteStoreAdmin.has_runtime_ledger_table(_store_seed(tmp_path / "new" / "state.db")) is True
+    assert SQLiteStoreAdmin.has_runtime_ledger_table(_sessions_only(tmp_path / "old.db")) is False
 
 
-def test_has_runtime_ledger_table_raises_on_a_file_the_guard_skips(tmp_path):
-    from persistence import PersistenceError
-
-    home = tmp_path / "home"
-    garbage = _snapshot(home, "20260101", lambda path: path.write_bytes(b"not a database" * 512))
-    assert _pre_runtime_snapshot(home) is None
+def test_has_runtime_ledger_table_raises_on_a_file_that_is_no_database(tmp_path):
+    garbage = tmp_path / "state.db"
+    garbage.write_bytes(b"not a database" * 512)
     with pytest.raises(PersistenceError, match="file is not a database"):
         SQLiteStoreAdmin.has_runtime_ledger_table(garbage)

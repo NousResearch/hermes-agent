@@ -9,8 +9,14 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $sidebarShowAllSessions } from '@/store/layout'
-import type { AgentProfileRoute } from '@/store/profile'
 import { fetchProjectSessions, projectProfile } from '@/store/projects'
+import {
+  $removedSessionIds,
+  captureSessionTombstoneGenerations,
+  removedFromProjectSnapshot,
+  type SessionTombstoneGenerationSnapshot
+} from '@/store/session-removal'
+import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
 
 import {
   SIDEBAR_LEAD_ICON_SIZE,
@@ -26,7 +32,7 @@ import {
 } from '../chrome'
 import { shellOwnsPress } from '../reorderable-list'
 
-import { ownedNewSessionHandlers } from './gateway-project-rows'
+import { type NewSessionOwner, ownedNewSessionHandlers } from './gateway-project-rows'
 import {
   expandedProjectSessions,
   latestProjectSessions,
@@ -36,7 +42,12 @@ import {
   useWorkspaceNodeOpen
 } from './model'
 import { ProjectContextMenu, ProjectMenu } from './project-menu'
-import { excludeProjectSessions, mergePagedProjectTreePage, type SidebarProjectTree } from './workspace-groups'
+import {
+  excludeProjectSessions,
+  mergePagedProjectTreePage,
+  type SessionOwnerKey,
+  type SidebarProjectTree
+} from './workspace-groups'
 import { WorkspaceAddButton, WorkspaceShowMoreRow } from './workspace-header'
 
 // A bare color dot (no icon) or an icon glyph — tinted by `color` when set, else
@@ -85,7 +96,7 @@ interface ProjectOverviewRowProps {
   project: SidebarProjectTree
   onEnter?: (id: string) => void
   /** `owner` is set for a project another gateway owns: the session starts there. */
-  onNewSession?: (path: null | string, owner?: AgentProfileRoute) => void
+  onNewSession?: (path: null | string, owner?: NewSessionOwner) => void
   /** Drag the project's "+" onto a chat zone: create a new session pinned to
    *  this project's cwd, placed exactly where it's dropped. */
   onNewSessionSplit?: NewSessionSplitHandler
@@ -99,6 +110,8 @@ interface ProjectOverviewRowProps {
   /** How many of the backend's `sessionCount` that predicate hides, so
    *  "Show all N" promises only rows the view will actually render. */
   hiddenSessionCount?: number
+  /** Whose chat a row is, as `previewSessions` was built with. */
+  ownerKey?: SessionOwnerKey
   reorderable?: boolean
   dragging?: boolean
   dragHandleProps?: React.HTMLAttributes<HTMLElement>
@@ -111,7 +124,11 @@ function useOverviewProjectExpansion(
   showAllSessions: boolean,
   onEnter?: (id: string) => void
 ) {
-  const [expanded, setExpanded] = useState<SidebarProjectTree | null>(null)
+  const [expansion, setExpansion] = useState<{
+    tree: SidebarProjectTree
+    removalSnapshot: SessionTombstoneGenerationSnapshot
+  } | null>(null)
+  const expanded = expansion?.tree ?? null
   const [expanding, setExpanding] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const activeCursor = expanded
@@ -129,9 +146,10 @@ function useOverviewProjectExpansion(
       return
     }
 
+    const removalSnapshot = captureSessionTombstoneGenerations()
     setExpanding(true)
     fetchProjectSessions(project.id, { supersedable: false })
-      .then(tree => void (tree && setExpanded(tree)))
+      .then(tree => void (tree && setExpansion({ tree, removalSnapshot })))
       .catch(() => onEnter?.(project.id))
       .finally(() => setExpanding(false))
   }
@@ -141,18 +159,22 @@ function useOverviewProjectExpansion(
       return
     }
 
+    const removalSnapshot = captureSessionTombstoneGenerations()
     setLoadingMore(true)
     fetchProjectSessions(project.id, { cursor: activeCursor, supersedable: false })
       .then(nextPage => {
         if (nextPage) {
-          setExpanded(current => mergePagedProjectTreePage(current ?? project, nextPage))
+          setExpansion(current => ({
+            tree: mergePagedProjectTreePage(current?.tree ?? project, nextPage),
+            removalSnapshot: current?.removalSnapshot ?? removalSnapshot
+          }))
         }
       })
       .catch(() => undefined)
       .finally(() => setLoadingMore(false))
   }
 
-  return { activeCursor, expanded, expanding, loadingMore, loadOlder, showAll }
+  return { activeCursor, expansion, expanding, loadingMore, loadOlder, showAll }
 }
 
 function OverviewLoadOlderRow({
@@ -195,6 +217,7 @@ export function ProjectOverviewRow({
   previewSessions,
   isSessionHidden,
   hiddenSessionCount = 0,
+  ownerKey,
   reorderable = false,
   dragging = false,
   dragHandleProps,
@@ -210,21 +233,35 @@ export function ProjectOverviewRow({
   // the sidebar's content edge regardless of which side the sidebar is on.
   const rowRef = useRef<HTMLDivElement>(null)
   const showAllSessions = useStore($sidebarShowAllSessions)
+  const rankIds = useStore($sidebarSessionRankIds)
+
   // The tree payload previews only the most-recent few sessions per project
   // (kept light on purpose); "Show all" hydrates THIS project's lanes on demand
   // rather than widening every project's preview window.
-  const { activeCursor, expanded, expanding, loadingMore, loadOlder, showAll } = useOverviewProjectExpansion(
+  const { activeCursor, expansion, expanding, loadingMore, loadOlder, showAll } = useOverviewProjectExpansion(
     project,
     showAllSessions,
     onEnter
   )
+  const expanded = expansion?.tree ?? null
+  const removed = useStore($removedSessionIds)
   const limit = showAllSessions || expanded ? Infinity : PROJECT_PREVIEW_COUNT
   const fetched = (previewSessions ?? []).slice(0, limit)
   const recent = fetched.length ? fetched : latestProjectSessions(project, limit)
+
   // The hydrated lanes come straight from the backend, so — like the drill-in
   // (index.tsx) — they haven't been through the tree's exclusion filter yet.
-  const visible = expanded && isSessionHidden ? excludeProjectSessions(expanded, isSessionHidden) : expanded
-  const preview = renderRows ? (visible ? expandedProjectSessions(recent, visible) : recent) : []
+  // A successful tree refresh prunes optimistic tombstones. The hydrated
+  // cache still predates that archive, so retain its removal generation too.
+  const visible = expansion
+    ? excludeProjectSessions(
+        expansion.tree,
+        session =>
+          Boolean(isSessionHidden?.(session)) || removedFromProjectSnapshot(session, expansion.removalSnapshot, removed)
+      )
+    : null
+
+  const preview = renderRows ? (visible ? expandedProjectSessions(recent, visible, rankIds, ownerKey) : recent) : []
   // Once hydrated, the whole project is reachable but mounts a page at a time
   // (a project can hold thousands of chats; the collapsed preview stays 3).
   const page = useRevealedRows(preview, PROJECT_SESSION_PAGE)
@@ -339,7 +376,7 @@ export function ProjectOverviewRow({
           ? { ariaLabel: s.projects.toggle(project.label, !open), onToggle: toggleOpen, open }
           : undefined
       }
-      totals={{ costUsd: project.totalCostUsd ?? 0, tokens: project.totalTokens ?? 0 }}
+      totals={{ tokens: project.totalTokens ?? 0 }}
     />
   )
 

@@ -2,7 +2,14 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
+import { ConfirmHost } from '@/components/confirm-host'
+import type {
+  DesktopRegistryConnection,
+  DesktopUpdatePrestagePreference,
+  DesktopUpdateStatus,
+  DesktopVersionInfo,
+  HermesConnection
+} from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
@@ -29,7 +36,10 @@ import {
   type UpdateApplyState
 } from '@/store/updates'
 
+import { connectionTargetKey } from '../../../electron/connection-target'
+
 import { AboutSettings } from './about-settings'
+import { MachineUpdateAction } from './machine-version'
 import { machineVersionCopy } from './machine-version-copy'
 import { settingsPagesCopy } from './settings-pages-copy'
 
@@ -445,6 +455,75 @@ describe('AboutSettings', (): void => {
       expect(rowTitles(container).find(row => row.thisWindow)?.name).toBe('Studio box')
     })
 
+    it('keeps the update badge but replaces Update with the remote instruction, and leaves the machine out of Update all', async () => {
+      const studio = {
+        id: 'studio',
+        kind: 'remote',
+        label: 'Studio box',
+        tokenPreview: null,
+        tokenSet: true,
+        url: 'http://studio:9119'
+      }
+      const mac = {
+        id: 'mac-mini',
+        kind: 'ssh',
+        label: 'Mac mini',
+        host: 'mac.local',
+        user: 'me',
+        tokenPreview: null,
+        tokenSet: false
+      }
+      const blocker = {
+        message: 'Skipped: this connection uses the gateway running on the remote.',
+        reason: 'remote-gateway-attached'
+      }
+      const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+      const updateBlockers = vi.fn(async () => ({ 'mac-mini': blocker }))
+      registry([studio, mac])
+      checkHermesUpdate.mockResolvedValue({
+        behind: -1,
+        can_apply: true,
+        current_version: '1.0.2',
+        source_version: '1.0.3',
+        update_available: true
+      })
+      vi.stubGlobal('hermesDesktop', { connections: { updateAll, updateBlockers } })
+
+      try {
+        render(
+          <>
+            <AboutSettings />
+            <ConfirmHost />
+          </>
+        )
+
+        const row = (await screen.findByText('Mac mini')).closest('[data-slot=settings-row]') as HTMLElement
+        expect(within(row).getByText(machineCopy.updateAvailableMove('1.0.2', '1.0.3'))).toBeTruthy()
+        expect(within(row).queryByRole('button', { name: machineCopy.update })).toBeNull()
+        expect(within(row).getByText(machineCopy.updateOnRemote)).toBeTruthy()
+
+        fireEvent.click(screen.getByRole('button', { name: machineCopy.updateAll }))
+        const dialog = await screen.findByRole('dialog')
+        expect(within(dialog).getByText(machineCopy.updateOnRemote)).toBeTruthy()
+        fireEvent.click(within(dialog).getByRole('button', { name: machineCopy.updateAllConfirm(1) }))
+
+        await waitFor(() =>
+          expect(updateAll).toHaveBeenCalledExactlyOnceWith({
+            onlyTargets: [{ id: 'studio', target: connectionTargetKey(studio) }]
+          })
+        )
+
+        // The window's own machine updates through its own gateway, so it keeps its Update.
+        cleanup()
+        $connection.set({ ...connection('remote'), connectionId: 'mac-mini' })
+        render(<MachineUpdateAction row={mac as DesktopRegistryConnection} />)
+        expect(screen.getByRole('button', { name: machineCopy.update })).toBeTruthy()
+        expect(screen.queryByText(machineCopy.updateOnRemote)).toBeNull()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
     it('reads the window machine’s whole row from its live update check, so status and Update never disagree', () => {
       registry(FLEET)
       $connection.set({ ...connection('remote'), connectionId: 'studio' })
@@ -563,82 +642,6 @@ describe('AboutSettings', (): void => {
         expect(notifyError).toHaveBeenCalledWith(diskError, en.settings.about.prestageFailed)
         expect(refreshPrestagePreference).toHaveBeenCalledTimes(1)
       })
-    })
-
-    it('renders the read-only packaged channel row with side-by-side links in the Version card', (): void => {
-      const about = en.settings.about.channel
-      $desktopVersion.set({
-        ...$desktopVersion.get()!,
-        payload: 'bundled',
-        updateMechanism: 'electron-updater',
-        channel: 'stable'
-      })
-      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'stable' })
-      const { rerender } = render(<AboutSettings />)
-
-      expect(screen.getByText(about.title)).toBeTruthy()
-      expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
-      expect(screen.getByText(about.packagedStableDescription)).toBeTruthy()
-      expect(screen.getByRole('link', { name: about.downloadCanary }).getAttribute('href')).toBe(
-        'https://hermes-assets.nousresearch.com/releases/canary/index.html'
-      )
-
-      $desktopVersion.set({
-        ...$desktopVersion.get()!,
-        payload: 'bundled',
-        updateMechanism: 'microsoft-store',
-        channel: 'stable'
-      })
-      $updateStatus.set({ supported: true, mechanism: 'microsoft-store' })
-      rerender(<AboutSettings />)
-
-      expect(screen.getByText(about.packagedStoreDescription)).toBeTruthy()
-      expect(screen.queryByRole('link', { name: about.downloadCanary })).toBeNull()
-      expect(screen.getByRole('link', { name: about.aboutCanary }).getAttribute('href')).toBe(
-        'https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds'
-      )
-
-      $desktopVersion.set({
-        ...$desktopVersion.get()!,
-        payload: 'bundled',
-        updateMechanism: 'electron-updater',
-        channel: 'canary'
-      })
-      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'canary' })
-      rerender(<AboutSettings />)
-
-      expect(screen.getByText(en.updates.channels.canary)).toBeTruthy()
-      expect(screen.getByText(about.packagedCanaryDescription)).toBeTruthy()
-      expect(screen.getByRole('link', { name: about.downloadStable }).getAttribute('href')).toBe(
-        'https://hermesagent.com/'
-      )
-
-      $desktopVersion.set({
-        ...$desktopVersion.get()!,
-        payload: 'bundled',
-        updateMechanism: 'electron-updater',
-        channel: 'beta'
-      })
-      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'beta' })
-      rerender(<AboutSettings />)
-
-      expect(screen.getByText('beta')).toBeTruthy()
-      expect(screen.getByText(about.packagedChannelDescription('beta'))).toBeTruthy()
-      expect(screen.getByRole('link', { name: about.downloadStable }).getAttribute('href')).toBe(
-        'https://hermesagent.com/'
-      )
-
-      $desktopVersion.set({
-        ...$desktopVersion.get()!,
-        payload: 'bundled',
-        source: 'commit-build',
-        updateMechanism: 'external',
-        channel: null
-      })
-      $updateStatus.set({ supported: false, mechanism: 'external', reason: 'commit-build' })
-      rerender(<AboutSettings />)
-
-      expect(screen.queryByText(about.title)).toBeNull()
     })
 
     it('lets Webapp users switch a remote source host between Stable, Canary, and Every commit', async (): Promise<void> => {

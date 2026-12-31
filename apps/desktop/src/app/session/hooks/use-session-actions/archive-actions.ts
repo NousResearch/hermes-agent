@@ -1,14 +1,20 @@
 import { useCallback } from 'react'
 
+import { getApiRequestProfile } from '@/api/client'
 import type { SessionInfo } from '@/hermes'
 import { setSessionArchived } from '@/hermes'
 import { translateNow, useI18n } from '@/i18n'
 import { forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from '@/store/archive-undo'
+import { retireArchivedOwnerRow } from '@/store/archived-owner-rows'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { MAIN_TAB_PANE, tabShowsOtherCopy } from '@/store/open-tab-chat'
+import { readPinIntents, withoutPinIntent } from '@/store/pinned-sessions'
 import { $profiles } from '@/store/profile'
 import { sessionPinId } from '@/store/session'
+import { TILE_PANE_PREFIX } from '@/store/session-focus'
+import { capturePinEdits, forgetPinSyncState } from '@/store/session-pin-sync'
 import {
   beginSessionMutation,
   endSessionMutation,
@@ -17,21 +23,20 @@ import {
   untombstoneSessions
 } from '@/store/session-removal'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
-import { closeSessionTile, dropSessionState } from '@/store/session-states'
+import { closeSessionTile, closeTileInOtherWindows, dropSessionState } from '@/store/session-states'
 import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions, reloadOpenArchivedView } from '@/store/sidebar-archive'
+import { $archivedSessions, chatIsArchived, reloadOpenArchivedView } from '@/store/sidebar-archive'
 
 import type { FreshSessionDraftOptions } from './fresh-draft-options'
-import type { SessionActionsOptions } from './options'
 import {
   dropListedSession,
   findListedSession,
+  isRowOfChat,
   type ListedSessionSlice,
-  resolveSessionProfile,
-  resolveStoredSession,
-  restoreListedSession,
-  sessionMatchesStoredId
-} from './utils'
+  restoreListedSession
+} from './listed-rows'
+import type { SessionActionsOptions } from './options'
+import { resolveSessionProfile, resolveStoredSession, sessionMatchesStoredId } from './utils'
 
 type ArchiveActionOptions = Pick<
   SessionActionsOptions,
@@ -79,19 +84,48 @@ function archiveOwnerIsAmbiguous(
   )
 }
 
+/** Another machine's copy of this chat can be open under the same id: that tab stays. */
+function tabsOfOtherCopy(storedSessionId: string, archived: SessionInfo | undefined): { main: boolean; tile: boolean } {
+  return {
+    main: tabShowsOtherCopy(storedSessionId, MAIN_TAB_PANE, archived),
+    tile: tabShowsOtherCopy(storedSessionId, `${TILE_PANE_PREFIX}${storedSessionId}`, archived)
+  }
+}
+
+function closeArchivedTile(
+  storedSessionId: string,
+  kept: { main: boolean; tile: boolean },
+  runtimeByStoredId: Map<string, string>,
+  statesByRuntimeId: Map<string, unknown>
+): void {
+  const tiledRuntimeId = runtimeByStoredId.get(storedSessionId)
+
+  if (!kept.tile) {
+    closeSessionTile(storedSessionId)
+  }
+
+  // Both copies share the id-keyed runtime: a tab that stays still needs it.
+  if (tiledRuntimeId && !kept.main && !kept.tile) {
+    runtimeByStoredId.delete(storedSessionId)
+    statesByRuntimeId.delete(tiledRuntimeId)
+    dropSessionState(tiledRuntimeId)
+  }
+}
+
 /** Undo the optimistic hide when the archive RPC failed (or was superseded). */
 function rollbackArchivedLocally(
   archived: SessionInfo | undefined,
   listed: { session: SessionInfo; slice: ListedSessionSlice } | undefined,
   archivedIds: Array<null | string | undefined>,
-  previousPinned: string[]
+  previousPinned: string[],
+  profile: string | undefined
 ): void {
   if (archived) {
     restoreListedSession(archived, listed?.slice)
   }
 
-  untombstoneSessions(archivedIds)
-  $pinnedSessionIds.set(previousPinned)
+  untombstoneSessions(archivedIds, archived ?? profile)
+  withoutPinIntent(() => $pinnedSessionIds.set(previousPinned))
 }
 
 // Archive + restore live together because both sides of the undo toast share
@@ -138,14 +172,17 @@ export function useArchiveActions({
         // even when the session cannot be re-listed below (e.g. it belongs to
         // a profile the current query does not cover).
         $archivedSessions.set(
-          $archivedSessions.get().filter(session => !sessionMatchesStoredId(session, storedSessionId))
+          $archivedSessions.get().filter(session => !isRowOfChat(storedSessionId, archived)(session))
         )
+
+        // Its open tab reads the parked archived copy; a listed row takes over from here.
+        retireArchivedOwnerRow(storedSessionId, archived)
 
         if (archived) {
           // Lift any optimistic eviction so the grouped tree shows it again,
           // and re-list through the slice router so a messaging/cron row lands
           // back in its own list, not the sessions one.
-          untombstoneSessions([storedSessionId, archived.id, archived._lineage_root_id])
+          untombstoneSessions([storedSessionId, archived.id, archived._lineage_root_id], archived)
           restoreListedSession({ ...archived, archived: false, ...(profile ? { profile } : {}) })
         }
 
@@ -173,7 +210,7 @@ export function useArchiveActions({
       const switchToken = currentGatewaySwitchToken()
       clearNotifications()
 
-      const listed = findListedSession(storedSessionId)
+      const listed = findListedSession(storedSessionId, ownerRow)
       const known = ownerRow ?? listed?.session
       const { archived, profile, stampedProfile } =
         (known && stampedArchiveTarget(known)) ?? (await resolveArchiveTarget(storedSessionId, known))
@@ -191,25 +228,36 @@ export function useArchiveActions({
         return
       }
 
-      const wasSelected = selectedStoredSessionIdRef.current === storedSessionId
+      const kept = tabsOfOtherCopy(storedSessionId, archived)
+      const wasSelected = selectedStoredSessionIdRef.current === storedSessionId && !kept.main
       const previousPinned = $pinnedSessionIds.get()
       // Pins are keyed on the durable lineage-root id; the stored id may be the
       // live tip after compression. Drop both so the pin can't linger.
       const archivedPinId = archived ? sessionPinId(archived) : storedSessionId
       const archivedIds = [storedSessionId, archived?.id, archived?._lineage_root_id]
 
+      const archiveRoute = sessionOwnerRouteFromRow(archived)
+      const archivePinEdits = capturePinEdits({
+        ...archived,
+        connection_id: archiveRoute?.connectionId ?? archived?.connection_id,
+        id: storedSessionId,
+        profile: archiveRoute?.profile ?? (profile || getApiRequestProfile() || undefined)
+      } as SessionInfo)
+
       // Soft-hide: drop from every sidebar slice immediately, keep the data.
-      dropListedSession(storedSessionId)
+      dropListedSession(storedSessionId, archived)
       tombstoneSessions(archivedIds, archived ?? profile)
       const mutationLease = beginSessionMutation(archivedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      withoutPinIntent(() =>
+        $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      )
 
       if (wasSelected) {
         startFreshSessionDraft(true)
       }
 
       try {
-        await setSessionArchived(storedSessionId, true, sessionOwnerRouteFromRow(archived) ?? profile)
+        await setSessionArchived(storedSessionId, true, archiveRoute ?? profile)
 
         // A gateway switch during the RPC already wiped every binding to the
         // outgoing backend; this archive's continuation stays silent on the
@@ -219,18 +267,23 @@ export function useArchiveActions({
         }
 
         reloadOpenArchivedView()
+        // The archive carried pinned=false: an older pin still journaled for this chat is settled.
+        // A newer edit or a same-id chat of another profile keeps its own.
+        const journaled = readPinIntents()
+        archivedIds
+          .filter((id): id is string => Boolean(id))
+          .filter(id => {
+            const edit = journaled[id]
+
+            return !edit || (edit.rev === archivePinEdits.intents[id]?.rev && archivePinEdits.matches(edit))
+          })
+          .forEach(id => forgetPinSyncState(id, archivePinEdits))
         // Archived rows never reach the sidebar, so their persisted unread can
         // only rot. Dropped after the RPC so a failed archive keeps it.
         forgetSessionUnread(archivedIds, profile)
         // An archived session is hidden from the sidebar; its tile must go too.
-        const tiledRuntimeId = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)
-        closeSessionTile(storedSessionId)
-
-        if (tiledRuntimeId) {
-          runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
-          sessionStateByRuntimeIdRef.current.delete(tiledRuntimeId)
-          dropSessionState(tiledRuntimeId)
-        }
+        closeArchivedTile(storedSessionId, kept, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current)
+        closeTileInOtherWindows(storedSessionId, archiveRoute ?? profile)
 
         // Keep the archived chat restoreable for a beat: the toast's Undo and
         // ⌘Z both pop this entry and run the ordinary unarchive path. The
@@ -263,7 +316,7 @@ export function useArchiveActions({
           return
         }
 
-        rollbackArchivedLocally(archived, listed, archivedIds, previousPinned)
+        rollbackArchivedLocally(archived, listed, archivedIds, previousPinned, profile)
         notifyError(err, copy.archiveFailed)
       } finally {
         // Ownership-scoped: a same-id archive started on the next gateway after
@@ -281,5 +334,13 @@ export function useArchiveActions({
     ]
   )
 
-  return { archiveSession, unarchiveSession }
+  // The row and tab menus reuse one verb on archived chats too, so it restores there (#98813).
+  // The row also carries the owner, so either verb reaches the machine that owns it.
+  const archiveOrRestoreSession = useCallback(
+    (sessionId: string, row?: SessionInfo): Promise<unknown> =>
+      chatIsArchived(sessionId, row) ? unarchiveSession(sessionId, row) : archiveSession(sessionId, row),
+    [archiveSession, unarchiveSession]
+  )
+
+  return { archiveOrRestoreSession, archiveSession, unarchiveSession }
 }

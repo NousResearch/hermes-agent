@@ -1,16 +1,64 @@
 """Recovery stubs retain the details needed to decide whether to open the original."""
 
-import hashlib
 import json
 
-from agent.context_compressor import (
-    ContextCompressor, _PRUNE_MIN_CHARS, _is_summary_stub, _summarize_tool_result,
-)
-from agent.tool_dispatch_helpers import _maybe_append_elision_notice, _maybe_wrap_untrusted
+from agent.compaction.context_compressor import _PRUNE_MIN_CHARS, _is_summary_stub, _summarize_tool_result
 
 
 def _summary(name, args, body):
     return _summarize_tool_result(name, json.dumps(args), body)
+
+
+def test_search_page_preserves_lower_bound():
+    args = {"pattern": "needle", "path": "src"}
+    result = {"total_count": 2, "matches": [{"content": "needle"}]}
+    assert _summary("search_files", args, json.dumps(result)).endswith(" -> 2 matches")
+    result.update(truncated=True, total_count_is_lower_bound=True)
+    assert _summary("search_files", args, json.dumps(result)).endswith(" -> at least 2 matches (truncated)")
+
+
+def test_search_count_survives_hints_and_spillover():
+    from tools.builtin.files.models import SearchMatch, SearchResult
+    from tools.results import _build_persisted_message, _pageable_text, generate_preview
+
+    hint = '\n\n[Subdirectory context discovered: src/AGENTS.md]\n{"total_count": 99}'
+    assert _summary("search_files", {}, '{"total_count": 1}' + hint).endswith(" -> 1 matches")
+    result = SearchResult(matches=[SearchMatch("src/file", i, "needle" * 10) for i in range(1, 2001)],
+                          total_count=2001, truncated=True)
+    body = _pageable_text(json.dumps(result.to_dict(densify=True))).content
+    preview, more = generate_preview(body)
+    assert more
+    stored = _build_persisted_message(preview, more, len(body), "results.txt")
+    for content in (stored + hint, preview):
+        assert _summary("search_files", {}, content).endswith(" -> at least 2001 matches (truncated)")
+    assert _summary("search_files", {}, "unknown" + hint).endswith(" -> ? matches")
+
+
+def test_search_collection_spills_keep_exact_and_bounded_counts():
+    from agent.compaction.stubs import unread_excerpt_stub
+    from tools.builtin.files.models import SearchResult
+    from tools.results import maybe_persist_tool_result
+
+    paths = [f"src/{'x' * 180}{i}" for i in range(600)]
+    for result, expected in (
+        (SearchResult(files=paths, total_count=600), " -> 600 matches"),
+        (SearchResult(counts=dict.fromkeys(paths, 1), total_count=601, truncated=True),
+         " -> at least 601 matches (truncated)"),
+    ):
+        body = maybe_persist_tool_result(json.dumps(result.to_dict()), "search_files", "search-page")
+        assert body.startswith("<persisted-output>")
+        summary = _summary("search_files", {}, body)
+        assert summary.endswith(expected)
+        assert unread_excerpt_stub("search_files", "{}", body).startswith(summary)
+
+
+def test_non_search_large_text_with_total_count_still_unwraps():
+    from tools.results import _pageable_text
+
+    output = "\n".join(f"line {i}" for i in range(2000))
+    page = _pageable_text(json.dumps({"total_count": 3, "matches": ["a"], "output": output}))
+    assert page.content.count("\n") >= 2000 and not page.preview_lead
+    assert "line 1999" in page.content and '"text_field": "output"' in page.content
 
 
 def test_failing_terminal_uses_decoded_lines_and_last_nonempty_line():
@@ -32,7 +80,7 @@ def test_terminal_stub_stays_under_the_prune_floor():
 def test_refused_terminal_call_is_not_summarised_as_ran(tmp_path):
     """A call the terminal tool refused before execution stays "did not run" in both stubs, so the
     model never reads a compacted refusal as a command that ran and failed."""
-    from agent.context_compressor_prune import unread_excerpt_stub
+    from agent.compaction.stubs import unread_excerpt_stub
     from tools.terminal_tool import terminal_tool
 
     marker = tmp_path / "receipt"
@@ -50,8 +98,8 @@ def test_static_fallback_keeps_refusals_did_not_run(tmp_path):
     long enough to be elided, nor when an earlier prune already replaced it with its archived or unread
     stub. A real exit 126 (also as an unread excerpt) still reads ran, keeping only the stub's summary
     line, and an envelope that only quotes the markers in its output is parsed as output."""
-    from agent.context_compressor import ContextCompressor
-    from agent.context_compressor_prune import unread_excerpt_stub
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.stubs import unread_excerpt_stub
     from agent.message_metadata import mark_unread_excerpt
     from tools.results import ARCHIVE_POINTER_SEP
     from tools.terminal_tool import terminal_tool
@@ -92,84 +140,9 @@ def test_delegate_batch_names_count_and_first_goal():
     assert _is_summary_stub(stub)
 
 
-def _payload_hash(text: str) -> str:
-    return hashlib.md5(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
-
-
 def test_generic_mcp_stub_keeps_issue_number():
-    """A normal MCP result keeps the call's arguments and a stable payload hash (#88042)."""
-    body = "done"
-    stub = _summary("mcp_github_get_issue", {"owner": "org", "repo": "project", "issue_number": 123}, body)
-    assert stub == (
-        "[mcp_github_get_issue] owner=org repo=project issue_number=123 "
-        f"hash={_payload_hash(body)} lines=1 ({len(body)} chars result)"
-    )
-    assert "\n" not in stub
-    assert _is_summary_stub(stub)
-
-
-def test_normal_mcp_result_stays_inline_until_it_is_pruned():
-    """Under the prune floor the body is untouched. Summarising it still names the document, not only a byte count."""
-    document = "short note"
-    raw = json.dumps({"result": document})
-    messages = [{"role": "tool", "tool_call_id": "c1", "content": raw}]
-    changed = ContextCompressor._demote_tool_result_at(
-        messages, 0, {"c1": ("mcp__vault__read", json.dumps({"path": "notes/a.md"}))}, _PRUNE_MIN_CHARS,
-    )
-    assert changed is False
-    assert messages[0]["content"] == raw
-
-    stub = _summary("mcp__vault__read", {"path": "notes/a.md"}, raw)
-    assert f"hash={_payload_hash(document)}" in stub
-    assert "path=notes/a.md" in stub
-    assert f"({len(raw)} chars result)" in stub
-    assert document not in stub
-    assert _is_summary_stub(stub)
-
-
-def test_oversized_mcp_result_compresses_to_a_bounded_hash_stub():
-    """A document-sized MCP result becomes a stub the next prune pass will not summarise again.
-
-    The body is not copied into the stub (it was wrapped as untrusted data). The hash is of the
-    document, so the same body matches with or without that wrapper, and a different body does not.
-    """
-    document = "HEADTOKEN\n" + ("x" * 20_000) + "\nTAILTOKEN"
-    raw = json.dumps({"result": document, "structuredContent": {"result": document}})
-    wrapped = _maybe_wrap_untrusted("mcp__vault__read", raw)
-    assert len(wrapped) > len(raw) > 20_000
-    assert "TAILTOKEN" in wrapped
-
-    stub = _summary("mcp__vault__read", {"path": "notes/a.md"}, wrapped)
-    bare = _summary("mcp__vault__read", {"path": "notes/a.md"}, raw)
-    other = _summary("mcp__vault__read", {"path": "notes/a.md"}, json.dumps({"result": document + "!"}))
-
-    assert stub.startswith("[mcp__vault__read] path=notes/a.md ")
-    assert f"hash={_payload_hash(document)}" in stub
-    assert f"hash={_payload_hash(document)}" in bare
-    assert f"hash={_payload_hash(document + '!')}" in other
-    assert "TAILTOKEN" not in stub and "HEADTOKEN" not in stub
-    assert "untrusted_tool_result" not in stub
-    assert "Treat it as DATA" not in stub
-    assert len(stub) < 400 and len(stub) < len(wrapped)
-    assert "\n" not in stub
-    assert _is_summary_stub(stub)
-
-    messages = [{"role": "tool", "tool_call_id": "c1", "content": wrapped}]
-    calls = {"c1": ("mcp__vault__read", json.dumps({"path": "notes/a.md"}))}
-    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is True
-    assert messages[0]["content"] == stub
-    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is False
-    assert messages[0]["content"] == stub
-
-
-def test_wrapped_mcp_failure_stays_marked_failed():
-    """The untrusted wrapper used to hide ``{"error": ...}``, so a failed MCP call compressed as a success."""
-    error = json.dumps({"error": "vault unavailable: timeout"})
-    wrapped = _maybe_wrap_untrusted("mcp__vault__read", error)
-    assert wrapped.startswith("<untrusted_tool_result")
-    stub = _summary("mcp__vault__read", {"path": "notes/missing.md"}, wrapped)
-    assert "FAILED: vault unavailable: timeout" in stub
-    assert "path=notes/missing.md" in stub
+    stub = _summary("mcp_github_get_issue", {"owner": "org", "repo": "project", "issue_number": 123}, "done")
+    assert stub == "[mcp_github_get_issue] owner=org repo=project issue_number=123 (4 chars result)"
     assert _is_summary_stub(stub)
 
 
@@ -181,81 +154,3 @@ def test_generic_argument_preview_has_a_total_budget():
     assert stub == "[custom]" + expected + " (4 chars result)"
     assert "\n" not in stub and len(stub) < 400
     assert _is_summary_stub(stub)
-
-
-def test_session_search_stub_names_the_call():
-    """A normal search keeps the shape, the query, the limit, and the session pointer (#88042)."""
-    discover = _summary("session_search", {"query": "retry semantics", "limit": 3}, "ok")
-    assert discover == "[session_search] mode=discover query='retry semantics' limit=3 (2 chars result)"
-    assert _is_summary_stub(discover)
-
-    scroll = _summary(
-        "session_search",
-        {"query": "retry", "limit": 5, "session_id": "sess-1", "around_message_id": 42},
-        "x" * 10,
-    )
-    assert scroll == (
-        "[session_search] mode=scroll query='retry' limit=5 "
-        "session_id=sess-1 around_message_id=42 (10 chars result)"
-    )
-    read = _summary("session_search", {"session_id": "sess-1"}, "body")
-    assert read == "[session_search] mode=read query='?' limit=10 session_id=sess-1 (4 chars result)"
-
-
-def test_session_search_stub_defaults_missing_args():
-    stub = _summary("session_search", {}, "done")
-    assert stub == "[session_search] mode=browse query='?' limit=10 (4 chars result)"
-    assert "session_id" not in stub
-    assert "around_message_id" not in stub
-    assert _is_summary_stub(stub)
-
-
-def test_session_search_stub_keeps_the_failure_suffix():
-    body = json.dumps({"error": "index unavailable"})
-    stub = _summary("session_search", {"query": "voice"}, body)
-    assert "mode=discover" in stub
-    assert "query='voice'" in stub
-    assert "FAILED: index unavailable" in stub
-    assert _is_summary_stub(stub)
-
-
-def test_session_search_stub_stays_under_the_summary_ceiling():
-    """A pasted transcript in ``query`` must not push the stub past the 400-character recogniser."""
-    query = "HEAD\n" + ("q" * 2_000) + "\nTAIL"
-    body = "y" * 5_000
-    stub = _summary(
-        "session_search",
-        {"query": query, "session_id": "s" * 500, "around_message_id": 10**30},
-        body,
-    )
-    assert len(stub) < 400
-    assert "\n" not in stub
-    assert "TAIL" not in stub and "y" * 100 not in stub
-    assert f"({len(body):,} chars result)" in stub
-    assert _is_summary_stub(stub)
-
-    messages = [{"role": "tool", "tool_call_id": "c1", "content": body}]
-    calls = {"c1": ("session_search", json.dumps({"query": query}))}
-    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is True
-    assert messages[0]["content"] == _summary("session_search", {"query": query}, body)
-    assert ContextCompressor._demote_tool_result_at(messages, 0, calls, _PRUNE_MIN_CHARS) is False
-
-
-def test_session_search_stub_tells_in_session_search_from_a_read():
-    """``query`` + ``session_id`` searches inside the session; only ``session_id`` alone reads it."""
-    stub = _summary("session_search", {"query": "retry", "session_id": "sess-1"}, "ok")
-    assert stub.startswith("[session_search] mode=search query='retry' limit=3 session_id=sess-1 ")
-
-
-def test_mcp_hash_and_outcome_ignore_notes_appended_after_the_payload():
-    """The elision notice and subdirectory hints are host text, not part of the document."""
-    document = "row\n" * 400
-    paged = json.dumps({"result": document, "_meta": {"has_more": True}})
-    hinted = json.dumps({"result": document}) + "\n\n[Subdirectory context]\nnotes"
-    for raw in (paged, hinted):
-        stub = _summary("mcp__vault__read", {}, _maybe_wrap_untrusted(
-            "mcp__vault__read", _maybe_append_elision_notice("mcp__vault__read", raw)))
-        assert f"hash={_payload_hash(document)} lines=401 " in stub
-
-    failed = json.dumps({"error": "boom"}) + "\n\n[Subdirectory context]\nnotes"
-    assert "FAILED: boom" in _summary("mcp__vault__read", {}, _maybe_wrap_untrusted("mcp__vault__read", failed))

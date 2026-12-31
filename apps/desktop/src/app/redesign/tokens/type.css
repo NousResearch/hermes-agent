@@ -1,11 +1,20 @@
 /* Type (LANGUAGE §2). Figma sets Rules Compressed and Aeonik Fono Pro (trial-licensed); the redesign
    ships the bundled SIL OFL stand-ins: Oswald for display, Mona Sans for everything else (licence texts:
-   public/licenses/fonts/, copied into dist/). Sizes are rem, so the user's text-size preference scales
-   them; each size belongs to one role. */
+   public/licenses/fonts/, copied into dist/). Each is declared in two weight ranges with a gap at 599,
+   the label weight beside Asian text (cjk.css), so it draws at exactly 600 there too. Sizes are rem,
+   so the user's text-size preference scales them; each size belongs to one role. */
 @font-face {
   font-family: 'Oswald';
   font-style: normal;
-  font-weight: 200 700;
+  font-weight: 200 598;
+  font-display: swap;
+  src: url('../../../fonts/Oswald.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Oswald';
+  font-style: normal;
+  font-weight: 600 700;
   font-display: swap;
   src: url('../../../fonts/Oswald.ttf') format('truetype');
 }
@@ -13,7 +22,16 @@
 @font-face {
   font-family: 'Mona Sans';
   font-style: normal;
-  font-weight: 200 900;
+  font-weight: 200 598;
+  font-stretch: 75% 125%;
+  font-display: swap;
+  src: url('../../../fonts/MonaSans.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Mona Sans';
+  font-style: normal;
+  font-weight: 600 900;
   font-stretch: 75% 125%;
   font-display: swap;
   src: url('../../../fonts/MonaSans.ttf') format('truetype');
@@ -23,16 +41,16 @@
   /* A font the person chose in Appearance (`--dt-font-chosen`, themes/context.tsx) leads both faces:
      it is there for readability, so it is not left to the theme's stack behind the brand's. */
   /* H1, panel, dialog and drawer titles, the wordmark. */
-  --portal-font-display: var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans);
+  --portal-font-display: var(--dt-font-chosen, 'Oswald'), var(--portal-font-cjk,) var(--dt-font-sans);
   /* Every other line of UI. */
-  --portal-font-body: var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans);
+  --portal-font-body: var(--dt-font-chosen, 'Mona Sans'), var(--portal-font-cjk,) var(--dt-font-sans);
   /* Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry
      meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. */
   --portal-font-mono: var(--dt-font-mono);
   /* Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses,
      eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed,
      so a chosen font leads it too; without one it is the mono face Figma draws. */
-  --portal-font-signal: var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono);
+  --portal-font-signal: var(--dt-font-chosen, var(--dt-font-mono)), var(--portal-font-cjk,) var(--dt-font-mono);
 
   /* The loading screen's headline (HADESK-464): Oswald Regular, 34px at a wide window, down to 30
      at a narrow one, on the display tracking step. */
@@ -58,6 +76,10 @@
   --portal-type-meta-size: 0.75rem;
   /* Nav counts, tags, the "You" label (1036:7434). */
   --portal-type-micro-size: 0.75rem;
+  /* The notifications tray's title and card title (HADESK-1076): Oswald Regular 28/32 over Mona
+     Sans 16/22. The rest of the tray rides the 14px body and 12px meta steps. */
+  --portal-type-tray-title-size: 1.75rem;
+  --portal-type-tray-card-title-size: 1rem;
   /* Keycaps (1038:7401): one step under micro, so ⌘ N sits inside its 20px cap. */
   --portal-type-keycap-size: 0.6875rem;
   /* The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the

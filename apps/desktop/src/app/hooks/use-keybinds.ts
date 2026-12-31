@@ -1,33 +1,35 @@
+import '../chat/composer/held-key'
+
 import { useEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
+import { heldFromOldChats } from '@/app/contrib/hooks/hold-old-chats'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
-import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
+import { $terminalOnScreen, toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
+import { settingsEntryRoute } from '@/app/settings/last-page'
 import { focusSettingsPageSearch } from '@/app/settings/page-search-focus'
 import { goBack, historyForward } from '@/app/shell/history-position'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { restoreExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $dismissedPanes,
   $hiddenTreePanes,
   $layoutTree,
   $narrowViewport,
-  activateTreeTabSlot,
-  cycleTreeTabInFocusedZone,
-  isPaneVisible,
   restoreTreePane,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
-import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
+import { activateTreeTabSlot, cycleTreeTabInFocusedZone } from '@/components/pane-shell/tree/tab-zone-target'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
-import { translateNow } from '@/i18n/runtime'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { findBarClaimsCombo } from '@/lib/find-in-page'
 import {
@@ -39,7 +41,15 @@ import {
   TAB_SLOT_COUNT
 } from '@/lib/keybinds/actions'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
-import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
+import {
+  actionAllowedInInput,
+  codeEditorClaimsCombo,
+  comboFromEvent,
+  IS_MAC,
+  isEditableTarget,
+  isFocusWithin,
+  typedCombo
+} from '@/lib/keybinds/combo'
 import {
   composerFocusKeysAllowed,
   composerFocusSoftTypeChar,
@@ -48,12 +58,15 @@ import {
 } from '@/lib/keybinds/composer-focus-keys'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
-import { cachedDeclaredEffortLevels } from '@/lib/model-options'
-import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
+import { openForTyping } from '@/lib/open-for-typing'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
-import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
-import { $activeConnectionId } from '@/store/connections'
+import {
+  $commandPaletteOpen,
+  closeCommandPalette,
+  openCommandPalettePage,
+  toggleCommandPalette
+} from '@/store/command-palette'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
 import {
   $findInPage,
@@ -75,13 +88,10 @@ import {
   toggleSidebarOpen
 } from '@/store/layout'
 import { requestNewAgent } from '@/store/new-agent-request'
-import { notifyError } from '@/store/notifications'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
-  $activeGatewayProfile,
-  $newChatProfile,
   cycleProfile,
   requestProfileCreate,
   switchProfileToSlot,
@@ -92,17 +102,10 @@ import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { openFolderAsProject } from '@/store/projects'
 import { toggleFocusedReview } from '@/store/review'
 import {
-  $activeSessionId,
-  $currentModel,
-  $currentProvider,
-  $currentReasoningEffort,
-  $defaultReasoningEffort,
   $selectedStoredSessionId,
-  markComposerSelectionManual,
-  setCurrentReasoningEffort,
   setModelPickerOpen
 } from '@/store/session'
-import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { reopenLastClosedTile } from '@/store/session-states'
 import {
   $switcherOpen,
@@ -117,13 +120,13 @@ import {
   switcherJustClosed
 } from '@/store/session-switcher'
 import { $portalShell } from '@/store/shell-variant'
-import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { toggleStatusbarVisible } from '@/store/statusbar-prefs'
 import { requestThreadPageScroll } from '@/store/thread-scroll'
 import { openNewWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
 import {
+  isMessageBoxInput,
   requestComposerDictation,
   requestComposerFocus,
   requestModelMenuToggle,
@@ -131,8 +134,10 @@ import {
 } from '../chat/composer/focus'
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
+import { editVisiblePreview } from '../chat/right-rail/preview-edit-shortcut'
+import { handlePreviewScrollKey } from '../chat/right-rail/preview-scroll-keys'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
-import { openSession, promoteSessionToMain } from '../open-session'
+import { openChatOfClosedPage, openSession, promoteSessionToMain } from '../open-session'
 import {
   $workspaceIsPage,
   AGENTS_ROUTE,
@@ -146,9 +151,18 @@ import {
   sessionRoute,
   SETTINGS_ROUTE
 } from '../routes'
+import { runNewSessionCommand } from '../session/new-session-command'
+
+import { stepComposerReasoning, stepTileReasoning } from './step-reasoning'
 
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
+    return true
+  }
+
+  // CodeMirror's built-in Mod-/ command comments the selected file lines: yield before the
+  // global `keybinds.openPanel` binding resolves.
+  if (codeEditorClaimsCombo(event.target, typedCombo(event, combo))) {
     return true
   }
 
@@ -159,6 +173,10 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
 }
 
 function handlePreComboKey(event: KeyboardEvent): boolean {
+  if (heldFromOldChats(event)) {
+    return true
+  }
+
   if (switcherActive()) {
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -171,7 +189,7 @@ function handlePreComboKey(event: KeyboardEvent): boolean {
     return false
   }
 
-  return handleSubagentPopoverScrollKey(event)
+  return handleSubagentPopoverScrollKey(event) || handlePreviewScrollKey(event)
 }
 
 export interface KeybindRuntimeDeps {
@@ -196,6 +214,9 @@ export interface KeybindRuntimeDeps {
 type HandlerMap = Record<string, () => unknown>
 
 const SWITCHER_MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift'])
+/** Actions that open a search box outside the palette. */
+const SEARCH_ACTIONS: ReadonlySet<string> = new Set(['session.focusSearch', 'view.findInPage'])
+
 // A dialog that is open, not one animating closed (Radix flips data-state before its exit).
 const OPEN_DIALOG = '[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"]'
 
@@ -205,9 +226,13 @@ function hasWordEraseModifier(event: KeyboardEvent): boolean {
 
 /** The actions bound to `combo` that this window offers, or undefined when none. An action it does
  *  not offer (e.g. the statusbar toggle in the redesign) never claims its chord, so the key reaches
- *  the next action or the page untouched instead of being swallowed as a silent no-op. */
-function offeredActionsFor(combo: string): string[] | undefined {
-  const offered = $comboIndex.get().get(combo)?.filter(keybindActionAvailable)
+ *  the next action or the page untouched instead of being swallowed as a silent no-op. Nor does Edit
+ *  in a text field, where it never runs. */
+function offeredActionsFor(combo: string, target: EventTarget | null): string[] | undefined {
+  const offered = $comboIndex
+    .get()
+    .get(combo)
+    ?.filter(id => keybindActionAvailable(id) && !(id === 'view.editPreview' && isEditableTarget(target)))
 
   return offered?.length ? offered : undefined
 }
@@ -289,11 +314,15 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     goToSession(openOrAdvanceSwitcher(direction))
   }
 
-  // ⌃Tab cycles the focused session/main tab strip; only a non-tabbed focus
-  // falls through to the recent-session switcher. Landing on the workspace
-  // under a full page routes back to the chat (same as view.tabSlot.1).
+  // ⌃Tab cycles the hovered / focused zone's tab strip (chat, page, right side
+  // panel, bottom tools); only a non-tabbed or sidebar-chrome target falls
+  // through to the recent-session switcher. Landing on the workspace under a
+  // full page routes back to the chat (same as view.tabSlot.1). Once a session
+  // switch is pending (Ctrl still held, HUD not yet up), later taps keep
+  // stepping sessions: the pointer drifting over a panel mid-hold must not
+  // re-target the chord to that panel's strip.
   const cycleTab = (direction: 1 | -1) => {
-    const pane = cycleTreeTabInFocusedZone(direction)
+    const pane = switcherActive() ? null : cycleTreeTabInFocusedZone(direction)
 
     if (pane) {
       leavePageForWorkspaceChat(pane)
@@ -340,56 +369,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     togglePaneReveal(OVERVIEW_PANE_ID, 'open')
   }
 
-  // Reasoning level up/down (#71627): step the ACTIVE session one notch
-  // through off → minimal → … → xhigh (clamped; max/ultra stay behind the
-  // menu). Optimistic store write with rollback, and a monotonic sequence so
-  // a slow earlier response can't revert a newer press.
-  const reasoningRequestSeqRef = useRef(0)
-
-  const stepSessionReasoning = (direction: 1 | -1) => {
-    const sessionId = $activeSessionId.get()
-
-    // No live session: the draft's pick still steps (it ships on the next
-    // session.create); no `config.set` — without a session the RPC falls
-    // back to the persistent profile config and would rewrite the default.
-    const rollback = $currentReasoningEffort.get()
-    const fallback = $defaultReasoningEffort.get() || undefined
-    // The same owner key the composer's reasoning menu reads (surfaces.tsx), never another profile's catalog.
-    const levels = cachedDeclaredEffortLevels(
-      { ownerConnectionId: $activeConnectionId.get(), profile: $activeGatewayProfile.get(), sessionId },
-      $currentProvider.get(),
-      $currentModel.get()
-    )
-    const next = stepReasoningEffort(rollback, direction, fallback, levels)
-
-    if (next === rollback.trim().toLowerCase()) {
-      return
-    }
-
-    markComposerSelectionManual()
-    setCurrentReasoningEffort(next)
-
-    if (!sessionId) {
-      return
-    }
-
-    const requestSeq = reasoningRequestSeqRef.current + 1
-
-    reasoningRequestSeqRef.current = requestSeq
-
-    void writeSessionReasoningEffort(deps.requestGateway, sessionId, next)
-      .then(value => {
-        if (reasoningRequestSeqRef.current === requestSeq) {
-          setCurrentReasoningEffort(value)
-        }
-      })
-      .catch(error => {
-        if (reasoningRequestSeqRef.current === requestSeq) {
-          setCurrentReasoningEffort(rollback)
-          notifyError(error, translateNow('shell.modelOptions.updateFailed'))
-        }
-      })
-  }
+  const stepSessionReasoning = (direction: 1 | -1) =>
+    ($focusedSessionIsTile.get() ? stepTileReasoning : stepComposerReasoning)(direction, deps.requestGateway)
 
   handlersRef.current = {
     'keybinds.openPanel': () => navigate(`${SETTINGS_ROUTE}?tab=keybinds`),
@@ -398,9 +379,11 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // Toggle the composer pill's live model dropdown (pane under the pointer,
     // else active composer); no chat surface on screen → the full dialog.
     'composer.modelPicker': () => {
-      if (!requestModelMenuToggle()) {
-        setModelPickerOpen(true)
-      }
+      openForTyping(() => {
+        if (!requestModelMenuToggle({ now: true })) {
+          setModelPickerOpen(true)
+        }
+      })
     },
     'composer.voice': requestVoiceToggle,
     'composer.dictate': requestComposerDictation,
@@ -419,29 +402,21 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       toggleCommandPalette()
     },
     'nav.commandCenter': deps.toggleCommandCenter,
-    'nav.settings': () => navigate(SETTINGS_ROUTE),
+    'nav.settings': () => navigate(settingsEntryRoute(location)),
     'nav.profiles': () => navigate(PROFILES_ROUTE),
     'nav.capabilities': () => navigateToWorkspacePage(navigate, CAPABILITIES_ROUTE),
     'nav.messaging': () => navigateToWorkspacePage(navigate, MESSAGING_ROUTE),
     'nav.artifacts': () => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE),
     'nav.cron': () => navigate(CRON_ROUTE),
     'nav.agents': () => navigate(AGENTS_ROUTE),
-    'nav.back': () => goBack(navigate),
+    'nav.back': () => goBack(navigate, location),
     'nav.forward': historyForward,
 
     'session.new': () => {
-      // The redesigned sidebar's New-chat row claims this command and starts the chat in the agent of
-      // the chat being viewed. Its claim answers whether it opened one, so a row that is unmounted, a
-      // picker-only mount, or a row still loading its roster falls through to the plain fresh draft
-      // below — the chord is never swallowed by a sidebar that cannot service it.
-      if (requestSimplifiedNewSession()) { return }
-      // Match the sidebar New Session button. A plain keyboard new chat should
-      // target the current live profile, not a stale per-profile quick-create
-      // selection from a prior action.
-      setWorkspaceScope('sessions')
-      $newChatProfile.set(null)
-      deps.startFreshSession()
-      window.dispatchEvent(new CustomEvent('hermes:new-session-shortcut'))
+      runNewSessionCommand(() => {
+        deps.startFreshSession()
+        window.dispatchEvent(new CustomEvent('hermes:new-session-shortcut'))
+      })
     },
     'session.newTab': () => deps.openNewSessionTab(),
     'session.newWindow': () => void openNewWindow(),
@@ -491,9 +466,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     },
     'view.toggleReview': toggleFocusedReview,
     'view.toggleStatusbar': () =>
-      $portalShell.get()
-        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
-        : toggleStatusbarVisible(),
+      $portalShell.get() ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen() : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,
     'view.toggleTabStrip': () => void toggleTargetZoneTabStrip(),
@@ -506,13 +479,14 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.newTerminal': () => {
       createTerminal()
       setTerminalTakeover(true)
+      restoreExpandedPane()
     },
     // Switch / close only act while the terminal is actually ON SCREEN — ask
     // the tree, not the toggle store (which stays true behind a stacked
     // sibling tab or a minimized zone).
-    'view.nextTerminal': () => isPaneVisible('terminal') && cycleTerminal(1),
-    'view.prevTerminal': () => isPaneVisible('terminal') && cycleTerminal(-1),
-    'view.closeTerminal': () => isPaneVisible('terminal') && closeActiveTerminal(),
+    'view.nextTerminal': () => $terminalOnScreen.get() && cycleTerminal(1),
+    'view.prevTerminal': () => $terminalOnScreen.get() && cycleTerminal(-1),
+    'view.closeTerminal': () => $terminalOnScreen.get() && closeActiveTerminal(),
     'view.flipPanes': togglePanesFlipped,
     // ⌘W: close the focused tab (terminal / preview target / zone tree tab).
     // On the main tab with session tabs stacked, it shifts the next one in —
@@ -521,7 +495,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // closeActiveTab via IPC (see use-desktop-integrations); this binding is
     // the Win/Linux path where ⌘W reaches the renderer directly.
     'view.closeTab': () => void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner)),
-    'view.reopenTab': reopenLastClosedTile,
+    'view.reopenTab': () => reopenLastClosedTile(chat => openChatOfClosedPage(chat, navigate)),
     'view.findInPage': () => {
       const view = appViewForPath(location.pathname)
 
@@ -538,7 +512,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
       // Other overlays have their own search surfaces; chats keep the find bar.
       if (!isOverlayView(view)) {
-        openFindBar()
+        openForTyping(openFindBar)
       }
     },
     // ⌘G / ⌘⇧G are handled by the find bar's own capture-phase listener while
@@ -548,6 +522,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // invisibly.
     'view.findNext': findNextMatch,
     'view.findPrevious': findPreviousMatch,
+    'view.editPreview': editVisiblePreview,
 
     'appearance.toggleMode': () => setMode(resolvedMode === 'dark' ? 'light' : 'dark'),
 
@@ -570,6 +545,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
         if (!handler) {
           return false
+        }
+
+        // Run from a palette row, a search box could not keep focus: the row runs before the
+        // palette closes, and its focus trap takes focus back. Close it first.
+        if (SEARCH_ACTIONS.has(actionId) && $commandPaletteOpen.get()) {
+          flushSync(closeCommandPalette)
         }
 
         handler()
@@ -616,6 +597,38 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
+    // Main claims plain F11 for fullscreen on Windows/Linux. The renderer owns
+    // it instead whenever a saved binding wants it, a recording is in flight,
+    // or the focused terminal is typing — otherwise F11 would be stolen from
+    // all three. Focus moves are the only way the terminal case changes.
+    const updateF11Ownership = () => {
+      const hasF11Binding = $comboIndex.get().has('f11')
+      const terminalFocused = isFocusWithin('[data-interactive-terminal]')
+
+      window.hermesDesktop?.setF11ShortcutActive?.(hasF11Binding || $capture.get() !== null || terminalFocused)
+    }
+
+    const stopBindings = $comboIndex.subscribe(updateF11Ownership)
+    const stopCapture = $capture.subscribe(updateF11Ownership)
+
+    document.addEventListener('focusin', updateF11Ownership)
+    document.addEventListener('focusout', updateF11Ownership)
+    window.addEventListener('focus', updateF11Ownership)
+    window.addEventListener('blur', updateF11Ownership)
+    updateF11Ownership()
+
+    return () => {
+      stopBindings()
+      stopCapture()
+      document.removeEventListener('focusin', updateF11Ownership)
+      document.removeEventListener('focusout', updateF11Ownership)
+      window.removeEventListener('focus', updateF11Ownership)
+      window.removeEventListener('blur', updateF11Ownership)
+      window.hermesDesktop?.setF11ShortcutActive?.(false)
+    }
+  }, [])
+
+  useEffect(() => {
     // The Linux main process forwards Ctrl/Cmd+F because some compositors grab
     // it before the renderer sees the keydown (#81727). Run the registered
     // action, so the IPC path and the chord share one Settings-aware handler.
@@ -625,7 +638,19 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
-    const stopF12Shortcut = window.hermesDesktop?.onF12Shortcut?.(input => {
+    // Main echoes a shortcut the focused surface could not deliver to this
+    // window: F12 Chromium claims, and plain F11 a preview guest holds while
+    // this renderer owns it. Replay each through the same keydown dispatcher
+    // as the page path, so a binding, a recording, or the terminal decides.
+    const replayForwardedShortcut = (input: {
+      alt?: boolean
+      code?: string
+      control?: boolean
+      key: string
+      meta?: boolean
+      repeat?: boolean
+      shift?: boolean
+    }) => {
       const target = document.activeElement ?? document.body ?? document.documentElement
       target.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -640,9 +665,22 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           shiftKey: input.shift
         })
       )
+    }
+
+    const stopF12Shortcut = window.hermesDesktop?.onF12Shortcut?.(replayForwardedShortcut)
+
+    // The guest's auto-repeats are swallowed in main; a repeat that still
+    // arrives must not run the bound action a second time.
+    const stopF11Shortcut = window.hermesDesktop?.onF11Shortcut?.(input => {
+      if (!input.repeat) {
+        replayForwardedShortcut(input)
+      }
     })
 
-    return () => stopF12Shortcut?.()
+    return () => {
+      stopF12Shortcut?.()
+      stopF11Shortcut?.()
+    }
   }, [])
 
   // macOS's Edit menu no longer binds ⌘Z to a role; main asks this window
@@ -719,8 +757,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      // Capture mode: the next real key becomes the binding. Backspace/Delete
-      // clears it (empty combos) so a shipped chord like the sidebar's mod+b
+      // Capture mode: the next real key becomes the binding. A bare
+      // Backspace/Delete clears it (empty combos) so a shipped chord like the sidebar's mod+b
       // can be unbound. Escape cancels. Swallow everything so e.g. ⌘K rebinds
       // instead of opening the palette.
       const capturing = $capture.get()
@@ -774,7 +812,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      const actionIds = offeredActionsFor(combo)
+      const actionIds = offeredActionsFor(combo, event.target)
 
       // Unbound printable → type-to-focus. Bound chords (shift+n, …) win above.
       if (!actionIds) {
@@ -791,7 +829,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // Actions bound to the chord, in registration order. The first runs; a
       // `passthrough` action that declines hands the chord to the next.
       for (const actionId of actionIds) {
-        if (isEditableTarget(event.target) && !actionAllowedInInput(actionId, combo)) {
+        if (
+          isEditableTarget(event.target) &&
+          !actionAllowedInInput(actionId, combo, isMessageBoxInput(event.target))
+        ) {
           return
         }
 
@@ -842,7 +883,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         }
 
         event.preventDefault()
-        markKeybindHandled(event)
+        markKeybindHandled(event, actionId)
         recordAction(actionId, 'shortcut')
 
         return

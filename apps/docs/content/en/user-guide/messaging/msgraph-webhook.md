@@ -8,7 +8,7 @@ description: "Receive Microsoft Graph change notifications (meetings, calendar, 
 
 The `msgraph_webhook` gateway platform is an inbound event listener. It's how Hermes receives **change notifications** from Microsoft Graph — "a Teams meeting ended," "a new message landed in this chat," "this calendar event was updated." Different from the `teams` platform (which is a chat bot users type to) — this one is M365 telling Hermes something happened, not a person.
 
-Right now the primary consumer is the Teams meeting summary pipeline, shipped as the official [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) catalog plugin (`hermes plugins install teams-pipeline --enable`): Graph notifies when a meeting produces a transcript, the pipeline fetches it, and Hermes posts a summary back into Teams. The listener itself stays in core; the plugin binds to it through the plugin platform-handler API (`ctx.register_platform_handler("msgraph_webhook", ...)`). Other Graph resources (`/chats/.../messages`, `/users/.../events`) use the same listener — the pipeline consumers land with their own PRs.
+Right now the primary consumer is the Teams meeting summary pipeline, shipped as the official [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) catalog plugin (`hermes plugins install teams-pipeline --enable`): Graph notifies when a meeting produces a transcript, the pipeline fetches it, and Hermes posts a summary back into Teams. The listener itself stays in core; the plugin binds to it through the plugin platform-handler API (`ctx.register_platform_handler("msgraph_webhook", ...)`), which the Python SDK [does not cover yet](../../developer-guide/plugins/sdk-guide.md#outside-the-current-sdk). Other Graph resources (`/chats/.../messages`, `/users/.../events`) use the same listener — the pipeline consumers land with their own PRs.
 
 ## Prerequisites
 
@@ -68,6 +68,7 @@ All settings go under `platforms.msgraph_webhook.extra`:
 | `client_state` | — | Shared secret Graph echoes in every notification. Compared with `hmac.compare_digest` — generate with `openssl rand -hex 32`. |
 | `accepted_resources` | `[]` (accept all) | Allowlist of Graph resource paths/patterns. Trailing `*` acts as prefix match. Leading `/` is tolerated. Example: `["communications/onlineMeetings", "chats/*/messages"]`. |
 | `max_seen_receipts` | `5000` | Dedupe cache size for notification IDs. Oldest entries evicted when the cap is hit. |
+| `prompt` | unset (the whole notification as JSON) | Template for the message the agent receives, with `{resource}`, `{change_type}`, `{subscription_id}` and dotted `{notification.resourceData}` placeholders. The JSON of the notification, or of one placeholder, arrives whole up to 100,000 characters; past that it is cut with a visible marker. |
 | `allowed_source_cidrs` | `[]` | Required for non-loopback binds. Leave empty only when the listener is bound to loopback and fronted by a local tunnel / reverse proxy. |
 
 Most settings also have an equivalent env var (`MSGRAPH_WEBHOOK_*`) that merges into the config at gateway startup (the exception is `host`, which is config-only — see the note above) — see the [environment variables reference](../../reference/environment-variables.md#microsoft-graph-teams-meetings).

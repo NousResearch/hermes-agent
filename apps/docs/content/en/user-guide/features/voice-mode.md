@@ -53,14 +53,14 @@ select the required extras in the
 
 | Extra | Packages | Required For |
 |-------|----------|-------------|
-| `voice` | `sounddevice`, `numpy`, and Faster-Whisper where supported | CLI audio and optional local STT |
+| `voice` | `sounddevice`, `numpy` | CLI microphone and playback |
+| `whisper` | `faster-whisper` | Optional Whisper models |
 | `messaging` | `discord.py[voice]`, `python-telegram-bot`, `aiohttp` | Discord & Telegram bots |
 | `tts-premium` | `elevenlabs` | ElevenLabs TTS provider |
 
-Local Faster-Whisper is excluded on native Windows ARM64 and Intel macOS.
-Use a cloud or command-based STT provider on those targets. `audio-io` contains
-the microphone/playback dependencies without local STT. The `all` extra does
-not mean every voice or wake engine.
+Local speech-to-text needs no extra: its engine, TinyASR, comes with Hermes on every
+platform. The optional Whisper models are not available on Intel macOS, and Windows
+ARM64 has `base` only. The `all` extra does not mean every voice or wake engine.
 
 NeuTTS is a separate optional runtime and downloads models on first use.
 Do not install its dependencies into a signed app or system Python.
@@ -94,7 +94,7 @@ Add to `~/.hermes/.env`:
 
 ```bash
 # Speech-to-Text — local provider needs NO key at all
-# PM prepares local Faster-Whisper on supported targets; no STT API key is needed.
+# The local engine comes with Hermes; no STT API key is needed.
 GROQ_API_KEY=your-key                 # Groq Whisper — fast, free tier (cloud)
 VOICE_TOOLS_OPENAI_KEY=your-key       # OpenAI Whisper — paid (cloud)
 
@@ -104,7 +104,7 @@ ELEVENLABS_API_KEY=***           # ElevenLabs — premium quality
 ```
 
 :::tip
-If `faster-whisper` is installed, voice mode works with **zero API keys** for STT. The model (~150 MB for `base`) downloads automatically on first use.
+Voice mode works with **zero API keys** for STT. The local model for your language (about 35 MB) downloads automatically on first use.
 :::
 
 The first download normally comes from `huggingface.co`. If that host is unavailable on your network, export an accessible mirror in the shell or service that starts Hermes:
@@ -167,7 +167,7 @@ voice:
   output_device: 3                 # used for beeps, the thinking sound and spoken replies
 ```
 
-The setting covers push-to-talk recording, barge-in listening and the full-duplex listener, in the classic CLI and the TUI. Each one records at the device's own sample rate, so a microphone that refuses 16 kHz still works. If a configured name matches no device, `/voice status` shows `NOT FOUND` with the reason. The wake word has its own `wake_word.input_device`. On macOS, Hermes plays sound through `afplay` (PortAudio output raises a media-library permission prompt there), so `output_device` applies to recording only; elsewhere an MP3/OGG reply is decoded with ffmpeg so it plays on the chosen speaker too.
+The setting covers push-to-talk recording, barge-in listening and the full-duplex listener, in the classic CLI, the TUI, and Desktop voice capture (dictation and Voice Chat). In Desktop, `input_device` matches a browser-listed device by exact ID or by part of its name — the numeric device IDs from `/voice status` are CLI/TUI-only — and a microphone that is not connected falls back to the system default with a notice. Set it when your system default is a virtual device on Linux: the app cannot record from a virtual sink's monitor and hears only silence. Each one records at the device's own sample rate, so a microphone that refuses 16 kHz still works. If a configured name matches no device, `/voice status` shows `NOT FOUND` with the reason. The wake word has its own `wake_word.input_device`. On macOS, Hermes plays sound through `afplay` (PortAudio output raises a media-library permission prompt there), so `output_device` applies to recording only; elsewhere an MP3/OGG reply is decoded with ffmpeg so it plays on the chosen speaker too.
 
 ### Grok Voice in the CLI
 
@@ -200,7 +200,7 @@ voice:
 
 This does not change speech recognition, language hints, editable transcription, TTS, tool use, the `auxiliary.voice_chat` model route, or conversation history.
 
-In a Desktop voice conversation, if the model goes quiet before saying anything (a tool starts, or about 0.7 seconds pass), Hermes says one short line itself ("Checking that now.", "Working on it." or "One moment.") so you know it heard you. The lines are synthesized with your TTS voice when the conversation starts (and again after a TTS provider or voice change), so the line plays the moment it is due instead of waiting on synthesis. It does this at most once per turn and never after the model has started talking. After that line, a tool that keeps running for more than 4 seconds with no reply yet gets a short progress line for what it is doing ("Searching the web.", "Reading that page.", "Running a command.", "Still working on it."), at most one every 10 seconds; talking over it cuts it like any reply. A long answer is not read out whole: Voice Chat speaks about the first 60 words (of a list, the intro and the first item; of a table or code, the intro) and then says "The full answer is in the chat."; the live engines do the same and let the voice close it in a sentence or two ("there are three more; the full comparison is in the chat"). Speaking while a turn is still running does not throw that work away: a side question ("what's twelve squared?") or "how's it going?" is handed to the running turn as a note, and the agent answers it in one short sentence and carries on. Only a cancel ("stop", "cancel that", "never mind") interrupts the turn. The agent runtime's own status lines ("Operation interrupted: …") are never read aloud. When speech fails (for example the TTS provider rejects your key), the voice strip says so ("Can't speak replies: ElevenLabs rejected the key.") and the reply stays in the chat as text.
+In a Desktop voice conversation, if the model goes quiet before saying anything (a tool starts, or about 0.7 seconds pass), Hermes says one short line itself ("Checking that now.", "Working on it." or "One moment.") so you know it heard you. The lines are synthesized with your TTS voice when the conversation starts (and again after a TTS provider or voice change), so the line plays the moment it is due instead of waiting on synthesis. They follow the language you speak (the app's languages and Italian), whatever language the app itself is in. It does this at most once per turn and never after the model has started talking. After that line, a tool that keeps running for more than 4 seconds with no reply yet gets a short progress line for what it is doing ("Searching the web.", "Reading that page.", "Running a command.", "Still working on it."), at most one every 10 seconds; talking over it cuts it like any reply. A long answer is not read out whole: Voice Chat speaks about the first 60 words (of a list, the intro and the first item; of a table or code, the intro) and then says "The full answer is in the chat."; the live engines do the same and let the voice close it in a sentence or two ("there are three more; the full comparison is in the chat"). Speaking while a turn is still running does not throw that work away: a side question ("what's twelve squared?") or "how's it going?" is handed to the running turn as a note, and the agent answers it in one short sentence and carries on. Only a cancel ("stop", "cancel that", "never mind") interrupts the turn. The agent runtime's own status lines ("Operation interrupted: …") are never read aloud. When speech fails (for example the TTS provider rejects your key), the voice strip says so ("Can't speak replies: ElevenLabs rejected the key.") and the reply stays in the chat as text.
 
 ### Voice instructions
 
@@ -230,6 +230,14 @@ Say **"stop"** — and nothing else — to end the voice conversation hands-free
 
 **Typing** a bare stop phrase while a voice chat is active works the same way on every surface (CLI, TUI, desktop): the message ends the voice chat instead of being sent to the agent. Outside a voice chat, typed "stop" is an ordinary message.
 
+### Room noise is not a turn
+
+Whisper and the cloud speech-to-text engines often write a sentence for a recording in which nobody speaks. When the microphone is open hands-free (Desktop Voice Chat, CLI and TUI voice mode, a Discord voice channel), Hermes first checks the recording with the voice detector that comes with its local engine, whichever engine transcribes. A recording with no speech in it is dropped, and Hermes keeps listening. There is nothing to set up: the detector (about 6 MB), and `ffmpeg` on a machine that has none, are downloaded in the background the first time they are needed, unless `security.allow_lazy_installs` is off for the agent you talk to.
+
+- Only a clear "nobody spoke" drops a recording. Without the detector, or when it cannot tell within 2 seconds, the recording is transcribed as usual.
+- A turn you end yourself (the record key, the Voice Chat button, Mute) is always transcribed. So are dictation, voice notes and audio files.
+- Speech from a television or from other people is speech, so it can still become a turn. Mute the microphone or end the call when you leave the room.
+
 ### Live transcription (streaming STT)
 
 Set `stt.streaming: true` to transcribe while you speak instead of after you stop. Partial text appears as you talk (in the classic CLI and TUI input placeholder, and in the Desktop dictation pill), and the transcript is ready when you stop speaking instead of after a full upload.
@@ -249,7 +257,7 @@ stt:
 | `elevenlabs` | Scribe v2 realtime | `ELEVENLABS_API_KEY` |
 | plugin | `TranscriptionProvider.streaming_capable` | Plugins opt in with `open_stream_session()` |
 
-Live transcription covers CLI and TUI voice mode and Desktop dictation. Local whisper, Groq, Mistral, DeepInfra and Gemini keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
+Live transcription covers CLI and TUI voice mode and Desktop dictation. Local transcription, Groq, Mistral, DeepInfra and Gemini keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
 
 **Desktop Voice Chat** streams on its own, without `stt.streaming`: `voice.streaming_stt` (default `auto`) streams each spoken turn whenever the STT provider above has a live wire and credentials, so the transcript is ready about when you stop talking. `on` also streams dictation; `off` sends Voice Chat back to the recorded-clip path. While streaming, the end-of-turn hold follows the live transcript: `voice.endpoint_ms` (default `600`) once what you said reads as finished (sentence punctuation, a question or a command), up to `voice.endpoint_max_ms` (default `1400`) while it trails off ("and", "um", "the", or a bare "stop"). A `voice.silence_duration` you changed still sets a fixed hold. A spoken stop phrase ends the chat only when nothing follows it: "Stop. Actually, what time is it in Tokyo?" interrupts the reply and asks the new question.
 
@@ -269,12 +277,12 @@ The same pipeline runs in the classic CLI, the TUI, and the desktop app. In a de
 
 When Hermes Desktop is connected to a **remote machine**, audio does not need to be relayed through the machine at all. At voice-session start the desktop fetches the active agent's resolved STT/TTS settings (provider, model, language/voice, and credential) from the machine over the authenticated REST channel (`GET /api/audio/voice-config`) and then calls the providers **directly**:
 
-- **Dictation / voice input:** the mic recording goes straight from your desktop to the agent's STT provider; only the resulting *text* is sent to the machine as the prompt.
-- **Spoken replies:** the reply text is already streaming to the desktop over the chat socket, so the desktop synthesizes it locally with the agent's TTS provider and plays it — the connection to the machine never carries audio.
+- **Dictation / voice input:** the mic recording goes straight from your desktop to the agent's STT provider; the resulting *text* is sent to the machine as the prompt. A Voice Chat recording is also sent to the machine, only to check [whether anybody spoke](#room-noise-is-not-a-turn); your words do not wait for a slow connection.
+- **Spoken replies:** the reply text is already streaming to the desktop over the chat socket, so the desktop synthesizes it locally with the agent's TTS provider and plays it — the connection to the machine never carries the spoken reply.
 
 There is nothing to configure on the client: the agent you're talking to is the single source of truth for providers and keys, exactly as if the machine had done the work itself. Keys are held in the desktop's memory for the session only — never written to disk on the client.
 
-Providers that can only run on the machine (local whisper, `edge` TTS, command providers, plugins) automatically fall back to the relay path (`/api/audio/transcribe` and the speech WebSocket), as does any older backend without the endpoint. The Webapp (the desktop UI in a browser) always relays: a browser tab cannot call a provider that does not allow cross-origin requests (such as Nous-managed audio), and its keys stay on the host. To force the relay for every provider, turn off **Settings → Voice → Conversation → Call Voice Providers Directly**, or set:
+Providers that can only run on the machine (local transcription, `edge` TTS, command providers, plugins) automatically fall back to the relay path (`/api/audio/transcribe` and the speech WebSocket), as does any older backend without the endpoint. The Webapp (the desktop UI in a browser) always relays: a browser tab cannot call a provider that does not allow cross-origin requests (such as Nous-managed audio), and its keys stay on the host. To force the relay for every provider, turn off **Settings → Voice → Conversation → Call Voice Providers Directly**, or set:
 
 ```yaml
 voice:
@@ -289,7 +297,7 @@ The chained loop above is one way to wire the desktop voice chat. The others rep
 
 | Engine | `voice_chat_mode` | Needs | How Hermes' answer is spoken |
 |---|---|---|---|
-| OpenAI GPT-Live (`gpt-live-1.1`, WebRTC) | `gpt-live` | a ChatGPT sign-in (`hermes auth add openai-codex`) and/or an OpenAI API key (`OPENAI_API_KEY` / `VOICE_TOOLS_OPENAI_KEY` / `voice.gpt_live.api_key`), or a paid Nous account | said by the voice, which is told to keep Hermes' wording, names and numbers; the plan's voice allowance on ChatGPT, $0.05 per minute on a key, per second from Nous credits |
+| OpenAI GPT-Live (`gpt-live-1.2` on Nous credits, `gpt-live-1.1` on a key, WebRTC) | `gpt-live` | a ChatGPT sign-in (`hermes auth add openai-codex`) and/or an OpenAI API key (`OPENAI_API_KEY` / `VOICE_TOOLS_OPENAI_KEY` / `voice.gpt_live.api_key`), or a paid Nous account | said by the voice, which is told to keep Hermes' wording, names and numbers; the plan's voice allowance on ChatGPT, $0.05 per minute on a key, per second from Nous credits |
 | xAI Grok Voice (`wss://api.x.ai/v1/realtime`) | `grok-live` | a SuperGrok / X Premium+ sign-in (`hermes auth add xai-oauth`), `XAI_API_KEY`, or `voice.grok_live.api_key` | spoken word for word as it streams |
 | Google Gemini Live (constrained WebSocket) | `gemini-live` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `voice.gemini_live.api_key` | said by the voice, which is told to say it word for word |
 | ElevenLabs Realtime (`wss://api.elevenlabs.io/v1/convai/realtime`, OpenAI Realtime protocol) | `elevenlabs-live` | `ELEVENLABS_API_KEY` (the key ElevenLabs TTS/STT use) or `voice.elevenlabs_live.api_key` | the voice is asked to say each sentence word for word; $0.08 per minute plus model tokens, paid from the ElevenLabs plan's credits; a call ends at ElevenLabs' 10-minute session cap and the notice offers **Call again** |
@@ -300,7 +308,9 @@ voice:
   greeting: true                # the voice says "Hey, what can I do?" when a call connects
   gpt_live:
     auth: auto                  # auto (ChatGPT sign-in, then the API key, then a paid Nous account last) | subscription | api_key | nous
-    model: gpt-live-1.1         # on a ChatGPT sign-in the call runs as gpt-live-1.1-codex; gpt-live-1 pins the deprecated model
+    model: ""                   # unset: gpt-live-1.2 on Nous credits, gpt-live-1.1 on an OpenAI key; a set model
+                                #   (gpt-live-1.2 | gpt-live-1.1 | gpt-live-1, deprecated) applies to both; a
+                                #   ChatGPT sign-in always runs gpt-live-1.1-codex
     voice: cedar                # cedar, marin, quartz, ripple, vesper, willow, stone, gleam, meridian, …
     instructions: ""            # optional extra persona sentences (tone, pace, language)
   grok_live:
@@ -320,7 +330,7 @@ voice:
     instructions: ""
 ```
 
-`auto` mounts the first engine whose key resolves **for the profile you are talking to**, in the order GPT-Live, Grok Voice, Gemini Live, and falls back to chained when none does. Signing in to a Nous account with paid access makes GPT-Live ready, so `auto` mounts it on your Nous credits when you have no ChatGPT sign-in or OpenAI key (or they cannot take the call), the same way signing in to Nous makes Nous the speech-to-text and text-to-speech default. ElevenLabs Realtime is never picked by `auto` (many profiles hold an ElevenLabs key for speech alone); select it explicitly. New installs default to `auto`; an existing config that never picked an engine is pinned to `chained` on upgrade, so nothing starts billing a live voice model unasked. The composer's voice menu lists every engine with the one `auto` would pick, and greys out the ones without a key; Settings → Voice → *Voice Chat Mode* is the same switch. An engine selected explicitly without its key falls back to chained with a notice. A key being present is not proof the vendor accepts it: when `auto`'s engine refuses the session (a rejected key, an account without access, a vendor outage), that call moves on to the next engine with a key, then to chained, and one notice says which engine it used and why. An engine you chose explicitly is never swapped: its failure is reported with the vendor's reason.
+`auto` mounts the first engine whose key resolves **for the profile you are talking to**, in the order GPT-Live, Grok Voice, Gemini Live, and falls back to chained when none does. Signing in to a Nous account with paid access makes GPT-Live ready, so `auto` mounts it on your Nous credits when you have no ChatGPT sign-in or OpenAI key (or they cannot take the call), the same way signing in to Nous makes Nous the speech-to-text and text-to-speech default. ElevenLabs Realtime is never picked by `auto` (many profiles hold an ElevenLabs key for speech alone); select it explicitly. New installs default to `auto`; an existing config that never picked an engine is pinned to `chained` on upgrade, so nothing starts billing a live voice model unasked. The composer's voice menu lists every engine with the one `auto` would pick, and greys out the ones without a key; Settings → Voice → **Call Type** is the same switch. In the redesigned Desktop and Webapp, the line under **Call Type** tells you what the call button starts. Choose **Set up** on an engine to see its account, model, voice and instructions without changing the call type. Configured engines open automatically, and searching for a voice setting opens its engine. An engine selected explicitly without its key falls back to chained with a notice. A key being present is not proof the vendor accepts it: when `auto`'s engine refuses the session (a rejected key, an account without access, a vendor outage), that call moves on to the next engine with a key, then to chained, and one notice says which engine it used and why. An engine you chose explicitly is never swapped: its failure is reported with the vendor's reason.
 
 Grok Voice, Gemini Live and ElevenLabs Realtime run on your own xAI, Google or ElevenLabs account. GPT-Live runs on your own ChatGPT sign-in or OpenAI key, or on a paid Nous account's credits (see [GPT-Live on Nous credits](#gpt-live-on-nous-credits)). The chained loop works with Nous alone (Nous-managed speech-to-text and text-to-speech). In the voice menu, an engine without a credential has a row that opens **Settings → Providers → API keys** on that vendor's key, and GPT-Live and Grok Voice also get a sign-in row.
 
@@ -347,7 +357,7 @@ GPT-Live on a ChatGPT subscription: with no OpenAI key, GPT-Live runs on the pro
 
 #### GPT-Live on Nous credits
 
-Signed in to a Nous account with paid access (a subscription or purchased credits), GPT-Live runs through the Nous tool gateway (`tool-gateway.<your tool gateway domain>/api/passthrough/openai-live`), billed per second to your Nous credits, with no ChatGPT sign-in or OpenAI key needed. With `voice_chat_mode: auto` and `voice.gpt_live.auth: auto` (both the defaults), the call button starts GPT-Live on Nous as soon as you sign in when you hold no ChatGPT sign-in or OpenAI key, and Settings → Voice shows GPT-Live as *Ready: signed in to Nous*; with either of those, they go first and Nous takes the call when they cannot. A choice you made stays: a config pinned to `chained`, another engine, or `auth: subscription`/`api_key` is never changed by signing in. Free Nous accounts cannot use it; their call button keeps Voice Chat (Nous speech-to-text and text-to-speech). The session is the same API session a key opens (`gpt-live-1.1`, the API voices such as `cedar` and `marin`, the same `session.*` data-channel events, client delegation); your Nous login stays on the machine, as a key would. Hanging up stops your microphone and the voice at once, tells the session to close, and asks the gateway once to end it, with the Nous login that opened the call (so switching Nous accounts mid-call still closes it). A close the gateway does not confirm is not retried: the gateway settles unclosed sessions itself within about five minutes, so a missed close costs at most a few minutes of billing. An expired Nous login is shown as one that refreshes when a call starts (status never refreshes it); the call refreshes it and, if the account turns out to have no paid access, says so. There is no fixed session cap while your credits last, but OpenAI ends any single session after 2 hours.
+Signed in to a Nous account with paid access (a subscription or purchased credits), GPT-Live runs through the Nous tool gateway (`tool-gateway.<your tool gateway domain>/api/passthrough/openai-live`), billed per second to your Nous credits, with no ChatGPT sign-in or OpenAI key needed. With `voice_chat_mode: auto` and `voice.gpt_live.auth: auto` (both the defaults), the call button starts GPT-Live on Nous as soon as you sign in when you hold no ChatGPT sign-in or OpenAI key, and Settings → Voice shows GPT-Live as *Ready: signed in to Nous*; with either of those, they go first and Nous takes the call when they cannot. A choice you made stays: a config pinned to `chained`, another engine, or `auth: subscription`/`api_key` is never changed by signing in. Free Nous accounts cannot use it; their call button keeps Voice Chat (Nous speech-to-text and text-to-speech). The session is the same API session a key opens, on `gpt-live-1.2` unless `voice.gpt_live.model` names another model (the API voices such as `cedar` and `marin`, the same `session.*` data-channel events, client delegation); your Nous login stays on the machine, as a key would. Hanging up stops your microphone and the voice at once, tells the session to close, and asks the gateway once to end it, with the Nous login that opened the call (so switching Nous accounts mid-call still closes it). A close the gateway does not confirm is not retried: the gateway settles unclosed sessions itself within about five minutes, so a missed close costs at most a few minutes of billing. An expired Nous login is shown as one that refreshes when a call starts (status never refreshes it); the call refreshes it and, if the account turns out to have no paid access, says so. There is no fixed session cap while your credits last, but OpenAI ends any single session after 2 hours. `gpt-live-1.2` can also take live video, but the Nous gateway cannot bill it yet and refuses a call that offers video; Hermes calls are audio only.
 
 When the gateway refuses the call, the notice says why: **402**, you are out of Nous credits (top up, or add an OpenAI key); **403**, the account has no paid access (free accounts cannot use it); **429**, too many live calls are open on your account. The status route reports `credentials.nous` (a paid Nous account can run GPT-Live) and `source: "Nous subscription"` when the next call would use it, never the token.
 
@@ -536,7 +546,7 @@ The bot auto-loads the codec from:
 DISCORD_BOT_TOKEN=your-bot-token
 DISCORD_ALLOWED_USERS=your-user-id
 
-# PM prepares local Faster-Whisper on supported targets; no STT API key is needed.
+# The local engine comes with Hermes; no STT API key is needed.
 # GROQ_API_KEY=your-key            # Alternative: cloud-based, fast, free tier
 
 # TTS — optional. Edge TTS and NeuTTS need no key.
@@ -653,8 +663,8 @@ stt:
   provider: "local"                  # "local" (free) | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra" | "gemini"; unset = autodetect
   language: "en"                     # global hint for every provider; set "" to auto-detect
   local:
-    model: "base"                    # tiny, base, small, medium, large-v3, turbo
-    language: ""                     # optional ISO-639-1 hint; blank = stt.language, then HERMES_LOCAL_STT_LANGUAGE, then auto-detect
+    model: "tinyasr"                 # tinyasr, or a Whisper size: tiny, base, small, medium, large-v3, turbo
+    language: ""                     # optional ISO-639-1 hint; blank = detected per clip (Whisper: stt.language)
   groq:
     language: ""                     # optional ISO-639-1 hint; blank = stt.language, then HERMES_LOCAL_STT_LANGUAGE, then auto-detect
   elevenlabs:
@@ -698,7 +708,7 @@ Blank provider language settings inherit the global `stt.language` value (defaul
 
 ```bash
 # Speech-to-Text providers (local needs no key)
-# PM prepares local Faster-Whisper on supported targets; no STT API key is needed.
+# The local engine comes with Hermes; no STT API key is needed.
 GROQ_API_KEY=...                    # Groq Whisper (fast, free tier)
 VOICE_TOOLS_OPENAI_KEY=...         # OpenAI Whisper (paid)
 
@@ -786,7 +796,7 @@ The bot requires an @mention by default in server channels. Make sure you:
 
 ### Bot hears me but doesn't respond
 
-- Verify STT is available: install `faster-whisper` (no key needed) or set `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
+- Verify STT is available: run `hermes tools` → Speech-to-Text (local needs no key) or set `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
 - Check the LLM model is configured and accessible
 - Review gateway logs: `tail -f ~/.hermes/logs/gateway.log`
 

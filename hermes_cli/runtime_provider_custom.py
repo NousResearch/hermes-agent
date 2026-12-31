@@ -353,6 +353,36 @@ def _get_named_custom_provider(
     return found[0] if found else None
 
 
+def unique_custom_pick(config: dict, slug: str, url: str | None, model: str) -> bool:
+    """A picker label is not an identity. Require one config path, even before display grouping."""
+    found = _select_named_custom_provider(slug, config=config, resolve_credentials=False)
+    if not found or not url or _route_key(found[0]["base_url"]) != _route_key(url):
+        return False
+    # A suffix invented for display may actually name a different server. Neither
+    # a second spelling of the same route nor another seller of this model is unique.
+    key = _normalize_custom_provider_name(slug)
+    candidates = [path for path, entry in _enabled_entries(config)
+                  if _entry_claims(entry, key) or _entry_serves_model(entry, model.lower())]
+    return candidates == [found[1]]
+
+
+def _enabled_entries(config: dict[str, Any]) -> list[tuple[tuple, dict[str, Any]]]:
+    """``(config path, normalized entry)`` of every enabled entry, before any display grouping."""
+    from hermes_cli.config_providers import _normalize_custom_provider_entry, is_provider_enabled
+    providers = config.get("providers")
+    legacy = config.get("custom_providers")
+    entries = [(('providers', k), _normalize_custom_provider_entry(v, provider_key=k))
+               for k, v in (providers.items() if isinstance(providers, dict) else ())
+               if isinstance(v, dict) and is_provider_enabled(v)]
+    entries.extend((('custom_providers', i), _normalize_custom_provider_entry(v))
+                   for i, v in enumerate(legacy if isinstance(legacy, list) else ()))
+    return [(path, entry) for path, entry in entries if entry]
+
+
+def _entry_claims(entry: dict[str, Any], requested_norm: str) -> bool:
+    return requested_norm in custom_provider_aliases(entry["name"], entry.get("provider_key", ""))
+
+
 def named_custom_provider_config_path(requested_provider: str, config: dict[str, Any]) -> Optional[tuple]:
     """The config path (``("providers", key)`` / ``("custom_providers", index)``) of the ONE entry
     the runtime routes *requested_provider* through, else None. Reads no credential."""
@@ -419,6 +449,91 @@ def _compatible_entry_path(config: dict[str, Any], entry: dict[str, Any]) -> Opt
     legacy = config.get("custom_providers")
     return next((("custom_providers", i) for i, raw in enumerate(legacy if isinstance(legacy, list) else ())
                  if _normalize_custom_provider_entry(raw) == entry), None)
+
+
+def startup_provider_identity(name: str, base_url: Optional[str], model: Optional[str] = None) -> Optional[tuple]:
+    """The provider agent start resolves *name* to, when that runs *model* at *base_url*: ``("builtin", id)``, else the
+    config path of the user's entry with the wire mode it gets. Two names with one identity there are one route.
+
+    None when startup would refuse the name or send it to another URL, when several entries claim it, and for a name that
+    selects no provider by itself (``auto``, bare ``custom`` and the local-server aliases). Each step is the resolver's
+    own, in its order; no key is minted and no pool row is counted, refreshed or rotated."""
+    rp = _rp()
+    requested = name.strip().lower()
+    if not requested or requested == "auto" or not _route_key(base_url):
+        return None
+    try:
+        rp._raise_if_provider_disabled(requested)
+    except ValueError:
+        return None
+    if requested not in rp._ENTRY_BYPASSING_NAMES:
+        config = rp.load_config()
+        if found := _select_named_custom_provider(requested, config=config, resolve_credentials=False):
+            entry, path = found
+            claims = [p for p, e in _enabled_entries(config) if _entry_claims(e, _normalize_custom_provider_name(requested))]
+            api_mode, url = _named_entry_wire(rp, requested, entry, model)
+            return (*path, api_mode) if path and claims == [path] and _route_key(url) == _route_key(base_url) else None
+    expanded, _ = expand_direct_api_alias(requested, None)
+    try:
+        provider = rp.auth_mod.resolve_provider(expanded)
+    except rp.AuthError:
+        return None
+    return ("builtin", provider) if provider != "custom" and _builtin_runs_at(rp, provider, requested, base_url, model) else None
+
+
+def _named_entry_wire(rp, requested_provider: str, entry: dict[str, Any], model: Optional[str]) -> tuple[str, str]:
+    """``(api_mode, base_url)`` :func:`_resolve_named_custom_runtime` gives *entry* under this spelling of its name."""
+    base_url = _clean(entry.get("base_url")).rstrip("/")
+    api_mode = entry.get("api_mode") or rp._detect_api_mode_for_url(base_url) or "chat_completions"
+    routed = _opencode_entry_wire(rp, requested_provider, entry, model, api_mode, base_url)
+    if routed != (api_mode, base_url) and _custom_pool_pick(
+            rp, base_url, entry.get("provider_key") or entry.get("name"), probe=True) is not None:
+        return api_mode, base_url  # a pooled entry returns before the OpenCode rule
+    return routed
+
+
+def _builtin_runs_at(rp, provider: str, requested: str, base_url: Optional[str], model: Optional[str]) -> bool:
+    """Whether a built-in's name reaches *base_url*: a stored login's endpoint when startup picks one, Bedrock's for the
+    configured region, else the URL configured for it when startup uses one, else its own host."""
+    from hermes_cli.route_identity import provider_owns_route
+    from hermes_cli.runtime_provider_backends import (_bedrock_endpoint, _is_external_process_provider, _openrouter_endpoint,
+                                                      _openrouter_env_key, pickable_login_urls)
+    model_cfg = rp._get_model_config()
+    live = _route_key(base_url).removesuffix("/v1")  # the resolvers strip or add the version suffix per wire
+    if provider == "openrouter":
+        # Only the literal name gets the configured mirror and the pool: an alias also needs an env key.
+        url = _openrouter_endpoint(requested, model_cfg, None)[0]
+        return _route_key(url).removesuffix("/v1") == live and (requested == provider or bool(_openrouter_env_key(url)))
+    if provider == "azure-foundry" and requested != provider and _clean(model_cfg.get("auth_mode")).lower() == "entra_id":
+        return False  # only the literal name signs in with Entra ID
+    if requested not in rp._ENTRY_BYPASSING_NAMES and not _is_external_process_provider(provider):  # these read no login
+        urls = pickable_login_urls(rp, provider, model, model_cfg)
+        if live in {_route_key(url).removesuffix("/v1") for url in urls if url is not None}:
+            return True
+        if urls and None not in urls:
+            return False
+    if provider == "bedrock":
+        section = rp.load_config().get("bedrock")
+        if section and not isinstance(section, dict):
+            return False  # startup cannot read it either
+        url = _bedrock_endpoint(section, rp._effective_model(model_cfg, model))[1]
+        return _route_key(url) == _route_key(base_url)
+    pconfig = rp.PROVIDER_REGISTRY.get(provider)
+    configured = [url for url in (_builtin_config_url(rp, provider, model_cfg),
+                                  rp.provider_env_base_url(pconfig) if pconfig else "") if url]
+    if configured:
+        return all(_route_key(url).removesuffix("/v1") == live for url in configured)
+    own = pconfig.inference_base_url if pconfig else ""
+    return _route_key(own).removesuffix("/v1") == live or provider_owns_route(provider, base_url, {}) is True
+
+
+def _builtin_config_url(rp, provider: str, model_cfg: dict[str, Any]) -> str:
+    """``model.base_url`` when startup sends *provider* there; some built-ins ignore it, or ignore a foreign one."""
+    if provider == "anthropic":
+        return rp._anthropic_cfg_base_url(model_cfg)
+    if provider == "openai-codex":
+        return rp._codex_config_base_url(model_cfg)
+    return rp._config_base_url_for_provider(model_cfg, provider)
 
 
 def has_named_custom_provider(requested_provider: str) -> bool:
@@ -686,6 +801,50 @@ def is_routable_provider(provider: Optional[str]) -> bool:
         return False
 
 
+def provider_removed(provider: str) -> bool:
+    """True only when a new chat naming *provider* is certain to fail with "Unknown provider". A client drops
+    a user's saved pick on this answer and its next message goes to the default model, so every doubt is False
+    (or raises): an entry that is switched off or incomplete, a file that does not read, a provider plugin
+    that is here but not serving. Reads no credential; never derived from the picker's rows, which fold
+    several entries on one endpoint into one (``model_switch_providers._lap_user_provider_rows``)."""
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import config_exists
+    from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+    from hermes_cli.left_core_migration import provider_install_hint
+    rp = _rp()
+    name = _normalize_custom_provider_name(provider)
+    if name in {"", "auto", "custom", "moa", *_LLAMACPP_ALIASES, *_DIRECT_API_BASE_URLS, *rp._VERTEX_NAMES}:
+        return False
+    if not config_exists(get_config_path()):
+        return False
+    ConfigStore.active().read(ConfigLayer.RAW, on_error=OnReadError.RAISE, readonly=True)
+    config = rp.load_config()
+    keyed, listed = config.get("providers") or {}, config.get("custom_providers") or []
+    if not isinstance(keyed, dict) or not isinstance(listed, list) or not all(isinstance(e, dict) for e in listed):
+        return False
+    entries = [(v.get("name") if isinstance(v, dict) else "", k) for k, v in keyed.items()]
+    entries += [(e.get("name"), e.get("provider_key")) for e in listed]
+    if any(name in custom_provider_aliases(label or "", str(key or "")) for label, key in entries):
+        return False
+    try:
+        rp.auth_mod.resolve_provider(provider)
+        return False
+    except rp.AuthError as exc:
+        if exc.code != "invalid_provider":
+            raise
+    return not (provider_install_hint(name) or _provider_plugin_not_serving(name))
+
+
+def _provider_plugin_not_serving(name: str) -> bool:
+    """Whether this home has a provider plugin that could be *name*: its directory (switched off, say), or any
+    that failed to load, since a plugin that did not run never says which names it serves."""
+    from hermes_constants import get_hermes_home
+    from providers import plugin_load_errors
+    plugins = get_hermes_home() / "plugins"
+    folder = name.replace("/", "_").replace("\\", "_")
+    return bool(plugin_load_errors()) or any((d / folder).is_dir() for d in (plugins, plugins / "model-providers"))
+
+
 # ── runtime builders ───────────────────────────────────────────────────────────────────────
 
 
@@ -895,23 +1054,28 @@ class LocalRuntimeUnavailableError(ValueError):
 def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:
     """Managed llama.cpp runtime: the supervised (or detected external) server, or a typed error.
     No server => say so and stop; falling through to the generic custom path would surface "local
-    server is off" as OpenRouter's baffling "401 Invalid API key". The switch's state picks the
-    message (server off → point at the switch; else the setup pane)."""
+    server is off" as OpenRouter's baffling "401 Invalid API key"."""
     rp = _rp()
+    config = {}
     try:
         from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
+        config = rp.load_config() or {}
+        endpoint = resolve_llamacpp_endpoint(config=config)
     except Exception:
         endpoint = None
     if endpoint:
         return rp._runtime("custom", "chat_completions", endpoint["base_url"],
                            (explicit_api_key or "").strip() or endpoint["api_key"] or "no-key-required", source="local-runtime",
                            requested_provider=requested_provider)
-    try:
-        enabled = bool((rp.load_config().get("local_runtime") or {}).get("enabled"))
-    except Exception:
-        enabled = False
-    if enabled:
+    if (config.get("local_runtime") or {}).get("enabled"):
+        from hermes_cli.local_runtime.binaries import missing_engine_hint
+
+        try:
+            hint = missing_engine_hint(config)
+        except Exception:
+            hint = None  # A failed lookup is not evidence that the user needs to install anything.
+        if hint:
+            raise LocalRuntimeUnavailableError(hint)
         raise LocalRuntimeUnavailableError("The local model server isn't running. It may still be "
                                            "starting — try again in a moment, or switch to another "
                                            "model with /model.", retryable=True)
@@ -952,7 +1116,7 @@ def expand_direct_api_alias(provider: Optional[str], existing_base: Optional[str
 
 
 def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Optional[str],
-                                  explicit_base_url: str) -> dict[str, Any]:
+                                  explicit_base_url: str, target_model: Optional[str] = None) -> dict[str, Any]:
     """Bare ``custom`` + explicit base_url (e.g. a ``model_aliases:`` direct alias)."""
     rp = _rp()
     base_url = explicit_base_url.strip().rstrip("/")
@@ -960,7 +1124,24 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     # custom_providers entry gets its api_key from the pool instead of env fallbacks. An explicit
     # launch key still wins over the pool (R2-M1).
     explicit_key = (explicit_api_key or "").strip()
-    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(base_url, "custom", None)
+    model_cfg = rp._get_model_config()
+    own_block = _is_model_base_url(model_cfg, base_url) and _clean(model_cfg.get("provider")).lower() == "custom"
+    # ``model.api_mode`` describes the block's own endpoint AND its configured model: take the plain
+    # custom route's own verdict there (it drops a stale ``codex_responses`` on a chat-only relay and
+    # keeps a host-mandated transport), but never carry it onto another URL or another model sharing
+    # this one (a direct alias, or a secondary model pointed at the same gateway). #180500
+    configured_model = _clean(model_cfg.get("default") or model_cfg.get("model"))
+    same_model = not _clean(target_model) or _model_id_matches(configured_model, _clean(target_model).lower())
+    if own_block and same_model:
+        # A host-mandated wire protocol outranks the persisted mode, as it did when this route passed
+        # no mode at all; detection also covers a ``/anthropic`` gateway path. Otherwise take the plain
+        # custom route's verdict (it drops a stale ``codex_responses`` on a chat-only relay). #180500
+        configured_api_mode = (rp._detect_api_mode_for_url(base_url)
+                               or rp._resolve_plain_custom_api_mode(model_cfg, base_url))
+    else:
+        configured_api_mode = None
+    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(
+        base_url, "custom", configured_api_mode)
     if pool_result:
         pool_result["source"] = "direct-alias"
         return pool_result
@@ -971,14 +1152,13 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     # A ``providers:`` entry that owns the URL and declares a credential supplies it instead of
     # the host-gated env keys (on the entry's built-in's host those are another account's).
     declared, entry_key = _owning_entry_credential(rp, base_url)
-    model_cfg = rp._get_model_config()
-    own_block = _is_model_base_url(model_cfg, base_url) and _clean(model_cfg.get("provider")).lower() == "custom"
     model_literal = _clean(model_cfg.get("api_key") or model_cfg.get("api")) if own_block else ""
     candidates = [(explicit_api_key or "").strip(), "" if "${" in model_literal else model_literal,
                   _model_cfg_key_env_for(model_cfg, base_url),
                   *([] if declared else rp._host_gated_env_key_candidates(base_url, ollama=True))]
     api_key = next((c for c in candidates if rp.has_usable_secret(c)), "") or entry_key
-    return _custom_runtime(rp, base_url, api_key, None, source="direct-alias", requested_provider=requested_provider)
+    return _custom_runtime(rp, base_url, api_key, configured_api_mode, source="direct-alias",
+                           requested_provider=requested_provider)
 
 
 def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optional[str]:
@@ -997,6 +1177,21 @@ def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optio
     except Exception:
         pass
     return None
+
+
+def _opencode_entry_wire(rp, requested_provider: str, custom_provider: dict[str, Any], target_model: Optional[str],
+                         api_mode: str, base_url: str) -> tuple[str, str]:
+    """``(api_mode, base_url)`` after the OpenCode rule. OpenCode-family custom providers (opencode-go/zen names, or
+    opencode.ai hosts) serve models on different API surfaces — a static api_mode 503s for /v1/responses-only models.
+    Re-derive api_mode from the model and normalize /v1 like the built-in paths."""
+    family = _opencode_family_for_custom(requested_provider, base_url)
+    if family is None or custom_provider.get("api_mode"):
+        return api_mode, base_url
+    from hermes_cli.models import normalize_opencode_base_url, opencode_model_api_mode
+    effective_model = str(target_model or custom_provider.get("model") or rp._get_model_config().get("default") or "").strip()
+    if effective_model:
+        api_mode = opencode_model_api_mode(family, effective_model)
+    return api_mode, normalize_opencode_base_url(family, api_mode, base_url)
 
 
 def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: Optional[str] = None,
@@ -1021,7 +1216,7 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
     if requested_norm == "custom" and explicit_base_url:
-        return _resolve_direct_alias_runtime(requested_provider, explicit_api_key, explicit_base_url)
+        return _resolve_direct_alias_runtime(requested_provider, explicit_api_key, explicit_base_url, target_model)
     if custom_provider is None:
         custom_provider = (rp._get_named_custom_provider(requested_provider) if config is None
                            else _get_named_custom_provider(requested_provider, config=config))
@@ -1056,14 +1251,6 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
                              source=f"custom_provider:{custom_provider.get('name', requested_provider)}",
                              requested_provider=requested_provider)
     _apply_custom_provider_extras(custom_provider, target_model, result)
-    # OpenCode-family custom providers (opencode-go/zen names, or opencode.ai hosts) serve models
-    # on different API surfaces — a static api_mode 503s for /v1/responses-only models. Re-derive
-    # api_mode from the model and normalize /v1 like the built-in paths.
-    family = _opencode_family_for_custom(requested_provider, base_url)
-    if family is not None and not custom_provider.get("api_mode"):
-        from hermes_cli.models import normalize_opencode_base_url, opencode_model_api_mode
-        effective_model = str(target_model or custom_provider.get("model") or rp._get_model_config().get("default") or "").strip()
-        if effective_model:
-            result["api_mode"] = opencode_model_api_mode(family, effective_model)
-        result["base_url"] = normalize_opencode_base_url(family, result["api_mode"], result["base_url"])
+    result["api_mode"], result["base_url"] = _opencode_entry_wire(
+        rp, requested_provider, custom_provider, target_model, result["api_mode"], result["base_url"])
     return result

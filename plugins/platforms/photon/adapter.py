@@ -44,7 +44,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
 from gateway.platforms.helpers import bypasses_chat_order, chat_ordered_work, voice_mention_gate_enabled
-from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task
+from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task, authorization_ready
 from gateway.platforms.send_targets import regex_stripped_parser
 from utils import atomic_json_write
 
@@ -974,7 +974,7 @@ class PhotonAdapter(BasePlatformAdapter):
         if not chat or not self._backlog_notice_needed(content, transcribes):
             return
         sender = (event.get("sender") or {}).get("id")
-        if self._is_sender_authorized(sender, "group", chat) is not True:
+        if await authorization_ready(self) and self._is_sender_authorized(sender, "group", chat) is not True:
             return
         # Don't turn overload into an unbounded queue of notification tasks, or let
         # a stalled sidecar hold the reader for its full request timeout.
@@ -1048,6 +1048,10 @@ class PhotonAdapter(BasePlatformAdapter):
         def _event(text: str, mtype: MessageType = MessageType.TEXT, **kwargs: Any) -> MessageEvent:
             source = self.build_source(chat_id=space_id, chat_name=space_id, chat_type=chat_type,
                                        user_id=sender_id, user_name=sender_id or None, message_id=message_id)
+            # ``;+;`` in an iMessage chat GUID marks a group (``;-;`` a 1:1 chat). A space the sidecar
+            # did not type "group" keys one "dm" session per chat, which several members then share:
+            # say so, so session-scoped state (turning the /yolo bypass on) fails closed there.
+            source.shared_session = chat_type == "dm" and ";+;" in space_id
             for key, value in reply_ctx.items():
                 kwargs.setdefault(key, value)
             return MessageEvent(text=text, message_type=mtype, source=source, message_id=message_id,
@@ -1687,8 +1691,9 @@ class PhotonAdapter(BasePlatformAdapter):
             markdown = False
         send_markdown = markdown and _markdown_enabled()
         # The format key stays even when the text is stripped: the sidecar owns the builder choice,
-        # and an older sidecar without chooseSendFormat must keep rendering natively.
-        text = _sidecar_payload_text(text, send_markdown)
+        # and an older sidecar without chooseSendFormat must keep rendering natively. With markdown
+        # off, format_message already stripped it; a second pass reads the unfenced code as emphasis.
+        text = _sidecar_payload_text(text, send_markdown) if _markdown_enabled() else text
         if len(text) > self.MAX_MESSAGE_LENGTH:
             logger.warning("[photon] truncating outbound from %d to %d chars", len(text), self.MAX_MESSAGE_LENGTH)
             text = text[: self.MAX_MESSAGE_LENGTH]
@@ -1712,7 +1717,9 @@ class PhotonAdapter(BasePlatformAdapter):
                                        kind: str = "attachment") -> SendResult:
         """POST a local file to ``/send-attachment``. ``kind="voice"`` sends audio as a voice
         note (downgrades to a plain audio attachment where unsupported)."""
-        safe_path = self.validate_media_delivery_path(str(path))  # send_*_file / cron may pass arbitrary strings
+        # The gateway already validated the source of this delivery's private copy.
+        path = str(path)
+        safe_path = path if path in self.staged_media_paths.get() else self.validate_media_delivery_path(path)
         if not safe_path:
             return SendResult(success=False, error=f"unsafe or missing attachment path: {path}")
         body = _attachment_body(
@@ -1869,7 +1876,9 @@ async def _standalone_send(
             # 2. Each attachment as a separate /send-attachment call; media_files is
             #    List[Tuple[path, is_voice]] (filter_media_delivery_paths).
             for media_path, is_voice in media_files or []:
-                safe_path = BasePlatformAdapter.validate_media_delivery_path(str(media_path))
+                # As in _sidecar_send_attachment: the sender already validated this delivery's private copy.
+                safe_path = (str(media_path) if str(media_path) in BasePlatformAdapter.staged_media_paths.get()
+                             else BasePlatformAdapter.validate_media_delivery_path(str(media_path)))
                 if not safe_path:
                     logger.warning("[photon] standalone send skipping unsafe path")
                     continue

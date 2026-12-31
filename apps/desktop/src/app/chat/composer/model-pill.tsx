@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useTourMarker } from '@/app/chat/tour-marker'
@@ -19,12 +19,14 @@ import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-la
 import { cn } from '@/lib/utils'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
+import { $unansweredChanges, unansweredKey } from '@/store/unanswered-changes'
 
 import { useComposerModelPillLabel } from './contrib'
 import { onComposerModelMenuRequest } from './focus'
 import { RICH_INPUT_SLOT } from './rich-editor'
 import { useComposerScope } from './scope'
 import type { ChatBarState } from './types'
+import { usePaneGatedMenu } from './use-pane-gated-menu'
 
 // `shrink` (not `shrink-0`) with a truncating label: the pill is the one
 // control in the row that can give width back continuously, so it absorbs the
@@ -72,13 +74,15 @@ export function ModelPill({
   const reasoningEffort = useStore(view.$reasoningEffort)
   const modelSource = useStore($currentModelSource)
   const runtimeId = useStore(view.$runtimeId)
-  const [open, setOpen] = useState(false)
+  const waiting = useStore($unansweredChanges).includes(unansweredKey('reply', runtimeId))
+  const menu = usePaneGatedMenu({ keepsKeyboard: true, shut: waiting })
+  const { paneVisible, setOpen } = menu
 
   useEffect(() => {
     if (disabled) {
       setOpen(false)
     }
-  }, [disabled])
+  }, [disabled, setOpen])
   const restoreSelection = useRef<(() => void) | null>(null)
   const scope = useComposerScope()
   const hasLiveMenu = Boolean(model.modelMenuContent)
@@ -90,7 +94,7 @@ export function ModelPill({
   useEffect(
     () =>
       onComposerModelMenuRequest(target => {
-        if (target !== scope.target || disabled) {
+        if (target !== scope.target || disabled || !paneVisible) {
           return
         }
 
@@ -128,7 +132,7 @@ export function ModelPill({
           setModelPickerOpen(true)
         }
       }),
-    [scope.target, disabled, hasLiveMenu]
+    [scope.target, disabled, hasLiveMenu, paneVisible, setOpen]
   )
 
   // The composer pick is sticky: a manual selection is pinned and every NEW
@@ -192,7 +196,7 @@ export function ModelPill({
           data-testid="model-pill"
           data-tour={tourMarker}
           disabled={disabled}
-          onClick={() => setModelPickerOpen(true)}
+          onClick={() => paneVisible && setModelPickerOpen(true)}
           type="button"
           variant="ghost"
         >
@@ -208,13 +212,16 @@ export function ModelPill({
   const setMenuOpen = (next: boolean) => {
     setOpen(next)
 
-    if (!next) {
+    // Handing the keyboard back to a visible composer is right for a user
+    // dismissal. A close forced by the pane hiding must not touch focus: the
+    // new tab already owns it, and the old composer is inert behind it.
+    if (!next && paneVisible) {
       releaseTypingFocus()
     }
   }
 
   return (
-    <DropdownMenu modal={!portal} onOpenChange={setMenuOpen} open={open}>
+    <DropdownMenu modal={!portal} onOpenChange={setMenuOpen} open={menu.open}>
       <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button
@@ -236,6 +243,16 @@ export function ModelPill({
         className="w-72 p-0"
         data-model-picker-surface="true"
         onCloseAutoFocus={event => {
+          // Check visibility first: under route-cover (`content-visibility: hidden`),
+          // `isElementInHiddenPane` is false, so restoring selection or letting
+          // Radix refocus the pill would steal focus back into a hidden tab/route.
+          if (!paneVisible) {
+            restoreSelection.current = null
+            event.preventDefault()
+
+            return
+          }
+
           if (restoreSelection.current) {
             event.preventDefault()
             restoreSelection.current()
@@ -291,6 +308,7 @@ function ModelPillLabel({
           {pillLabel ??
             formatModelPillLabel(shownModel, {
               fastMode,
+              listed: model.listedModels,
               requireCapabilities: !runtimeId,
               serviceTier,
               supportsFast: model.supportsFast,

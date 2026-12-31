@@ -17,7 +17,7 @@ import functools
 import logging
 from pathlib import Path
 import time
-from typing import Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from agent.async_utils import consume_detached_task_result
 from gateway.config import Platform
@@ -110,6 +110,7 @@ class _SecondaryConnectBatch:
     deferred: list[_StagedProfileAdapter] = field(default_factory=list)
     staged_owners: set[int] = field(default_factory=set)
     pending_claims: set[tuple] = field(default_factory=set)
+    defer_installs: bool = False  # boot's batch: a platform needing a dependency install installs in the background
 
     def checkpoint(self) -> tuple[int, int]:
         return len(self.staged), len(self.deferred)
@@ -161,6 +162,33 @@ class _SecondaryConnectBatch:
             self.pending_claims.update(item.wave_keys)
         for item in self.deferred:
             self.pending_claims.update(item.wave_keys)
+
+
+@dataclass(frozen=True)
+class _DeferredFirstStart:
+    """What boot knew about a secondary platform it left to install in the background (#147606), for that
+    platform's first build + connect only: later retries rebuild from the profile's config as any reconnect.
+    The install's verdict is reused (never a second install), and boot's ``--replace`` is kept."""
+
+    profile_home: Path
+    config: Any
+    build_print: Any
+    takeover: bool
+    deps_ok: bool
+
+
+async def _await_to_completion(work: asyncio.Future):
+    """Await *work*; a cancel of the caller waits until *work* is done anyway, then propagates. An executor
+    job cannot be stopped, so whoever serializes it must hold its turn until the job really ends."""
+    cancelled = False
+    while not work.done():
+        try:
+            await asyncio.wait({work})  # never raises *work*'s own error; only this waiter's cancel
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return work.result()
 
 
 class GatewaySecondaryReconnectMixin:
@@ -478,6 +506,89 @@ class GatewaySecondaryReconnectMixin:
                 raise
         return connected
 
+    async def _defer_secondary_install(self, profile_name: str, profile_home: Path, platform: Platform,
+                                       platform_config, build_print) -> bool:
+        """Boot's batch, a platform whose dependencies must be installed first (#147606): install them in the
+        background instead of holding every profile's start, then start it through the secondary reconnect
+        (listener eligibility, claim check against the owners live then, profile scope, publish). Its task
+        holds the platform's reconnect slot meanwhile, so a rescan neither builds it nor runs a second install,
+        and an unserve or retire cancels it. False (nothing to install): the caller builds it inline."""
+        from gateway.platform_registry import platform_registry
+        if not await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                platform_registry.needs_install, platform.value):
+            return False
+        pv = platform.value
+        logger.info("[MULTIPLEX] Profile '%s': %s dependencies missing — installing them in the background; "
+                    "the other platforms start now", profile_name, pv)
+        self._mark_adapter_unavailable(f"{profile_name}:{pv}", platform, retrying=True, needs_attention=False)
+        if build_print is not None:  # a rescan's stop/restart plan sees the queued build (disable, edit → retire)
+            self._note_secondary_build(profile_name, platform, build_print)  # ty: ignore[missing-attribute]
+        first = _DeferredFirstStart(profile_home, platform_config, build_print,
+                                    bool(self._platform_lock_takeover_on_start), False)  # ty: ignore[missing-attribute]
+        pending = self._profile_failed_platforms
+        if not isinstance(pending, dict):
+            pending = self._profile_failed_platforms = {}
+        task = asyncio.create_task(self._install_then_start_secondary(profile_name, platform, first),
+                                   name=f"secondary-deferred-install:{profile_name}:{pv}")
+        pending.setdefault(profile_name, {})[platform] = self._retain_background_task(task)  # ty: ignore[missing-attribute]
+        tasks = getattr(self, "_deferred_install_tasks", None)
+        if tasks is None:
+            tasks = self._deferred_install_tasks = set()
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        self._startup_secondary_retry_queued = True  # startup must stay up for it, as for a queued retry
+        return True
+
+    async def _install_then_start_secondary(self, profile_name: str, platform: Platform,
+                                            first: _DeferredFirstStart) -> None:
+        from dataclasses import replace
+        from gateway.platform_registry import platform_registry
+        from gateway.run import _profile_runtime_scope
+        current = asyncio.current_task()
+        try:
+            # One install at a time with every other boot install (a lazy install refuses after 10 s on the
+            # shared dependency lock). The turn is held until the installer really returns, even when an
+            # unserve or retire cancels this task meanwhile: the executor job cannot be stopped.
+            async with self._deferred_install_serial():  # ty: ignore[missing-attribute]
+                with _profile_runtime_scope(first.profile_home, hydrate_secrets=False):
+                    deps_ok = await _await_to_completion(asyncio.ensure_future(
+                        self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                            platform_registry.ensure_deps, platform.value)))
+            if not await self._await_running():
+                return  # the gateway is being torn down (an unserve or retire cancels this task instead)
+            if self._secondary_slot(profile_name, platform) is not current:
+                return  # retired, unserved or replaced meanwhile: its result is not used
+            if not deps_ok:
+                self._release_secondary_reconnect_slot(profile_name, platform, current)
+                self._note_unbuilt_secondary_platform(profile_name, platform, False)  # as boot's inline failure
+                return
+            await self._run_secondary_profile_reconnect(profile_name, platform, None,
+                                                        first_start=replace(first, deps_ok=True))
+        finally:
+            self._release_secondary_reconnect_slot(profile_name, platform, current)
+
+    def _secondary_slot(self, profile_name: str, platform: Platform):
+        return ((self._profile_failed_platforms or {}).get(profile_name) or {}).get(platform)
+
+    async def _await_running(self) -> bool:
+        """Wait until boot has finished: a deferred platform starts on the running gateway. False only on an
+        actual teardown. A restart that is merely pending (an update pause, which can still be cancelled while
+        boot runs) keeps the deferred owner parked with its install verdict and boot's cold-start intent: it
+        must not hand the platform to a plain reconnect, which would reinstall and lose ``--replace``."""
+        while not getattr(self, "_running", False):
+            if self._startup_should_abort() and not self._only_a_restart_is_pending():  # ty: ignore[missing-attribute]
+                return False
+            await asyncio.sleep(0.2)
+        return True
+
+    def _only_a_restart_is_pending(self) -> bool:
+        """``startup_should_abort`` holds only because of a pending, still-cancellable restart."""
+        shutdown = getattr(self, "_shutdown_event", None)
+        return bool(getattr(self, "_restart_requested", False)) and not (
+            getattr(self, "_stop_task", None) is not None or getattr(self, "_draining", False)
+            or getattr(self, "_stop_requested_by_signal", False) or getattr(self, "_planned_takeover_shutdown", False)
+            or (isinstance(shutdown, asyncio.Event) and shutdown.is_set()))
+
     def _note_unbuilt_secondary_platform(self, profile_name: str, platform: Platform, heals: bool) -> None:
         """A secondary platform whose ``_create_adapter`` returned None at startup: say why, stamp its
         ``<profile>:<platform>`` status, and queue it when it can heal (no plugin registered it in this
@@ -499,23 +610,27 @@ class GatewaySecondaryReconnectMixin:
         if heals:
             self._schedule_secondary_profile_startup_reconnect(profile_name, platform, None)
 
-    async def _secondary_reconnect_attempt(self, profile_name: str, platform: Platform, predecessor=None):
+    async def _secondary_reconnect_attempt(self, profile_name: str, platform: Platform, predecessor=None,
+                                           first_start: Optional[_DeferredFirstStart] = None):
         """One scoped attempt to rebuild+connect a secondary adapter → ``(adapter, success)``;
         ``(None, None)`` = give up for good (disabled, credential removed, refused as a duplicate, or
         adapter unavailable for a reason only a config change fixes); ``(None, False)`` = no adapter yet
-        but the platform can still heal (no plugin registered it, so a later import can succeed). Caller
-        tears down a RETURNED adapter; one whose configure/connect raised is torn down here."""
+        but the platform can still heal (no plugin registered it, or its requirements were unmet). Caller
+        tears down a RETURNED adapter; one whose configure/connect raised is torn down here. *first_start*: a
+        boot-deferred platform's first build (its home, config and build print as boot read them, the install's
+        verdict, a cold connect with boot's ``--replace``)."""
         from gateway.platform_registry import platform_registry
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
         # Lazy + per-attempt: keeps test monkeypatches on these modules live.
         from hermes_cli.profiles import get_profile_dir
         from hermes_cli.env_loader import hydrate_profile_secret_sources
         from gateway.config import load_gateway_config
-        profile_home = get_profile_dir(profile_name)
+        profile_home = first_start.profile_home if first_start else get_profile_dir(profile_name)
         # Hydrate external secret sources off-loop so they cannot starve heartbeats.
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_home)
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-            profile_config = load_gateway_config().platforms.get(platform)
+            # A deferred start's config is boot's read: an edit since is the rescan's to retire this task for.
+            profile_config = first_start.config if first_start else load_gateway_config().platforms.get(platform)
             if profile_config is None or not profile_config.enabled:
                 if predecessor is None:
                     self._stand_down_unbuilt_secondary(profile_name, platform, "disabled in config")
@@ -535,11 +650,12 @@ class GatewaySecondaryReconnectMixin:
             # in this profile's scope (the registry keeps deferred loaders per profile home).
             await self._run_in_executor_with_context(platform_registry.get, platform.value)
             # Taken before the build, as boot's: an edit landing meanwhile reads as a change, never as built.
-            build_print = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+            build_print = first_start.build_print if first_start else await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
                 self._secondary_build_print, profile_home, platform, profile_config)  # ty: ignore[missing-attribute]
-            adapter = await self._create_adapter_off_loop_deps(platform, profile_config)
+            adapter, requirements_met = await self._create_adapter_off_loop_probed(  # ty: ignore[missing-attribute] -- mixin
+                platform, profile_config, {platform: first_start.deps_ok} if first_start else None)  # the deferred install's verdict, this build only
             if adapter is None:
-                if self._adapter_may_heal(platform, profile_config):
+                if self._adapter_may_heal(platform, profile_config, requirements_met):
                     logger.info("Secondary %s: no adapter yet (profile: %s)", platform.value, profile_name)
                     return None, False
                 logger.warning(
@@ -548,6 +664,13 @@ class GatewaySecondaryReconnectMixin:
                 )
                 self._mark_adapter_unavailable(
                     f"{profile_name}:{platform.value}", platform, retrying=False, needs_attention=True)
+                return None, None
+            if self._serves_on_shared_listener(profile_name, platform, adapter) and not any(  # ty: ignore[missing-attribute]
+                    self._default_owns_platform(p) for p in (Platform.API_SERVER, Platform.WEBHOOK)):  # ty: ignore[missing-attribute]
+                # Boot's refusal: no listener of its own and no default one to mount on, so no ingress route.
+                from gateway.run import _dispose_unused_adapter
+                await _dispose_unused_adapter(adapter)
+                self._refuse_listenerless_secondary(profile_name, platform)  # ty: ignore[missing-attribute]
                 return None, None
             # Run the ownership check before connect() against live and held owners (but this platform's own
             # hold: the predecessor's, or an earlier tick's): a never-built platform never passed the startup
@@ -565,7 +688,9 @@ class GatewaySecondaryReconnectMixin:
             carry_inbound_dedup(predecessor, adapter)
             try:
                 self._configure_profile_adapter(adapter, profile_name, platform)
-                success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True)
+                success = (await self._connect_initial_adapter_with_timeout(  # ty: ignore[missing-attribute]
+                    adapter, platform, takeover=first_start.takeover) if first_start
+                    else await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True))
             except BaseException:
                 # Caller never sees this adapter; release its partial resources and return its held inbound.
                 await self._safe_adapter_disconnect(adapter, platform)
@@ -590,9 +715,11 @@ class GatewaySecondaryReconnectMixin:
         return final
 
     async def _run_secondary_profile_reconnect(
-        self, profile_name: str, platform: Platform, predecessor=None
+        self, profile_name: str, platform: Platform, predecessor=None,
+        first_start: Optional[_DeferredFirstStart] = None,
     ) -> None:
-        """Reconnect a retryable secondary adapter under its own profile scope."""
+        """Reconnect a retryable secondary adapter under its own profile scope (*first_start*: see
+        ``_secondary_reconnect_attempt``, for the first attempt only)."""
         from gateway.run import _profile_runtime_scope, _reconnect_backoff
         attempts = 0
         # Same escalation shape as the primary queue entry; ``queued_at`` is this task's start.
@@ -603,9 +730,9 @@ class GatewaySecondaryReconnectMixin:
                 adapter = None
                 rearm = False
                 try:
+                    first = {"first_start": first_start} if first_start and not attempts else {}
                     adapter, success = await self._secondary_reconnect_attempt(
-                        profile_name, platform, predecessor
-                    )
+                        profile_name, platform, predecessor, **first)
                     if adapter is None:
                         if self._end_secondary_reconnect(profile_name, platform, predecessor, None, success):
                             return
@@ -783,3 +910,43 @@ class GatewaySecondaryReconnectMixin:
         ))
         if adapter is not None:  # the failed predecessor still owns its bot while it waits to reconnect
             self._hold_secondary_claims(profile_name, platform, task, self._adapter_claims(platform, adapter))
+
+    def _adapter_may_heal(
+        self, platform: Platform, platform_config: Any, requirements_met: Optional[bool] = None,
+    ) -> bool:
+        """Whether a platform whose ``_create_adapter`` returned None can heal without a config change.
+
+        Reconnect paths pass this attempt's ``requirements_met`` probe: ``False`` (e.g. a slow ``node
+        --version``) keeps a credentialed platform queued instead of evicting it (#166243). Startup
+        passes ``None`` (it relies on reconcile's ``BuildPrint.ready``). Otherwise only an unregistered
+        plugin with a bot credential can heal; builtins, registered plugins returning None with met
+        requirements, and empty credentials need a config change (#5196)."""
+        from gateway.platform_registry import platform_registry
+        from gateway.run import _BUILTIN_ADAPTERS, _platform_has_bot_credential
+        if not _platform_has_bot_credential(platform, platform_config):
+            return False
+        return requirements_met is False or (
+            platform not in _BUILTIN_ADAPTERS
+            and not platform_registry.is_registered(str(platform.value))
+        )
+
+    async def _create_adapter_off_loop_deps(
+        self, platform: Platform, config: Any, deps_verdicts: Optional[dict] = None,
+    ) -> Optional[BasePlatformAdapter]:
+        """``_create_adapter`` for async callers: a registered platform's dependency probe + lazy
+        install runs in the executor first, and the create that follows never re-runs the installer
+        on the loop (#125607). *deps_verdicts*: verdicts the caller already has for this build."""
+        return (await self._create_adapter_off_loop_probed(platform, config, deps_verdicts=deps_verdicts))[0]
+
+    async def _create_adapter_off_loop_probed(
+        self, platform: Platform, config: Any, deps_verdicts: Optional[dict] = None,
+    ) -> tuple[Optional[BasePlatformAdapter], Optional[bool]]:
+        """``(adapter, requirements_met)``: this attempt's probe rides along (None without a registered
+        entry), so a reconnect tells an unmet requirement from a config problem without re-probing."""
+        from gateway.platform_registry import platform_registry
+        if deps_verdicts is not None and platform in deps_verdicts:
+            deps_ok = deps_verdicts[platform]
+        else:
+            deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)  # ty: ignore[missing-attribute] -- mixin; GatewayRunner defines it
+        with platform_registry.deps_resolved_off_loop(deps_ok):
+            return self._create_adapter(platform, config), deps_ok  # ty: ignore[missing-attribute] -- mixin; GatewayAdapterLifecycleMixin defines it

@@ -1,3 +1,4 @@
+import { arReviewContext } from './ar_review_context'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
@@ -8,6 +9,7 @@ export const arChat = {
     switchProfileFailed: profile => `تعذّر التبديل إلى ${profile}`,
     willSendTo: profile => `سيُرسل إلى ${profile}`,
     placeholderStarting: 'جار بدء Hermes...',
+    placeholderPreparingPlugins: 'جارٍ تجهيز الإضافات بعد التحديث (بضع دقائق)…',
     placeholderReconnecting: 'جار إعادة الاتصال...',
     placeholderFollowUp: 'اكتب متابعة...',
     useSuggestion: 'استخدام الاقتراح',
@@ -148,7 +150,7 @@ export const arChat = {
       '/hatch': 'إنشاء حيوان أليف جديد',
       '/learn': 'تعلم مهارة قابلة لإعادة الاستخدام من المجلدات أو الروابط أو المحادثة أو الملاحظات',
       '/init': 'فحص المستودع لإنشاء تعليمات AGENTS.md أو تحديثها',
-      '/suggestions': 'مراجعة عمليات الأتمتة المقترحة وقبولها أو رفضها',
+      '/suggestions': 'مراجعة عمليات الأتمتة المقترحة',
       '/blueprint': 'إعداد أتمتة من قالب مخطط',
       '/browser': 'إدارة متصفح الوكيل [connect|disconnect|status]',
       '/palette': 'فتح لوحة الأوامر',
@@ -174,6 +176,11 @@ export const arChat = {
     urlHintPre: 'سيقرأ Hermes الرابط ضمن السياق.',
     attach: 'إرفاق',
     queued: count => `${count} في الطابور`,
+    queuedOffline: count => `${count} في قائمة الانتظار — بانتظار إعادة الاتصال`,
+    queueUnconfirmedNote: 'ربما نُفّذت بالفعل. راجع المحادثة قبل إرسالها مجددًا.',
+    queueNotSentNote: 'تعذّر إرسالها. أرسلها مرة أخرى.',
+    queuedAutomatic: count => `${count} تلقائي`,
+    queueAutomaticNote: 'تلقائي، ليس منك',
     attachmentOnly: 'إرفاق فقط',
     emptyTurn: 'اكتب رسالة أو أرفق ملفا.',
     attachments: count => `${count} مرفق`,
@@ -190,6 +197,9 @@ export const arChat = {
     queueDelete: 'حذف من الطابور',
     queueStuckTitle: 'لم تُرسل الرسالة في قائمة الانتظار',
     queueStuckBody: 'ظل دور في قائمة الانتظار يفشل في الإرسال. ما زال في قائمة الانتظار — حاول إرساله مرة أخرى.',
+    queueUnsavedTitle: 'لم تُحفظ الرسالة في قائمة الانتظار',
+    queueUnsavedBody:
+      'تعذّر على Hermes حفظ رسالتك المنتظرة على هذا الجهاز. ستُرسل رغم ذلك، لكن أبقِ Hermes مفتوحًا حتى تُرسل وإلا ستُفقد الرسالة.',
     queueDroppedTitle: 'تم إسقاط عنصر قائمة الانتظار',
     queueDroppedBody:
       'أُسقط هذا العنصر في الخلفية لأن جلسته تعذّر استئنافها بعد محاولات متكررة. بقية قائمة الانتظار لم تتأثر.',
@@ -242,6 +252,7 @@ export const arChat = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `تأخرت تحديثات الوكلاء الفرعيين · ${seconds} ث`,
     hideStack: 'إخفاء لوحة الحالة',
     showStack: 'إظهار لوحة الحالة',
     agents: 'الوكلاء',
@@ -267,6 +278,9 @@ export const arChat = {
       goalDoneTurns: turns => `${turns} جولات`,
       goalTurn: turn => `الجولة ${turn}`,
       goalActions: 'إجراءات الهدف',
+      copyGoal: 'نسخ الهدف',
+      editGoal: 'تعديل الهدف',
+      stopGoal: 'إيقاف الهدف',
       viewDetails: 'عرض التفاصيل',
       addCriterion: 'إضافة معيار',
       addCriterionDialogTitle: 'إضافة معيار',
@@ -290,6 +304,7 @@ export const arChat = {
       noCriteria: 'لا توجد معايير',
       goalDetailsTitle: 'تفاصيل الهدف',
       objectiveLabel: 'الهدف',
+      goalChangedReopen: 'تغيّر هذا الهدف منذ أن فتحت هذه النافذة. ألغِ وأعد فتحها لتعديل الهدف الحالي.',
       contractOutcome: 'النتيجة',
       contractVerification: 'التحقق',
       contractConstraints: 'القيود',
@@ -351,6 +366,8 @@ export const arChat = {
       continuationQueued: 'تم استئناف الهدف — المتابعة في قائمة الانتظار حتى انتهاء الدور الحالي',
       continuationBusy: 'تم استئناف الهدف — الجلسة مشغولة، أوقف الرد الحالي أولاً (زر الإيقاف أو Esc) للمتابعة',
       controlUnavailable: msg => `عناصر تحكم الجلسة غير متاحة: ${msg}`,
+      mustUsePlatform: platform => `هذه محادثة على ${platform}. نفّذ هذا الإجراء من ${platform}.`,
+      cannotControl: 'لا يمكن التحكم في هذه المحادثة من هنا.',
       dismissError: 'تجاهل الخطأ',
       add: 'إضافة'
     },
@@ -374,7 +391,12 @@ export const arChat = {
       revert: 'تراجع',
       revertAll: 'التراجع عن الكل',
       revertConfirm: 'هل تريد تجاهل التغييرات على هذا الملف واستعادته إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      revertFolderConfirm: 'هذا المجلد جديد بالكامل. هل تريد حذفه مع كل محتوياته؟ لا يمكن التراجع عن هذا.',
       revertAllConfirm: 'هل تريد تجاهل كل التغييرات واستعادة الملفات إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `عدد التغييرات التي سيتم تجاهلها: ${count}${newFolders > 0 ? `، بما فيها مجلدات جديدة بكل محتوياتها: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `يتم عرض ${shown} من أصل ${total} من التغييرات. تشمل الإجراءات الجماعية والإيداع أيضًا التغييرات غير المعروضة.`,
       staged: 'مُدرَج',
       noChanges: 'لا توجد تغييرات',
       notRepo: 'ليس مستودع git',
@@ -385,6 +407,7 @@ export const arChat = {
       pinnedTo: title => `مثبّت على ${title}`,
       pinnedToOtherChat: 'مثبّت على محادثة أخرى',
       readOnlyScope: 'عرض للقراءة فقط — التخزين المؤقت والاستعادة والإيداع تنطبق على غير المُودَع',
+      ...arReviewContext,
       commit: 'إيداع',
       commitAndPush: 'إيداع ودفع',
       commitPlaceholder: shortcut => `رسالة (${shortcut} للإيداع)`,
@@ -460,9 +483,8 @@ export const arChat = {
     promptFailed: 'فشل إرسال الرسالة',
     providerCredentialRequired: 'مطلوب اعتماد المزود',
     emptySlashCommand: 'أمر slash فارغ',
-    slashCommandIgnoredTitle: 'لم يتم إرسال الأمر',
-    slashCommandIgnoredBody: 'لا يمكن دمج أوامر slash مع المرفقات. أزل المرفق أو أرسل الأمر بشكل منفصل.',
-    steerAttachmentsIgnoredBody: 'لا يمكن للتوجيه أن يحمل مرفقات؛ استخدم /queue أو أرسله بعد انتهاء الدور.',
+    slashCommandIgnoredTitle: 'لم تُرسل المرفقات',
+    slashCommandIgnoredBody: 'لم يرسل هذا الأمر مرفقاتك. ما زالت في المسودة.',
     desktopCommands: 'أوامر سطح المكتب',
     skillCommandsAvailable: count => `${count} أمر مهارة متاح`,
     warningLine: message => `تحذير: ${message}`,
@@ -480,6 +502,7 @@ export const arChat = {
     sttCheckFailed: 'تعذر التحقق مما إذا كان تحويل الكلام إلى نص مفعّلًا لهذا الوكيل. حاول مرة أخرى.',
     stopFailed: 'فشل الإيقاف',
     stopRetry: 'إعادة المحاولة',
+    stopHoldNotStored: 'تم الإيقاف، لكن تعذّر حفظ إيقاف قائمة الانتظار مؤقتًا: إعادة تشغيل Hermes ستُشغّل الرسائل المنتظرة.',
     regenerateFailed: 'فشلت إعادة التوليد',
     editFailed: 'فشل التحرير',
     editTurnUnavailable: 'هذه الجولة لم تعد في سجل الخادم (ربما أزيلت بالضغط).',
@@ -488,6 +511,10 @@ export const arChat = {
     readOnlyTranscriptBody:
       'لا يوجد بعد خادم متصل يملك هذه المحادثة القديمة، لذا فُتحت كنصّ محفوظ للقراءة فقط. السجل سليم؛ الإرسال معطّل حتى يتبنّاها خادم.',
     readOnlyTranscriptSendBlocked: 'هذه المحادثة مفتوحة كنصّ محفوظ للقراءة فقط — الإرسال معطّل.',
+    machineUnreachable: machine => (machine ? `تعذّر الوصول إلى ${machine}` : 'تعذّر الوصول إلى الجهاز'),
+    chatUpdatesPaused: 'التحديثات والإرسال متوقفان مؤقتًا',
+    chatReconnecting: 'جارٍ إعادة توصيل هذه المحادثة…',
+    sessionReconnectFailed: 'تعذّر إعادة الاتصال بهذه الجلسة',
     resumeStrandedTitle: 'تعذّر تحميل هذه الجلسة',
     resumeStrandedBody: 'فشل الاتصال بهذه الجلسة وتوقفت إعادة المحاولة التلقائية. تأكد من تشغيل البوابة، ثم حاول مجددا.',
     poolSlotTimeoutBody:

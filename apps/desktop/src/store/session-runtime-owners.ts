@@ -1,12 +1,27 @@
 import { type GatewayEvent, registryBackendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import type { ClientSessionState } from '@/app/types'
+
 import { normalizeProfileKey } from './profile'
 import { secondaryProfileOwnerForEvent } from './session-event-provenance'
 import type { SessionOwnerScope } from './session-request-router'
 
 const sessionScopeByRuntimeId = new Map<string, string>()
 const sessionOwnerByRuntimeId = new Map<string, SessionOwnerScope>()
+
+// A poll can precede the first event. Keep its provenance on that exact
+// projection, not on the reusable runtime id or in the RPC owner ledger.
+const snapshotScopes = new WeakMap<ClientSessionState, string>()
+
+export function noteLiveSnapshot(state: ClientSessionState, scope: string): void {
+  snapshotScopes.set(state, scope)
+}
+
+/** The backend whose live-status list reported exactly this state, if one did. */
+export function liveSnapshotScope(state: ClientSessionState | undefined): string | undefined {
+  return state && snapshotScopes.get(state)
+}
 
 /** Monotonic revision bumped whenever runtime-event owner bindings change. */
 export const $runtimeSessionOwnersVersion = atom(0)

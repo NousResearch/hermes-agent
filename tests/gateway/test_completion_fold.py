@@ -97,3 +97,20 @@ async def test_a_prompt_queued_between_completions_keeps_them_apart(tmp_path, mo
             'running turn', '[IMPORTANT: proc_a finished]', 'queued follow-up', '[IMPORTANT: proc_b finished]']
     finally:
         authority.persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_a_messaging_chat_drops_a_batch_only_once_every_result_was_read(tmp_path, monkeypatch):
+    from gateway.session_automation import withdraw_read_completions
+    from terminal_backends.process_registry import process_registry
+    authority, _human, complete, queued = await _discord_session(tmp_path, monkeypatch)
+    try:
+        await complete('proc_a')
+        await complete('proc_b')
+        monkeypatch.setattr(process_registry, '_completion_consumed', {'proc_a'})
+        assert await withdraw_read_completions(authority, queued()) is False
+        process_registry._completion_consumed.add('proc_b')
+        assert await withdraw_read_completions(authority, queued()) is True
+        assert [row.payload['text'] for row in queued()] == ['running turn']
+    finally:
+        authority.persistence.close()

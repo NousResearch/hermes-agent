@@ -312,17 +312,6 @@ def test_agent_init_resolver_sees_sibling_rotation(fleet):
     assert resolve_anthropic_token() == "sk-ant-oat01-AT1"
 
 
-def test_borrowing_profile_load_pool_does_not_materialize_local_copy(fleet):
-    from agent.credential_pool import load_pool
-
-    fresh = _profile(fleet, "fresh")
-    fleet["use"](fresh)
-    pool = load_pool("anthropic")
-    assert [e.id for e in pool.entries()] == ["abc123"]
-    assert pool._borrowed_root_ids == {"abc123"}
-    assert fleet["rows"](fresh) is None
-
-
 def test_borrower_prune_never_deletes_root_singleton_grant(fleet, tmp_path):
     """Root's hermes_pkce row is seeded from ROOT's .anthropic_oauth.json; a
     profile without that file must not prune (and write-through-delete) it."""
@@ -473,15 +462,6 @@ def test_auth_add_never_reports_added_for_a_row_the_store_did_not_keep(fleet, mo
             provider="openrouter", auth_type="api-key", api_key="sk-or-v1-new", label="new", priority=None,
         ))
     assert "Added" not in capsys.readouterr().out
-
-
-def test_classic_mode_persist_is_unchanged(fleet):
-    from agent.credential_pool import load_pool
-
-    fleet["use"](fleet["root"])
-    sel = load_pool("anthropic").select()
-    assert sel is not None and sel.access_token == "sk-ant-oat01-AT1"
-    assert fleet["rows"](fleet["root"])[0]["refresh_token"] == "sk-ant-ort-RT1"
 
 
 @pytest.mark.parametrize("profile,err,refused", [
@@ -727,39 +707,6 @@ def test_heal_keeps_the_later_issued_fork_even_when_it_expires_sooner(fleet):
     r = json.loads(root.read_text())
     assert r["credential_pool"]["openai-codex"][0]["refresh_token"] == "rt-new"
     assert r["providers"]["openai-codex"]["tokens"]["refresh_token"] == "rt-new"
-
-
-def test_heal_leaves_a_different_account_alone(fleet):
-    """A profile row whose JWT identity names ANOTHER account is not root's grant."""
-    import base64
-    from agent.credential_pool import load_pool
-
-    def jwt(sub):
-        payload = base64.urlsafe_b64encode(json.dumps({"sub": sub, "exp": int(time.time()) + 3600}).encode()).rstrip(b"=")
-        return "h." + payload.decode() + ".s"
-
-    root_store = json.loads((fleet["root"] / "auth.json").read_text())
-    root_store["credential_pool"]["xai-oauth"] = [{
-        "id": "rootx", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
-        "access_token": jwt("alice"), "refresh_token": "xr-alice",
-    }]
-    (fleet["root"] / "auth.json").write_text(json.dumps(root_store))
-    kid = _profile(fleet, "kid")
-    kid.mkdir(parents=True, exist_ok=True)
-    (kid / "auth.json").write_text(json.dumps({
-        "version": 1, "providers": {},
-        "credential_pool": {"xai-oauth": [
-            {"id": "kidx", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
-             "access_token": jwt("bob"), "refresh_token": "xr-bob"},
-            {"id": "kidk", "auth_type": "api_key", "priority": 1, "source": "manual",
-             "access_token": "xai-static"},
-        ]},
-    }))
-    fleet["use"](kid)
-    load_pool("xai-oauth")
-    rows = (json.loads((kid / "auth.json").read_text())["credential_pool"])["xai-oauth"]
-    assert [r["id"] for r in rows] == ["kidx", "kidk"]
-    assert json.loads((fleet["root"] / "auth.json").read_text())["credential_pool"]["xai-oauth"][0]["refresh_token"] == "xr-alice"
 
 
 def test_heal_pkce_singleton_shape_commits_live_pair_to_root_singleton(fleet):

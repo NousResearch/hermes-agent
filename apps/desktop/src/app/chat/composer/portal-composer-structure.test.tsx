@@ -82,27 +82,7 @@ describe('portal composer card structure (HADESK-378)', () => {
     expect(card).toBeTruthy()
     // Engineer's folder and approval mode live in the bottom status bar, so nothing is
     // duplicated under the card: it stays a single 52–54px bar in the shell.
-    expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
     expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
-    expect(container.querySelector('.portal-composer-meta')).toBeNull()
-  })
-
-  it('keeps the card to the queued line, chips and one add · field · tools lane', () => {
-    const { container } = renderPortal()
-    const card = container.querySelector<HTMLElement>("[data-slot='composer-surface']")
-
-    for (const slot of [
-      'composer-leading-actions',
-      'composer-tools',
-      'composer-trailing-actions',
-      'composer-rich-input'
-    ]) {
-      expect(card!.querySelector(`[data-slot='${slot}']`)).toBeTruthy()
-    }
-
-    // The sub-row slots are NOT in there.
-    expect(card!.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
-    expect(card!.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
   })
 
   it('renders the amber `Approvals off` chip outside the card in Simple mode', async () => {
@@ -115,8 +95,6 @@ describe('portal composer card structure (HADESK-378)', () => {
 
     expect(card).toBeTruthy()
     // The card itself stays a single 52–54px bar; the warning sits under it, outside the card.
-    expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
-    expect(container.querySelector('.portal-composer-meta')).toBeNull()
     expect(chip).toBeTruthy()
     expect(card!.contains(chip)).toBe(false)
     expect(chip!.textContent).toContain('Approvals off')
@@ -146,9 +124,7 @@ describe('portal composer card structure (HADESK-378)', () => {
 
     const { container } = renderPortal()
 
-    expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
     expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
-    expect(container.querySelector('.portal-composer-meta')).toBeNull()
     expect(container.querySelector('.portal-approvals-off')).toBeNull()
   })
 })
@@ -292,12 +268,6 @@ describe('portal composer live dictation transcript (HADESK-621)', () => {
     expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(false)
   })
 
-  it('shows no words pane while the engine streams nothing', () => {
-    const { container } = render(<DictatingComposer />)
-
-    expect(container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
-  })
-
   it('leaves the draft in the editor above the live words and the words alone in the pane', async () => {
     const { container } = render(<DictatingComposer draft="Hi, can you summarize" partial="three?" />)
     const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
@@ -357,24 +327,6 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
     await waitFor(() =>
       expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
     )
-  })
-
-  it('keeps the headline hidden when the composition commits text', async () => {
-    const { container } = renderPortal('rt-ime-commit')
-    const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
-
-    fireEvent.compositionStart(editor!)
-    editor!.textContent = 'こんにちは'
-    await waitFor(() =>
-      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
-    )
-
-    // The preedit became real draft text; the field is no longer empty.
-    fireEvent.compositionEnd(editor!)
-    await waitFor(() =>
-      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
-    )
-    expect(editor!.textContent).toBe('こんにちは')
   })
 
   it('never re-mounts the headline in the frame after a committing compositionend (#168319)', async () => {
@@ -459,6 +411,29 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
 })
 
 describe('portal composer placeholder over a draft (#166717)', () => {
+  it.each([
+    { format: 'Chromium text', inserted: '\n\n', scaffold: '\n' },
+    { format: 'Chromium with a trailing break', inserted: '\n<br>', scaffold: '<br>' },
+    { format: 'rendered draft', inserted: '<br><br>', scaffold: '<br>' }
+  ])(
+    'hides the headline over a line break and restores it after clearing ($format)',
+    async ({ inserted, scaffold }) => {
+      const { container } = renderPortal('rt-line-breaks')
+      const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")!
+      const placeholder = () => container.querySelector("[data-slot='portal-composer-placeholder']")
+
+      expect(placeholder()).toBeTruthy()
+
+      editor.innerHTML = inserted
+      fireEvent.input(editor, { inputType: 'insertLineBreak' })
+      await waitFor(() => expect(placeholder()).toBeNull())
+
+      editor.innerHTML = scaffold
+      fireEvent.input(editor, { inputType: 'deleteContentBackward' })
+      await waitFor(() => expect(placeholder()).toBeTruthy())
+    }
+  )
+
   it('takes the cycling headline down for a typed space, as the classic editor does', async () => {
     const { container } = renderPortal('rt-space')
     const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")

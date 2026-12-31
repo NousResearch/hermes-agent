@@ -2,12 +2,14 @@ import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import {
+  type ComponentProps,
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
   memo,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -37,15 +39,18 @@ import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
 import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
+import { proseLanguage } from '@/lib/prose-language'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
+import { $newChatShown } from '@/store/launch-restore'
+import { useListedChats } from '@/store/mark-all-read'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
+import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
@@ -88,7 +93,7 @@ import {
 import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
-import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
@@ -259,6 +264,8 @@ interface SimplifiedSessionListProps {
   markArchived?: boolean
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
+  /** Keep each parent at its own position instead of raising it to its most recent branch. */
+  preserveRootOrder?: boolean
   showAgent?: boolean
   /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
   agentLabel?: (row: SessionInfo) => null | string
@@ -274,7 +281,7 @@ interface SimplifiedSessionListProps {
   onArchiveSession: (id: string, session?: SessionInfo) => void
   onBranchSession: (id: string, profile?: string, session?: SessionInfo) => void
   onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => void
-  /** Makes the rows draggable: called with every row of the list in its new order. */
+  /** Called with every row in its new order when the list supports rearranging chats. */
   onReorder?: (rows: SessionInfo[]) => void
 }
 
@@ -365,7 +372,7 @@ function beginRowGesture(input: {
   onSessionDrag: () => void
   reorderHandle?: HTMLAttributes<HTMLElement>
 }): void {
-  if (input.event.button !== 0 || !shellOwnsPress(input.event) || input.event.pointerType === 'touch') {
+  if (input.event.button !== 0 || !shellOwnsPress(input.event)) {
     return
   }
 
@@ -466,8 +473,14 @@ function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
   )
 }
 
-function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
+/** A chat with no date (an older gateway's) has no age to show, and `toISOString` throws on it. */
+function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute?: string; age: string; iso?: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
+
+  if (Number.isNaN(timestamp.getTime())) {
+    return { age: '' }
+  }
+
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
   const age = unit === 'second' ? t.sidebar.row.ageNow : `${value}${units[unit]}`
@@ -563,7 +576,7 @@ function SessionRowTrailingMeta({
       {live ? (
         label
       ) : (
-        <time aria-label={`${age}, ${absolute}`} dateTime={iso} title={absolute}>
+        <time aria-label={absolute && `${age}, ${absolute}`} dateTime={iso} title={absolute}>
           {label}
         </time>
       )}
@@ -573,7 +586,7 @@ function SessionRowTrailingMeta({
 
 interface SessionRowProps extends Omit<
   SimplifiedSessionListProps,
-  'sessions' | 'activeSessionId' | 'cap' | 'onReorder'
+  'sessions' | 'activeSessionId' | 'cap' | 'contextSessions' | 'onReorder'
 > {
   row: SessionInfo
   selected: boolean
@@ -682,6 +695,106 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
+type RowActionProps = Omit<ComponentProps<typeof SessionActionsMenu>, 'children'>
+
+/** A row's ⋯ menu. A genuine twin only offers Unpin: the pin write names the row's own
+ *  `connection_id`/`profile`, so it can never reach the other machine's twin (HADESK-1258). Every
+ *  other verb resolves a bare id and stands down; an unpinned twin has no menu at all. */
+function unpinOnlyItems(labels: { pin: string; unpin: string }, onPin: (() => void) | undefined) {
+  return (kit: MenuKit) => renderActionItem(kit, buildSessionPinActionItem({ labels, onPin, pinned: true }))
+}
+
+function SessionRowActionsButton({
+  actions,
+  ambiguous,
+  menu,
+  pinned,
+  title
+}: {
+  actions: RowActionProps
+  ambiguous: boolean
+  menu: ReturnType<typeof useRowMenuPlacement>
+  pinned: boolean
+  title: string
+}) {
+  const { t } = useI18n()
+
+  if (ambiguous && !pinned) {
+    return null
+  }
+
+  const trigger = (
+    <TooltipTrigger asChild>
+      <Button
+        aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
+        className="portal-row-action"
+        ref={menu.triggerRef}
+        size="icon-xs"
+        variant="ghost"
+      >
+        <MoreHorizontal aria-hidden />
+      </Button>
+    </TooltipTrigger>
+  )
+
+  return (
+    <Tooltip>
+      {ambiguous ? (
+        <ActionsMenu
+          {...menu.placement}
+          ariaLabel={t.sidebar.row.sessionActions}
+          items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+          onOpenChange={menu.onOpenChange}
+        >
+          {trigger}
+        </ActionsMenu>
+      ) : (
+        <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
+          {trigger}
+        </SessionActionsMenu>
+      )}
+      <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** A normal row keeps its full menu; a pinned twin keeps the Unpin-only one; an unpinned twin is
+ *  wrapped in nothing, so a right-click falls through to the app (HADESK-608, HADESK-1258). */
+function SessionRowMenuWrapper({
+  actions,
+  ambiguous,
+  children,
+  pinned
+}: {
+  actions: RowActionProps
+  ambiguous: boolean
+  children: ReactNode
+  pinned: boolean
+}) {
+  const { t } = useI18n()
+
+  if (!ambiguous) {
+    return <SessionContextMenu {...actions}>{children}</SessionContextMenu>
+  }
+
+  if (!pinned) {
+    return <>{children}</>
+  }
+
+  return (
+    <ActionsContextMenu
+      ariaLabel={t.sidebar.row.sessionActions}
+      items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+    >
+      {children}
+    </ActionsContextMenu>
+  )
+}
+
+function rowShowsActions(ambiguous: boolean, pinned: boolean, hasPinMenu: boolean): boolean {
+  return !ambiguous || (pinned && hasPinMenu)
+}
+
 function StoredSessionRow({
   row,
   selected,
@@ -736,7 +849,8 @@ function StoredSessionRow({
     }
   }, [])
 
-  const pinned = props.pinnedIds.has(sessionRowKey(row))
+  // The Pinned section never lists an archived chat, so only its own flag tells it is pinned.
+  const pinned = props.pinnedIds.has(sessionRowKey(row)) || Boolean(row.archived && row.pinned)
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two owners has no single target a bare-id drop can name, so both its drag
@@ -774,6 +888,7 @@ function StoredSessionRow({
     <span
       className={revealing ? 'portal-session-title portal-title-reveal' : 'portal-session-title'}
       data-slot="session-title"
+      lang={proseLanguage(title)}
       ref={titleRef}
       style={titleStyle}
     >
@@ -921,7 +1036,7 @@ function StoredSessionRow({
   const item = (
     <div
       className="portal-session-item"
-      data-actions={ambiguous ? undefined : ''}
+      data-actions={rowShowsActions(ambiguous, pinned, Boolean(pin.menu)) ? '' : undefined}
       data-branch-depth={branchDepthAttr(branchDepth)}
       data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
@@ -931,32 +1046,24 @@ function StoredSessionRow({
       style={sortable?.style}
     >
       {button}
-      {!ambiguous && (
-        <Tooltip>
-          <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
-                className="portal-row-action"
-                ref={menu.triggerRef}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <MoreHorizontal aria-hidden />
-              </Button>
-            </TooltipTrigger>
-          </SessionActionsMenu>
-          <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
-        </Tooltip>
-      )}
+      <SessionRowActionsButton
+        actions={actions}
+        ambiguous={ambiguous}
+        menu={menu}
+        pinned={pinned}
+        title={title}
+      />
     </div>
   )
 
-  // A genuine twin (the same stored id under two DIFFERENT owners) keeps its menu closed: most verbs
-  // still resolve the id into that owner before mutating, so offering them could delete/rename the
-  // wrong machine's twin. `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner,
-  // so a search hit for the local row it shadows is never miscast as a twin (HADESK-608).
-  return ambiguous ? item : <SessionContextMenu {...actions}>{item}</SessionContextMenu>
+  // `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner, and folds the routes
+  // to one gateway into one machine, so a search hit for the local row it shadows — or a chat listed
+  // through an SSH connection and a direct one — is never miscast as a twin (HADESK-608, HADESK-1258).
+  return (
+    <SessionRowMenuWrapper actions={actions} ambiguous={ambiguous} pinned={pinned}>
+      {item}
+    </SessionRowMenuWrapper>
+  )
 }
 
 /** A new chat that has not been sent yet: a real, selectable row under its agent,
@@ -1107,7 +1214,8 @@ function useFocusedOwner(activeSessionId: string | null) {
   const [profile, connection, scopeConnection] = ownerKey.split('\u0000').map(decodeOwnerPart)
 
   return (row: SessionInfo) =>
-    row.id === activeSessionId &&
+    activeSessionId !== null &&
+    sessionMatchesStoredId(row, activeSessionId) &&
     (row.profile || 'default') === profile &&
     (row.connection_id || scopeConnection) === connection
 }
@@ -1136,6 +1244,9 @@ const ROW_DRAG_SENSOR = { activationConstraint: { distance: 6 } }
 /** A flat v2 list: owner-qualified keys, live status marks and the desktop's row menu. */
 export function SimplifiedSessionList({
   cap,
+  // The list's own context, never a row's: every list is handed the whole pool, so passing it on
+  // would redraw every row whenever any chat anywhere changes.
+  contextSessions,
   sessions,
   activeSessionId,
   onReorder,
@@ -1147,11 +1258,11 @@ export function SimplifiedSessionList({
   const isSelected = useFocusedOwner(activeSessionId)
   // The sessionless main draft has no stored id to match: it is selected while
   // the fresh draft is the chat on screen (main workspace focused, no session).
-  const mainDraftSelected = useStoresSelector([$freshDraftReady, $focusedTreePaneId], () => {
+  const mainDraftSelected = useStoresSelector([$newChatShown, $focusedTreePaneId], () => {
     const focusedPaneId = $focusedTreePaneId.get()
 
     return (
-      $freshDraftReady.get() && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
+      $newChatShown.get() && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
     )
   })
   const isRowSelected = (row: SessionInfo) => {
@@ -1185,8 +1296,8 @@ export function SimplifiedSessionList({
   })
 
   const allClusters = groupPortalBranches(sessions, {
-    contextSessions: props.contextSessions,
-    preserveOrder: Boolean(props.showAgent || props.searching),
+    contextSessions,
+    preserveOrder: props.preserveRootOrder ?? Boolean(props.searching),
     searching: Boolean(props.searching)
   })
 
@@ -1242,6 +1353,14 @@ export function SimplifiedSessionList({
     now
   )
   const { shown } = fold
+  const branchesOf = (cluster: PortalBranchCluster) =>
+    visibleBranchesForCluster(
+      cluster.branches,
+      Boolean(props.searching || expandedBranchParents[sessionRowKey(cluster.parent)]),
+      isSelected,
+      cluster.nesting
+    )
+  useListedChats(shown.flatMap(cluster => [cluster.parent, ...branchesOf(cluster).visible]))
   const reorder = props.searching ? undefined : onReorder
 
   // Rows past the cap and in the other partition keep their places: only the moved ones trade slots.
@@ -1322,27 +1441,27 @@ export function SimplifiedSessionList({
     const sortableKeys = keys.filter(key => !byKey.get(key)?.provisional)
     // The unpinned chats of an agent's list can also be carried onto Pinned, even a lone one; and
     // a pinned chat can be carried back out of Pinned, so a lone pinned one is draggable too.
-    const pinnable = reorder && !props.showAgent && part === 1
+    const pinnable = !props.searching && !props.showAgent && part === 1
     const unpinnable = reorder && props.showAgent && sortableKeys.length > 0
-    const sortable = reorder && sortableKeys.length > 0 && (sortableKeys.length > 1 || pinnable || unpinnable)
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
+    const draggable = sortableKeys.length > 0 && (outside !== undefined || (reorder && sortableKeys.length > 1))
 
-    if (sortable) {
+    if (draggable && reorder) {
       sortableParts.push(sortableKeys)
     }
 
     const renderCluster = (index: number) => {
       const cluster = clusters[index]
       const parentKey = keys[index]
-      const rowSortable = sortable && !cluster.parent.provisional
-      const Row = rowSortable ? SortableSessionRow : SessionRow
+      const rowDraggable = draggable && !cluster.parent.provisional
+      const Row = rowDraggable ? SortableSessionRow : SessionRow
       const parentRow = (
         <Row
           {...props}
           key={parentKey}
           now={now}
-          onMove={rowSortable ? moveRow : undefined}
+          onMove={rowDraggable && reorder ? moveRow : undefined}
           row={cluster.parent}
           searchContextParent={cluster.searchContextParent}
           selected={isRowSelected(cluster.parent)}
@@ -1354,13 +1473,7 @@ export function SimplifiedSessionList({
         return parentRow
       }
 
-      const branchesExpanded = Boolean(props.searching || expandedBranchParents[parentKey])
-      const { hiddenCount, visible } = visibleBranchesForCluster(
-        cluster.branches,
-        branchesExpanded,
-        isSelected,
-        cluster.nesting
-      )
+      const { hiddenCount, visible } = branchesOf(cluster)
 
       return (
         <div className="portal-session-cluster" data-slot="portal-session-cluster" key={parentKey}>
@@ -1416,8 +1529,8 @@ export function SimplifiedSessionList({
     // Each partition owns its drag context, so a drag cannot cross into the other.
     return (
       <Fragment key={part}>
-        {sortable ? (
-          <ReorderableList ids={sortableKeys} onReorder={commit} outside={outside} sensors={sensors}>
+        {draggable ? (
+          <ReorderableList ids={sortableKeys} onReorder={reorder && commit} outside={outside} sensors={sensors}>
             {list}
           </ReorderableList>
         ) : (

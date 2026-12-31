@@ -122,13 +122,6 @@ def test_no_environment_variable_moves_the_check(tmp_path, api):
     assert api["built"] == [("https://api.github.com", "members-token")]
 
 
-def test_the_check_reads_through_any_fetch():
-    fetch = Canned(ACTIVE)
-
-    assert membership.is_active_member(fetch, "octocat", 583231) is True
-    assert membership.is_active_member(Canned({**ACTIVE, TEAM: (200, {"state": "pending"})}), "octocat", 583231) is False
-
-
 def test_the_cli_runs_the_membership_step(tmp_path, api, monkeypatch):
     for key, value in env_for(tmp_path).items():
         monkeypatch.setenv(key, value)

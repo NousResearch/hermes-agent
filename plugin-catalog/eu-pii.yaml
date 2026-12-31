@@ -1,0 +1,25 @@
+name: eu-pii
+version: "0.1.0"
+description: "Beta (v0.1): Local EU PII and secret privacy gate (INT8 ONNX + deterministic checksums, fail-closed policy, privacy-safe JSONL receipts). Disclosure — after you enable it, it blocks the model requests and tool calls it scans until you download its detection model (about 295 MB from huggingface.co, only when you run `hermes eu-pii fetch-model` or click Download Model). It installs about 200 MB of Python packages. It can block, mask or rewrite messages and tool arguments. If you set up a local model for sensitive messages, it sends those conversations unmasked to that address, which can only be this computer or a private network address. It writes receipts without personal data, a signing key and model files under plugin-data/eu-pii in the Hermes home, keeps up to 12 older receipt files by default, and saves setting changes to the profile's config.yaml. The optional persist_vault setting also stores the original values in an encrypted file next to its key. `hermes eu-pii ui` opens a local page on 127.0.0.1."
+requires_hermes: ">=0.22.6"
+repo: "https://github.com/vgenev/hermes-eu-pii"
+readme: true
+image: "https://raw.githubusercontent.com/vgenev/hermes-eu-pii/c4b406ff2d50669ae88f1e24399c8e11314b1b0e/docs/cover.png"
+docs_url: "https://github.com/vgenev/hermes-eu-pii/blob/c4b406ff2d50669ae88f1e24399c8e11314b1b0e/docs/EXAMPLES.md"
+sha: "c4b406ff2d50669ae88f1e24399c8e11314b1b0e"
+maintainer: "vgenev"
+tier: community
+category: tools
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_tool_call
+    - pre_auxiliary_call
+    - transform_llm_output
+    - on_session_end
+    - on_session_reset
+    - on_session_delete
+  provides_middleware:
+    - llm_request
+    - llm_execution
+  requires_env: []

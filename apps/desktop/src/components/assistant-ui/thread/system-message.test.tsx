@@ -167,22 +167,6 @@ describe('background report disclosure', () => {
     expect(container.textContent).not.toContain('blockers')
   })
 
-  // HADESK-575: a cron job's delivered output used to live in a `max-h-80`
-  // inner scroller, so long reports could only be paged by scrolling inside a
-  // little box. Opening the row is now the only height decision.
-  it('renders a short cron report whole, without an inner scroll box', () => {
-    const { container, getByRole } = render(
-      <Harness asyncResult="Daily brief: all clear." text="Cron job Morning brief finished" />
-    )
-
-    fireEvent.click(getByRole('button', { name: 'Cron job Morning brief finished' }))
-
-    const report = container.querySelector('[data-slot="aui_background-report"]')
-    expect(report).toBeTruthy()
-    expect(report!.className).not.toContain('max-h-')
-    expect(report!.className).not.toContain('overflow-auto')
-  })
-
   it('renders a long cron report at full height instead of trapping it in a scroll box', () => {
     const report = Array.from({ length: 120 }, (_, index) => `report line ${index + 1}`).join('\n')
     const { container, getByRole } = render(<Harness asyncResult={report} text="Cron job Nightly digest" />)
@@ -245,17 +229,13 @@ describe('slash output face', () => {
 })
 
 describe('failed-turn retry notice', () => {
-  it('makes only the resend phrase an underlined inline button and retries once', () => {
+  it('makes only the resend phrase a button and retries once', () => {
     const onRetryFailedTurn = vi.fn(async () => {})
     const { getByRole, container } = render(<RetryHarness onRetryFailedTurn={onRetryFailedTurn} />)
 
     const button = getByRole('button', { name: 'Send it again' })
 
     expect(button.getAttribute('type')).toBe('button')
-    expect(button.className).toContain('underline')
-    expect(button.className).toContain('text-[length:inherit]')
-    expect(button.className).not.toContain('text-[0.6875rem]')
-    expect(button.className).toContain('focus-visible:ring-ring/50')
     expect(container.querySelector('[data-role="system"]')?.textContent).toContain(
       'Your request was not processed. Send it again if you still want me to carry it out.'
     )

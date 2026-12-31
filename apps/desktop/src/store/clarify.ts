@@ -334,6 +334,20 @@ export async function finalizeClarify(
   return reply
 }
 
+/** Tell the question's owner that someone is filling in its card: the owner's timeout starts again. */
+export function reportClarifyActivity(gateway: Gateway, request: ClarifyRequest): Promise<unknown> | undefined {
+  if (!request.sessionId) {
+    return undefined
+  }
+
+  return requestForOwnedSession(
+    request.sessionId,
+    <R>(...args: Parameters<Gateway['request']>) => gateway.request<R>(...args),
+    'clarify.activity',
+    { request_id: request.requestId, session_id: request.sessionId }
+  )
+}
+
 /**
  * A request's typed answers are locked one at a time in answer order, as the card's Confirm does: an
  * answer is not sent after an earlier one failed, so the server never holds a later answer without it.

@@ -10,7 +10,8 @@ transcript, the system prompt or the tool list, and tools in the reply are dropp
 The owner publishes the answer as a ``prompt.suggestion`` event that composers show as ghost text
 (``apps/shared/src/prompt-suggestion.ts``); accepting it only fills the draft.
 
-``display.prompt_suggestions`` (default on) turns the feature off.
+``display.prompt_suggestions`` (default on) turns the feature off. A model on a local server gets
+no prediction: the request would hold the conversation's slot there.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Optional
+
+from agent.prompt_caching import declared_cache_spec
 
 logger = logging.getLogger(__name__)
 
@@ -77,10 +80,22 @@ def _message_text(message: dict[str, Any]) -> str:
     return (content if isinstance(content, str) else flatten_message_text(content) or "").strip()
 
 
+def _on_local_server(agent: Any) -> bool:
+    """The session's model is served by a local server (llama.cpp, Ollama or vLLM on this machine or a
+    private network). A conversation has one slot or queue there: the prediction would hold it for
+    up to its timeout, and a message sent meanwhile is read again from the start. A provider that
+    declares its cache spec is a hosted API behind a local address (an external process)."""
+    from agent.model_metadata import is_local_endpoint
+
+    base_url = str(getattr(agent, "base_url", "") or "")
+    return is_local_endpoint(base_url) and declared_cache_spec(str(getattr(agent, "provider", "") or ""), base_url) is None
+
+
 def _worth_predicting(agent: Any, messages: list[dict[str, Any]]) -> bool:
     """The turn ended on a text reply, the conversation has some history, and the provider
-    caches prompts (the request replays the whole transcript)."""
-    if not messages:
+    caches prompts (the request replays the whole transcript) without tying the conversation to
+    one slot of a local server."""
+    if not messages or _on_local_server(agent):
         return False
     last = messages[-1]
     if not isinstance(last, dict) or last.get("role") != "assistant" or last.get("tool_calls"):

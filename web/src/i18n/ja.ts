@@ -217,7 +217,6 @@ export const ja: Translations = {
 
   models: {
     modelsUsed: "使用モデル",
-    estimatedCost: "推定コスト",
     tokens: "トークン",
     sessions: "セッション",
     avgPerSession: "平均/セッション",
@@ -797,6 +796,12 @@ export const ja: Translations = {
       "ワークスペースのパス（任意、空の場合は担当者から導出）",
     logTruncated: "（最後の 100 KB を表示中 — 完全なログは ",
     logAt: "）",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `${name} への以前のサインインを引き続き使用しています。`,
+    keep: "維持する",
+    signOut: "サインアウト",
+    signedOut: (name: string) => `${name} からサインアウトしました。`,
   },
   channelsCatalog: {
     title: "インストール可能",

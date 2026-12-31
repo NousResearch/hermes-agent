@@ -27,6 +27,7 @@ from gateway.config import (
 )
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import carry_inbound_dedup, hand_over_held_inbound
+from gateway.platforms.plugin import letting_go
 from gateway.run_adapters_recovery import (
     GatewaySecondaryReconnectMixin,
     _SecondaryConnectBatch,
@@ -99,7 +100,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         after a failed connect() partial resources (ClientSession, poll tasks, subprocesses) leak."""
         timeout = self._adapter_disconnect_timeout_secs()
         label = platform.value if platform is not None else "adapter"
-        with _log_suppressed(logging.DEBUG, "Defensive %s disconnect after failed connect raised: %s", label):
+        with letting_go(adapter), _log_suppressed(
+            logging.DEBUG, "Defensive %s disconnect after failed connect raised: %s", label):
             if not await self._await_adapter_cleanup_with_timeout(adapter.disconnect(), timeout):
                 logger.warning(
                     "Timed out after %.1fs while disconnecting %s adapter; continuing shutdown",
@@ -125,7 +127,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 )
         except Exception as e:
             logger.debug("✗ %s background-task cancel error%s: %s", platform.value, suffix, e)
-        with _log_suppressed(
+        with letting_go(adapter), _log_suppressed(
             logging.ERROR, "✗ %s disconnect error after %.2fs%s: %s",
             platform.value, time.monotonic() - started_at, suffix,
         ):
@@ -1122,7 +1124,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     self.pairing_stores[name] = (
                         self.pairing_store if name == active else PairingStore(profile=name)
                     )
-            publish_runtime_status(served_profiles=served)
+            from gateway.run_platform_reconcile import profile_route_rows
+            publish_runtime_status(served_profiles=served,
+                                   profile_routes=profile_route_rows(getattr(getattr(self, "config", None), "profile_routes", None)))
             # The host record is what a second `gateway run` reads to decide attach-vs-start; keep
             # its served set in step with the live one (it is republished, never re-claimed).
             from gateway.host_rendezvous import ROLE_GATEWAY, owns_host_lock, publish_record

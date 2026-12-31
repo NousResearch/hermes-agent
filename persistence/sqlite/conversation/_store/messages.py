@@ -29,6 +29,7 @@ from persistence.sqlite.conversation._store.compaction_display import (
     prepare_repaired_replies,
 )
 from persistence.sqlite.conversation._store.display_reconcile import DisplayCheck, check_display_keys, reconcile_display_orders
+from persistence.sqlite.conversation._store.local_lineage import is_overflow_reset
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, recall_visible_sql, resolve_uid_rows, slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.uid_carry import (
@@ -52,7 +53,7 @@ from persistence.sqlite.conversation._store.rules import (
     CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID,
     _sanitize_surrogates, coerce_epoch, lift_data_use,
 )
-from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
+from persistence.sqlite.conversation._store.tool_preview import NOT_PLAIN_TOOL_OUTPUT_SQL, build_tool_preview_select
 
 
 def _bump_conversation_generation(holder: StoreHolder, conn, session_id: str, end_reason: str) -> None:
@@ -498,7 +499,7 @@ def _reaction_row_query(holder: StoreHolder, session_id: str, message_row_id: in
     compression lineage (active + compacted rows, with row ids) — so a row is "in this session" when
     its owner is any lineage segment, not only the tip, and a rewound row is not. Explicit ``/branch``
     copies keep their own rows (``_resume_lineage_ids``)."""
-    lineage = _resume_lineage_ids(holder, session_id)
+    lineage = _resume_lineage_ids(holder, session_id, display=True)
     return _DISPLAY_META_ROW_SQL.format(ids=_placeholders(lineage)), (message_row_id, *lineage)
 
 
@@ -1071,7 +1072,12 @@ def _display_dedupe_key(holder: StoreHolder, row) -> tuple[Any, ...]:
 
 def _is_model_only_row(holder: StoreHolder, row) -> bool:
     """Python twin of :data:`DISPLAY_VISIBLE_SQL`."""
-    return bool((_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
+    meta = row["display_metadata"]
+    if not meta:
+        return False
+    if isinstance(meta, str) and MODEL_ONLY_DISPLAY_METADATA_KEY not in meta:
+        return False
+    return bool((_decode_display_metadata(meta) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
 _HASH_STEP = 2047
@@ -1132,7 +1138,7 @@ def _fold_summary_carrier(row, key: Any, first_by_uid: dict) -> Any:
     return key
 
 
-def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool = False,
+def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool = False, drop_model_only: bool = True,
                                 first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None,
                                 members: Optional[dict] = None):
     """Collapse compaction generations so each logical message appears once (the protected tail is copied
@@ -1180,12 +1186,16 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
                 for copy in (*copies, hashed):
                     removed_first.setdefault(copy, row["id"])
                 continue
-        if _is_model_only_row(holder, row) or row["id"] in later_copies:
+        if (drop_model_only and _is_model_only_row(holder, row)) or row["id"] in later_copies:
             continue
         slot = uid_groups.slot(row, members)
         if slot is None:
             continue
-        if uid_groups.lineage and slot and slot[0] == "uid" and uid_groups.groups[uid_groups.key(row)].count == 1:
+        # Every display key (including ``_stable_tool_key``) carries ``row["timestamp"]``, so a
+        # unique-uid row can hand off across segments only when another segment shares its timestamp.
+        if (uid_groups.lineage and slot and slot[0] == "uid"
+                and row["timestamp"] in uid_groups.shared_timestamps
+                and uid_groups.groups[(slot[1], slot[2])].count == 1):
             slot = uid_groups.handoff(row, slot, key or _display_dedupe_key(holder, row))
         key = slot or key or _display_dedupe_key(holder, row)
         # The summary carrier and a re-stated request fold onto their uid's first slot.
@@ -1269,7 +1279,8 @@ def _row_to_message_dict(holder: StoreHolder, row, *, warn_context: str, summary
 def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = None,
                             offset: int = 0, latest: bool = False, after: Optional[int] = None,
                             tool_preview_chars: Optional[int] = None,
-                            extra_whole_tool_names: frozenset[str] = frozenset()):
+                            extra_whole_tool_names: frozenset[str] = frozenset(),
+                            omit_tool_outputs: bool = False):
     """One display-history projection for normal reads and transactional verification. *after*: keyset
     paging past that ``display_order`` (before it when *latest*)."""
     direction = "DESC" if latest else "ASC"
@@ -1282,6 +1293,8 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     else:
         select_cols, preview_params = "chosen.*", []
     filters = f"{DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('messages')}{uid_admit_sql(conn, 'messages')}{keyset} AND {slot} = id"
+    if omit_tool_outputs:
+        filters += NOT_PLAIN_TOOL_OUTPUT_SQL
     source = "SELECT display_order, id AS position FROM messages INDEXED BY {} WHERE session_id = ?1 AND (active = 1 OR compacted = 1)"
     candidates = source.format("idx_messages_session_id") + filters
     if after is not None and latest:
@@ -1501,7 +1514,7 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
     per-request repair forever), preserving summary markers before repair so derivative context
     cannot merge with an original user turn; the stored transcript is never mutated."""
     display = include_compacted and not include_inactive  # removed rows too: see drop_removed
-    segments = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+    segments = _resume_lineage_ids(holder, session_id, display=display) if include_ancestors else [session_id]
     rows = _fetch_conversation_rows(holder, segments,
         _active_clause(include_inactive, include_compacted), with_session_id=False, with_compacted=display)
     if include_compacted:
@@ -1511,17 +1524,20 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
         include_summary_markers=repair_alternation)
 
 
-def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False) -> tuple:
-    """A cheap fingerprint of what ``get_messages_as_conversation`` (live rows) would load: the
-    lineage ids, the active rows' count and highest id, and the sessions' write-side
-    ``transcript_revision`` (bumped by a trigger on every in-place row rewrite). Any append,
-    rewind, undo, compaction or rewrite moves it, so a payload derived from the transcript can be
-    reused while it holds."""
-    ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False, *,
+                          display: bool = False) -> tuple:
+    """A cheap fingerprint of what ``get_messages_as_conversation`` would load: the lineage ids, the
+    counted rows' count and highest id, and the sessions' write-side ``transcript_revision`` (bumped
+    by a trigger on every in-place row rewrite). Any append, rewind, undo, compaction or rewrite moves
+    it, so a payload derived from the transcript can be reused while it holds. *display*: the rows a
+    DISPLAY page reads (live and compaction-archived rows, over a lineage that also crosses an
+    overflow reset), which is what the Desktop Library extracts its items from."""
+    ids = _resume_lineage_ids(holder, session_id, display=display) if include_ancestors else [session_id]
     marks = _placeholders(ids)
+    shown = "(active = 1 OR compacted = 1)" if display else "active = 1"
     row = holder._read_one(
         f"SELECT COUNT(*), COALESCE(MAX(id), 0), (SELECT COALESCE(SUM(transcript_revision), 0) FROM sessions"
-        f" WHERE id IN ({marks})) FROM messages WHERE session_id IN ({marks}) AND active = 1", (*ids, *ids))
+        f" WHERE id IN ({marks})) FROM messages WHERE session_id IN ({marks}) AND {shown}", (*ids, *ids))
     if row is None:
         return (tuple(ids), 0, 0, 0)
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2]))
@@ -1662,7 +1678,7 @@ def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_pr
                        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Optional[list[dict[str, Any]]]]:
     """Active model context (summary markers kept for pre-compress checkpointing), deduped display
     history (incl. in-place compacted rows, #92080) and optional ancestor prefix in one message-row SELECT."""
-    segments = _resume_lineage_ids(holder, session_id)
+    segments = _resume_lineage_ids(holder, session_id, display=True)
     rows = _fetch_conversation_rows(holder, segments, "", with_session_id=True, with_compacted=True)
     # Active-only model context; drop gateway's first-turn session_meta bookkeeping row.
     model_history = _rows_to_conversation(holder,
@@ -1680,13 +1696,14 @@ def _lineage_row(holder: ReadHolder, session_id: str) -> Optional[dict[str, Any]
     """The columns a lineage hop reads. ``get_session`` also loads the stored system prompt, tens of KB per
     segment that a transcript open would read off disk only to drop."""
     row = holder._read_one(
-        "SELECT id, parent_session_id, source, end_reason, model_config FROM sessions WHERE id = ?", (session_id,))
+        "SELECT id, parent_session_id, source, chat_id, end_reason, model_config FROM sessions WHERE id = ?", (session_id,))
     return dict(row) if row else None
 
 
-def _resume_lineage_ids(holder: ReadHolder, session_id: str) -> list[str]:
+def _resume_lineage_ids(holder: ReadHolder, session_id: str, *, display: bool = False) -> list[str]:
     """Verified compression lineage (root to tip) shared by display resume and its size guard.
-    Unlike the raw parent walker, stop at branch, delegate, tool, reset and API fork boundaries."""
+    Unlike the raw parent walker, stop at branch, delegate, tool, reset and API fork boundaries.
+    *display*: a read that only shows messages also crosses an overflow reset (``is_overflow_reset``)."""
     if not session_id:
         return [session_id]
     holder.flush_for_read()
@@ -1697,10 +1714,13 @@ def _resume_lineage_ids(holder: ReadHolder, session_id: str) -> list[str]:
     # Mirror _is_compression_child_row using the parent row we already need for the next hop.
     while len(chain) < 100:  # defensive bound, same as _session_lineage_root_to_tip
         parent_id = current["parent_session_id"]
-        if not parent_id or parent_id in chain or _is_explicit_fork_child_row(holder, current, include_reset=True):
+        if not parent_id or parent_id in chain:
             break
         parent = _lineage_row(holder, parent_id)
-        if not parent or parent["end_reason"] != "compression":
+        if not parent:
+            break
+        continues = parent["end_reason"] == "compression" and not _is_explicit_fork_child_row(holder, current, include_reset=True)
+        if not continues and not (display and is_overflow_reset(holder, current, parent)):
             break
         chain.append(parent_id)
         current = parent
@@ -1711,7 +1731,7 @@ def _resume_count_scope(holder: StoreHolder, session_id: str, tip_only: bool) ->
     """``tip_only``: the tip's ACTIVE rows (model restore); else the full-lineage DISPLAY set."""
     if tip_only:
         return [session_id], "active = 1"
-    return _resume_lineage_ids(holder, session_id), "(active = 1 OR compacted = 1)"
+    return _resume_lineage_ids(holder, session_id, display=True), "(active = 1 OR compacted = 1)"
 
 
 def assert_resume_safe(holder: StoreHolder, session_id: str, max_messages: int, *, tip_only: bool = False) -> int:
@@ -1738,7 +1758,7 @@ def get_ancestor_display_prefix(holder: StoreHolder, session_id: str) -> list[di
     """Ancestor-only display messages of a lineage (row ``session_id != tip``) that ``session.resume``
     prepends. Identified by row origin, not ``display[:len(display) - len(model)]``, so alternation
     repair cannot overcount."""
-    session_ids = _resume_lineage_ids(holder, session_id)
+    session_ids = _resume_lineage_ids(holder, session_id, display=True)
     if len(session_ids) <= 1:
         return []
     rows = _dedupe_display_generations(holder, _fetch_conversation_rows(holder,

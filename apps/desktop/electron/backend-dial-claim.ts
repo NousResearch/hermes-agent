@@ -49,6 +49,13 @@ export class BackendDialClaims {
     }
   }
 
+  /** `forget` for every profile of one connection (the prefix its keys share). */
+  forgetScope(prefix: string): void {
+    for (const key of [...this.#inflightByKey.keys()].filter(held => held.startsWith(prefix))) {
+      this.forget(key)
+    }
+  }
+
   run<T>(key: string, dial: () => Promise<T> | T): Promise<T> {
     const existing = this.#inflightByKey.get(key)
 

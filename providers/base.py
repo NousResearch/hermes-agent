@@ -16,6 +16,7 @@ import math
 import threading
 from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
+from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -34,6 +35,22 @@ def check_default_timeouts(**timeouts: float | None) -> None:
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
                                   or not math.isfinite(value) or value <= 0):
             raise ValueError(f"{name} must be a finite, positive number of seconds")
+
+
+def is_ollama_endpoint(base_url: str | None) -> bool:
+    """True only for explicit Ollama signatures (port 11434 or an ``ollama`` host label).
+    Arbitrary localhost may be llama.cpp / vLLM / LM Studio."""
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    try:  # urlparse raises ValueError on malformed ports ("host:99999"); treat as not-Ollama.
+        parsed = urlparse(raw if "://" in raw else f"//{raw}")
+        if parsed.port == 11434:
+            return True
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return bool(host) and (host == "ollama.com" or host.endswith(".ollama.com") or "ollama" in host.split("."))
 
 
 class PKCESession(Protocol):
@@ -251,12 +268,17 @@ class ProviderProfile:
     # ``refresh_credential(entry) -> Mapping | None``: the credential pool's refresh of a pooled OAuth
     # row — return the rotated fields (``access_token``, ``refresh_token``, ``expires_at_ms`` …) or raise.
     # Both own their own token endpoints; Hermes passes no secrets beyond the pooled row itself.
+    # ``recheck_signed_out(entry) -> bool``: an ``external_process`` provider whose pooled rows only point at a
+    # login another CLI keeps (a config directory) says whether a signed-out (DEAD) row is signed in again. Core
+    # asks before refusing a pool whose every row is out, so a login fixed outside Hermes (``claude auth login``)
+    # rejoins rotation without a manual ``hermes auth reset``. True = back in; False/raise = still out.
     # ``classify_api_error(error, *, status_code, error_code, message, body, model) -> Mapping | None``:
     # consulted by ``agent.error_classifier.classify_api_error`` for THIS provider's failures only, after
     # the generic ``transform_api_error_classification`` plugin hooks and before the built-in pipeline.
     # Return ``{"reason": <FailoverReason name>, ...hint flags}`` to override, ``None`` to decline.
     auth_handler: Callable[[str, Any], Any] | None = None
     refresh_credential: Callable[[Any], Any] | None = None
+    recheck_signed_out: Callable[[Any], Any] | None = field(default=None, kw_only=True)
     classify_api_error: Callable[..., Any] | None = None
 
     # ── Vision support ────────────────────────────────────────
@@ -317,6 +339,10 @@ class ProviderProfile:
     process_args: tuple = ()             # default argv tail, e.g. ("--mode", "acp")
     process_command_env_vars: tuple = ()  # env overrides for the binary, in priority order
     process_args_env_var: str = ""       # env override for argv (shlex-split)
+    # Whether the CLI can execute tools itself. True refuses text-only side requests and unrouted plugin
+    # session forks: Hermes cannot stop a tool the CLI runs. Set False only when the CLI is launched with
+    # its own tools disabled and Hermes executes every tool call.
+    process_runs_own_tools: bool = field(default=True, kw_only=True)
     # The CLI's own sign-in, as an argv tail after the resolved binary, e.g. ("auth", "login"). Sign-in
     # hints (error copy, cron notices, the Desktop card) show it; empty keeps ``hermes model``. Declared,
     # not probed: hints are built on the gateway's event loop, so they never run ``setup_status()``.
@@ -730,14 +756,23 @@ class ProviderProfile:
         custom_base = bool(caller_base) and (
             caller_base.rstrip("/") != (self.base_url or "").rstrip("/")
         )
-        if custom_base:
-            url = caller_base.rstrip("/") + "/models"
-        else:
-            url = (self.models_url or "").strip()
-            if not url:
-                if not effective_base:
-                    return None
-                url = effective_base.rstrip("/") + "/models"
+        url = "" if custom_base else (self.models_url or "").strip()
+        if not url:
+            if not effective_base:
+                return None
+            url = effective_base.rstrip("/")
+            # Anthropic-wire bases (``.../anthropic``) are SDK roots: the SDK posts to
+            # ``{base}/v1/messages``, so the catalog is ``{base}/v1/models``; ``{base}/models``
+            # 404s and silently disabled live discovery (MiniMax, #152406). A custom base may be an
+            # OpenAI-compatible relay, so there the protocol the URL itself names decides.
+            wire = self.api_mode
+            if custom_base and wire == "anthropic_messages":
+                from hermes_cli.runtime_provider import _detect_api_mode_for_url
+
+                wire = _detect_api_mode_for_url(url)
+            if wire == "anthropic_messages" and not url.endswith("/v1"):
+                url += "/v1"
+            url += "/models"
 
         import json
         import urllib.request

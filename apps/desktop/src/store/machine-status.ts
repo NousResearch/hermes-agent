@@ -4,7 +4,7 @@ import { useCallback } from 'react'
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $connectionSockets, type ConnectionSocketState } from '@/store/connection-sockets'
+import { $connectionSockets, $openConnectionSockets, type ConnectionSocketState } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
@@ -119,25 +119,37 @@ export function useMachineState(connectionId: null | string): MachineState {
   return machineState(row, selected, gatewayState, roster, machineRowFacts(row, registry, failures, sockets))
 }
 
+/** `useMachineLinkOpen` as a lookup, for a reader that asks about several machines in one render.
+ *  *liveOnly* is for a reader whose request would dial, and so wake, a machine: it does not count
+ *  the remembered `open` of a torn-down socket, nor take the saved primary for the window's machine
+ *  when the window's own connection names none. */
+export function useMachineLinkCheck({ liveOnly = false } = {}): (connectionId: null | string) => boolean {
+  const registry = useStore($connectionsRegistry)
+  const active = useStore($activeConnectionId)
+  const primaryRoute = useStore($primaryGatewayRoute)
+  const gatewayState = useStore($gatewayState)
+  const sockets = useStore($connectionSockets)
+  const openNow = useStore($openConnectionSockets)
+  const windowRow = active ?? windowPrimaryRowId(liveOnly ? null : registry, primaryRoute)
+
+  return connectionId => {
+    const row = connectionId ?? windowRow
+
+    if (machineOrderKey(row) === machineOrderKey(windowRow)) {
+      return gatewayState === 'open'
+    }
+
+    return Boolean(row && (liveOnly ? openNow.has(row) : sockets[row] === 'open'))
+  }
+}
+
 /**
  * Whether this window holds a LIVE link to *connectionId*'s machine right now (null = the window's own
  * machine). Unlike `useMachineState`, a sleeping or signed-out Cloud row that is merely dialable is
  * not live: a write must reach the machine now, not after a wake.
  */
 export function useMachineLinkOpen(connectionId: null | string): boolean {
-  const registry = useStore($connectionsRegistry)
-  const active = useStore($activeConnectionId)
-  const primaryRoute = useStore($primaryGatewayRoute)
-  const gatewayState = useStore($gatewayState)
-  const sockets = useStore($connectionSockets)
-  const windowRow = active ?? windowPrimaryRowId(registry, primaryRoute)
-  const row = connectionId ?? windowRow
-
-  if (machineOrderKey(row) === machineOrderKey(windowRow)) {
-    return gatewayState === 'open'
-  }
-
-  return Boolean(row && sockets[row] === 'open')
+  return useMachineLinkCheck()(connectionId)
 }
 
 /** `machineRowFacts` for *connectionId* from the stores' current values, for a reader outside

@@ -4,12 +4,20 @@ import { isSilentTool } from '@/lib/tool-render-class'
 /**
  * Seconds of silence before an unnamed wait earns a row of its own.
  *
- * Long enough that the pause between one tool call finishing and the next
- * arriving stays silent — a row that appeared for 300ms between every call
- * would strobe down a long run — short enough that a real gap is timed almost
- * as soon as it starts.
+ * Long enough that an ordinary pause stays silent, short enough that a real
+ * gap is timed almost as soon as it starts.
  */
 export const TURN_QUIET_S = 2
+
+/**
+ * The same silence right after a tool call, where the model is reading the result.
+ *
+ * Quick back-to-back calls leave 160-450 ms between one finishing and the next
+ * starting, so half a second is the shortest wait that never strobes a row
+ * between them. Text keeps the longer wait: a turn often ends within a second
+ * of its last word, and a row there would flash and vanish.
+ */
+export const TOOL_QUIET_S = 0.5
 
 export interface ActivityPart {
   completedAt?: number
@@ -130,22 +138,20 @@ export function toolsAbove(messages: readonly ActivityMessage[]): 'running' | nu
   return Math.max(0, ...reply.content.map(part => (part.type === 'tool-call' ? (part.completedAt ?? 0) * 1000 : 0)))
 }
 
-/** Seconds before initial TTFT clarifies that we are waiting for the first token. */
-export const TTFT_FIRST_TOKEN_S = 10
 /** Seconds before hidden thinking or post-tool pause shifts to a sustained-wait message. */
 export const SUSTAINED_WAIT_S = 25
 /** Seconds before any unnamed wait acknowledges that the model is taking longer than usual. */
 export const LONG_WAIT_S = 45
 
-export type WaitPhaseKind = 'after-tool' | 'gap' | 'hidden-thinking' | 'ttft'
+export type WaitPhaseKind = 'after-tool' | 'finishing' | 'gap' | 'hidden-thinking' | 'ttft'
 
 export interface WaitStatusCopy {
   continuingWithModel: (model: string) => string
+  finishingUp: string
   responseContinuing: string
   reviewingToolOutput: string
   stillThinking: string
   thinking: string
-  waitingFirstToken: (model: string) => string
   waitingForModel: (model: string) => string
   waitingForResponse: string
   waitingSlowModel: (model: string) => string
@@ -186,6 +192,11 @@ export function resolveWaitStatus(opts: {
   const { copy, elapsed, kind, modelName } = opts
   const prolonged = elapsed >= LONG_WAIT_S
 
+  // The answer is on screen, so the model is not what is slow, however long this takes.
+  if (kind === 'finishing') {
+    return { label: copy.finishingUp, prolonged: false }
+  }
+
   if (kind === 'hidden-thinking') {
     return {
       label: elapsed >= SUSTAINED_WAIT_S ? copy.stillThinking : copy.thinking,
@@ -201,10 +212,6 @@ export function resolveWaitStatus(opts: {
   }
 
   if (kind === 'ttft') {
-    if (elapsed >= TTFT_FIRST_TOKEN_S && modelName) {
-      return { label: copy.waitingFirstToken(modelName), prolonged: false }
-    }
-
     return {
       label: modelName ? copy.waitingForModel(modelName) : copy.waitingForResponse,
       prolonged: false

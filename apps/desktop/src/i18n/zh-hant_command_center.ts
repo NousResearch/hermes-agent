@@ -95,7 +95,7 @@ export const zhHantCommandCenter = {
     sectionEntries: {
       sessions: { title: '工作階段面板', detail: '搜尋、釘選和管理工作階段' },
       system: { title: '系統面板', detail: '閘道狀態、記錄與診斷' },
-      usage: { title: '使用量面板', detail: '詞元、費用和技能活動' }
+      usage: { title: '使用量面板', detail: '詞元和技能活動' }
     },
     providerNavigate: '導覽',
     providerSessions: '工作階段',
@@ -131,8 +131,6 @@ export const zhHantCommandCenter = {
     statSessions: '工作階段',
     statApiCalls: 'API 呼叫',
     statTokens: '輸入/輸出詞元',
-    statCost: '預估費用',
-    actualCost: cost => `實際 ${cost}`,
     loadingUsage: '正在載入使用量…',
     noUsage: period => `最近 ${period} 天暫無使用量。`,
     retry: '重試',
@@ -404,6 +402,7 @@ export const zhHantCommandCenter = {
     importProfile: '匯入設定檔…',
     exportProfile: '匯出設定檔…',
     imported: '設定檔已匯入',
+    importLeftOut: '未從共用的 config.yaml 複製（如有需要請自行設定）',
     exported: '設定檔已匯出',
     failedImport: '匯入設定檔失敗',
     failedExport: '匯出設定檔失敗',

@@ -309,6 +309,21 @@ async function probeRemotePlatform(ssh) {
   return { os: osName, arch }
 }
 
+// Whether anything of Hermes is on a POSIX host, as one answer: the places locateHermes looks, plus an
+// install or a config, so a launcher missing mid-update is not "no Hermes". Same text in
+// hermes_cli/machine_notes.py (HERMES_PRESENCE_SH).
+const HERMES_PRESENCE_SH =
+  'h="${HERMES_HOME:-$HOME/.hermes}"; if bash -lc "command -v hermes" >/dev/null 2>&1 || ' +
+  '[ -x "$HOME/.local/bin/hermes" ] || [ -x /usr/local/bin/hermes ] || [ -d "$h/hermes-agent" ] || ' +
+  '[ -e "$h/config.yaml" ]; then echo HERMES_PRESENT; else echo HERMES_ABSENT; fi'
+
+/** True or false when the host answered; null for any other output. Rejects when the session failed. */
+async function probeHermesPresence(ssh): Promise<boolean | null> {
+  const answer = String(await ssh.exec(HERMES_PRESENCE_SH)).trim().split('\n').pop()?.trim()
+
+  return answer === 'HERMES_PRESENT' ? true : answer === 'HERMES_ABSENT' ? false : null
+}
+
 // The HERMES_HOME the remote dashboard will use (explicit env wins, else
 // ~/.hermes). Recorded in the lockfile so a future reuse can tell it's the same
 // state store; best-effort.
@@ -380,6 +395,9 @@ async function assertRemoteInstallUpdateClear(ssh, hermesHome, hermesPath = '') 
         : 'The remote Hermes update marker is unreadable, malformed, or locked; refusing SSH startup.'
   )
 
+  // Proof that an update is running, unlike a marker nobody could judge (ssh-machine-updating.ts).
+  error.updateRunning = Boolean(live) || observation === 'HELD'
+  error.hermesHome = hermesHome
   error.kind = 'update-in-progress'
   throw error
 }
@@ -1839,6 +1857,7 @@ export {
   openForward,
   ownershipDirectory,
   pidIsOurDashboard,
+  probeHermesPresence,
   probeHermesVersion,
   probeRemoteHermesHome,
   probeRemotePlatform,

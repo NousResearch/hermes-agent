@@ -10,6 +10,8 @@ import time
 from contextlib import suppress
 from typing import Any, Optional
 
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
@@ -179,19 +181,23 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
 class ClientLifecycleMixin:
     def _close_task_resources(self, task_id: str) -> None:
         """Release task resources without treating a shared environment as process ownership."""
-        from run_agent import _quietly, cleanup_browser, cleanup_vm
+        from run_agent import _quietly
 
         def kill_processes() -> None:
+            from terminal_backends.process_owner import started_in_profile
             from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
-            owners = getattr(self, "_process_owner_task_ids", ())
+            owners, home = getattr(self, "_process_owner_task_ids", ()), getattr(self, "_process_owner_home", "")
             for process in process_registry.list_sessions():
                 if process["owner_task_id"] in owners and process["status"] == "running":
                     # An explicitly persisted job (terminal persist_on_release=true) survives
                     # agent close — session end, compression, error recovery (#41225). The
                     # user can still stop it on purpose via process_manage kill.
                     if process.get("persist_on_release"):
+                        continue
+                    # An API client names its session, so another profile can have the same task ID.
+                    if home and not started_in_profile(process_registry.get(process["session_id"]), home):
                         continue
                     process_registry.kill_process(
                         process["session_id"], source="agent_close", consume_output=True,
@@ -506,6 +512,8 @@ class ClientLifecycleMixin:
                 client.cancel()
                 return
             shutdown_count = self._force_close_tcp_sockets(client)
+            if codex_socket := vars(self).get("_codex_socket"):
+                shutdown_count += codex_socket.abort(client, reason)
             # Zero sockets shut down means the worker stays blocked — WARN, not success.
             # tcp_force_closed=0 means the stranger-thread abort found no sockets to shut down — the worker
             # stays blocked in recv and the provider keeps the slot (#72975). Surface that as WARNING so it
@@ -553,7 +561,9 @@ class ClientLifecycleMixin:
             self._close_openai_client(client, reason=reason, shared=False)
 
     def _close_cached_request_openai_client(self, *, reason: str) -> None:
-        """Teardown hook: really close the cached per-request wire client."""
+        """Teardown hook: really close the cached per-request wire client (and the Codex WebSocket)."""
+        if codex_socket := vars(self).get("_codex_socket"):
+            codex_socket.close()
         client, in_use = self._take_request_slot(_OPENAI_SLOT)
         if client is None:
             return
@@ -885,6 +895,9 @@ class ClientLifecycleMixin:
             # turn; .env is not this session's credential source, so neither a first look nor a later
             # edit may swap it out (#142362).
             return False
+        from gateway.session_policy import pinned_by_launch
+        if pinned_by_launch(self.base_url):
+            return False  # typed with --base-url: being the registry default does not make it the boot default
         prev = getattr(self, "_env_creds_seen", None)
         current_base = (self.base_url or "").strip().rstrip("/")
         unchanged = base_url == current_base and api_key == self.api_key
@@ -899,6 +912,7 @@ class ClientLifecycleMixin:
         # Adopt only while the session still runs on the registry default or the previously-seen env value.
         return (base_url, api_key) != prev and current_base in {default_base, prev[0]} and not unchanged
 
+    @_credential_locked
     def _try_refresh_env_client_credentials(self) -> bool:
         """Adopt ``~/.hermes/.env`` credential/base-url edits at the turn boundary (a Settings save updates ``.env``
         but a live worker keeps init-time values). Adoption rule: ``_should_adopt_env_credentials``.
@@ -1208,9 +1222,9 @@ class ClientLifecycleMixin:
         if self.api_mode in ("anthropic_messages", "bedrock_converse"):
             return
         from agent.auxiliary_client import _apply_user_default_headers as _merge_user_headers
-        merged = _merge_user_headers(self._client_kwargs.get("default_headers"))
-        if merged:
-            self._client_kwargs["default_headers"] = merged
+        kwargs = self._client_kwargs
+        if merged := _merge_user_headers(kwargs.get("default_headers"), kwargs.get("base_url")):
+            kwargs["default_headers"] = merged
 
     def _swap_credential(self, entry) -> bool:
         """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's

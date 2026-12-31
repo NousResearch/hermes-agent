@@ -31,6 +31,7 @@ import {
   endCliAttempt,
   isCurrentCliAttempt
 } from '@/store/cli-sign-in-attempt'
+import { otherMachineName } from '@/store/connection-names'
 import {
   $freeTierStatus,
   ackFreeTierNotice,
@@ -46,9 +47,10 @@ import { setMainModelAssignment } from '@/store/model-assignment'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { afterOnboardingSurfaceClear, onboardingSurfaceOpen } from '@/store/onboarding-presence'
-import { captureOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
+import { captureOnboardingScope, chatOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
 import { requestRoute } from '@/store/recovery-requests'
-import { setModelPickerOpen } from '@/store/session'
+import { $connection, setModelPickerOpen } from '@/store/session'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResponse } from '@/types/hermes'
 
@@ -780,12 +782,14 @@ async function refreshProviders() {
   await providersRefreshPromise
 }
 
-export function requestDesktopOnboarding(reason = DEFAULT_ONBOARDING_REASON) {
+export function requestDesktopOnboarding(reason = DEFAULT_ONBOARDING_REASON, owner?: SessionOwnerScope) {
   // Not over first-run onboarding. The free account may still be in
   // the making, and a credential probe that fires meanwhile would drop the
   // provider picker over it; onboarding hands over to the picker
   // itself when the account fails.
-  afterOnboardingSurfaceClear(() => patch({ reason: reason.trim() || DEFAULT_ONBOARDING_REASON, requested: true }))
+  afterOnboardingSurfaceClear(() =>
+    patch({ reason: reason.trim() || DEFAULT_ONBOARDING_REASON, requested: true, targetScope: chatOnboardingScope(owner) })
+  )
 }
 
 /** Credential warning delivered passively (session create/activate/resume
@@ -965,6 +969,7 @@ export function completeDesktopOnboarding(connected = false) {
     reason: null,
     requested: false,
     firstRunSkipped: connected ? false : readCachedSkipped(),
+    targetScope: undefined,
     manual: false,
     localEndpoint: false,
     freeTierReady: false
@@ -982,6 +987,7 @@ export function dismissFirstRunOnboarding() {
   writeCachedSkipped(true)
   patch({
     firstRunSkipped: true,
+    targetScope: undefined,
     requested: false,
     manual: false,
     localEndpoint: false,
@@ -1666,13 +1672,14 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
   // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):
   // confirm that choice instead of writing this card's provider back as the default (#161244).
   const target: DefaultsSource = provider.completion === 'saved_model' ? SAVED_MODEL : [provider.id]
+  const machine = otherMachineName(ctx.scope?.connectionId || $connection.get()?.connectionId)
   await completeWithModelConfirm(ctx, provider.name, target, reason =>
     setFlow({
       status: 'error',
       provider,
       message:
         reason?.trim() ||
-        `Hermes still cannot reach ${provider.name}. Run \`${provider.cli_command}\` in a terminal first.`
+        `Hermes still cannot reach ${provider.name}. Run \`${provider.cli_command}\` in a terminal${machine ? ` on ${machine}` : ''} first.`
     })
   )
 }
@@ -1977,7 +1984,7 @@ export async function confirmOnboardingModel(ctx: OnboardingContext) {
         return
       }
 
-      notifyError(error, 'Could not save the selected model.')
+      notifyError(error, 'Could not save the selected model.', { durationMs: 0 })
     }
   }
 

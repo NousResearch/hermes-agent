@@ -628,6 +628,31 @@ future reuse. In practice that covers:
 - When it hit errors or dead ends and found the working path
 - When the user corrected its approach
 
+### When the background review runs
+
+After some turns Hermes looks back over the chat in the background and updates your skills. It looks for signs that
+something was learned, by what happened rather than by what was said:
+
+- you had it redo a file it wrote in an earlier turn
+- a tool failed more than once and then worked
+- a tool failed after a skill was loaded
+
+How soon it looks depends on the length of the chat, because it rereads all of it. `skills.creation_nudge_interval` counts
+the agent's steps since the last skill review (default 10); `0` turns the review off.
+
+| | With a sign | Without a sign |
+|---|---|---|
+| Short chat (up to 80 messages) | after that turn | after half the interval once you have replied to its work, otherwise after the interval |
+| Long chat | once per interval | after four intervals |
+
+The review changes a skill only when the chat gives a reason: a correction from you, something it had to find
+out, or a skill that turned out wrong. Changing nothing is a normal outcome.
+
+In a short chat the same review also looks at [memory](./memory.md). A plain fact you mention, such as a new price or who
+handles what, goes there; how a kind of task is done goes in a skill. That stops once you have sent
+`memory.nudge_interval` messages (default 10): from then on memory has its own, fuller review at that interval. Setting
+it to `0` keeps every automatic review out of memory; skills are still reviewed.
+
 ### What a skill entry looks like
 
 A skill is the instructions for doing a class of task the most efficient and correct
@@ -648,6 +673,10 @@ writes and returns its findings in the tool result. Three rules exist specifical
 than 60 reference files), and `oversized-body` (a `SKILL.md` body past ~24k chars — `skill_view`
 loads the whole file and it stays in context for the rest of the session). They warn; they never
 block a write.
+
+Saving or patching a `.py` file under `scripts/` also checks that Python can compile it. If it cannot,
+the result carries a `syntax_error` naming the file and line, so the agent can repair the helper
+straight away. The file is still saved, and the script is never run.
 
 ### Actions
 

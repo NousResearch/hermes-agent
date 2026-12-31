@@ -95,6 +95,7 @@ function fakeDesktop() {
     }),
     onPowerResume: vi.fn(() => () => undefined),
     revalidateConnection: vi.fn(async () => ({ ok: true, rebuilt: false })),
+    gatewayConnected: vi.fn(),
     onWindowStateChanged: vi.fn(() => () => undefined),
     profile: { get: vi.fn(async () => ({ profile: 'default' })) }
   }
@@ -629,6 +630,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect($desktopBoot.get().error).toBeNull()
     expect($desktopBoot.get().running).toBe(false)
     expect(desktop.getConnection).toHaveBeenCalledTimes(1)
+    expect(desktop.gatewayConnected).not.toHaveBeenCalled()
 
     desktop.getConnection.mockResolvedValue({ ...primaryConn, authMode: 'oauth' })
     await act(async () => {
@@ -636,6 +638,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
       await vi.advanceTimersByTimeAsync(1_000)
     })
     expect($gatewayState.get()).toBe('open')
+    expect(desktop.gatewayConnected).toHaveBeenCalled()
     $connectionsRegistry.set(null)
   })
 

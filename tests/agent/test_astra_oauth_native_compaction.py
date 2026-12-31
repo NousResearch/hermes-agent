@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction.native_compaction import (
+from agent.compaction.modes.native import (
     native_compaction_context_management,
     resolve_native_compaction_capabilities,
 )
@@ -67,7 +67,8 @@ def test_codex_capability_and_request_gate_agree(model, provider, base_url, elig
     assert resolved["native_compaction"] is eligible
     agent = SimpleNamespace(
         model=model, provider=provider, base_url=base_url,
-        codex_responses_native_compaction=True, compression_enabled=True,
+        codex_responses_native_compaction=True, _native_compaction_rejected=False, compression_enabled=True,
+        codex_responses_compact_threshold=None,
         capabilities={"openai_native_compaction": True},
     )
     # A stale positive capability after a route switch must not override the current URL.

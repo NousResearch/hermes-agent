@@ -99,6 +99,24 @@ def note_inert_pinned_tools(agent: Any, built_for_this_surface: list[str]) -> No
     )
 
 
+def _bridged_desktop_tools_note(agent: Any) -> str:
+    """The Desktop tools this turn reaches only through ``tool_call``. The pinned ``tool_search`` text was
+    written on the interface the chat started on and keeps its bytes, so nothing else in the request
+    names them."""
+    from agent.tool_executor import _tool_search_scoped_names
+    from agent.tool_snapshot import agent_tool_names
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
+    from tools.toolsets import resolve_toolset
+    if TOOL_CALL_NAME not in agent_tool_names(agent):
+        return ""
+    offered = _tool_search_scoped_names(agent).intersection(resolve_toolset("desktop_ui"))
+    bridged = sorted(offered.difference(agent_tool_names(agent)))
+    if not bridged:
+        return ""
+    return ("\n[System: This interface adds tools, loaded on demand like the ones `tool_search` finds "
+            f"(`tool_describe`, then `tool_call`): {', '.join(bridged)}.]")
+
+
 def stage_turn_reply_surface(agent: Any, prompt: str | None, conversation_history: Any) -> None:
     """A warm gateway agent can change viewers without a prompt restore. Don't replace a
     cold restore's note: it may also name pinned tools unavailable on this interface."""
@@ -145,7 +163,10 @@ def stage_surface_switch_note(agent: Any, prompt: str, conversation_history: Any
         f"superseded — follow {where} for formatting, file delivery and any interface-specific "
         "capability.]"
     )
-    agent._surface_switch_note = f"{note}\n{hint}" if hint else note
+    note = f"{note}\n{hint}" if hint else note
+    if current == "desktop" and getattr(agent, "platform", None) != "desktop":
+        note += _bridged_desktop_tools_note(agent)
+    agent._surface_switch_note = note
     logger.info(
         "Session %s switched surface %s -> %s; keeping the stored system prompt and delivering "
         "the new surface guidance as a turn note (prefix cache preserved).",

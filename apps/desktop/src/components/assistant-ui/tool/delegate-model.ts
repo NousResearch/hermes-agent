@@ -42,6 +42,15 @@ export type DelegateRowStatus = SubagentStatus | 'dispatched'
 
 const field = (record: Record<string, unknown>, key: string): string => firstStringField(record, [key])
 
+// A steer the child accepted after its last delivery boundary rides only as the
+// typed `missed_steer` field (never inside `summary`); same wording as
+// `agent/subagents/steer_notice.py::missed_steer_note`.
+const missedSteerNote = (entry: Record<string, unknown>): string => {
+  const steer = field(entry, 'missed_steer')
+
+  return steer.trim() ? `[steer did not land — the subagent finished before it could be delivered: ${steer}]` : ''
+}
+
 /** The goals a `delegate_task` call dispatched, in task order. */
 export function delegateGoals(args: unknown): string[] {
   const record = parseMaybeObject(args)
@@ -148,11 +157,13 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
 
     const fromHandle = handled.get(index)
     const entry = finished[index] ?? fromHandle?.entry
-    // A refused task has no summary; its reason is the only thing to show.
-    const summary = entry ? field(entry, 'summary') || (fromHandle?.refused ? field(entry, 'error') : '') : ''
+    // A task with no summary (refused, failed, timed out) shows its error instead, before any missed-steer
+    // note — the completion notice's order, so the note never reads as the failure's reason.
+    const summary = entry ? field(entry, 'summary') || field(entry, 'error') : ''
+    const missed = entry ? missedSteerNote(entry) : ''
 
     return {
-      activity: summary ? [summary] : [],
+      activity: [summary, missed].filter(Boolean),
       delegationId,
       durationSeconds: entry ? (numberValue(entry.duration_seconds) ?? undefined) : undefined,
       goal,

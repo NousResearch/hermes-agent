@@ -9,6 +9,7 @@ import { ChannelResolver } from './channel'
 import type { ChannelBuild, ChannelManifest, ChannelRecord, RetiredChannel } from './channel-protocol'
 import { decodeChannelManifest, decodeChannelRecord, sameChannelIdentity } from './channel-protocol'
 import { ChannelStrategy } from './channel-strategy'
+import { runningWorkRefusal } from './running-work'
 
 const servers: Server[] = []
 afterEach(async (): Promise<void> => {
@@ -383,6 +384,41 @@ test('pins the checked target during apply even after R2 advances, and never aut
   expect(f.requests).toHaveLength(2)
 })
 
+test('a channel build names the work its native update would wait for, also before the first check', async (): Promise<void> => {
+  const f = await fixture()
+  const calls: string[] = []
+
+  const channel = (updateAvailable: boolean) =>
+    new ChannelStrategy({
+      resolver: new ChannelResolver({ build: f.build, platform: 'darwin', arch: 'arm64', signer: 'ABCDE12345' }),
+      build: f.build,
+      mechanism: 'app-installer',
+      nativeFactory: () => ({
+        mechanism: 'app-installer',
+        check: async () => ({ supported: true, updateAvailable }),
+        apply: async opts => {
+          calls.push(`apply confirmed=${opts?.confirmActiveWork}`)
+
+          return { ok: true }
+        },
+        activeWork: async () => [{ kind: 'chat' }]
+      })
+    })
+
+  const strategy = channel(true)
+  await expect(runningWorkRefusal(strategy, false)).resolves.toMatchObject({
+    error: 'active-work',
+    activeWork: [{ kind: 'chat' }]
+  })
+  expect(calls).toEqual([])
+
+  // The question left the operation free, on the same target.
+  await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ ok: true })
+  expect(calls).toEqual(['apply confirmed=true'])
+
+  await expect(runningWorkRefusal(channel(false), false)).resolves.toBeNull()
+})
+
 test('in-place retirement resolves with the receiver kind and routes through the normal apply path, never the migration machinery', async (): Promise<void> => {
   const f = await retiredFixture('in-place')
   const nativeCalls: string[] = []
@@ -724,4 +760,45 @@ test('resolves an arbitrary R2 name through a real HTTP channel and digest-bound
     `/releases/channels/${build.channel}.json`,
     `/releases/channel-builds/${'c'.repeat(32)}/build.json`
   ])
+})
+
+test('ChannelStrategy.check forwards releaseTag alongside latestTag when present', async (): Promise<void> => {
+  const makeStrategy = (f: Awaited<ReturnType<typeof fixture>>): ChannelStrategy =>
+    new ChannelStrategy({
+      resolver: new ChannelResolver({ build: f.build, platform: 'darwin', arch: 'arm64', signer: 'ABCDE12345' }),
+      build: f.build,
+      mechanism: 'electron-updater',
+      nativeFactory: () => ({
+        mechanism: 'electron-updater',
+        check: async () => ({ supported: true, updateAvailable: true }),
+        apply: async () => ({ ok: true })
+      })
+    })
+
+  const preview = await fixture()
+  const previewStatus = await makeStrategy(preview).check()
+  expect(previewStatus.latestTag).toBe('v0.0.2')
+  expect(previewStatus.releaseTag).toBeUndefined()
+
+  const canary = await fixture()
+  canary.record.policy = 'canary-release'
+  canary.manifest.request.version = '1.0.6+canary.20261218T064609Z'
+  canary.manifest.request.windowsVersion = '1.0.6.42'
+  canary.manifest.request.releaseTag = 'canary.20261218T064609Z-v1.0.6'
+  canary.manifest.packages[0].version = '1.0.6+canary.20261218T064609Z'
+  canary.publish()
+  const canaryStatus = await makeStrategy(canary).check()
+  expect(canaryStatus.latestTag).toBe('v1.0.6+canary.20261218T064609Z')
+  expect(canaryStatus.releaseTag).toBe('canary.20261218T064609Z-v1.0.6')
+
+  const stable = await fixture()
+  stable.record.policy = 'stable-release'
+  stable.manifest.request.version = '1.0.7'
+  stable.manifest.request.windowsVersion = '1.0.7.0'
+  stable.manifest.request.releaseTag = 'v1.0.7'
+  stable.manifest.packages[0].version = '1.0.7'
+  stable.publish()
+  const stableStatus = await makeStrategy(stable).check()
+  expect(stableStatus.latestTag).toBe('v1.0.7')
+  expect(stableStatus.releaseTag).toBe('v1.0.7')
 })

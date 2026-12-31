@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+from hermes_cli import _update_takeover
+
 
 @pytest.mark.parametrize("desktop", [False, True])
 @pytest.mark.parametrize("resume", [None, {"resume_needed": True, "profiles": {"work": "old-pid"}}])
@@ -768,3 +770,29 @@ def test_the_legacy_post_swap_reports_an_unreadable_handoff(tmp_path, capsys, pa
 
     assert update_handoff._continue_legacy_post_swap(handoff, argv_tail=["update"]) == 1
     assert "is unreadable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param(b"{bad", id="truncated"),
+    pytest.param(b"", id="empty"),
+    pytest.param(b"\xff\xfe", id="cut-mid-character"),
+    pytest.param(b"[]", id="not-an-object"),
+    pytest.param(b"null", id="null"),
+    pytest.param(b"{}", id="no-root"),
+    pytest.param(b'{"root": 7}', id="root-not-a-path"),
+    pytest.param(b'{"root": ""}', id="empty-root"),
+    pytest.param(None, id="missing"),
+])
+def test_the_takeover_reports_an_unreadable_context_without_an_acknowledgement(
+        tmp_path, monkeypatch, capsys, payload):
+    """The context is a file the shim wrote: a corrupt one must exit 1 with a message and
+    leave no result.json, so the retired updater records the failure itself instead of
+    reading an acknowledgement from a takeover that never prepared anything."""
+    context, result = tmp_path / "context.json", tmp_path / "result.json"
+    if payload is not None:
+        context.write_bytes(payload)
+    monkeypatch.setattr(sys, "argv", ["_update_takeover", str(context), str(result)])
+
+    assert _update_takeover.main() == 1
+    assert "unreadable takeover context" in capsys.readouterr().err
+    assert not result.exists()

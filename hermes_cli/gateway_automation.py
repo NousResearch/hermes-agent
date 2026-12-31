@@ -207,9 +207,18 @@ class GatewayLoopManager(_Remote):
     is_due = _Local.is_due
     del _Local
 
-    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None, forever=False, later=False):
+    def keep_files(self, files):
+        """The local files uploaded to the gateway, which keeps its own copies when ``set`` names them."""
+        from hermes_cli.gateway_agent import stage_file
+        try:
+            return [stage_file(self._connection, self.session_id, path) for path, _mime in files]
+        except GatewayClientError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None, forever=False, later=False,
+            files=None):
         return self._rpc("set", prompt, interval_seconds=interval_seconds, times=times, until=until,
-                         forever=forever, later=later)
+                         forever=forever, later=later, **({"attachments": files} if files else {}))
 
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)

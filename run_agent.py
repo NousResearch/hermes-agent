@@ -216,6 +216,9 @@ class AIAgent(
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
+    # The live endpoint, "" until the runtime binds one; the class default keeps the property
+    # readable on instances built with object.__new__ (tests, resumed turns).
+    _base_url: str = ""
     max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
     _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 

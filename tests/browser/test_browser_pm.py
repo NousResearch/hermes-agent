@@ -99,6 +99,57 @@ def test_doctor_fix_publishes_and_reads_the_pm_browser(browser_store, monkeypatc
     assert str(published[0]) in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("allow_lazy", [True, False])
+def test_status_checks_count_the_chromium_first_use_would_install(browser_store, monkeypatch, capsys, allow_lazy):
+    """Before the first browser use a bundle has no Chromium on disk. Doctor and the tool status report
+    the browser as usable exactly when that first use would download it, and download nothing themselves."""
+    from hermes_cli import doctor_tools, nous_subscription
+
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0" if allow_lazy else "1")
+    monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
+    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+    monkeypatch.setattr("tools.browser_use_cli._find_cli", lambda: ["harness"])
+
+    feature = nous_subscription._browser_feature({"cloud_provider": "local"}, True, False, False, False)
+    assert feature.available is allow_lazy
+    doctor_tools._check_chromium(False)
+    report = capsys.readouterr().out
+    assert ("cannot start a local browser" in report) is not allow_lazy
+    assert ("downloads on first browser use" in report) is allow_lazy
+
+
+def test_status_checks_stop_counting_on_a_failed_first_use_install(browser_store, monkeypatch):
+    import pm.client
+    from hermes_cli import nous_subscription
+
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+    monkeypatch.setattr("tools.browser_use_cli._find_cli", lambda: ["harness"])
+
+    def request(operation, payload, **kwargs):
+        raise pm.InstallError("chromium", "download failed")
+
+    def available():
+        return nous_subscription._browser_feature({"cloud_provider": "local"}, True, False, False, False).available
+
+    monkeypatch.setattr(pm.client, "_request", request)
+    assert available() is True
+    assert launcher.chromium_ready()[0] is False
+    assert available() is False
+
+
+def test_status_checks_do_not_count_on_a_chromium_pm_does_not_build(browser_store, monkeypatch):
+    from hermes_cli import nous_subscription
+
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+    monkeypatch.setattr("tools.browser_use_cli._find_cli", lambda: ["harness"])
+    monkeypatch.setattr(pm.get_package("chromium"), "gaps", {pm.current_target(): "no build"})
+
+    feature = nous_subscription._browser_feature({"cloud_provider": "local"}, True, False, False, False)
+    assert feature.available is False
+
+
 def test_termux_ownership_policy_never_provisions(browser_store, monkeypatch):
     # Exercise the real environment policy, not an emulated Android binary.
     from hermes_cli import doctor_tools

@@ -7,6 +7,7 @@ import json
 import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -28,6 +29,7 @@ from hermes_sdk.testing import FakeOutbound, TestHost
 from persistence.conversation.sessions import NewSession
 from persistence.core.identity import SessionId
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+from tests.gateway._plugin_adapter_loader import load_plugin_adapter
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
 _ALARM = """
@@ -224,6 +226,25 @@ async def test_a_transport_finds_and_messages_other_chats(load, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_explicit_ntfy_topic_overrides_the_default_publish_topic(load, monkeypatch):
+    # The isolated plugin fixture hides the bundled platforms from discovery.
+    monkeypatch.setattr(Platform, "_bundled_plugin_platforms", lambda: ({"ntfy"}, {}))
+    load()
+    ntfy = load_plugin_adapter("ntfy").NtfyAdapter(PlatformConfig(
+        enabled=True, extra={"topic": "inbox", "publish_topic": "default-out", "server": "https://example.invalid"}))
+    ntfy._http_client = AsyncMock()
+    ntfy._http_client.post.return_value = SimpleNamespace(status_code=200, json=lambda: {"id": "n1"})
+    runner = _runner(_Chat())
+    runner.adapters[ntfy.platform] = ntfy
+    adapter = await _alarm(monkeypatch, runner)
+    try:
+        assert (await _ask(adapter, platform="ntfy", chat="alerts", text="hi")).success
+        assert ntfy._http_client.post.call_args.args[0] == "https://example.invalid/alerts"
+    finally:
+        await adapter.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_a_failed_delivery_says_what_arrived(load, monkeypatch):
     load()
     chat = _Chat()
@@ -233,6 +254,21 @@ async def test_a_failed_delivery_says_what_arrived(load, monkeypatch):
     result = await _ask(adapter, platform="telegram", text="word " * 20)
     assert not result.success and "flood" in result.error and len(chat.sent) == 2
     assert result.raw_response["delivered_message_ids"] == ["m1"]  # never repeated as a whole
+
+    chat.answer = lambda n: SendResult(True, message_id="m1", raw_response={"message_ids": ["m1", "m2"]})
+    split = await _ask(adapter, platform="telegram", text="hi")
+    chat.answer = lambda n: SendResult(False, error="lost reply", raw_response={
+        "partial_overflow": True, "last_message_id": "m1", "delivered_chunks": 1, "total_chunks": 2})
+    lost = await _ask(adapter, platform="telegram", text="hi")
+    chat.answer = lambda n: SendResult(False, error="flood", raw_response={
+        "partial_overflow": True, "last_message_id": "m2", "continuation_message_ids": ("m2",),
+        "delivered_message_ids": ("m1", "m2")})
+    known = await _ask(adapter, platform="telegram", text="hi")
+    assert split.raw_response["delivered_message_ids"] == ["m1", "m2"]
+    assert not lost.success and lost.raw_response["delivered_message_ids"] == ["m1"]
+    assert lost.raw_response["ambiguous"] is True
+    assert known.raw_response["delivered_message_ids"] == ["m1", "m2"] and "ambiguous" not in known.raw_response
+    assert len(chat.sent) == 5  # one attempt each
 
     def broken(_n):
         raise ConnectionError("reset")

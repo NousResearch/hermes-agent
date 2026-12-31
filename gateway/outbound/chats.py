@@ -89,17 +89,23 @@ def _refused(error: str) -> Receipt:
 
 def _receipt(result: "SendResult", earlier: Sequence[str]) -> Receipt:
     raw = result.raw_response if isinstance(result.raw_response, dict) else {}
-    ids = (*earlier, *raw.get("delivered_message_ids", ()), *result.continuation_message_ids, result.message_id)
+    # Native split sends can name the first message as message_id and list the rest only in the raw result.
+    ids = (*earlier, *(raw.get("delivered_message_ids") or ()), *(raw.get("message_ids") or ()),
+           *result.continuation_message_ids, result.message_id, *(raw.get("continuation_message_ids") or ()),
+           raw.get("last_message_id"))
     delivered = tuple(dict.fromkeys(str(item) for item in ids if item))
     error = None if result.success else _sanitize_error_text(result.error or "The message was not sent")
     return Receipt(
         result.success, message_id=result.message_id, error=error, retry_after=result.retry_after,
         delivered_ids=delivered, permanent=refused_for_good(result),
-        uncertain=bool(raw.get("ambiguous") or raw.get("delivery_uncertain")))
+        uncertain=bool(raw.get("ambiguous") or raw.get("delivery_uncertain")
+                       or (raw.get("partial_overflow") and not raw.get("delivered_message_ids"))))
 
 
 def _metadata(route: _Route, target: HomeChat) -> dict[str, str] | None:
     found = {"thread_id": target.thread_id} if target.thread_id else {}
+    if route.platform.value == "ntfy":
+        found["publish_topic"] = target.chat_id
     home = route.home if route.transport.is_relay else None
     if home is not None and home.chat_id == target.chat_id:
         found.update({key: value for key, value in (("user_id", home.user_id), ("scope_id", home.scope_id)) if value})

@@ -77,7 +77,7 @@ hermes plugins manifest ./reply-note --check
 hermes plugins validate ./reply-note --require-sdk
 ```
 
-The first command updates `provides_tools`, `provides_hooks` and `provides_middleware` from the exported `plugin`. This example publishes `attach_note` and `transform_llm_output`. Empty lists can be absent. Keep the package name, version, description, dependencies and environment declarations in YAML. Review the diff and commit the manifest with the Python changes. Neither `--check` nor validation repairs stale files.
+The first command updates `provides_tools`, `provides_hooks`, `provides_middleware` and `provides_ingress` from the exported `plugin`. This example publishes `attach_note` and `transform_llm_output`. Empty lists can be absent. Keep the package name, version, description, dependencies and environment declarations in YAML. Review the diff and commit the manifest with the Python changes. Neither `--check` nor validation repairs stale files.
 
 `--require-sdk` accepts Hermes imports only from `hermes_sdk` and its [public SDK modules](./sdk/index.md). Use relative imports for your own files. The rule covers helpers, type-only imports and fallback branches. The [legacy import list](./public-api.md) still applies to ordinary `register(ctx)` validation. A standalone `dashboard/plugin_api.py` runs separately. If the SDK package imports that entry point, it must follow the same SDK rule. Shared Python helpers always count.
 
@@ -281,7 +281,7 @@ plugin. Its `evaluate` method returns a `PageValue`.
 
 ### Consume Microsoft Graph notifications
 
-A plugin can take the change notifications that the [Microsoft Graph listener](../../user-guide/messaging/msgraph-webhook.md) receives for a profile. Declare the source in `plugin.yaml`:
+A plugin can take the change notifications that the [Microsoft Graph listener](../../user-guide/messaging/msgraph-webhook.md) receives for a profile. The source must be in `plugin.yaml`; `hermes plugins manifest` writes it:
 
 ```yaml
 provides_ingress: [msgraph_webhook]

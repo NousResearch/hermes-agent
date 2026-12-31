@@ -809,4 +809,7 @@ class Plugin:
                 {item.target.name for item in self._wrappers}
             ),
             "provides_hooks": sorted({item.hook.name for item in self._subscriptions}),
+            "provides_ingress": sorted(
+                item.source for item in self._endpoints.values() if isinstance(item, IngressConsumer)
+            ),
         }

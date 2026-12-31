@@ -367,6 +367,7 @@ class Activation:
                         "fields": fields,
                         "handler": self.cli_handler(item),
                         "terminal": True,
+                        "outbound": True,
                     }
                 )
             else:

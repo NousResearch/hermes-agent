@@ -42,9 +42,8 @@ def literal_description(text: str) -> str:
 def _without_terminal(handler: Callable[..., CliOutcome]) -> Callable[..., CliOutcome]:
     """An action that does not declare ``terminal`` keeps the exact keywords it was written for."""
     def call(values: dict[str, Any], *, cli_interactive: bool, cli_read_input: Callable[..., str],
-             cli_open_browser: Callable[..., bool], cli_channels: object = None, cli_send: object = None,
-             **known: Any) -> CliOutcome:
-        del cli_interactive, cli_read_input, cli_open_browser, cli_channels, cli_send
+             cli_open_browser: Callable[..., bool], **known: Any) -> CliOutcome:
+        del cli_interactive, cli_read_input, cli_open_browser
         return handler(values, **known)
 
     return call
@@ -73,7 +72,8 @@ def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...]
         destinations.append(dest)
     if action is not None:
         handler = action["handler"] if action.get("terminal") else _without_terminal(action["handler"])
-        parser.set_defaults(_plugin_action=handler, _plugin_arguments=tuple(destinations))
+        parser.set_defaults(_plugin_action=handler, _plugin_arguments=tuple(destinations),
+                            _plugin_outbound=action.get("outbound", False))
     if not children:
         return
     commands = parser.add_subparsers(required=action is None)
@@ -111,7 +111,9 @@ def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str
 
 def run_action(namespace: argparse.Namespace, outbound: "CommandOutbound | None" = None) -> int:
     """``func`` of ``hermes <name>``: run the selected handler, print its text, exit with its status."""
-    messaging = {} if outbound is None else {"cli_channels": outbound.channels, "cli_send": outbound.send}
+    messaging = {}
+    if outbound is not None and namespace._plugin_outbound:
+        messaging = {"cli_channels": outbound.channels, "cli_send": outbound.send}
     values = {
         key: tuple(value) if isinstance(value, list) else value
         for key in namespace._plugin_arguments

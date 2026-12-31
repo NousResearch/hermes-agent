@@ -14,6 +14,7 @@ from typing import Any, Callable
 from tools.user_device.transfer import device_transfer, device_transfers_available
 from tools.connectors.gateway.client import agent_off, agent_off_result, return_to_args
 from agent.outbound_files import OutboundFileError, UploadScan
+from agent.redaction.exception_text import mask_exception_text
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.downloads import Destination, save_outputs
 from tools.connectors.gateway.errors import ToolGatewayError, after_gateway_answer, carries_gateway_answer
@@ -220,7 +221,7 @@ def _failure(exc: Exception, default: str) -> dict:
         code, message = exc.code, str(exc)
     else:
         code, message = default, "Cannot transfer files for this call. Check the paths and tool schema."
-    error = {"code": code, "message": message, "family": wire.execute_error_family(code) or "backend"}
+    error = {"code": code, "message": mask_exception_text(message), "family": wire.execute_error_family(code) or "backend"}
     if code == "FILE_NOT_ALLOWED":
         error["hint"] = "Pass a permitted local file path."
     if paths := getattr(exc, "paths", ()):

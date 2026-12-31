@@ -1,8 +1,8 @@
 """The browser vault's one-time-code prompt on Telegram: a reply the bot deletes on receipt.
 
 Telegram has no private form a bot can open, so the code arrives as a normal message. The gateway asks
-through ``send_vault_code_prompt`` (``gateway/session_vault_code_card.py``); the card is a ForceReply
-prompt aimed at the turn's author. Their next text in that chat (a reply to the card, or any message in a
+through ``send_vault_code_prompt`` (``gateway/session_vault_code_card.py``); the card is aimed at
+the turn's author, with ForceReply in groups. Their next text in that chat (a reply to the card, or any message in a
 private chat) is taken off the inbound path before batching or the agent see it: the bot deletes it, hands
 the code to ``submit``, and never turns it into a MessageEvent. Bots may delete incoming messages in private
 chats; in a group the bot needs delete rights, and the author is told to remove it when the delete fails.
@@ -29,7 +29,6 @@ class _CodeReply:
     user_id: str
     chat_id: str
     prompt_message_id: str
-    prompt_text: str
     expires_at: float
 
 
@@ -92,11 +91,12 @@ class TelegramVaultCodeMixin:
             _t("platform.telegram.vault_code.body", site=site))
         if hint:
             text += "\n" + _html.escape(hint[:_HINT_LIMIT])
+        reply_markup = None  # private chat: any next text is the code, and ForceReply can stay stuck in clients
         if str(chat_id).startswith("-"):
             # In a group, ForceReply(selective) opens the reply field only for users the card mentions.
             text = f'<a href="tg://user?id={int(user_id)}">\u2063</a>' + text
-        reply_markup = ForceReply(selective=True, input_field_placeholder=_t(
-            "platform.shared.vault_code.input_label")[:_PLACEHOLDER_LIMIT])
+            reply_markup = ForceReply(selective=True, input_field_placeholder=_t(
+                "platform.shared.vault_code.input_label")[:_PLACEHOLDER_LIMIT])
         pending: dict = {}
 
         def build():
@@ -110,7 +110,7 @@ class TelegramVaultCodeMixin:
             key = (pending["chat_id"], pending["message_id"])
             self._vault_code_replies()[key] = _CodeReply(
                 submit=submit, user_id=str(user_id), chat_id=pending["chat_id"],
-                prompt_message_id=pending["message_id"], prompt_text=text, expires_at=time.monotonic() + timeout_s)
+                prompt_message_id=pending["message_id"], expires_at=time.monotonic() + timeout_s)
             _DropPendingCodeUpdates.pending += 1
             asyncio.get_running_loop().call_later(
                 timeout_s, lambda: asyncio.ensure_future(self._retire_vault_code_reply(key, "ended")))
@@ -131,15 +131,19 @@ class TelegramVaultCodeMixin:
         if reply is not None:
             await self._mark_vault_code_card(reply, outcome)
 
-    async def _mark_vault_code_card(self, reply: _CodeReply, outcome: str) -> None:
+    async def _mark_vault_code_card(self, reply: _CodeReply, outcome: str) -> bool:
+        """Post the card's outcome under it; True once Telegram took the notice."""
         notice = _t("platform.shared.vault_code.submitted_footer" if outcome == "submitted"
                     else "platform.shared.vault_code.ended")
+        # An edit never clears ForceReply: clients keep reopening the code field. Only a new message can.
         try:
-            from telegram.constants import ParseMode  # not the adapter's: a lazy PTB install rebinds only the gateway's copy
-            await self._bot.edit_message_text(chat_id=int(reply.chat_id), message_id=int(reply.prompt_message_id),
-                                              text=f"{reply.prompt_text}\n\n{notice}", parse_mode=ParseMode.HTML)
-        except Exception:  # health: allow BLE001 -- the card's outcome line is cosmetic; the request is already settled
-            logger.debug("[%s] vault code card edit failed", getattr(self, "name", "Telegram"), exc_info=True)
+            from telegram import ReplyKeyboardRemove  # ty: ignore[missing-module-member]
+            await self._bot.send_message(chat_id=int(reply.chat_id), text=notice, reply_markup=ReplyKeyboardRemove(),
+                                         reply_to_message_id=int(reply.prompt_message_id))
+            return True
+        except Exception:  # health: allow BLE001 -- the request is already settled
+            logger.debug("[%s] vault code card close failed", getattr(self, "name", "Telegram"), exc_info=True)
+            return False
 
     def _match_vault_code_card(self, msg) -> tuple[Optional[tuple], bool]:
         """``(live card key or None, is the author's reply to an ended card)`` for an inbound text.
@@ -176,14 +180,13 @@ class TelegramVaultCodeMixin:
         deleted = await self.delete_message_confirmed(chat_id, str(msg.message_id))
         accepted = reply is not None and bool(code) and reply.submit(code)
         code = ""
-        if reply is not None:
-            await self._mark_vault_code_card(reply, "submitted" if accepted else "ended")
+        marked = reply is not None and await self._mark_vault_code_card(reply, "submitted" if accepted else "ended")
         notice_card = reply or _CodeReply(submit=lambda _c: False, user_id="", chat_id=chat_id,
-                                          prompt_message_id=str(msg.reply_to_message.message_id), prompt_text="",
+                                          prompt_message_id=str(msg.reply_to_message.message_id),
                                           expires_at=0.0)  # an ended-card reply always carries reply_to_message
         if not deleted:
             await self._vault_code_notice(notice_card, "platform.telegram.vault_code.delete_failed")
-        if not accepted:
+        if not accepted and not marked:
             await self._vault_code_notice(notice_card, "platform.shared.vault_code.ended")
         return True
 

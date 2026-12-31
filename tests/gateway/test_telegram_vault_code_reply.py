@@ -1,4 +1,4 @@
-"""A Telegram turn can answer ``browser_vault`` one-time-code prompts by replying to a ForceReply card.
+"""A Telegram turn can answer ``browser_vault`` one-time-code prompts by replying to the card.
 
 Telegram has no private form a bot can open. The author's reply is taken off the inbound path before
 batching or the agent see it, deleted, and handed to the waiting browser tool; it never becomes a turn.
@@ -75,9 +75,10 @@ def _update(text, *, user=AUTHOR, chat_type="private", reply_to=None, message_id
     return SimpleNamespace(update_id=message_id, message=msg, effective_message=msg)
 
 
-def test_author_replies_with_the_code_it_is_deleted_and_never_a_turn_or_a_log_line(loop, caplog):
+def test_author_replies_with_the_code_it_is_deleted_and_never_a_turn_or_a_log_line(loop, caplog, monkeypatch):
     from gateway.session_vault_prompt import vault_prompt_scope
     from tools import browser_vault_tool
+    monkeypatch.setattr("telegram.ReplyKeyboardRemove", lambda: "keyboard removed")
     adapter = _adapter()
     seen, out = {}, {}
     p1, p2, p3 = _enter_code_page(seen)
@@ -91,7 +92,7 @@ def test_author_replies_with_the_code_it_is_deleted_and_never_a_turn_or_a_log_li
     wait_until(lambda: adapter._bot.send_message.await_count, what="vault code card")
     card = adapter._bot.send_message.call_args.kwargs
     assert "login.example.com" in card["text"]
-    assert card["reply_markup"] is not None  # ForceReply aimed at the author
+    assert card.get("reply_markup") is None  # private chat: no ForceReply to get stuck
 
     # The bot's own debug log of the polled update would carry the code: filtered while a reply is pending.
     logging.getLogger("telegram.Bot").debug("Call to Bot API endpoint `getUpdates` finished with return value `%s`",
@@ -106,6 +107,7 @@ def test_author_replies_with_the_code_it_is_deleted_and_never_a_turn_or_a_log_li
     adapter._bot.delete_message.assert_awaited_once()
     assert adapter._bot.delete_message.call_args.kwargs["message_id"] == 900
     adapter._message_handler.assert_not_awaited()  # never a turn
+    assert adapter._bot.send_message.call_args.kwargs["reply_markup"] == "keyboard removed"
     assert not adapter._pending_text_batches
     assert CODE not in repr(adapter._bot.mock_calls) and CODE not in out["raw"] and CODE not in caplog.text
     assert unlock.get_code_prompt_callback() is None
@@ -191,3 +193,29 @@ def test_only_the_card_author_is_captured_whatever_their_reply_points_at(loop):
     other = _update("what is this?", user=OTHER, chat_type="group", reply_to=700, message_id=902).message
     assert asyncio.run_coroutine_threadsafe(consume(other), loop).result(5) is False
     assert adapter._bot.delete_message.await_count == 1
+
+
+def test_group_card_keeps_force_reply(loop, monkeypatch):
+    monkeypatch.setattr("telegram.ForceReply", lambda **kwargs: kwargs)
+    adapter = _adapter()
+    asyncio.run_coroutine_threadsafe(adapter.send_vault_code_prompt(
+        "-100222", "login.example.com", "", user_id=str(AUTHOR), submit=lambda _c: True, timeout_s=0.01), loop).result(5)
+    assert adapter._bot.send_message.await_args_list[0].kwargs["reply_markup"]["selective"] is True
+
+
+@pytest.mark.parametrize("first_notice_fails", [False, True])
+def test_reply_after_a_stopped_turn_gets_one_ended_notice(loop, first_notice_fails):
+    adapter = _adapter()
+    asyncio.run_coroutine_threadsafe(adapter.send_vault_code_prompt(
+        str(CHAT), "login.example.com", "", user_id=str(AUTHOR), submit=lambda _c: False, timeout_s=30), loop).result(5)
+    attempts, delivered = [], []
+
+    async def deliver(**kwargs):
+        attempts.append(kwargs)
+        if first_notice_fails and len(attempts) == 1:
+            raise RuntimeError("refused")
+        delivered.append(kwargs["text"])
+    adapter._bot.send_message = adapter._bot.edit_message_text = AsyncMock(side_effect=deliver)
+    assert asyncio.run_coroutine_threadsafe(
+        adapter.consume_vault_code_reply(_update(CODE, reply_to=700).message), loop).result(5) is True
+    assert len(delivered) == 1 and "ended" in delivered[0]

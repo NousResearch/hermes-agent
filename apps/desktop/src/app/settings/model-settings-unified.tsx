@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { AuxiliaryModelsResponse, MoaConfigResponse } from '@/hermes'
+import type { AuxiliaryModelsResponse, MoaConfigResponse, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Loader2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
@@ -76,13 +76,22 @@ export function fallbackBadgeForProfile(
 }
 
 export function FallbackModelsSection({
+  bleed,
   description,
+  id = 'setting-field-fallback_providers',
   onChange,
+  onIncompleteChange,
+  scope,
   title,
   value
 }: {
+  bleed?: boolean
   description: string
+  /** The settings deep-link anchor; null where a second copy of the section would duplicate it. */
+  id?: null | string
   onChange: (next: Record<string, unknown>[]) => void
+  onIncompleteChange?: (incomplete: boolean) => void
+  scope?: ProfileScope
   title: string
   value: unknown
 }) {
@@ -91,11 +100,18 @@ export function FallbackModelsSection({
   return (
     <SettingsGroup
       description={description}
-      id="setting-field-fallback_providers"
+      id={id ?? undefined}
       meta={configured > 0 ? `${configured} configured` : 'None'}
       title={title}
     >
-      <FallbackModelsField onChange={onChange} value={value} variant="card" />
+      <FallbackModelsField
+        bleed={bleed}
+        onChange={onChange}
+        onIncompleteChange={onIncompleteChange}
+        scope={scope}
+        value={value}
+        variant="card"
+      />
     </SettingsGroup>
   )
 }

@@ -10,6 +10,7 @@ import argparse
 import atexit
 import io
 import json
+import mimetypes
 import os
 import shlex
 import subprocess
@@ -1531,7 +1532,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if (mgr := self._session_manager(self._get_loop_manager, _t("loop.label"))) is None:
             return
         from hermes_cli.loops import dispatch_loop_command
-        result = dispatch_loop_command(mgr, _command_arg(cmd), heartbeat=self._get_heartbeat_manager())
+        files = [(str(path), mimetypes.guess_type(str(path))[0] or "")
+                 for path in getattr(self, "_slash_submit_images", None) or ()]
+        result = dispatch_loop_command(mgr, _command_arg(cmd), heartbeat=self._get_heartbeat_manager(), files=files)
+        if result.get("files_used"):
+            self._slash_submit_images = None  # else they go back on the composer
         if result.get("heartbeat") == "resume":  # /loop resume woke the session's /heartbeat
             self._start_heartbeat_watchdog()
         for line in (result.get("output") or "").splitlines():

@@ -338,11 +338,38 @@ plugin. Its `evaluate` method returns a `PageValue`.
 
 - **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
-- **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
+- **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client. The one exception is a model provider's own pooled logins, for reviewed plugins only: see [Manage your provider's logins](#manage-your-providers-logins).
 
 If your plugin depends on one of these, or on anything else the SDK lacks, ask for a seam now. [Open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) that names the plugin, what it needs and the legacy API it uses today, and reach out on [Discord](https://discord.gg/NousResearch) early, well before the January 31, 2027 catalog deadline.
 
 The SDK import check does not accept internal Hermes modules as substitutes.
+
+### Manage your provider's logins
+
+A model provider that signs users in itself can save and manage those logins in Hermes' credential pool. Hermes keeps the storage, the rotation and the cooldowns.
+
+```python
+def build(services: ModelServices) -> ProviderProfile:
+    def auth(action, args):
+        if action != "add":
+            return False
+        grant = sign_in()  # your OAuth flow, for example hermes_sdk.models.login
+        services.logins("acme-plan").add(
+            grant.access_token, label=grant.email, refresh_token=grant.refresh_token,
+            expires_at=grant.expires_at, subject=grant.account_id)
+        return True
+
+    return ProviderProfile(name="acme-plan", auth_type="oauth_external", auth_handler=auth)
+```
+
+- **Who can use it:** plugins bundled with Hermes, or installed from the plugin catalog at tier `verified` or `official` at the reviewed pin. Any other install gets `PermissionError`, and no setting changes that. Your code still loads, so catch the error if the plugin also ships outside the catalog.
+- **Which logins:** only those of a provider this package registered, by its exact name. Aliases, other plugins' providers and the providers Hermes signs in to itself are refused.
+- **Tokens stay in the pool.** `OwnedLogin` has no token. A provider using `ExternalProcess` can call `services.external_logins(name)`, which adds `current()` and `reference(login_id)`: the CLI needs the reference to open the right account. An OAuth provider has no such call.
+- **Same account twice:** pass a stable account ID as `subject`, and `add` replaces this profile's login for that account. If your plugin saved logins in the pool before it used this handle, open it with `services.logins(name, subject_extra_keys=config.subject_extra_keys)`, the same names you give `OAuthPKCEConfig`, so `add` recognizes and replaces those too. For a CLI login, check `find_reference(reference)` first.
+- **Inherited logins:** a named profile lists the default profile's logins with `inherited=True`. It cannot remove, sign out or reinstate them. Adding a login there saves only the new one, and the profile then uses its own logins instead.
+- **Resting logins:** `state` is `rate_limited` until `reset_at` for any login the pool is resting. `limit_bench` is true only after a 429, so call `reinstate` early only when it is set and you know the limit has reopened.
+
+Call these inside a provider method, never in the factory. Each call answers for the profile being served.
 
 ### Ship a model provider with another plugin
 

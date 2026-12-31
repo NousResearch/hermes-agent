@@ -802,6 +802,35 @@ raises `ValueError`.
 ModelServices.env_present(names: Sequence[str]) -> frozenset[str]
 ```
 
+### ModelServices.logins [#model-services-logins]
+
+The pooled logins of *provider*, an OAuth or external-process provider this package published.
+
+Only for plugins bundled with Hermes or installed from the catalog at tier verified or official, at
+the reviewed pin. Any other plugin, and any provider of someone else, raises `PermissionError`.
+
+`subject_extra_keys` names the fields where logins this plugin saved without `add` keep their account
+ID, as in `OAuthPKCEConfig`. `add` then finds and replaces those too. Naming a token field raises
+`ValueError`.
+
+```python
+ModelServices.logins(provider: str, *, subject_extra_keys: Sequence[str] = ()) -> OwnedLogins
+```
+
+See [`OwnedLogins`](./models.md#owned-logins).
+
+### ModelServices.external_logins [#model-services-external-logins]
+
+`logins` for an `ExternalProcess` provider, which can also read the stored references.
+
+Raises `ValueError` for an OAuth provider: Hermes never hands out its tokens this way.
+
+```python
+ModelServices.external_logins(provider: str) -> OwnedExternalLogins
+```
+
+See [`OwnedExternalLogins`](./models.md#owned-external-logins).
+
 ## NavigationDecision [#navigation-decision]
 
 A normalized navigation target or a refusal. Rule details accompany blocklist hits.

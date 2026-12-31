@@ -232,6 +232,12 @@ def provider_source(name: str) -> str | None:
     return _SOURCES.get(canonical)
 
 
+def user_provider_package(name: str) -> Path | None:
+    """The ``$HERMES_HOME`` package whose registration of *name* (never an alias) is live in the bound home."""
+    layer = _home_layer()
+    return layer.packages.get(layer.owner.get(name, ""))
+
+
 # ``has_named_custom_provider`` walks the provider registry (``_shadowed_by_builtin`` →
 # ``resolve_provider``, which formats an AuthError for unregistered names) and loads config
 # on every call — ~2.5 ms per miss (Enough1122's profile on #120901, 40-50x the old miss

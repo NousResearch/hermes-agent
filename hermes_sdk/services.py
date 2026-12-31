@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, get_args
 
-from .models import ModelFacts, UsageCost
+from .models import ModelFacts, OwnedExternalLogins, OwnedLogins, UsageCost
 from .projection import Json, thaw
 
 if TYPE_CHECKING:
@@ -1511,6 +1511,28 @@ class ModelServices:
         raises `ValueError`.
         """
         return self._host.env_present(tuple(names))
+
+    def logins(self, provider: str, *, subject_extra_keys: Sequence[str] = ()) -> OwnedLogins:
+        """The pooled logins of *provider*, an OAuth or external-process provider this package published.
+
+        Only for plugins bundled with Hermes or installed from the catalog at tier verified or official, at
+        the reviewed pin. Any other plugin, and any provider of someone else, raises `PermissionError`.
+
+        `subject_extra_keys` names the fields where logins this plugin saved without `add` keep their account
+        ID, as in `OAuthPKCEConfig`. `add` then finds and replaces those too. Naming a token field raises
+        `ValueError`.
+        """
+        keys = tuple(subject_extra_keys)
+        self._host.logins(provider, "open", {"subject_extra_keys": keys})
+        return OwnedLogins(provider, self._host, keys)
+
+    def external_logins(self, provider: str) -> OwnedExternalLogins:
+        """`logins` for an `ExternalProcess` provider, which can also read the stored references.
+
+        Raises `ValueError` for an OAuth provider: Hermes never hands out its tokens this way.
+        """
+        self._host.logins(provider, "open_external", {})
+        return OwnedExternalLogins(provider, self._host)
 
 
 @dataclass(frozen=True, slots=True)

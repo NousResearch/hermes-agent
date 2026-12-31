@@ -120,6 +120,10 @@ class CredentialPoolSelectionMixin:
     _lent_ids: frozenset[str] = frozenset()  # rows that are the default profile's, read through the fallback
     _borrowed_root_ids: set[str] = set()  # replaced, never mutated; see ``CredentialPool.__init__``
 
+    def inherited_ids(self) -> frozenset[str]:
+        """Ids of the rows this pool only reads from the default profile, which owns them."""
+        return self._lent_ids | self._borrowed_root_ids
+
     def _lending_ended(self) -> bool:
         """``auth.inherit_default_logins`` was turned off after this pool loaded rows of the default profile. They
         may no longer be used, refreshed or saved: a save would now put a copy of that login in this profile."""

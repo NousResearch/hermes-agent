@@ -1,5 +1,6 @@
 import { clipUnits } from '@hermes/shared/text-clip'
 
+import { summarizeShellCommand } from '@/lib/summarize-command'
 import { extractToolErrorMessage } from '@/lib/tool-result-summary'
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -51,6 +52,55 @@ export function compactPreview(value: unknown, max = 72): string {
   const line = (raw as string).replace(/\s+/g, ' ').trim()
 
   return line.length > max ? `${clipUnits(line, max - 1)}…` : line
+}
+
+// Python line breaks and comparisons aren't shell separators or redirects.
+// Scan just the preamble for a step comment or the first useful statement.
+export function commandLabel(toolName: string, code: string): string {
+  if (toolName !== 'execute_code') {
+    return summarizeShellCommand(code)
+  }
+
+  let inParens = false
+  let continued = false
+  let fallback = ''
+
+  for (const raw of code.split('\n', 32)) {
+    const line = raw.trim()
+
+    if (!line || /^#(?:!|.*\bcoding[:=])/.test(line)) {
+      continue
+    }
+
+    if (inParens || continued || /^(?:from|import)\s/.test(line)) {
+      const statement = line.split('#', 1)[0]!.trimEnd()
+      const separator = statement.indexOf(';')
+      const inline = separator < 0 ? '' : line.slice(separator + 1).trim()
+
+      if (inline) {
+        return compactPreview(inline, 56)
+      }
+
+      fallback ||= line
+      inParens = (inParens || statement.includes('(')) && !statement.includes(')')
+      continued = statement.endsWith('\\')
+      continue
+    }
+
+    // Prefer the loop or call that uses a collection over its initializer.
+    if (/^\w+\s*=\s*(?:\[.*\]|\{.*\})$/.test(line)) {
+      fallback = line
+      continue
+    }
+
+    const label = line.replace(/^#+\s*/, '')
+
+    if (label) {
+      return compactPreview(label, 56)
+    }
+  }
+
+  return compactPreview(fallback || code, 56)
 }
 
 export function contextValue(value: unknown): string {

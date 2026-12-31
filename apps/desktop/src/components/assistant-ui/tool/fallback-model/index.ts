@@ -6,7 +6,6 @@ import { diffFileHeaderRows } from '@/lib/diff-file-headers'
 import { normalizeExternalUrl } from '@/lib/external-link'
 import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
 import { shellCopy } from '@/lib/shell-copy'
-import { summarizeShellCommand } from '@/lib/summarize-command'
 import { capitalize, firstStringField, normalize } from '@/lib/text'
 import { CONNECTION_CARD_KEY, isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
 import { envelopeErrorText, toolResultRecord } from '@/lib/tool-result-metadata'
@@ -17,6 +16,7 @@ import { skillActivityTitle } from '../skill-activity'
 
 import {
   browserExecStepLabel,
+  commandLabel,
   compactPreview,
   contextValue,
   formatDurationSeconds,
@@ -1082,6 +1082,24 @@ function cronjobDetail(argsRecord: Record<string, unknown>, resultRecord: Record
   return lines.length ? lines.join('\n') : fallbackDetailText(argsRecord, resultRecord)
 }
 
+function outputLines(result: Record<string, unknown>): string {
+  return Array.isArray(result.lines)
+    ? result.lines.filter((line): line is string => typeof line === 'string').join('\n')
+    : ''
+}
+
+function codeOutputPreview(result: Record<string, unknown>): string {
+  const stdout = firstStringField(result, ['stdout', 'output']) || outputLines(result)
+  const sample = stripAnsi(stdout.slice(0, 512))
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+  const more = sample.length > 3 || stdout.length > 512 || result.stdout_truncated === true
+  const text = sample.slice(0, 3).join(' · ')
+
+  return compactPreview(more && text ? text + '…' : text, 56)
+}
+
 function toolSubtitle(
   part: ToolPart,
   argsRecord: Record<string, unknown>,
@@ -1130,13 +1148,13 @@ function toolSubtitle(
     return query ? `Query: ${query}` : 'Queried web sources'
   }
 
-  if (toolName === 'terminal' || toolName === 'execute_code') {
+  if (toolName === 'execute_code') {
+    return codeOutputPreview(resultRecord)
+  }
+
+  if (toolName === 'terminal') {
     const output = firstStringField(resultRecord, ['output', 'stdout', 'stderr'])
-
-    const lines = Array.isArray(resultRecord.lines)
-      ? resultRecord.lines.filter((line): line is string => typeof line === 'string').join('\n')
-      : ''
-
+    const lines = outputLines(resultRecord)
     const previewSource = (output || lines).trim()
 
     if (previewSource) {
@@ -1231,9 +1249,7 @@ function toolDetailText(
     // stream individually.
     const output = firstStringField(resultRecord, ['output', 'stdout', 'stderr'])
 
-    const lines = Array.isArray(resultRecord.lines)
-      ? resultRecord.lines.filter((line): line is string => typeof line === 'string').join('\n')
-      : ''
+    const lines = outputLines(resultRecord)
 
     if (output || lines) {
       return [output, lines].filter(Boolean).join('\n')
@@ -1628,14 +1644,11 @@ function dynamicTitle(
 
     if (command) {
       const action = shellAction(part)
+      const label = compactPreview(commandLabel(part.toolName, command), 160)
 
       return titledAction(
         action,
-        translateNow(
-          'assistant.tool.titleTemplates.actionCommand',
-          action,
-          withoutLeadingAction(compactPreview(summarizeShellCommand(command), 160), action)
-        )
+        translateNow('assistant.tool.titleTemplates.actionCommand', action, withoutLeadingAction(label, action))
       )
     }
   }

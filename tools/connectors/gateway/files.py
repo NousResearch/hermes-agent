@@ -233,11 +233,11 @@ def prepare(client, plan: PlannedCall, task: str, stack: ExitStack) -> PreparedC
     if native:
         args["materialize"] = True
     sources = [_source(f, task, device) for f in fields if f.kind == "upload"]
+    chat = _chat_id() if spec.needs_chat else None  # before the uploads: without it nothing is sent
     requests = [_request(plan, source) for source in sources]
     for index, (source, request) in enumerate(zip(sources, requests, strict=True)):
         with after_gateway_answer(index > 0):  # an earlier input's staging was answered
             _parent(args, source.field)[source.field.path[-1]] = _upload(client, request, source, device)
-    chat = _chat_id() if spec.needs_chat else None
     return PreparedCall(replace(plan, arguments=args, chat=chat), target, device, tuple(p for s in sources for p in s.skipped),
                         staged=bool(sources))
 

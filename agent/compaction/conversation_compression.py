@@ -492,7 +492,7 @@ class _Request:
     def record_stall_backoff(self, messages: list) -> bool:
         return _record_stall_interrupted_backoff(
             self.agent, commit_fence=self.commit_fence, started_at=self.attempt.started_at, messages=messages,
-            approx_tokens=self.approx_tokens,
+            approx_tokens=self.approx_tokens, attempt_generation=self.attempt.generation,
         )
 
 

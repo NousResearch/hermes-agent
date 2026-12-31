@@ -157,6 +157,17 @@ def test_deleting_a_clean_twin_leaves_the_other_ones_debt_old(repo):
     assert [(f["rule"], f["line"]) for f in _report(repo, "--base", base)[1]] == [("PGH003", 3)]
 
 
+@pytest.mark.platforms("posix")
+def test_a_symlink_and_its_target_are_judged_alike(repo):
+    _commit(repo, {"pkg/b.py": _SWALLOW.replace("Exception:", "Exception:  # health: allow BLE001, S110 -- why")
+                   + "\n\n" + _SWALLOW_2.replace("Exception:", "Exception:  # health: allow BLE001 -- why")})
+    (repo / "pkg/link.py").symlink_to("b.py")
+    _git(repo, "add", "pkg/link.py")
+    found = _pkg_rules(_report(repo)[1])
+    assert {rule for path, rule in found if path == "pkg/link.py"} == {rule for path, rule in found if path == "pkg/b.py"}
+    assert ("pkg/link.py", "HX026") not in found
+
+
 def test_a_module_renamed_to_typescript_needs_no_typescript_toolchain(repo):
     _git(repo, "mv", "pkg/a.py", "pkg/a.ts")
     assert _report(repo, "--base", "HEAD") == (0, [])
@@ -329,11 +340,12 @@ def test_copies_are_reported_from_product_code_only(repo):
     ("def f():\n    raise E\n    yield\n", None),  # the empty-generator idiom
     ("def f():\n    return 1\n    x()\n    def g():\n        yield\n", 3),  # g's yield, not f's
     ("def f():\n    if x:\n        yield 1\n    return\n    yield\n", None),
-    ("def f():\n    yield 1\n    return\n    yield 2\n", 4),  # already a generator without it
+    ("def f():\n    yield 1\n    return\n    yield g()\n", 4),
     ("def f():\n    return\n    data = load()\n    yield from data\n", 3),  # every yield, but real work
     ("def f():\n    raise E\n    yield ''\n", None),
     ("def f():\n    raise E\n    yield from ()\n", None),
-    ("def f():\n    raise E\n    yield from g()\n", 3),
+    ("async def f():\n    raise E\n    yield b'never read'\n", None),
+    ("def f():\n    return\n    yield from g()\n", 3),
     ("f = lambda: 1 if x else 2\n", None),
 ])
 def test_unreachable_statement(body, line):

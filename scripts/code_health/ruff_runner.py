@@ -104,11 +104,10 @@ def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFil
 
 
 def _record(results: dict[str, RuffFile], root: Path, diag: dict) -> None:
-    real = Path(diag["filename"]).resolve()
-    rel = real.relative_to(root.resolve()).as_posix() if real.is_relative_to(root.resolve()) else ""
-    if rel not in results:  # a symlink is reported by its target, or this is not our report at all
-        rel = next((path for path in results if (root / path).resolve() == real), "")
-    if not rel:
+    # By the name ruff was given: resolving a symlink would credit its target with the finding twice.
+    name = Path(diag["filename"])
+    rel = next((name.relative_to(top).as_posix() for top in (root, root.resolve()) if name.is_relative_to(top)), "")
+    if rel not in results:
         raise RuntimeError(f"ruff reported a file it was not given: {diag['filename']}")
     entry = results[rel]
     row = diag["location"]["row"]

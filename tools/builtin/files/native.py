@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
 from hermes_platform.host.filesystems import is_mount_point
-
 from terminal_backends.local import msys_drive_to_windows
 
 _UTF8_BOM = b"\xef\xbb\xbf"
@@ -218,10 +217,10 @@ def sha256_of(path: str) -> Optional[str]:
 __all__ = ["DIRECTORY_TARGET_ERROR", "READ_ONLY_TARGET_ERROR", "atomic_write", "entry_path", "probe", "read_capped", "sha256_of", "uses_changed_link", "windows_host_path", "write_refusal"]
 
 
-
 def windows_host_path(path: str) -> str | None:
     """*path* as an absolute Windows path, or None when it is ambiguous or native reads are turned off."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" or not hasattr(os.path, "isreserved"):
+        # Older Python versions must use the existing backend instead of skipping the device check.
         return None
     if os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower() in ("0", "false", "no", "off"):
         return None

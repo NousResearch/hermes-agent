@@ -263,10 +263,7 @@ export function DetailPane({
     setDragging(true)
 
     const onMove = (move: globalThis.PointerEvent) => {
-      setPaneHeightOverride(
-        id,
-        Math.min(max, Math.max(0, Math.round(startHeight + (startY - move.clientY) / scale)))
-      )
+      setPaneHeightOverride(id, Math.min(max, Math.max(0, Math.round(startHeight + (startY - move.clientY) / scale))))
     }
 
     const onUp = () => {

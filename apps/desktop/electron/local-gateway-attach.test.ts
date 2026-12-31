@@ -23,13 +23,30 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
   let attachedCount: number
 
   const endpointOf = (profile_id: string) => ({
-    profile_id, instance_id: 'owner', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:4321',
-    capabilities: ['session-authority-v1'], supervisor: 'none', control_home: profile_id === home ? null : home, code_sha: COMMIT
+    profile_id,
+    instance_id: 'owner',
+    authority_epoch: 1,
+    runtime_protocol: 1,
+    api_origin: 'http://127.0.0.1:4321',
+    capabilities: ['session-authority-v1'],
+    supervisor: 'none',
+    control_home: profile_id === home ? null : home,
+    code_sha: COMMIT
   })
 
   const readyVerdict = (profile_id = home) => ({
-    resolve_protocol: 1, state: 'ready', reason_code: 'ready', attachable: true, update_fenced: false, install_code_sha: COMMIT,
-    endpoint: { ...endpointOf(profile_id), ws_url: 'ws://127.0.0.1:4321/api/ws', ws_protocol: 'p', ticket_protocol_prefix: 't' }
+    resolve_protocol: 1,
+    state: 'ready',
+    reason_code: 'ready',
+    attachable: true,
+    update_fenced: false,
+    install_code_sha: COMMIT,
+    endpoint: {
+      ...endpointOf(profile_id),
+      ws_url: 'ws://127.0.0.1:4321/api/ws',
+      ws_protocol: 'p',
+      ticket_protocol_prefix: 't'
+    }
   })
 
   const serve = async (answer: (request: any) => unknown, at = home) => {
@@ -45,11 +62,16 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
     await fs.chmod(path.join(at, 'gateway.sock'), 0o600)
   }
 
-  const serveVerdict = (verdict: object) => serve(request => ({ ok: true, protocol: 1, id: request.id, result: verdict }))
+  const serveVerdict = (verdict: object) =>
+    serve(request => ({ ok: true, protocol: 1, id: request.id, result: verdict }))
 
   // HOME keeps `home` a standalone root even where the temp folder sits inside the real ~/.hermes.
   const attach = ({ env, ...query }: Partial<Parameters<typeof attachRunningLocalGateway>[0]> = {}) =>
-    attachRunningLocalGateway({ env: { HOME: home, ...env }, git: () => 'git', hermesHome: home, installRoot, profile: null, ...query }, line => logged.push(line), () => attachedCount++)
+    attachRunningLocalGateway(
+      { env: { HOME: home, ...env }, git: () => 'git', hermesHome: home, installRoot, profile: null, ...query },
+      line => logged.push(line),
+      () => attachedCount++
+    )
 
   beforeEach(async () => {
     home = await shortSocketTmpDir('gw-attach-')
@@ -70,7 +92,10 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
 
   it('gives the connection `gateway ensure` would, from one resolve-profile request', async () => {
     await serveVerdict(readyVerdict())
-    const ensured = await ensureLocalGateway(async () => ({ code: 0, stdout: JSON.stringify({ state: 'ready', endpoint: endpointOf(home) }) }))
+    const ensured = await ensureLocalGateway(async () => ({
+      code: 0,
+      stdout: JSON.stringify({ state: 'ready', endpoint: endpointOf(home) })
+    }))
 
     expect(await attach()).toEqual(ensured)
     expect(attachedCount).toBe(1)
@@ -80,13 +105,15 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
   it.each([
     ['the profile --profile names', 'work', undefined],
     ['the saved active_profile when none is named', null, 'work\n']
-  ])('asks the default agent\'s gateway for %s', async (_case, profile, saved) => {
+  ])("asks the default agent's gateway for %s", async (_case, profile, saved) => {
     const work = path.join(home, 'profiles', 'work')
     await fs.mkdir(work, { recursive: true })
     await fs.chmod(path.dirname(work), 0o700)
     await fs.chmod(work, 0o700)
 
-    if (saved) {await fs.writeFile(path.join(home, 'active_profile'), saved)}
+    if (saved) {
+      await fs.writeFile(path.join(home, 'active_profile'), saved)
+    }
     await serveVerdict(readyVerdict(work))
 
     expect((await attach({ profile }))?.gatewayEndpoint).toMatchObject({ profile_id: work, control_home: home })
@@ -116,7 +143,8 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
   })
 
   it('names the profile a window opens on only where `gateway ensure` would serve that one', async () => {
-    const before = (profile: null | string, routed: string, env = {}) => profileBeforeConnect({ env: { HOME: home, ...env }, hermesHome: home, profile }, routed)
+    const before = (profile: null | string, routed: string, env = {}) =>
+      profileBeforeConnect({ env: { HOME: home, ...env }, hermesHome: home, profile }, routed)
     expect(before(null, 'default')).toBe('default')
 
     await fs.writeFile(path.join(home, 'active_profile'), 'work\n')
@@ -133,7 +161,10 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
       await fs.mkdir(native, { recursive: true, mode: 0o700 })
       await fs.writeFile(path.join(native, 'active_profile'), 'work\n')
       await fs.mkdir(hermesHome, { recursive: true, mode: 0o700 })
-      await serve(request => ({ ok: true, protocol: 1, id: request.id, result: readyVerdict(request.params.home) }), hermesHome)
+      await serve(
+        request => ({ ok: true, protocol: 1, id: request.id, result: readyVerdict(request.params.home) }),
+        hermesHome
+      )
     }
 
     const preview = (hermesHome: string, env = {}, profile: null | string = null) =>
@@ -200,15 +231,18 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
     })
   })
 
-  it.each(['Work', 'no such!', '../work', 'gone', 'hermes'])('leaves a saved active_profile of %j to `gateway ensure`', async saved => {
-    // A reserved name is refused even where its folder predates the rule.
-    await fs.mkdir(path.join(home, 'profiles', 'hermes'), { recursive: true, mode: 0o700 })
-    await fs.writeFile(path.join(home, 'active_profile'), saved)
-    await serve(request => ({ ok: true, protocol: 1, id: request.id, result: readyVerdict(request.params.home) }))
+  it.each(['Work', 'no such!', '../work', 'gone', 'hermes'])(
+    'leaves a saved active_profile of %j to `gateway ensure`',
+    async saved => {
+      // A reserved name is refused even where its folder predates the rule.
+      await fs.mkdir(path.join(home, 'profiles', 'hermes'), { recursive: true, mode: 0o700 })
+      await fs.writeFile(path.join(home, 'active_profile'), saved)
+      await serve(request => ({ ok: true, protocol: 1, id: request.id, result: readyVerdict(request.params.home) }))
 
-    expect(await attach()).toBeNull()
-    expect(asked).toEqual([])
-  })
+      expect(await attach()).toBeNull()
+      expect(asked).toEqual([])
+    }
+  )
 
   it('asks the private root gateway when a non-default profile dir is 0775 (umask 0002) with no socket of its own', async () => {
     const work = path.join(home, 'profiles', 'work')
@@ -303,7 +337,9 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
           socket.once('data', data => {
             const req = JSON.parse(data.toString())
             asked.push(req)
-            socket.end(`${JSON.stringify({ ok: true, protocol: 1, id: req.id, result: { ...readyVerdict(work), endpoint: { ...readyVerdict(work).endpoint, control_home: rootDir } } })}\n`)
+            socket.end(
+              `${JSON.stringify({ ok: true, protocol: 1, id: req.id, result: { ...readyVerdict(work), endpoint: { ...readyVerdict(work).endpoint, control_home: rootDir } } })}\n`
+            )
           })
         })
         await new Promise<void>(resolve => srv.listen(path.join(rootDir, 'gateway.sock'), resolve))
@@ -315,7 +351,9 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
 
       const closeSticky = await setup(stickyRoot)
       try {
-        expect((await attach({ hermesHome: stickyRoot, profile: 'work' }))?.gatewayEndpoint.control_home).toBe(stickyRoot)
+        expect((await attach({ hermesHome: stickyRoot, profile: 'work' }))?.gatewayEndpoint.control_home).toBe(
+          stickyRoot
+        )
       } finally {
         await closeSticky()
       }
@@ -367,10 +405,16 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
     ['is fenced by an update', ready => ({ ...ready, update_fenced: true })],
     ['serves sessions only', ready => ({ ...ready, endpoint: { ...ready.endpoint, sessions_only: true } })],
     ['outlived an update', ready => ({ ...ready, endpoint: { ...ready.endpoint, code_sha: OTHER } })],
-    ['belongs to another install', ready => ({ ...ready, install_code_sha: OTHER, endpoint: { ...ready.endpoint, code_sha: OTHER } })],
+    [
+      'belongs to another install',
+      ready => ({ ...ready, install_code_sha: OTHER, endpoint: { ...ready.endpoint, code_sha: OTHER } })
+    ],
     ['cannot name its commit', ready => ({ ...ready, endpoint: { ...ready.endpoint, code_sha: null } })],
     ['names another home', ready => ({ ...ready, endpoint: { ...ready.endpoint, profile_id: '/elsewhere' } })],
-    ['advertises a host that is not loopback', ready => ({ ...ready, endpoint: { ...ready.endpoint, api_origin: 'http://10.0.0.2:4321' } })]
+    [
+      'advertises a host that is not loopback',
+      ready => ({ ...ready, endpoint: { ...ready.endpoint, api_origin: 'http://10.0.0.2:4321' } })
+    ]
   ]
 
   it.each(verdicts)('leaves a gateway that %s to `gateway ensure`', async (_case, change) => {
@@ -399,7 +443,10 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
   })
 
   it('names a git checkout by its live HEAD, whatever commit its stamp recorded', async () => {
-    const git = (...args: string[]) => execFileSync('git', ['-C', installRoot, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args]).toString().trim()
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', installRoot, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args])
+        .toString()
+        .trim()
     git('init', '-q')
     git('commit', '-q', '--allow-empty', '--no-gpg-sign', '-m', 'one')
     const head = git('rev-parse', 'HEAD')

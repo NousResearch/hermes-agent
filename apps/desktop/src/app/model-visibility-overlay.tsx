@@ -79,9 +79,7 @@ export function ModelVisibilityOverlay({
       ownerConnectionId={owner.connectionId}
       profile={owner.profile}
       // Asked on the chat's own machine: one with no runtime yet cannot get the window's list.
-      request={
-        listRoute && ((method, params) => requestForSessionProfile(listRoute, neverAmbient, method, params))
-      }
+      request={listRoute && ((method, params) => requestForSessionProfile(listRoute, neverAmbient, method, params))}
       sessionId={sessionId}
     />
   )

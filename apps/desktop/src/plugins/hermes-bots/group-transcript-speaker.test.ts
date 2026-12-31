@@ -18,12 +18,26 @@ import type { RosterRow } from './types'
 
 const localDefault = { name: 'default' } as RosterRow
 const scribe = { name: 'scribe' } as RosterRow
-const homelabDefault = { name: 'default', connectionId: 'homelab', connectionLabel: 'Homelab', remoteSource: true, sourceScoped: true } as RosterRow
+const homelabDefault = {
+  name: 'default',
+  connectionId: 'homelab',
+  connectionLabel: 'Homelab',
+  remoteSource: true,
+  sourceScoped: true
+} as RosterRow
 const remoteLine = { from: { kind: 'member' as const, name: 'default', source: 'Homelab' } }
 const localLine = { from: { kind: 'member' as const, name: 'default' } }
 
-const label = (entry: typeof remoteLine | typeof localLine, members: RosterRow[], roster: RosterRow[] = [], allMeta = {}) =>
-  displayName(groupTranscriptSpeaker(entry, members, roster)!, groupTranscriptSpeakerMeta(entry, members, allMeta, roster))
+const label = (
+  entry: typeof remoteLine | typeof localLine,
+  members: RosterRow[],
+  roster: RosterRow[] = [],
+  allMeta = {}
+) =>
+  displayName(
+    groupTranscriptSpeaker(entry, members, roster)!,
+    groupTranscriptSpeakerMeta(entry, members, allMeta, roster)
+  )
 
 describe('group transcript speaker', () => {
   it('names a seated remote default by its machine, the local one as Hermes', () => {
@@ -47,8 +61,16 @@ describe('group transcript speaker', () => {
   it("names a mirrored line's speaker by its machine, whatever that Desktop labelled it", () => {
     // The writer's label for the connection ('Raul laptop') is not ours
     // ('Laptop'); the install_id both carry is the same machine.
-    const theirDefault = { name: 'default', connectionId: 'their-laptop', connectionLabel: 'Laptop', installId: 'i-laptop', remoteSource: true } as RosterRow
-    const relabelled = { from: { kind: 'member' as const, name: 'default', source: 'Raul laptop', gateway: 'i-laptop' } }
+    const theirDefault = {
+      name: 'default',
+      connectionId: 'their-laptop',
+      connectionLabel: 'Laptop',
+      installId: 'i-laptop',
+      remoteSource: true
+    } as RosterRow
+    const relabelled = {
+      from: { kind: 'member' as const, name: 'default', source: 'Raul laptop', gateway: 'i-laptop' }
+    }
 
     expect(label(relabelled, [theirDefault], [localDefault])).toBe('Laptop')
   })

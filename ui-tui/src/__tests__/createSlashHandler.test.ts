@@ -58,6 +58,22 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toHaveLength(1)
   })
 
+  it('sends /loop its attached images with the command', async () => {
+    patchUiState({ sid: 'owner' })
+    const ctx = buildCtx()
+    ctx.gateway.gw.isCanonical = true
+    ctx.gateway.gw.request.mockResolvedValue({ attachments_used: true, output: 'Loop set' })
+    const attachments = [{ mime: 'image/png', path: '/staged/shot.png' }]
+    createSlashHandler(ctx)('/loop 5m compare', { attachments, expand: value => value })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', {
+      attachments,
+      command: 'loop 5m compare',
+      session_id: 'owner'
+    })
+    expect(ctx.transcript.sys).not.toHaveBeenCalledWith(expect.stringContaining('not used'))
+  })
+
   it.each(['/undo', '/retry'])('%s keeps a new prompt when the rewind reply arrives late', async command => {
     patchUiState({ sid: 'owner' })
     const ctx = buildCtx()

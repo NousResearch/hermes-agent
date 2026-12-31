@@ -10,7 +10,8 @@ own argument (`rebase --exec`, `bisect run`).
 
 import re
 import shlex
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from itertools import product
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.git_options import GIT_GLOBAL_OPTIONS_WITH_VALUE
@@ -39,7 +40,8 @@ _SHARED_COMMAND_VARIABLES = frozenset({"PAGER", "VISUAL", "EDITOR"})
 _SHARED_PROGRAM_VARIABLES = frozenset({"SSH_ASKPASS"})
 
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
-_CONFIG_VARIABLE_RE = re.compile(r"GIT_CONFIG_(?:KEY|VALUE)_(\d+)")
+# `GIT_PAGER=cat` turns the pager off, `pager.log=false` is a switch, `GIT_EDITOR=:` opens nothing.
+_INERT_VALUES = frozenset({"cat", "true", "false", ":"})
 _DECLARING_BUILTINS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 # An argument that can stand unquoted, `$HOME` and globs included: the shell that runs an alias saw them expanded.
 _PLAIN_ARGUMENT_RE = re.compile(r"[\w./:=@%+,${}~*?\[\]-]+")
@@ -64,94 +66,101 @@ def with_git_programs(command: str) -> Iterator[str]:
 
 def git_program_payloads(command: str) -> Iterator[str]:
     """The commands git would start for *command*, as shell text."""
+    plain = expand_ansi_c_quotes(command).replace("\\\n", "").translate(_QUOTE_CHARS)
+    if "git" in plain.lower() and _NAMES_A_SETTING_RE.search(plain):
+        yield from (payload for payload in _payloads(command) if payload not in _INERT_VALUES)
+
+
+def _payloads(command: str) -> Iterator[str]:
     from approval.detection.shell_commands import read_shell
 
-    plain = expand_ansi_c_quotes(command).replace("\\\n", "").translate(_QUOTE_CHARS)
-    if "git" not in plain.lower() or not _NAMES_A_SETTING_RE.search(plain):
-        return
-    for text, commands in read_shell(command):
-        git_commands = [launched.argv for launched in commands if launched.name == "git"]
-        variables, config = _environment(text)
-        for name, values in variables.items():
-            shared = bool(git_commands)
-            if name in _COMMAND_VARIABLES or shared and name in _SHARED_COMMAND_VARIABLES:
-                yield from filter(None, values)
-            elif name in _PROGRAM_VARIABLES or shared and name in _SHARED_PROGRAM_VARIABLES:
-                yield from map(shlex.quote, filter(None, values))
-        yield from _configured_programs(config)
-        inherited = {key: value for key, value in config if key.startswith("alias.")}
-        for argv in git_commands:
-            yield from _git_command_payloads(argv, inherited, variables)
+    # A shell started by this command inherits what it exports, so every setting counts for every git command in
+    # it, and each value a variable takes is judged: which one git sees is not worked out.
+    shells = list(read_shell(command))
+    variables = _variables(text for text, _ in shells)
+    git_commands = [launched.argv for _, commands in shells for launched in commands if launched.name == "git"]
+    for name, values in variables.items():
+        if name in _COMMAND_VARIABLES or git_commands and name in _SHARED_COMMAND_VARIABLES:
+            yield from filter(None, values)
+        elif name in _PROGRAM_VARIABLES or git_commands and name in _SHARED_PROGRAM_VARIABLES:
+            yield from map(shlex.quote, filter(None, values))
+    config = _environment_config(variables)
+    yield from _configured_programs(config)
+    inherited: dict[str, list[str]] = {}
+    for key, value in config:
+        if key.startswith("alias."):
+            inherited.setdefault(key, []).append(value)
+    for argv in git_commands:
+        yield from _git_command_payloads(argv[1:], inherited, variables, {}, frozenset())
 
 
-def _environment(text: str) -> tuple[dict[str, list[str]], list[tuple[str, str]]]:
-    """Every variable *text* sets (before a command, through `env`, or with `export`), and the git config that
-    GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n / GIT_CONFIG_PARAMETERS among them add up to."""
+def _variables(texts: Iterable[str]) -> dict[str, list[str]]:
+    """Every value *texts* give each variable: before a command, through `env`, or with `export`."""
     from approval.detection.patterns import _iter_shell_command_starts, _shell_command_segment
     from approval.detection.shell_commands import _words
     from approval.detection.wrappers import _wrapper_prefix_end
 
-    variables: dict[str, list[str]] = {}
-    config: list[tuple[str, str]] = []
-    for start in _iter_shell_command_starts(text):
-        segment = _shell_command_segment(text, start)
-        if "=" not in segment:
-            continue
-        program = _wrapper_prefix_end(segment, 0)
-        words = _words(segment[:program], 0)
-        argv = _words(segment, program)
-        if argv and (argv[0] in _DECLARING_BUILTINS or _ASSIGNMENT_RE.fullmatch(argv[0])):
-            words += argv
-        for word in words:
-            if not (match := _ASSIGNMENT_RE.fullmatch(word)):
+    variables: dict[str, dict[str, None]] = {}
+    for text in texts:
+        for start in _iter_shell_command_starts(text):
+            segment = _shell_command_segment(text, start)
+            if "=" not in segment:
                 continue
-            name, value = match.groups()
-            variables.setdefault(name, []).append(value)
-            if numbered := _CONFIG_VARIABLE_RE.fullmatch(name):
-                key, setting = (variables.get(f"GIT_CONFIG_{part}_{numbered[1]}") for part in ("KEY", "VALUE"))
-                if key and setting:
-                    config.append((key[-1].lower(), setting[-1]))
-            elif name == "GIT_CONFIG_PARAMETERS":  # what git sets for its own children: `'key=value' 'key'='value'`
-                config += map(_entry, _split(value))
-    return variables, config
+            program = _wrapper_prefix_end(segment, 0)
+            words = _words(segment[:program], 0)
+            argv = _words(segment, program)
+            if argv and (argv[0] in _DECLARING_BUILTINS or _ASSIGNMENT_RE.fullmatch(argv[0])):
+                words += argv
+            for match in filter(None, map(_ASSIGNMENT_RE.fullmatch, words)):
+                variables.setdefault(match[1], {})[match[2]] = None
+    return {name: list(values) for name, values in variables.items()}
 
 
-def _git_command_payloads(argv: list[str], inherited: dict[str, str], variables: dict[str, list[str]]) -> Iterator[str]:
+def _environment_config(variables: dict[str, list[str]]) -> list[tuple[str, str]]:
+    """The git config that GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n and GIT_CONFIG_PARAMETERS add up to."""
+    config = [_entry(setting) for value in variables.get("GIT_CONFIG_PARAMETERS", ()) for setting in _split(value)]
+    for name, keys in variables.items():
+        if name.startswith("GIT_CONFIG_KEY_"):
+            for key, value in product(keys, variables.get(name.replace("KEY", "VALUE", 1), ())):
+                charge(1)
+                config.append((key.lower(), value))
+    return config
+
+
+def _git_command_payloads(words: list[str], inherited: dict[str, list[str]], variables: dict[str, list[str]],
+                          aliases: dict[str, str], used: frozenset[str]) -> Iterator[str]:
     """What one git command starts for its `-c` / `--config-env` options and for the alias it calls. An alias
     with `!` runs through the shell with the remaining arguments appended; one without is more git arguments,
     which may define or call another alias. An alias that is never called runs nothing."""
-    words, aliases, used = argv[1:], dict[str, str](), set[str]()
-    while True:
-        config, index = [], 0
-        while index < len(words) and words[index].startswith("-"):
-            option, equals, value = words[index].partition("=")
-            index += 1
-            if option in GIT_GLOBAL_OPTIONS_WITH_VALUE and not equals:
-                value, index = "".join(words[index:index + 1]), index + 1
-            config += _option_config(option, value, variables)
-        subcommand, args = "".join(words[index:index + 1]), words[index + 1:]
-        if subcommand == "clone":  # `git clone -c key=value` applies to the clone itself
-            for position, word in enumerate(args):
-                if word in ("-c", "--config"):
-                    config += map(_entry, args[position + 1:position + 2])
-                elif match := re.match(r"--config=|-c", word):
-                    config.append(_entry(word[match.end():]))
-        yield from _configured_programs(config)
-        aliases.update((key, value) for key, value in config if key.startswith("alias."))
-        name = "alias." + subcommand.lower()
-        body = next((found for key in (name, name + ".command") for known in (aliases, inherited)
-                     if (found := known.get(key))), "") if subcommand and name not in used else ""
-        if not body:
-            if used:
-                yield " ".join(["git", *map(_argument, words[index:])])
-            return
+    charge(len(words))
+    config, index = [], 0
+    while index < len(words) and words[index].startswith("-"):
+        option, equals, value = words[index].partition("=")
+        index += 1
+        if option in GIT_GLOBAL_OPTIONS_WITH_VALUE and not equals:
+            value, index = "".join(words[index:index + 1]), index + 1
+        config += _option_config(option, value, variables)
+    subcommand, args = "".join(words[index:index + 1]), words[index + 1:]
+    if subcommand == "clone":  # `git clone -c key=value` applies to the clone itself
+        for position, word in enumerate(args):
+            if word in ("-c", "--config"):
+                config += map(_entry, args[position + 1:position + 2])
+            elif match := re.match(r"--config=|-c", word):
+                config.append(_entry(word[match.end():]))
+    yield from _configured_programs(config)
+    aliases = aliases | {key: value for key, value in config if key.startswith("alias.")}
+    name = "alias." + subcommand.lower()
+    spellings = (name, name + ".command") if subcommand and name not in used else ()  # git refuses a loop
+    # An option wins over the environment.
+    bodies = [aliases[key] for key in spellings if key in aliases] or [
+        body for key in spellings for body in inherited.get(key, ())]
+    if used and not bodies:
+        yield " ".join(["git", *map(_argument, words[index:])])
+    for body in bodies:
         if body.startswith("!"):
             yield " ".join([body[1:], *map(_argument, args)])
-            return
-        used.add(name)  # git refuses a loop
-        if not (expanded := _split(body)):
-            return
-        words = expanded + args
+        elif expanded := _split(body):
+            yield from _git_command_payloads(expanded + args, inherited, variables, aliases, used | {name})
 
 
 def _option_config(option: str, value: str, variables: dict[str, list[str]]) -> list[tuple[str, str]]:

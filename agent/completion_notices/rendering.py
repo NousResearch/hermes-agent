@@ -251,26 +251,28 @@ def _auto_resume_lines(r: dict) -> list[str]:
     return [notice_line(str(r["subagent_id"]), r["auto_resume"])]
 
 
-def _format_retention_window(remaining_s: float) -> str:
-    hours = remaining_s / 3600.0
-    if hours >= 1.5:
-        return f"for about {round(hours)}h"
-    return f"for about {max(1, round(remaining_s / 60.0))}m"
-
-
-def _manual_continue_lines(r: dict, *, now: float) -> list[str]:
-    """Continue hint for a cut-off/interrupted child with a live resumable record when auto_resume is off."""
-    sid, until = r.get("subagent_id"), r.get("resumable_until")
-    if not sid or not r.get("resume_mode") or isinstance(r.get("auto_resume"), dict) or r.get("auto_gave_up"):
-        return []
-    if not isinstance(until, (int, float)) or until <= now:
-        return []
-    return [
-        f"Subagent {sid} kept its conversation and worktree and can be continued "
-        f"{_format_retention_window(until - now)}: "
+def format_manual_continue_hint(sid: str, *, until: float, has_worktree: bool = False) -> str:
+    """One-sentence manual continuation hint naming the exact subagent_id and absolute UTC expiry."""
+    kept = "kept its conversation and worktree" if has_worktree else "kept its conversation"
+    until_utc = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
+    return (
+        f"Subagent {sid} {kept} and can be continued until {until_utc}: "
         f"delegate_task(action='continue', subagent_id='{sid}', message=...); "
         "check git state and the last tool before re-running side effects."
-    ]
+    )
+
+
+def _manual_continue_lines(r: dict) -> list[str]:
+    """Continue hint only for restart/crash-cut children (AUTO_ON_BOOT) with a live record and no auto-resume."""
+    from agent.subagents.resumable import AUTO_ON_BOOT
+    sid, until = r.get("subagent_id"), r.get("resumable_until")
+    if (not sid or r.get("resume_mode") != AUTO_ON_BOOT or r.get("waiting_to_resume")
+            or r.get("status") == "waiting_to_resume" or isinstance(r.get("auto_resume"), dict)
+            or r.get("auto_gave_up")):
+        return []
+    if not isinstance(until, (int, float)) or until <= time.time():
+        return []
+    return [format_manual_continue_hint(str(sid), until=until, has_worktree=bool(r.get("worktree") or r.get("has_worktree")))]
 
 
 def _schema_lines(entry: dict, status: str) -> list[str]:
@@ -411,7 +413,7 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
             lines.append(f"(no summary — status={r_status}" + (f": {r_error}" if r_error else "") + ")")
         lines += _missed_steer_lines(r)
         if r_status not in _DONE:
-            lines += _auto_resume_lines(r) or _manual_continue_lines(r, now=completed_at) or _failure_recovery_lines(r)
+            lines += _auto_resume_lines(r) or _failure_recovery_lines(r) or _manual_continue_lines(r)
         if r.get("live_transcript"):
             lines.append(f"Full live transcript (complete tool/assistant trace): {r['live_transcript']}")
         lines += receipt_lines(r) + _process_accounting_lines(r)
@@ -478,7 +480,6 @@ def _format_async_delegation(evt: dict) -> str:
             lines += _recovery_lines(evt)
         if summary:
             lines += ["Partial output:", _frame_subagent_text(summary)]
-        lines += _auto_resume_lines(evt) or _manual_continue_lines(evt, now=completed_at) or _failure_recovery_lines(evt)
     return "\n".join(lines + _missed_steer_lines(evt))
 
 

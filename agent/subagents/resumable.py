@@ -445,10 +445,6 @@ def stamp_entry(run: Any, entry: dict[str, Any]) -> None:
     state, mode, next_at = classify(entry, stop_cause_live(run))
     if state == "resumable":
         entry["resume_mode"] = mode
-        ttl_hours = _settings()[0]
-        if ttl_hours > 0:
-            entry["subagent_id"] = run.subagent_id
-            entry["resumable_until"] = time.time() + ttl_hours * 3600
         if getattr(run.child, "_delegation_unit_id", None) and not durable["auto"]["auto_off"]:
             from agent.subagents.auto_resume import promise
             from agent.subagents.auto_resume import gave_up, gave_up_line
@@ -462,6 +458,13 @@ def stamp_entry(run: Any, entry: dict[str, Any]) -> None:
                 entry["auto_gave_up"] = reason
                 entry["error"] = f"{entry.get('error') or entry.get('status')}; {gave_up_line(run.subagent_id, reason)}"
                 durable["gave_up"] = reason
+        ttl_hours = _settings()[0]
+        if (mode == AUTO_ON_BOOT and ttl_hours > 0
+                and not entry.get("auto_resume") and not entry.get("auto_gave_up")):
+            entry["subagent_id"] = run.subagent_id
+            entry["resumable_until"] = time.time() + ttl_hours * 3600
+            if entry.get("worktree") or getattr(run, "worktree_info", None):
+                entry["has_worktree"] = True
 
 
 def record_stop(run: Any, entry: Optional[dict[str, Any]]) -> None:
@@ -607,7 +610,7 @@ def continuable_of(ledger, unit_id: str, recovered: dict[str, tuple[dict[str, An
         unit = document.get("unit_id") if document.get("unit_id") is not None else document.get("delegation_id")
         if columns["state"] == "resumable" and unit == unit_id:
             stored = ledger.get_subagent(subagent_id=sid)
-            rows[sid] = (stored.created_at if stored is not None else now, columns["expires_at"], record)
+            rows[sid] = (stored.created_at if stored is not None else now, columns["expires_at"], {**record, **document})
     # The recovery's limits pass retires a record whose TTL already passed.
     live = [(created, sid) for sid, (created, expires, _) in rows.items() if expires is None or expires > now]
     return {sid: {**rows[sid][2], "expires_at": rows[sid][1]} for _created, sid in sorted(live)}

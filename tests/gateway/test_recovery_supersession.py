@@ -95,3 +95,66 @@ async def test_a_tripped_restart_loop_breaker_resumes_nothing_and_keeps_the_sess
     await asyncio.gather(*list(runner._background_tasks))
     adapter.handle_message.assert_not_awaited()
     assert entry.resume_pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason, command, dispatched, answered, newer_turn, expected_wake",
+    [
+        ("shutdown_timeout", "hermes gateway stop", True, False, False, False),
+        ("shutdown_timeout", "hermes gateway restart", True, False, False, False),
+        ("shutdown_timeout", "hermes gateway stop", False, False, False, True),
+        ("shutdown_timeout", "hermes gateway stop", True, True, False, True),
+        ("shutdown_timeout", "hermes gateway stop", True, False, True, True),
+        ("shutdown_timeout", "echo hermes gateway stop", True, False, False, True),
+        ("shutdown_timeout", "ls", True, False, False, True),
+        ("restart_timeout", "ls", True, False, False, True),
+        ("restart_interrupted", "ls", True, False, False, True),
+    ],
+)
+async def test_shutdown_resume_respects_durable_unanswered_lifecycle_dispatch(
+    tmp_path, reason, command, dispatched, answered, newer_turn, expected_wake,
+):
+    """Recovery of a stored dispatch is tested with real SQLite, never a real gateway CLI command."""
+    import json
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+
+    runner, adapter = make_restart_runner()
+    adapter.handle_message = AsyncMock()
+    source = make_restart_source()
+    store = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+    entry = store.get_or_create_session(source)
+    key, sid = entry.session_key, entry.session_id
+    assert store.mark_turn_active(key)
+    store.append_to_transcript(sid, {"role": "user", "content": "do the task"})
+    store.append_to_transcript(sid, {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call", "type": "function", "function": {
+            "name": "terminal", "arguments": json.dumps({"command": command}),
+        }},
+    ]})
+    if dispatched:
+        owner = store._persistence_for_session_id(sid)
+        request = store.load_transcript(sid, repair_alternation=False)[-1]
+        assert owner.coordination.try_acquire_turn_lease(session_id=sid, holder="turn", ttl_seconds=300.0)
+        assert owner.messages.record_tool_attempt(
+            sid, message_uid=request["message_uid"], call_id="call",
+            call_uid=request["_tool_call_uids"]["call"], attempt_uid="first", turn_lease_holder="turn",
+        )
+        owner.coordination.release_turn_lease(session_id=sid, holder="turn")
+    if answered:
+        store.append_to_transcript(sid, {"role": "tool", "tool_call_id": "call", "content": "finished"})
+    if newer_turn:
+        store.append_to_transcript(sid, {"role": "user", "content": "now do something else"})
+    assert store.mark_resume_pending(key, reason=reason)
+    store.close_all_db_handles()
+    runner.session_store = reopened = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+    try:
+        assert reopened.get_or_create_session(source).session_id == sid
+        runner._schedule_resume_pending_sessions()
+        await asyncio.gather(*list(runner._background_tasks))
+        assert adapter.handle_message.await_count == int(expected_wake)
+        assert reopened.lookup_by_session_key(key).resume_pending
+        assert not runner._is_session_running(key)
+    finally:
+        reopened.close_all_db_handles()

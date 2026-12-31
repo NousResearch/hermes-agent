@@ -573,6 +573,57 @@ class SessionTranscriptMixin(SessionStoreHost):
             raise TranscriptReadError(session_id)
         return store.messages.tool_attempt_counts(tip, message_uid)
 
+    def shutdown_resume_has_unanswered_lifecycle_dispatch(
+        self, session_id: str, turn_started_at: float,
+    ) -> bool:
+        """Recognize a positively recorded, unfinished direct gateway stop/restart at an interrupted turn's tail.
+
+        This is a conservative recovery policy, not a shell security guard. Do not infer an execution
+        from prompt text, historical calls, an unstarted request, or ambiguous shell/remote commands.
+        Read a bounded active tail rather than materializing a potentially huge conversation at boot.
+        """
+        from persistence.conversation.messages import TranscriptRead
+        from session_rules.turns import ordered_tool_call_uids
+
+        tip = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        store = self._persistence_for_session_id(tip) if tip else None
+        if store is None:
+            return False
+        try:
+            rows = store.messages.read_transcript_page(
+                tip, TranscriptRead(limit=32, latest=True, tool_preview_chars=1),
+            ).rows
+            # Observed group chatter is not a new addressed turn. A newer real message, result,
+            # or assistant reply is a reason NOT to infer a dangling lifecycle operation here.
+            tail = next((row for row in reversed(rows)
+                         if not row.observed and row.role not in {"system", "session_meta"}), None)
+            if (tail is None or tail.role != "assistant" or tail.timestamp < turn_started_at
+                    or not tail.message_uid or not isinstance(tail.tool_calls, list)):
+                return False
+            uids = ordered_tool_call_uids(tail.tool_calls, json.loads(tail.tool_call_uids or "{}"))
+            attempts = store.messages.tool_attempt_counts(tip, tail.message_uid)
+            for call, uid in zip(tail.tool_calls, uids):
+                if not uid or not attempts.get(uid):
+                    continue
+                fn = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(fn, dict) or fn.get("name") != "terminal":
+                    continue
+                args = fn.get("arguments")
+                try:
+                    args = json.loads(args) if isinstance(args, str) else args
+                except ValueError:
+                    continue
+                if isinstance(args, dict) and args.get("command") in (
+                    "hermes gateway stop", "hermes gateway restart",
+                ):
+                    return True
+            return False
+        except Exception:
+            # Unknown is not proof of a stop. Keep normal interruption recovery and its existing
+            # loop breaker when the record cannot be read.
+            logger.warning("Could not inspect lifecycle dispatch for session %s", session_id, exc_info=True)
+            return False
+
     def set_reply_footer(self, session_id: str, row_id: int, footer: str) -> bool:
         """Keep the runtime footer on the reply's stored row (display metadata, never replayed to the
         model). False when that row is not a live row of the session or the store refused."""

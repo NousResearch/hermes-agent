@@ -158,6 +158,20 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             from gateway.run_restored_delivery import startup_resume_superseded
             if startup_resume_superseded(self, event, session_key):  # the finally releases our slot
                 return
+            # A shutdown drain can interrupt the very turn that issued a gateway lifecycle
+            # command. If its durable dispatch is still unanswered, wait for real human input
+            # instead of waking that turn again. Other interrupted tasks still resume normally.
+            entry = self.session_store.lookup_by_session_key(session_key)
+            if entry and entry.resume_reason == "shutdown_timeout" and entry.resume_turn_started_at:
+                defer = await asyncio.to_thread(
+                    self.session_store.shutdown_resume_has_unanswered_lifecycle_dispatch,
+                    entry.session_id, entry.resume_turn_started_at.timestamp(),
+                )
+                if startup_resume_superseded(self, event, session_key):
+                    return
+                if defer is True:
+                    logger.info("Deferring startup resume of unanswered lifecycle dispatch for %s", session_key)
+                    return
             prime_revived_egress(adapter, event)
             await adapter.handle_message(event)
             session_tasks = getattr(adapter, "_session_tasks", {})

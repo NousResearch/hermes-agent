@@ -24,8 +24,11 @@ import logging
 import sys
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Literal, Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Optional, Protocol, runtime_checkable
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from agent.transports.codex_app_server_session import TurnResult
 
 logger = logging.getLogger(__name__)
 # Codex app-server compaction logs under the facade's logger name so log consumers keep one source.
@@ -1068,6 +1071,31 @@ def _book_codex_compaction(agent: Any, result: Any, messages: list, approx_token
         _record_codex_app_server_usage(agent, result, messages=messages, adjudicate=False)
 
 
+def _codex_compaction_failed(result: TurnResult) -> bool:
+    return bool(result.interrupted or result.error)
+
+
+def _compact_owned_codex_thread(agent: Any, session: Any, heartbeat: Any) -> Optional[TurnResult]:
+    """Codex's answer, or None when *session* stopped being the agent's before or during the call.
+
+    Eviction, /new and agent close can detach it from another thread at any point. ``compact_thread()`` on a closed
+    session would start a second app-server nobody owns, and a late result must not retire the replacement."""
+    from agent.codex_runtime import _close_codex_session
+
+    try:
+        result = session.compact_thread() if agent._codex_session is session else None
+    except BaseException:
+        heartbeat.stop("context compression failed")
+        raise
+    if result is None or agent._codex_session is not session:
+        heartbeat.stop("context compression cancelled")
+        return None
+    heartbeat.stop("context compression failed" if _codex_compaction_failed(result) else "context compression completed")
+    if result.should_retire:
+        _close_codex_session(agent)
+    return result
+
+
 def _compress_context_via_codex_app_server(
     agent: Any, messages: list, system_message: Optional[str], *, approx_tokens: Optional[int] = None,
     task_id: str = "default", force: bool = False, started_at: float, attempt_seed: dict[str, Any],
@@ -1090,7 +1118,7 @@ def _compress_context_via_codex_app_server(
         )
 
     sid, tokens = agent.session_id or "none", f"{approx_tokens:,}" if approx_tokens else "unknown"
-    session = agent._codex_session  # read once: a teardown can clear it on the agent while this attempt runs
+    session = agent._codex_session  # read once: only this session may take the request or own its result
     skip = _codex_compaction_skip(agent, session, force=force)
     if skip is not None:
         _codex_logger.info("codex app-server compaction skipped: %s (session=%s messages=%d tokens=~%s)", skip.reason,
@@ -1106,17 +1134,17 @@ def _compress_context_via_codex_app_server(
         persist_activity=compaction_persists_session_activity(agent, attempt_seed.get("trigger_source")),
     ).start()
     try:
-        result = session.compact_thread()
+        result = _compact_owned_codex_thread(agent, session, heartbeat)
     except BaseException as exc:
-        heartbeat.stop("context compression failed")
         # Same class shape as the Hermes route's raising exits; the caller still gets the original error.
         _record("aborted", f"exception:{type(exc).__name__}")
         raise
-    failed = bool(result.interrupted or result.error)
-    heartbeat.stop("context compression failed" if failed else "context compression completed")
-    if result.should_retire:
-        from agent.codex_runtime import _close_codex_session
-        _close_codex_session(agent)
+    if result is None:
+        _codex_logger.info("codex app-server compaction dropped: the codex session was closed or replaced (session=%s)",
+                           sid)
+        _record("aborted", "codex_session_changed")
+        return messages, _existing_system_prompt(agent, system_message)
+    failed = _codex_compaction_failed(result)
     if failed:
         with contextlib.suppress(Exception):
             agent._emit_warning(f"⚠ Codex app-server compaction failed: {result.error}")

@@ -1610,8 +1610,7 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
             return True, [f"response.status={_codex_resp_status}: {_codex_error_msg}"]
         # Stream backfill may have failed but normalize can still recover from output_text.
         from agent.codex_responses_adapter import _safe_response_output_text
-
-        _out_text_stripped = _safe_response_output_text(response)
+        _out_text_stripped = _safe_response_output_text(response).strip()
         if _out_text_stripped:
             logger.debug(
                 "Codex response.output is empty but output_text is present "

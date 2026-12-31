@@ -509,14 +509,15 @@ def test_x_search_gateway_rejects_userinfo_query_and_fragment(monkeypatch, base_
     assert "secret" not in json.dumps(result)
 
 
-def test_x_search_gateway_allows_plain_http_on_loopback(monkeypatch):
+@pytest.mark.parametrize("scheme", ["http", "HTTP"])
+def test_x_search_gateway_allows_plain_http_on_loopback(monkeypatch, scheme):
     from plugins.web.xai.x_search import x_search_tool
 
     monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-secret")
     monkeypatch.setattr(
         "hermes_cli.config.load_config",
         lambda: {"x_search": {"provider": "gateway", "gateway": {
-            "base_url": "http://127.0.0.1:20128/v1",
+            "base_url": f"{scheme}://127.0.0.1:20128/v1",
             "key_env": "X_SEARCH_GATEWAY_KEY",
             "model": "custom-search-model",
         }}},
@@ -529,6 +530,7 @@ def test_x_search_gateway_allows_plain_http_on_loopback(monkeypatch):
         return _FakeResponse({"output_text": "loopback"})
 
     monkeypatch.setattr("requests.Session.post", _fake_post)
+    monkeypatch.setattr("requests.post", lambda *a, **k: pytest.fail("loopback HTTP must bypass proxy settings"))
     result = json.loads(x_search_tool(query="latest posts"))
     assert result["success"] is True
     assert captured["url"] == "http://127.0.0.1:20128/v1/responses"

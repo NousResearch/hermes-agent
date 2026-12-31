@@ -96,7 +96,8 @@ def _gateway_base_url(url: str, label: str) -> str:
     if "@" in parsed.netloc or "?" in url or "#" in url:
         raise ValueError(f"{label}.base_url must not include credentials, a query or a fragment")
     if parsed.scheme == "https" or (parsed.scheme == "http" and _is_loopback(host)):
-        return url
+        # Carry the validated, normalized scheme into the transport's direct-loopback check.
+        return parsed.geturl()
     raise ValueError(f"{label}.base_url must use HTTPS unless it targets loopback")
 
 

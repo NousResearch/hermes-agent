@@ -324,6 +324,24 @@ export function findCarryTerms(query: string): string[] {
   return [...new Set(terms.filter(Boolean))]
 }
 
+/**
+ * Search the open chat and start at a reply if one has the words: a match in the
+ * title never scrolls, and the find bar covers the question pinned at the top.
+ */
+export async function findFromReply(query: string): Promise<void> {
+  await setFindQuery(query)
+  const marks = [...document.querySelectorAll(`[data-find-root] ${TRANSCRIPT_SELECTOR} mark.find-hit`)]
+  const start = marks.find(mark => !mark.closest('[data-role="user"]')) ?? marks[0]
+
+  for (let left = $findInPage.get().matchCount; start && left > 1; left--) {
+    if (start.hasAttribute('data-find-active')) {
+      break
+    }
+
+    findNext()
+  }
+}
+
 function watchCarry(pending: FindCarry): void {
   stopCarryWatch?.()
   const terms = findCarryTerms(pending.query)
@@ -379,16 +397,7 @@ function watchCarry(pending: FindCarry): void {
     carry = null
     // The opened chat, not a file preview the user clicked before the sidebar.
     openFindBar({})
-    void setFindQuery(term)
-
-    // Start at the first match in the messages; one in the title would leave them unscrolled.
-    for (let left = $findInPage.get().matchCount; left > 1; left--) {
-      if (messages?.querySelector('mark[data-find-active]')) {
-        break
-      }
-
-      findNext()
-    }
+    void findFromReply(term)
   }
 
   observer.observe(document.body, { characterData: true, childList: true, subtree: true })

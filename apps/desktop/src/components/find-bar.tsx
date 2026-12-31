@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import {
   $findInPage,
   closeFindBar,
+  findFromReply,
   findNext,
   findPrevious,
   initFindInPageListener,
@@ -180,8 +181,11 @@ export function FindBar() {
     }
 
     const id = setTimeout(() => {
+      // A search hit opened the bar with its words: search again now that the chat has settled, from the same match.
+      const search = localQuery === $findInPage.get().query ? findFromReply : setFindQuery
+
       if (!input) {
-        void setFindQuery(localQuery)
+        void search(localQuery)
 
         return
       }
@@ -195,7 +199,7 @@ export function FindBar() {
       // started the request, then restore focus and selection.
       input.inert = true
 
-      void setFindQuery(localQuery).finally(() => {
+      void search(localQuery).finally(() => {
         if (nativeSearchRequestRef.current !== requestId) {
           return
         }

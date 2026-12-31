@@ -40,7 +40,7 @@ function renderShell() {
   const messages = surface.querySelector('[data-slot="thread"]')!
 
   // Mirrors the real open: the route flips first, the transcript paints later.
-  const open = async (sessionId: string, transcript: string, title = '') => {
+  const open = async (sessionId: string, transcript: string, title = '', question = '') => {
     act(() => {
       messages.innerHTML = ''
       surface.querySelector('header')!.textContent = title
@@ -48,7 +48,7 @@ function renderShell() {
     })
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 30))
-      messages.innerHTML = `<p>${transcript}</p>`
+      messages.innerHTML = `<div data-role="user">${question}</div><p>${transcript}</p>`
     })
   }
 
@@ -78,14 +78,17 @@ describe('FindBar search-hit carry', () => {
     expect(surface.querySelector('mark.find-hit')?.textContent).toBe('to Zanzibar')
   })
 
-  it('starts at the match in the messages when the chat title has the word too', async () => {
+  it('starts at the reply when the chat title and the question have the word too', async () => {
     const { open, surface } = renderShell()
 
     carryFindQuery('zanzibar', 'session-b')
-    await open('session-b', 'We sailed to Zanzibar last spring.', 'Zanzibar trip')
+    await open('session-b', 'We sailed to Zanzibar last spring.', 'Zanzibar trip', 'When were we in Zanzibar?')
 
-    await waitFor(() => expect($findInPage.get()).toMatchObject({ active: true, matchCount: 2, matchOrdinal: 2 }))
-    expect(surface.querySelector('mark[data-find-active]')?.closest('[data-slot="thread"]')).toBeTruthy()
+    await waitFor(() => expect($findInPage.get()).toMatchObject({ active: true, matchCount: 3 }))
+    // Past the find bar's typing debounce, which searches the filled-in words once more.
+    await act(async () => await new Promise(resolve => setTimeout(resolve, 600)))
+    expect($findInPage.get().matchOrdinal).toBe(3)
+    expect(surface.querySelector('mark[data-find-active]')?.closest('p')?.textContent).toMatch(/^We sailed/)
   })
 
   it('leaves the find bar closed when a chat opens any other way', async () => {

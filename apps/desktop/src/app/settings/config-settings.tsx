@@ -733,9 +733,12 @@ function ConfigSettingsInner({
 
         afterPlainSave(patch)
 
-        if (pending.version === v) {
+        // A newer edit stays: the save only adds list entries it found in the file.
+        if (pending.version === v || draft.current === pending) {
           setConfig(pending.config)
+        }
 
+        if (pending.version === v) {
           // The repo-discovery scan reads the ACTIVE agent's workspace
           // policy; skip it when this page is editing another one.
           if (editsActiveAgent) {

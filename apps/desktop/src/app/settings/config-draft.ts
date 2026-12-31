@@ -271,15 +271,18 @@ export async function saveDraftSnapshot(
   pending.baseline = plain
   pending.savedVersion = v
 
-  // The page takes over what the save kept, unless it holds a newer edit: that one is still based on
-  // *plain*, and its own save applies it to the saved lists again.
-  if (pending.version === v) {
-    for (const path of textListPaths(patch)) {
-      const value = entryAt(patch, path)?.value
+  // The page takes over what the save kept, under any edit made since: an approval it does not show
+  // would outlive clearing the list.
+  for (const path of textListPaths(patch)) {
+    const value = entryAt(patch, path)?.value as string[]
+    const asked = entryAt(plain, path)?.value
+    const typed = entryAt(pending.config, path)?.value
 
-      if (!sameConfigValue(value, entryAt(plain, path)?.value)) {
-        pending.baseline = withEntry(pending.baseline, path, value)
-        pending.config = withEntry(pending.config, path, value)
+    if (!sameConfigValue(value, asked)) {
+      pending.baseline = withEntry(pending.baseline, path, value)
+
+      if (isTextList(asked) && isTextList(typed)) {
+        pending.config = withEntry(pending.config, path, applyListEdit(value, asked, typed))
       }
     }
   }

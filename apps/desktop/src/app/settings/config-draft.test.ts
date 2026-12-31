@@ -80,4 +80,21 @@ describe('saveDraftSnapshot', () => {
     expect(pending.config).toEqual(saved)
     expect(pending.baseline).toEqual(saved)
   })
+
+  it('takes over that approval under edits made while the save waits', async () => {
+    const edited = { command_allowlist: ['ls *', 'npm run *'], other: 1 }
+    const pending = draft({ command_allowlist: ['ls *'], other: 1 }, [])
+    pending.config = edited
+    vi.mocked(getHermesConfigRecord).mockResolvedValue({ command_allowlist: ['ls *', 'execute_code'], other: 1 })
+    vi.mocked(saveHermesConfig).mockImplementationOnce(async () => {
+      pending.config = { command_allowlist: ['npm run *'], other: 2 }
+      pending.version = 3
+
+      return { ok: true }
+    })
+
+    await saveDraftSnapshot(pending, 2, edited, 'failed')
+
+    expect(pending.config).toEqual({ command_allowlist: ['execute_code', 'npm run *'], other: 2 })
+  })
 })

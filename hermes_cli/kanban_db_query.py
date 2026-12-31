@@ -285,6 +285,21 @@ def _pinned_board_for_db_path() -> str | None:
     return None
 
 
+def _dispatcher_worker_pinned_slug() -> str | None:
+    """Slug pinned by a dispatcher-spawned worker (``HERMES_KANBAN_TASK`` + board)."""
+    from hermes_cli import kanban_db as kb
+
+    if not os.environ.get("HERMES_KANBAN_TASK", "").strip():
+        return None
+    raw = os.environ.get("HERMES_KANBAN_BOARD", "").strip()
+    if not raw:
+        return None
+    try:
+        return kb._normalize_board_slug(raw)
+    except ValueError:
+        return None
+
+
 def _worker_pinned_board(boards: Any) -> tuple[str | None, dict[str, Any] | None]:
     """Pinned board for a dispatcher worker or a pinned delegated descendant."""
     from hermes_cli import kanban_db as kb
@@ -340,7 +355,13 @@ def _resolve_token(token: Any) -> tuple[str, dict[str, Any] | None]:
     except OSError:
         expected = actual = None
     if expected is not None and actual != expected:
-        return "", {"board": slug, "error": "board database path mismatch"}
+        # A dispatcher worker's HERMES_KANBAN_DB may be a user pin (documented
+        # highest precedence) that is not the board's canonical path. Trust it
+        # for the pinned slug unless it is another board's database: that case
+        # stays refused, as does any mismatch in a delegated descendant.
+        if (_dispatcher_worker_pinned_slug() != slug
+                or _pinned_board_for_db_path() is not None):
+            return "", {"board": slug, "error": "board database path mismatch"}
     return slug, None
 
 

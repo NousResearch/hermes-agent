@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -1363,3 +1364,79 @@ def test_inherited_db_pin_in_delegated_descendant_keeps_board_attribution(
     assert graph["ok"] is True, graph
     assert graph["board"] == "beta", graph["board"]
     assert [node["id"] for node in graph["nodes"]] == ["t_000000b1"], graph["nodes"]
+
+
+def test_worker_custom_db_pin_is_trusted_for_pinned_board(kb_env, monkeypatch, tmp_path):
+    """R1 (K5): a dispatcher worker with a user HERMES_KANBAN_DB pin keeps kanban_query."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_query as kq
+    _only_board("alpha", ["t_000000a1"])
+    with _connect("default") as conn:
+        _task(conn, "t_000000d1", status="ready", title="home task")
+    custom = tmp_path / "custom" / "kanban.db"
+    custom.parent.mkdir()
+    shutil.copy(kb.kanban_db_path("default"), custom)
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_000000d1")
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(custom))
+    resp = kq.query_kanban({"fields": ["title"]})
+    assert resp["ok"] is True, resp
+    assert [node["id"] for node in resp["nodes"]] == ["t_000000d1"], resp["nodes"]
+    assert {node["board"] for node in resp["nodes"]} == {"default"}, resp["nodes"]
+    assert list(resp["boards"]) == ["default"], resp["boards"]
+    refused = kq.query_kanban({"boards": "alpha"})
+    assert refused == {"ok": False,
+                       "error": "boards is restricted to the worker's pinned board (default)",
+                       "errors": []}, refused
+
+
+def test_delegated_descendant_db_pin_mismatch_is_refused(kb_env, monkeypatch):
+    """N2/R1 (K3b): a descendant board pin inconsistent with the DB pin stays refused."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_query as kq
+    _only_board("alpha", ["t_000000a1"])
+    _only_board("beta", ["t_000000b1"])
+    beta_db = kb.kanban_db_path("beta")
+    monkeypatch.setenv("HERMES_DELEGATED_CHILD_CONTEXT", "1")
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(beta_db))
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "alpha")
+    resp = kq.query_kanban({"boards": "alpha"})
+    assert resp == {"ok": False, "error": "no readable boards",
+                    "errors": [{"board": "alpha", "error": "board database path mismatch"}]}, resp
+
+
+def test_worker_db_pin_to_another_board_is_refused(kb_env, monkeypatch):
+    """R1: a worker pin naming another board's database is still refused."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_query as kq
+    _only_board("alpha", ["t_000000a1"])
+    _only_board("beta", ["t_000000b1"])
+    beta_db = kb.kanban_db_path("beta")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_0000abcd")
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "alpha")
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(beta_db))
+    resp = kq.query_kanban({"boards": "alpha"})
+    assert resp == {"ok": False, "error": "no readable boards",
+                    "errors": [{"board": "alpha", "error": "board database path mismatch"}]}, resp
+
+
+def test_plain_default_board_resolves_without_mismatch(kb_env):
+    """R1 (K6): a plain session reading the legacy default board has no mismatch."""
+    from hermes_cli import kanban_db_query as kq
+    with _connect("default") as conn:
+        _task(conn, "t_000000d1", status="ready", title="home task")
+    resp = kq.query_kanban({"boards": "default", "fields": ["title"]})
+    assert resp["ok"] is True, resp
+    assert [node["id"] for node in resp["nodes"]] == ["t_000000d1"], resp["nodes"]
+    assert resp["errors"] == [], resp["errors"]
+
+
+def test_unparseable_timestamp_yields_null_updated_at(kb_env):
+    """R2: a non-ISO text stamp yields a null updated_at, not a coerced integer."""
+    from hermes_cli import kanban_db_query as kq
+    _only_board("beta", ["t_000000b1"])
+    with _connect("beta") as conn:
+        conn.execute("UPDATE tasks SET created_at = 'yesterday' WHERE id = 't_000000b1'")
+    resp = kq.query_kanban({"boards": "beta", "fields": ["updated_at"]})
+    assert resp["ok"] is True, resp
+    assert resp["nodes"][0]["updated_at"] is None, resp["nodes"][0]

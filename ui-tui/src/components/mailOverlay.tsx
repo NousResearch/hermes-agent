@@ -1,6 +1,6 @@
 import { Box, Text, useInput, useStdout } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { $overlayState, hasPromptOpen } from '../app/overlayStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -484,6 +484,7 @@ export function MailOverlay({
   const width = clampOverlayWidth(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, (stdout?.columns ?? 80) - 6)), maxWidth)
   const inputCols = Math.max(20, width - 8)
 
+  const actionSeqRef = useRef(0)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState<null | string>(null)
   const [notice, setNotice] = useState<null | string>(null)
@@ -507,6 +508,7 @@ export function MailOverlay({
 
   const runAction = useCallback<RunActionFn>(
     async (action, successMsg) => {
+      const capturedSeq = ++actionSeqRef.current
       setBusy(true)
       setError(null)
       try {
@@ -514,14 +516,20 @@ export function MailOverlay({
           action.kind === 'status' ? 'hermes_mail.status' : 'hermes_mail.control',
           action.kind === 'status' ? {} : { action }
         )
+        if (actionSeqRef.current !== capturedSeq) {
+          return null
+        }
         if (res.error_message) {
           setError(res.error_message)
           if (res.error_code === 'timeout' && action.kind !== 'status') {
-            void gw.request<MailRpcResult>('hermes_mail.status', {}).then(r => {
-              if (r.view) {
-                setView(r.view)
+            try {
+              const refreshed = await gw.request<MailRpcResult>('hermes_mail.status', {})
+              if (actionSeqRef.current === capturedSeq && refreshed.view) {
+                setView(refreshed.view)
               }
-            }).catch(() => {})
+            } catch {
+              // Ignore recovery failure — original timeout message is already shown.
+            }
           }
           return res
         }
@@ -536,10 +544,14 @@ export function MailOverlay({
         }
         return res
       } catch (err: unknown) {
-        setError(rpcErrorMessage(err))
+        if (actionSeqRef.current === capturedSeq) {
+          setError(rpcErrorMessage(err))
+        }
         return null
       } finally {
-        setBusy(false)
+        if (actionSeqRef.current === capturedSeq) {
+          setBusy(false)
+        }
       }
     },
     [gw]

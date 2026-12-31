@@ -33,6 +33,28 @@ type MailTab = 'approvals' | 'compose' | 'held' | 'inbox' | 'settings'
 type MailFolder = 'all' | 'inbox' | 'sent'
 type MailViewProps = React.ComponentProps<'section'>
 
+interface ComposeDraftState {
+  body: string
+  sendAt: string
+  subject: string
+  to: string
+}
+
+const EMPTY_COMPOSE: ComposeDraftState = { body: '', sendAt: '', subject: '', to: '' }
+const composeDraftsByScope = new Map<string, ComposeDraftState>()
+
+function readComposeDraft(scopeKey: string): ComposeDraftState {
+  return composeDraftsByScope.get(scopeKey) ?? EMPTY_COMPOSE
+}
+
+function writeComposeDraft(scopeKey: string, next: ComposeDraftState): void {
+  if (!next.to && !next.subject && !next.body && !next.sendAt) {
+    composeDraftsByScope.delete(scopeKey)
+  } else {
+    composeDraftsByScope.set(scopeKey, next)
+  }
+}
+
 function currentScopeKey(): string {
   const s = $apiRequestScope.get()
   return `${s.connectionId ?? 'local'}:${s.profile ?? 'default'}`
@@ -176,14 +198,16 @@ function ActiveMailTab(p: ActiveTabProps) {
 export function MailView({ className, ...props }: MailViewProps) {
   const scope = useStore($apiRequestScope)
   const scopeKey = `${scope.connectionId ?? 'local'}:${scope.profile ?? 'default'}`
-  return <MailWorkspace className={className} key={scopeKey} scope={scope} {...props} />
+  return <MailWorkspace className={className} key={scopeKey} scope={scope} scopeKey={scopeKey} {...props} />
 }
 
 function MailWorkspace({
   className,
   scope,
+  scopeKey,
   ...props
-}: MailViewProps & { scope: ReturnType<typeof $apiRequestScope.get> }) {
+}: MailViewProps & { scope: ReturnType<typeof $apiRequestScope.get>; scopeKey: string }) {
+  const actionSeqRef = useRef(0)
   const folderReqRef = useRef(0)
   const threadReqRef = useRef(0)
   const activeFolderRef = useRef<MailFolder>('inbox')
@@ -199,30 +223,48 @@ function MailWorkspace({
   const [selectedThreadId, setSelectedThreadId] = useState<null | string>(null)
 
   const [claimHandle, setClaimHandle] = useState('')
-  const [composeTo, setComposeTo] = useState('')
-  const [composeSubject, setComposeSubject] = useState('')
-  const [composeBody, setComposeBody] = useState('')
-  const [composeSendAt, setComposeSendAt] = useState('')
+  const [composeDraft, setComposeDraftState] = useState<ComposeDraftState>(() => readComposeDraft(scopeKey))
   const [releaseReasons, setReleaseReasons] = useState<Record<string, string>>({})
   const [trustEmail, setTrustEmail] = useState('')
   const [trustCodeSentTo, setTrustCodeSentTo] = useState<null | string>(null)
   const [trustCode, setTrustCode] = useState('')
 
+  const updateComposeField = useCallback(
+    (field: keyof ComposeDraftState, value: string) => {
+      setComposeDraftState(prev => {
+        const next = { ...prev, [field]: value }
+        writeComposeDraft(scopeKey, next)
+        return next
+      })
+    },
+    [scopeKey]
+  )
+
+  const clearComposeDraft = useCallback(() => {
+    composeDraftsByScope.delete(scopeKey)
+    setComposeDraftState(EMPTY_COMPOSE)
+  }, [scopeKey])
+
   const refreshStatusAfterTimeout = useCallback(
-    (capturedScope: string) => {
-      void requestGatewayForAgent<MailRpcResult>(
-        scope.connectionId,
-        scope.profile ?? 'default',
-        'hermes_mail.status',
-        {},
-        MAIL_RPC_TIMEOUT_MS
-      )
-        .then(refreshed => {
-          if (currentScopeKey() === capturedScope && refreshed.view) {
-            setView(prev => mergeViewReply(prev, refreshed.view!, 'status'))
-          }
-        })
-        .catch(() => {})
+    async (capturedScope: string, capturedSeq: number) => {
+      try {
+        const refreshed = await requestGatewayForAgent<MailRpcResult>(
+          scope.connectionId,
+          scope.profile ?? 'default',
+          'hermes_mail.status',
+          {},
+          MAIL_RPC_TIMEOUT_MS
+        )
+        if (
+          currentScopeKey() === capturedScope &&
+          actionSeqRef.current === capturedSeq &&
+          refreshed.view
+        ) {
+          setView(prev => mergeViewReply(prev, refreshed.view!, 'status'))
+        }
+      } catch {
+        // Ignore recovery failure — the original timeout error is already shown.
+      }
     },
     [scope.connectionId, scope.profile]
   )
@@ -230,6 +272,7 @@ function MailWorkspace({
   const runAction = useCallback(
     async (action: Record<string, unknown>, successMsg?: string): Promise<MailRpcResult | null> => {
       const capturedScope = currentScopeKey()
+      const capturedSeq = ++actionSeqRef.current
       const folderSeq = action.kind === 'list_threads' ? ++folderReqRef.current : folderReqRef.current
       const threadSeq = action.kind === 'get_thread' ? ++threadReqRef.current : threadReqRef.current
       const guard: RequestGuard = { activeFolderRef, folderReqRef, selectedThreadRef, threadReqRef }
@@ -251,7 +294,7 @@ function MailWorkspace({
           setError(res.error_message)
           notifyError('Hermes Mail', res.error_message)
           if (res.error_code === 'timeout' && action.kind !== 'status') {
-            refreshStatusAfterTimeout(capturedScope)
+            await refreshStatusAfterTimeout(capturedScope, capturedSeq)
           }
           return res
         }
@@ -274,7 +317,7 @@ function MailWorkspace({
         notifyError('Hermes Mail', msg)
         return null
       } finally {
-        if (currentScopeKey() === capturedScope) {
+        if (currentScopeKey() === capturedScope && actionSeqRef.current === capturedSeq) {
           setBusy(false)
           setLoading(false)
         }
@@ -323,27 +366,24 @@ function MailWorkspace({
     if (!inbox?.inboxId) {
       return
     }
-    const to = composeTo.split(',').map(part => part.trim()).filter(Boolean)
+    const to = composeDraft.to.split(',').map(part => part.trim()).filter(Boolean)
     if (!to.length) {
       notifyError('Hermes Mail', 'Enter at least one recipient email address.')
       return
     }
-    const sendAt = composeSendAt.trim()
+    const sendAt = composeDraft.sendAt.trim()
     const payload: Record<string, unknown> = {
       inboxId: inbox.inboxId,
       kind: 'compose',
       mode: sendAt ? 'schedule' : 'send',
-      subject: composeSubject.trim(),
-      text: composeBody.trim(),
+      subject: composeDraft.subject.trim(),
+      text: composeDraft.body.trim(),
       to,
       ...(sendAt ? { sendAt } : {})
     }
     const res = await runAction(payload, sendAt ? 'Scheduled draft created' : 'Email sent')
     if (res && !res.error_message) {
-      setComposeTo('')
-      setComposeSubject('')
-      setComposeBody('')
-      setComposeSendAt('')
+      clearComposeDraft()
     }
   }
 
@@ -455,10 +495,10 @@ function MailWorkspace({
             <ActiveMailTab
               activeThread={activeThread}
               busy={busy}
-              composeBody={composeBody}
-              composeSendAt={composeSendAt}
-              composeSubject={composeSubject}
-              composeTo={composeTo}
+              composeBody={composeDraft.body}
+              composeSendAt={composeDraft.sendAt}
+              composeSubject={composeDraft.subject}
+              composeTo={composeDraft.to}
               copyText={copyText}
               folder={folder}
               handleCompose={handleCompose}
@@ -471,10 +511,10 @@ function MailWorkspace({
               runAction={runAction}
               selectedThreadId={selectedThreadId}
               selectThread={selectThread}
-              setComposeBody={setComposeBody}
-              setComposeSendAt={setComposeSendAt}
-              setComposeSubject={setComposeSubject}
-              setComposeTo={setComposeTo}
+              setComposeBody={v => updateComposeField('body', v)}
+              setComposeSendAt={v => updateComposeField('sendAt', v)}
+              setComposeSubject={v => updateComposeField('subject', v)}
+              setComposeTo={v => updateComposeField('to', v)}
               setReleaseReasons={setReleaseReasons}
               setTrustCode={setTrustCode}
               setTrustCodeSentTo={setTrustCodeSentTo}

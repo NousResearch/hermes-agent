@@ -52,19 +52,21 @@ def _chat_error(context: RouteContext) -> str:
     return f"Daybreak runs only from the owner's own CLI, TUI or Desktop chats, and {where}. Choose another route."
 
 
-def daybreak_credentials(creds: dict[str, Any], backend: str, context: RouteContext) -> dict[str, Any]:
+def daybreak_credentials(creds: dict[str, Any], backend: str, context: RouteContext, parent_agent: Any) -> dict[str, Any]:
     """*creds* marked for Daybreak once every rule holds for the route the child really runs on (a configured
-    fallback may have replaced the one asked for)."""
+    fallback may have replaced the one asked for, and what the route leaves unset is the parent's)."""
     from agent.codex_service_tiers import daybreak_offered
+    from agent.subagents.config import child_connection
 
     if error := _backend_error(backend) or _chat_error(context):
         raise DelegationRouteError(error)
-    provider, model = creds.get("provider"), creds.get("model")
+    child = child_connection(parent_agent, creds)
+    provider, model = child["provider"], child["model"]
     # The Codex app-server runtime never sends the request field.
-    if provider != "openai-codex" or creds.get("api_mode") != "codex_responses":
+    if provider != "openai-codex" or child["api_mode"] != "codex_responses":
         raise DelegationRouteError("Daybreak needs a route on provider openai-codex (the ChatGPT/Codex subscription, "
                                    "without the Codex app-server runtime). Choose another route.")
-    if not daybreak_offered(model, provider=provider, base_url=creds.get("base_url"), access_token=creds.get("api_key")):
+    if not daybreak_offered(model, provider=provider, base_url=child["base_url"], access_token=child["api_key"]):
         raise DelegationRouteError(f"This account's Codex catalog does not list Daybreak for {model!r}, or it could "
                                    "not be read. Choose another route.")
     return {**creds, "daybreak": True}

@@ -152,6 +152,26 @@ def test_a_route_that_cannot_run_daybreak_is_refused(home: Path, route: dict[str
     assert refused.creds == {} and reason in (refused.error or "")
 
 
+@pytest.mark.parametrize("route", [{"daybreak": True}, {"model": "gpt-6-sol", "daybreak": True}])
+def test_a_route_that_inherits_the_parents_connection_is_judged_on_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch, route: dict[str, Any],
+) -> None:
+    codex = {"provider": "openai-codex", "base_url": _CODEX, "api_key": _token(), "api_mode": "codex_responses",
+             "model": "gpt-6-sol" if "model" not in route else "gpt-6.1-sol"}
+    parent = _parent(**codex)
+    allowed = _route(route, parent)
+    assert allowed.error is None, allowed.error
+    (child,), error = _build(allowed, parent, monkeypatch)
+    assert error is None and _sent(child) == {"cyber": "daybreak_blue"}
+
+    for other, reason in (({"api_mode": "codex_app_server"}, "needs a route on"),
+                          ({"base_url": "https://proxy.example/codex"}, "does not list Daybreak"),
+                          ({"provider": "openrouter", "api_mode": "chat_completions"}, "needs a route on")):
+        assert reason in (_route(route, _parent(**{**codex, **other})).error or "")
+    if "model" not in route:
+        assert "does not list" in (_route(route, _parent(**{**codex, "model": "gpt-6.1-sol"})).error or "")
+
+
 def test_the_codex_app_server_runtime_is_refused_and_not_offered(home: Path) -> None:
     _config(home, model={"provider": "openai-codex", "default": "gpt-6-sol", "openai_runtime": "codex_app_server"})
     assert "app-server" in (_route(_SOL).error or "")

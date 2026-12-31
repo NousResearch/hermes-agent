@@ -726,6 +726,24 @@ def child_api_mode(parent_agent, provider: Optional[str], model: Any, override_a
     return getattr(parent_agent, "api_mode", None)
 
 
+def surface_api_key(parent_agent) -> Any:
+    """The parent's own key, for :func:`child_endpoint`, which prefers the live client's."""
+    key = getattr(parent_agent, "api_key", None)
+    if not key and hasattr(parent_agent, "_client_kwargs"):
+        key = parent_agent._client_kwargs.get("api_key")
+    return key
+
+
+def child_connection(parent_agent, creds: dict[str, Any]) -> dict[str, Any]:
+    """The model, provider, endpoint, key and wire a child on route *creds* starts with: what the route leaves unset
+    comes from the parent, by the rules its construction applies."""
+    return _resolve_child_runtime(
+        parent_agent, {}, surface_api_key(parent_agent), model=creds.get("model"),
+        override_provider=creds.get("provider"), override_base_url=creds.get("base_url"),
+        override_api_key=creds.get("api_key"), override_api_mode=creds.get("api_mode"),
+        override_acp_command=creds.get("command"), override_acp_args=creds.get("args"))
+
+
 def _resolve_child_runtime(
     parent_agent, delegation_cfg: dict, parent_api_key: Any, *, model: Optional[str], override_provider: Optional[str],
     override_base_url: Optional[str], override_api_key: Optional[str], override_api_mode: Optional[str],

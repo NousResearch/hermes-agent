@@ -274,7 +274,7 @@ def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> Ta
         from agent.subagents.tuning import task_service_tier
         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
     if daybreak:
-        creds = daybreak_credentials(creds, backend, route_context(parent_agent))
+        creds = daybreak_credentials(creds, backend, route_context(parent_agent), parent_agent)
     return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend,
                      instructions=instructions, toolsets=toolsets, configured_provider=configured_provider)
 

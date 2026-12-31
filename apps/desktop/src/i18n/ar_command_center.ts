@@ -223,6 +223,8 @@ export const arCommandCenter = {
       installedDetail: 'أدخل بيانات الاعتماد لربطها.',
       installFailed: (name: string) => `تعذّر تثبيت ${name}`,
       lazyOff: 'التثبيت التلقائي للإضافات متوقف (security.allow_lazy_installs)، لذا لا يثبّتها Hermes من هنا.',
+      pluginNeedsPackage: module => `تحتاج هذه الإضافة إلى حزمة Python ‏${module}، وهي غير مثبّتة. حدّث الإضافة أو أعد تثبيتها، ثم أعد تشغيل البوابة.`,
+      pluginNotLoaded: 'تعذّر تحميل هذه الإضافة. راجع سجل البوابة لمعرفة السبب.',
       runCommand: 'ثبّتها من الطرفية:',
     },
     search: 'بحث',

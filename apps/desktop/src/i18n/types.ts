@@ -2541,6 +2541,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       installedDetail: string
       installFailed: (name: string) => string
       lazyOff: string
+      pluginNeedsPackage: (module: string) => string
+      pluginNotLoaded: string
       runCommand: string
     }
     search: string

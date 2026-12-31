@@ -3288,6 +3288,8 @@ export const deOverrides = {
       installedDetail: 'Gib die Zugangsdaten ein, um es zu verbinden.',
       installFailed: (name: string) => `${name} konnte nicht installiert werden`,
       lazyOff: 'Automatische Plugin-Installationen sind aus (security.allow_lazy_installs), daher installiert Hermes es nicht von hier.',
+      pluginNeedsPackage: module => `Dieses Plugin benötigt das Python-Paket ${module}, das nicht installiert ist. Aktualisieren oder installieren Sie das Plugin neu und starten Sie dann das Gateway neu.`,
+      pluginNotLoaded: 'Dieses Plugin konnte nicht geladen werden. Die Ursache steht im Gateway-Log.',
       runCommand: 'Im Terminal installieren:',
     },
     search: 'Messaging durchsuchen...',

@@ -3297,6 +3297,8 @@ export const frOverrides = {
       installedDetail: 'Saisissez ses identifiants pour le connecter.',
       installFailed: (name: string) => `Impossible d'installer ${name}`,
       lazyOff: 'Les installations automatiques de plugins sont désactivées (security.allow_lazy_installs) : Hermes ne l\'installe donc pas d\'ici.',
+      pluginNeedsPackage: module => `Ce plugin a besoin du paquet Python ${module}, qui n’est pas installé. Mettez à jour ou réinstallez le plugin, puis redémarrez la passerelle.`,
+      pluginNotLoaded: 'Impossible de charger ce plugin. Consultez le journal de la passerelle pour en connaître la cause.',
       runCommand: 'L\'installer depuis un terminal :',
     },
     search: 'Rechercher dans la messagerie...',

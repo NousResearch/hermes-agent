@@ -2039,6 +2039,8 @@ export const jaOverrides = {
       installedDetail: '認証情報を入力して接続してください。',
       installFailed: (name: string) => `${name} をインストールできませんでした`,
       lazyOff: 'プラグインの自動インストールがオフ (security.allow_lazy_installs) のため、ここからはインストールしません。',
+      pluginNeedsPackage: module => `このプラグインには Python パッケージ ${module} が必要ですが、インストールされていません。プラグインを更新または再インストールしてから、ゲートウェイを再起動してください。`,
+      pluginNotLoaded: 'このプラグインを読み込めませんでした。原因はゲートウェイのログを確認してください。',
       runCommand: 'ターミナルでインストール:',
     },
     search: 'メッセージングを検索...',

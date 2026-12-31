@@ -3282,6 +3282,8 @@ export const esOverrides = {
       installedDetail: 'Introduce sus credenciales para conectarlo.',
       installFailed: (name: string) => `No se pudo instalar ${name}`,
       lazyOff: 'Las instalaciones automáticas de plugins están desactivadas (security.allow_lazy_installs), así que Hermes no lo instala desde aquí.',
+      pluginNeedsPackage: module => `Este plugin necesita el paquete de Python ${module}, que no está instalado. Actualiza o reinstala el plugin y luego reinicia el gateway.`,
+      pluginNotLoaded: 'No se pudo cargar este plugin. Consulta la causa en el registro del gateway.',
       runCommand: 'Instálalo desde una terminal:',
     },
     search: 'Buscar mensajería...',

@@ -494,6 +494,11 @@ export const esRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Disponible en',
     hintGatewayStopped: 'Inicia Hermes desde la barra de estado para conectar.',
     gatewayStopped: 'Mensajería detenida',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `Este plugin necesita el paquete de Python ${module}, que no está instalado. Actualiza o reinstala el plugin y luego reinicia Hermes.`,
+      pluginNotLoaded: 'No se pudo cargar este plugin. Consulta la causa en los registros de Hermes.'
+    },
     restartToApply: 'Reinicia Hermes para que este cambio surta efecto.',
     restartToReconnect: 'Reinicia Hermes para reconectar con las credenciales nuevas.',
     appliedLive: 'Aplicado a Hermes en ejecución.',

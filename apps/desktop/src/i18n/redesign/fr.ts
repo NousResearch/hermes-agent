@@ -532,6 +532,11 @@ export const frRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Servi sur le point d’écoute partagé de Hermes à',
     hintGatewayStopped: "Démarrez Hermes depuis la barre d'état pour vous connecter.",
     gatewayStopped: 'La messagerie est arrêtée',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `Ce plugin a besoin du paquet Python ${module}, qui n’est pas installé. Mettez à jour ou réinstallez le plugin, puis redémarrez Hermes.`,
+      pluginNotLoaded: 'Impossible de charger ce plugin. Consultez les journaux de Hermes pour en connaître la cause.'
+    },
     restartToApply: 'Ce changement prend effet après un redémarrage de Hermes.',
     restartToReconnect: 'Les nouveaux identifiants prennent effet après un redémarrage de Hermes.',
     appliedLive: 'Appliqué à Hermes en cours d’exécution.',

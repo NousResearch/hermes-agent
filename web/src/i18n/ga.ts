@@ -820,6 +820,8 @@ export const ga: Translations = {
     badgeVerified: "Fíoraithe",
     disclosure: "Nochtadh:",
     lazyInstallsOff: "Tá suiteálacha uathoibríocha breiseán múchta (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Teastaíonn an pacáiste Python ${module} ón mbreiseán seo, agus níl sé suiteáilte. Nuashonraigh nó athshuiteáil an breiseán, ansin atosaigh an geata.`,
+    pluginNotLoaded: "Níorbh fhéidir an breiseán seo a lódáil. Féach loga an gheata chun an chúis a fháil.",
     run: "Rith:",
     install: "Suiteáil",
     installing: "Á shuiteáil…",

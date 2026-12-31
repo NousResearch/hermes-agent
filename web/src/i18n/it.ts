@@ -811,6 +811,8 @@ export const it: Translations = {
     badgeVerified: "Verificato",
     disclosure: "Avvertenza:",
     lazyInstallsOff: "Le installazioni automatiche dei plugin sono disattivate (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Questo plugin richiede il pacchetto Python ${module}, che non è installato. Aggiorna o reinstalla il plugin, poi riavvia il gateway.`,
+    pluginNotLoaded: "Impossibile caricare questo plugin. Consulta il log del gateway per la causa.",
     run: "Esegui:",
     install: "Installa",
     installing: "Installazione…",

@@ -364,6 +364,11 @@ export const arRedesign: RedesignOverlay = {
     sharedListenerUrl: 'يُخدم عبر مستمع Hermes المشترك على',
     hintGatewayStopped: 'المراسلة متوقفة.',
     gatewayStopped: 'المراسلة متوقفة',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `تحتاج هذه الإضافة إلى حزمة Python ‏${module}، وهي غير مثبّتة. حدّث الإضافة أو أعد تثبيتها، ثم أعد تشغيل Hermes.`,
+      pluginNotLoaded: 'تعذّر تحميل هذه الإضافة. راجع سجلات Hermes لمعرفة السبب.'
+    },
     restartToApply: 'أعد تشغيل Hermes لتطبيق التغييرات.',
     restartToReconnect: 'أعد تشغيل Hermes لإعادة الاتصال.',
     appliedLive: 'تم التطبيق على Hermes قيد التشغيل.',

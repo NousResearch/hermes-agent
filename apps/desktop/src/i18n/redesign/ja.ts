@@ -355,6 +355,11 @@ export const jaRedesign: RedesignOverlay = {
     sharedListenerUrl: '利用可能なアドレス:',
     hintGatewayStopped: 'ステータスバーから Hermes を起動して接続してください。',
     gatewayStopped: 'メッセージングが停止中',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `このプラグインには Python パッケージ ${module} が必要ですが、インストールされていません。プラグインを更新または再インストールしてから、Hermes を再起動してください。`,
+      pluginNotLoaded: 'このプラグインを読み込めませんでした。原因は Hermes のログを確認してください。'
+    },
     restartToApply: 'この変更は Hermes の再起動後に有効になります。',
     restartToReconnect: '新しい認証情報は Hermes の再起動後に有効になります。',
     appliedLive: 'Hermes を再起動せずに適用しました。',

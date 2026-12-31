@@ -2819,6 +2819,8 @@ export const zhOverrides = {
       installedDetail: '填写凭据以完成连接。',
       installFailed: (name: string) => `无法安装 ${name}`,
       lazyOff: '插件自动安装已关闭（security.allow_lazy_installs），因此 Hermes 不会在此安装。',
+      pluginNeedsPackage: module => `此插件需要 Python 包 ${module}，但尚未安装。请更新或重新安装插件，然后重启网关。`,
+      pluginNotLoaded: '无法加载此插件。原因请查看网关日志。',
       runCommand: '在终端中安装：',
     },
     search: '搜索消息平台…',

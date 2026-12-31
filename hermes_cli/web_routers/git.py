@@ -23,8 +23,14 @@ from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers._common import config_scoped_to_thread
-from hermes_cli.web_routers.files import _is_local_sensitive_path
-from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
+from hermes_cli.web_routers.files import _is_local_sensitive_path, _local_stores
+from hermes_cli.web_server_files import (
+    _canonical_path,
+    _fs_path,
+    _hosted_fs_path_allowed,
+    _hosted_fs_read_guard,
+    _path_is_under,
+)
 from hermes_cli.web_models import (
     GitBranchSwitchBody,
     GitCommitBody,
@@ -223,12 +229,22 @@ async def git_file_diff_route(path: str, file: str, request: Request):
     return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, target)}
 
 
+def _commit_context(cwd: str, root: Optional[Path]) -> dict:
+    """The draft's diff goes to a model, so it follows the /api/fs read policy for credential paths."""
+    if root is not None:
+        # Files outside the locked folder are not named to the model either.
+        return _web_git.review_commit_context(
+            cwd, partial(_hosted_fs_path_allowed, root),
+            name_allowed=lambda target: _path_is_under(root, _canonical_path(target)))
+    stores = _local_stores()  # resolved once: a change can hold thousands of files
+    return _web_git.review_commit_context(cwd, lambda target: not _is_local_sensitive_path(target, stores))
+
+
 @router.get("/api/git/review/commit-context")
 async def git_commit_context_route(path: str, request: Request):
     cwd = _git_path(path)
     root = _hosted_fs_read_guard(Path(cwd), request)
-    allowed = partial(_hosted_fs_path_allowed, root) if root is not None else None
-    return await _git_op(_web_git.review_commit_context, cwd, allowed)
+    return await _git_op(_commit_context, cwd, root)
 
 
 @router.get("/api/git/review/rev-parse")

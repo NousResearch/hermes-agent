@@ -122,7 +122,7 @@ sudo hermes gateway install --system   # Linux only: boot-time system service
 
 On startup, the adapter:
 1. Tests IMAP and SMTP connections
-2. Marks all existing inbox messages as "seen" so only new emails are processed — unless `process_existing` is enabled (see [Processing Existing Inbox Mail](#processing-existing-inbox-mail) below)
+2. Records the messages already in the inbox and skips them, so only new emails are processed, unless `process_existing` is enabled (see [Processing Existing Inbox Mail](#processing-existing-inbox-mail) below). This list is kept in memory and does not change read flags on the server.
 3. Starts polling for new messages
 
 ---
@@ -169,7 +169,7 @@ When enabled, attachment and inline parts are skipped before payload decoding. T
 
 ### Processing Existing Inbox Mail
 
-By default the adapter marks every message already in the inbox as "seen" on startup, so it only ever responds to mail that arrives *after* it comes online. To instead process the existing UNSEEN backlog on the first poll, enable `process_existing` in your `config.yaml`:
+By default the adapter skips every message that is already in the inbox when it starts. To also process the unread (UNSEEN) backlog on the first poll, enable `process_existing` in your `config.yaml`:
 
 ```yaml
 platforms:
@@ -177,13 +177,15 @@ platforms:
     process_existing: true
 ```
 
-With this on, the startup pre-fill is skipped and any UNSEEN message already in the inbox is picked up on the next poll. Leave it off (the default) to keep the historical "ignore everything already there" behaviour.
+The backlog goes through the same checks as new mail: [sender authorization](#access-control), sender authentication, and the filtering of self-messages and automated senders. Messages rejected by these checks are marked as read on the server without a reply. A message the server fails to return is retried on a later poll.
 
-Every message in that backlog becomes a full agent turn — and a reply — on the first poll. The adapter logs how large the backlog is before processing it, so check that line before pointing this at a busy inbox:
+Each accepted message can start an agent turn and send a reply, so a large backlog can cause a burst. The adapter logs the number of unread messages at startup. This is the number of candidates, not the number of replies:
 
 ```
-[Email] IMAP connection test passed. process_existing is enabled — 137 pre-existing UNSEEN message(s) will be processed on the first poll.
+[Email] IMAP connection test passed. process_existing is enabled; 137 unread message(s) are candidates for the first poll (sender authorization and filters still apply).
 ```
+
+A reconnect within the same gateway process keeps the list of already handled messages, whatever this setting is.
 
 ---
 

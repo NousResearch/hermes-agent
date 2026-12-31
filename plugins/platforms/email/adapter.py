@@ -619,16 +619,16 @@ class EmailAdapter(BasePlatformAdapter):
                     passed = "[Email] IMAP connection test passed. %d existing messages skipped."
                     passed_count = len(self._seen_uids)
                 else:
-                    # Pre-fill skipped on purpose. Count the backlog first: the first poll turns every
-                    # one of these into a full agent turn (and a reply), so the operator should see the
-                    # size of that burst in the log before it happens rather than after. The search only
-                    # counts — it does not mark anything seen — so the backlog is still dispatched.
+                    # No baseline, so the unread backlog stays eligible. This search only sizes it for the log.
                     status, data = imap.uid("search", None, "UNSEEN")
-                    passed_count = len(data[0].split()) if status == "OK" and data and data[0] else 0
-                    passed = (
-                        "[Email] IMAP connection test passed. process_existing is enabled — "
-                        "%d pre-existing UNSEEN message(s) will be processed on the first poll."
-                    )
+                    if status == "OK":
+                        passed_count = len(data[0].split()) if data and data[0] else 0
+                        passed = ("[Email] IMAP connection test passed. process_existing is enabled; %d unread message(s) "
+                                  "are candidates for the first poll (sender authorization and filters still apply).")
+                    else:
+                        passed_count = status
+                        passed = ("[Email] IMAP connection test passed. process_existing is enabled, but the unread "
+                                  "backlog could not be counted (SEARCH returned %s).")
                 self._trim_seen_uids()
                 logger.info(passed, passed_count)
             self._seen_uids_snapshot[self._address] = set(self._seen_uids)

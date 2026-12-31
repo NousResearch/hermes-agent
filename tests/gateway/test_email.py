@@ -1347,7 +1347,7 @@ class TestProcessExistingFlag(unittest.TestCase):
             adapter = EmailAdapter(PlatformConfig(enabled=True, extra=extra or {}))
         return adapter
 
-    def _connect_with_uids(self, adapter, uid_bytes=b"1 2 3"):
+    def _connect_with_uids(self, adapter, uid_bytes=b"1 2 3", status="OK"):
         """Run adapter.connect() with mocked IMAP returning uid_bytes and a mock SMTP.
 
         The poll task is cancelled immediately after connect() returns so it
@@ -1356,7 +1356,7 @@ class TestProcessExistingFlag(unittest.TestCase):
         import asyncio
 
         mock_imap = MagicMock()
-        mock_imap.uid.return_value = ("OK", [uid_bytes])
+        mock_imap.uid.return_value = (status, [uid_bytes])
 
         async def _run():
             with patch("imaplib.IMAP4_SSL", return_value=mock_imap), \
@@ -1438,9 +1438,20 @@ class TestProcessExistingFlag(unittest.TestCase):
         self.assertIn("UNSEEN", self._search_criteria(mock_imap))
         self.assertEqual(len(adapter._seen_uids), 0)
         self.assertTrue(
-            any("3 pre-existing UNSEEN message(s)" in line for line in logs.output),
+            any("3 unread message(s)" in line for line in logs.output),
             f"backlog count missing from log output: {logs.output}",
         )
+
+    def test_failed_backlog_search_is_not_reported_as_empty(self):
+        adapter = self._make_adapter({"process_existing": True})
+
+        with self.assertLogs("plugins.platforms.email.adapter", level="INFO") as logs:
+            result, _ = self._connect_with_uids(adapter, status="NO")
+
+        self.assertTrue(result)
+        output = "\n".join(logs.output)
+        self.assertIn("could not be counted", output)
+        self.assertNotIn("unread message(s)", output)
 
     # ------------------------------------------------------------------
     # Value coercion — the shared truthy helper, not bool()
@@ -1463,6 +1474,73 @@ class TestProcessExistingFlag(unittest.TestCase):
     def test_none_value_defaults_off(self):
         """An explicit ``process_existing:`` with no value (YAML null) stays off."""
         self.assertFalse(self._make_adapter({"process_existing": None})._process_existing)
+
+
+class TestProcessExistingDelivery(unittest.TestCase):
+    """First-poll delivery of mail that was already unread when the adapter connected."""
+
+    _ENV = {**TestProcessExistingFlag._BASE_ENV, "EMAIL_ALLOWED_USERS": "user@test.com"}
+
+    def setUp(self):
+        from plugins.platforms.email.adapter import EmailAdapter
+        EmailAdapter._seen_uids_snapshot.clear()
+
+    tearDown = setUp
+
+    @staticmethod
+    def _fake_imap(mailbox_uids):
+        """The server keeps every UID unread, so only the adapter can suppress a second delivery."""
+        def uid_handler(command, *args):
+            if command == "search":
+                return ("OK", [b" ".join(mailbox_uids)])
+            if command == "fetch":
+                raw = (b"From: user@test.com\r\nSubject: hi\r\nMessage-ID: <" + args[0]
+                       + b"@test.com>\r\n\r\nbody")
+                return ("OK", [(b"", raw)])
+            return ("OK", [])
+
+        imap = MagicMock()
+        imap.uid.side_effect = uid_handler
+        return imap
+
+    def _deliveries(self, extra, mailbox_uids, *, is_reconnect=False, polls=2):
+        """Connect a fresh adapter, poll, and return the UIDs dispatched by each poll."""
+        import asyncio
+        from gateway.config import PlatformConfig
+        from plugins.platforms.email.adapter import EmailAdapter
+
+        async def _run():
+            adapter = EmailAdapter(PlatformConfig(
+                enabled=True, extra={"require_authenticated_sender": False, **extra}))
+            dispatch = AsyncMock()
+            with patch("imaplib.IMAP4_SSL", return_value=self._fake_imap(mailbox_uids)), \
+                 patch.object(adapter, "_connect_smtp", return_value=MagicMock()), \
+                 patch.object(adapter, "_poll_loop", AsyncMock()), \
+                 patch.object(adapter, "_dispatch_message", dispatch):
+                self.assertTrue(await adapter.connect(is_reconnect=is_reconnect))
+                delivered = []
+                for _ in range(polls):
+                    dispatch.reset_mock()
+                    await adapter._check_inbox()
+                    delivered.append([c.args[0]["uid"] for c in dispatch.await_args_list])
+                await adapter.disconnect()
+            return delivered
+
+        # Keep the hermetic HOME paths so authorization never reads the developer's real pairing store.
+        paths = {k: os.environ[k] for k in ("HOME", "HERMES_HOME") if k in os.environ}
+        with patch.dict(os.environ, {**self._ENV, **paths}, clear=True):
+            return asyncio.run(_run())
+
+    def test_enabled_dispatches_existing_mail_once(self):
+        self.assertEqual(self._deliveries({"process_existing": True}, [b"1"]), [[b"1"], []])
+
+    def test_disabled_skips_existing_mail(self):
+        self.assertEqual(self._deliveries({}, [b"1"]), [[], []])
+
+    def test_reconnect_snapshot_takes_precedence(self):
+        extra = {"process_existing": True}
+        self._deliveries(extra, [b"1"])
+        self.assertEqual(self._deliveries(extra, [b"1", b"2"], is_reconnect=True), [[b"2"], []])
 
 
 if __name__ == "__main__":

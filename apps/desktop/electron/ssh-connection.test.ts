@@ -258,10 +258,7 @@ test('FIX #171516: a connect-stage "Permission denied" is unreachable, not an au
     classifySshError('ssh: connect to host example.invalid port 22: Permission denied'),
     SSH_ERROR.UNREACHABLE
   )
-  assert.equal(
-    classifySshError('connect to host 2001:db8::1 port 2222: Permission denied'),
-    SSH_ERROR.UNREACHABLE
-  )
+  assert.equal(classifySshError('connect to host 2001:db8::1 port 2222: Permission denied'), SSH_ERROR.UNREACHABLE)
   assert.equal(
     classifySshError('ssh: connect to host [2001:db8::1] port 22: Operation not permitted'),
     SSH_ERROR.UNREACHABLE
@@ -1148,7 +1145,10 @@ test('validateSshTarget rejects a password glued into the host field', () => {
     validateSshTarget('100.84.204.123:hunter2', 'root', 22)
     assert.fail('expected throw')
   } catch (err) {
-    assert.ok(!String(err instanceof Error ? err.message : err).includes('hunter2'), 'error message must not leak the credential')
+    assert.ok(
+      !String(err instanceof Error ? err.message : err).includes('hunter2'),
+      'error message must not leak the credential'
+    )
   }
 })
 
@@ -1510,34 +1510,37 @@ test('exec wraps POSIX payloads in sh -c so a fish login shell never parses them
   assert.match(cmd, /help="\$\(true\)"/)
 })
 
-test.runIf(process.platform !== 'win32')('exec returns only the payload stdout, byte for byte, whatever the login shell prints first', async () => {
-  const scripts = [
-    'uname -s; uname -m',
-    `printf '<%s>' 'a\\n\\\\b%z' \\\n  "$(echo q)" '$HOME' "it's"`,
-    'if [ ! -e /nonexistent ]; then exit 0; fi; cat /nonexistent',
-    "printf 'no trailing newline'",
-    'echo out; echo err >&2; exit 3',
-    `x=1; [ ! -z "$x" ] && echo 'hi!' "\${x}!1"`
-  ]
+test.runIf(process.platform !== 'win32')(
+  'exec returns only the payload stdout, byte for byte, whatever the login shell prints first',
+  async () => {
+    const scripts = [
+      'uname -s; uname -m',
+      `printf '<%s>' 'a\\n\\\\b%z' \\\n  "$(echo q)" '$HOME' "it's"`,
+      'if [ ! -e /nonexistent ]; then exit 0; fi; cat /nonexistent',
+      "printf 'no trailing newline'",
+      'echo out; echo err >&2; exit 3',
+      `x=1; [ ! -z "$x" ] && echo 'hi!' "\${x}!1"`
+    ]
 
-  for (const script of scripts) {
-    const run = (command: string) => execFileAsync('sh', ['-c', command]).catch((error: any) => error)
-    const direct: any = await run(script)
-    // No trailing newline: a banner printed with printf must not join the begin line.
-    const noisy: any = await run(`printf 'Welcome to the build box'; ${posixExecCommand(script)}`)
+    for (const script of scripts) {
+      const run = (command: string) => execFileAsync('sh', ['-c', command]).catch((error: any) => error)
+      const direct: any = await run(script)
+      // No trailing newline: a banner printed with printf must not join the begin line.
+      const noisy: any = await run(`printf 'Welcome to the build box'; ${posixExecCommand(script)}`)
 
-    // tcsh/csh refuse a newline inside quotes, so the login shell gets one line.
-    assert.doesNotMatch(posixExecCommand(script), /\n/)
-    assert.equal(unframeExecOutput(noisy.stdout), direct.stdout, script)
-    assert.equal(noisy.code, direct.code, script)
+      // tcsh/csh refuse a newline inside quotes, so the login shell gets one line.
+      assert.doesNotMatch(posixExecCommand(script), /\n/)
+      assert.equal(unframeExecOutput(noisy.stdout), direct.stdout, script)
+      assert.equal(noisy.code, direct.code, script)
 
-    // `RequestTTY force` in ~/.ssh/config: the remote terminal ends every line with \r\n.
-    const crlf = (text: string) => text.replaceAll('\n', '\r\n')
-    assert.equal(unframeExecOutput(crlf(noisy.stdout)), crlf(direct.stdout), script)
+      // `RequestTTY force` in ~/.ssh/config: the remote terminal ends every line with \r\n.
+      const crlf = (text: string) => text.replaceAll('\n', '\r\n')
+      assert.equal(unframeExecOutput(crlf(noisy.stdout)), crlf(direct.stdout), script)
+    }
+
+    assert.equal(unframeExecOutput('Linux\n'), 'Linux\n', 'unframed (Windows) output passes through')
   }
-
-  assert.equal(unframeExecOutput('Linux\n'), 'Linux\n', 'unframed (Windows) output passes through')
-})
+)
 
 test('exec leaves Windows PowerShell payloads unwrapped', async () => {
   const spawnFn = scriptedSpawn((args: any) =>
@@ -1835,7 +1838,10 @@ test('#178393: isAlive({ verifyMux: true }) keeps a healthy ControlMaster and pr
     return { code: 0 }
   })
 
-  const healthy = new SshConnection({ host: 'box', user: 'me' }, { spawnFn: healthySpawn, mux: true, controlDir: '/tmp/d' })
+  const healthy = new SshConnection(
+    { host: 'box', user: 'me' },
+    { spawnFn: healthySpawn, mux: true, controlDir: '/tmp/d' }
+  )
   assert.equal(await healthy.isAlive({ verifyMux: true }), true)
   assert.deepEqual(ops, ['check', 'verify'])
 

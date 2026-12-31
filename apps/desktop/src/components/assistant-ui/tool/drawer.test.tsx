@@ -6,9 +6,7 @@ import { DrawerSummary, TOOL_DRAWER_SUMMARY_CROSSFADE_MS, ToolDrawerBody } from 
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
-    window.setTimeout(() => callback(0), 0)
-  )
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => window.setTimeout(() => callback(0), 0))
   vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
 })
 

@@ -41,12 +41,11 @@ export function PreviewStartPage({ onOpen, owner }: { onOpen: (url: string) => v
 
             return (
               <li className="row-hover flex items-center gap-1 rounded-md pr-1" key={page.url}>
-                <RowButton
-                  className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-left"
-                  onClick={() => onOpen(page.url)}
-                >
+                <RowButton className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-left" onClick={() => onOpen(page.url)}>
                   <span className="block truncate text-xs text-foreground">{title}</span>
-                  {detail ? <span className="block truncate text-[0.6875rem] text-(--ui-text-tertiary)">{detail}</span> : null}
+                  {detail ? (
+                    <span className="block truncate text-[0.6875rem] text-(--ui-text-tertiary)">{detail}</span>
+                  ) : null}
                 </RowButton>
                 <Tip label={copy.removeRecentPage(title)}>
                   <Button

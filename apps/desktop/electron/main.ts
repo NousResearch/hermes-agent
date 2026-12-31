@@ -426,7 +426,7 @@ import {
   waitForManagedUpdateOperations
 } from './managed-ssh-update'
 import { registerMcpOauthCallbackIpc } from './mcp-oauth-callback-ipc'
-import { isMediaCapturePermission } from './media-capture-permission'
+import { askSystemForCapture, isMediaCapturePermission } from './media-capture-permission'
 import { createMediaProtocolHandler, MEDIA_PROTOCOL, mediaProtocolDownloadName } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
 import { createMinimizeToTray } from './minimize-to-tray'
@@ -512,15 +512,22 @@ import { createProfileArchiveDownloader } from './profile-archive-download'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
-  decideProfileDeleteAction,
   dispatchConnectionScopedProfileDelete,
   localProfilePoolKeys,
+  prepareLocalProfileDelete,
   ProfileDeletionGate,
   profileNameFromDeleteRequest,
   resolveRouteProfile
 } from './profile-delete-routing'
 import { migrateActiveProfileIfMissing as migrateActiveProfileIfMissingPure } from './profile-migration'
-import { prepareProfileRenameLifecycle, profileRenameFromRequest } from './profile-rename-routing'
+import {
+  dispatchConnectionScopedProfileRename,
+  prepareProfileRenameLifecycle,
+  type ProfileRename,
+  profileRenameFromRequest,
+  sendProfileRename,
+  thisDevicePrimaryKey
+} from './profile-rename-routing'
 import {
   applyRemoteProfileSessionOutcomes,
   buildSidebarSessionSliceParams,
@@ -584,15 +591,9 @@ import { releaseHolderRetry } from './release-holder-consent'
 import { resolveRemoteLaunchTarget, waitForRemoteBackendWithCloudCascade } from './remote-launch-target'
 import * as remoteLifecycle from './remote-lifecycle'
 import {
-  attachPowerResumeRemoteRevalidation,
-  ensureHealthyPooledRemoteBackendForDispatch,
-  REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS,
-  RemoteLivenessTracker,
-  type RemoteRevalidateOptions,
-  RemoteRevalidationCoordinator,
-  revalidatePooledRemoteBackends,
-  revalidateRemoteConnection,
-  revalidateSuspectPooledRemoteBackends
+  attachPowerResumeRemoteRevalidation, ensureHealthyPooledRemoteBackendForDispatch, evictDeadSshConnectionsAfterResume,
+  REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS, RemoteLivenessTracker, type RemoteRevalidateOptions,
+  RemoteRevalidationCoordinator, revalidatePooledRemoteBackends, revalidateRemoteConnection, revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
 import { type RemoteLogins, windowLogins } from './remote-logins'
 import {
@@ -644,6 +645,7 @@ import {
 import { writeSettingFile } from './setting-file'
 import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
+import { registerSignInAnnouncements } from './sign-in-announce'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
 import { resolveSourcePython } from './source-python'
 import { registerSpellcheckDictionaryIpc } from './spellcheck-dictionary-ipc'
@@ -752,7 +754,7 @@ import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from 
 import { type WindowChromeKind } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 import { bindWindowChromeEvents } from './window-chrome-events'
-import { appliedPrimaryWindowRoute, WindowConnectionRouteRegistry } from './window-connection-route'
+import { appliedPrimaryWindowRoute, moveRenamedWindows, WindowConnectionRouteRegistry } from './window-connection-route'
 import { registerWindowControlIpc, windowControlState } from './window-controls'
 import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
 import { isAppSized, registerWindowSizing } from './window-growth'
@@ -8551,7 +8553,8 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
 
   let ssh = sshConnections.get(scope)?.ssh
 
-  if (ssh && !(await ssh.isAlive())) {
+  // Verify the mux channel (not just local -O check) before reusing a cached master (#178393).
+  if (ssh && !(await ssh.isAlive({ signal: lease.signal, verifyMux: true }))) {
     await discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key))
     ssh = null
   }
@@ -9178,6 +9181,13 @@ function sendConnectionApplied() {
 function broadcastConnectionsChanged(payload: ConnectionsChange) {
   sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:connections:changed', payload)
 }
+
+const announceSignIn = registerSignInAnnouncements(ipcMain, {
+  broadcast: broadcastConnectionsChanged,
+  dropDials: id => { void stopRegistryConnectionBackends(id); backendDialClaims.forgetScope(backendScopePrefix(id)) },
+  log: rememberLog, loginsFor, partitionFor: resolveOauthPartitionForUrl, registry: readDesktopConnectionsRegistry,
+  v1RemoteUrl: () => readDesktopConnectionConfig()?.remote?.url
+})
 
 // The profile the primary (window) backend was actually LAUNCHED as. Pinned by
 // startHermes() and cleared when the primary is torn down; while a primary is
@@ -10374,55 +10384,33 @@ async function exitAfterBackendShutdown(code) {
   relauncher.exit(code)
 }
 
-// Returns the profile name whose backend was torn down, or null when the
-// request is not a profile-delete.  The caller uses this to skip ensureBackend
-// for the just-torn-down profile — otherwise ensureBackend respawns a pool
-// backend whose ensure_hermes_home() recreates the deleted profile directory.
-//
-// The routing *decision* (which branch fires, what profile name gets
-// returned) lives in the pure decideProfileDeleteAction() in
-// profile-delete-routing.ts; this function only performs the side effects
-// that decision calls for.
-async function prepareProfileDeleteRequest(request) {
-  const profile = profileNameFromDeleteRequest(request)
-
-  const decision = decideProfileDeleteAction(profile, {
-    isDefaultProfile: p => p === 'default',
-    isValidProfileName: p => PROFILE_NAME_RE.test(p),
-    primaryProfileKey
+// The profile whose backends were torn down, or null; see prepareLocalProfileDelete.
+function prepareProfileDeleteRequest(request, primaryKey: null | string = primaryProfileKey()) {
+  return prepareLocalProfileDelete(request, {
+    isDefaultProfile: profile => profile === 'default',
+    isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
+    primaryProfileKey: () => primaryKey,
+    teardownPoolBackendAndWait, teardownPrimaryBackendAndWait, writeActiveDesktopProfile
   })
-
-  if (decision.action === 'noop') {
-    return null
-  }
-
-  if (decision.action === 'teardown-primary') {
-    writeActiveDesktopProfile('default')
-    await Promise.all([teardownPrimaryBackendAndWait(), teardownPoolBackendAndWait(decision.profile)])
-
-    return decision.profile
-  }
-
-  await teardownPoolBackendAndWait(decision.profile)
-
-  return decision.profile
 }
 
-async function prepareProfileRenameRequest(request) {
+const localPrimaryKey = () => thisDevicePrimaryKey(backendConnectionState.getPromise(), primaryBackendIsRemote, primaryProfileKey)
+
+const moveWindowsToRenamedProfile = (connectionId: null | string, rename: ProfileRename, source?: Electron.WebContents) =>
+  moveRenamedWindows(connectionId, rename, {
+    reconnectPrimary: sendConnectionApplied, record: recordWindowConnectionRoute, routes: windowConnectionRoutes, source,
+    unscoped: primaryBackendIsRemote() ? null : LOCAL_CONNECTION_ID,
+    windows: BrowserWindow.getAllWindows().filter(win => !win.isDestroyed()).map(win => win.webContents)
+  })
+
+function prepareProfileRenameRequest(request, primaryKey: () => null | string | Promise<null | string> = primaryProfileKey) {
   return prepareProfileRenameLifecycle(request, {
     isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
-    primaryProfileKey,
-    reloadPrimaryWindow: () => {
-      mainWindow?.reload()
-    },
-    restartPrimaryBackend: async () => {
-      await startHermes()
-    },
-    teardownPoolBackendAndWait,
-    teardownPrimaryBackendAndWait,
-    writeActiveDesktopProfile: profile => {
-      writeActiveDesktopProfile(profile)
-    }
+    primaryProfileKey: primaryKey,
+    profileExists: profile => directoryExists(path.join(HERMES_HOME, 'profiles', profile)),
+    readActiveDesktopProfile,
+    restartPrimaryBackend: profile => startHermes(profile).then(() => undefined),
+    teardownPoolBackendAndWait, teardownPrimaryBackendAndWait, writeActiveDesktopProfile
   })
 }
 
@@ -12793,9 +12781,10 @@ ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteReval
     ])
 
     if (result.rebuilt) {
-      if ((await connectionPromise.catch(() => null))?.remoteKind === 'ssh') {
-        const profile = primaryProfileKey()
-        await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(profile), () => teardownSshConnection(profile))
+      const rebuilt = await connectionPromise.catch(() => null)
+      if (rebuilt?.remoteKind === 'ssh') {
+        const sshTarget = rebuilt.source === 'profile' ? primaryProfileKey() : null
+        await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(sshTarget), () => teardownSshConnection(sshTarget))
       }
     }
 
@@ -12836,31 +12825,25 @@ function redialPoolBackendAfterResume(poolKey: string) {
 // in-flight sweep instead of stacking probes.
 const suspectPoolSweepScope = {}
 
-// Sleep/wake recovery for POOLED remote/SSH backends (#93910). The primary
-// renderer socket already has wake-path probe/reconnect nudges, but pooled
-// descriptors (Bots pane, secondary connections) kept serving dead SSH
-// tunnels after macOS resume: no child 'exit' fires for a remote, and the
-// background failure-streak policy takes several rounds to drop one. On
-// resume every pooled remote is suspect — probe each once (bounded), tear
-// down the dead ones (pool entry + SSH bootstrap + tunnel/master) and rebuild
-// them through the claim-guarded dial path.
+// Sleep/wake recovery for cached SSH transports and pooled remotes (#93910, #178393).
 function revalidateSuspectPoolAfterResume() {
-  return remoteRevalidation.run(suspectPoolSweepScope, () =>
-    revalidateSuspectPooledRemoteBackends({
-      entries: backendPool.entries(),
-      log: rememberLog,
+  return remoteRevalidation.run(suspectPoolSweepScope, async () => {
+    await evictDeadSshConnectionsAfterResume({
+      bootstraps: sshBootstrapCoordinator, connections: sshConnections.entries(), currentConnection: scope => sshConnections.get(scope),
+      currentPrimaryPromise: () => backendConnectionState.getPromise(),
+      discard: (scope, state) => discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key), state),
+      log: sshRememberLog, resetPrimary: () => resetHermesConnectionState({ soft: true })
+    })
+    return revalidateSuspectPooledRemoteBackends({
+      entries: backendPool.entries(), log: rememberLog, tracker: remoteLiveness,
       probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
       rebuild: poolKey => redialPoolBackendAfterResume(poolKey),
       retire: async poolKey => {
         await stopPoolBackend(poolKey)
-        // The pool key doubles as the SSH scope for registry SSH backends and
-        // resolves through sshScopeKey() for bare-profile remotes; both
-        // teardown calls no-op when the scope holds no SSH state.
         await sshBootstrapCoordinator.cancelAndWait(poolKey, () => teardownSshConnection(poolKey))
-      },
-      tracker: remoteLiveness
+      }
     })
-  )
+  })
 }
 
 ipcMain.handle('hermes:gateway:ws-url', async (_event, profile, opts) => {
@@ -13899,6 +13882,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
       // Confirmed sign-in — release the reauth latch so the next
       // startHermes() re-dials instead of replaying the stale rejection.
       remoteReauthFailure = null
+      announceSignIn(baseUrl, { connectionId: loginConnectionId, pendingAuthMode, pendingKind }, true)
 
       return { ok: true, baseUrl, connected: true, connectionId: loginConnectionId || undefined }
     } catch (error) {
@@ -13933,6 +13917,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
     nativeAccessTokenCoordinator.clearTokens(baseUrl)
     loginsFor(_event.sender).signIn(baseUrl, null)
     remoteReauthFailure = null
+    announceSignIn(baseUrl, identity, false)
   }
 
   return { ok: true, baseUrl, connected, connectionId: loginConnectionId || undefined }
@@ -14120,13 +14105,7 @@ registerEditMenuShortcuts()
 registerWindowShortcutOwnership(ipcMain, app, f12ShortcutActiveWindows, 'hermes:f12ShortcutActive')
 registerWindowShortcutOwnership(ipcMain, app, f11ShortcutActiveWindows, 'hermes:f11ShortcutActive')
 
-ipcMain.handle('hermes:requestMicrophoneAccess', async () => {
-  if (!IS_MAC || typeof systemPreferences.askForMediaAccess !== 'function') {
-    return true
-  }
-
-  return systemPreferences.askForMediaAccess('microphone')
-})
+ipcMain.handle('hermes:requestMicrophoneAccess', () => askSystemForCapture('microphone', systemPreferences))
 
 // read_window_below tool: which OS window is directly underneath this one.
 // Metadata only (app, title, bounds) — never pixels. On macOS, other apps'
@@ -14453,7 +14432,7 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   const archivedOnly = searchParams.get('archived') === 'only'
   const ownerScope = ownerSessionScope(primaryProfileTotals, remoteOutcomes, pinned, primaryOwner, registryTotals)
 
-  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0, ownerProfileTotals: ownerScope.profileTotals, ownerConnectionId: ownerScope.ownerConnectionId, requireOwnerTag: Boolean(pinned && pinned !== primaryOwner) }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered) }
+  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0, ownerProfileTotals: ownerScope.profileTotals, ownerConnectionId: ownerScope.ownerConnectionId, requireOwnerTag: Boolean(pinned && pinned !== primaryOwner), agentTotals: ownerScope.agentTotals }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered) }
 }
 
 // Every CONNECTED registry gateway as a session source (see the module); never dials.
@@ -14508,7 +14487,7 @@ const primaryBackendInstallId = createPrimaryInstallIdResolver({
   negativeTtlMs: INSTALL_ID_NEGATIVE_TTL_MS
 })
 
-async function dispatchRegistryApiRequest(
+async function fetchRegistryApiRequest(
   request,
   registryConnectionId,
   routeProfile = request?.profile,
@@ -14539,6 +14518,13 @@ async function dispatchRegistryApiRequest(
     forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
     pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET', request?.body)
   })
+
+  return { connection, requestPath, response }
+}
+
+async function dispatchRegistryApiRequest(...args: Parameters<typeof fetchRegistryApiRequest>) {
+  const [request, registryConnectionId] = args
+  const { connection, requestPath, response } = await fetchRegistryApiRequest(...args)
 
   desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode)
 
@@ -14641,10 +14627,8 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     ? profileRename.routeProfile
     : resolveRouteProfile(tornDownProfile, apiRoute.backendProfile)
 
-  let response
-  let connection
-
-  try {
+  // A failed rename PATCH must not strand the app on the temporary primary: the old agent comes back.
+  const { connection, response } = await sendProfileRename(profileRename, () => {
     const timeoutMs = resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
     // Main's shared transport for every descriptor: configured headers, a native
@@ -14653,7 +14637,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     // The redial reuses the original request's method/path: without them an
     // unscopable mutation's retry resolves the shared primary and writes in the
     // wrong profile (B2-15).
-    const sent = await sendProfileApiRequest({
+    return sendProfileApiRequest({
       body: request?.body,
       ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
       fetch: (current, reqPath, fetchOpts) => {
@@ -14669,33 +14653,20 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
       timeoutMs,
       upload: request?.upload
     })
-
-    connection = sent.connection
-    response = sent.response
-  } catch (error) {
-    // A failed rename PATCH must not strand the app on the temporary primary:
-    // restore the original active profile and restart its backend.
-    if (profileRename) {
-      try {
-        await profileRename.rollback()
-      } catch (rollbackError) {
-        rememberLog(`Failed to restore primary profile after rename error: ${String(rollbackError)}`)
-      }
-    }
-
-    throw error
-  }
+  }, error => rememberLog(`Failed to restore primary profile after rename error: ${String(error)}`))
 
   try {
     desktopProfilePreferences.afterProfileRequest(null, request, response, connection.mode)
   } finally {
     await profileRename?.complete()
+
+    if (profileRename) { moveWindowsToRenamedProfile(primaryBackendIsRemote() ? null : LOCAL_CONNECTION_ID, profileRename.rename) }
   }
 
   return tagAppWideResponse(request, connection, response, () => readDesktopConnectionsRegistry().connections)
 }
 
-ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => {
+ipcMain.handle('hermes:api', withCloudSignInSentinel(async (event, request) => {
   // Hold the deletion gate for BOTH profile deletes and renames: a concurrent
   // renderer reconnect entering ensureBackend() mid-mutation would otherwise
   // respawn the old-name backend and recreate its HERMES_HOME (#45474).
@@ -14712,9 +14683,31 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
           dispatchRegistryApiRequest(request, registryConnectionId, routeProfile, deletingProfile, scope),
         isDefaultProfile: profile => profile === 'default',
         isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
-        prepareLocal: localRequest => prepareProfileDeleteRequest(localRequest).then(() => undefined),
+        prepareLocal: async localRequest => void (await prepareProfileDeleteRequest(localRequest, await localPrimaryKey())),
         teardownConnection: (connectionId, profile) => teardownConnectionScopedProfileBackend(connectionId, profile)
       })
+    }
+
+    // Registry-pinned rename: its own lifecycle, dispatched without dialling the gated old name.
+    if (mutatingProfile && registryConnectionId) {
+      return (await dispatchConnectionScopedProfileRename(request, {
+        acquire: profile => profileDeletionGate.acquire(profile),
+        afterResponse: ({ connection, response }) =>
+          desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode),
+        connectionKind: connectionId => registryConnectionKind(connectionId),
+        dispatch: (routeProfile: 'default' | null, scope: { thisDeviceOnly: boolean }) => fetchRegistryApiRequest(request, registryConnectionId, routeProfile, mutatingProfile, scope),
+        isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
+        logRollbackError: error => rememberLog(`Failed to restore primary profile after rename error: ${error}`),
+        isRemotePrimary: async (id, profile) => primaryProfilePin.booted === profile &&
+          registrySourceOwnsPrimaryBackend(readAvailableConnections(), id, await backendConnectionState.getPromise()?.catch(() => null)),
+        followRemotePrimary: (id, profile) => {
+          desktopProfilePreferences.rememberConnectionProfile(id, profile)
+          setActiveGatewayProfile(primaryProfilePin.pin(profile))
+        },
+        moveWindows: (id, rename) => moveWindowsToRenamedProfile(id, rename, event.sender),
+        prepareLocal: localRequest => prepareProfileRenameRequest(localRequest, localPrimaryKey),
+        teardownConnection: teardownConnectionScopedProfileBackend
+      })).response
     }
 
     if (!mutatingProfile) {

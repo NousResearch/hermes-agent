@@ -191,6 +191,47 @@
       },
       "version": "2.56.1+1"
     },
+    "hermes-asr": {
+      "artifacts": {
+        "darwin-arm64": {
+          "sha256": "92652833a0b5cbcf786c01470db4995a4d144ec1f2cc7acce0da306335a64275",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-apple-darwin.tar.gz"
+        },
+        "darwin-x64": {
+          "sha256": "5113e224f56e354d70937bf5c739321d22b9e73cb27adf002ae3b5d2a146a269",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-x86_64-apple-darwin.tar.gz"
+        },
+        "linux-arm64": {
+          "sha256": "637d5e1211612e4e0adf37d9fd866cadcf00fef6c2494637a3328d2253b7a555",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-unknown-linux-musl.tar.gz"
+        },
+        "linux-arm64-bionic": {
+          "sha256": "637d5e1211612e4e0adf37d9fd866cadcf00fef6c2494637a3328d2253b7a555",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-unknown-linux-musl.tar.gz"
+        },
+        "linux-arm64-musl": {
+          "sha256": "637d5e1211612e4e0adf37d9fd866cadcf00fef6c2494637a3328d2253b7a555",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-unknown-linux-musl.tar.gz"
+        },
+        "linux-x64": {
+          "sha256": "f7efdb6136d393e7aa10c6644c199c22484115dd0a5b0828a808db9f4137208c",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-x86_64-unknown-linux-musl.tar.gz"
+        },
+        "linux-x64-musl": {
+          "sha256": "f7efdb6136d393e7aa10c6644c199c22484115dd0a5b0828a808db9f4137208c",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-x86_64-unknown-linux-musl.tar.gz"
+        },
+        "win32-arm64": {
+          "sha256": "4527ce639ce37da817ef4a7e509b5c45687545fcbd3c24acae64cbb2f6220974",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-pc-windows-msvc.zip"
+        },
+        "win32-x64": {
+          "sha256": "9124565bb64269a9178be6aebb104c34833167a356b3f6f9049bab0ec69b696b",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-x86_64-pc-windows-msvc.zip"
+        }
+      },
+      "version": "0.1.0"
+    },
     "iron-proxy": {
       "artifacts": {
         "darwin-arm64": [

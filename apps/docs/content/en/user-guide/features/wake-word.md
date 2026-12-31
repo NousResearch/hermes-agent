@@ -357,7 +357,7 @@ PORCUPINE_ACCESS_KEY=your-key-here
 
 - A working microphone and the `sounddevice` + `numpy` audio stack (shared with
   voice mode).
-- An STT provider for transcribing the spoken command — local `faster-whisper`
+- An STT provider for transcribing the spoken command — the default local engine
   works out of the box; see [Voice Mode](./voice-mode.md) for the
   full provider list.
 - A TTS provider for speaking the reply (the default `edge-tts` works with no

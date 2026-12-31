@@ -18,6 +18,15 @@ def test_installed_lookup_prefers_current_pin_then_recorded_fallback(pm_env, tmp
     original = pm.installed_package("faketool")
     assert original is not None and original.binary.is_file()
 
+    # A valid primary must not depend on the contents of an unused writable store.
+    expected = pm.env_for("faketool")
+    fallback = tmp_path / "fallback"
+    fallback.mkdir()
+    (fallback / "facts.json").write_bytes(b"\xff")
+    with monkeypatch.context() as mp:
+        mp.setattr(paths, "writable_store_root", lambda: fallback)
+        assert pm.env_for("faketool") == expected
+
     lock = Lockfile(pm_env["lockfile_path"])
     lock.set_pin("faketool", "2.0", {"any": {
         "url": pm_env["base_url"] + "/faketool-2.0.tar.gz", "sha256": "b" * 64,

@@ -1,8 +1,24 @@
+import { NEW_CHAT_ROUTE, sessionRoute } from '@/app/routes'
 import type { SessionInfo } from '@/hermes'
+import { sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
 import { isActivePrimary, openGatewayForAgent, openGatewayForProfile } from '@/store/gateway'
 import { $showAllProfiles, ensureGatewayAgent, ensureGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection, setSessionOwnerHint } from '@/store/session'
-import type { SessionOwnerScope, SessionProfileRoute } from '@/store/session-request-router'
+import {
+  sessionOwnerMatchesRoute,
+  sessionOwnerRouteFromScope,
+  type SessionOwnerScope,
+  type SessionProfileRoute
+} from '@/store/session-request-router'
+import { dropSessionState, runtimeSessionOwner } from '@/store/session-states'
+
+import type { ClientSessionState } from '../../../types'
+
+import {
+  createPersistedDisplayTranscriptProvenance,
+  hasPersistedDisplayTranscriptProvenance,
+  type TranscriptProvenanceScope
+} from './transcript-provenance'
 
 /**
  * Connection that supplied the current session list, captured before resume's
@@ -118,15 +134,201 @@ export async function openResumeGateway(
 export function primaryResumeParams(
   storedSessionId: string,
   watchWindow: boolean,
-  authoritativeSnapshot: boolean | undefined,
   sessionProfile: string | undefined
 ): Record<string, unknown> {
   return {
     session_id: storedSessionId,
     cols: 96,
     source: 'desktop',
-    defer_history: authoritativeSnapshot ? false : !watchWindow,
-    ...(authoritativeSnapshot ? { omit_messages: false } : watchWindow ? { lazy: true } : { omit_messages: true }),
+    defer_history: !watchWindow,
+    ...(watchWindow ? { lazy: true } : { omit_messages: true }),
     ...(sessionProfile ? { profile: sessionProfile } : {})
   }
 }
+
+export function boundSessionOwnerRoute(
+  activeRuntimeId: null | string | undefined,
+  mappedRuntimeId: null | string | undefined,
+  statesByRuntimeId: ReadonlyMap<string, ClientSessionState>,
+  storedSessionId?: string
+): SessionProfileRoute | undefined {
+  for (const runtimeId of [activeRuntimeId, mappedRuntimeId]) {
+    if (!runtimeId) {
+      continue
+    }
+
+    const state = statesByRuntimeId.get(runtimeId)
+
+    if (storedSessionId && state?.storedSessionId && state.storedSessionId !== storedSessionId) {
+      continue
+    }
+
+    const route = sessionOwnerRouteFromScope(state?.owner ?? runtimeSessionOwner(runtimeId))
+
+    if (route) {
+      return route
+    }
+  }
+
+  return undefined
+}
+
+export function takeWarmSessionCache(
+  storedSessionId: string,
+  runtimeIdByStoredSessionId: Map<string, string>,
+  sessionStateByRuntimeId: Map<string, ClientSessionState>,
+  requestedOwner: SessionProfileRoute | undefined,
+  hasPaintedTranscript: boolean
+): { runtimeId: string; state: ClientSessionState } | null {
+  const runtimeId = runtimeIdByStoredSessionId.get(storedSessionId)
+  const state = runtimeId ? sessionStateByRuntimeId.get(runtimeId) : undefined
+
+  if (!runtimeId || !state) {
+    return null
+  }
+
+  if (state.storedSessionId !== storedSessionId) {
+    runtimeIdByStoredSessionId.delete(storedSessionId)
+    sessionStateByRuntimeId.delete(runtimeId)
+    dropSessionState(runtimeId)
+
+    return null
+  }
+
+  if (requestedOwner && !sessionOwnerMatchesRoute(state.owner ?? runtimeSessionOwner(runtimeId), requestedOwner)) {
+    return null
+  }
+
+  // A session.info heartbeat can create a metadata-only slice while detached.
+  // Check the cache before grafting pending rows makes it look populated.
+  if (hasPaintedTranscript && !state.messages.length) {
+    return null
+  }
+
+  return { runtimeId, state }
+}
+
+// session.info followed by message.delta can populate a replacement runtime
+// with just a live tail. Only the runtime that owned this view or a proven
+// history page may displace its painted transcript before session.resume.
+export function warmActivationProof(
+  hit: ReturnType<typeof takeWarmSessionCache>,
+  stored: SessionInfo | undefined,
+  storedSessionId: string,
+  scope: TranscriptProvenanceScope,
+  viewRuntimeId: null | string,
+  keepsPaintedTranscript: boolean,
+  paintedMessageCount: number
+) {
+  const expectedProvenance = stored
+    ? createPersistedDisplayTranscriptProvenance({
+        lineageRootId: stored._lineage_root_id ?? null,
+        scope,
+        storedSessionId
+      })
+    : null
+  const hasValidProvenance = Boolean(
+    hit && expectedProvenance && hasPersistedDisplayTranscriptProvenance(hit.state, expectedProvenance)
+  )
+  const canActivate = !keepsPaintedTranscript || !paintedMessageCount || hit?.runtimeId === viewRuntimeId || hasValidProvenance
+
+  return { canActivate, expectedProvenance, hasValidProvenance }
+}
+
+export function isSameSelectedSession(
+  selectedStoredId: null | string,
+  targetStoredId: string,
+  activeRuntimeId: null | string,
+  mappedRuntimeId: string | undefined,
+  statesByRuntimeId: ReadonlyMap<string, ClientSessionState>,
+  requestedOwner: SessionProfileRoute | undefined
+): boolean {
+  if (selectedStoredId !== targetStoredId) {
+    return false
+  }
+
+  if (!requestedOwner) {
+    return true
+  }
+
+  const runtimeId = activeRuntimeId ?? mappedRuntimeId
+
+  if (!runtimeId) {
+    return false
+  }
+
+  const bound = statesByRuntimeId.get(runtimeId)?.owner ?? runtimeSessionOwner(runtimeId)
+
+  return sessionOwnerMatchesRoute(bound, requestedOwner)
+}
+
+/** A resume may keep rows already painted for the same chat: a reconnect
+ *  re-resume, or a dial that could not prove the owner while that chat was on
+ *  screen. A genuine route change moved the selection first, so it clears. */
+/** True when the runtime bound for this resume belongs to a DIFFERENT owner
+ *  than the one requested: twin stored ids across machines/profiles must never
+ *  share a transcript. No bound runtime or no requested owner is unproven. */
+export function resumeOwnerConflict(
+  activeRuntimeId: null | string,
+  mappedRuntimeId: string | undefined,
+  statesByRuntimeId: ReadonlyMap<string, ClientSessionState>,
+  requestedOwner: SessionProfileRoute | undefined
+): boolean {
+  if (!requestedOwner) {
+    return false
+  }
+
+  const runtimeId = activeRuntimeId ?? mappedRuntimeId
+
+  if (!runtimeId) {
+    return false
+  }
+
+  const bound = statesByRuntimeId.get(runtimeId)?.owner ?? runtimeSessionOwner(runtimeId)
+
+  return Boolean(bound) && !sessionOwnerMatchesRoute(bound, requestedOwner)
+}
+
+export function keepsPaintedResume(
+  resumedSameSelectedSession: boolean,
+  selectedStoredSessionIdAtEntry: null | string,
+  storedSessionId: string,
+  paintedMessageCount: number,
+  activeRuntimeId: null | string,
+  mappedRuntimeId: string | undefined,
+  statesByRuntimeId: ReadonlyMap<string, ClientSessionState>,
+  requestedOwner: SessionProfileRoute | undefined
+): boolean {
+  if (resumeOwnerConflict(activeRuntimeId, mappedRuntimeId, statesByRuntimeId, requestedOwner)) {
+    return false
+  }
+
+  return (
+    resumedSameSelectedSession ||
+    (selectedStoredSessionIdAtEntry === storedSessionId && paintedMessageCount > 0)
+  )
+}
+
+export function closeSettingsRoute(
+  selectedStoredSessionId: null | string,
+  activeRuntimeId: null | string | undefined,
+  runtimeIdByStoredSessionId: ReadonlyMap<string, string>,
+  statesByRuntimeId: ReadonlyMap<string, ClientSessionState>,
+  rememberedOwner: (storedId: string) => SessionProfileRoute | undefined
+): string {
+  if (!selectedStoredSessionId) {
+    return NEW_CHAT_ROUTE
+  }
+
+  const owner =
+    boundSessionOwnerRoute(
+      activeRuntimeId,
+      runtimeIdByStoredSessionId.get(selectedStoredSessionId),
+      statesByRuntimeId,
+      selectedStoredSessionId
+    ) ?? rememberedOwner(selectedStoredSessionId)
+
+  return sessionRoute(selectedStoredSessionId, sessionRouteOwnerForWindow(owner))
+}
+
+export { sessionRouteOwnerForWindow } from '@/lib/browser-session-url'

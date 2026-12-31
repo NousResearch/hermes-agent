@@ -129,9 +129,26 @@ it('a Stop that landed before a late cap notice still retires the pause', () => 
   expect(screen.queryByTestId('room-continue')).toBeNull()
 })
 
+it('a newer message in the thread that landed before a late cap notice retires the pause', () => {
+  const source = { ...userMsg(1), event_id: D }
+  renderHistory([source, memberMsg(2), memberMsg(3), userMsg(4), bounded(5)], { maxContinues: 5, onContinue: vi.fn(), onStop: vi.fn() })
+  expect(screen.getByTestId('room-paused')).toBeTruthy()
+  expect(screen.queryByTestId('room-continue')).toBeNull()
+})
+
 it('an unrelated thread\'s user message does not retire the pause', () => {
   renderHistory([...pausedLog, userMsg(6, 'thread-2')], { maxContinues: 5, onContinue: vi.fn(), onStop: vi.fn() })
   expect(screen.getByTestId('room-continue')).toBeTruthy()
+})
+
+it('keeps a waiting discussion\'s Continue in reach when newer messages of other threads fill the page', () => {
+  const later = Array.from({ length: 40 }, (_, i) => userMsg(6 + i, 'thread-2'))
+  const onContinue = vi.fn()
+  renderHistory([...pausedLog, ...later], { maxContinues: 5, onContinue, onStop: vi.fn() })
+  fireEvent.click(screen.getByTestId('room-continue'))
+  expect(onContinue).toHaveBeenCalledWith(D)
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.getAllByTestId('room-continue')).toHaveLength(1)
 })
 
 it('reads every pause of a long log in one pass with the same answers per row', () => {

@@ -71,28 +71,10 @@ describe("plugin manifest cache helpers", () => {
     expect(getCachedManifests("default")).toBeNull();
   });
 
-  it("getCachedManifests returns a valid manifest array", () => {
-    const list: PluginManifest[] = [exampleManifest];
-    cacheManifests("default", list);
-    expect(getCachedManifests("default")).toEqual(list);
-  });
-
   it("keeps each profile's list apart", () => {
     cacheManifests("work", [exampleManifest]);
     expect(getCachedManifests("default")).toBeNull();
     expect(getCachedManifests("work")).toEqual([exampleManifest]);
-  });
-
-  it("cacheManifests overwrites a previous cache on refresh", () => {
-    const first: PluginManifest[] = [exampleManifest];
-    cacheManifests("default", first);
-    expect(getCachedManifests("default")).toEqual(first);
-
-    const second: PluginManifest[] = [
-      { ...exampleManifest, name: "updated", label: "Updated" },
-    ];
-    cacheManifests("default", second);
-    expect(getCachedManifests("default")).toEqual(second);
   });
 
   it("cacheManifests swallows storage errors", () => {

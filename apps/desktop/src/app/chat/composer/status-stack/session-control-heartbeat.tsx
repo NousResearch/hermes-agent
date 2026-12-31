@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
+import { gatewayFailureText } from '@/store/notifications'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -67,7 +68,7 @@ export const SessionControlHeartbeatSection = memo(function SessionControlHeartb
         return true
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        onFeedback(ctrl.actionFailed(msg), null)
+        onFeedback(gatewayFailureText(err) ?? ctrl.actionFailed(msg), null)
 
         return false
       }
@@ -87,7 +88,7 @@ export const SessionControlHeartbeatSection = memo(function SessionControlHeartb
       ? ` · ${isDue ? ctrl.dueWaitingForIdle : ctrl.heartbeatNext(formatCountdown(nextDueTimestamp, now))}`
       : ''
 
-  const iconClass = heartbeat.status === 'paused' ? 'text-red-500' : isDue ? 'text-amber-500' : 'text-emerald-500'
+  const iconClass = heartbeat.status === 'paused' ? 'text-ds-danger' : isDue ? 'text-ds-warning' : 'text-ds-success'
 
   const headerLabel = `${stateLabel} · ${intervalLabel}${nextRunLabel}`
 

@@ -17,6 +17,7 @@ import { DIRECTIVE_ACTIONS, type DirectiveAction } from '@/components/assistant-
 import { composerFloatingPill } from '@/components/chat/composer-dock'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
+import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { wantsNativeBrowser } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 
@@ -51,7 +52,7 @@ function anchorFor(chip: HTMLElement): Anchor | null {
     return null
   }
 
-  const rect = chip.getBoundingClientRect()
+  const rect = layoutRect(chip)
 
   return { action, chip, left: rect.left, top: rect.top, value }
 }
@@ -115,8 +116,10 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
     document.addEventListener('pointerout', onPointerOut)
     window.addEventListener('scroll', reanchor, true)
     window.addEventListener('resize', reanchor)
+    const unsubscribeZoom = onBrowserZoomSettled(reanchor)
 
     return () => {
+      unsubscribeZoom()
       document.removeEventListener('pointerover', onPointerOver)
       document.removeEventListener('pointerout', onPointerOut)
       window.removeEventListener('scroll', reanchor, true)
@@ -132,6 +135,7 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
   return createPortal(
     <div
       className="fixed z-(--z-over-modal) -translate-y-full pb-1"
+      data-modal-inert=""
       data-slot="composer-directive-action"
       data-value={anchor.value}
       onMouseEnter={cancelHide}

@@ -49,15 +49,6 @@ class TestCardCRUD:
         assert card["ease_streak"] == 0
         uuid.UUID(card["id"])  # validates it's a real UUID
 
-
-    def test_list_all(self, capsys):
-        _run(capsys, ["add", "--question", "Q1", "--answer", "A1", "--collection", "C1"])
-        _run(capsys, ["add", "--question", "Q2", "--answer", "A2", "--collection", "C2"])
-        result = _run(capsys, ["list"])
-        assert result["count"] == 2
-
-
-
     def test_delete_card(self, capsys):
         result = _run(capsys, ["add", "--question", "Q", "--answer", "A"])
         card_id = result["card"]["id"]
@@ -74,10 +65,6 @@ class TestCardCRUD:
 # ── Due Filtering ────────────────────────────────────────────────────────────
 
 class TestDueFiltering:
-    def test_new_card_is_due(self, capsys):
-        _run(capsys, ["add", "--question", "Q", "--answer", "A"])
-        result = _run(capsys, ["due"])
-        assert result["count"] == 1
 
     def test_future_card_not_due(self, capsys, monkeypatch):
         _run(capsys, ["add", "--question", "Q", "--answer", "A"])

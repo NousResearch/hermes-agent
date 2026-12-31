@@ -367,6 +367,16 @@ describe('session drafts', () => {
     clearSessionDraft(tipAfter)
   })
 
+  it('moves a draft of only typed line breaks, and drops the lone break of an emptied box', () => {
+    stashSessionDraft('from', '\n\n', [])
+
+    expect(migrateSessionDraft('from', 'to')).toBe(true)
+    expect(takeSessionDraft('to').text).toBe('\n\n')
+
+    stashSessionDraft('to', '\n', [])
+    expect(takeSessionDraft('to').text).toBe('')
+  })
+
   it('does not overwrite a destination draft or its attachments during migration', () => {
     const destinationAttachment = attachment({ id: 'file:destination' })
     stashSessionDraft(null, 'new chat draft', [attachment({ id: 'file:source' })])

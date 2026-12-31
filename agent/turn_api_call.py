@@ -18,6 +18,7 @@ from agent.error_classifier import FailoverReason
 from agent.interrupt_control import note_model_dispatch
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
+from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
@@ -268,8 +269,6 @@ def nous_rate_limit_guard(
 ) -> NousRateGuardVerdict:
     """Skip the call if another session recorded a Nous Portal rate limit: every attempt (incl.
     SDK retries) counts against RPH. Never lets the guard itself break the agent loop."""
-    from agent.conversation_loop import _arm_fallback_restart
-
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> NousRateGuardVerdict:
         return NousRateGuardVerdict(
             action=action, retry_count=retry_count, compression_attempts=compression_attempts, result=result,
@@ -303,11 +302,10 @@ def nous_rate_limit_guard(
                     _nous_msg = f"Your Nous account has hit its rate limit; it resets in {reset}."
                 agent._buffer_vprint(f"⏳ {_nous_msg} Trying fallback...")
                 agent._buffer_diagnostic_status(f"⏳ {_nous_msg}")
-                if agent._try_activate_fallback():
+                if (_switched := activate_fallback_transition(
+                        agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
                     logger.warning("%sNous rate limit recorded (resets in %s) — switched to fallback", agent.log_prefix, reset)
-                    _arm_fallback_restart(agent, _retry)
-                    retry_count = 0
-                    compression_attempts = 0
+                    retry_count, compression_attempts = _switched.restart_counters
                     return _verdict("break")
                 # No fallback — surface the buffered rate-limit context that led here.
                 from agent.interrupt_control import take_back_undispatched_steers

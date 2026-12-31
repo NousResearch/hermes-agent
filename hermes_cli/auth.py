@@ -34,7 +34,7 @@ from agent.auxiliary_unavailable import no_provider_message_for_profile
 from hermes_cli._subprocess_compat import pid_exists_stdlib
 from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
-from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, same_dir, store_lock_path
+from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
@@ -93,8 +93,8 @@ from hermes_cli.auth_openrouter import _openrouter_pkce_login, get_openrouter_au
 from hermes_cli.guest_handoff import note_store_write
 from hermes_cli.auth_qwen import (
     _qwen_access_token_is_expiring, _qwen_base_url, _qwen_cli_auth_path, _read_qwen_cli_tokens,
-    _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status,
-    resolve_qwen_runtime_credentials)
+    _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status, resolve_qwen_runtime_credentials)
+from hermes_cli.login_inheritance import inherits_default_logins, login_setting_held, root_auth_file_path
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, jwt_expiring, AUTH_STORE_VERSION, CLI_LOGIN_REFUSAL_CODES, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,
@@ -495,15 +495,11 @@ def _auth_file_path() -> Path:
 
 
 def _global_auth_file_path() -> Optional[Path]:
-    """Global-root auth.json in profile mode; None when profile and global root are the same dir.
+    """Global-root auth.json in profile mode; None at the root itself or with ``auth.inherit_default_logins: false``.
 
     Read-only fallback path, so no pytest seat belt here (it lives on ``_auth_file_path()``)."""
-    try:
-        from hermes_constants import get_default_hermes_root
-        global_root = get_default_hermes_root()
-    except Exception:
-        return None
-    return None if same_dir(get_hermes_home(), global_root) else global_root / "auth.json"
+    root = root_auth_file_path()
+    return root if root is not None and inherits_default_logins() else None
 
 
 def _load_global_auth_store() -> dict[str, Any]:
@@ -705,7 +701,7 @@ def _auth_store_lock(
     ``_nous_shared_store_lock`` SECOND (inner), else deadlock against a concurrent shared import."""
     auth_path = target_path if target_path is not None else _auth_file_path()
     lock_path = store_lock_path(auth_path)
-    with _file_lock(
+    with login_setting_held(), _file_lock(
         lock_path, _auth_lock_holder_for(auth_path), timeout_seconds,
         f"Timed out waiting for auth store lock ({lock_path})"):
         yield
@@ -1495,7 +1491,7 @@ def _openrouter_auto_detected(scoped_key_env: Callable[[str], str]) -> bool:
         return False
 
 
-def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False) -> Optional[str]:
+def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False, login_status: Optional[Callable] = None) -> Optional[str]:
     """auth.json ``active_provider`` when it is a registry provider that reports logged in."""
     try:
         _maybe = _load_auth_store().get("active_provider")
@@ -1503,7 +1499,7 @@ def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False) -> Optiona
             from hermes_cli.anon_auth import free_inference_active, has_guest
             if has_guest() and (skip_free_tier or not free_inference_active()):
                 return None  # this guest carries no inference here (or is being discounted): not a login
-        if _maybe and _maybe in PROVIDER_REGISTRY and ((st := get_auth_status(_maybe)).get("logged_in") or st.get("needs_refresh")):
+        if _maybe and _maybe in PROVIDER_REGISTRY and ((st := (login_status or get_auth_status)(_maybe)).get("logged_in") or st.get("needs_refresh")):
             return _maybe
     except Exception as e:
         logger.debug("Could not pre-read active auth provider: %s", e)
@@ -1596,7 +1592,7 @@ def resolve_provider(
     *,
     explicit_api_key: Optional[str] = None,
     explicit_base_url: Optional[str] = None,
-    skip_free_tier: bool = False) -> str:
+    skip_free_tier: bool = False, login_status: Optional[Callable] = None) -> str:
     """Determine which inference provider to use.
 
     "auto" priority (explicit intent beats a stale OAuth login): 1. CLI api_key/base_url ->
@@ -1607,7 +1603,7 @@ def resolve_provider(
 
     ``skip_free_tier`` hides rungs 6-for-a-free-tier-identity and 7: the boot bootstrap asks
     "what would carry inference if the free tier did not exist?" to decide whether a fresh identity
-    may become ``active_provider``.
+    may become ``active_provider``. ``login_status`` replaces ``get_auth_status``, which may renew a login.
 
     1. 3. 4. 5. Provider-specific API keys (GLM, Kimi, MiniMax, ...) -> that provider 7. 8. Error (no
     provider configured) See #29285.
@@ -1638,7 +1634,7 @@ def resolve_provider(
 
     # Determined up front so the env-key tier can warn when an exported key preempts it; the actual
     # OAuth fallback still happens after the env-key tier.
-    _oauth_active = _logged_in_oauth_active_provider(skip_free_tier=skip_free_tier)
+    _oauth_active = _logged_in_oauth_active_provider(skip_free_tier=skip_free_tier, login_status=login_status)
     env_pid = _env_key_auto_detected(_scoped_key_env, _oauth_active)
     if env_pid:
         return env_pid

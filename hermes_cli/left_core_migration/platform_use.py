@@ -9,7 +9,7 @@ from typing import Callable
 
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.left_core_migration.homes import (
-    _block_on, _home_env, _layered_config, _merged_platform_block, _platform_config, _plugins_listed, _read_config,
+    _block_on, _home_env, _merged_platform_block, _platform_config, _plugins_listed, _read_config,
     _toolset_listed, platform_configured_on, plugin_present,
 )
 from hermes_cli.profile_env import load_env_file
@@ -213,17 +213,6 @@ def _core_platforms_except(platform: str, *others: str) -> tuple[str, ...]:
     return tuple(sorted({*PLATFORMS, *bundled, *_GATEWAY_ONLY_PLATFORMS, "acp", *others} - {platform}))
 
 
-def _qqbot_notice(home: Path, *, process_env: bool = False) -> str:
-    """An official plugin like the other official rows: no placement sentence, only what changed for *home*.
-    A bare ``qqbot`` in plugins.disabled (core's adapter ignored it) is said by the kept-off sentence."""
-    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
-    # The bundled adapter was exempt from host isolation; a catalog platform adapter cannot run in the host.
-    if isolation_mode(_layered_config(home)) == ISOLATION_HOST:  # an administrator's pin counts
-        return ("This profile sets plugins.isolation: host, where platform adapters cannot load: QQ Bot "
-                "stays off until the profile loads plugins in-process.")
-    return ""
-
-
 # Feishu: core ran the adapter on FEISHU_APP_ID + FEISHU_APP_SECRET in env (its EnvCred row), or on a
 # ``platforms.feishu`` block whose extra carried ``app_id`` (its ``is_connected``). The feishu_doc /
 # feishu_drive tools are use wherever they were selected outside Feishu's own row.
@@ -235,17 +224,6 @@ feishu_in_use = platform_in_use(
     "feishu", plugin_keys=("platforms/feishu", "feishu-platform"),
     cred_sets=((("", "FEISHU_APP_ID"), ("", "FEISHU_APP_SECRET")), (("app_id",),)),
     toolsets=("feishu_doc", "feishu_drive", "hermes-feishu"))
-
-
-def _feishu_notice(home: Path, *, process_env: bool = False) -> str:
-    """An official plugin like the other official rows: no placement sentence, only what changed for *home*.
-    A bare ``feishu`` in plugins.disabled (core's adapter ignored it) is said by the kept-off sentence."""
-    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
-    # The bundled adapter was exempt from host isolation; a catalog platform adapter cannot run in the host.
-    if isolation_mode(_layered_config(home)) == ISOLATION_HOST:  # an administrator's pin counts
-        return ("This profile sets plugins.isolation: host, where platform adapters cannot load: Feishu "
-                "stays off until the profile loads plugins in-process.")
-    return ""
 
 
 def _feishu_override_notice(home: Path, *, process_env: bool = False) -> str:

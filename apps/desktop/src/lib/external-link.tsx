@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { hostHas } from '@/lib/host-capabilities'
 import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
+import type { AddressSource } from '@/lib/preview-reach'
 import { noteUserOpen } from '@/lib/preview-touch'
 import { $alwaysExternalLinks } from '@/store/external-links'
 
@@ -189,7 +190,11 @@ export function fetchLinkTitle(url: string): Promise<string> {
   return promise
 }
 
+/** Bulk browsing can reuse known titles without contacting every site in the result set. */
+export const CachedLinkTitlesOnly = createContext(false)
+
 export function useLinkTitle(url?: null | string): string {
+  const cacheOnly = useContext(CachedLinkTitlesOnly)
   const normalizedUrl = useMemo(() => (url ? normalizeExternalUrl(url) : ''), [url])
   const key = useMemo(() => (normalizedUrl ? titleCacheKey(normalizedUrl) : ''), [normalizedUrl])
   const [title, setTitle] = useState(() => (key ? (titleCache.get(key) ?? '') : ''))
@@ -197,15 +202,20 @@ export function useLinkTitle(url?: null | string): string {
   useEffect(() => {
     setTitle(key ? (titleCache.get(key) ?? '') : '')
 
-    if (!key || !isTitleFetchable(normalizedUrl)) {
+    if (!key) {
       return
     }
 
+    // Cache-only skips the fetch, not the subscription: a lookup started before
+    // this subtree went cache-only still lands here, so the list updates with it.
     const subs = titleSubs.get(key) ?? new Set<(value: string) => void>()
 
     subs.add(setTitle)
     titleSubs.set(key, subs)
-    void fetchLinkTitle(normalizedUrl)
+
+    if (!cacheOnly && isTitleFetchable(normalizedUrl)) {
+      void fetchLinkTitle(normalizedUrl)
+    }
 
     return () => {
       subs.delete(setTitle)
@@ -214,7 +224,7 @@ export function useLinkTitle(url?: null | string): string {
         titleSubs.delete(key)
       }
     }
-  }, [key, normalizedUrl])
+  }, [cacheOnly, key, normalizedUrl])
 
   return title
 }
@@ -270,7 +280,7 @@ export function hudForcesNativeLinks(search = typeof window === 'undefined' ? ''
  */
 export function openLink(
   href: string,
-  options: { native?: boolean; newTab?: boolean; pane?: LinkPane | null } = {}
+  options: { from?: AddressSource; native?: boolean; newTab?: boolean; pane?: LinkPane | null } = {}
 ): void {
   const target = normalizeExternalUrl(href)
 
@@ -295,7 +305,11 @@ export function openLink(
   // pulls the layout/session graph behind it. A static edge would make one
   // link helper drag that whole tree into anything that renders a link. The
   // tab lands a microtask later, which is invisible.
-  void Promise.all([import('@/store/preview'), import('@/app/routes')]).then(([{ openPreview, openUrlInNewBrowserTab }, { appViewForPath }]) => {
+  void Promise.all([
+    import('@/store/preview'),
+    import('@/app/routes'),
+    import('@/lib/preview-reach')
+  ]).then(([{ openPreview, openUrlInNewBrowserTab }, { appViewForPath }, { targetFrom }]) => {
     // The in-app browser is the chat's side pane. From any other page
     // (Plugins, Connections, Settings) it would load out of sight, so the
     // click looked dead: hand those links to the OS browser instead.
@@ -310,13 +324,20 @@ export function openLink(
 
     noteUserOpen(target)
 
+    const picked = targetFrom({ kind: 'url', label: hostPathLabel(target), source: target, url: target }, options.from)
+
     if (options.newTab) {
-      openUrlInNewBrowserTab(target, hostPathLabel(target))
+      openUrlInNewBrowserTab(picked.url, picked.label, picked)
     } else {
-      openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
+      openPreview(picked)
     }
   })
 }
+
+/** The chat a link belongs to when that is not the one in front (a pinned note's), marked on the
+ *  note as `data-link-chat`. */
+export const linkSource = (element: Element | null): string | undefined =>
+  element?.closest<HTMLElement>('[data-link-chat]')?.dataset.linkChat
 
 /** What a link is rendered in: a chat (whose side pane is the in-app browser) or a page. */
 export type LinkPane = 'chat' | 'page'
@@ -394,7 +415,12 @@ export function ExternalLink({
         }
 
         event.preventDefault()
-        openLink(target, { native: native || wantsNativeBrowser(event.nativeEvent), newTab: event.shiftKey, pane })
+        openLink(target, {
+          from: linkSource(event.currentTarget),
+          native: native || wantsNativeBrowser(event.nativeEvent),
+          newTab: event.shiftKey,
+          pane
+        })
       }}
       rel="noopener noreferrer"
       target="_blank"

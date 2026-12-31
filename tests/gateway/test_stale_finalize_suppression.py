@@ -572,6 +572,32 @@ async def test_failed_final_edit_after_split_records_visible_payload():
     assert consumer.delivered_final_matches(full) is True
 
 
+@pytest.mark.parametrize("split", [True, False], ids=["split", "one-message"])
+def test_reply_continued_after_a_cut_is_not_sent_again(split):
+    """The join puts a newline at the cut the stream never showed; missing words still resend."""
+    _adapter, consumer = _split_consumer()
+    consumer._turn_split_delivery = split
+    consumer._stream_ledger = "The build pas" + "sed and it ships."
+    consumer._mark_final_delivered(record="it ships." if split else "The build passed and it ships.")
+    assert consumer.delivered_final_matches("The build pas\nsed and it ships.") is True
+    assert consumer.delivered_final_matches("The build passed and it ships today.") is False
+
+
+@pytest.mark.parametrize(("shown", "final"), [
+    ("Meet me now here.", "Meet me nowhere."),
+    ("x = returnvalue", "x = return value"),
+    ("```py\nif ok:\n    run()\nlog()\n```", "```py\nif ok:\n    run()\n    log()\n```"),
+], ids=["word-joined", "word-split", "indentation"])
+def test_a_whitespace_correction_to_a_split_reply_is_still_sent(shown, final):
+    """Only the cut's newline is forgiven; a final that changes other whitespace is a correction to send."""
+    _adapter, consumer = _split_consumer()
+    consumer._turn_split_delivery = True
+    consumer._stream_ledger = shown
+    consumer._mark_final_delivered(record=shown[-4:])
+    assert consumer.delivered_final_matches(shown) is True
+    assert consumer.delivered_final_matches(final) is False
+
+
 @pytest.mark.asyncio
 async def test_empty_fallback_final_after_split_records_only_what_survives():
     """A recovery that DELETES the sealed heads must not claim them as delivered.

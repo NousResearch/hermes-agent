@@ -15,6 +15,7 @@ from agent.credential_pool_errors import (
 )
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from hermes_cli.auth import _decode_jwt_claims
+from hermes_cli.nous_auth.stored_url import usable_inference_url
 from utils.text import sanitize_display_text
 
 # --- Status and type constants ---
@@ -251,7 +252,9 @@ class PooledCredential:
     @property
     def runtime_base_url(self) -> Optional[str]:
         if self.provider == "nous":
-            return self.inference_base_url or self.base_url
+            guest = {"auth_method": getattr(self, "auth_method", None)}
+            return (usable_inference_url({**guest, "inference_base_url": self.inference_base_url})
+                    or usable_inference_url({**guest, "inference_base_url": self.base_url}) or None)
         if self.provider in ("openai-codex", "openrouter", "xai-oauth"):
             # Rows keep the canonical URL; the profile's route override (HERMES_CODEX_BASE_URL, a regional
             # OpenRouter model.base_url) wins for every reader: first pick AND a 401/429 rotation (_swap_credential).

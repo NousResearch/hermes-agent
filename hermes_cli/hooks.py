@@ -118,6 +118,7 @@ def _cmd_list(_args) -> None:
     cfg = load_config()
     specs = shell_hooks.iter_configured_hooks(cfg)
     outbound = outbound_webhooks.iter_configured_targets(cfg)
+    _print_config_problems(cfg)
 
     if not specs and not outbound:
         print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
@@ -156,6 +157,19 @@ def _cmd_list(_args) -> None:
             print(f"      url:     {_shown(target.url)}")
             print(f"      events:  {', '.join(target.events)}{_matcher_part(target)} (timeout={target.timeout}s, {signed})")
         print()
+
+
+def _print_config_problems(cfg) -> int:
+    """Name the ``hooks:`` entries the parser dropped or changed; returns how many."""
+    from agent.shell_hooks import hook_config_problems
+
+    problems = hook_config_problems(cfg.get("hooks"))
+    if problems:
+        print("Problems in the hooks: section of config.yaml:\n")
+        for problem in problems:
+            print(f"  ✗ {_shown(problem)}")
+        print()
+    return len(problems)
 
 
 def _matcher_part(obj) -> str:
@@ -325,6 +339,8 @@ def _print_run_result(result: dict[str, Any]) -> None:
             text = (result.get(stream) or "").strip()
             if text:
                 print(f"      {stream}: {_truncate(_shown(text), 400)}")
+        if result.get("failure"):
+            print(f"      ✗ the hook {result['failure']}")
     # run_once always sets ``parsed`` (agent/shell_hooks/runner.py::_evaluate_result), so it is available even
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
@@ -366,12 +382,13 @@ def _cmd_doctor(_args) -> None:
     from hermes_cli.config import load_config
     from agent import shell_hooks
 
-    specs = shell_hooks.iter_configured_hooks(load_config())
-    if not specs:
+    cfg = load_config()
+    problems = _print_config_problems(cfg)
+    specs = shell_hooks.iter_configured_hooks(cfg)
+    if not specs and not problems:
         print("No shell hooks configured — nothing to check.")
         return
     print(f"Checking {len(specs)} configured shell hook(s)...\n")
-    problems = 0
     for spec in specs:
         print(f"  [{spec.event}] {_shown(spec.command)}")
         problems += _doctor_one(spec, shell_hooks)
@@ -418,7 +435,8 @@ def _doctor_one(spec, shell_hooks) -> int:
         print(f"      ℹ skipped smoke test: async_rewake hook (runs in the background, up to {spec.timeout}s). "
               f"Fire it with `hermes hooks test {spec.event}` to see the wake it would deliver.")
     elif shell_hooks.script_is_executable(spec.command):
-        result = shell_hooks.run_once(spec, _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}}))
+        payload = _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}})
+        result = shell_hooks.run_once(spec, payload)
         if result.get("timed_out"):
             problems += 1
             print(f"      ✗ timed out after {result['elapsed_seconds']}s "
@@ -430,7 +448,15 @@ def _doctor_one(spec, shell_hooks) -> int:
             rc = result.get("returncode")
             elapsed = result.get("elapsed_seconds", 0)
             stdout = (result.get("stdout") or "").strip()
-            if not stdout:
+            stderr = _shown((result.get("stderr") or "").strip()).splitlines()
+            if result.get("failure"):
+                problems += 1
+                print(f"      ✗ the hook {result['failure']} on synthetic payload ({elapsed}s)"
+                      + (f": {_truncate(stderr[-1], 200)}" if stderr else ""))
+            elif rc and not stdout and "tool_name" in payload and not spec.matches_tool(payload["tool_name"]):
+                print(f"      ℹ exit={rc} on a {payload['tool_name']} call, which its matcher leaves out. Try a real one: "
+                      f"`hermes hooks test {spec.event} --for-tool <tool> --payload-file <file>`")
+            elif not stdout:
                 print(f"      ✓ ran clean with empty stdout "
                       f"(exit={rc}, {elapsed}s) — hook is observer-only")
             else:

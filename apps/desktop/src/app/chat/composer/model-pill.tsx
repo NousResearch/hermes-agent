@@ -308,6 +308,7 @@ function ModelPillLabel({
           {pillLabel ??
             formatModelPillLabel(shownModel, {
               fastMode,
+              listed: model.listedModels,
               requireCapabilities: !runtimeId,
               serviceTier,
               supportsFast: model.supportsFast,

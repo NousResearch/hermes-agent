@@ -47,6 +47,24 @@ afterEach(() => {
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
 })
 
+it('gives a page key to the page: what was typed stays, an address nobody touched follows the page', () => {
+  const onPageKey = vi.fn((key: KeyboardEvent) => key.key === 'F5')
+  const { rerender } = render(<PreviewBrowserBar {...props} onPageKey={onPageKey} />)
+
+  fireEvent.focus(field())
+  expect(fireEvent.keyDown(field(), { key: 'F5' })).toBe(false)
+  rerender(<PreviewBrowserBar {...props} onPageKey={onPageKey} url="https://example.com/before" />)
+  expect(field().value).toBe('https://example.com/before')
+
+  type('half typed')
+  fireEvent.keyDown(field(), { key: 'F5' })
+  expect(field().value).toBe('half typed')
+  expect(fireEvent.keyDown(field(), { key: 'x' })).toBe(true)
+
+  fireEvent.blur(field())
+  expect(field().value).toBe('https://example.com/before')
+})
+
 describe('address field suggestions', () => {
   it('opens what was typed on Enter, and a visited page only once it was chosen', () => {
     render(<PreviewBrowserBar {...props} />)
@@ -125,7 +143,7 @@ describe('stopping a load', () => {
     type('nas.local:8080/notes')
     fireEvent.keyDown(field(), { key: 'Enter' })
     view.rerender(<PreviewBrowserBar {...props} loading />)
-    view.rerender(<PreviewBrowserBar {...props} failed />)
+    view.rerender(<PreviewBrowserBar {...props} loadFailed />)
 
     expect(field().value).toBe('http://nas.local:8080/notes')
   })

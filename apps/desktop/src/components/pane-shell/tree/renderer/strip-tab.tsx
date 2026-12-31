@@ -10,6 +10,7 @@ import { type FocusEvent, type KeyboardEvent, memo, type PointerEvent, type Reac
 
 import { PaneTab, PaneTabLabel } from '@/components/ui/pane-tab'
 import type { Contribution } from '@/contrib/types'
+import { proseLanguage } from '@/lib/prose-language'
 import { sameNode, samePropsBy } from '@/lib/same-props'
 
 import { TabKeyHint } from '../tab-key-hints'
@@ -81,6 +82,7 @@ export const StripTab = memo(
         data-pane-tab-id={paneId}
         data-pinned-tab={pinned || undefined}
         data-tree-tab={paneId}
+        lang={proseLanguage(title)}
         onActivate={() => handlers.onActivate(paneId)}
         onBlur={event => handlers.onBlur(paneId, event)}
         onClose={closeable ? () => handlers.onClose(paneId) : undefined}

@@ -917,7 +917,7 @@ class PhotonAdapter(BasePlatformAdapter):
                 f"Photon upstream stream degraded (state={stream.get('state') or 'unknown'}, "
                 f"degradedForMs={stream.get('degradedForMs')}): {stream.get('lastIssue') or 'unknown stream issue'}")
             logger.error("[photon] %s", message)
-            self._set_fatal_error("UPSTREAM_STREAM_DEGRADED", message, retryable=True)
+            self._set_fatal_error("UPSTREAM_STREAM_DEGRADED", message, retryable=True, notify=False)
             self._dispatch_fatal_notification()
             break
 
@@ -1311,7 +1311,8 @@ class PhotonAdapter(BasePlatformAdapter):
             exit_code = proc.poll()
             logger.error("[photon] sidecar exited unexpectedly (code %s) — triggering reconnect", exit_code)
             self._set_fatal_error(
-                "SIDECAR_CRASHED", f"Photon sidecar exited unexpectedly (code {exit_code})", retryable=True)
+                "SIDECAR_CRASHED", f"Photon sidecar exited unexpectedly (code {exit_code})", retryable=True,
+                notify=False)
             self._dispatch_fatal_notification()
 
     async def _stop_sidecar(self) -> None:

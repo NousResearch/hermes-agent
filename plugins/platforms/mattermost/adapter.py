@@ -533,7 +533,7 @@ class MattermostAdapter(BasePlatformAdapter):
                         "mattermost_auth_error",
                         f"Mattermost WebSocket authentication rejected (HTTP {exc.status}). The bot token is "
                         "invalid, revoked, or lacks permission — check MATTERMOST_TOKEN and the bot account in "
-                        "the System Console.", retryable=False)
+                        "the System Console.", retryable=False, notify=False)
                     await self._notify_fatal_error()
                     return
                 logger.warning("Mattermost WS error: %s — reconnecting in %.0fs", exc, delay)

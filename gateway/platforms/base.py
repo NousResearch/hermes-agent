@@ -1961,11 +1961,54 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             self._write_runtime_status_safe(
                 "disconnected", platform_state="disconnected", error_code=None, error_message=None)
 
-    def _set_fatal_error(self, code: str, message: str, *, retryable: bool) -> None:
+    def _set_fatal_error(self, code: str, message: str, *, retryable: bool, notify: bool = True) -> None:
         self._running = False
         self._fatal_error_code, self._fatal_error_message = code, message
         self._fatal_error_retryable = retryable
         self._write_runtime_status_safe("fatal", platform_state="fatal", error_code=code, error_message=message)
+        if notify:
+            self._schedule_fatal_notify()
+
+    def _schedule_fatal_notify(self) -> None:
+        """Schedule ``_notify_fatal_error`` if a handler is registered.
+
+        Adapters call ``_set_fatal_error`` but could forget to notify the
+        gateway.  Auto-notifying here makes the two-step API impossible to
+        misuse.  Adapters that already call ``_notify_fatal_error`` explicitly
+        should pass ``notify=False`` to avoid double-notification.
+        """
+        if getattr(self, "_fatal_error_handler", None) is None:
+            return
+        coro = self._notify_fatal_error()
+        try:
+            task = asyncio.get_running_loop().create_task(coro)
+        except (RuntimeError, TypeError):
+            # No running loop (or create_task stubbed): close the coroutine and
+            # leave notification to the caller, as before.
+            if asyncio.iscoroutine(coro):
+                coro.close()
+            return
+        tasks = _lazy_attr(self, "_background_tasks", set)
+        try:
+            tasks.add(task)
+        except TypeError:
+            pass  # create_task stubbed with an unhashable sentinel (tests)
+        else:
+            if hasattr(task, "add_done_callback"):
+                task.add_done_callback(tasks.discard)
+                expected = getattr(self, "_expected_cancelled_tasks", None)
+                if isinstance(expected, set):
+                    task.add_done_callback(expected.discard)
+
+                def _consume_failure(done: Any) -> None:
+                    if done.cancelled():
+                        return
+                    exc = done.exception()
+                    if exc is not None:
+                        logger.error("[%s] Fatal-error notification task failed: %s",
+                                     getattr(self, "name", type(self).__name__), exc, exc_info=exc)
+
+                task.add_done_callback(_consume_failure)
 
     def _write_runtime_status_safe(self, context: str, **kwargs) -> None:
         """Publish runtime status; log preparation failures without disrupting the adapter."""

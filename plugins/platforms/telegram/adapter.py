@@ -649,9 +649,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._drop_delayed_deliveries = True
         super()._mark_disconnected()
 
-    def _set_fatal_error(self, code: str, message: str, *, retryable: bool) -> None:
+    def _set_fatal_error(self, code: str, message: str, *, retryable: bool, notify: bool = True) -> None:
         self._drop_delayed_deliveries = True
-        super()._set_fatal_error(code, message, retryable=retryable)
+        super()._set_fatal_error(code, message, retryable=retryable, notify=notify)
         # Permanent fatal: no reconnect will drain, so discard the hold queue (later holds are refused).
         # Discard the hold queue now and refuse further holds (teardown salvage / late enqueue must not
         # re-populate a queue that can never drain — review #83878).
@@ -1872,7 +1872,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _go_fatal_network(self, message: str, log_message: str, *log_args) -> None:
         """Retryable ``telegram_network_error`` fatal + runner handoff (supervisor rebuilds the adapter)."""
         logger.error(log_message, *log_args)
-        self._set_fatal_error("telegram_network_error", message, retryable=True)
+        self._set_fatal_error("telegram_network_error", message, retryable=True, notify=False)
         await self._handoff_polling_fatal_error()
 
     async def _stop_updater_or_go_fatal(self, app, what: str, *, skip_read_receipt_cleanup: bool = False) -> bool:
@@ -2033,7 +2033,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                         self._set_fatal_error(
                             "telegram_network_error",
                             f"Telegram reconnect task wedged for {stuck_for:.0f}s; forcing gateway reconnect.",
-                            retryable=True)
+                            retryable=True, notify=False)
                         await self._handoff_polling_fatal_error()
                         return
                 else:
@@ -2288,7 +2288,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # Snapshot whether WE transition to fatal: a concurrent retry task suspended past the entry
         # guard reaches this branch too. Only the first transition notifies.
         _already_fatal = self.has_fatal_error and self.fatal_error_code == "telegram_polling_conflict"
-        self._set_fatal_error("telegram_polling_conflict", message, retryable=True)
+        self._set_fatal_error("telegram_polling_conflict", message, retryable=True, notify=False)
         try:
             if self._app and self._app.updater:
                 await _await_with_thread_deadline(self._app.updater.stop(), timeout=_UPDATER_STOP_TIMEOUT)

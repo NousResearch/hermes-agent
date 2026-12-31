@@ -717,7 +717,7 @@ class EmailAdapter(BasePlatformAdapter):
             # The handler runs in a detached task (gateway/run.py), so awaiting it from our own poll task is
             # safe even though teardown cancels this task. See #80016.
             self._last_fetch_failed = False
-            self._set_fatal_error("email_imap_fetch_failed", self._last_fetch_error or "IMAP fetch failed", retryable=True)
+            self._set_fatal_error("email_imap_fetch_failed", self._last_fetch_error or "IMAP fetch failed", retryable=True, notify=False)
             await self._notify_fatal_error()
 
     def _mark_uid_consumed(self, imap: imaplib.IMAP4, uid: Any) -> None:

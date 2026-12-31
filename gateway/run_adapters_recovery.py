@@ -221,7 +221,9 @@ class GatewaySecondaryReconnectMixin:
                    f"leftover gateway) kept polling it through {len(_TOKEN_CONTENTION_RECONNECT_DELAYS)} reconnects. "
                    "Stop that poller, then run 'hermes gateway restart'.")
         logger.error("%s: %s", status_key, message)
-        adapter._set_fatal_error("token_in_use_elsewhere", message, retryable=False)
+        # Called from inside the fatal-error handler path itself: suppress the
+        # auto-notify so the same fatal episode is not handled a second time.
+        adapter._set_fatal_error("token_in_use_elsewhere", message, retryable=False, notify=False)
         self._update_platform_runtime_status(status_key, platform_state="fatal", error_code="token_in_use_elsewhere",
                                              error_message=message, needs_attention=True)
         return 0.0

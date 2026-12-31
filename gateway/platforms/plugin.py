@@ -167,7 +167,7 @@ class PluginAdapter(BasePlatformAdapter):
             if self._connection is not connection:
                 return
             self._connection = None
-            self._set_fatal_error("listener_failed", reason, retryable=retryable)
+            self._set_fatal_error("listener_failed", reason, retryable=retryable, notify=False)
             await self._notify_fatal_error()
 
         async def report_status(status: Literal["connected", "retrying"], reason: str | None = None) -> None:

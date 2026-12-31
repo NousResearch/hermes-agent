@@ -880,7 +880,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         shown = describe_proxy_error(exc, _proxy("DISCORD_PROXY")) if exc else None  # raw text may echo a proxy secret
         message = f"Discord gateway task exited: {shown or exc}" if exc else "Discord gateway task exited without an exception"
         logger.error("[%s] %s", self.name, message, exc_info=exc if exc and not shown else False)
-        self._set_fatal_error("discord_gateway_task_exited", message, retryable=True)
+        self._set_fatal_error("discord_gateway_task_exited", message, retryable=True, notify=False)
 
         async def _notify() -> None:
             try:
@@ -1493,7 +1493,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             )
             self._set_fatal_error(
                 "discord_websocket_health_stale",
-                f"Discord Gateway WebSocket health check failed: {reason}", retryable=True,
+                f"Discord Gateway WebSocket health check failed: {reason}", retryable=True, notify=False,
             )
             self._liveness_notification_task = asyncio.create_task(
                 self._notify_liveness_fatal_error(client)

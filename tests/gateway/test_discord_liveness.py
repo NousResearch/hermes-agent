@@ -324,6 +324,7 @@ async def test_liveness_close_timeout_aborts_aiohttp_transport_before_fatal_noti
         "discord_websocket_health_stale",
         "Discord Gateway WebSocket health check failed: socket_closed",
         retryable=True,
+        notify=False,
     )
     notify_task = asyncio.create_task(adapter._notify_liveness_fatal_error(client))
 

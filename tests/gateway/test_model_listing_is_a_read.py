@@ -127,6 +127,23 @@ async def test_a_saved_pick_without_any_login_shows_the_default(start):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("provider, row, shown", [
+    ("openai-codex", {"auth_type": "oauth", "refresh_token": "standin", "last_status": "dead"}, "alpha-model"),
+    ("anthropic", {"auth_type": "oauth", "refresh_token": "standin", "last_status": "dead"}, "alpha-model"),
+    ("openai-codex", {"auth_type": "oauth", "refresh_token": "standin", "last_status": None}, "picked-model"),
+    ("minimax-oauth", {"auth_type": "api_key", "last_status": None}, "picked-model"),
+    ("qwen-oauth", {"auth_type": "api_key", "last_status": None}, "picked-model"),
+])
+async def test_a_refused_login_is_none_and_a_pasted_key_is_one(start, provider, row, shown):
+    runner, event = start(ALPHA), _model("888")
+    key = runner.session_store.get_or_create_session(event.source).session_key
+    runner.session_store.set_model_override(key, {"model": "picked-model", "provider": provider})
+    start.auth_file.write_text(json.dumps({"version": 1, "credential_pool": {provider: [
+        {"id": "r1", "label": "x", "source": "manual", "priority": 0, "access_token": _expired_token(), **row}]}}), encoding="utf-8")
+    assert shown in (await runner._handle_model_command(event)).splitlines()[0]
+
+
+@pytest.mark.asyncio
 async def test_the_nous_row_renews_no_login_to_learn_its_tier(start, monkeypatch):
     from hermes_cli import model_switch_providers
     renewed = []

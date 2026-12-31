@@ -87,6 +87,7 @@ class _ModelSwitchContext:
     route_provider: Optional[str] = None
     current_base_url: str = ""
     current_api_key: str = ""
+    under_pick: tuple[str, str, str] = ("", "", "")  # (provider, model, base_url) without the chat's own pick
     user_provs: Any = None
     custom_provs: Any = None
     excluded_provs: list = dataclasses.field(default_factory=list)
@@ -123,8 +124,34 @@ class _ModelSwitchContext:
             self.current_provider = override.get("provider", self.current_provider)
             self.route_provider = override.get("provider", self.route_provider)
             self.current_base_url = override.get("base_url", self.current_base_url)
-            self.current_api_key = override.get("api_key", self.current_api_key)
+            # A key belongs to the address it came with: never the previous route's key on this one's.
+            self.current_api_key = override.get("api_key") or ""
 
+    def with_endpoint_key(self) -> _ModelSwitchContext:
+        """A copy carrying the current custom endpoint's own key, resolved as the next turn resolves it: the
+        route is read key-free, and only a switch that starts needs the key. The route under a saved pick may
+        lend its key to the same origin. Run it in the owning profile's scope. A built-in's key is left to
+        ``switch_model``, so no login is renewed here."""
+        from gateway.run_turn_prepare import resolve_override_runtime_kwargs
+        from hermes_cli.models_detect import is_custom_endpoint
+        from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+        from utils import same_base_url_origin
+        if self.current_api_key or not is_custom_endpoint(self.current_provider):
+            return self
+        key = ""
+        for provider, model, base_url in ((self.current_provider, self.current_model, self.current_base_url), self.under_pick):
+            if not same_base_url_origin(self.current_base_url, base_url) or not is_custom_endpoint(provider):
+                continue
+            try:
+                runtime = resolve_override_runtime_kwargs(provider, model, base_url)
+            except Exception:  # health: allow BLE001 -- no key to be had; the switch checks the endpoint without one
+                logger.debug("/model found no key for the current endpoint", exc_info=True)
+                continue
+            if same_base_url_origin(self.current_base_url, runtime.get("base_url") or ""):
+                key = runtime.get("api_key") or key
+            if key not in ("", NO_KEY_PLACEHOLDER):
+                break
+        return dataclasses.replace(self, current_api_key=key)
 
 
 _TEXT_LISTING_MODELS = 5
@@ -554,18 +581,17 @@ class GatewayModelCommandsMixin:
             logger.debug("/model could not check the chat's own pick", exc_info=True)
             return pick or {}
 
-    def _channel_route(self, source, model: str, *, read_only: bool) -> dict:
-        """The channel override's route laid over the configured ``model``, by the turn's own rules."""
-        if read_only:
-            from gateway.run_turn_prepare import _resolve_channel_runtime
-            from hermes_cli.models_detect import configured_route
-            with self._profile_scope_for_source(source):
-                model, route = _resolve_channel_runtime(self, source, model, {}, resolve=configured_route)
-            return {**route, "model": model}
-        from gateway.session_info_route import channel_override_route
-        config = self._serving_channel_config(source) if source is not None else None
-        ch_model, route, forced = channel_override_route(config, source)
-        return {"model": ch_model or model, **(route or ({"provider": forced} if forced else {}))}
+    def _channel_route(self, source, model: str) -> dict:
+        """The channel override's route laid over the configured ``model``, by the turn's own rules, key-free."""
+        from gateway.run_turn_prepare import _resolve_channel_runtime
+        from hermes_cli.models_detect import configured_route
+        with self._profile_scope_for_source(source):
+            model, route = _resolve_channel_runtime(self, source, model, {}, resolve=configured_route)
+        return {**route, "model": model}
+
+    def _switch_context(self, source, ctx: _ModelSwitchContext) -> _ModelSwitchContext:
+        with self._profile_scope_for_source(source):
+            return ctx.with_endpoint_key()
 
     async def _model_listing_reply(
         self, event: MessageEvent, ctx: _ModelSwitchContext, profile_home
@@ -593,10 +619,11 @@ class GatewayModelCommandsMixin:
         if adapter is not None and getattr(type(adapter), "send_model_picker", None) is not None:
             async def _picker_switch(model_id: str, provider_slug: str) -> str:
                 # The picker callback binds the raw event source (pre-normalization).
-                result, error = await self._perform_model_switch(ctx, model_id, provider_slug, event.source)
+                switch_ctx = await asyncio.to_thread(self._switch_context, ctx.source, ctx)
+                result, error = await self._perform_model_switch(switch_ctx, model_id, provider_slug, event.source)
                 if error is not None:
                     return error
-                return await self._commit_model_switch(result, ctx, source=event.source, picker=True)
+                return await self._commit_model_switch(result, switch_ctx, source=event.source, picker=True)
 
             async def _on_model_selected(_chat_id: str, model_id: str, provider_slug: str) -> str:
                 if profile_home is None:
@@ -674,14 +701,14 @@ class GatewayModelCommandsMixin:
             profile_home = self._resolve_profile_home_for_source(event.source)
         listing = not (request.target or request.explicit_provider or request.is_reset)
         async with self._model_switch_lock():
-            ctx = await self._model_switch_context(event, request, profile_home, read_only=listing)
+            ctx = await self._model_switch_context(event, request, profile_home)
             if not listing:
                 return await self._switch_model_locked(event, request, ctx)
         # The listing commits nothing: its catalog and endpoint reads must not hold up another chat's switch.
         return await self._model_listing_reply(event, ctx, profile_home)
 
-    async def _model_switch_context(self, event: MessageEvent, request, profile_home, *, read_only: bool) -> _ModelSwitchContext:
-        """The route the chat is on now: what a switch starts from and a bare ``/model`` shows."""
+    async def _model_switch_context(self, event: MessageEvent, request, profile_home) -> _ModelSwitchContext:
+        """The route the chat is on now, key-free: a bare ``/model`` shows it, a switch adds the key."""
         from gateway.run import _hermes_home
         from hermes_cli.model_switch import resolve_persist_behavior
 
@@ -723,8 +750,9 @@ class GatewayModelCommandsMixin:
             return ctx
         # Turn precedence: session /model > channel_overrides > config.yaml.
         # The channel's full route as the turn resolves it, so a config-backed endpoint (custom) survives.
-        # A bare /model only reads: no login is renewed for it, on the channel's route or the chat's own.
-        ctx.apply_override(await asyncio.to_thread(self._channel_route, source, ctx.current_model, read_only=read_only))
+        # Only read here: no login is renewed, on the channel's route or the chat's own.
+        ctx.apply_override(await asyncio.to_thread(self._channel_route, source, ctx.current_model))
+        ctx.under_pick = (ctx.current_provider, ctx.current_model, ctx.current_base_url)
         ctx.apply_override(await asyncio.to_thread(self._chosen_model_pick, source, session_key))
         return ctx
 
@@ -733,6 +761,7 @@ class GatewayModelCommandsMixin:
         if request.is_reset:
             return await self._handle_model_reset(event, ctx)
         source = ctx.source
+        ctx = await asyncio.to_thread(self._switch_context, source, ctx)
         result, error = await self._perform_model_switch(ctx, request.target, request.explicit_provider, source)
         if error is not None:
             return error

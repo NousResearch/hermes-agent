@@ -65,16 +65,20 @@ async function installed(folder = '.') {
 }
 
 describe('followRemoteHalf', () => {
-  it.each(['.', 'plugins/board'])('moves the page to the commit the agent has, and back (%s)', async folder => {
-    const app = await installed(folder)
+  it.each(['.', 'plugins/board'])(
+    'moves the page to the commit the agent has, and back (%s)',
+    async folder => {
+      const app = await installed(folder)
 
-    expect(await app.follow({ sha: app.second })).toEqual({ status: 'updated' })
-    expect(app.page()).toBe('page 2')
-    expect(app.marker()).toMatchObject({ follows: AGENT, sha: app.second, version: '2.0.0' })
-    expect(await app.follow({ sha: app.second })).toEqual({ status: 'current' })
-    expect(await app.follow({ sha: app.first })).toEqual({ status: 'updated' })
-    expect(app.page()).toBe('page 1')
-  }, 60_000)
+      expect(await app.follow({ sha: app.second })).toEqual({ status: 'updated' })
+      expect(app.page()).toBe('page 2')
+      expect(app.marker()).toMatchObject({ follows: AGENT, sha: app.second, version: '2.0.0' })
+      expect(await app.follow({ sha: app.second })).toEqual({ status: 'current' })
+      expect(await app.follow({ sha: app.first })).toEqual({ status: 'updated' })
+      expect(app.page()).toBe('page 1')
+    },
+    60_000
+  )
 
   it('brings along a page installed before commits were recorded', async () => {
     const app = await installed()
@@ -141,7 +145,10 @@ describe('followRemoteHalf', () => {
     const stray = release(app.repo, 3)
     git(app.repo, 'checkout', '-q', '-')
 
-    expect(await app.follow({ sha: stray })).toMatchObject({ status: 'failed', error: expect.stringContaining('branch') })
+    expect(await app.follow({ sha: stray })).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('branch')
+    })
     expect(app.page()).toBe('page 1')
     expect(app.marker().sha).toBe(app.first)
   }, 60_000)

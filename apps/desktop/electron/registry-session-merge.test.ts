@@ -10,7 +10,13 @@ const chats = ['a', 'b', 'c'].map(id => ({ id, profile: 'retirement' }))
 const sidebar = buildSidebarSessionSliceParams(new URLSearchParams({ recents_profile: 'all' })).recents
 const flat = new URLSearchParams({ profile: 'all' })
 
-const merge = async (merged: unknown[], profileTotals: Record<string, number>, read: URLSearchParams, primary: unknown, backendId = 'host') =>
+const merge = async (
+  merged: unknown[],
+  profileTotals: Record<string, number>,
+  read: URLSearchParams,
+  primary: unknown,
+  backendId = 'host'
+) =>
   mergeRegistrySessionRows(
     [{ backendId, backends: [{ descriptor: 'r', profileLabel: null }], connectionId: 'office', kind: 'remote' }],
     new URLSearchParams({ limit: '20', offset: '0' }),

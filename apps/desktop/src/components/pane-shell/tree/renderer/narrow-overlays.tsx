@@ -7,7 +7,16 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, type MouseEventHandler, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type MouseEventHandler,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
 import { PaneTab, PaneTabLabel, PaneTabStrip } from '@/components/ui/pane-tab'
@@ -328,15 +337,17 @@ export function NarrowOverlays() {
       const currentTree = $layoutTree.get()
 
       // The registry, not the last render's panes: "+" makes a Browser and shows it in one press.
-      const match = registry.getArea('panes').find(
-        p =>
-          paneChrome(p).collapsible &&
-          !$hiddenTreePanes.get().has(p.id) &&
-          !$routeCollapsedPanes.get().has(p.id) &&
-          currentTree &&
-          findGroupOfPane(currentTree, p.id) &&
-          (p.id === id || paneChrome(p).revealAliases?.includes(id))
-      )
+      const match = registry
+        .getArea('panes')
+        .find(
+          p =>
+            paneChrome(p).collapsible &&
+            !$hiddenTreePanes.get().has(p.id) &&
+            !$routeCollapsedPanes.get().has(p.id) &&
+            currentTree &&
+            findGroupOfPane(currentTree, p.id) &&
+            (p.id === id || paneChrome(p).revealAliases?.includes(id))
+        )
 
       if (!match) {
         return
@@ -509,8 +520,14 @@ export function NarrowOverlays() {
           {wcDragOverlap && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute z-10 [-webkit-app-region:drag]" data-window-controls-drag=""
-              style={{ height: wcDragOverlap.height, left: wcDragOverlap.x, top: wcDragOverlap.y, width: wcDragOverlap.width }}
+              className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
+              data-window-controls-drag=""
+              style={{
+                height: wcDragOverlap.height,
+                left: wcDragOverlap.x,
+                top: wcDragOverlap.y,
+                width: wcDragOverlap.width
+              }}
             />
           )}
           {/* Zone-mates share the overlay through the zone's own tab strip

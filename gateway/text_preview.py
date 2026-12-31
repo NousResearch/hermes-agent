@@ -28,6 +28,9 @@ _INLINE_RULES = (
     (re.compile(r"~~(?=\S)(.+?)(?<=\S)~~"), r"\1"),
     (re.compile(r"<br\s*/?>", re.IGNORECASE), " "),
 )
+# A card the chat draws in place (apps/desktop/src/lib/transcript-directives.ts): its attributes are not prose.
+_DIRECTIVE_RE = re.compile(r"(?<!\S)::[a-z][a-z0-9-]{0,63}\{[^{}]{0,2048}\}")
+_CUT_DIRECTIVE_RE = re.compile(r"(?<!\S)::[a-z][a-z0-9-]{0,63}(?:\{[^{}]*)?$")
 _RULE_LINE_RE = re.compile(r"(?:-{3,}|={3,}|\*{3,}|_{3,}|`{3,}\S*|~{3,}\S*)")
 _HEADING_RE = re.compile(r"#{1,6}\s+(.*?)(?:\s+#+)?")
 _ITEM_RE = re.compile(r"(?:[-*+•]\s+(?:\[[ xX]\]\s+)?|(?=\d{1,3}[.)]\s))")
@@ -54,6 +57,9 @@ def plain_preview(text: str, *, collapsed: bool = False, cut: bool = False) -> s
 
 
 def _plain_prose(prose: str, collapsed: bool, cut: bool) -> str:
+    prose = _DIRECTIVE_RE.sub("", prose)
+    if cut:
+        prose = _CUT_DIRECTIVE_RE.sub("", prose)
     if collapsed:
         prose = _reflow(prose, cut)
     out = ""

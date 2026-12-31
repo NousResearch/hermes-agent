@@ -978,6 +978,7 @@ export interface ModelCapabilities {
   can_disable_reasoning?: boolean | null
   persistent_reasoning?: boolean
   reasoning_efforts?: string[] | null
+  configured_effort?: string | null
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
 export interface ModelPricing {
@@ -1330,6 +1331,18 @@ export interface CatalogServerError {
 }
 export interface ConnectionWakeResult {
   status: 'ok'
+}
+/** ``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and relays the redirect through ``mcp.servers.oauth.callback``; without it the redirect returns to the address the server is open at in the asking browser, as for the Connections page. */
+export interface ConnectionSignInParams {
+  profile?: string | null
+  owner: SessionOwner | AccountOwner
+  op_id: string
+  name: string
+  client_redirect_uri?: string | null
+}
+export interface ConnectionSignInResult {
+  connect_url?: string | null
+  flow_id?: string | null
 }
 export interface ConnectionRespondParams {
   profile?: string | null
@@ -5942,6 +5955,7 @@ export interface CanonicalSnapshot {
   message_count: number
   running: boolean
   turn_started_at?: number | null
+  wait_notice?: string | null
   authority_epoch: number
   replay_epoch: string
   last_sequence: number
@@ -7335,7 +7349,7 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
-export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
+export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN' | 'NO_PUBLIC_ADDRESS'
 
 // ── Client→server methods ──
 export interface RpcMethods {
@@ -7401,6 +7415,8 @@ export interface RpcMethods {
   'config.show': { params: ConfigShowParams; result: ConfigShowResult }
   /** Per-target outcomes from the card, and an optional Continue. */
   'connection.respond': { params: ConnectionRespondParams; result: ConnectionRespondResult }
+  /** Re-mint an open MCP row's sign-in link so its redirect reaches the asking client. */
+  'connection.sign_in': { params: ConnectionSignInParams; result: ConnectionSignInResult }
   /** The scoped member's hosted connector accounts, optionally filtered by connector slug. */
   'connectors.accounts': { params: ConnectorAccountsParams; result: ConnectorAccountsResult }
   /** Remove one hosted connector account owned by the scoped member. */
@@ -7929,6 +7945,7 @@ export const RPC_METHODS = [
   'config.set',
   'config.show',
   'connection.respond',
+  'connection.sign_in',
   'connectors.accounts',
   'connectors.accounts.remove',
   'connectors.accounts.rename',
@@ -8537,6 +8554,8 @@ export interface BackendGatewayEventMap {
   'platforms.changed': ChangeSignalPayload
   /** A plugin posted a card into the session (a note, no model turn). */
   'plugin.card': PluginCardPayload
+  /** An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy. */
+  'plugins.changed': ChangeSignalPayload
   /** Close the preview pane or one tab. */
   'preview.close': PreviewClosePayload
   /** Open a URL / file in the desktop preview pane. */
@@ -8670,6 +8689,7 @@ export const GATEWAY_EVENT_TYPES = [
   'pet.hatch.progress',
   'platforms.changed',
   'plugin.card',
+  'plugins.changed',
   'preview.close',
   'preview.open',
   'preview.restart.complete',

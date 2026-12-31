@@ -1065,7 +1065,9 @@ function ConfigSettingsInner({
               ? elevenLabsVoiceLabels
               : key === 'voice.voice_chat_mode'
                 ? { ...VOICE_MODE_LABELS, auto: voiceKinds.autoOption, chained: voiceKinds.chatOption }
-                : undefined
+                : key === 'stt.local.model'
+                  ? { tinyasr: 'TinyASR' }
+                  : undefined
           }
           profile={hostScope()}
           schema={field}

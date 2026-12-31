@@ -55,7 +55,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     so tests that bind the method onto bare namespaces still reach it. ``record_notice=False``
     leaves the turn's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""
     from gateway.run import _runtime_agent_kwargs
-    from gateway.session_policy import route_launch_key
+    from gateway.session_policy import later_backups, route_launch_key
     from gateway.session_worker_construct import route_runtime
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
@@ -63,7 +63,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     frozen, model = policy.effective(authority)
     provider = (frozen.get('model') or {}).get('provider')
     runtime, fallback_entry = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen),
-                                            fallback=fallback)
+                                            fallback=fallback, backups=lambda: later_backups(authority, policy))
     if fallback_entry is not None:
         from hermes_cli.fallback_config import pre_agent_fallback_notice
         from agent.primary_auth_fallback import RUNTIME_KEY, set_pending_fallback, set_pending_primary_auth_failure

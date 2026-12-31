@@ -36,6 +36,33 @@ def _fallback_chain(authority, policy):
     return refresh() if refresh is not None else None
 
 
+def with_backup_entries(config, live):
+    """A worker's frozen *config*, its only one, plus the *live* profile's definition of each named provider the
+    live chain uses. One that would change the entry the session's own route runs on is left as frozen."""
+    from gateway.session_policy_credentials import route_entry_path
+    from hermes_cli.fallback_config import get_fallback_chain
+    from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+
+    def own_entry(cfg):
+        path = route_entry_path(cfg)
+        return path and cfg[path[0]][path[1]]
+
+    for name in (entry['provider'] for entry in get_fallback_chain(live)):
+        if (path := named_custom_provider_config_path(name, live)) is None:
+            continue
+        section, key = path
+        merged = json.loads(json.dumps(config))
+        if old := named_custom_provider_config_path(name, config):
+            del merged[old[0]][old[1]]
+        if section == 'providers':
+            merged.setdefault(section, {})[key] = live[section][key]
+        else:
+            merged.setdefault(section, []).append(live[section][key])
+        if own_entry(merged) == own_entry(config):
+            config = merged
+    return config
+
+
 def _ephemeral_prompt(authority, policy, chat_id, source=None):
     """``TurnRunner``'s combined ephemeral prompt for a LOCAL turn (no platform context block):
     the gateway prompt (``agent.system_prompt`` / ``display.personality`` / channel override) plus
@@ -140,7 +167,8 @@ def _read_prefill(authority, policy):
 def construct_kwargs(frame):
     """Child side: the validated ``AIAgent`` keyword arguments; a frame without the object
     (older owner) constructs exactly as before."""
-    inputs = json.loads(frame['policy'].get('request_json') or '{}').get('construct_v1')
+    from agent.managed_worker import worker_request
+    inputs = worker_request(frame).get('construct_v1')
     if inputs is None:
         return {}
     if (not isinstance(inputs, dict) or set(inputs) != KEYS
@@ -154,10 +182,10 @@ def _dict_list(value):
     return value is None or (isinstance(value, list) and all(isinstance(e, dict) for e in value))
 
 
-def route_runtime(policy, frozen, model, key, *, fallback=True):
+def route_runtime(policy, frozen, model, key, *, fallback=True, backups=None):
     """``(runtime, fallback_entry)`` for a launch-policy route: the session's FROZEN config and launch
-    credential, walking its own fallback chain on an AuthError unless ``fallback=False`` (a session
-    control asking which route the session itself runs). The one resolver an in-process turn
+    credential, walking its own fallback chain (else that of *backups*, ``resolve_runtime_with_fallback``) on an
+    AuthError unless ``fallback=False`` (a session control asking which route the session itself runs). The one resolver an in-process turn
     (``_resolve_policy_agent_runtime``) and a managed worker (``worker_route``) share."""
     from hermes_cli.runtime_provider import (
         frozen_runtime_config, resolve_named_at_url, resolve_runtime_provider, resolve_runtime_with_fallback,
@@ -204,7 +232,8 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
             return resolve(requested=provider, target_model=model,
                 explicit_base_url=launch_url, explicit_api_key=key), None
         return resolve_runtime_with_fallback(frozen, requested=provider,
-            explicit_api_key=key, explicit_base_url=launch_url, target_model=model, resolve=resolve)
+            explicit_api_key=key, explicit_base_url=launch_url, target_model=model, resolve=resolve,
+            backups=backups)
 
 
 def worker_route(policy, construct):

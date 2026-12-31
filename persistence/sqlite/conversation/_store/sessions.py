@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence
 from session_rules.activity import ActivityProvenance
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
-from persistence.sqlite._state.common import _shape_preview
+from persistence.sqlite._state.common import _shape_preview, casefold_sql
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
@@ -385,16 +385,25 @@ class _HasDbPath(Protocol):
 def _own_profile_name(holder: _HasDbPath) -> Optional[str]:
     """The profile owning THIS store, from ``db_path`` alone (``<root>/state.db`` → default,
     ``<root>/profiles/<name>/state.db`` → name): a gateway serving a NON-launch profile opens that
-    profile's store. None outside the profile tree — NULL beats a fabricated owner."""
+    profile's store. None outside the profile tree — NULL beats a fabricated owner. A shared holder has the
+    resolved path, so for a ``state.db`` linked to another disk the owner is the one profile holding that link."""
     try:
         from hermes_constants import PROFILE_ID_RE, get_default_hermes_root
         root = get_default_hermes_root().resolve()
-        parent = Path(holder.db_path).resolve().parent
-        if parent == root:
-            return "default"
-        is_profile_dir = parent.parent == root / "profiles"
-        if is_profile_dir and PROFILE_ID_RE.fullmatch(parent.name):
-            return parent.name
+        path = Path(holder.db_path)
+        target = path.resolve()
+
+        def named(folder: Path) -> Optional[str]:
+            if folder == root:
+                return "default"
+            return folder.name if folder.parent == root / "profiles" and PROFILE_ID_RE.fullmatch(folder.name) else None
+        if owner := named(path.parent.resolve()) or named(target.parent):
+            return owner
+        links = [link for link in (root / "state.db", *(root / "profiles").glob("*/state.db"))
+                 if link.is_symlink() and link.resolve() == target]
+        links = [link for link in links if link.parent / link.readlink() not in links]  # a link to an owner's own link
+        if len(links) == 1:
+            return named(links[0].parent)
     except Exception:  # health: allow BLE001 -- an underivable profile is None
         logger.debug("own-profile derivation failed", exc_info=True)
     return None
@@ -1094,16 +1103,19 @@ def _chain_search_where(where_sql: str, id_needle: str, search_needle: str) -> t
         )
         params.append(like(id_needle))
     if search_needle:
-        compact_needle = re.sub(r"[\W_]+", "", search_needle)
+        # Titles compare casefolded in any script; ids stay on LOWER(), which folds ASCII only.
+        title_sql = casefold_sql("COALESCE(cs.title, '')")
+        # Stripped before folding: casefold() can split a letter into marks the strip would drop.
+        compact_needle = re.sub(r"[\W_]+", "", search_needle).casefold()
         search_clause = (
             "EXISTS (SELECT 1 FROM chain cq JOIN sessions cs ON cs.id = cq.cur_id"
-            " WHERE cq.root_id = s.id AND (LOWER(COALESCE(cs.title, '')) LIKE ? ESCAPE '\\'"
+            f" WHERE cq.root_id = s.id AND ({title_sql} LIKE ? ESCAPE '\\'"
             " OR LOWER(cq.cur_id) LIKE ? ESCAPE '\\'"
         )
-        params.extend([like(search_needle)] * 2)
+        params.extend([like(search_needle.casefold()), like(search_needle.lower())])
         if compact_needle:
             search_clause += (
-                " OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(COALESCE(cs.title, '')),"
+                f" OR REPLACE(REPLACE(REPLACE(REPLACE({title_sql},"
                 " '-', ''), '_', ''), '.', ''), ' ', '') LIKE ? ESCAPE '\\'"
             )
             params.append(like(compact_needle))
@@ -1364,7 +1376,7 @@ def list_sessions_rich(
         # every page: ~12s of a 13s list on a 25k-session store where 1 row had
         # a child, at LIMIT 1 or 200.
         id_needle = (id_query or "").strip().lower()
-        search_needle = (search_query or "").strip().lower()
+        search_needle = (search_query or "").strip()
         seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
             "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
         outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)

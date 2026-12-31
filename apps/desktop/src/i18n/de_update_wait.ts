@@ -6,6 +6,8 @@ export const deUpdateWait: UpdateWaitCopy = {
     'Laufende Arbeit wird nie unterbrochen. Ein Update wartet vor dem Neustart, bis diese abgeschlossen sind.',
   windowsAppBody:
     'Hermes wird geschlossen, während diese Arbeit zu Ende läuft (höchstens 10 Minuten), dann aktualisiert und wieder geöffnet. Was danach noch läuft, wird beendet.',
+  sourceAppBody:
+    'Hermes wird geschlossen und wartet, bis diese Arbeit fertig ist (in der Regel höchstens 30 Minuten), wird dann aktualisiert und wieder geöffnet. Wenn du sie stattdessen stoppst, laufen abgebrochene Antworten in dieser App oder im Terminal nicht von selbst weiter: Sende deine Nachricht erneut.',
   preflightErrorHeading: 'Aktive Aufgaben konnten nicht geprüft werden',
   retryCheck: 'Erneut prüfen',
   updateWhenIdle: 'Aktualisieren, wenn im Leerlauf',

@@ -6,6 +6,8 @@ export const enUpdateWait: UpdateWaitCopy = {
     'Live work is never interrupted. Starting the update now waits for these to finish before restarting.',
   windowsAppBody:
     'Hermes closes while this finishes, for up to 10 minutes, then updates and reopens. Anything still running after that is stopped.',
+  sourceAppBody:
+    'Hermes closes and waits for this to finish, usually for up to 30 minutes, then updates and reopens. If you stop it instead, replies cut off in this app or a terminal do not continue on their own: send your message again.',
   preflightErrorHeading: 'Could not check for active tasks',
   retryCheck: 'Retry check',
   updateWhenIdle: 'Update when idle',

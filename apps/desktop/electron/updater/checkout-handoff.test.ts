@@ -113,6 +113,40 @@ it.each([true, false])(
   }
 )
 
+// The script comes from the checkout, so it can be older than this app: it is asked to stop work only
+// when it knows how, and running work is then named first.
+it.skipIf(IS_WINDOWS).each([
+  ['--force) FORCE_FLAG="--force"; shift ;;', true],
+  ['', false]
+])('names running work and stops it only through a script that can (%j)', async (line, supported) => {
+  const { root, deps } = handoffFixture(false, `case "$1" in\n    ${line}\nesac\n`)
+  const chat = { kind: 'chat', title: 'Long report' }
+  const spawned: string[][] = []
+  deps.activeWork = async () => [chat]
+  vi.spyOn(updaterProcess, 'spawnUpdaterProcess').mockImplementation((_command, args, options) => {
+    spawned.push(args)
+    scriptTakesMarker(deps.hermesHome, options)
+
+    return { unref: (): void => {} }
+  })
+
+  try {
+    const strategy = createCheckoutStrategy(deps)
+    expect(strategy.canStopActiveWork?.()).toBe(supported)
+    expect(await strategy.activeWork?.()).toEqual(supported ? [chat] : [])
+
+    expect(await strategy.apply({ confirmActiveWork: true })).toMatchObject({ handedOff: true })
+    fs.rmSync(markerPath(deps.hermesHome), { force: true })
+    expect(await strategy.apply({ confirmActiveWork: true, stopActiveWork: true })).toMatchObject({ handedOff: true })
+    expect(spawned.map(args => args.includes('--force'))).toEqual([false, supported])
+
+    deps.readSourceUpdate = async () => ({ supported: true, branch: 'main', updateAvailable: false })
+    expect(await strategy.activeWork?.()).toEqual([])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it('cancels the live Windows wrapper tree when a legacy script misses the claim deadline', async () => {
   const { root, deps } = handoffFixture(false)
   fs.writeFileSync(path.join(root, 'scripts', 'desktop-update', 'windows.ps1'), '')

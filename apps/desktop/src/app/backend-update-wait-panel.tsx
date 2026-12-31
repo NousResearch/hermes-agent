@@ -252,6 +252,7 @@ export function ActiveWorkNotice({
 }
 
 export function BackendUpdatePreflightNotice({
+  body,
   error,
   forcing,
   items,
@@ -261,6 +262,8 @@ export function BackendUpdatePreflightNotice({
   owner,
   ownerMode
 }: {
+  /** What the update does about this work; the backend's wait by default. */
+  body?: string
   error?: string | null
   forcing: boolean
   items: readonly UpdateActiveWorkUnit[]
@@ -304,7 +307,7 @@ export function BackendUpdatePreflightNotice({
   }
 
   return (
-    <ActiveWorkNotice body={w.preflightBody} items={items} owner={owner} ownerMode={ownerMode}>
+    <ActiveWorkNotice body={body ?? w.preflightBody} items={items} owner={owner} ownerMode={ownerMode}>
       {confirmForce ? (
         <ForceConfirmBlock
           count={items.length}

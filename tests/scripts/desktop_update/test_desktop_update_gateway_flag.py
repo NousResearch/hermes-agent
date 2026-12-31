@@ -96,6 +96,16 @@ def test_default_handoff_asks_for_the_local_gateway(tmp_path):
     assert "--gateway" in update_calls[0].split()
 
 @requires_posix_handoff
+@pytest.mark.parametrize("extra", [[], ["--force"]])
+def test_running_work_is_stopped_only_when_the_desktop_asks(tmp_path, extra):
+    calls = _run_handoff(tmp_path, extra)
+
+    update_calls = [c for c in calls if " update " in f" {c} "]
+    assert update_calls, "hand-off never ran hermes update"
+    assert all(("--force" in c.split()) == bool(extra) for c in update_calls)
+
+
+@requires_posix_handoff
 def test_no_gateway_flag_omits_gateway_from_update(tmp_path):
     """A remote-served Desktop (#117529): no local gateway may be (re)started.
 

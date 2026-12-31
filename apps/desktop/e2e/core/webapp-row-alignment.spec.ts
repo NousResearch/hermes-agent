@@ -59,7 +59,7 @@ test.afterAll(async () => {
 async function open() {
   const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 1200, width: 1000 } })
   await page.goto(url)
-  await expect(page.locator('.review-entrance-detail')).toBeVisible()
+  await expect(page.locator('.photo-clear img')).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
 
   return page
@@ -128,4 +128,41 @@ test('a long self-improvement note goes on under its title (#167930)', async () 
   expect(lines.length).toBeGreaterThan(1)
   expect(Math.abs(lines[1].left - title.x)).toBeLessThanOrEqual(1)
   expect(lines[1].top).toBeGreaterThan(title.y)
+})
+
+/** The brightest pixel in the outer 3px of a picture's circle, and the one at its middle. */
+async function brightness(page: Page, selector: string) {
+  const shot = (await page.locator(selector).screenshot()).toString('base64')
+
+  return page.evaluate(async png => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${png}`
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const pen = canvas.getContext('2d')!
+    pen.drawImage(image, 0, 0)
+    const { data } = pen.getImageData(0, 0, image.width, image.height)
+    const middle = image.width / 2
+    const at = (x: number, y: number) => data[(y * image.width + x) * 4]
+    let edge = 0
+
+    for (let y = 0; y < image.height; y++) {
+      for (let x = 0; x < image.width; x++) {
+        if (Math.hypot(x + 0.5 - middle, y + 0.5 - middle) > middle - 3) {
+          edge = Math.max(edge, at(x, y))
+        }
+      }
+    }
+
+    return { edge, middle: at(Math.floor(middle), Math.floor(middle)) }
+  }, shot)
+}
+
+test('a dark photo has no light ring, and a see-through picture keeps its white backing (#167465)', async () => {
+  const page = await open()
+  // Photo and page are the same 16/255 grey: anything brighter is a ring.
+  expect((await brightness(page, '.photo-dark')).edge).toBeLessThanOrEqual(18)
+  expect((await brightness(page, '.photo-clear')).middle).toBe(255)
 })

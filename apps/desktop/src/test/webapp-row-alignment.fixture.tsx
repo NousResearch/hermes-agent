@@ -18,6 +18,7 @@ import { SwitchCollection } from '@/app/agent-settings/collection-page'
 import { KeyField } from '@/app/settings/credential-key-ui'
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { SystemMessage } from '@/components/assistant-ui/thread/system-message'
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n'
 import { Zap } from '@/lib/icons'
@@ -58,6 +59,20 @@ const rowProps = { edits: {}, onClear: noop, onReveal: noop, onSave: noop, revea
 
 const envVar = (set: boolean) =>
   ({ category: 'tool', description: '', is_password: true, is_set: set, redacted_value: set ? 'exa…7890' : null, url: null }) as EnvVarInfo
+
+/** A picture of one flat colour, or (`clear`) one with nothing drawn on it. */
+function picture(color: string): string {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 256
+  const pen = canvas.getContext('2d')!
+
+  if (color !== 'clear') {
+    pen.fillStyle = color
+    pen.fillRect(0, 0, 256, 256)
+  }
+
+  return canvas.toDataURL('image/png')
+}
 
 createRoot(document.getElementById('root')!).render(
   <I18nProvider configClient={null} initialLocale="en">
@@ -103,6 +118,10 @@ createRoot(document.getElementById('root')!).render(
           </div>
           <div data-testid="note">
             <Note />
+          </div>
+          <div style={{ display: 'flex', gap: '1rem' }}>
+            <AgentOrb className="photo-dark" image={picture('rgb(16 16 20)')} size={64} />
+            <AgentOrb className="photo-clear" image={picture('clear')} size={64} />
           </div>
         </main>
       </RootTooltipProvider>

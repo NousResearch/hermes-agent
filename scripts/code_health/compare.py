@@ -407,7 +407,8 @@ def _moved_unit_lines(base: dict[str, FileMeasure], head: dict[str, FileMeasure]
                       same_body: set[Key], renamed: Callable[[str], str]) -> dict[str, Origins]:
     """Head lines of a unit moved to another file AND edited that are unchanged lines of its
     origin: its existing hits stay old there, exactly as in an edit in place. An unchanged unit's
-    lines are paired too, wherever it moved, when it holds a finding about a comment."""
+    lines are paired too, wherever it moved and whatever it is called now, when it holds a finding about a
+    comment."""
     kept: dict[str, Origins] = defaultdict(lambda: defaultdict(list))
     for (hpath, qual), (opath, origin) in match.items():
         hf, bf = head[hpath], base[opath]
@@ -421,8 +422,10 @@ def _moved_unit_lines(base: dict[str, FileMeasure], head: dict[str, FileMeasure]
             continue
         new_span = range(hf.units[qual].first_line or new_span.start, new_span.stop)
         old_span = range(origin.first_line or old_span.start, old_span.stop)
-        old = [renamed(bf.code_line(n)) for n in old_span]
-        new = [renamed(hf.code_line(n)) for n in new_span]
+        # Its own name reads the same on both sides, as in the body hash.
+        was, now = (re.compile(rf"\b{re.escape(q.rpartition('.')[2].partition('#')[0])}\b") for q in (origin.qualname, qual))
+        old = [was.sub("_", renamed(bf.code_line(n))) for n in old_span]
+        new = [now.sub("_", renamed(hf.code_line(n))) for n in new_span]
         for block in SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks():
             for i in range(block.size):
                 kept[hpath][new_span[block.b + i]].append((opath, old_span[block.a + i]))

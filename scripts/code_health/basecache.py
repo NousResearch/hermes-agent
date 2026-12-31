@@ -123,7 +123,9 @@ def _from_json(data: dict) -> FileMeasure:
 def known_env_names(repo: Path, base_sha: str) -> set[str]:
     """``gitio.known_env_names`` of the base commit, read from the cache when present."""
     base_dir = cache_dir(repo, base_sha)
-    path = base_dir / "known_env.json" if base_dir else None
+    # Keyed by the code that collects them, so a fix there never reuses what the old code wrote.
+    version = _digest([(_ENGINE_DIR / "gitio.py").read_bytes()])[:16]
+    path = base_dir / f"known_env-{version}.json" if base_dir else None
     cached = _read_json(path) if path else None
     if isinstance(cached, list):
         return set(cached)

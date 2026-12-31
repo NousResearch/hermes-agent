@@ -127,7 +127,7 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
 # of their own. The other way round (`# noqa` alone on a line, `# ruff: noqa` beside code) suppresses nothing.
 _NO_CODE = r"(?=\s*$|\s+[^\s:\[])"  # `noqa : F401` and `ignore [rule]` name one, `noqa-like` is a word
 _BLANKET = {"PGH003": r"#\s*(?:type:|pyright:|ty\s*:)\s*ignore" + _NO_CODE, "PGH004": r"#\s*(?i:noqa)" + _NO_CODE}
-_BLANKET_FILE = {"PGH003": r"#\s*(?:type:|ty\s*:)\s*ignore(?:\s*$|\s+[#(-])", "PGH004": r"#\s*(?:ruff|flake8):\s*(?i:noqa)" + _NO_CODE}
+_BLANKET_FILE = {"PGH003": r"#\s*(?:type:|ty\s*:)\s*ignore(?:\s*$|\s+[#(-])", "PGH004": r"#\s*(?:ruff|flake8)\s*:\s*(?i:noqa)" + _NO_CODE}
 # What may stand before it: the other kind of suppression, with nothing else said. A second one of the same kind
 # is prose, because the tool has already taken the first.
 _BEFORE = {"PGH003": r"(?:#\s*(?i:noqa)(?:\s*:\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*)?",
@@ -158,10 +158,10 @@ def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
     Narrow on purpose, because a tool may fix these unattended. Editing the comment cannot change
     the program, and with no hit in the file no finding loses its waiver. Left alone: a rule that hits
     elsewhere in the file (the comment may only be misplaced), a rule out of scope here, a comment naming
-    several rules, a file that declares another encoding, a reason that reads as a directive once it stands
-    alone (``noqa``), a size metric, and HX002, whose verdict depends on the base revision's names.
+    several rules, a file that declares another encoding or holds inline metadata (``# /// script``, whose
+    comments are data), a reason that reads as a directive once it stands alone (``noqa``), a size metric, and HX002, whose verdict depends on the base revision's names.
     """
-    if _declares_encoding("\n".join(fm.lines[:2])):
+    if _declares_encoding("\n".join(fm.lines[:2])) or any(c.startswith("# /// ") for c in fm.comments.values()):
         return []
     hit_rules = {hit.rule for hit in fm.hits}
     named = ((line, waived_rules(comment)[0]) for line, comment in fm.comments.items())
@@ -254,7 +254,8 @@ class Measurer:
         for code in _BLANKET:
             for row in fm.comments if applies(RULES_BY_ID[code], fm.path) else ():
                 if _suppresses(fm, code, row):
-                    fm.add_hit(code, scopes.scope(row), row)
+                    # Told apart by line, not by the code beside them, which a rename may change.
+                    fm.add_hit(code, scopes.scope(row), row, code)
         self._regex(fm, scopes, text, tree, applies)
         if fm.error is None:  # without ruff's hits every ruff waiver would look redundant
             for row, rule_id in redundant_waivers(fm, applies):

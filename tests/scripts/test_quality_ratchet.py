@@ -135,6 +135,11 @@ def test_a_moved_function_keeps_its_blanket_ignore_but_not_a_new_one(repo):
         (repo / "pkg/b.py").write_text(b, encoding="utf-8")
         (repo / "pkg/c.py").write_text(c, encoding="utf-8")
         assert _report(repo, "--base", base) == (0, [])
+    signature = "def old(x, y=None):  # type: ignore\n    return old(x, y)\n"
+    renamed = _commit(repo, {"pkg/b.py": other, "pkg/c.py": "C = 1\n\n\n" + signature})
+    (repo / "pkg/c.py").write_text("C = 1\n\n\n" + signature.replace("old(", "new("), encoding="utf-8")
+    assert _report(repo, "--base", renamed) == (0, [])
+    (repo / "pkg/b.py").write_text(other, encoding="utf-8")
     (repo / "pkg/c.py").write_text("C = 1\n\n\n" + held + "    g()  # type: ignore\n", encoding="utf-8")
     assert [f["rule"] for f in _report(repo, "--base", base)[1]] == ["PGH003"]
 
@@ -376,6 +381,7 @@ def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
         "pkg/misplaced.py": _SWALLOW + "\n\n" + stale,  # the rule does hit this file
         "pkg/out_of_scope.py": f"import os  {waive.format('PLC0415')}\n\nos.getcwd()\n",
         "pkg/base_dependent.py": f"X = 1  {waive.format('HX002')}\n",
+        "pkg/script.py": f"# /// script\n# {waive.format('BLE001')}\n# ///\nX = 1\n",
         "pkg/several.py": f"X = 1  {waive.format('BLE001, S110')}\n",
         **{f"pkg/directive_{i}.py": f"X = 1  # health: allow BLE001 -- {why}\n"
            for i, why in enumerate(("noqa", "type: ignore", "see # noqa", "pragma: no cover", "/// script",

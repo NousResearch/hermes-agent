@@ -175,17 +175,21 @@ def test_remote_field_cap_classification_requires_exact_structured_evidence(stat
     assert (classify_api_error(error).reason.value == "encrypted_content_too_large") is expected
 
 
+def _native_agent(compressor=None):
+    return SimpleNamespace(api_mode="codex_responses", model="gpt-5.6",
+                           provider="openai-codex", base_url="https://chatgpt.com/backend-api/codex",
+                           codex_responses_native_compaction=True, runtime_capabilities={"native_compaction": True},
+                           capabilities={}, _native_compaction_rejected=False, codex_responses_compact_threshold=None,
+                           compression_enabled=True, compression_checkpoint_required=False, context_compressor=compressor)
+
+
 def test_superseded_oversized_checkpoint_does_not_block_valid_newest_context():
     messages = _history("x" * (CAP + 1))
     messages.append({"role": "assistant", "content": "Synthetic checkpoint renewal.",
                      "codex_reasoning_items": [{"type": "compaction", "encrypted_content": "new-context"}]})
     messages.append({"role": "user", "content": "Synthetic next request."})
     before = _fingerprint(messages)
-    agent = SimpleNamespace(api_mode="codex_responses", model="gpt-5.6",
-                            provider="openai-codex", base_url="https://chatgpt.com/backend-api/codex",
-                            codex_responses_native_compaction=True, runtime_capabilities={"native_compaction": True},
-                            capabilities={}, _native_compaction_rejected=False, codex_responses_compact_threshold=None,
-                            compression_enabled=True, compression_checkpoint_required=False, context_compressor=None)
+    agent = _native_agent()
     assert has_oversized_latest_checkpoint(agent, messages[:-2])
     assert not has_oversized_latest_checkpoint(agent, messages)
     kwargs = ResponsesApiTransport().build_kwargs(
@@ -195,6 +199,22 @@ def test_superseded_oversized_checkpoint_does_not_block_valid_newest_context():
     wire = _preflight_codex_api_kwargs(kwargs)["input"]
     assert wire[0] == {"type": "compaction", "encrypted_content": "new-context"}
     assert _fingerprint(messages) == before
+
+
+def test_oversized_checkpoint_skips_post_tool_pressure_even_if_engine_has_usage(monkeypatch):
+    from agent.compaction.turn import post_tool
+
+    messages = _history("x" * (CAP + 1))[:-1]
+    agent = _native_agent(SimpleNamespace(awaiting_real_usage_after_compression=False))
+    assert has_oversized_latest_checkpoint(agent, messages)
+    monkeypatch.setattr(post_tool, "_pressure_after_tools", lambda *_: pytest.fail("post-tool pressure evaluation"))
+    result = post_tool.compress_after_tool_results(
+        agent, messages=messages, system_message="", user_message=messages[0]["content"], active_system_prompt="",
+        conversation_history=[], compression_attempts=0, max_compression_attempts=1, effective_task_id=None,
+        final_response=None, turn_exit_reason=None, current_turn_user_idx=0,
+        turn_compaction_guard=post_tool.TurnCompactionGuard(),
+    )
+    assert result.messages is messages and result.compression_attempts == 0
 
 
 def test_iteration_summary_checks_the_wire_even_without_middleware(monkeypatch):

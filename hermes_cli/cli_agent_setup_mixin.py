@@ -38,7 +38,9 @@ def _current_runtime(cli) -> dict:
         "api_mode": cli.api_mode,
         "command": cli.acp_command,
         "args": list(cli.acp_args or []),
-        "credential_pool": getattr(cli, "_credential_pool", None)}
+        "credential_pool": getattr(cli, "_credential_pool", None),
+        # "explicit" for a key typed on this launch (--api-key): restoring the primary keeps it.
+        "credential_source": getattr(cli, "_credential_source", None)}
 
 
 def _route_signature(model, runtime: dict) -> tuple:
@@ -287,6 +289,7 @@ class CLIAgentSetupMixin:
         from cli import ChatConsole, logger
         from hermes_cli.runtime_provider import (
             deferred_token_mint, format_runtime_provider_error, resolve_runtime_provider)
+        from hermes_cli.runtime_provider_custom import runtime_credential_source
         _primary_exc = None
         runtime = None
         _model_at_entry = self.model
@@ -353,6 +356,9 @@ class CLIAgentSetupMixin:
         self.provider, self.api_mode, self.acp_command, self.acp_args = resolved_routing
         self._credential_pool = runtime.get("credential_pool")
         self._provider_source = runtime.get("source")
+        # A launch key (--api-key) is this session's own even when a named custom provider or a direct
+        # alias named the rung: restoring the route keeps it over a stored pool entry (#180741).
+        self._credential_source = runtime_credential_source(runtime)
         self.api_key = api_key
         self.base_url = base_url
 
@@ -669,6 +675,7 @@ class CLIAgentSetupMixin:
         Returns True on success."""
         from cli import ChatConsole, _cprint, logger
         from hermes_cli.gateway_agent import GatewayAgent as AIAgent  # the gateway runs the turn
+        from hermes_cli.runtime_provider_custom import runtime_credential_source
         if self.agent is not None:
             return True
 
@@ -724,6 +731,7 @@ class CLIAgentSetupMixin:
                 requested_provider=runtime.get("requested_provider"),
                 api_mode=runtime.get("api_mode"), acp_command=runtime.get("command"),
                 acp_args=runtime.get("args"), credential_pool=runtime.get("credential_pool"),
+                credential_source=runtime.get("credential_source") or runtime_credential_source(runtime),
                 max_iterations=self.max_turns,
                 run_budget_seconds=getattr(self, "run_budget_seconds", None),
                 enabled_toolsets=self.enabled_toolsets, disabled_toolsets=self.disabled_toolsets,

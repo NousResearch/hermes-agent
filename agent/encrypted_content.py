@@ -73,6 +73,14 @@ def encrypted_field_refused(error: Exception) -> bool:
     return is_encrypted_content_limit_error(error, _extract_status_code(error), _extract_error_body(error))
 
 
+def raise_for_encrypted_field_limit(error: Exception) -> None:
+    """Never let a field rejection trigger local summarization of the retained checkpoint."""
+    if isinstance(error, EncryptedContentTooLarge):
+        raise error
+    if encrypted_field_refused(error):
+        raise EncryptedContentTooLarge("Responses encrypted_content exceeds the provider's field limit.") from None
+
+
 def is_encrypted_content_limit_error(error: Exception, status: int | None, body: dict) -> bool:
     """Only a local guard or an exact provider field error, never message prose."""
     if _from_cause_chain(error, lambda exc: True if isinstance(exc, EncryptedContentTooLarge) else None, False):

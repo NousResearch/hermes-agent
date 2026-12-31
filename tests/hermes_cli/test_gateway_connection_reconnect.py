@@ -110,7 +110,7 @@ def test_the_next_call_after_a_restart_reconnects_and_resubscribes(gateway, conn
     assert conn.call("status") == {"status": "ok", "life": 2}
     assert conn.epoch == 2
     # Resubscribed before the reconnect counts as ready, so no frame of the new life is missed.
-    assert gateway.lives[1].calls[0] == ("session.resume", {"session_id": SID})
+    assert gateway.lives[1].calls[0] == ("session.resume", {"session_id": SID, "omit_messages": True})
     assert conn.state(SID).subscription_id == "sub-2"
     lost = conn.events.get_nowait()
     assert isinstance(lost, GatewayClientError) and lost_before(lost, conn.epoch)
@@ -369,7 +369,7 @@ def test_new_after_a_hang_up_redials_and_detaches_with_the_end_reason(gateway, c
     """Dropping the subscription without ``session.detach`` leaves the owner never ending the row."""
     gateway.hang_up(conn)
     store.end_session(SID, "new_session")
-    assert gateway.lives[1].calls == [("session.resume", {"session_id": SID}), ("session.detach", {
+    assert gateway.lives[1].calls == [("session.resume", {"session_id": SID, "omit_messages": True}), ("session.detach", {
         "session_id": SID, "subscription_id": "sub-2", "end_reason": "new_session"})]
     gateway.hang_up(conn)
     conn.call("status")

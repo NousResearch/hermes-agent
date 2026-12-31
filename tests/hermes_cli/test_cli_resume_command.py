@@ -266,5 +266,5 @@ class TestResumeOpensTheTargetOnTheGateway:
 
         assert cli_obj.session_id == "current_session"
         assert conn.states["current_session"].subscription_id == "sub-current_session"
-        assert calls == [("session.resume", {"session_id": "target"})]  # asked once, nothing detached
+        assert calls == [("session.resume", {"session_id": "target", "omit_messages": True})]  # nothing detached
         assert t("gateway.resume.switch_failed") in printed and refusal in printed

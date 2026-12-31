@@ -165,6 +165,7 @@ def test_title_rename_delete_and_detach_are_gateway_verbs(store):
     delete = [p for m, p in client.calls if m == "session.mutate"][-1]
     # The owner refuses a delete without the generation it was read at (invalid_params).
     assert delete["operation"] == "delete" and delete["expected_generation"] == 0
+    assert all(p["omit_messages"] for m, p in client.calls if m == "session.resume")
 
 
 def _refusing_delete(client, reason="revision_conflict"):
@@ -432,13 +433,31 @@ def _with_history(client):
     async def rpc(method, *, _timeout=None, **params):
         if method == "session.resume":
             client.calls.append((method, params))
-            return {**snapshot(params["session_id"]), "messages": [dict(m) for m in HISTORY],
+            omit = params.get("omit_messages", False)
+            return {**snapshot(params["session_id"]), "messages": [] if omit else [dict(m) for m in HISTORY],
+                    "messages_omitted": omit, "message_count": len(HISTORY),
                     "execution_generation": 7}
         if method == "session.mutate" and params["operation"] == "rewind":
             client.calls.append((method, params))
             return {"rewound_count": 2, "target_message": {"role": "user", "content": "two"}}
         return await base(method, _timeout=_timeout, **params)
     client.rpc = rpc
+
+
+def test_snapshot_restore_upgrades_a_metadata_only_attach(store, monkeypatch):
+    from hermes_cli.cli_snapshot import _rejoin_cli
+
+    db, client = store
+    _with_history(client)
+    viewer = cli("local-old", resumed=True)
+    db.open_session(viewer)
+    assert db.current["messages"] == []
+    assert db.current["message_count"] == len(HISTORY)
+
+    # Unlike ordinary resume, restore rebuilds the conversation from the gateway rows.
+    monkeypatch.setattr("hermes_cli.gateway_tools.bind_session", lambda *_: None)
+    _rejoin_cli(viewer, db)
+    assert viewer.conversation_history == [{"role": m["role"], "content": m["content"]} for m in HISTORY]
 
 
 def test_undo_and_retry_rewind_by_the_durable_row_id(store):

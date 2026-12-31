@@ -24,8 +24,7 @@ class _Connection:
         # The rejoin after maintenance fails: it must not decide the restore's reply.
         raise GatewayClientError("permission_denied")
 
-    def resume(self, call, session_id, *, typed=False):
-        return call("session.resume", session_id=session_id)  # GatewayConnection.resume, no launch key
+    resume = GatewayConnection.resume
 
 
 def _restore_error(sid):

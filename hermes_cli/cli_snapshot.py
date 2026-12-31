@@ -156,7 +156,7 @@ def _rejoin_cli(cli, store):
     # A snapshot older than the gateway's import of a legacy row makes this attach import it again.
     with lease_handed_over(cli, getattr(cli, "_active_session_lease", None) is not None):
         try:
-            snapshot = store.attach(cli.session_id)
+            snapshot = store.attach(cli.session_id, omit_messages=False)
         except GatewayClientError as exc:
             if str(exc) != "not_found":
                 raise

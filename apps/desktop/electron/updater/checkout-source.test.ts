@@ -14,6 +14,7 @@ import * as updaterProcess from '../updater-process'
 
 import { type CheckoutStrategyDeps, createCheckoutStrategy } from './checkout'
 import { readSourceActiveWork, readSourceUpdate, sourceChannelName, type SourceUpdate } from './checkout-source'
+import * as systemProxy from './system-proxy-env'
 
 const execute: typeof execFile.__promisify__ = promisify(execFile)
 const repository: string = path.resolve(import.meta.dirname, '../../../..')
@@ -528,6 +529,8 @@ it.skipIf(process.platform === 'win32')('asks this installation what it is runni
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'active-work-'))
   const interpreter = path.join(root, 'python')
   const log = vi.fn()
+  // Finding the proxy can wait on the network; asking this machine never does.
+  const proxy = vi.spyOn(systemProxy, 'updateProxyEnv').mockReturnValue(new Promise(() => {}))
 
   const answer = (body: string): Promise<readonly unknown[]> => {
     fs.writeFileSync(interpreter, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
@@ -543,6 +546,7 @@ it.skipIf(process.platform === 'win32')('asks this installation what it is runni
     expect(await answer('echo "No module named hermes_cli.source_active_work" >&2; exit 1')).toEqual([])
     expect(log).toHaveBeenCalledTimes(1)
   } finally {
+    proxy.mockRestore()
     fs.rmSync(root, { recursive: true, force: true })
   }
 })

@@ -122,6 +122,26 @@ def test_collect_update_active_work_enriches_session_titles_and_filters_restart_
     assert work[0]["current_tool"] == "process_manage"
 
 
+def test_a_source_update_lists_only_the_gateways_it_would_stop(tmp_path, monkeypatch, capsys) -> None:
+    """Two checkouts can share a home: the update leaves the other one's gateway alone."""
+    from hermes_cli import source_active_work
+    other = tmp_path / "profiles" / "other"
+    other.mkdir(parents=True)
+    (other / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(update_wait, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
+    pids = {tmp_path.resolve(): 11, other.resolve(): 22}
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control", lambda home, verb, **_kw: {
+        "pid": pids[Path(home)], "active_work": [{"kind": "api", "pid": pids[Path(home)]}]})
+    monkeypatch.setattr("hermes_cli.update_fleet_scope.gateway_pid_foreign_checkout",
+                        lambda pid: "/other/checkout" if pid == 22 else None)
+
+    source_active_work.main()
+
+    assert [unit["pid"] for unit in json.loads(capsys.readouterr().out)["active_work"]] == [11]
+    assert [unit["pid"] for unit in update_wait.collect_update_active_work()] == [11, 22]
+
+
 def test_work_without_a_name_of_its_own_is_left_for_the_client_to_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

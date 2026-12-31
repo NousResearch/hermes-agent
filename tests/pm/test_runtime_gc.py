@@ -41,6 +41,18 @@ def test_collector_keeps_selected_leased_and_pre_lease_generations(tmp_path):
     assert collect_runtime_generations(root) == [busy]
 
 
+@pytest.mark.parametrize("record", ["{bad", "[]", '{"generation": null}', '{"inputs": "x"}'])
+def test_collector_keeps_generations_when_the_selection_is_unreadable(tmp_path, record):
+    """#180663: a damaged selected.json could name any generation, so none is collected."""
+    root = tmp_path / "pm-runtime"
+    selected = _generation(root, "selected")
+    idle = _generation(root, "idle")
+    (root / "selected.json").write_text(record, encoding="utf-8")
+
+    assert collect_runtime_generations(root) == []
+    assert selected.is_dir() and idle.is_dir()
+
+
 def test_collector_yields_to_an_in_flight_stage(tmp_path):
     from pm.filesystem import lock_fd
 

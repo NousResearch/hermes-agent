@@ -193,3 +193,35 @@ def test_one_store_through_symlinked_homes_keeps_one_pm_runtime(tmp_path, monkey
     for tools in (home / "tools", task / "tools", real, home / "tools"):
         assert launch(tools) == current
     assert len(staged) == 1
+
+
+@pytest.mark.parametrize("record", ["{bad", "[]"])
+def test_unreadable_selection_is_restaged_like_a_missing_one(tmp_path, monkeypatch, record):
+    """#180663: a damaged selected.json selects nothing, so the next install replaces it."""
+    from pm import runtime
+    from pm.package import InstallError
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text("[project]\nname = 'fixture'\n")
+    (project / "uv.lock").write_text("version = 1\n")
+
+    def stage(uv, python, environment, **_):
+        environment.mkdir(parents=True)
+        return runtime._python(environment)
+
+    monkeypatch.setattr("pm.runtime_stage.stage_runtime", stage)
+    monkeypatch.setattr(runtime, "_validate", lambda python, env: "")
+    monkeypatch.setattr(runtime, "_hold_for_children", lambda environment: None)
+    root = tmp_path / "pm-runtime"
+    root.mkdir()
+    (root / "selected.json").write_text(record, encoding="utf-8")
+
+    def launch(bootstrap: bool) -> Path:
+        return runtime.prepare_runtime(tmp_path / "uv", tmp_path / "python3", root,
+                                       project=project, bootstrap=bootstrap)
+
+    with pytest.raises(InstallError, match="lazy installs are disabled"):
+        launch(bootstrap=False)
+    staged = launch(bootstrap=True)
+    assert launch(bootstrap=False) == staged

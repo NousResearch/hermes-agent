@@ -132,6 +132,16 @@ def _prepare_lock(root: Path, *, timeout: float | None):
         yield held
 
 
+def _selection(root: Path) -> dict | None:
+    try:
+        fact = json.loads((root / "selected.json").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        return None
+    return fact if isinstance(fact, dict) and isinstance(fact.get("generation"), str) else None
+
+
 # Generations this process resolved for a child. The lease is taken under
 # the prepare lock, which the collector also holds, so a publish + `pm gc` between
 # this return and the child's own lease cannot remove the child's generation.
@@ -165,10 +175,7 @@ def prepare_runtime(uv: Path, python: Path, root: Path, *, offline: bool = False
     root.mkdir(parents=True, exist_ok=True)
     with _prepare_lock(root, timeout=None):
         selected = root / "selected.json"
-        try:
-            fact = json.loads(selected.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            fact = {}
+        fact = _selection(root) or {}  # an unreadable record selects nothing; staging replaces it
         # Records from before canonicalization spell the path as launched; for a
         # home under a symlink (/home -> /var/home) that is still this interpreter.
         if fact.get("inputs") in (identity, _inputs(project, python, as_spelled=True)):
@@ -219,10 +226,10 @@ def collect_runtime_generations(root: Path) -> list[Path]:
     with _prepare_lock(root, timeout=0) as held:
         if not held:
             return removed  # a stage is in flight; maintenance skips rather than queues
-        try:
-            selected = json.loads((root / "selected.json").read_text(encoding="utf-8-sig")).get("generation", "")
-        except FileNotFoundError:
-            selected = ""
+        fact = _selection(root)
+        if fact is None:
+            return removed  # an unreadable record could name any generation
+        selected = fact.get("generation", "")
         for generation in sorted(generations.iterdir()):
             if not generation.is_dir() or generation.is_symlink() or generation == root / selected:
                 continue

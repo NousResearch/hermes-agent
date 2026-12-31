@@ -4,7 +4,8 @@ export const enClarify: ClarifyCopy = {
   notReady: 'Clarify request is not ready yet',
   gatewayDisconnected: 'Hermes is offline right now. Reconnect, then send it again.',
   sendFailed: 'Could not send clarify response',
-  alreadyClosed: 'This question had already closed, so Hermes may not have used your answer. Send it as a message if it still matters.',
+  alreadyClosed:
+    'This question had already closed, so Hermes may not have used your answer. Send it as a message if it still matters.',
   loadingQuestion: 'Loading question…',
   other: 'Other (type your answer)',
   placeholder: 'Type your answer…',

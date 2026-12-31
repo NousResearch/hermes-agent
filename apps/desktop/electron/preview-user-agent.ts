@@ -39,17 +39,20 @@ export function applyPreviewWorkerUserAgent(
   electronUserAgent: string,
   preloadPath: string
 ): void {
-  session.webRequest?.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
-    const name = Object.keys(details.requestHeaders).find(header => header.toLowerCase() === 'user-agent')
+  session.webRequest?.onBeforeSendHeaders(
+    { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+    (details, callback) => {
+      const name = Object.keys(details.requestHeaders).find(header => header.toLowerCase() === 'user-agent')
 
-    if (!name || details.requestHeaders[name] !== electronUserAgent) {
-      callback({})
+      if (!name || details.requestHeaders[name] !== electronUserAgent) {
+        callback({})
 
-      return
+        return
+      }
+
+      callback({ requestHeaders: { ...details.requestHeaders, [name]: chromiumUserAgent(electronUserAgent) } })
     }
-
-    callback({ requestHeaders: { ...details.requestHeaders, [name]: chromiumUserAgent(electronUserAgent) } })
-  })
+  )
   session.registerPreloadScript?.({ filePath: preloadPath, type: 'service-worker' })
   session.registerPreloadScript?.({ filePath: preloadPath.replace('guest-preload', 'popup-preload'), type: 'frame' })
 }

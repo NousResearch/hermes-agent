@@ -26,7 +26,12 @@ import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
-import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
+import {
+  providerWaitText,
+  setSessionFinishing,
+  setSessionModelThinking,
+  setSessionProviderWait
+} from '@/store/provider-wait'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -226,7 +231,13 @@ function matchesTailUserBubble(message: ChatMessage, submissionId: string, await
   const isProjection = message.id.startsWith('user-queued-') || message.id.startsWith('user-inflight-')
 
   if (awaitingLocalStart) {
-    if (submissionId && message.rowId === undefined && !isProjection && message.submissionId && message.submissionId !== submissionId) {
+    if (
+      submissionId &&
+      message.rowId === undefined &&
+      !isProjection &&
+      message.submissionId &&
+      message.submissionId !== submissionId
+    ) {
       return false
     }
 

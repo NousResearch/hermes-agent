@@ -47,7 +47,11 @@ export function installGuestFind(top: Window, isMac: boolean, openFindBar: () =>
     event[HEARD] = true
     const { altKey: alt, code, ctrlKey: control, isComposing, key, metaKey: meta, shiftKey: shift } = event
 
-    if (!event.isTrusted || event.repeat || !isFindChord({ alt, code, control, isComposing, key, meta, shift }, isMac)) {
+    if (
+      !event.isTrusted ||
+      event.repeat ||
+      !isFindChord({ alt, code, control, isComposing, key, meta, shift }, isMac)
+    ) {
       return
     }
 

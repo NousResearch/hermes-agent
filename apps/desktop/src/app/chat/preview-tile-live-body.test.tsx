@@ -125,7 +125,7 @@ it.each([false, true])('keeps the live Browser across session switches and sibli
 // Bots are profiles: opening another bot's chat swaps the rail onto that
 // profile's bucket. The page left behind is a hidden session's page all the
 // same, so coming back to the bot shows the very same guest, not a reload.
-it("keeps the live Browser body when the next chat on screen belongs to another profile", async () => {
+it('keeps the live Browser body when the next chat on screen belongs to another profile', async () => {
   const { setPreviewScope } = await import('@/store/preview')
 
   registry.register({

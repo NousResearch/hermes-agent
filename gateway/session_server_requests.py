@@ -39,8 +39,9 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("addressed", "answered_by", "declined", "error", "event", "events", "locked", "method", "outcome",
-                 "params", "qids", "recipients", "renewed", "replay", "result", "session_id", "target", "value")
+    __slots__ = ("addressed", "answered_by", "declined", "error", "event", "events", "locked", "method", "not_shown",
+                 "outcome", "params", "qids", "recipients", "renewed", "replay", "result", "session_id", "target",
+                 "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
         self.event = threading.Event()
@@ -72,6 +73,7 @@ class _Pending:
         self.addressed = False
         self.answered_by = None  # the connection whose answer (not its decline) settled it
         self.declined = set()
+        self.not_shown = False  # a window that could act said that it does not show this chat
         self.outcome = None  # set by whoever settles it before the wait ends: resolve, lock_answer, withdraw
 
 
@@ -150,6 +152,7 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             if transport is None:
                 return True  # a decline no connection can be counted for: the wait goes on
             pending.declined.add(transport)
+            pending.not_shown |= frame["error"]["code"] == NOT_SHOWN_CODE
             if not _all_declined(pending):
                 return True
             pending.outcome = "undelivered"
@@ -181,9 +184,18 @@ def ask_viewer(events, session_id, method, params, *, cancelled=lambda: False, t
     """Send one one-string server→client request (``sudo``, ``secret``: ``ValueResult``) to the
     session's attached viewers and wait for its ``value``; "" on skip, interrupt, timeout or no viewer.
     ``replay=False``: a reconnecting viewer is not handed it again (``open_requests``)."""
-    pending, _outcome = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout,
-                             replay=replay)
-    return pending.value if pending is not None else ""
+    return ask_window(events, session_id, method, params, cancelled=cancelled, timeout=timeout, replay=replay)[0]
+
+
+def ask_window(events, session_id, method, params, *, cancelled=lambda: False, timeout=REQUEST_TIMEOUT_S,
+               replay=False) -> tuple[str, bool]:
+    """:func:`ask_viewer`, and whether it stayed unanswered because no window shows the chat. A client that
+    does not know the request, or never answers, says nothing about that."""
+    pending, outcome = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout,
+                            replay=replay)
+    if pending is None:
+        return "", False
+    return pending.value, outcome == "undelivered" and pending.not_shown
 
 
 def ask_connections(events, session_id, method, params, recipients, *, cancelled=lambda: False,

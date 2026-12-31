@@ -609,6 +609,8 @@ declare global {
       announcePreviewNavigation?: (webContentsId: number, notice: PreviewNavigationNotice) => void
       /** Leave, on a Back or Forward. False when that page is no longer in the tab's history. */
       repeatPreviewStep?: (webContentsId: number, question: number) => Promise<boolean>
+      /** Whether one of these Browser pages would ask to stay. Asking does not send them anywhere. */
+      previewPagesUnsaved?: (webContentsIds: number[], poppedTabIds: string[]) => Promise<boolean>
       /** A page in this window's in-app Browser asks for the camera or microphone, was given it, or is done. */
       onPreviewPermission?: (callback: (event: PreviewPermissionEvent) => void) => () => void
       /** The user's own answer; null when the prompt could not be shown. */
@@ -1275,12 +1277,16 @@ export interface DesktopUpdateApplyOptions {
   dirtyStrategy?: DesktopUpdateDirtyStrategy
   /** The user has seen the running work an `active-work` refusal named, and installs anyway. */
   confirmActiveWork?: boolean
+  /** The user chose to stop that work instead of waiting for it. */
+  stopActiveWork?: boolean
 }
 
 export interface DesktopUpdateApplyResult {
   ok: boolean
-  /** With error `active-work`: what this machine is running, which Windows would keep Hermes closed for. */
+  /** With error `active-work`: what this machine is running, which would keep Hermes closed. */
   activeWork?: UpdateActiveWorkUnit[]
+  /** macOS/Linux source installs: whether the update can stop that work instead of waiting for it. */
+  canStopActiveWork?: boolean
   /** False when the apply-time check found nothing to install. */
   updateAvailable?: boolean
   branch?: string
@@ -1702,6 +1708,7 @@ export interface DesktopConnectionUpdateResult {
   error?: string
   /** With reason `active-work`: what this device is running. */
   activeWork?: UpdateActiveWorkUnit[]
+  canStopActiveWork?: boolean
 }
 
 /** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS

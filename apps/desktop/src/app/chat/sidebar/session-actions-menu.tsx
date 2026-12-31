@@ -86,6 +86,8 @@ import { canOpenSessionInTerminal, canOpenSessionWindow, openSessionInTerminal }
 
 import type { SessionTitleResponse } from '../../types'
 
+import { DeleteChatDescription } from './delete-chat-description'
+
 // Rename a session, preferring the gateway's session.title RPC over REST.
 //
 // A freshly *branched* session (and any brand-new chat) lives only in the
@@ -860,7 +862,7 @@ function useSessionActions({
           void confirm({
             busyLabel: r.deleting,
             confirmLabel: t.common.delete,
-            description: r.deleteDesc(title),
+            description: <DeleteChatDescription sessionId={sessionId} text={r.deleteDesc(title)} />,
             destructive: true,
             doneLabel: r.deleted,
             onConfirm: async () => onDelete(),

@@ -16,11 +16,11 @@ Stand-ins (each at the engine boundary, never inside the commit decision):
   The memories dir is wiped after each example (per-example isolation of the shared ``HERMES_HOME``).
 * ``agent._last_flushed_db_idx`` / ``agent._flushed_db_message_ids`` are pre-dirtied on the one agent instance so the
   commit's flush-cursor reset is observable.
-* ``test_unmeasurable_candidate_after_a_delivered_reply_is_a_failed_attempt`` is a strict ``xfail`` witness of a
-  production bug: when the engine folds away the delivered reply AND returns an unmeasurable row, the reply re-anchor
-  (``transcript_anchors._insert_missing_reply_slice``) sizes the candidate before the anti-growth guard's
-  try/except, so ``TypeError`` escapes ``compress_context`` instead of a failed attempt with a cooldown. The
-  property cells therefore keep the delivered reply in the unmeasurable candidate.
+* ``test_unmeasurable_candidate_after_a_delivered_reply_is_a_failed_attempt`` pins the case where the engine folds
+  away the delivered reply AND returns an unmeasurable row: the reply re-anchor
+  (``transcript_anchors._insert_missing_reply_slice``) sizes the candidate before the anti-growth guard, and must
+  refuse it the same way (original returned, failure cooldown armed) instead of letting ``TypeError`` fail the turn.
+  The property cells keep the delivered reply, so they reach the guard itself.
 
 Properties:
 
@@ -156,7 +156,8 @@ def _c4_candidate(kind: str, messages: list[Row]) -> list[Row]:
     if kind == "grow":
         size = 8 * sum(len(m["content"]) for m in messages) + 4_000
         return [{"role": "user", "content": "X" * size}, dict(messages[-1])]
-    # Unmeasurable: a content part the estimator cannot read; the delivered reply is kept (see the xfail witness).
+    # Unmeasurable: a content part the estimator cannot read; the delivered reply is kept (the folded-reply case
+    # is the dedicated witness test below).
     return [{"role": "user", "content": [{"type": ["text"], "text": "bad part"}]}, dict(messages[-1])]
 
 
@@ -253,8 +254,6 @@ def test_rewound_turns_are_hidden_from_default_search_but_recoverable(words, dat
             store.close()
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason="production bug: the delivered-reply re-anchor sizes the "
-                   "candidate before the anti-growth guard, so an unmeasurable engine row fails the turn")
 def test_unmeasurable_candidate_after_a_delivered_reply_is_a_failed_attempt(c4_llm):
     messages = [{"role": "user", "content": "zqask turn 0"}, {"role": "assistant", "content": "zqreply turn 1"}]
     with _c4_agent(c4_llm, messages, "witness") as (agent, _store):

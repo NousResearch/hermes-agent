@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent.i18n_styles import styled
 from agent.usage_gauges import BP_FULL
 
 if TYPE_CHECKING:
@@ -326,7 +327,7 @@ def nous_usage_lines(*, nous_route: bool, markdown: bool = False, credits_state:
     lines = nous_credits_lines(markdown=markdown, credits_state=credits_state, nous_route=nous_route)
     if nous_route or not lines:
         return lines
-    return [f"**{NOUS_OTHER_ROUTE_HEADING}**" if markdown else NOUS_OTHER_ROUTE_HEADING, *lines]
+    return [styled(NOUS_OTHER_ROUTE_HEADING, "strong") if markdown else NOUS_OTHER_ROUTE_HEADING, *lines]
 
 
 def nous_usage_view(*, nous_route: bool, credits_state: Any = None) -> tuple[list[str], Any]:

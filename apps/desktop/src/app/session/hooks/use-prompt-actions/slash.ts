@@ -1,5 +1,5 @@
 import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
-import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
+import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid, type ReplySegment } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { freezeCapabilityScope, profileScopeKey } from '@/api/client'
@@ -177,7 +177,8 @@ interface SlashCommandDeps {
     sessionId: string,
     role: ChatMessage['role'],
     text: string,
-    storedSessionId?: string | null
+    storedSessionId?: string | null,
+    options?: { slashSegments?: ReplySegment[] }
   ) => void
   // Forks the chat the command resolved against, never the foreground one.
   branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
@@ -524,7 +525,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // build-renderSlashOutput boilerplate every exec-style handler repeats.
       const withSlashOutput = async (
         ctx: SlashActionCtx
-      ): Promise<{ render: (text: string) => void; sessionId: string; storedSessionId: string | null } | null> => {
+      ): Promise<{
+        render: (text: string, segments?: ReplySegment[]) => void
+        sessionId: string
+        storedSessionId: string | null
+      } | null> => {
         // A slash on a fresh draft creates the backend session; seed the
         // sidebar preview with the typed command so the row doesn't sit as
         // "Untitled session" (auto-title only fires after a full exchange,
@@ -553,13 +558,18 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // Header carries the command token only. The full invocation would
         // duplicate long args — `/goal <prose>` echoed the whole goal in the
         // mono header, then again in the backend notice right under it.
-        const render = (text: string) =>
+        const render = (output: string, segments?: ReplySegment[]) => {
+          // Styled runs carry the words without their Markdown marks: that is what the row shows and copies.
+          const text = segments?.length ? segments.map(segment => segment.text).join('') : output
+
           appendSessionTextMessage(
             sessionId,
             'system',
             ctx.recordInput ? slashStatusText(`/${ctx.name}`, text) : text,
-            storedSessionId
+            storedSessionId,
+            ...(segments?.length ? [{ slashSegments: segments }] : [])
           )
+        }
 
         return { render, sessionId, storedSessionId }
       }
@@ -682,7 +692,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               applyGoalStatusText(sessionId, dispatch.output)
             }
 
-            renderSlashOutput(dispatch.output ?? '(no output)')
+            renderSlashOutput(dispatch.output ?? '(no output)', dispatch.segments)
 
             return
           }

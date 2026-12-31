@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
+import type { ReplySegment } from '@hermes/shared'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -20,13 +21,21 @@ $displayTimestamps.set(true)
 const timestamp = new Date('2026-05-01T00:00:00.000Z')
 stubThreadEnvironment()
 
-function Harness({ text, asyncResult }: { text: string; asyncResult?: string }) {
+function Harness({
+  text,
+  asyncResult,
+  slashSegments
+}: {
+  text: string
+  asyncResult?: string
+  slashSegments?: ReplySegment[]
+}) {
   const message = {
     id: 'system-1',
     role: 'system',
     content: [{ type: 'text', text }],
     createdAt: timestamp,
-    metadata: { custom: { timelineTimestamp: timestamp.getTime() / 1000, asyncResult } }
+    metadata: { custom: { timelineTimestamp: timestamp.getTime() / 1000, asyncResult, slashSegments } }
   } as unknown as ThreadMessage
 
   const runtime = useExternalStoreRuntime<ThreadMessage>({
@@ -256,6 +265,37 @@ describe('system message timestamp text separation', () => {
     const { container } = render(<Harness text="steer:rerun tests" />)
 
     expectTimestampSeparated(container, 'rerun tests')
+  })
+})
+
+describe('slash output styles', () => {
+  const HOSTILE = '**b** _i_ `c` [x](https://e.com) ![p](u)'
+
+  it('sets the runs the gateway styled and never reads a title for formatting', () => {
+    const { container } = render(
+      <Harness
+        slashSegments={[
+          { style: 'strong', text: 'Title:' },
+          { text: ` ${HOSTILE}\n` },
+          { style: 'em', text: '(takes effect on next message)' }
+        ]}
+        text={`slash:/status\nTitle: ${HOSTILE}\n(takes effect on next message)`}
+      />
+    )
+
+    const row = container.querySelector('[data-role="system"]')!
+
+    expect(row.querySelector('strong')?.textContent).toBe('Title:')
+    expect(row.querySelector('em')?.textContent).toBe('(takes effect on next message)')
+    expect(row.querySelector('code, img')).toBeNull()
+    expect(row.textContent).toContain(`Title: ${HOSTILE}\n(takes effect`)
+  })
+
+  it('leaves an answer without styled runs as it came', () => {
+    const { container } = render(<Harness text={'slash:/debug\n**raw** agent_log\nnext'} />)
+
+    expect(container.querySelector('strong, em, code')).toBeNull()
+    expect(container.textContent).toContain('**raw** agent_log')
   })
 })
 

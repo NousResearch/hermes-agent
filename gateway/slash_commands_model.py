@@ -15,6 +15,7 @@ import logging
 from typing import Any, Optional
 
 from agent.i18n import t
+from agent.i18n_styles import styled
 from gateway.platforms.event import MessageEvent
 from hermes_cli.config import atomic_config_write
 from hermes_cli.runtime_provider_missing_key import switch_probe_key
@@ -909,7 +910,7 @@ class GatewayModelCommandsMixin:
         try:
             name, _new_prompt = resolve_personality(args, config)
         except ValueError:
-            available = "`none`, " + ", ".join(f"`{n}`" for n in personalities)
+            available = ", ".join(styled(n, "code") for n in ("none", *personalities))
             return t("gateway.personality.unknown", name=args.lower(), available=available)
         # Persists the selection only (never agent.system_prompt, a user-owned overlay) into the
         # routed profile's config.yaml; the next turn re-resolves the prompt — no process-global state.

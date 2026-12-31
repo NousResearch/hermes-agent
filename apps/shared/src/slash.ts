@@ -6,6 +6,8 @@
  * once instead of landing in whichever copy the reporter happened to use.
  */
 
+import type { ReplySegment } from './gateway-contract.generated'
+
 /** A slash COMMAND invocation: `/` at position 0, a bare name, then whitespace
  *  or end. `/usr/local` (second slash) and `run /clean` (not at 0) are prose. */
 export const SLASH_COMMAND_RE = /^\/[^\s/]*(?:\s|$)/
@@ -91,6 +93,8 @@ export function parseSlashCommand(command: string): ParsedSlashCommand {
 
 export interface ExecCommandDispatchResponse {
   output?: string
+  /** `output` as styled runs, when the gateway sent them. */
+  segments?: ReplySegment[]
   type: 'exec' | 'plugin'
 }
 
@@ -130,6 +134,9 @@ export type CommandDispatchResponse =
   | SendCommandDispatchResponse
   | SkillCommandDispatchResponse
 
+const isReplySegment = (value: unknown): value is ReplySegment =>
+  typeof value === 'object' && value !== null && 'text' in value && typeof value.text === 'string'
+
 const str = (value: unknown) => (typeof value === 'string' ? value : undefined)
 
 /** Narrow a raw `command.dispatch` result to the union, or null when the
@@ -148,7 +155,11 @@ export function parseCommandDispatch(raw: unknown): CommandDispatchResponse | nu
     case 'exec':
 
     case 'plugin':
-      return { output: str(row.output), type: row.type }
+      return {
+        output: str(row.output),
+        ...(Array.isArray(row.segments) && { segments: row.segments.filter(isReplySegment) }),
+        type: row.type
+      }
 
     case 'prefill':
       return typeof row.message === 'string' ? { message: row.message, notice: str(row.notice), type: 'prefill' } : null

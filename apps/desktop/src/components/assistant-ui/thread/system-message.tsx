@@ -1,6 +1,7 @@
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
+import type { ReplySegment, ReplyStyle } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FC, useCallback, useRef, useState } from 'react'
+import { type FC, Fragment, useCallback, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -224,6 +225,41 @@ const FailedTurnRetryNotice: FC<{
   )
 }
 
+const SEGMENT_CLASS: Record<ReplyStyle, string> = {
+  code: 'font-mono text-[0.9em]',
+  em: 'italic',
+  strong: 'font-semibold'
+}
+
+/** A command's answer. Styled runs come from the gateway, which knows Hermes' own words from the user's;
+ *  the text itself is never read for formatting. */
+const SlashOutput: FC<{ className: string; segments?: readonly ReplySegment[]; text: string }> = ({
+  className,
+  segments,
+  text
+}) => {
+  if (!segments) {
+    return <LinkifiedText className={className} explicitOnly pretty={false} text={text} />
+  }
+
+  return (
+    <span className={className}>
+      {segments.map((segment, index) => {
+        const run = <LinkifiedText explicitOnly pretty={false} text={segment.text} />
+        const Tag = segment.style
+
+        return Tag ? (
+          <Tag className={SEGMENT_CLASS[Tag]} key={index}>
+            {run}
+          </Tag>
+        ) : (
+          <Fragment key={index}>{run}</Fragment>
+        )
+      })}
+    </span>
+  )
+}
+
 const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
@@ -234,6 +270,8 @@ const SystemMessageBody: FC = () => {
   const scheduledReport = useAuiState(s => s.message.metadata.custom?.scheduledReport) as
     | ScheduledReportContent
     | undefined
+
+  const slashSegments = useAuiState(s => s.message.metadata.custom?.slashSegments) as ReplySegment[] | undefined
 
   const contentRefused = useAuiState(
     s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
@@ -325,16 +363,15 @@ const SystemMessageBody: FC = () => {
       >
         <span className="font-mono text-muted-foreground/55">{slashStatus.groups.command}</span>
         {multiline ? (
-          <LinkifiedText
+          <SlashOutput
             className={cn('mt-0.5 block whitespace-pre-wrap', tabular && 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]')}
-            explicitOnly
-            pretty={false}
+            segments={slashSegments}
             text={output}
           />
         ) : (
           <>
             <span className="mx-1.5 text-muted-foreground/35">·</span>
-            <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={output} />
+            <SlashOutput className="whitespace-pre-wrap" segments={slashSegments} text={output} />
           </>
         )}{' '}
         <MessageTimelineTimestamp className={cn(multiline ? 'mt-0.5 block' : 'ml-1.5')} />

@@ -455,7 +455,11 @@ export function usePromptActions({
       role: ChatMessage['role'],
       text: string,
       storedSessionId?: string | null,
-      options: { appendAfterActiveReply?: boolean; voiceAside?: boolean } = {}
+      options: {
+        appendAfterActiveReply?: boolean
+        slashSegments?: ChatMessage['slashSegments']
+        voiceAside?: boolean
+      } = {}
     ) => {
       // Strip ANSI: slash-command output from the backend worker carries SGR
       // color codes (e.g. "Unknown command" in red). The ESC byte is invisible
@@ -476,6 +480,7 @@ export function usePromptActions({
             id: messageId,
             role,
             parts: [textPart(body)],
+            ...(options.slashSegments && { slashSegments: options.slashSegments }),
             // Said aloud to a voice chat: the row the backend stores carries the same flag.
             ...(options.voiceAside && { voiceAside: true as const })
           }

@@ -14820,6 +14820,21 @@
             "default": null,
             "title": "Output"
           },
+          "segments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReplySegment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Segments"
+          },
           "target": {
             "anyOf": [
               {
@@ -41018,6 +41033,42 @@
         "title": "ReloadMcpStatus",
         "type": "string"
       },
+      "ReplySegment": {
+        "additionalProperties": false,
+        "description": "One run of a command's answer without its Markdown marks; no ``style`` is plain text. Text a\nperson or a plugin wrote (a chat title, a personality name) arrives verbatim, whatever marks it holds.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "style": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ReplySegment",
+        "type": "object"
+      },
+      "ReplyStyle": {
+        "description": "How a run of a command's answer is set.",
+        "enum": [
+          "strong",
+          "em",
+          "code"
+        ],
+        "title": "ReplyStyle",
+        "type": "string"
+      },
       "RepoDiscoveryPolicy": {
         "additionalProperties": false,
         "description": "``methods_projects._repo_discovery_policy`` \u2014 the effective ``desktop.repo_scan_*`` config.",
@@ -51115,6 +51166,21 @@
             ],
             "default": null,
             "title": "Output"
+          },
+          "segments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReplySegment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Segments"
           },
           "warning": {
             "anyOf": [

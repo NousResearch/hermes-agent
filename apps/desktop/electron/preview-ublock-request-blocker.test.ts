@@ -43,6 +43,14 @@ describe('preview uBlock request blocker', () => {
     ).toBe(false)
   })
 
+  it('leaves out a block rule it cannot judge before the request is sent', () => {
+    const rules = compilePreviewUblockRules([
+      { action: { type: 'block' }, condition: { responseHeaders: [{ header: 'x-ad' }], urlFilter: '||cdn.example^' } }
+    ])
+
+    expect(shouldBlockPreviewUblockRequest(rules, { url: 'https://cdn.example/app.min.js' })).toBe(false)
+  })
+
   it('honors an equal-priority allow exception over a blocking rule', () => {
     const rules = compilePreviewUblockRules([
       { action: { type: 'block' }, condition: { urlFilter: '||ads.example^' } },

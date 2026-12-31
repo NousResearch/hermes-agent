@@ -31,6 +31,7 @@ interface DnrCondition {
   requestDomains?: string[]
   requestMethods?: string[]
   resourceTypes?: string[]
+  responseHeaders?: unknown[]
   urlFilter?: string
 }
 
@@ -52,6 +53,20 @@ interface ExtensionManifest {
     rule_resources?: Array<{ enabled?: boolean; id?: string; path?: string }>
   }
 }
+
+// What the matcher evaluates. A block rule asking for more, such as `responseHeaders`, cannot be judged
+// before the request is sent, so it is left out rather than applied to all else it names.
+const EVALUATED_CONDITIONS = new Set([
+  'domainType',
+  'excludedInitiatorDomains',
+  'excludedRequestDomains',
+  'excludedResourceTypes',
+  'initiatorDomains',
+  'requestDomains',
+  'requestMethods',
+  'resourceTypes',
+  'urlFilter'
+])
 
 const RESOURCE_TYPE_ALIASES: Record<string, string> = {
   cspReport: 'csp_report',
@@ -188,6 +203,10 @@ export function compilePreviewUblockRules(rules: DnrRule[]): CompiledRule[] {
     const action = rule.action?.type
 
     if ((action !== 'allow' && action !== 'block') || !rule.condition) {
+      return []
+    }
+
+    if (action === 'block' && Object.keys(rule.condition).some(key => !EVALUATED_CONDITIONS.has(key))) {
       return []
     }
 

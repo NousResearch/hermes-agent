@@ -142,8 +142,9 @@ _LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_ch
 
 
 # A one-shot run a person made a chat of: pinned, titled by them, or continued with a second typed prompt.
+# A row the uid backfill has not reached yet has no uid, so it counts by its own rowid.
 _NOT_A_BARE_ONESHOT_SQL = """(s.source != 'oneshot' OR s.pinned = 1 OR s.title_source = 'user' OR (
-    SELECT COUNT(DISTINCT m.message_uid) FROM messages m WHERE m.session_id = s.id AND m.role = 'user'
+    SELECT COUNT(DISTINCT COALESCE(m.message_uid, m.rowid)) FROM messages m WHERE m.session_id = s.id AND m.role = 'user'
       AND m.display_kind IS NULL AND m._compressed_summary = 0) > 1)"""
 
 

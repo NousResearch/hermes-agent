@@ -324,13 +324,20 @@ Windows package removal instead of deleting that root to repair an app.
 ## Browser tool
 
 The browser tool (`browser_exec`) is part of Hermes's Python environment, and
-the self-contained MSIX ships its driver (`browser-harness`) and the pinned
-Chromium in its payload. The MSIX signs that Chromium with the app's
-certificate, so Smart App Control allows it. Without the MSIX, Hermes launches
-the pinned Chromium that PM installs (`hermes pm install chromium`). That build
-is unsigned, and Smart App Control can block it. Set `browser.executable_path`
-to use another Chromium-family binary. Cloud browsers are selected in
-`hermes tools`.
+the self-contained MSIX ships its driver (`browser-harness`) in its payload.
+For local browsing, Hermes launches the pinned Chromium that PM installs into
+`%LOCALAPPDATA%\hermes\tools`. The source installer downloads it up front. With
+the MSIX, the first browser use downloads it (gated by
+`security.allow_lazy_installs`), or you can pre-install it with
+`hermes pm install chromium`. That Chromium is signed with the app's certificate,
+so Smart App Control allows it.
+
+When a release has no signed download for its Chromium version yet, the MSIX
+ships Chromium in its payload instead, signed with the app. Without the MSIX,
+PM then installs an unsigned build that Smart App Control can block.
+
+Set `browser.executable_path` to use another Chromium-family binary. Cloud
+browsers are selected in `hermes tools`.
 
 On Windows ARM64, the pinned Chromium is the x64 build and runs under
 Windows' x64 emulation. This differs from the native ARM64 Python runtime.

@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 interface FixtureState {
   mode?: 'advanced' | 'simple'
@@ -18,6 +20,8 @@ interface FixtureState {
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
   stackedChats?: boolean
+  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column' | 'minimized-right-stack'
+  filesAbove?: boolean
 }
 
 interface Box {
@@ -99,7 +103,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-wco-toggle-test`
-  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {
@@ -519,6 +523,63 @@ test('RTL keeps the cluster on the physical right and clear of the sheet close',
   }
 })
 
+test('Classic shell keeps the right sheet close below the cluster', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { mode: 'advanced', modal: 'sheet', panelOpen: false, shell: 'classic', wcoWidth: 144 })
+    await expect(page.locator('html')).not.toHaveAttribute('data-shell', /.*/)
+    const geometry = await measure(page, 'advanced')
+
+    expect(geometry.cluster!.bottom).toBe(34)
+    expect(geometry.sheetClose!.top).toBeGreaterThanOrEqual(geometry.cluster!.bottom)
+  } finally {
+    await page.close()
+  }
+})
+
+test('the Library image lightbox header clears the cluster in every shell', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    // The fixture doesn't load the Library page's stylesheet; Vite serves it to the page.
+    await page.evaluate(path => import(/* @vite-ignore */ path), '/src/app/library/library.css')
+
+    const cases = [
+      { label: 'portal desktop', shell: 'portal', width: 1280 },
+      { label: 'portal compact', shell: 'portal', width: 500 },
+      { label: 'classic', shell: 'classic', width: 1280 }
+    ] as const
+
+    for (const { label, shell, width } of cases) {
+      await page.setViewportSize({ width, height: 800 })
+      await setState(page, { mode: 'advanced', panelOpen: false, shell, wcoWidth: 144 })
+
+      // library-image-view.tsx's header row: title, then its Download and Close (×) buttons.
+      const head = await page.evaluate(() => {
+        const lightbox = document.createElement('div')
+        lightbox.className = 'library-lightbox'
+        lightbox.innerHTML =
+          '<div class="library-lightbox-head"><div class="library-lightbox-title"><h2>image</h2></div>' +
+          '<button style="height:2rem">Download</button><button style="height:2rem;width:2rem">×</button></div>'
+        document.body.append(lightbox)
+        const head = lightbox.querySelector('.library-lightbox-head')!.getBoundingClientRect()
+        lightbox.remove()
+
+        return { top: Math.round(head.top) }
+      })
+
+      const { cluster } = await measure(page, 'advanced')
+
+      expect(head.top, `${label}: lightbox header must start below the cluster`).toBeGreaterThanOrEqual(cluster!.bottom)
+    }
+  } finally {
+    await page.close()
+  }
+})
+
 test('caption glyphs are rem-sized and follow the root font size', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
 
@@ -538,6 +599,115 @@ test('caption glyphs are rem-sized and follow the root font size', async () => {
 
       expect(sizes).toEqual([`${expected}px`, `${expectedSquare}px`, `${expected}px`])
     }
+  } finally {
+    await page.close()
+  }
+})
+
+test('minimized right-edge rail keeps neighbor header controls and its vertical tab clear of window controls (#176385)', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { layout: 'minimized-right-rail', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+
+    const measured = await page.evaluate(() => {
+      const cluster = document.querySelector<HTMLElement>('[data-window-controls]')!.getBoundingClientRect()
+      const side = document.querySelector<HTMLElement>('[data-tree-group="side-zone"]')!
+      const sideHeader = side.querySelector<HTMLElement>(':scope > [data-panel-header]')!
+      const sideMinimize = sideHeader.querySelector<HTMLElement>('[data-slot="zone-minimize"]')?.getBoundingClientRect()
+      const rail = document.querySelector<HTMLElement>('[data-tree-group="rail-zone"]')!
+      const railTab = rail.querySelector<HTMLElement>('[role="tab"]')!.getBoundingClientRect()
+
+      return {
+        clusterBottom: Math.round(cluster.bottom),
+        clusterLeft: Math.round(cluster.left),
+        railTabTop: Math.round(railTab.top),
+        railWidth: Math.round(rail.getBoundingClientRect().width),
+        sideHeaderPaddingEnd: Number.parseFloat(getComputedStyle(sideHeader).paddingInlineEnd),
+        sideMinimizeRight: sideMinimize ? Math.round(sideMinimize.right) : null,
+        sideRight: Math.round(side.getBoundingClientRect().right),
+        sideWindowEnd: side.getAttribute('data-window-end')
+      }
+    })
+
+    expect(measured.sideWindowEnd).toBeNull()
+    expect(measured.railWidth).toBe(28)
+    expect(measured.sideRight).toBeGreaterThan(measured.clusterLeft)
+    expect(measured.sideHeaderPaddingEnd).toBeGreaterThanOrEqual(measured.sideRight - measured.clusterLeft)
+    if (measured.sideMinimizeRight !== null) {
+      expect(measured.sideMinimizeRight).toBeLessThanOrEqual(measured.clusterLeft)
+    }
+    expect(measured.railTabTop).toBeGreaterThanOrEqual(measured.clusterBottom)
+  } finally {
+    await page.close()
+  }
+})
+
+test('minimized right column stands as a rail with its tab and Restore button below the window controls (#176385)', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { layout: 'minimized-right-column', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+
+    const measured = await page.evaluate(() => {
+      const cluster = document.querySelector<HTMLElement>('[data-window-controls]')!.getBoundingClientRect()
+      const zone = document.querySelector<HTMLElement>('[data-tree-group="rail-zone"]')!
+      const tab = zone.querySelector<HTMLElement>('[role="tab"]')!.getBoundingClientRect()
+
+      return {
+        clusterBottom: Math.round(cluster.bottom),
+        tabRight: Math.round(tab.right),
+        tabTop: Math.round(tab.top),
+        viewportWidth: window.innerWidth
+      }
+    })
+
+    expect(measured.tabRight).toBeLessThanOrEqual(measured.viewportWidth)
+    expect(measured.tabTop).toBeGreaterThanOrEqual(measured.clusterBottom)
+
+    // The rail is the way back: a press on it opens the zone again.
+    await page.locator('[data-tree-group="rail-zone"] [role="tab"]').click()
+    await expect(page.getByText('Plugin panel')).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
+test('stacked minimized zones stay inside the window when their tabs do not fit', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 560 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { layout: 'minimized-right-stack', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+
+    const lower = page.locator('[data-tree-group="rail-zone"] [role="tab"]')
+    const box = (await lower.boundingBox())!
+    expect(box.y).toBeLessThan(560)
+
+    // A real click at the part of the tab that is in the window opens the lower zone.
+    await page.mouse.click(box.x + box.width / 2, box.y + 6)
+    await expect(page.getByText('Plugin panel')).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
+test('a zone gives up the space for the window buttons when a panel opens above it', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    const zone = page.locator('[data-tree-group="rail-zone"]')
+    const padding = () => zone.evaluate(el => getComputedStyle(el).paddingTop)
+
+    await setState(page, { layout: 'minimized-right-column', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+    expect(await padding()).toBe('48px')
+
+    await setState(page, { filesAbove: true, layout: 'minimized-right-column', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+    await expect(page.getByText('Files panel')).toBeVisible()
+    await expect.poll(padding).toBe('0px')
   } finally {
     await page.close()
   }

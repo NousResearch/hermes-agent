@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.browser_page_backend import BrowserPageBackend
-from agent.vault_store import VaultStore
+from agent.vault_store import VaultItemMeta, VaultStore
 
 SECRET = "s3cret-pw"
 CONTROLS = [
@@ -75,6 +75,30 @@ def test_fill_runs_on_the_page_backend_and_refuses_another_origin(page):
     fake.url = "https://evil.example/login"
     out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
     assert out["error_type"] == "origin_mismatch"
+    assert not any(SECRET in expr for expr, _ in fake.calls)
+
+
+def test_page_values_accept_nested_data_but_not_nonfinite_numbers_or_object_keys() -> None:
+    from agent.browser_page_backend import is_page_value
+
+    assert is_page_value({"items": [None, 3, False, {"score": 0.5}]})
+    assert not is_page_value({"items": [float("inf")]})
+    assert not is_page_value([{1: "one"}])
+
+
+class _Url:
+    def __str__(self) -> str:
+        return "https://example.com/login"
+
+
+def test_an_answer_that_is_not_json_data_never_passes_the_origin_check(page: tuple[FakePage, VaultItemMeta]) -> None:
+    from tools import browser_vault_tool
+
+    fake, meta = page
+    fake.url = _Url()
+    out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+    assert out["success"] is False
+    assert any("location.href" in expr for expr, _ in fake.calls)
     assert not any(SECRET in expr for expr, _ in fake.calls)
 
 

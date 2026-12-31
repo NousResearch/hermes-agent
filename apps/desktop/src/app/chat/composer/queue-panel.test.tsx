@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
-import type { QueuedPromptEntry } from '@/store/composer-queue'
+import { MAX_AUTO_DRAIN_ATTEMPTS, type QueuedPromptEntry } from '@/store/composer-queue'
 
 import { QueuePanel } from './queue-panel'
 
@@ -13,13 +13,14 @@ const entry = (id: string, text: string): QueuedPromptEntry => ({
   text
 })
 
-function renderPanel(entries: QueuedPromptEntry[], onDiscardLost?: (id: string) => void) {
+function renderPanel(entries: QueuedPromptEntry[], onDiscardLost?: (id: string) => void, offline = false) {
   return render(
     <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
       <QueuePanel
         busy={false}
         editingId={null}
         entries={entries}
+        offline={offline}
         onDelete={vi.fn()}
         onDiscardLost={onDiscardLost}
         onEdit={vi.fn()}
@@ -82,6 +83,18 @@ describe('QueuePanel expandable previews', () => {
   })
 })
 
+describe('QueuePanel automatic rows', () => {
+  it('marks what the gateway queued itself, in the row and in the collapsed header', async () => {
+    renderPanel([entry('mine', 'my follow-up'), { ...entry('wake', '[Background process proc_1 heartbeat]'), automatic: true }])
+
+    fireEvent.click(await screen.findByRole('button', { name: '2 Queued · 1 automatic' }))
+
+    const row = (text: string) => screen.getByText(text).closest('[data-slot="status-row"]')
+    expect(row('[Background process proc_1 heartbeat]')?.textContent).toContain('Automatic, not from you')
+    expect(row('my follow-up')?.textContent).not.toContain('Automatic')
+  })
+})
+
 // #134889 NF2: after the gateway is killed mid-turn, owner recovery fences the turn `unknown` and
 // pauses the FIFO behind it. The Discard choice lived inside the collapsed queue section, so the
 // chat showed only "1 Queued" (then "2 Queued" for a follow-up) with no reason and no action.
@@ -117,5 +130,29 @@ describe('QueuePanel lost turn', () => {
       </I18nProvider>
     )
     expect(await screen.findByText('Turn lost during restart')).toBeTruthy()
+  })
+})
+
+describe('QueuePanel says why a message is not going (#178324)', () => {
+  it('names the lost connection for messages this app holds, not for ones the gateway holds', async () => {
+    renderPanel([entry('local', 'Quick note')], undefined, true)
+    await screen.findByText('1 Queued — waiting to reconnect')
+    cleanup()
+
+    renderPanel([{ ...entry('server', 'Quick note'), serverStatus: 'queued' }], undefined, true)
+    await screen.findByText('1 Queued')
+  })
+
+  it('shows a message that may already have run without expanding, and one that could not be sent', async () => {
+    renderPanel([
+      { ...entry('maybe', 'Lentil soup'), deliveryUnknown: true },
+      { ...entry('refused', 'Apple cake'), drainFailures: MAX_AUTO_DRAIN_ATTEMPTS }
+    ])
+
+    await screen.findByText('Lentil soup')
+    expect(screen.getByText('May already have run. Check the chat before you send it again.')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /queued/i }))
+    expect(await screen.findByText('Could not be sent. Send it again.')).toBeTruthy()
   })
 })

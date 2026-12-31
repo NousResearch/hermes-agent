@@ -24,7 +24,7 @@ from typing import Callable, Dict, Any, List, Optional
 
 import copy
 
-from agent.file_safety import get_write_denied_error, is_write_approval_required
+from agent.file_safety import get_safe_write_roots, get_write_denied_error, is_write_approval_required
 from hermes_constants import get_hermes_dir
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ from speech.command_provider import (
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 from utils import is_truthy_value
 from speech.synthesis.delivery import (
-    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
+    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _ensure_opus_codec, _remove_quietly,
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
 from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
@@ -139,6 +139,21 @@ def _default_output_dir() -> str:
     launch HERMES_HOME and later scope requests to another profile via
     ``hermes_constants.set_hermes_home_override()`` (#98749)."""
     return str(get_hermes_dir("cache/audio", "audio_cache"))
+
+
+def tts_scratch_dir() -> str:
+    """Where Hermes's own synthesis (CLI/TUI voice replies, gateway auto-TTS, Discord acks) writes.
+
+    The profile's audio dir, not the OS temp dir: the tool refuses ``output_path`` outside
+    ``HERMES_WRITE_SAFE_ROOT`` (Docker sets it to the home, so ``/tmp`` broke auto-TTS, #80386),
+    and a fixed ``/tmp/hermes_voice`` is shared with every account on the host. A home outside
+    the safe root falls back to the first root's ``cache/hermes_voice``."""
+    scratch, roots = _default_output_dir(), get_safe_write_roots()
+    resolved = os.path.realpath(scratch)
+    if roots and not any(resolved == r or resolved.startswith(r + os.sep) for r in roots):
+        scratch = os.path.join(min(roots), "cache", "hermes_voice")
+    os.makedirs(scratch, exist_ok=True)
+    return scratch
 
 
 def _load_tts_config() -> dict[str, Any]:
@@ -257,6 +272,8 @@ def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[
         _run_edge_tts(text, file_str, tts_config)
     elif engine == "openai":
         _generate_openai_tts(text, file_str, tts_config, instructions=instructions)
+    elif engine == "gemini":
+        _generate_gemini_tts(text, file_str, tts_config, instructions=instructions)
     else:
         globals()[entry[2]](text, file_str, tts_config)
 
@@ -268,7 +285,8 @@ def _finalize_voice_delivery(
 
     Command/plugin providers are documents unless they opt in via ``voice_compatible``; native-Opus
     built-ins qualify when the platform wants Opus and they wrote .ogg; MP3/WAV built-ins are
-    ffmpeg-converted only when the platform needs Opus."""
+    ffmpeg-converted only when the platform needs Opus. An ``.ogg`` known to hold another codec that
+    could not be converted is never marked as voice; audio nobody asked to be voice is not re-encoded."""
     if command_provider_config is not None:
         opted_in = _is_command_tts_voice_compatible(command_provider_config)
     elif provider not in BUILTIN_TTS_PROVIDERS:
@@ -277,8 +295,10 @@ def _finalize_voice_delivery(
         opus_path = _convert_to_opus(file_str)
         return (opus_path, True) if opus_path else (file_str, False)
     else:
-        native = provider in _NATIVE_OPUS_PROVIDERS
-        return file_str, native and want_opus and file_str.endswith(".ogg")
+        if not (want_opus and file_str.endswith(".ogg")):
+            return file_str, False
+        codec = _ensure_opus_codec(file_str)
+        return file_str, codec == "opus" or (codec is None and provider in _NATIVE_OPUS_PROVIDERS)
     if not opted_in:
         return file_str, False
     # Plugin-registered provider (issue #30398). Voice-bubble delivery opts in via
@@ -286,7 +306,7 @@ def _finalize_voice_delivery(
     # Opus skip the ffmpeg conversion.
     if not file_str.endswith(".ogg"):
         file_str = _convert_to_opus(file_str) or file_str
-    return file_str, file_str.endswith(".ogg")
+    return file_str, file_str.endswith(".ogg") and _ensure_opus_codec(file_str) in (None, "opus")
 
 
 # --- Main tool function ---
@@ -710,8 +730,8 @@ TTS_SCHEMA: dict[str, Any] = {
                 "description": (
                     "Optional voice-design guidance: tone, emotion, pacing, accent, "
                     "whispering, impressions (e.g. 'Speak in a cheerful, excited whisper'). "
-                    "Forwarded to the OpenAI backend (gpt-4o-mini-tts and OpenAI-compatible "
-                    "voice-design servers). Silently ignored by backends that don't support it."
+                    "Forwarded to OpenAI voice-design backends and Gemini 3.8 TTS. "
+                    "Silently ignored by backends that don't support it."
                 )
             }
         },

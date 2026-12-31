@@ -30,7 +30,7 @@ from hermes_cli.tools_config_providers import (
     _detect_active_provider_index, IMAGEGEN_BACKENDS, _plugin_image_gen_catalog, _plugin_video_gen_catalog,
     _configure_imagegen_model, _configure_imagegen_model_for_plugin, _configure_videogen_model_for_plugin,
     _select_plugin_image_gen_provider, _select_plugin_video_gen_provider, STT_MODEL_CATALOG, _configure_stt_model,
-    _write_provider_config, apply_provider_selection, _configure_provider, _reconfigure_provider,
+    _write_provider_config, apply_provider_selection, _write_web_tier, _configure_provider, _reconfigure_provider,
     _configure_vision_backend, _configure_vision_provider_model, _configure_simple_requirements)
 from hermes_cli.tools_config_mcp import (
     _configure_mcp_tools_interactive, _apply_toolset_change, _apply_mcp_change, tools_disable_enable_command)
@@ -38,7 +38,7 @@ from tools.toolsets import (
     CONFIGURABLE_TOOLSETS, PLATFORMS, UNLISTED_TOOLSETS, _DEFAULT_OFF_TOOLSETS, _coerce_platform_toolsets_value,
     _configurable_keys, _get_platform_tools, _get_plugin_toolset_keys, _platform_default_keys, _projected_plugin_toolsets)
 # A pinned catalog plugin imports the first name from this file; processes that started on a release up to
-# v0.23.5 import the other two inside functions. Remove at v0.27.0.
+# v0.23.5 import the other two inside functions. Remove at v1.3.0.
 from tools.toolsets import _platform_default_toolset, _xai_credentials_present, enabled_mcp_server_names
 
 
@@ -156,7 +156,8 @@ def _row(name: str, badge: str = "", tag: str = "", env_vars: list = (), **marke
 
 
 _NOUS = {"requires_nous_auth": True}
-_OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://platform.openai.com/api-keys")
+_OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://platform.openai.com/api-keys",
+                         aliases=["OPENAI_API_KEY"])
 _ELEVENLABS_KEY = _key("ELEVENLABS_API_KEY", "ElevenLabs API key", "https://elevenlabs.io/app/settings/api-keys")
 _DEEPINFRA_KEY = _key("DEEPINFRA_API_KEY", "DeepInfra API key", "https://deepinfra.com/dash/api_keys")
 # xAI rows sign in with Grok OAuth (their post_setup); this key is the runtime's other accepted
@@ -190,8 +191,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
     "stt": {
         "name": "Speech-to-Text", "icon": "🎙️",
         "providers": [
-            _row(_STT_LABELS["local"], "★ recommended · free", "faster-whisper on-device, no API key", stt_provider="local",
-                 post_setup="faster_whisper"),
+            _row(_STT_LABELS["local"], "★ recommended · free", "On this machine, 75 languages, no API key", stt_provider="local",
+                 post_setup="local_stt"),
             _row("Nous Subscription", "subscription", "Managed OpenAI transcription billed to your subscription",
                  stt_provider="openai", **_NOUS, managed_nous_feature="stt",
                  override_env_vars=["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"]),
@@ -385,28 +386,41 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
     return report
 
 
-def _save_platform_tools(config: dict, platform: str, enabled_toolset_keys: set[str]):
-    """Save the selected toolset keys for a platform to config."""
+def _save_platform_tools(
+    config: dict, platform: str, enabled_toolset_keys: set[str], *,
+    offered_plugin_toolset_keys: set[str] | None = None,
+):
+    """Save selected keys; only keys captured from the checklist/explicit action count as offered."""
     config.setdefault("platform_toolsets", {})
     # Drop platform-scoped toolsets that don't apply here, so the "Configure all platforms" checklist (or a
     # hand-edited config.yaml) can't turn on `discord` for Telegram.
     enabled_toolset_keys = {ts for ts in enabled_toolset_keys if _toolset_allowed_for_platform(ts, platform)}
-    plugin_keys = _get_plugin_toolset_keys()
-    # Preserve only existing entries that are neither configurable nor platform defaults (i.e. MCP server
-    # names): platform defaults (hermes-cli, ...) resolve to ALL tools and would silently override the user's
-    # unchecked selections on the next read. Saving from the picker is consent to clear the "no_mcp" sentinel
-    # (no checkbox for it; users who once set it by hand could otherwise never re-enable MCP via the UI).
-    drop = _configurable_keys() | plugin_keys | _platform_default_keys() | {"no_mcp"}
+    offered_plugin_keys = {
+        str(ts) for ts in (offered_plugin_toolset_keys or ())
+        if _toolset_allowed_for_platform(str(ts), platform)
+    }
+    # Preserve existing entries the user was not offered (including a plugin toolset that became
+    # unavailable while this checklist was open); offered-but-unchecked entries are removed below.
+    drop = _configurable_keys() | offered_plugin_keys | _platform_default_keys() | {"no_mcp"}
     existing_toolsets = _coerce_platform_toolsets_value(
         cfg_get(config, "platform_toolsets", platform, default=[]), platform
     )
     preserved_entries = {str(e) for e in (existing_toolsets if isinstance(existing_toolsets, list) else [])
                          if str(e) not in drop}
     config["platform_toolsets"][platform] = sorted(enabled_toolset_keys | preserved_entries)
-    # Record which plugin toolsets this platform "knows" (distinguishes "new plugin, default enabled" from
-    # "user disabled it"). _cfg_section normalizes a present-but-null key that setdefault alone would not replace.
-    if plugin_keys:
-        _cfg_section(config, "known_plugin_toolsets")[platform] = sorted(plugin_keys)
+    # Record which plugin toolsets this platform "knows", i.e. which the user was ever offered a checkbox
+    # for (distinguishes "new plugin, default enabled" from "user disabled it"). Only keys the checklist
+    # actually offers count: a key discovered via get_plugin_toolset_keys_nowait() (or a stale or
+    # gateway-projected superset) that this platform never offered must NOT become known, or the resolver
+    # at _enabled_plugin_toolsets reads "known but omitted" as a false opt-out and hides the plugin's tools
+    # by default (the hermes_tingle failure). Prior known keys are kept so a real opt-out survives a save
+    # in which that plugin is temporarily absent from the checklist. _cfg_section normalizes a
+    # present-but-null key that setdefault alone would not replace.
+    if offered_plugin_keys:
+        known_section = _cfg_section(config, "known_plugin_toolsets")
+        prior = known_section.get(platform)
+        prior_known = {str(k) for k in prior if isinstance(k, str)} if isinstance(prior, list) else set()
+        known_section[platform] = sorted(prior_known | offered_plugin_keys)
     # Same record for builtin toolsets the checklist offered; without it an unchecked toolset is
     # indistinguishable from one shipped after the save and _enable_recently_shipped_toolsets re-enables it.
     _cfg_section(config, "known_builtin_toolsets")[platform] = sorted(_configurable_keys())
@@ -438,9 +452,36 @@ def _save_platform_tools(config: dict, platform: str, enabled_toolset_keys: set[
     save_config(config)
 
 
-def _provider_env_ready(provider: dict) -> bool:
-    """True when every env var a provider row declares is set (trivially true for no-key rows)."""
-    return all(get_env_value(e["key"]) for e in provider.get("env_vars", []))
+def _optional_key_runs_keyless(provider: dict) -> bool:
+    """Whether a row's ``optional`` credential can be left unset right now: the web tier rows only
+    skip their key when the provider's keyless path is active, so this asks the same runtime
+    chokepoint (``web.keyless_fallback`` / ``web.provider_tier``) instead of assuming one exists."""
+    backend = provider.get("web_backend")
+    if not backend:
+        return True
+    try:
+        from plugins.web.keyless_mcp import use_keyless
+
+        return use_keyless(backend, "")
+    except Exception:  # health: allow BLE001 -- a plugin/import failure must not hide a row's key
+        return True
+
+
+def _provider_env_ready(provider: dict, *, keyless: bool = False) -> bool:
+    """True when every env var a provider row declares is set (trivially true for no-key rows).
+
+    Runtime accepts aliases for some credentials (``OPENAI_API_KEY`` for the voice-tools key,
+    Meta's ``MODEL_API_KEY``/``META_API_KEY``), so every declared name is tried. ``keyless``
+    additionally treats entries flagged ``optional`` as satisfied when the provider really runs
+    without them (a keyless Firecrawl/Tavily tier; with ``web.keyless_fallback: false`` or a
+    forced Paid tier the key is required again), which is what readiness surfaces report. Active-
+    provider detection keeps the strict form so a sibling row's credential still wins."""
+    for entry in provider.get("env_vars", []):
+        if keyless and entry.get("optional") and _optional_key_runs_keyless(provider):
+            continue
+        if not any(get_env_value(name) for name in [entry["key"], *entry.get("aliases", ())]):
+            return False
+    return True
 
 
 def _toolset_has_keys(
@@ -461,10 +502,25 @@ def _toolset_has_keys(
         feature = features.features.get(ts_key)
         if feature and (feature.available or feature.managed_by_nous):
             return True
-    # Provider-aware categories first: a no-key provider (Local Browser, Edge TTS) counts as configured.
     cat = TOOL_CATEGORIES.get(ts_key)
     if cat:
-        return any(_provider_env_ready(p) for p in _visible_providers(cat, config, force_fresh=force_fresh, features=features))
+        # Empty ``env_vars`` is not readiness: keyless rows that authenticate (image gen's
+        # Codex row, x_search's OAuth row) only count once their auth check passes. Rows
+        # that need nothing but an install (Local Browser, Edge TTS) stay configured.
+        from hermes_cli.tools_config_post_setup import _POST_SETUP_AUTH_READY
+        from hermes_cli.tools_config_providers import provider_readiness_status
+
+        for provider in _visible_providers(cat, config, force_fresh=force_fresh, features=features):
+            if provider.get("env_vars"):
+                if _provider_env_ready(provider, keyless=True):
+                    return True
+            elif (provider.get("requires_nous_auth") or provider.get("managed_nous_feature")
+                  or provider.get("post_setup") in _POST_SETUP_AUTH_READY):
+                if provider_readiness_status(provider, config, features=features) == "ready":
+                    return True
+            else:
+                return True
+        return False
     return all(get_env_value(var) for var, _ in TOOLSET_ENV_REQUIREMENTS.get(ts_key, []))
 
 
@@ -510,8 +566,10 @@ def _estimate_tool_tokens() -> dict[str, int]:
     return counts
 
 
-def _prompt_toolset_checklist(platform_label: str, enabled: set[str], platform: str = "cli", *, force_fresh: bool = True) -> set[str]:
-    """Multi-select checklist of toolsets. Returns set of selected toolset keys."""
+def _prompt_toolset_checklist(
+    platform_label: str, enabled: set[str], platform: str = "cli", *, force_fresh: bool = True,
+) -> tuple[set[str], set[str]]:
+    """Multi-select checklist; returns selected keys and the plugin keys actually displayed."""
     from hermes_cli.curses_ui import curses_checklist
     from tools.toolsets import resolve_toolset
 
@@ -542,7 +600,10 @@ def _prompt_toolset_checklist(platform_label: str, enabled: set[str], platform: 
         f"Tools for {platform_label}", labels, pre_selected, cancel_returns=pre_selected, status_fn=status_fn,
     )
     # Unlisted toolsets get no row, so the save keeps whatever state they already had.
-    return {effective[i][0] for i in chosen} | (enabled & UNLISTED_TOOLSETS)
+    selected = {effective[i][0] for i in chosen} | (enabled & UNLISTED_TOOLSETS)
+    builtins = _configurable_keys()
+    offered_plugins = {ts_key for ts_key, _, _ in effective if ts_key not in builtins}
+    return selected, offered_plugins
 
 
 # --- Provider-Aware Configuration ---
@@ -681,7 +742,8 @@ def _first_install_flow(config: dict, enabled_platforms: list[str]) -> None:
     for pkey in enabled_platforms:
         pinfo = PLATFORMS[pkey]
         current_enabled = _current_platform_tools(config, pkey)
-        new_enabled = _prompt_toolset_checklist(pinfo["label"], current_enabled - _DEFAULT_OFF_TOOLSETS, pkey)
+        new_enabled, offered_plugins = _prompt_toolset_checklist(
+            pinfo["label"], current_enabled - _DEFAULT_OFF_TOOLSETS, pkey)
         _print_toolset_diff(*_checklist_diff(new_enabled, current_enabled, pkey))
         auto_configured = apply_nous_managed_defaults(config, enabled_toolsets=new_enabled, force_fresh=True)
         for ts_key in sorted(auto_configured):
@@ -692,7 +754,7 @@ def _first_install_flow(config: dict, enabled_platforms: list[str]) -> None:
         _configure_list(
             [ts for ts in sorted(new_enabled) if _is_configurable(ts) and ts not in auto_configured],
             config, selected=False)
-        _save_platform_tools(config, pkey, new_enabled)
+        _save_platform_tools(config, pkey, new_enabled, offered_plugin_toolset_keys=offered_plugins)
         save_config(config)
         print(color(f"  ✓ Saved {pinfo['label']} tool configuration", Colors.GREEN))
         print()
@@ -702,8 +764,10 @@ def _current_platform_tools(config: dict, pkey: str) -> set[str]:
     return _get_platform_tools(config, pkey, include_default_mcp_servers=False)
 
 
-def _apply_platform_checklist(config: dict, pkey: str, new_enabled: set[str], prev: set[str], already: set[str],
-                              *, indent: str = "  ", header: bool = False) -> None:
+def _apply_platform_checklist(
+    config: dict, pkey: str, new_enabled: set[str], prev: set[str], already: set[str],
+    offered_plugin_toolset_keys: set[str], *, indent: str = "  ", header: bool = False,
+) -> None:
     """Print the diff, configure newly added toolsets not in ``already``, and write the platform list.
     Keys for newly enabled tools not already handled by the selected-tool pass, so a tool enabled globally
     but lacking provider config doesn't drop the user back to the main menu."""
@@ -712,7 +776,7 @@ def _apply_platform_checklist(config: dict, pkey: str, new_enabled: set[str], pr
         print(color(f"  {PLATFORMS[pkey]['label']}:", Colors.DIM))
     _print_toolset_diff(added, removed, indent=indent)
     _configure_newly_added(added, already, config)
-    _save_platform_tools(config, pkey, new_enabled)
+    _save_platform_tools(config, pkey, new_enabled, offered_plugin_toolset_keys=offered_plugin_toolset_keys)
 
 
 def _configure_platforms(config: dict, platform_keys: list[str], *, all_platforms: bool = False) -> bool:
@@ -721,7 +785,9 @@ def _configure_platforms(config: dict, platform_keys: list[str], *, all_platform
     label = "All platforms" if all_platforms else PLATFORMS[platform_keys[0]]["label"]
     current = {pk: _current_platform_tools(config, pk) for pk in platform_keys}
     all_current = set().union(*current.values())
-    new_enabled = _prompt_toolset_checklist(label, all_current, force_fresh=True)
+    checklist_platform = platform_keys[0] if not all_platforms else "cli"
+    new_enabled, offered_plugins = _prompt_toolset_checklist(
+        label, all_current, checklist_platform, force_fresh=True)
     selected_to_configure = _toolsets_needing_setup(new_enabled, config)
     _configure_list(selected_to_configure, config)
     if new_enabled == all_current and not selected_to_configure:
@@ -731,8 +797,9 @@ def _configure_platforms(config: dict, platform_keys: list[str], *, all_platform
         # Global: re-read after each save — reconciling agent.disabled_toolsets for one platform can change
         # what the next platform resolves to. Single platform: diff against the pre-checklist snapshot.
         prev = _current_platform_tools(config, pk) if all_platforms else current[pk]
-        _apply_platform_checklist(config, pk, new_enabled, prev, set(selected_to_configure),
-                                  indent="    " if all_platforms else "  ", header=all_platforms)
+        _apply_platform_checklist(
+            config, pk, new_enabled, prev, set(selected_to_configure), offered_plugins,
+            indent="    " if all_platforms else "  ", header=all_platforms)
     save_config(config)
     print(color("  ✓ Saved configuration for all platforms" if all_platforms else f"  ✓ Saved {label} configuration",
                 Colors.GREEN))

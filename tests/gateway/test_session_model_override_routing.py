@@ -6,34 +6,11 @@ That let helper agents (and cache-miss main agents) route GPT-5.4 to the wrong
 provider, e.g. Nous instead of OpenAI Codex.
 """
 
-import asyncio
-import sys
 import threading
-import types
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
 
 import gateway.run as gateway_run
-from gateway.config import Platform
-from gateway.session import SessionSource
-
-
-class _CapturingAgent:
-    """Fake agent that records init kwargs for assertions."""
-
-    last_init = None
-
-    def __init__(self, *args, **kwargs):
-        type(self).last_init = dict(kwargs)
-        self.tools = []
-
-    def run_conversation(self, user_message: str, conversation_history=None, task_id=None):
-        return {
-            "final_response": "ok",
-            "messages": [],
-            "api_calls": 1,
-        }
 
 
 def _make_runner():
@@ -60,22 +37,6 @@ def _make_runner():
     runner.hooks.emit = AsyncMock()
     runner.hooks.loaded_hooks = []
     return runner
-
-
-def _codex_override():
-    return {
-        "model": "gpt-5.4",
-        "provider": "openai-codex",
-        "api_key": "***",
-        "base_url": "https://chatgpt.com/backend-api/codex",
-        "api_mode": "codex_responses",
-    }
-
-
-def _explode_runtime_resolution():
-    raise AssertionError(
-        "global runtime resolution should not run when a complete session override exists"
-    )
 
 
 def test_gateway_auth_fallback_uses_fallback_model_from_config(tmp_path, monkeypatch):
@@ -134,5 +95,3 @@ fallback_providers:
     assert model == "minimax/minimax-m2.7"
     assert runtime_kwargs["provider"] == "openrouter"
     assert runtime_kwargs["api_key"] == "sk-openrouter"
-
-

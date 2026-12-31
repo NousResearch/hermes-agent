@@ -537,17 +537,23 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
         return
     fleet._clear_fleet_restart_pending_marker()
     if update_complete:
-        _migrate_gateways_after_update(update_id)
+        _migrate_gateways_after_update(update_id, restart)
     print_old_backend_notice(_pre_update_plan, restart)
 
 
-def _migrate_gateways_after_update(update_id: str | None) -> None:
+def _migrate_gateways_after_update(update_id: str | None, restart) -> None:
     """Fold the verified fleet or keep its migration warning on the completed update receipt."""
     try:
         from hermes_cli.gateway_migrate import maybe_auto_migrate_after_update
+        from hermes_cli.update_cmd_posix_pause import is_left_pending, left_pending
         from hermes_cli.update_receipt import amend_terminal_followup
 
-        warning = maybe_auto_migrate_after_update()
+        # A pending restart counts as accounted for, but migration would stop live secondaries.
+        # The pause's own record also counts: a gateway the fleet restart did not rediscover is
+        # absent from the outcome set.
+        pending = bool(getattr(restart, "self_restart_pending_pids", None)
+                       or any(map(is_left_pending, list(left_pending()))))
+        warning = maybe_auto_migrate_after_update(restart_pending=pending)
         if isinstance(warning, str) and warning.strip() and update_id:
             amend_terminal_followup(update_id, "gateway_migration", warning)
     except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a SystemExit here must not fail a committed update

@@ -11,8 +11,10 @@ Wire shape, verified live against each route that serves GPT-6.3 Astra:
   OpenAI API and the ChatGPT Codex backend. The OpenAI API's own Chat Completions route rejects audio,
   which never matters here: official OpenAI hosts always run on Responses.
 * **Video** becomes uniformly sampled, timestamped JPEG frames plus the soundtrack as ``input_audio``.
-  That is the one shape every route accepts: the Codex backend rejects the ``video_read`` tool and
-  ``input_video`` parts, and neither aggregator serves video input for this model.
+  That is the one shape every route accepts, so it is what history keeps. Where the route takes more,
+  the request upgrades it: the file itself for models that list video input (``agent.native_video``), or
+  Astra's ``video_read`` tool on the OpenAI API (``agent.transports.video_read``). The Codex backend
+  rejects both, so there the frames go out as they are.
 
 :func:`decide_media_input_mode` picks ``native`` or ``text`` per kind, like images: ``agent.audio_input_mode``
 / ``agent.video_input_mode`` (``auto`` | ``native`` | ``text``) and, in ``auto``, the model's catalog
@@ -26,8 +28,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import itertools
 import json
 import logging
+import os
 import re
 import subprocess
 import tempfile
@@ -35,7 +39,7 @@ import contextlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +95,8 @@ def _coerce_mode(raw: Any) -> str:
     return mode if mode in _VALID_MODES else "auto"
 
 
-def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: str) -> Any:
-    """``cfg`` without ``model.supports_audio`` when (provider, model) is not the configured main model.
+def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: str, keys: tuple[str, str]) -> Any:
+    """``cfg`` without ``model.supports_<kind>`` (*keys*) when (provider, model) is not the configured main model.
 
     The ``model:`` block describes the main model, so its capability flag must not leak onto a
     fallback, a ``/model`` switch or an auxiliary route; ``providers.<p>.models.<m>`` stays per-model.
@@ -101,33 +105,46 @@ def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: st
     from agent.image_routing import _canonical_provider
 
     model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
-    if not isinstance(model_cfg, dict) or not any(k in model_cfg for k in ("supports_audio", "audio")):
+    if not isinstance(model_cfg, dict) or not any(k in model_cfg for k in keys):
         return cfg
-    from hermes_cli.model_normalize import normalize_model_for_provider
+    from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
+    from hermes_cli.route_identity import configured_model_base_url
 
     main_model = str(model_cfg.get("default") or "").strip()
     main_provider = _canonical_provider(str(model_cfg.get("provider") or ""))
 
-    def _norm(name: str) -> str:  # compare as the runtime names it (``custom/x`` runs as ``x``)
+    main_url = configured_model_base_url(cfg)  # both names are judged there: the providers must match too
+
+    def _norm(name: str) -> str:  # compare as the runtime names it (``custom/x`` runs as ``x``, ``ollama/x`` on Ollama)
+        name = strip_ollama_prefix(name, main_url)
         return (normalize_model_for_provider(name, main_provider or provider) or name).strip().lower()
 
     same_model = not main_model or _norm(main_model) == _norm(model or "")
     same_provider = not main_provider or main_provider in {_canonical_provider(p) for p in (provider, requested_provider) if p}
     if same_model and same_provider:
         return cfg
-    return {**cfg, "model": {k: v for k, v in model_cfg.items() if k not in ("supports_audio", "audio")}}
+    return {**cfg, "model": {k: v for k, v in model_cfg.items() if k not in keys}}
 
 
 def lookup_supports_audio(provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *, requested_provider: str = "") -> Optional[bool]:
-    """True/False when audio-input capability is known for the route, None when unknown.
+    """True/False when audio-input capability is known for the route, None when unknown."""
+    return _lookup_supports("audio", provider, model, cfg, requested_provider)
 
-    Order: config ``supports_audio`` (``model.``, ``providers.<p>.models.<m>.``, legacy
+
+def lookup_supports_video(provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *, requested_provider: str = "") -> Optional[bool]:
+    """True/False when the route is known to take (or not take) a video file, None when unknown."""
+    return _lookup_supports("video", provider, model, cfg, requested_provider)
+
+
+def _lookup_supports(kind: str, provider: str, model: str, cfg: Optional[dict[str, Any]], requested_provider: str) -> Optional[bool]:
+    """Order: config ``supports_<kind>`` (``model.``, ``providers.<p>.models.<m>.``, legacy
     ``custom_providers``) → the Nous Portal catalog for ``nous`` → models.dev.
     """
     from agent import image_routing as ir
 
-    override = ir._supports_vision_override(_main_scoped_cfg(cfg, provider, model, requested_provider), provider, model,
-                                            requested_provider=requested_provider, keys=("supports_audio", "audio"))
+    keys = (f"supports_{kind}", kind)
+    override = ir._supports_vision_override(_main_scoped_cfg(cfg, provider, model, requested_provider, keys), provider, model,
+                                            requested_provider=requested_provider, keys=keys)
     if override is not None:
         return override
     canonical = ir._canonical_provider(provider)
@@ -136,12 +153,12 @@ def lookup_supports_audio(provider: str, model: str, cfg: Optional[dict[str, Any
     if canonical == "nous":
         from hermes_cli.models_reasoning_caps import nous_model_accepts
 
-        return nous_model_accepts(model, "audio", allow_fetch=True)
+        return nous_model_accepts(model, kind, allow_fetch=True)
     from agent.model_metadata import strip_codex_context_variant_suffix
     from agent.models_dev import get_model_info
 
     info = get_model_info(canonical, strip_codex_context_variant_suffix(model) if canonical == "openai-codex" else model)
-    return None if info is None else info.supports_audio_input()
+    return None if info is None else info.supports_audio_input() if kind == "audio" else info.supports_video_input()
 
 
 def decide_media_input_mode(
@@ -421,6 +438,7 @@ def _prepare_video(p: Path, path: str | Path, ffmpeg: str, include_audio: bool) 
     # The label opens the video's part group (frames, then its soundtrack) and the group ends at the next
     # text part or the end of the message: a converter can find exactly this video's parts by that rule.
     label = {"type": "text", "text": f"{VIDEO_GROUP_LABEL_PREFIX}{path} | {sampling}; {sound}]"}
+    remember_video_frames(path, frames)
     hint = f"[Video attached at: {path} | {_fmt_duration(probe.duration)}]"
     return PreparedMedia("video", str(path), [label, *frames, *audio], hint)
 
@@ -529,10 +547,12 @@ def _hint_seconds(label: str) -> Optional[float]:
     return int(m.group(1) or 0) * 60 + float(m.group(2)) if m else None
 
 
-def audio_parts_seconds(parts: list) -> list[tuple[int, float, bool]]:
+def audio_parts_seconds(parts: list, digest_of: Optional[Callable[[Any], str]] = None) -> list[tuple[int, float, bool]]:
     """``(part index, seconds, known)`` for each audio part of one message, oldest first. ``known``
     means a probed duration: recorded when this process prepared the clip, else stated by the turn's
-    ``[Audio|Video attached at: <path> | 8m00s]`` hint. Otherwise a header-aware size estimate."""
+    ``[Audio|Video attached at: <path> | 8m00s]`` hint. Otherwise a header-aware size estimate.
+    ``digest_of`` is the caller's :func:`audio_payload_digest`, when it keeps the digests."""
+    digest_of = digest_of or audio_payload_digest
     hinted = {m.group(1): _hint_seconds(m.group(2)) for p in parts if (t := _part_text(p)) for m in _MEDIA_HINT_RE.finditer(t)}
     paths = iter(audio_part_paths(parts))
     out: list[tuple[int, float, bool]] = []
@@ -540,10 +560,11 @@ def audio_parts_seconds(parts: list) -> list[tuple[int, float, bool]]:
         if not _is_audio_part(part):
             continue
         path = next(paths)
-        seconds = known_audio_part_seconds(part)
+        digest = digest_of(part)
+        seconds = _KNOWN_DURATIONS.get(digest) if digest else None
         if seconds is None and path is not None:
             seconds = hinted.get(path)
-        out.append((j, seconds, True) if seconds is not None else (j, audio_part_seconds_estimate(part), False))
+        out.append((j, seconds, True) if seconds is not None else (j, _seconds_from_size(part), False))
     return out
 
 
@@ -569,10 +590,38 @@ _CACHE_SIZE = 256
 def audio_payload_digest(part: Any) -> str:
     """sha256 of the whole base64 payload (``file_id`` for an uploaded clip; "" for a non-audio
     part). Whole-payload, never sampled: two recordings with equal length and silent ends differ."""
-    data, _ = _audio_payload(part)
-    if not data:
-        data = str(part.get("file_id") or "") if isinstance(part, dict) else ""
+    data = _digested_text(part)
     return hashlib.sha256(data.encode("utf-8", "replace")).hexdigest() if data else ""
+
+
+def _digested_text(part: Any) -> str:
+    data, _ = _audio_payload(part)
+    return data or (str(part.get("file_id") or "") if isinstance(part, dict) else "")
+
+
+class MediaDigests:
+    """Media digests of one agent's latest request, looked up by the payload strings themselves (exact, and a
+    string caches its hash), so a clip every request repeats is hashed once. :meth:`next_request` lets go of
+    the payloads the request before did not carry."""
+
+    def __init__(self) -> None:
+        self._held: dict[Any, str] = {}
+        self._used: dict[Any, str] = {}
+
+    def next_request(self) -> None:
+        self._held, self._used = self._used, {}
+
+    def _digest(self, key: Any, compute: Callable[[], str]) -> str:
+        digest = self._used.get(key) or self._held.get(key) or compute()
+        self._used[key] = digest
+        return digest
+
+    def audio(self, part: Any) -> str:
+        return self._digest(_digested_text(part), lambda: audio_payload_digest(part))
+
+    def frames(self, parts: Iterable[Any]) -> str:
+        parts = list(itertools.takewhile(_is_frame, parts))
+        return self._digest(tuple(map(_frame_url, parts)), lambda: frames_digest(parts))
 
 
 def _remember_duration(part: dict[str, Any], seconds: Optional[float]) -> None:
@@ -580,6 +629,49 @@ def _remember_duration(part: dict[str, Any], seconds: Optional[float]) -> None:
         _KNOWN_DURATIONS[audio_payload_digest(part)] = float(seconds)
         while len(_KNOWN_DURATIONS) > _CACHE_SIZE:
             _KNOWN_DURATIONS.popitem(last=False)
+
+
+# Which file each built video group's frames came from. A label is plain text anyone can write, so only
+# frames this process sampled from that very file make it readable; after a restart the group is just frames.
+_BUILT_VIDEOS: OrderedDict[str, tuple[str, ...]] = OrderedDict()
+
+
+def _is_frame(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") in ("image_url", "input_image")
+
+
+def _frame_url(part: dict) -> str:
+    image = part.get("image_url")
+    return str(image.get("url") if isinstance(image, dict) else image)
+
+
+def frames_digest(parts: Iterable[Any]) -> str:
+    """Digest of the run of image parts opening *parts* ("" when there is none)."""
+    digest = hashlib.sha256()
+    count = 0
+    for part in itertools.takewhile(_is_frame, parts):
+        digest.update(_frame_url(part).encode("utf-8", "replace") + b"\n")
+        count += 1
+    return digest.hexdigest() if count else ""
+
+
+def remember_video_frames(path: str | Path, frames: Iterable[Any]) -> None:
+    key = frames_digest(frames)
+    _BUILT_VIDEOS[key] = tuple(dict.fromkeys((*_BUILT_VIDEOS.pop(key, ()), str(path))))[-_CACHE_SIZE:]
+    while len(_BUILT_VIDEOS) > _CACHE_SIZE:
+        _BUILT_VIDEOS.popitem(last=False)
+
+
+def frames_came_from(path: str, parts: Iterable[Any], digest_of: Optional[Callable[[Any], str]] = None) -> bool:
+    """Whether the frames opening *parts* were sampled here from *path* (or a hard link to it)."""
+    built = _BUILT_VIDEOS.get((digest_of or frames_digest)(parts), ())
+    if path in built:
+        return True
+    for known in built:
+        with contextlib.suppress(OSError):
+            if os.path.samefile(known, path):
+                return True
+    return False
 
 
 def known_audio_part_seconds(part: Any) -> Optional[float]:
@@ -630,8 +722,10 @@ def _estimated_bytes_per_second(data: str, fmt: str) -> int:
 def audio_part_seconds_estimate(part: Any) -> float:
     """Clip length from its payload alone: recorded probe duration, else a header-aware size estimate."""
     known = known_audio_part_seconds(part)
-    if known is not None:
-        return known
+    return known if known is not None else _seconds_from_size(part)
+
+
+def _seconds_from_size(part: Any) -> float:
     data, fmt = _audio_payload(part)
     if not data:
         return 0.0
@@ -663,12 +757,16 @@ __all__ = [
     "build_native_media_parts",
     "decide_media_input_mode",
     "frame_sampling_runs",
+    "frames_came_from",
+    "frames_digest",
     "known_audio_part_seconds",
     "lookup_supports_audio",
+    "lookup_supports_video",
     "media_duration_label",
     "media_kind",
     "prepare_audio",
     "prepare_video",
+    "remember_video_frames",
     "split_media_paths",
     "video_group_path",
 ]

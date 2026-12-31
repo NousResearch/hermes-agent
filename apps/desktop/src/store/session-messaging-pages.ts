@@ -13,6 +13,11 @@ const rowConnection = (session: SessionInfo): null | string => {
   return id && id !== 'local' ? id : null
 }
 
+/** How many chats `rows` holds. A machine reached through two connections lists each chat under both,
+ *  while the backend's totals and page sizes count it once. */
+export const distinctChatCount = (rows: readonly SessionInfo[]): number =>
+  new Set(rows.map(row => `${normalizeProfileKey(row.profile)}::${row.id}`)).size
+
 /** What a messaging refresh was fetched for: the display profile (`'all'` =
  *  the unified view) and the gateway that served it (`null` = primary). */
 export interface MessagingRefreshScope {

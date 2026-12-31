@@ -2,6 +2,7 @@ import type { OwnerScope } from '@/api/client'
 
 import { GeminiCaptionFilter } from './gemini-live-captions'
 import { base64FromBytes, bytesFromBase64, float32ToPcm16, resampleLinear } from './live-pcm'
+import { openVoiceMicrophone } from './voice-input-device'
 import {
   chunkForCommentary,
   greetingInstruction,
@@ -624,13 +625,11 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   // ── Audio input ─────────────────────────────────────────────────────────────────────────────
 
   private async startMic(): Promise<void> {
-    this.micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        autoGainControl: true,
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true
-      }
+    this.micStream = await openVoiceMicrophone({
+      autoGainControl: true,
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true
     })
 
     // start() stops this stream; building the capture graph for a dead call is wasted work.
@@ -979,7 +978,9 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   // Hand-off receipts are SILENT: the model already said its short acknowledgement, and the
   // default WHEN_IDLE scheduling makes it take an extra turn on the receipt itself, which it fills
-  // with a spoken "<no speech>" token or an invented answer before Hermes' result arrives.
+  // with a spoken "<no speech>" token, a repeated waiting line, or an invented answer before
+  // Hermes' result arrives. `scheduling` is a top-level FunctionResponse field, not a `response`
+  // payload key (nesting it inside `response` is ignored and falls back to WHEN_IDLE).
   private handleToolCalls(calls: GeminiFunctionCall[]): void {
     for (const call of calls) {
       const callId = call.id ?? this.nextDelegationId()
@@ -996,7 +997,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         this.activeDelegationId = callId
         this.send({
           toolResponse: {
-            functionResponses: [{ id: callId, name: call.name, response: { status: 'working', scheduling: 'SILENT' } }]
+            functionResponses: [{ id: callId, name: call.name, response: { status: 'working' }, scheduling: 'SILENT' }]
           }
         })
         this.handlers.onDelegation(callId, this.contextWindow(), {
@@ -1016,7 +1017,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         const delegationId = this.activeDelegationId ?? callId
         this.send({
           toolResponse: {
-            functionResponses: [{ id: callId, name: call.name, response: { status: 'steered', scheduling: 'SILENT' } }]
+            functionResponses: [{ id: callId, name: call.name, response: { status: 'steered' }, scheduling: 'SILENT' }]
           }
         })
         this.handlers.onDelegation(delegationId, this.contextWindow(), {
@@ -1031,7 +1032,9 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         this.activeDelegationId = null
         this.send({
           toolResponse: {
-            functionResponses: [{ id: callId, name: call.name, response: { status: 'cancelled', scheduling: 'SILENT' } }]
+            functionResponses: [
+              { id: callId, name: call.name, response: { status: 'cancelled' }, scheduling: 'SILENT' }
+            ]
           }
         })
         this.handlers.onDelegation(delegationId, this.contextWindow(), { action: 'cancel' })

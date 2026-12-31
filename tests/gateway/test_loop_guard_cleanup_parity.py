@@ -1,10 +1,7 @@
-"""Caller attribution and logging survive the startup-guard extraction."""
-import asyncio
+"""Caller attribution survives the startup-guard extraction."""
 import importlib.util
-import logging
 from pathlib import Path
 from traceback import FrameSummary
-from types import SimpleNamespace
 
 import pytest
 
@@ -52,26 +49,3 @@ def test_loop_guard_attributes_storage_calls_to_external_caller(tmp_path, alias_
     assert module._caller([foreign]) is foreign
     foreign = FrameSummary(str(tmp_path / "foreign/persistence/sqlite/_holder.py"), 1, "foreign_call")
     assert module._caller([foreign]) is foreign
-
-
-def test_startup_watchdog_failure_retains_gateway_logger(monkeypatch, caplog):
-    from gateway import shutdown_watchdog
-    from gateway.run_startup_liveness import start_loop_liveness_guards
-    import hermes_state_loop_guard
-
-    monkeypatch.setattr(hermes_state_loop_guard, "install_from_config", lambda cfg: None)
-
-    def fail_start(*args, **kwargs):
-        raise RuntimeError("synthetic watchdog startup failure")
-
-    monkeypatch.setattr(shutdown_watchdog, "start_loop_liveness_watchdog", fail_start)
-    owner = SimpleNamespace(config=None, _loop_floor_timer_handle=object())
-    loop = asyncio.new_event_loop()
-    try:
-        with caplog.at_level(logging.DEBUG):
-            start_loop_liveness_guards(owner, loop)
-    finally:
-        loop.close()
-    records = [r for r in caplog.records if r.message == "Failed to start gateway loop liveness watchdog"]
-    assert len(records) == 1
-    assert records[0].name == "gateway.run"

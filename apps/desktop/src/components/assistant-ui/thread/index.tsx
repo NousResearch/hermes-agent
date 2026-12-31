@@ -7,15 +7,15 @@ import { ChatEmptySlot } from '@/components/assistant-ui/chat-empty-slot'
 import { AssistantMessage } from '@/components/assistant-ui/thread/assistant-message'
 import { bindChatEmptyOwner } from '@/components/assistant-ui/thread/empty-host'
 import { ThreadMessageList } from '@/components/assistant-ui/thread/list'
-import { BackgroundResumeNotice, CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
+import { BackgroundResumeNotice, TranscriptPlaceholder } from '@/components/assistant-ui/thread/status'
 import { SystemMessage } from '@/components/assistant-ui/thread/system-message'
 import { ThreadTimeline } from '@/components/assistant-ui/thread/timeline'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
-import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { UserEditComposer } from '@/components/assistant-ui/thread/user-edit-composer'
 import { UserMessage } from '@/components/assistant-ui/thread/user-message'
 import { Intro, type IntroProps } from '@/components/chat/intro'
+import { TranscriptLightboxHost } from '@/components/chat/zoomable-image'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -100,9 +100,6 @@ export const Thread = memo(function Thread({
   // A signed-out Webapp tab keeps no conversation on the page under its sign-in view; the
   // Messages mount again from the session once the tab signs back in.
   const signedOut = useStore($webappSignedOut)
-  // A warm/cached switch lands inside this quiet window, so it never flashes a
-  // spinner on the way to its transcript. Slow loads still get the loader.
-  const showSessionSpinner = useDelayedLoading(loading === 'session')
 
   // A history page is read-only except Branch, which copies the full transcript
   // through the clicked row. Restore stays live-only: it rewinds the live chat.
@@ -252,7 +249,8 @@ export const Thread = memo(function Thread({
         data-slot="thread"
       >
         {!signedOut && (
-          <>
+          // The stored chat, not its runtime: a reconnect rebinds the runtime under an open image.
+          <TranscriptLightboxHost sessionId={sessionKey ?? sessionId}>
             <ThreadMessageList
               clampToComposer={clampToComposer}
               components={messageComponents}
@@ -263,9 +261,9 @@ export const Thread = memo(function Thread({
               sessionKey={sessionKey}
               sessionLoading={loading === 'session'}
             />
-            {showSessionSpinner && <CenteredThreadSpinner />}
+            {loading === 'session' && <TranscriptPlaceholder clampToComposer={clampToComposer} />}
             <ThreadTimeline />
-          </>
+          </TranscriptLightboxHost>
         )}
         <ConfirmDialog
           confirmLabel={copy.restoreConfirm}

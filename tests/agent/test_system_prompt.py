@@ -40,34 +40,6 @@ def _make_agent(**overrides):
     return SimpleNamespace(**base)
 
 
-@pytest.mark.parametrize("tools, callback, surface_flag, platform, extra, expected", [
-    (["read_file"], lambda *a: None, False, "telegram", {}, True),
-    (["read_file"], None, False, "telegram", {}, False),
-    ([], lambda *a: None, False, "telegram", {}, False),
-    (["read_file"], None, True, "tui", {}, True),
-    (["read_file"], None, False, "subagent", {}, False),
-    (["read_file"], lambda *a: None, False, "tui", {"_hold_stream": True}, False),
-    (["read_file"], None, True, "tui", {"_hold_stream": True}, False),
-    (["read_file"], lambda *a: None, False, "telegram", {"api_mode": "codex_responses", "show_commentary": False}, False),
-    (["read_file"], lambda *a: None, False, "telegram", {"api_mode": "codex_responses", "show_commentary": True}, True),
-    (["read_file"], lambda *a: None, False, "telegram", {"api_mode": "codex_app_server", "show_commentary": False}, False),
-    (["read_file"], lambda *a: None, False, "telegram", {"api_mode": "chat_completions", "show_commentary": False}, True),
-], ids=[
-    "interim", "no-callback", "no-tools", "tui-rebuild-flag", "delegate",
-    "hold-stream-callback", "hold-stream-tui-flag", "codex-no-commentary", "codex-with-commentary",
-    "codex-app-server-no-commentary", "chat-completions-ignores-show-commentary",
-])
-def test_interim_preamble_guidance(tools, callback, surface_flag, platform, extra, expected):
-    from agent.prompt_builder import INTERIM_PREAMBLE_GUIDANCE
-    from agent.system_prompt import interim_preamble_surface
-
-    agent = _make_agent(valid_tool_names=tools, interim_assistant_callback=callback, platform=platform, **extra)
-    with interim_preamble_surface(surface_flag):
-        parts = build_system_prompt_parts(agent)
-    assert (INTERIM_PREAMBLE_GUIDANCE in parts["stable"]) is expected
-    assert INTERIM_PREAMBLE_GUIDANCE not in parts["context"] + parts["volatile"]
-
-
 def _captured_context_cwd(agent):
     """The cwd build_system_prompt_parts hands to build_context_files_prompt."""
     captured = {}
@@ -375,71 +347,182 @@ def test_stored_prompt_stamped_for_another_session_is_not_restored(monkeypatch, 
     assert not _stored_prompt_matches_runtime(_make_agent(session_id="child-sid", **fields), parent_prompt)
 
 
-class TestExecutionGuidanceInjection:
-    """Injection gate for OPENAI_MODEL_EXECUTION_GUIDANCE via
-    ``agent.execution_guidance`` (auto/true/false/list).
+class TestFollowThroughBlock:
+    """One block steers how far a model carries work: attended text, a narrower unattended text, or none."""
 
-    Background — Composio agentic-eval traces (2026-08): the block was
-    historically fenced to gpt/codex/grok AND nested inside the
-    tool-use-enforcement branch, so DeepSeek/Kimi/Qwen-class models
-    received no execution discipline at all. The gate is now independent
-    of tool_use_enforcement and defaults to a broader family list.
-    """
+    OLD = ("# Tool-use enforcement", "# Execution discipline")
+    ATTENDED, UNATTENDED = "is a request to fix it", "Do not widen it"
 
-    def _prompt(self, model, execution_guidance="auto", *,
-                tool_use_enforcement=False,
-                valid_tool_names=("terminal", "read_file")):
-        agent = _make_agent(
-            valid_tool_names=list(valid_tool_names),
-            model=model,
-            _tool_use_enforcement=tool_use_enforcement,
-            _execution_guidance=execution_guidance,
-        )
-        return _stable_prompt(agent)
+    def _block(self, model, tool_use_enforcement="auto", execution_guidance="auto", *, valid_tool_names=("terminal",), **fields):
+        stable = _stable_prompt(_make_agent(
+            valid_tool_names=list(valid_tool_names), model=model,
+            _tool_use_enforcement=tool_use_enforcement, _execution_guidance=execution_guidance, **fields))
+        assert not any(old in stable for old in self.OLD)
+        assert stable.count("# Following through") == (self.ATTENDED in stable) + (self.UNATTENDED in stable)
+        return "attended" if self.ATTENDED in stable else "unattended" if self.UNATTENDED in stable else None
 
-    def test_deepseek_gets_guidance_by_default(self):
-        stable = self._prompt("deepseek/deepseek-v4-pro")
-        assert "Execution discipline" in stable
-        assert "<external_state_verification>" in stable
+    def test_default_follows_the_model_and_whether_a_person_is_asking(self):
+        for model in ("openai/gpt-6.3-astra", "google/gemini-4-hydrogen", "x-ai/grok-4.7", "moonshotai/kimi-k3", "mistral/large"):
+            assert self._block(model) == "attended", model
+            # Nobody is there to stop a repair: a saved check stays a check.
+            for unattended in (dict(platform="cron"), dict(platform="subagent"), dict(platform="webhook"), dict(_delegate_depth=1)):
+                assert self._block(model, **unattended) == "unattended", (model, unattended)
+            # A person's client talks through api_server, and a detached fork replays its parent's prompt.
+            for attended in (dict(platform="api_server"), dict(_persist_disabled=True)):
+                assert self._block(model, **attended) == "attended", (model, attended)
+        assert self._block("anthropic/claude-opus-5.6") == "attended"
+        assert self._block("anthropic/claude-opus-5.6", platform="cron") is None
+        assert self._block("nvidia/nemotron-3.5-super-vl") is None
+        assert self._block("openai/gpt-6.3-astra", valid_tool_names=()) is None
 
+    def test_gpt_is_told_to_answer_fully_and_send_updates_only_where_a_person_reads_them(self):
+        from agent.model_guidance.follow_through import GPT_REPLY_GUIDANCE
 
+        def told(model, **fields):
+            fields = {"valid_tool_names": ["terminal"], "_tool_use_enforcement": "auto", **fields}
+            return GPT_REPLY_GUIDANCE in _stable_prompt(_make_agent(model=model, **fields))
 
+        gpt = "openai/gpt-6.3-astra"
+        assert told(gpt) and told(gpt, platform="telegram")
+        assert not any(told(gpt, **off) for off in (
+            {"platform": "cron"}, {"platform": "subagent"}, {"valid_tool_names": []}, {"_tool_use_enforcement": False},
+            {"platform": "api_server"}, {"platform": "curator"}, {"platform": "homeassistant"}, {"_oneshot_session": True}))
+        assert not told("anthropic/claude-opus-5.6") and not told("google/gemini-4-hydrogen")
 
+    def test_non_gpt_models_get_interim_preamble_only_where_interim_text_reaches_a_person(self, tmp_path):
+        import yaml
+        from agent.model_guidance.follow_through import GPT_BATCH_GUIDANCE, GPT_REPLY_GUIDANCE, INTERIM_PREAMBLE_GUIDANCE
+        from agent.runtime_scope import bind_profile_scope
+        from hermes_cli.plugins import discover_plugins
 
-    def test_independent_of_tool_use_enforcement(self):
-        # The gate must not require tool-use enforcement to be on.
-        stable = self._prompt("deepseek/deepseek-v4-flash",
-                              tool_use_enforcement=False)
-        assert "Execution discipline" in stable
-        assert "Tool-use enforcement" not in stable
+        home = tmp_path / "home"
+        home.mkdir()
+        cfg_file = home / "config.yaml"
 
-    def test_claude_does_not_get_guidance_by_default(self):
-        assert "Execution discipline" not in self._prompt(
-            "anthropic/claude-opus-4.8")
+        def write_cfg(data):
+            cfg_file.write_text("" if not data else yaml.safe_dump(data), encoding="utf-8")
 
+        def prompt_for(model, **fields):
+            fields = {"valid_tool_names": ["terminal"], "_tool_use_enforcement": "auto", **fields}
+            return _stable_prompt(_make_agent(model=model, **fields))
 
-    def test_config_false_suppresses(self):
-        assert "Execution discipline" not in self._prompt(
-            "openai/gpt-5.5", execution_guidance=False)
-        assert "Execution discipline" not in self._prompt(
-            "deepseek/deepseek-v4-pro", execution_guidance="off")
+        with bind_profile_scope(home):
+            discover_plugins()
+            write_cfg({})
 
-    def test_config_true_forces_for_any_model(self):
-        assert "Execution discipline" in self._prompt(
-            "anthropic/claude-opus-4.8", execution_guidance=True)
+            # GPT with a callback set gets GPT_REPLY_GUIDANCE only — never duplicate progress instructions.
+            gpt_prompt = prompt_for("openai/gpt-6.3-astra", platform="telegram", interim_assistant_callback=lambda *_a: None)
+            assert GPT_REPLY_GUIDANCE in gpt_prompt and INTERIM_PREAMBLE_GUIDANCE not in gpt_prompt
 
-    def test_config_list_matches_substring(self):
-        stable = self._prompt("mycorp/custom-llm-7b",
-                              execution_guidance=["custom-llm", "gpt"])
-        assert "Execution discipline" in stable
+            # GPT keeps main's gate untouched (including GPT_BATCH_GUIDANCE) on low-tier, Mattermost, and interim=false.
+            for plat, disp in (
+                ("signal", {}),
+                ("email", {}),
+                ("mattermost", {}),
+                ("telegram", {"interim_assistant_messages": False}),
+            ):
+                write_cfg({"display": disp} if disp else {})
+                gp = prompt_for("openai/gpt-6.3-astra", platform=plat, valid_tool_names=["terminal", "execute_code"])
+                assert GPT_REPLY_GUIDANCE in gp and GPT_BATCH_GUIDANCE in gp and INTERIM_PREAMBLE_GUIDANCE not in gp, (plat, disp)
+            write_cfg({})
 
-    def test_config_list_non_match_suppresses(self):
-        assert "Execution discipline" not in self._prompt(
-            "openai/gpt-5.5", execution_guidance=["deepseek"])
+            # Claude and Gemini on Telegram, CLI, local, and Desktop get the short preamble (and not GPT's block).
+            for model in ("anthropic/claude-opus-5.6", "google/gemini-4-hydrogen"):
+                for plat in (None, "local", "cli", "desktop", "telegram"):
+                    p = prompt_for(model, platform=plat)
+                    assert INTERIM_PREAMBLE_GUIDANCE in p and GPT_REPLY_GUIDANCE not in p, (model, plat)
 
-    def test_no_tools_no_guidance(self):
-        assert "Execution discipline" not in self._prompt(
-            "deepseek/deepseek-v4-pro", valid_tool_names=())
+            # Excluded platforms, unattended runs, one-shots, no tools, disabled follow-through, and non-follow-through models get none.
+            claude = "anthropic/claude-opus-5.6"
+            for off in (
+                {"platform": "api_server"}, {"platform": "curator"}, {"platform": "batch"},
+                {"platform": "homeassistant"}, {"platform": "raft"}, {"platform": "a2a"},
+                {"platform": "cron"}, {"platform": "subagent"}, {"platform": "webhook"},
+                {"_delegate_depth": 1}, {"_oneshot_session": True},
+                {"valid_tool_names": []}, {"_tool_use_enforcement": False},
+            ):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, **off), off
+            for non_ft_model in ("nousresearch/hermes-4-405b", "nvidia/nemotron-3.5-super-vl"):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(non_ft_model, platform="telegram"), non_ft_model
+
+            # Stock empty config.yaml with real platform registry: all 5 low/minimal platforms default interim OFF.
+            for low_plat in ("signal", "email", "whatsapp_cloud", "bluebubbles", "photon"):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform=low_plat), low_plat
+            write_cfg({"display": {"platforms": {"signal": {"interim_assistant_messages": True}}}})
+            assert INTERIM_PREAMBLE_GUIDANCE in prompt_for(claude, platform="signal")
+            write_cfg({})
+
+            # Mattermost requires an explicit per-platform opt-in even when global interim is True (or platform is null).
+            assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform="mattermost")
+            write_cfg({"display": {"interim_assistant_messages": True}})
+            assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform="mattermost")
+            write_cfg({"display": {"platforms": {"mattermost": {"interim_assistant_messages": None}}}})
+            assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform="mattermost")
+            write_cfg({"display": {"platforms": {"mattermost": {"interim_assistant_messages": True}}}})
+            assert INTERIM_PREAMBLE_GUIDANCE in prompt_for(claude, platform="mattermost")
+
+            # Local CLI overrides (display.platforms.cli.interim_assistant_messages) win over global setting.
+            write_cfg({"display": {"platforms": {"cli": {"interim_assistant_messages": False}}}})
+            for plat in (None, "local", "cli"):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform=plat), plat
+            write_cfg({"display": {"interim_assistant_messages": False, "platforms": {"cli": {"interim_assistant_messages": True}}}})
+            for plat in (None, "local", "cli"):
+                assert INTERIM_PREAMBLE_GUIDANCE in prompt_for(claude, platform=plat), plat
+
+            # Global display.interim_assistant_messages: false suppresses the line on Telegram, CLI, and Desktop.
+            write_cfg({"display": {"interim_assistant_messages": False}})
+            for plat in ("telegram", "cli", "desktop"):
+                assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform=plat), plat
+
+            # Frozen at first prompt build (prompt cache stability): later config flip does not alter rebuild bytes.
+            write_cfg({"display": {"interim_assistant_messages": True}})
+            agent = _make_agent(model=claude, platform="desktop", valid_tool_names=["terminal"], _tool_use_enforcement="auto")
+            first = _stable_prompt(agent)
+            assert INTERIM_PREAMBLE_GUIDANCE in first
+            write_cfg({"display": {"interim_assistant_messages": False}})
+            assert _stable_prompt(agent) == first
+
+            # Unreadable/corrupt config.yaml fails closed (off) rather than claiming interim text is shown.
+            cfg_file.write_text(":::bad: [yaml\n", encoding="utf-8")
+            assert INTERIM_PREAMBLE_GUIDANCE not in prompt_for(claude, platform="telegram")
+
+    def test_gpt_is_told_to_batch_with_a_helper_only_when_it_can_run_one(self):
+        from agent.model_guidance.follow_through import GPT_BATCH_GUIDANCE
+
+        def told(model, *tools, **fields):
+            return GPT_BATCH_GUIDANCE in _stable_prompt(
+                _make_agent(model=model, valid_tool_names=["terminal", *tools], _tool_use_enforcement="auto", **fields))
+
+        gpt = "openai/gpt-6.3-astra"
+        assert told(gpt, "execute_code") and not told(gpt)
+        assert not told("anthropic/claude-opus-5.6", "execute_code") and not told(gpt, "execute_code", platform="cron")
+
+    def test_scripted_runs_count_as_unattended_and_stay_so(self, monkeypatch):
+        from gateway.session_finite import finite_turn_scope
+
+        gpt = "openai/gpt-6.3-astra"
+        with finite_turn_scope(True):  # `hermes chat -q`: a person typed it
+            assert self._block(gpt) == "attended"
+        with finite_turn_scope(True, hermes_launched=True):
+            assert self._block(gpt) == "unattended"
+        agent = _make_agent(valid_tool_names=["terminal"], model=gpt, _tool_use_enforcement="auto")
+        with finite_turn_scope(True, unattended=True):  # `hermes -z`
+            first = _stable_prompt(agent)
+        assert self.UNATTENDED in first and _stable_prompt(agent) == first  # a rebuild outside the turn: same bytes
+        monkeypatch.setattr("agent.delegation_context.owned_kanban_task", lambda: "t1")
+        assert self._block(gpt) == "unattended"
+
+    def test_explicit_opt_in_reaches_unattended_claude(self):
+        for keys in ((True,), (["claude"],), ("auto", True)):
+            assert self._block("anthropic/claude-opus-5.6", *keys, platform="cron") == "unattended", keys
+
+    def test_both_config_keys_keep_working(self):
+        gpt, other = "openai/gpt-6.3-astra", "mycorp/custom-llm-7b"
+        assert self._block(gpt, False) is None and self._block(gpt, ["qwen"]) is None
+        assert self._block(other, True) == self._block(other, ["custom-llm"]) == "attended"
+        # The key of the removed second block: an explicit opt-in still counts, "auto" and false add nothing.
+        assert self._block(other, False, True) == self._block(other, "auto", ["custom-llm"]) == "attended"
+        assert self._block(gpt, False, "auto") is None and self._block(gpt, "auto", False) == "attended"
 
 
 class TestNamedProfileHintIntegration:
@@ -625,18 +708,6 @@ class TestTelegramRichMessagesHint:
         # The base hint's "(no tables)" steer must be explicitly superseded, after it, not left to contradict.
         assert stable.index("does not apply") > stable.index("(no tables)")
 
-    def test_rich_hint_from_top_level_platforms(self):
-        """Top-level ``platforms.telegram.extra.rich_messages`` is merged
-        alongside gateway.platforms, so it works on its own."""
-        agent = _make_agent(platform="telegram")
-        with patch("hermes_cli.config.load_config_readonly") as mock_cfg:
-            mock_cfg.return_value = {
-                "platforms": {"telegram": {"extra": {"rich_messages": True}}}
-            }
-            stable = _stable_prompt(agent)
-        assert "lean into it" in stable
-        assert "task lists" in stable
-
     def test_top_level_overrides_gateway_rich_messages(self):
         """Top-level ``platforms.telegram.extra`` wins over gateway.platforms
         at the leaf, matching the adapter's merge precedence."""
@@ -727,10 +798,6 @@ class TestSkillsInVolatileBand:
     not the stable band, to keep the cached stable prefix reusable when a
     rebuild picks up a skill change."""
 
-    def test_skills_not_in_stable_band(self):
-        parts = _build(build_system_prompt_parts)
-        assert _SKILLS not in parts["stable"]
-
     def test_skills_lead_the_volatile_band(self):
         parts = _build(build_system_prompt_parts)
         assert parts["volatile"].startswith(_SKILLS)
@@ -808,18 +875,6 @@ class TestSessionStartLike:
     fresh-agent gateway turns, and resume paths; stamping build time made a
     chat drift 'started' forward across midnight."""
 
-    def test_uses_session_id_embedded_timestamp(self):
-        from agent.system_prompt import _session_start_like
-
-        now = datetime(2026, 1, 2, 9, 0, tzinfo=ZoneInfo("UTC"))
-        agent = SimpleNamespace(
-            session_id="20260101_120000_abc123",
-            session_start=datetime(2026, 1, 1, 12, 0),
-        )
-        start = _session_start_like(agent, now)
-        assert start.strftime("%Y-%m-%d") == "2026-01-01"
-        assert start.tzinfo is not None
-
     def test_prefers_lineage_root_over_rotated_segment_id(self):
         """Compaction rotates session ids; each rotation embeds its own
         mint time. The birth date must come from the lineage ROOT so a
@@ -874,14 +929,6 @@ class TestSessionStartLike:
         )
         start = _session_start_like(agent, now)
         assert start.strftime("%Y-%m-%d") == "2026-06-15"
-
-    def test_falls_back_to_session_start(self):
-        from agent.system_prompt import _session_start_like
-
-        now = datetime(2026, 1, 2, 9, 0, tzinfo=ZoneInfo("UTC"))
-        agent = SimpleNamespace(session_id="", session_start=datetime(2026, 1, 1, 12, 0))
-        start = _session_start_like(agent, now)
-        assert start.strftime("%Y-%m-%d") == "2026-01-01"
 
     def test_falls_back_to_now_when_no_start_known(self):
         from agent.system_prompt import _session_start_like
@@ -1048,7 +1095,7 @@ class TestSessionReadsThroughTheStorageInterface:
         with patch("bots.roster_probe.get_bot_mode_protocol_section", return_value="BOT PROTOCOL") as section, \
                 patch("bots.roster_probe.epoch_line", return_value="EPOCH"):
             assert _bot_mode_parts(agent) == ["BOT PROTOCOL", "EPOCH"]
-        section.assert_called_once_with(tmp_path)
+        section.assert_called_once_with(tmp_path, force_refresh=True)
         handle.sessions.get_title.assert_called_once_with("sess-1")
         assert agent._session_db.method_calls == []
 

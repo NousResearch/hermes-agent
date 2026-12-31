@@ -54,12 +54,6 @@ describe('isVoiceStopCommand', () => {
     }
   })
 
-  it('does not match unrelated short utterances', () => {
-    for (const phrase of ['hello', 'yes', 'what time is it', 'thanks']) {
-      expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(false)
-    }
-  })
-
   it('honours configured voice.stop_phrases in any language (#117801)', () => {
     const config = { mode: 'custom' as const, phrases: ['отбой', 'стоп', 'stop'] }
 

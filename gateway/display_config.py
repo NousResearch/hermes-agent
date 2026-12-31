@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # Settings configurable per-platform; other display settings are CLI-only.
 _GLOBAL_DEFAULTS: dict[str, Any] = {
     "tool_progress": "all",
-    "tool_progress_grouping": "accumulate",  # "accumulate" = edit one bubble; "separate" = one msg per tool
+    "tool_progress_grouping": "accumulate",  # "accumulate" = edit one bubble; "latest" = same, newest action only; "separate" = one msg per tool
     "show_reasoning": False,
     "reasoning_style": "code",  # "code" (💭 **Reasoning:** + fence), "blockquote" ("> "), "subtext" ("-# " Discord)
     "tool_preview_length": 0,
@@ -209,7 +209,7 @@ _NORMALISERS: dict[str, Any] = {
     "thinking_progress": _norm_bool,
     "cleanup_progress": _norm_cleanup_progress,
     "live_status": _norm_tristate("full", "off", {"full", "verb", "off"}, extra_truthy={"all"}),
-    "tool_progress_grouping": _norm_choice(("accumulate", "separate")),
+    "tool_progress_grouping": _norm_choice(("accumulate", "latest", "separate")),
     "reasoning_style": _norm_choice(("code", "blockquote", "subtext")),
     "tool_preview_length": _norm_int,
 }
@@ -265,3 +265,21 @@ def local_display_config(display: Any) -> dict[str, Any]:
             value = {**display[key], **value}
         display[key] = _normalise(key, value)
     return display
+
+
+# Platforms where interim assistant text requires an explicit per-platform opt-in (matches gateway/run_turn.py).
+_INTERIM_PLATFORM_OPT_IN = frozenset({"mattermost"})
+
+
+def interim_assistant_messages_enabled(user_config: Any, platform: Any) -> bool:
+    """Whether interim assistant messages reach the user on *platform* (matches gateway/run_turn.py)."""
+    key = str(platform or "").strip().lower()
+    if key in ("", "local"):
+        key = LOCAL_DISPLAY_KEY
+    if key in _INTERIM_PLATFORM_OPT_IN:
+        display = user_config.get("display") if isinstance(user_config, dict) else None
+        plats = display.get("platforms") if isinstance(display, dict) else None
+        p_cfg = plats.get(key) if isinstance(plats, dict) else None
+        if not isinstance(p_cfg, dict) or p_cfg.get("interim_assistant_messages") is None:
+            return False
+    return bool(resolve_display_setting(user_config or {}, key, "interim_assistant_messages", True))

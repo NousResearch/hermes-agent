@@ -18,7 +18,8 @@ from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from tools.tool_backend_helpers import (
     NOUS_MANAGED_PROVIDER, managed_nous_tools_enabled, nous_tool_gateway_unavailable_message,
     read_selection, resolve_openai_audio_api_key, selection_error)
-from speech.synthesis.delivery import _origin, _section
+from speech.synthesis import openai_realtime
+from speech.synthesis.delivery import _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as
 from speech.synthesis.providers import _tts_response_format_from_path
 
 logger = logging.getLogger("tools.tts_tool")
@@ -103,10 +104,11 @@ _INSTRUCTED_TTS_MODEL = re.compile(r"^gpt-.*tts", re.IGNORECASE)
 
 
 def default_openai_voice(model: str, base_url: Optional[str], *, is_managed: bool = False) -> str:
-    """The voice an unset ``tts.openai.voice`` speaks in: marin for gpt-*-tts on OpenAI itself or the
-    Nous gateway (``is_managed``, its own URL), alloy for tts-1/tts-1-hd and any other server."""
+    """The voice an unset ``tts.openai.voice`` speaks in: marin for gpt-*-tts and gpt-realtime-* on OpenAI
+    itself or the Nous gateway (``is_managed``, its own URL), alloy for tts-1/tts-1-hd and any other server."""
     official = is_managed or urlparse(base_url or DEFAULT_OPENAI_BASE_URL).hostname == "api.openai.com"
-    return DEFAULT_OPENAI_VOICE if official and _INSTRUCTED_TTS_MODEL.match(str(model or "")) else PORTABLE_OPENAI_VOICE
+    has_marin = _INSTRUCTED_TTS_MODEL.match(str(model or "")) or str(model or "").startswith("gpt-realtime")
+    return DEFAULT_OPENAI_VOICE if official and has_marin else PORTABLE_OPENAI_VOICE
 
 
 def openai_tts_instructions(oai_config: dict[str, Any], model: str) -> str:
@@ -213,10 +215,23 @@ def _generate_openai_tts(
         create_kwargs["instructions"] = instructions
     if extra_body := _openai_extra_body(oai_config):
         create_kwargs["extra_body"] = extra_body
+
+    def speak_realtime(realtime_model: str) -> str:
+        pcm = b"".join(openai_realtime.stream_realtime_pcm(
+            text, api_key=api_key, base_url=base_url, model=realtime_model, voice=voice, speed=speed,
+            instructions=instructions or str(oai_config.get("instructions") or "").strip()))
+        return _write_wav_bytes_as(_wrap_pcm_as_wav(pcm, openai_realtime.REALTIME_SAMPLE_RATE), output_path)
+
+    if realtime_model := openai_realtime.realtime_model_for(model, api_key, base_url):
+        return speak_realtime(realtime_model)
     client = _origin()._import_openai_client()(api_key=api_key, base_url=base_url)
     try:
         _openai_speech_create_with_format_fallback(client, create_kwargs).stream_to_file(output_path)
         return output_path
+    except Exception as exc:
+        if not openai_realtime.note_retired(exc, model, api_key, base_url):
+            raise
+        return speak_realtime(openai_realtime.REALTIME_SPEECH_MODEL)
     finally:
         close = getattr(client, "close", None)
         if callable(close):

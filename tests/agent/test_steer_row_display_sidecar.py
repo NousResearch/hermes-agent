@@ -102,7 +102,7 @@ def test_steers_a_mid_turn_compaction_overwrote_each_show_once_on_every_read(db,
     """A compaction moved the request into its summary mid-turn; two steers typed after it were then written
     with the request's text and time, their markers kept only in the sidecar. The three rows share role,
     content and timestamp, so the display fold took them for copies of one message and showed one of them."""
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
     from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
     from tests.agent.test_in_place_preflight_rewind import _aux_llm
     from tests.agent.test_split_turn_compaction import (
@@ -111,7 +111,7 @@ def test_steers_a_mid_turn_compaction_overwrote_each_show_once_on_every_read(db,
     seed_session(db, "sid", "cli")
     seed_messages(db, "sid", *_oversized_active_turn())
     original = conversation(db, "sid")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     compacted = _make_compressor().compress(original, current_tokens=90_000, force=True)
     _ensure_compressed_has_user_turn(original, compacted)
     db.messages.compact("sid", [NewMessage.from_live(m) for m in compacted])

@@ -2,12 +2,14 @@
 
 Covers the STT provider picker rows, config writes (stt.provider /
 use_gateway), the model picker catalog, config-only checklist exclusion,
-and the faster_whisper post-setup readiness hook.
+and the local_stt post-setup readiness hook.
 """
 
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -47,6 +49,32 @@ class TestConfigWrites:
             apply_provider_selection("stt", "OpenAI", config)
         assert config["stt"]["provider"] == "openai"
 
+@pytest.mark.parametrize(("model", "installs"), [("small", "whisper"), ("tinyasr", "tinyasr")])
+def test_picking_a_local_model_prepares_that_models_engine(tmp_path, monkeypatch, model, installs):
+    """The pick is not saved yet when setup runs; reading the saved config prepared the other engine."""
+    from hermes_cli import tools_config, tools_config_post_setup as setup
+    from hermes_cli.config import load_config
+    from hermes_cli.tools_config_providers import _configure_provider
+    from speech.transcription import tinyasr, transcriber
+    from speech.voice.mode import check_voice_requirements
+    from speech.wake_word.listener import _stt_ready
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    prepared = []
+    monkeypatch.setattr(tools_config, "_prompt_choice", lambda _title, choices, _default=0: choices.index(model))
+    monkeypatch.setattr(setup, "_post_setup_python", lambda spec: prepared.append(spec["extra"]) or True)
+    monkeypatch.setattr(tinyasr, "warm", lambda _config, explicit: prepared.append("tinyasr"))
+    config = load_config()
+    _configure_provider(_stt_provider_named("Local transcription"), config)
+    assert prepared == [installs]
+
+    # Voice mode and the wake word accept an engine that installs on first use.
+    monkeypatch.setattr(transcriber, "_load_stt_config", lambda: config["stt"])
+    monkeypatch.setattr(transcriber, "_get_provider", lambda _cfg: "none")
+    monkeypatch.setattr(transcriber, "_local_stt_installable", lambda _cfg: True)
+    assert _stt_ready() and check_voice_requirements()["stt_available"]
+
+
 class TestActiveDetection:
     def test_active_matches_config(self):
         config = {"stt": {"provider": "groq"}}
@@ -54,7 +82,7 @@ class TestActiveDetection:
         assert not _is_provider_active(_stt_provider_named("OpenAI"), config)
 
     def test_unset_provider_defaults_to_local(self):
-        assert _is_provider_active(_stt_provider_named("Local Whisper"), {})
+        assert _is_provider_active(_stt_provider_named("Local transcription"), {})
 
 class TestModelPicker:
 

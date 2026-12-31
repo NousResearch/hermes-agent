@@ -84,10 +84,19 @@ When the user references something from a past conversation or you
 suspect relevant cross-session context exists, use session_search
 to recall it before asking them to repeat themselves.
 
-# Tool-use enforcement (for GPT/Codex models only)
-You MUST use your tools to take action — do not describe what you
-would do or plan to do without actually doing it.
+# Following through (matched model families; shorter where no
+# person asked, such as cron jobs, webhooks and subagents)
+The user wants the outcome, not a report about it. Act in the same
+turn; never end with a promise, a plan or a fix you only describe.
 ...
+
+# Answers and updates (GPT models, only in chats a person reads;
+# not one-shot runs or the API server)
+Answer the question first, then give what the user needs to act on it
+...
+# With execute_code available it also says: for many similar files or
+# records, define a helper once and pass it rows; still write each
+# reply to a person individually.
 
 # Layer 3: Honcho static block (when active)
 [Honcho personality/context data]
@@ -330,7 +339,7 @@ In other words:
 
 The **prompt surface** is what a stock install sends before the first user message: the system prompt and the `tools[]` array. A one-line code change can rewrite either without the diff showing it. A guidance constant can move tiers, a toolset can gain a tool, or a schema rewriter can edit a description. So the rendered surface is committed and reviewed like code:
 
-- `scripts/ci/prompt_surface.py render` builds the surface through the production assembly code (`build_system_prompt_parts` and the agent's own `tools[]`) and writes it to `tests/fixtures/prompt_surface/`. It renders ten surfaces: `cli` with four model families (the model name gates guidance and the patch dialect), `cli` inside a code workspace, `desktop`, `telegram`, `telegram` with an interim-message callback (which adds the interim preamble line), `discord` and `cron`. The render uses a fresh home. The clock, host OS, network, tool availability and machine paths are pinned, so a laptop and CI produce the same bytes. Every registered tool counts as available, so credential-gated schemas get reviewed too.
+- `scripts/ci/prompt_surface.py render` builds the surface through the production assembly code (`build_system_prompt_parts` and the agent's own `tools[]`) and writes it to `tests/fixtures/prompt_surface/`. It renders nine surfaces: `cli` with four model families (the model name gates guidance and the patch dialect), `cli` inside a code workspace, `desktop`, `telegram`, `discord` and `cron`. The render uses a fresh home. The clock, host OS, network, tool availability and machine paths are pinned, so a laptop and CI produce the same bytes. Every registered tool counts as available, so credential-gated schemas get reviewed too.
 - `tests/ci/test_prompt_surface.py` fails when the committed snapshot is stale. A PR that changes the surface carries the regenerated snapshot, and reviewers read the real prompt text and schemas in the Files tab.
 - The **Prompt surface diff** CI job posts a per-surface summary to the PR review comment: token deltas, prompt hunks, and added or removed tools and parameters.
 - Changes under `tests/fixtures/prompt_surface/` need **an approval from hermes-agent-core** before they can merge.

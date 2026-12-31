@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -76,7 +76,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  mocks.getLogs.mockClear()
+  mocks.getLogs.mockReset()
+  mocks.getLogs.mockImplementation(async () => ({ lines: [] }))
   $shellChoice.set(null)
 })
 
@@ -87,38 +88,13 @@ const renderPage = (route = '/settings?tab=system') =>
     </MemoryRouter>
   )
 
-it('draws Status, Troubleshooting and Logs in that order, logs collapsed', () => {
+it('keeps Logs collapsed and reads only the recent-activity log until it opens', () => {
   renderPage()
 
-  const status = screen.getByRole('heading', { name: 'Status' })
-  const troubleshooting = screen.getByRole('heading', { name: 'Troubleshooting' })
-  const logs = screen.getByText('Logs')
-
-  expect(status.compareDocumentPosition(troubleshooting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(troubleshooting.compareDocumentPosition(logs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(logs.closest('details')?.hasAttribute('open')).toBe(false)
+  expect(screen.getByText('Logs').closest('details')?.hasAttribute('open')).toBe(false)
   const askedFiles = mocks.getLogs.mock.calls.map(([query]) => query.file)
 
   expect(askedFiles).toEqual(['gui'])
-})
-
-it('keeps the update door and the old Maintenance name out of System', () => {
-  renderPage()
-
-  expect(screen.queryByText('Update Hermes')).toBeNull()
-  expect(screen.queryByText('Maintenance')).toBeNull()
-})
-
-it('lists troubleshooting operations as Doctor, Security audit, Debug share, Backup', () => {
-  renderPage()
-
-  const labels = screen.getAllByRole('button').map(button => button.textContent ?? '')
-  const index = (label: string) => labels.findIndex(text => text === label)
-
-  expect(index('Run doctor')).toBeGreaterThan(-1)
-  expect(index('Security audit')).toBeGreaterThan(index('Run doctor'))
-  expect(index('Debug share')).toBeGreaterThan(index('Security audit'))
-  expect(index('Create backup')).toBeGreaterThan(index('Debug share'))
 })
 
 it('opens the Logs section from a #logs link', () => {
@@ -128,7 +104,27 @@ it('opens the Logs section from a #logs link', () => {
   expect(mocks.getLogs).toHaveBeenCalled()
 })
 
-it('renders Startup between Status and Troubleshooting on local native installs', () => {
+it('caps the Logs pane height so the inner scroller scrolls instead of stretching the page', async () => {
+  mocks.getLogs.mockImplementation(async query => ({
+    lines: query.file === 'agent' ? Array.from({ length: 200 }, (_, i) => `line ${i}`) : []
+  }))
+  renderPage('/settings?tab=system#logs')
+
+  const logs = screen.getByText('Logs').closest('details')!
+  const scroller = await waitFor(() => {
+    const el = logs.querySelector<HTMLElement>('[data-selectable-text]')
+    expect(el?.textContent).toContain('line 199')
+    return el!
+  })
+  const pane = scroller.parentElement!
+
+  expect(pane.className).toMatch(/\bmax-h-/)
+  expect(pane.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex', 'flex-col']))
+  expect(scroller.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-1', 'min-h-0', 'overflow-y-auto']))
+  expect(scroller.className.split(/\s+/)).not.toContain('h-full')
+})
+
+it('renders Startup on local native installs', () => {
   const originalDesktop = window.hermesDesktop
   window.hermesDesktop = {
     ...originalDesktop,
@@ -150,12 +146,8 @@ it('renders Startup between Status and Troubleshooting on local native installs'
 
   try {
     renderPage()
-    const status = screen.getByRole('heading', { name: 'Status' })
-    const startup = screen.getByRole('heading', { name: 'Startup' })
-    const troubleshooting = screen.getByRole('heading', { name: 'Troubleshooting' })
 
-    expect(status.compareDocumentPosition(startup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(startup.compareDocumentPosition(troubleshooting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Startup' })).toBeTruthy()
   } finally {
     window.hermesDesktop = originalDesktop
     $connection.set(null)

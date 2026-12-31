@@ -5,11 +5,15 @@
 // duplicate-indicator regression tracked in #68634.
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, cleanup, render, screen } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PRIMARY_SESSION_VIEW, type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
+import { en } from '@/i18n/en'
 import { setSessionCompacting } from '@/store/compaction'
-import { $activeSessionId, $busy, $turnStartedAt } from '@/store/session'
+import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
+import { $activeSessionId, $busy, $currentModel, $selectedStoredSessionId, $turnStartedAt } from '@/store/session'
 
 import { stubThreadEnvironment, stubThreadViewportSize, userMessage } from '../test-utils'
 
@@ -54,7 +58,15 @@ function runningAssistantMessage(id: string, text: string): ThreadMessage {
   } as ThreadMessage
 }
 
-function Harness({ messages, isRunning = false }: { messages: ThreadMessage[]; isRunning?: boolean }) {
+function Harness({
+  messages,
+  isRunning = false,
+  view = PRIMARY_SESSION_VIEW
+}: {
+  messages: ThreadMessage[]
+  isRunning?: boolean
+  view?: SessionView
+}) {
   // The runtime adapter is idle to avoid auto-appending a placeholder to
   // trailing user/system rows. The session's busy claim independently owns
   // whether the tail activity row may render.
@@ -71,10 +83,31 @@ function Harness({ messages, isRunning = false }: { messages: ThreadMessage[]; i
   })
 
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <Thread />
-    </AssistantRuntimeProvider>
+    <SessionViewProvider value={view}>
+      <AssistantRuntimeProvider runtime={runtime}>
+        <Thread />
+      </AssistantRuntimeProvider>
+    </SessionViewProvider>
   )
+}
+
+// A settled tail whose turn edited db.py: once the turn is done it ends on Review.
+function settledEdit(): ThreadMessage {
+  return {
+    ...runningAssistantMessage('edit', ''),
+    status: { type: 'complete', reason: 'stop' },
+    content: [
+      {
+        type: 'tool-call',
+        toolCallId: 'edit-file',
+        toolName: 'patch',
+        args: { path: 'db.py' },
+        argsText: '{"path":"db.py"}',
+        result: { diff: '@@ -0,0 +1 @@\n+enabled = True' }
+      },
+      { type: 'text', text: 'Checking the result.' }
+    ]
+  } as ThreadMessage
 }
 
 describe('TurnActivityIndicator tail gating (#68634)', () => {
@@ -95,6 +128,17 @@ describe('TurnActivityIndicator tail gating (#68634)', () => {
     $turnStartedAt.set(null)
     __resetElapsedTimerRegistryForTests()
     vi.useRealTimers()
+  })
+
+  it('waits for the session to finish before offering Review on a settled tail', () => {
+    $busy.set(true)
+    render(<Harness messages={[settledEdit()]} />)
+
+    expect(screen.getByRole('status', { name: 'Summarizing thread' })).toBeTruthy()
+    expect(screen.queryByText('Review')).toBeNull()
+
+    act(() => $busy.set(false))
+    expect(screen.getByText('Review')).toBeTruthy()
   })
 
   it('renders exactly one indicator, on the later bubble, when two assistant bubbles are running with content', () => {
@@ -215,5 +259,151 @@ describe('TurnActivityIndicator tail gating (#68634)', () => {
 
     expect(document.querySelectorAll('[data-slot="aui_response-loading"]').length).toBe(1)
     expect(document.querySelectorAll('[data-slot="aui_turn-activity"]').length).toBe(0)
+  })
+})
+
+// A row landing under a working reply (a review note, a steer, the user's next message) makes the runtime
+// append an empty reply under it. That reply's row must not claim the model is slow while a tool runs above.
+describe('wait row under a running tool', () => {
+  const SLOW = 'Waiting for Opus 4.6 · taking longer than usual'
+  const REVIEW = systemMessage('review-1', "review:Self-improvement review: Skill 'demo' patched")
+
+  const toolReply = (result?: string, status = 'running', interim = false): ThreadMessage =>
+    ({
+      ...runningAssistantMessage('assistant-1', ''),
+      status: status === 'running' ? { type: 'running' } : { type: 'complete', reason: 'stop' },
+      metadata: { ...runningAssistantMessage('assistant-1', '').metadata, custom: interim ? { interim } : {} },
+      content: [
+        { type: 'text', text: 'Running the tests.' },
+        {
+          type: 'tool-call',
+          toolCallId: 'c1',
+          toolName: 'terminal',
+          args: {},
+          argsText: '{}',
+          ...(result && { completedAt: Date.now() / 1000, result })
+        }
+      ]
+    }) as ThreadMessage
+
+  const chat = (reply: ThreadMessage, below: ThreadMessage) => (
+    <Harness isRunning messages={[userMessage('user-1', 'Fix it'), reply, below]} />
+  )
+
+  // The wait rows only: the running tool's own spinner is a status too.
+  const waits = () =>
+    [
+      ...globalThis.document.querySelectorAll(
+        '[data-slot="aui_response-loading"], [data-state="active"][data-slot="aui_turn-activity"]'
+      )
+    ].map(row => row.getAttribute('aria-label'))
+
+  // Async: the runtime publishes a changed message in a microtask.
+  const wait = (seconds: number) => act(() => vi.advanceTimersByTimeAsync(seconds * 1000))
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    __resetElapsedTimerRegistryForTests()
+    $activeSessionId.set(sessionId)
+    $currentModel.set('anthropic/claude-opus-4.6')
+    $turnStartedAt.set(Date.now() - 1_680_000)
+    vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(true)
+    $busy.set(true)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $busy.set(false)
+    $currentModel.set('')
+    vi.restoreAllMocks()
+    $activeSessionId.set(null)
+    $turnStartedAt.set(null)
+    __resetElapsedTimerRegistryForTests()
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['a review note', REVIEW, 'Reviewing tool output'],
+    ['a message sent mid-turn', userMessage('user-2', 'also check lint'), 'Waiting for Opus 4.6']
+  ])('stays silent over %s, then times the wait from the result', async (_, below, next) => {
+    const view = render(chat(toolReply(), below))
+    await wait(260)
+    expect(waits()).toEqual([])
+
+    view.rerender(chat(toolReply('ok'), below))
+    await wait(3)
+    expect(waits()).toEqual([next])
+
+    await wait(60)
+    expect(waits()).toEqual([SLOW])
+  })
+
+  it('times a steered turn from its last result, not from the start of the turn', async () => {
+    const steer = systemMessage('steer-1', 'steer:focus on the errors')
+    const view = render(chat(toolReply(undefined, 'running', true), steer))
+    await wait(60)
+    expect(waits()).toEqual([])
+
+    view.rerender(chat(toolReply('ok', 'complete', true), steer))
+    await wait(3)
+    expect(waits()).toEqual(['Reviewing tool output'])
+  })
+
+  it('keeps the plain wait when the note came after a finished reply', async () => {
+    $turnStartedAt.set(Date.now())
+    render(chat(toolReply('ok', 'complete'), REVIEW))
+    expect(waits()).toEqual(['Waiting for Opus 4.6'])
+    await wait(45)
+    expect(waits()).toEqual([SLOW])
+  })
+})
+
+// Review waits until THIS surface's turn is really over. The edit itself stays
+// in the transcript throughout: only the closing Review card is held back.
+describe('Review on a settled tail', () => {
+  const review = () => screen.queryByText(en.assistant.thread.reviewChanges)
+  // The patch call's own transcript row, apart from the Review card's file list.
+  const editRow = (root: HTMLElement) => root.querySelector('[data-slot="tool-title"]')
+
+  afterEach(() => {
+    cleanup()
+    endReplyPause(sessionId)
+    $busy.set(false)
+    $selectedStoredSessionId.set(null)
+  })
+
+  it("follows a tile's own busy state, not the primary chat's", () => {
+    const $tileBusy = atom(true)
+    const tile: SessionView = { ...PRIMARY_SESSION_VIEW, kind: 'tile', $busy: $tileBusy, $cwd: atom('/work') }
+    // The primary chat is idle while the tile works: the tile must still hold Review back.
+    $busy.set(false)
+    const { container } = render(<Harness messages={[settledEdit()]} view={tile} />)
+
+    expect(review()).toBeNull()
+    expect(editRow(container)).toBeTruthy()
+
+    // And the reverse: a busy primary chat does not hold back an idle tile.
+    act(() => {
+      $busy.set(true)
+      $tileBusy.set(false)
+    })
+    expect(review()).toBeTruthy()
+    expect(editRow(container)).toBeTruthy()
+  })
+
+  it('waits out a reply paused for an automatic continuation, then returns', () => {
+    $selectedStoredSessionId.set(sessionId)
+    markReplyPaused(sessionId)
+    const { container } = render(<Harness messages={[settledEdit()]} />)
+
+    expect(screen.getByText(en.assistant.thread.responseContinuing)).toBeTruthy()
+    expect(review()).toBeNull()
+    expect(editRow(container)).toBeTruthy()
+
+    // A pause that is never continued ends at its cap: the reply is done, Review is back.
+    act(() => endReplyPause(sessionId))
+    expect(review()).toBeTruthy()
+    expect(editRow(container)).toBeTruthy()
   })
 })

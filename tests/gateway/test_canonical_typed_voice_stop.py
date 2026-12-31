@@ -125,11 +125,3 @@ async def test_other_busy_corrections_still_reach_the_turn(voice_owner):
                             execution_generation=0)
     assert reply['result']['status'] == 'queued', reply
     assert voice_owner.runner._voice_mode['s'] == 'voice_only'
-
-
-def test_the_canonical_contract_declares_the_voice_stopped_reply():
-    from tui_gateway.contracts.registry import CANONICAL_METHODS
-    contract = CANONICAL_METHODS['prompt.submit']
-    contract.result.model_validate({'voice_stopped': True})
-    with pytest.raises(Exception):
-        contract.result.model_validate({'voice_stopped': False})

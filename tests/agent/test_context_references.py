@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import os
 import subprocess
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -149,6 +152,561 @@ def test_folder_listing_inside_cwd_unchanged(sample_repo: Path):
 
 
 
+
+
+@pytest.mark.parametrize("name", [".env.bak-20261214T122529Z", ".env.pre-docker-migrate.20261214-122529"])
+def test_file_reference_to_an_env_backup_is_refused(sample_repo: Path, name: str):
+    from agent.context_references import preprocess_context_references
+
+    (sample_repo / name).write_text(f"API_KEY={_FAKE_VALUE}\n", encoding="utf-8")
+    result = preprocess_context_references(f"Read @file:{name}", cwd=sample_repo, context_length=100_000)
+    assert _FAKE_VALUE not in result.message
+    assert any("cannot be attached" in warning for warning in result.warnings), result.warnings
+
+
+def test_staged_diff_refuses_credential_env_patch(sample_repo: Path):
+    from agent.context_references import preprocess_context_references
+
+    secret_file = sample_repo / ".env"
+    secret_file.write_text("OPENAI_API_KEY=sk-test-secret-1234567890\n", encoding="utf-8")
+    _git(sample_repo, "add", ".env")
+
+    result = preprocess_context_references(
+        "Inspect @staged",
+        cwd=sample_repo,
+        context_length=100_000,
+    )
+
+    assert result.expanded
+    assert "sensitive credential path" in result.message
+    assert "sk-test-secret" not in result.message
+    assert "OPENAI_API_KEY" not in result.message
+
+
+def test_staged_diff_allows_normal_source_patch(sample_repo: Path):
+    from agent.context_references import preprocess_context_references
+
+    result = preprocess_context_references(
+        "Inspect @staged",
+        cwd=sample_repo,
+        context_length=100_000,
+    )
+
+    assert result.expanded
+    assert "git diff --staged" in result.message
+    assert "VALUE = 2" in result.message
+    assert not result.warnings
+
+
+_FAKE_VALUE = "tok-TEST-not-a-real-value"
+
+
+def _commit_env(repo: Path) -> Path:
+    env_file = repo / ".env"
+    env_file.write_text(f"REGION=eu\nAPI_KEY={_FAKE_VALUE}\nMODE=dev\n", encoding="utf-8")
+    _git(repo, "add", ".env")
+    _git(repo, "commit", "-m", "add env")
+    return env_file
+
+
+def _assert_refused(result, name: str) -> None:
+    assert any(f"sensitive credential path ({name})" in warning for warning in result.warnings), result.warnings
+    assert _FAKE_VALUE not in result.message
+    assert "```diff" not in result.message
+
+
+@pytest.mark.parametrize("ref", ["@diff", "@git:1"])
+def test_unstaged_and_committed_env_patches_are_refused(sample_repo: Path, ref: str):
+    """``@diff`` and ``@git:N`` run their own git commands; each must refuse like ``@staged``."""
+    from agent.context_references import preprocess_context_references
+
+    env_file = _commit_env(sample_repo)
+    env_file.write_text(f"REGION=us\nAPI_KEY={_FAKE_VALUE}\nMODE=dev\n", encoding="utf-8")
+
+    _assert_refused(preprocess_context_references(f"Inspect {ref}", cwd=sample_repo, context_length=100_000), ".env")
+
+
+def test_renamed_env_patch_is_refused(sample_repo: Path):
+    """A rename is shown under its new name, with the old file's lines as context."""
+    from agent.context_references import preprocess_context_references
+
+    _commit_env(sample_repo)
+    _git(sample_repo, "mv", ".env", "notes.txt")
+    with (sample_repo / "notes.txt").open("a", encoding="utf-8") as handle:
+        handle.write("EXTRA=1\n")
+    _git(sample_repo, "add", "notes.txt")
+
+    _assert_refused(preprocess_context_references("Inspect @staged", cwd=sample_repo, context_length=100_000), ".env")
+
+
+def test_env_patch_under_a_quoted_directory_name_is_refused(sample_repo: Path):
+    """Git quotes and escapes such a path in its line-based output."""
+    from agent.context_references import preprocess_context_references
+
+    folder = sample_repo / "zażółć"
+    folder.mkdir()
+    (folder / ".env").write_text(f"API_KEY={_FAKE_VALUE}\n", encoding="utf-8")
+    _git(sample_repo, "add", ".")
+
+    result = preprocess_context_references("Inspect @staged", cwd=sample_repo, context_length=100_000)
+
+    _assert_refused(result, "zażółć/.env")
+
+
+@pytest.mark.parametrize("setting", ["diff.mnemonicPrefix", "diff.noprefix"])
+@pytest.mark.parametrize("ref", ["@diff", "@staged"])
+def test_credential_store_patch_is_refused_whatever_the_patch_prefix_or_cwd(
+    tmp_path: Path, monkeypatch, setting: str, ref: str,
+):
+    """Repository config respells patch paths (``c/ i/ w/``, or no prefix), and they are relative to
+    the work tree root: a store refused by its exact path must be found from a subdirectory too."""
+    from agent.context_references import preprocess_context_references
+
+    hermes_home = tmp_path / ".hermes"
+    (hermes_home / "notes").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _git(hermes_home, "init")
+    _git(hermes_home, "config", "user.name", "Hermes Tests")
+    _git(hermes_home, "config", "user.email", "tests@example.com")
+    _git(hermes_home, "config", setting, "true")
+    auth = hermes_home / "auth.json"
+    auth.write_text('{"key": "placeholder"}\n', encoding="utf-8")
+    (hermes_home / "notes" / "todo.txt").write_text("one\n", encoding="utf-8")
+    _git(hermes_home, "add", ".")
+    _git(hermes_home, "commit", "-m", "initial")
+    auth.write_text(f'{{"key": "{_FAKE_VALUE}"}}\n', encoding="utf-8")
+    if ref == "@staged":
+        _git(hermes_home, "add", "auth.json")
+
+    result = preprocess_context_references(f"Inspect {ref}", cwd=hermes_home / "notes", context_length=100_000)
+
+    _assert_refused(result, "auth.json")
+
+
+def _hermes_home_repo(top: Path, monkeypatch) -> Path:
+    """A repository at *top* that tracks ``.hermes/auth.json``, with ``.hermes`` as the Hermes home."""
+    hermes_home = top / ".hermes"
+    hermes_home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(top))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _git(top, "init", "--quiet")  # it prints the path, which one caller makes undecodable
+    _git(top, "config", "user.name", "Hermes Tests")
+    _git(top, "config", "user.email", "tests@example.com")
+    (hermes_home / "auth.json").write_text('{"key": "placeholder"}\n', encoding="utf-8")
+    _git(top, "add", ".")
+    _git(top, "commit", "-m", "initial")
+    return hermes_home
+
+
+@pytest.mark.parametrize("ref", ["@diff", "@staged", "@git:1"])
+def test_credential_store_patch_is_refused_when_git_reports_paths_relative_to_the_cwd(
+    tmp_path: Path, monkeypatch, ref: str,
+):
+    """``diff.relative`` makes git name files relative to the session cwd, not the work tree root."""
+    from agent.context_references import preprocess_context_references
+
+    hermes_home = _hermes_home_repo(tmp_path / "top", monkeypatch)
+    _git(hermes_home, "config", "diff.relative", "true")
+    (hermes_home / "auth.json").write_text(f'{{"key": "{_FAKE_VALUE}"}}\n', encoding="utf-8")
+    if ref != "@diff":
+        _git(hermes_home, "add", "auth.json")
+    if ref == "@git:1":
+        _git(hermes_home, "commit", "-m", "change")
+
+    _assert_refused(preprocess_context_references(f"Inspect {ref}", cwd=hermes_home, context_length=100_000), "auth.json")
+
+
+@pytest.mark.platforms("posix")  # a directory name cannot end in a space on Windows
+def test_credential_store_patch_is_refused_below_a_root_whose_name_ends_in_a_space(tmp_path: Path, monkeypatch):
+    from agent.context_references import preprocess_context_references
+
+    top = tmp_path / "top "
+    hermes_home = _hermes_home_repo(top, monkeypatch)
+    (hermes_home / "auth.json").write_text(f'{{"key": "{_FAKE_VALUE}"}}\n', encoding="utf-8")
+
+    _assert_refused(preprocess_context_references("Inspect @diff", cwd=top, context_length=100_000), ".hermes/auth.json")
+
+
+@pytest.mark.platforms("posix")  # creating a symlink needs a privilege on Windows
+def test_env_file_replaced_by_a_link_is_refused(sample_repo: Path):
+    """The patch still prints the removed file's lines, while the path now resolves to the link's target."""
+    from agent.context_references import preprocess_context_references
+
+    env_file = _commit_env(sample_repo)
+    env_file.unlink()
+    env_file.symlink_to("README.md")
+
+    _assert_refused(preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=100_000), ".env")
+
+
+def _attached_patch(result) -> str:
+    assert not result.warnings
+    return result.message.split("```diff\n", 1)[1].rsplit("\n```", 1)[0]
+
+
+def _git_output(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True).stdout.decode("utf-8", "replace").strip()
+
+
+@pytest.mark.parametrize("ref, change", [
+    ("@staged", ["commit", "-m", "meanwhile"]),
+    ("@staged", ["reset"]),
+    ("@diff", ["checkout", "--", ".env"]),
+    ("@git:1", ["commit", "--allow-empty", "-m", "meanwhile"]),
+])
+def test_env_patch_is_refused_when_the_repository_changes_after_it_was_read(
+    sample_repo: Path, monkeypatch, ref: str, change: list[str],
+):
+    """Another terminal may commit, reset or check out as soon as git has printed the patch."""
+    from agent import context_references
+
+    env_file = _commit_env(sample_repo)
+    if ref != "@git:1":
+        env_file.write_text(f"REGION=us\nAPI_KEY={_FAKE_VALUE}\nMODE=dev\n", encoding="utf-8")
+    if ref == "@staged":
+        _git(sample_repo, "add", ".env")
+    real_run, pending = context_references._run_quiet, [change]
+
+    def _changed_after_the_patch(cmd, *args, **kwargs):
+        result = real_run(cmd, *args, **kwargs)
+        if _FAKE_VALUE in result.stdout and pending:
+            _git(sample_repo, *pending.pop())
+        return result
+
+    monkeypatch.setattr(context_references, "_run_quiet", _changed_after_the_patch)
+    result = context_references.preprocess_context_references(f"Inspect {ref}", cwd=sample_repo, context_length=100_000)
+
+    assert not pending
+    _assert_refused(result, ".env")
+
+
+@pytest.mark.platforms("linux")  # neither name is valid on Windows, the second one not on macOS
+@pytest.mark.parametrize("root, folder", [(b"top", b"\nhermes"), (b"top", b"caf\xe9"), (b"caf\xe9", b"hermes")])
+def test_credential_store_patch_is_refused_below_an_unusual_directory_name(
+    tmp_path: Path, monkeypatch, root: bytes, folder: bytes,
+):
+    """A leading newline and bytes that are not UTF-8 are part of the name the deny-list compares."""
+    from agent.context_references import preprocess_context_references
+
+    top = tmp_path / os.fsdecode(root)
+    hermes_home = top / os.fsdecode(folder)
+    _hermes_home_repo(top, monkeypatch)
+    hermes_home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    (hermes_home / "auth.json").write_text(f'{{"key": "{_FAKE_VALUE}"}}\n', encoding="utf-8")
+    _git(top, "add", ".")
+
+    result = preprocess_context_references("Inspect @staged", cwd=top, context_length=100_000)
+
+    _assert_refused(result, folder.decode("utf-8", "replace") + "/auth.json")
+
+
+def test_file_content_that_imitates_a_path_record_does_not_hide_the_next_one(sample_repo: Path):
+    from agent.context_references import preprocess_context_references
+
+    _commit_env(sample_repo)
+    (sample_repo / ".gitattributes").write_text("notes.txt diff\n", encoding="utf-8")
+    (sample_repo / "notes.txt").write_bytes(b"x\n:100644 100644 1111111 2222222 R100\0\n")
+    _git(sample_repo, "add", ".")
+    _git(sample_repo, "commit", "-m", "notes")
+
+    _assert_refused(preprocess_context_references("Inspect @git:2", cwd=sample_repo, context_length=100_000), ".env")
+
+
+@pytest.mark.parametrize("ref, args", [("@staged", ["diff", "--staged"]), ("@git:3", ["log", "-3", "-p"])])
+def test_allowed_patch_reads_exactly_as_git_prints_it(sample_repo: Path, ref: str, args: list[str]):
+    from agent.context_references import preprocess_context_references
+
+    _git(sample_repo, "mv", "README.md", "zażółć.md")
+    (sample_repo / "latin1.txt").write_bytes(b"caf\xe9\n")
+    _git(sample_repo, "add", "latin1.txt")
+    if ref == "@git:3":
+        _git(sample_repo, "commit", "-m", "rename")
+        _git(sample_repo, "commit", "--allow-empty", "-m", "empty")
+
+    result = preprocess_context_references(f"Inspect {ref}", cwd=sample_repo, context_length=100_000)
+
+    assert "rename from README.md" in result.message
+    assert _attached_patch(result) == _git_output(sample_repo, *args)
+
+
+def _conflict_in(repo: Path, path: str, *, ours: str, theirs: str) -> None:
+    for branch, text in (("theirs", theirs), ("ours", ours)):
+        _git(repo, "checkout", "-f", "-B", branch, "HEAD" if branch == "theirs" else "HEAD~1")
+        (repo / path).parent.mkdir(exist_ok=True)
+        (repo / path).write_text(text, encoding="utf-8")
+        _git(repo, "add", path)
+        _git(repo, "commit", "-m", branch)
+    subprocess.run(["git", "merge", "theirs"], cwd=repo, check=False, capture_output=True)
+
+
+@pytest.mark.parametrize("relative", ["false", "true"])
+def test_conflicted_files_keep_their_patch(sample_repo: Path, relative: str):
+    """Asked for paths and patch at once, git prints no patch for a file with merge conflicts."""
+    from agent.context_references import preprocess_context_references
+
+    _conflict_in(sample_repo, "sub/notes.txt", ours="ours\n", theirs="theirs\n")
+    (sample_repo / "sub" / "other.txt").write_text("one\n", encoding="utf-8")
+    _git(sample_repo, "add", "-N", "sub/other.txt")
+    _git(sample_repo, "config", "diff.relative", relative)
+
+    result = preprocess_context_references("Inspect @diff", cwd=sample_repo / "sub", context_length=100_000)
+
+    assert "++<<<<<<< HEAD" in result.message
+    assert _attached_patch(result) == _git_output(sample_repo / "sub", "diff")
+
+
+def test_conflicted_credential_store_is_refused_when_git_reports_paths_relative_to_the_cwd(tmp_path: Path, monkeypatch):
+    """``diff.relative`` does not apply to conflicted files: git names them from the work tree root."""
+    from agent.context_references import preprocess_context_references
+
+    top = tmp_path / "top"
+    hermes_home = _hermes_home_repo(top, monkeypatch)
+    _git(top, "commit", "--allow-empty", "-m", "base")
+    _conflict_in(top, ".hermes/auth.json", ours=f"{_FAKE_VALUE}\n", theirs="theirs\n")
+    _git(top, "config", "diff.relative", "true")
+
+    result = preprocess_context_references("Inspect @diff", cwd=hermes_home, context_length=100_000)
+
+    _assert_refused(result, ".hermes/auth.json")
+
+
+@pytest.mark.parametrize("folder", [".", "sub"])
+def test_file_that_takes_the_place_of_a_conflicted_one_is_not_attached_unjudged(
+    sample_repo: Path, monkeypatch, folder: str,
+):
+    """The patch of a conflicted file is a second git run: by then a directory may have its name."""
+    from agent import context_references
+
+    _conflict_in(sample_repo, "conf[1]", ours="ours\n", theirs="theirs\n")
+    cwd = sample_repo / folder
+    cwd.mkdir(exist_ok=True)
+    real_run, replaced = context_references._run_quiet, []
+
+    def _directory_before_the_second_run(cmd, *args, **kwargs):
+        if "--" in cmd and not replaced:
+            replaced.append(True)
+            _git(sample_repo, "rm", "-qf", "conf[1]")
+            (sample_repo / "conf[1]").mkdir()
+            (sample_repo / "conf[1]" / ".env").write_text(f"API_KEY={_FAKE_VALUE}\n", encoding="utf-8")
+            _git(sample_repo, "add", "-N", "conf[1]/.env")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(context_references, "_run_quiet", _directory_before_the_second_run)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=cwd, context_length=100_000)
+
+    assert replaced
+    assert _FAKE_VALUE not in result.message
+
+
+def test_env_file_renamed_over_a_resolved_conflict_is_not_attached(sample_repo: Path, monkeypatch):
+    """The patch of a conflicted file is a second git run: by then the name may belong to the renamed secret file."""
+    from agent import context_references
+
+    _commit_env(sample_repo)
+    _git(sample_repo, "commit", "--allow-empty", "-m", "base")
+    _conflict_in(sample_repo, "notes.txt", ours="ours\n", theirs="theirs\n")
+    real_run, replaced = context_references._run_quiet, []
+
+    def _renamed_before_the_second_run(cmd, *args, **kwargs):
+        if "--" in cmd and not replaced:
+            replaced.append(True)
+            _git(sample_repo, "rm", "-qf", "notes.txt")
+            _git(sample_repo, "mv", ".env", "notes.txt")
+            text = (sample_repo / "notes.txt").read_text(encoding="utf-8")
+            (sample_repo / "notes.txt").write_text(text.replace("REGION=eu", "REGION=us"), encoding="utf-8")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(context_references, "_run_quiet", _renamed_before_the_second_run)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=100_000)
+
+    assert replaced
+    assert _FAKE_VALUE not in result.message
+
+
+@pytest.mark.parametrize("moment", ["config", "diff"])
+def test_credential_store_patch_is_refused_when_relative_paths_are_switched_off_meanwhile(
+    tmp_path: Path, monkeypatch, moment: str,
+):
+    """The patch and the check use one value of ``diff.relative``, whichever git run the change follows."""
+    from agent import context_references
+
+    hermes_home = _hermes_home_repo(tmp_path / "top", monkeypatch)
+    _git(hermes_home, "config", "diff.relative", "true")
+    (hermes_home / "auth.json").write_text(f'{{"key": "{_FAKE_VALUE}"}}\n', encoding="utf-8")
+    real_run, switched = context_references._run_quiet, []
+
+    def _switched_after(cmd, *args, **kwargs):
+        result = real_run(cmd, *args, **kwargs)
+        if moment in cmd and not switched:
+            switched.append(True)
+            _git(hermes_home, "config", "diff.relative", "false")
+        return result
+
+    monkeypatch.setattr(context_references, "_run_quiet", _switched_after)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=hermes_home, context_length=100_000)
+
+    assert switched
+    assert any("sensitive credential path" in warning for warning in result.warnings), result.warnings
+    assert _FAKE_VALUE not in result.message
+
+
+@pytest.mark.parametrize("fails", ["later", "at once"])
+def test_credential_store_patch_is_refused_when_the_work_tree_root_cannot_be_looked_up(
+    tmp_path: Path, monkeypatch, fails: str,
+):
+    """Without the root, a name from a subdirectory would be judged at the wrong place."""
+    from agent import context_references
+
+    hermes_home = _hermes_home_repo(tmp_path / "top", monkeypatch)
+    (hermes_home / "auth.json").write_text(f'{{"key": "{_FAKE_VALUE}"}}\n', encoding="utf-8")
+    real_run, patch_read = context_references._run_quiet, []
+
+    def _lookup_fails(cmd, *args, **kwargs):
+        if "rev-parse" in cmd and (fails == "at once" or patch_read):
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: not a git repository")
+        if "diff" in cmd:
+            patch_read.append(True)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(context_references, "_run_quiet", _lookup_fails)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=hermes_home, context_length=100_000)
+
+    assert patch_read
+    assert result.warnings
+    assert _FAKE_VALUE not in result.message
+
+
+def test_commits_are_attached_without_a_work_tree(sample_repo: Path):
+    """Inside the git directory, as in a bare repository, there is no root to look up."""
+    from agent.context_references import preprocess_context_references
+
+    result = preprocess_context_references("Inspect @git:1", cwd=sample_repo / ".git", context_length=100_000)
+
+    assert _attached_patch(result) == _git_output(sample_repo, "log", "-1", "-p")
+
+
+# Written on one command line, these names outgrow what Windows allows.
+_MANY_NAMES = [f"conflicts/a_file_with_a_typical_name_{number:03}.txt" for number in range(300)]
+
+
+def _conflicts_in_index(repo: Path, names: list[str], body: str) -> None:
+    """Conflicted files without a merge: both sides go straight to the index."""
+    ours, theirs = (_git(repo, "hash-object", "-w", name) for name in ("README.md", "src/main.py"))
+    entries = b""
+    for name in names:
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(body, encoding="utf-8")
+        for blob, stage in ((ours, 2), (theirs, 3)):
+            entries += f"100644 {blob} {stage}\t".encode() + os.fsencode(name) + b"\0"
+    subprocess.run(["git", "update-index", "-z", "--index-info"], cwd=repo, check=True, input=entries)
+
+
+def test_hundreds_of_conflicted_files_fit_the_command_line_of_windows(sample_repo: Path, monkeypatch):
+    from agent import context_references
+
+    _conflicts_in_index(sample_repo, _MANY_NAMES, "merged\n")
+    real_run = context_references._run_quiet
+
+    def _limited(cmd, *args, **kwargs):
+        if len(subprocess.list2cmdline(cmd)) > 32_767:
+            raise OSError(errno.E2BIG, "Argument list too long")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(context_references, "_run_quiet", _limited)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=1_000_000)
+
+    assert _attached_patch(result) == _git_output(sample_repo, "diff")
+
+
+@pytest.mark.platforms("linux")  # the second name is not valid on Windows or macOS
+def test_conflicted_files_keep_the_order_of_git_across_runs(sample_repo: Path, monkeypatch):
+    from agent import context_references
+
+    _conflicts_in_index(sample_repo, ["한.txt", os.fsdecode(b"caf\xe9.txt"), os.fsdecode(b"\xe9.txt")], "merged\n")
+    monkeypatch.setattr(context_references, "_MAX_PATHSPEC_CHARS", 1)  # one file per run
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=100_000)
+
+    assert _attached_patch(result) == _git_output(sample_repo, "diff")
+
+
+def test_output_cap_holds_for_the_patches_of_all_conflicted_files_together(sample_repo: Path, monkeypatch):
+    from agent import context_references
+
+    _conflicts_in_index(sample_repo, _MANY_NAMES, "żżżżżżżż\n" * 100)
+    # More than any single run prints, and more than all of them have characters: the cap counts bytes.
+    monkeypatch.setattr(context_references, "_MAX_QUIET_OUTPUT_BYTES", 550_000)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=1_000_000)
+
+    assert result.warnings == ["@diff: git command failed"]
+
+
+def test_output_cap_counts_the_other_files_next_to_the_conflicted_ones(sample_repo: Path, monkeypatch):
+    from agent import context_references
+
+    _conflicts_in_index(sample_repo, ["notes.txt"], "merged\n" * 10_000)
+    (sample_repo / "README.md").write_text("changed\n" * 10_000, encoding="utf-8")
+    monkeypatch.setattr(context_references, "_MAX_QUIET_OUTPUT_BYTES", 120_000)  # more than either part
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=1_000_000)
+
+    assert result.warnings == ["@diff: git command failed"]
+
+
+@pytest.mark.parametrize("line", [":" * 60_000, ":000000" + " 000000" * 12_000], ids=["colons", "octal"])
+def test_long_line_that_resembles_a_path_record_does_not_stall_the_turn(sample_repo: Path, line: str):
+    from agent.context_references import preprocess_context_references
+
+    (sample_repo / "notes.txt").write_text(line + "\n", encoding="utf-8")
+    _git(sample_repo, "add", "notes.txt")
+
+    started = time.monotonic()
+    result = preprocess_context_references("Inspect @staged", cwd=sample_repo, context_length=1_000_000)
+
+    assert line in _attached_patch(result)
+    assert time.monotonic() - started < 3  # unbounded repeats take longer
+
+
+def test_file_content_that_imitates_a_path_record_stays_in_a_diff(sample_repo: Path):
+    from agent.context_references import preprocess_context_references
+
+    (sample_repo / ".gitattributes").write_text("notes.txt diff\n", encoding="utf-8")
+    (sample_repo / "notes.txt").write_bytes(b"x\n:100644 100644 1111111 2222222 M\0q\0tail\n")
+    _git(sample_repo, "add", ".")
+
+    result = preprocess_context_references("Inspect @staged", cwd=sample_repo, context_length=100_000)
+
+    assert _attached_patch(result) == _git_output(sample_repo, "diff", "--staged")
+
+
+def test_patch_is_not_attached_when_its_paths_cannot_be_read(sample_repo: Path, monkeypatch):
+    from agent import context_references
+
+    real_run = context_references._run_quiet
+
+    def _without_records(cmd, *args, **kwargs):
+        return real_run([arg for arg in cmd if arg not in ("--raw", "-z")], *args, **kwargs)
+
+    monkeypatch.setattr(context_references, "_run_quiet", _without_records)
+    result = context_references.preprocess_context_references("Inspect @staged", cwd=sample_repo, context_length=100_000)
+
+    assert result.warnings == ["@staged: the paths of the git patch could not be read"]
+    assert "VALUE = 2" not in result.message
+
+
+def test_patch_too_large_to_attach_fails_as_before_without_judging_its_paths(sample_repo: Path, monkeypatch):
+    """Judging every path of a patch that is never attached would only delay the same answer."""
+    from agent import context_references
+
+    (sample_repo / "large.txt").write_text("line\n" * 100_000, encoding="utf-8")
+    _git(sample_repo, "add", "large.txt")
+    judged = []
+    monkeypatch.setattr(context_references, "_ensure_reference_path_allowed", judged.append)
+    monkeypatch.setattr(context_references, "_MAX_QUIET_OUTPUT_BYTES", 1 << 17)  # keeps the start, with the records
+    result = context_references.preprocess_context_references("Inspect @staged", cwd=sample_repo, context_length=100_000)
+
+    assert result.warnings == ["@staged: git command failed"]
+    assert not judged
 
 
 def test_missing_file_becomes_warning(sample_repo: Path):
@@ -540,40 +1098,6 @@ def test_ref_outside_workspace_and_staging_dirs_is_still_refused(tmp_path: Path,
     assert "not-for-the-agent" not in result.message
 
 
-def test_local_backend_staged_attachment_keeps_the_host_path(tmp_path: Path, monkeypatch):
-    """Local backend: gateway and tools share a filesystem — no remote path rewrite."""
-    from agent.context_references import preprocess_context_references
-
-    payload = _stage_outside_workspace(tmp_path, monkeypatch, "archive.zip")
-    payload.write_bytes(b"PK\x03\x04binary-zip-bytes")
-    monkeypatch.setenv("TERMINAL_ENV", "local")
-
-    result = preprocess_context_references(
-        f"Read the attachment @file:{payload}",
-        cwd=tmp_path / "workspace",
-        allowed_root=tmp_path / "workspace",
-        context_length=100_000,
-    )
-
-    assert result.expanded
-    assert "binary file, not inlined" in result.message
-    assert "~/.hermes/attachments/" not in result.message
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 @pytest.mark.asyncio
 async def test_blocks_canonical_read_denylist_credential_stores(tmp_path: Path, monkeypatch):
     """@file expansion must honour the canonical read deny-list.
@@ -630,6 +1154,37 @@ async def test_blocks_canonical_read_denylist_credential_stores(tmp_path: Path, 
     ):
         assert secret not in result.message
     assert sum("sensitive credential" in warning for warning in result.warnings) == 5
+
+
+@pytest.mark.asyncio
+async def test_blocks_windows_appdata_credential_stores(tmp_path: Path, monkeypatch):
+    """On Windows gcloud and the GitHub CLI keep credentials under %APPDATA% (~/AppData/Roaming),
+    not ~/.config, so the home-relative credential dirs must name those too."""
+    from agent.context_references import preprocess_context_references_async
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / ".hermes").mkdir()
+    roaming = tmp_path / "AppData" / "Roaming"
+    adc = roaming / "gcloud" / "application_default_credentials.json"
+    adc.parent.mkdir(parents=True)
+    adc.write_text('{"refresh_token": "GCLOUD-SECRET"}\n', encoding="utf-8")
+    hosts = roaming / "GitHub CLI" / "hosts.yml"
+    hosts.parent.mkdir(parents=True)
+    hosts.write_text("github.com:\n    oauth_token: GH-SECRET\n", encoding="utf-8")
+
+    result = await preprocess_context_references_async(
+        'inspect @file:AppData/Roaming/gcloud/application_default_credentials.json '
+        'and @file:"AppData/Roaming/GitHub CLI/hosts.yml"',
+        cwd=tmp_path,
+        allowed_root=tmp_path,
+        context_length=100_000,
+    )
+
+    assert "GCLOUD-SECRET" not in result.message
+    assert "GH-SECRET" not in result.message
+    assert sum("sensitive credential" in warning for warning in result.warnings) == 2
 
 
 @pytest.mark.asyncio

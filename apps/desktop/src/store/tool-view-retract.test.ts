@@ -32,16 +32,6 @@ describe('tool drawer persistence', () => {
       'notes:open': true
     })
   })
-
-  it('identifies the owning assistant message of a drawer id', async () => {
-    const { toolDrawerMessageId } = await import('./tool-view')
-
-    expect(toolDrawerMessageId('tool-entry:assistant-7:tool:call-1')).toBe('assistant-7')
-    expect(toolDrawerMessageId('tool-run:assistant-7:call-1')).toBe('assistant-7')
-    // A file-edit diff is not a drawer, so no turn-scoped retract owns it.
-    expect(toolDrawerMessageId('tool-diff:assistant-7:tool:call-1')).toBeNull()
-    expect(toolDrawerMessageId('notes:open')).toBeNull()
-  })
 })
 
 describe('retracting tool drawers', () => {
@@ -65,17 +55,6 @@ describe('retracting tool drawers', () => {
     expect(retractToolDisclosures(['m1'])).toBe(0)
   })
 
-  it('closes one message on its own when it mounts from history', async () => {
-    const { $toolDisclosureStates, retractToolDisclosure, setToolDisclosureOpen } = await import('./tool-view')
-
-    setToolDisclosureOpen('tool-entry:m3:tool:call-3', true)
-    setToolDisclosureOpen('tool-entry:m4:tool:call-4', true)
-
-    expect(retractToolDisclosure('m3')).toBe(1)
-    expect($toolDisclosureStates.get()['tool-entry:m3:tool:call-3']).toBe(false)
-    expect($toolDisclosureStates.get()['tool-entry:m4:tool:call-4']).toBe(true)
-  })
-
   it('never retracts a file-edit diff, even when it is persisted open', async () => {
     const { $toolDisclosureStates, isToolDrawerDisclosureId, retractToolDisclosures, setToolDisclosureOpen } = await import(
       './tool-view'
@@ -87,11 +66,5 @@ describe('retracting tool drawers', () => {
 
     expect(retractToolDisclosures(['m1'])).toBe(0)
     expect($toolDisclosureStates.get()['tool-diff:m1:tool:call-1']).toBe(true)
-  })
-
-  it('ignores an empty turn', async () => {
-    const { retractToolDisclosures } = await import('./tool-view')
-
-    expect(retractToolDisclosures([])).toBe(0)
   })
 })

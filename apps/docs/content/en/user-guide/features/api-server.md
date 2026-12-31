@@ -153,7 +153,10 @@ identity there, such as a fresh request or a retry whose identity was pruned, is
 with `not_found`.
 
 A Chat Completions request without `X-Hermes-Session-Id` derives its session from the
-system prompt and first user message. A deleted session's id is never reused, so a new
+system prompt and first user message, plus `X-Hermes-Session-Key` when it is sent: two
+users with different keys get separate sessions even when their chats open the same way.
+Without either header, chats that open the same way share one session.
+A deleted session's id is never reused, so a new
 conversation that opens like a deleted one gets a new session, and its later turns land
 on that same session, including after a restart. An exact keyed retry of a turn from the
 deleted conversation is not moved; it replays as described above.
@@ -437,6 +440,22 @@ Requests that include an explicit `provider` — and the Hermes-native
 `/v1/runs` and session-chat endpoints — always honor the requested model
 regardless of this flag.
 
+The response's `model` field names the model that actually served the turn,
+never an echo of a value Hermes did not run: a `model_routes` alias reports
+its target model, a bare `model` ignored because `direct_model_requests` is
+off reports the gateway default, and a provider fallback reports the fallback
+model. A request for the advertised agent name (`hermes-agent` or your
+profile name) gets that name back. The first frame of a stream is sent before
+the turn runs, so when the served model is not known yet it carries the
+advertised agent name; the final frame always carries the served model.
+
+When the provider rejects a model the request asked for, Hermes answers with
+OpenAI's `404` `model_not_found` error (`param: "model"`) instead of a `200`
+whose content is the failure. A stream that has already started ends with
+that error on its final frame. The selection is per request: the next request
+without a `model` runs on the gateway default again, and config.yaml is never
+changed.
+
 Example:
 
 ```json
@@ -511,6 +530,51 @@ foreign transcript in parallel with its live owner. To work on a chat from
 another surface, attach through the gateway WebSocket (a `prompt.submit` on the
 shared session) instead of the OpenAI-compatible routes.
 
+#### Busy sessions: `if_busy`
+
+A run aimed at a `session_id` whose turn is still running waits in that session's queue and starts
+when the turn ends. Send `if_busy` to choose, for that one request, what happens instead:
+
+| `if_busy` | Session busy with your own run | `delivery` in the 202 |
+| --- | --- | --- |
+| absent | the run waits its turn (unchanged; no `delivery` field) | — |
+| `queue` | the run waits its turn | `queued` |
+| `steer` | the text joins the running turn at its next tool boundary, like `POST /v1/runs/{run_id}/steer`; this run settles `completed` with that turn | `steered` |
+| `interrupt` | the running turn is stopped (its run settles `cancelled`) and this run keeps its FIFO queue position (any runs queued ahead of it still run first) | `interrupted` |
+
+An idle session answers `delivery: "started"`. `steer` and `interrupt` only act on a running turn
+started with the same API credential and profile (the scope `/stop` and `/steer` already require);
+behind anyone else's turn, behind a non-API turn, or for image input they fall back to `queued`,
+and a steer the running turn cannot take yet (it is still building its agent) stays `queued`.
+A steer hands the running turn the text only, so a run that carries something that turn lacks
+(its own `instructions`, `model`, `conversation_history`, author or options) also stays `queued`
+and runs as its own turn with them.
+
+`delivery` always says where the run actually is: if the running turn ends before the steer or
+stop lands, the run reports `started` once the queue has already picked it up, and a storage
+failure while acting still answers `202` (the run is already admitted and will run; it never
+answers an error that would invite a second submission). The decision is stored with the run:
+`GET /v1/runs/{run_id}` and an exact `Idempotency-Key` retry return the same `delivery` (and
+`delivery` survives status-cache eviction and restarts for keyed runs).
+
+An accepted `steer` that the running turn consumes settles with that turn: `completed` when it
+completes, or `cancelled` with `"steer_evidence"` (`"consumed"`, `"needs_confirmation"`, or
+`"unknown"`) if that turn is interrupted after the text reached it (check what changed before
+sending it again). If the running turn ends before consuming the buffered correction, the
+correction returns losslessly to its FIFO place and runs once as its own turn.
+
+`if_busy` is part of the `Idempotency-Key` fingerprint: a retry with a different value is
+`409 idempotency_key_conflict`. Any other value is `400 invalid_if_busy`. The gateway-wide
+`display.busy_input_mode` setting governs chat surfaces only; it never changes `/v1/runs`.
+Feature-detect `features.run_if_busy` in `GET /v1/capabilities`.
+
+### POST /v1/runs/\{run_id\}/cancel
+
+Withdraw a run that is still `queued` behind its session's running turn. Answers `200` with the
+run status (`"status": "cancelled"`, `"reason": "withdrawn"`); the run never executes. A run that
+already started, settled or was steered answers `409 run_not_cancellable` (use
+`POST /v1/runs/{run_id}/stop` to interrupt a running one). Advertised as `features.run_cancel`.
+
 ### GET /v1/runs/\{run_id\}
 
 Poll the current run state. This is useful for dashboards that need status without holding an SSE connection open, or for UIs that reconnect after navigation.
@@ -546,7 +610,9 @@ The final answer still arrives only in `run.completed`; private reasoning never 
 `message.interim`. Gate: `display.interim_assistant_messages` (default `true`).
 
 Tool lifecycle events carry `tool.started` (`tool`, `preview` of the arguments) and
-`tool.completed` (`tool`, `duration` in seconds, `error`, and a `preview` of the result). The
+`tool.completed` (`tool`, `duration` in seconds, `error`, and a `preview` of the result). Both
+carry the call's `tool_call_id` when the runtime supplies one: pair a completion with its start by
+that id, not by tool name, since parallel calls of one tool share the name. The
 `error` flag reflects the tool's own outcome — a non-zero terminal `exit_code`, a structured
 `{"error": ...}` result, a denied approval — whether the result arrives as a JSON string or an
 already-parsed object. The completion `preview` is the result text (structured results are
@@ -651,7 +717,9 @@ this recovery control does not promise global exactly-once execution.
 Interrupt a running agent turn. The endpoint returns immediately with `{"status": "stopping"}` while Hermes asks the active agent to stop at the next safe interruption point.
 The run stays tracked as `stopping` until the executor-backed work exits, then
 settles as `cancelled`; requesting stop never hides a worker that is still
-running.
+running. A Stop that arrives after the turn already finished does not answer
+`stopping`: it answers the run's current state (`running` while its answer is
+being saved, then `completed`).
 
 ### POST /v1/runs/\{run_id\}/approval
 
@@ -718,15 +786,15 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/sessions` | List sessions (paginated — `limit`, `offset`, `source`, `include_children`) |
+| `GET` | `/api/sessions` | List sessions (paginated — `limit`, `offset`, `source`, `include_children`). Each row carries the shared read state: `unread` and the `last_read_at` watermark (`null` = never tracked, read; `0` = marked unread), the watermark the Dashboard and Desktop read |
 | `POST` | `/api/sessions` | Create an empty session |
 | `GET` | `/api/sessions/{id}` | Read session metadata |
-| `PATCH` | `/api/sessions/{id}` | Update title or `end_reason` |
+| `PATCH` | `/api/sessions/{id}` | Update title, `end_reason`, `pinned`, `archived`, `hidden`, or `unread` (`false` stamps `last_read_at` now, `true` marks it unread) |
 | `DELETE` | `/api/sessions/{id}` | Delete a session |
 | `GET` | `/api/sessions/{id}/messages` | Message history for a session. `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network |
 | `POST` | `/api/sessions/{id}/fork` | Branch the session via the session store's lineage (matches CLI `/branch` semantics) |
 | `POST` | `/api/sessions/{id}/chat` | Run one synchronous agent turn |
-| `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
+| `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error; the three tool events carry `tool_call_id` when the runtime supplies one, so pair a completion with its start by that id: parallel calls of one tool finish in any order), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
 
 `/v1/capabilities` advertises the full surface via `session_*` feature flags and `endpoints.session_*` entries so external UIs can detect support and fall back safely. Inline images are supported in `chat` and `chat/stream` payloads (multimodal-aware path).
 
@@ -749,7 +817,7 @@ curl -N -X POST http://localhost:8642/api/sessions/$ID/chat/stream \
 ```bash
 curl http://localhost:8642/v1/skills \
   -H "Authorization: Bearer $API_SERVER_KEY"
-# → [{"name": "github-pr-workflow", "description": "...", "category": "..."}, ...]
+# → [{"name": "github", "description": "...", "category": "..."}, ...]
 
 curl http://localhost:8642/v1/toolsets \
   -H "Authorization: Bearer $API_SERVER_KEY"
@@ -940,6 +1008,7 @@ In Open WebUI, add each as a separate connection. The model dropdown shows `alic
 
 ## Limitations
 
+- **Message size** — a request body may be up to 10 MB. A message inside an accepted request reaches the agent whole, never cut.
 - **Response storage** — stored responses (for `previous_response_id`) are persisted in SQLite and survive gateway restarts. Max 100 stored responses (LRU eviction).
 - **No file upload** — inline images are supported on both `/v1/chat/completions` and `/v1/responses`, but uploaded files (`file`, `input_file`, `file_id`) and non-image document inputs are not supported through the API.
 - **Simple OpenAI clients still see an alias** — `/v1/models` advertises the
@@ -950,4 +1019,4 @@ In Open WebUI, add each as a separate connection. The model dropdown shows `alic
 
 The API server also serves as the backend for **gateway proxy mode**. When another Hermes gateway instance is configured with `GATEWAY_PROXY_URL` pointing at this API server, it forwards all messages here instead of running its own agent. This enables split deployments — for example, a Docker container handling Matrix E2EE that relays to a host-side agent.
 
-See [Matrix Proxy Mode](../messaging/matrix.md#proxy-mode-e2ee-on-macos) for the full setup guide.
+See [Matrix Proxy Mode](../messaging/matrix.md#proxy-mode-matrix-adapter-in-a-separate-environment) for the full setup guide.

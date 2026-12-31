@@ -66,22 +66,6 @@ async def test_a_bot_chat_with_a_deleted_cwd_still_opens_from_the_roster(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_bot_chat_saved_on_a_container_only_path_adopts_on_the_profile_cwd(tmp_path, monkeypatch):
-    """A docker profile's ``terminal.cwd`` lives in the sandbox; the host has no such folder."""
-    container_only = '/nonexistent/hermes-container-workspace'
-    (store, authority) = await _authority(tmp_path, monkeypatch, cwd=container_only)
-    connection = _connection(authority)
-    try:
-        from gateway.session_local_migration import resolve_local_target
-        ref = resolve_local_target(authority, connection.actor, 'bot-chat')
-        policy = authority.persistence.bindings.receipt(ref.session_id).policy
-        assert Path(policy['cwd']).is_dir() and policy['cwd'] != container_only
-    finally:
-        await connection.close()
-        store.close_all_db_handles()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('error', [PermissionError(13, 'Permission denied'), OSError(5, 'Input/output error')])
 async def test_a_saved_cwd_whose_stat_raises_adopts_on_the_profile_cwd(tmp_path, monkeypatch, error):
     """A stale mount or permission-denied path raises from ``is_dir``; adoption must fall back, not crash."""

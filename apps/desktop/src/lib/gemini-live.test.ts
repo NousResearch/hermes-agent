@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
+import { $bargeInEnabled } from '@/store/voice-prefs'
 
 import { GeminiLiveSession } from './gemini-live'
 import { GeminiCaptionFilter } from './gemini-live-captions'
@@ -236,7 +237,7 @@ describe('GeminiLiveSession', () => {
     )
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-1', name: 'ask_hermes', response: { status: 'working', scheduling: 'SILENT' } }]
+        functionResponses: [{ id: 'call-1', name: 'ask_hermes', response: { status: 'working' }, scheduling: 'SILENT' }]
       }
     })
 
@@ -252,7 +253,9 @@ describe('GeminiLiveSession', () => {
     })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-2', name: 'steer_hermes', response: { status: 'steered', scheduling: 'SILENT' } }]
+        functionResponses: [
+          { id: 'call-2', name: 'steer_hermes', response: { status: 'steered' }, scheduling: 'SILENT' }
+        ]
       }
     })
 
@@ -266,7 +269,9 @@ describe('GeminiLiveSession', () => {
     expect(handlers.onDelegation).toHaveBeenLastCalledWith('call-1', expect.any(Array), { action: 'cancel' })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled', scheduling: 'SILENT' } }]
+        functionResponses: [
+          { id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled' }, scheduling: 'SILENT' }
+        ]
       }
     })
 
@@ -774,6 +779,20 @@ describe('Gemini Live talk-over', () => {
 
     return { handlers, rig, session, ws }
   }
+
+  it('keeps the reply audible when local barge-in is disabled during a call', async () => {
+    const { rig, session } = await talkingVoice(0)
+
+    try {
+      $bargeInEnabled.set(false)
+      rig.hear(0, 0.2)
+      rig.hear(0, 0.2)
+      expect(rig.voiceAudible()).toBe(true)
+    } finally {
+      $bargeInEnabled.set(true)
+      session.close()
+    }
+  })
 
   it('over headphones the voice goes quiet ~200 ms into talk-over, and comes back after a cough', async () => {
     const { rig, session } = await talkingVoice(0)

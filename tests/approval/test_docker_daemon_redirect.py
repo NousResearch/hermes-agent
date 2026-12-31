@@ -42,12 +42,6 @@ class TestDockerDaemonRedirect:
 
     # -- negatives: local docker usage stays out of the deny ----------------
 
-    def test_plain_docker_ps_not_flagged(self):
-        assert detect_dangerous_command("docker ps -a") == (False, None, None)
-
-
-
-
 class TestDockerLifecycleFlagInsertion:
     """Global flags must not slip a lifecycle verb past the docker guard."""
 

@@ -103,7 +103,6 @@ def _tools_mod(module: str):
 
 
 _stripped = lambda v: bool(str(v or "").strip())
-_nonempty = lambda v: not (v is None or str(v) == "")
 _NAME = (("name", _stripped),)
 _NAME_SESSION = (("name", _stripped), ("session_id", _stripped))
 
@@ -293,19 +292,9 @@ def _(rid, params: dict, session) -> dict:
         return _err(rid, 4012, "process_id required")
     registry = _tools_mod("terminal_backends.process_registry").process_registry
     proc = registry.get(proc_id)
-    if proc is None or str(getattr(proc, "session_key", "") or "") not in _session_process_keys(session):
+    if proc is None or not _owns_process(session, proc, _session_process_keys(session)):  # ty: ignore[unresolved-reference]  # bound by server.py
         return _err(rid, 4044, f"no such process: {proc_id}")
     return _ok(rid, registry.kill_process(proc_id))
-
-
-def _mcp_reload_confirm_required() -> bool:
-    """``approvals.mcp_reload_confirm`` from disk config; True (safe) on any failure."""
-    try:
-        cfg = _tools_mod("hermes_cli.config").load_config()
-        approvals = cfg.get("approvals") if isinstance(cfg, dict) else None
-        return bool(approvals.get("mcp_reload_confirm", True)) if isinstance(approvals, dict) else True
-    except Exception:
-        return True
 
 
 def _refresh_live_sessions(home=None, *, preserve_prefix: bool = False,
@@ -359,22 +348,34 @@ def _(rid, params: dict) -> dict:
     else:
         from tui_gateway.ws_legacy_fallback import connection_profile_home
         target_home = connection_profile_home() or None
-    if not bool(params.get("confirm", False)):
-        with _session_profile_runtime_scope({"profile_home": target_home}):
-            confirm_required = _mcp_reload_confirm_required()
-        if confirm_required:
-            message = (
-                "⚠️  /reload mcp invalidates the prompt cache (next message re-sends full input tokens). "
-                "Reply `/reload mcp now` to proceed, or `/reload mcp always` to proceed and "
-                "silence this prompt permanently.")
-            return _ok(rid, {"status": "confirm_required", "message": message})
+    slash_confirm = _tools_mod("approval.slash_confirm")
+    with _session_profile_runtime_scope({"profile_home": target_home}, hydrate_secrets=False):
+        consent = slash_confirm.mcp_reload_choice(params)
+        refusal = slash_confirm.mcp_reload_refusal(consent)
+    if refusal is not None:
+        return _ok(rid, refusal)
     if session and _session_uses_compute_host(session):
         try:
             ack = _get_compute_host_supervisor().reload_mcp(
                 str(params.get("session_id") or ""), request_id=f"reload-mcp-{rid}")
         except Exception as exc:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
-        return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})
+        if (resp := _compute_host_ack_error(rid, ack, 5019, "compute-host reload_mcp failed")) is not None:  # ty: ignore[unresolved-reference]  # rebound from server.py
+            return resp
+        # The host's reply is its own reload.mcp response: an error, or the result whose note says what
+        # did not connect.
+        host = ack.get("response") or {}
+        if isinstance(host.get("error"), dict):
+            detail = host["error"].get("message") or "unknown error"
+            return _err(rid, 5019, f"compute-host reload_mcp failed: {detail}")  # ty: ignore[unresolved-reference]  # rebound from server.py
+        result = host.get("result") or {}
+        with _session_profile_runtime_scope({"profile_home": target_home}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
+            opted_out, line = slash_confirm.mcp_reload_opt_out(consent)  # saved: the client's opted_out line
+        message = "\n".join(filter(None, (result.get("message"), "" if opted_out else line)))
+        return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack,
+                         **({"message": message} if message else {}),
+                         **({"unavailable": result["unavailable"]} if result.get("unavailable") else {}),
+                         **({"opted_out": True} if opted_out else {})})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
         _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.runtime"), _tools_mod("tools.mcp.manager"))
     from hermes_constants import hermes_home_key
@@ -402,6 +403,10 @@ def _(rid, params: dict) -> dict:
                 if after == loaded:
                     break
                 loaded = after
+            else:
+                # The config moved on every pass, so the servers may hold an older one than any rev read
+                # here: report none, and the config watcher reloads the rev it sees next.
+                loaded = ""
         _refresh_session_agent()
         _mcp_reload_loaded_rev = loaded
         _mcp_reload_loaded_scope = target_scope_key
@@ -413,17 +418,21 @@ def _(rid, params: dict) -> dict:
         finally:
             _mcp_reload_lock.release()
         with _session_profile_runtime_scope({"profile_home": target_home}):
-            return _finish_reload(rid, params, coalesced=False)
+            return _finish_reload(rid, consent, coalesced=False)
     gen_before = _mcp_reload_gen
     with _mcp_reload_lock:
+        # Only the config watcher's rev requests coalesce. A rev-less one (/reload mcp, Desktop, the CLI)
+        # may have been asked for after the edit the finished reload never read, and only its own pass
+        # wakes disconnected servers.
         coalesced = (
-            _mcp_reload_gen > gen_before
+            bool(req_rev)
+            and req_rev == _mcp_reload_loaded_rev
+            and _mcp_reload_gen > gen_before
             and _mcp_reload_loaded_scope == target_scope_key
-            and (not req_rev or req_rev == _mcp_reload_loaded_rev)
         )
         _refresh_session_agent() if coalesced else _do_full_reload()
     with _session_profile_runtime_scope({"profile_home": target_home}):
-        return _finish_reload(rid, params, coalesced=coalesced)
+        return _finish_reload(rid, consent, coalesced=coalesced)
 
 
 # ─── Command catalog / dispatch ──────────────────────────────────────────────
@@ -440,11 +449,11 @@ def _(rid, params: dict) -> dict:
     session is actually in (#114359); a session-less draft is bound to ``params['profile']`` (#124651) and
     an unknown profile is 4064 like ``complete.slash`` — never a launch-profile palette.
     Every loader (quick, plugin, skill) runs inside the scope."""
-    from tui_gateway.command_discovery import command_catalog
+    from tui_gateway.command_discovery import command_catalog, standalone_desktop_catalog
     scope = _session_home_scope(_sessions.get(params.get("session_id", "")), cwd=_completion_cwd(params),
                                 profile=params.get("profile"))
-    return _ok(rid, command_catalog(
-        load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope, on_refresh=_notify_catalog_refreshed))
+    return _ok(rid, standalone_desktop_catalog(command_catalog(
+        load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope, on_refresh=_notify_catalog_refreshed)))
 
 
 @method("cli.exec")
@@ -490,8 +499,8 @@ def _dispatch_quick(rid, params, session, name, arg):
         # Sanitized env: the TUI server process holds every API key in os.environ.
         env = _tools_mod("terminal_backends.local").build_subprocess_env()
         r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))  # noqa: S604 -- quick_commands are user-authored shell snippets from config, never model input
-        output = _joined_output(r)[:4000]
-        output = _tools_mod("agent.redact").redact_sensitive_text(output) if output else output
+        output = _tools_mod("agent.redaction.cut").hidden_head(
+            _joined_output(r), 4000, _tools_mod("agent.redact").redact_sensitive_text)
         if r.returncode != 0:
             return _err(rid, 4018, output or f"quick command failed with exit code {r.returncode}")
         return _exec_out(rid, output)
@@ -635,6 +644,8 @@ def _dispatch_skill(rid, params, session, name, arg):
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                     "display": _skill_scaffold_projection(msg)})
+        if notice := sc.revoked_command_notice(name):
+            return _err(rid, 5031, notice)  # ty: ignore[unresolved-reference]  # rebound from server.py
     return None
 
 
@@ -651,7 +662,8 @@ def _prompt_builtin(module: str, fn: str, kw: str = ""):
 
     def cmd(rid, params, session, name, arg):
         build = getattr(_tools_mod(module), fn)
-        return _ok(rid, {"type": "send", "message": build(**{kw: arg}) if kw else build(arg)})
+        msg = build(**{kw: arg}) if kw else build(arg)
+        return _ok(rid, {"type": "send", "message": msg, "display": _skill_scaffold_projection(msg)})  # ty: ignore[unresolved-reference]  # rebound from server.py
     return cmd
 
 
@@ -673,8 +685,8 @@ def _cmd_init(rid, params, session, name, arg):
         cwd = get_session_cwd(skey) if skey else None
     if not (cwd and os.path.isdir(cwd)):  # a deleted project/removed worktree must not win
         cwd = _session_cwd(session) if session else None
-    return _ok(rid, {"type": "send", "message": build_init_prompt_for_cwd(
-        extra=arg, cwd=cwd, session_key=skey)})
+    msg = build_init_prompt_for_cwd(extra=arg, cwd=cwd, session_key=skey)
+    return _ok(rid, {"type": "send", "message": msg, "display": _skill_scaffold_projection(msg)})  # ty: ignore[unresolved-reference]  # rebound from server.py
 
 
 def _cmd_moa(rid, params, session, name, arg):
@@ -799,6 +811,8 @@ def _cmd_goal(rid, params, session, name, arg):
             return _exec_out(rid, result.output)
         payload = {"type": "send", "notice": result.output, "message": result.prompt}
         if not result.kickoff:
+            from hermes_cli.goal_command import resume_token
+            payload["goal_resume"] = resume_token(mgr.state, result.prompt)
             payload["notice"] += "\nContinuing now — taking the next step."
             payload["display"] = f"/goal {arg.strip() or 'resume'}"
         return _ok(rid, payload)
@@ -903,7 +917,7 @@ def _cmd_compress(rid, params, session, name, arg):
     except SessionNotOwned as exc:
         return _session_not_owned_err(rid, exc)
     except Exception as exc:
-        _tools_mod("agent.conversation_compression").finalize_context_engine_compression_notification(
+        _tools_mod("agent.compaction.conversation_compression").finalize_context_engine_compression_notification(
             session["agent"], committed=False)
         return _err(rid, 5009, f"compress failed: {exc}")
 
@@ -1039,9 +1053,16 @@ def _slash_worker_for(rid, sid: str, session: dict):
     return worker, None
 
 
+def _cmd_exec_session(params, rid):
+    # Only the shared owner runs a command's agent with explicit files.
+    if params.get("attachments") is not None:
+        return None, _err(rid, 4000, "slash.exec attachments are not supported by this backend")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    return _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+
+
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
-    session, err = _sess_nowait(params, rid)
+    session, err = _cmd_exec_session(params, rid)
     if err:
         return err
     cmd = params.get("command", "").strip()
@@ -1393,27 +1414,18 @@ def _skills_install(rid, params, query):
     """Install via `do_install(skip_confirm=True)`; the profile-scoped console is a sink, so the
     RPC must carry the outcome itself. The install path prints a full scan report before the
     gate (skills_hub._scan_quarantined); a blocked or failed install returned `installed: True`
-    before, which read as success to every caller (#63307 Part B)."""
-    class _Capture:
-        """Console stand-in: collect lines so the verdict travels with the response."""
-
-        def __init__(self):
-            self.lines = []
-
-        def print(self, *args, **kwargs):
-            self.lines.append(" ".join(str(a) for a in args))
-
-    captured = _Capture()
+    before, which read as success to every caller (#63307 Part B). A successful one carries the
+    same text as ``log``: with no prompt, it is where the user sees what was installed (#38687)."""
+    captured = _tools_mod("tui_gateway.install_report").InstallReport()
     verdict = _tools_mod("hermes_cli.skills_hub").do_install(query, skip_confirm=True, console=captured)
     bundled = _tools_mod("tools.skills_sync_bundled_ops").bundled_skill_for_install
     installed = verdict is True or (verdict is None and bool(bundled(query)))  # an active built-in is no failure
+    log = captured.text()
     if not installed:
-        # The tail carries the reason the CLI user would have seen: the scan-block message,
-        # the "Multiple skills named" candidate table, or the fetch failure.
-        log = "\n".join(captured.lines[-12:]).strip()
+        # The last line is the reason the CLI user would have seen; the findings it refers to come first.
         return _err(rid, 5031, log.splitlines()[-1] if log else "skill install failed",
                     data={"installed": False, "name": query, "log": log or None})
-    return _ok(rid, {"installed": True, "name": query})
+    return _ok(rid, {"installed": True, "name": query, "log": log or None})
 
 
 def _skills_browse(rid, params, query):
@@ -1493,8 +1505,10 @@ def _(rid, params: dict) -> dict:
     configured, plugins = _mcp_server_rows()
     include_runtime = (_tools_mod("agent.secret_scope").is_multiplex_active()
                        or hc.hermes_home_key() == hc.hermes_home_key(hc.get_process_hermes_home()))
-    safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth")
-    servers = _tools_mod("tools.mcp.manager").get_mcp_status(configured, include_runtime=include_runtime)
+    safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth", "icon_url", "icon_url_dark")
+    servers = _tools_mod("tools.mcp.manager").get_mcp_status(
+        configured, include_runtime=include_runtime, include_icons=True
+    )
     return _ok(rid, {"servers": [
         {**{k: e[k] for k in safe if k in e}, "source": "plugin" if plugins[e["name"]] is not None else "config",
          "plugin": plugins[e["name"]]} for e in servers
@@ -1536,7 +1550,7 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, {"ok": True, "name": name, "server": _mcp_summarize_server(name, saved)})
 
 
-@_mcp_rpc("set_api_key", (*_NAME, ("value", _nonempty)))
+@_mcp_rpc("set_api_key", (*_NAME, ("value", _stripped)))
 def _(rid, params: dict) -> dict:
     """Secret → profile .env under ``env_var`` (default ``MCP_<NAME>_API_KEY``); config.yaml gets only
     a ``${ENV}`` reference (Bearer header for http, ``env`` entry for stdio)."""
@@ -1627,13 +1641,25 @@ def _(rid, params: dict) -> dict:
 
 # ─── Plugins ─────────────────────────────────────────────────────────────────
 def _plugin_rows() -> list[dict]:
+    # One catalog read for the listing's same-source lookups (pinned repo-link installs).
+    with _tools_mod("hermes_cli.plugins_cmd_catalog").same_source_snapshot():
+        return _plugin_rows_in_snapshot()
+
+
+def _plugin_rows_in_snapshot() -> list[dict]:
     pc = _tools_mod("hermes_cli.plugins_cmd")
     cat = _tools_mod("hermes_cli.plugins_cmd_catalog")
     enabled, disabled = pc._get_enabled_set(), pc._get_disabled_set()
     # pins power the desktop's "Update to <pin>" affordance; titles are the server-sentence display
     # names. One live-catalog resolution for the whole listing (see ``catalog_rows_maps``).
-    pins, versions, titles = cat.catalog_rows_maps()
-    ref_pins = pc._read_install_metadata()  # ``--ref`` installs: pinned_sha so the desktop can show the pin
+    pins, versions, titles, defaults = cat.catalog_rows_maps()
+    try:  # ``--ref`` installs: pinned_sha so the desktop can show the pin
+        ref_pins = pc._read_install_metadata()
+    except pc.PluginOperationError as exc:
+        # One unreadable sidecar must not blank the whole inventory (or fail a toggle that already
+        # applied); install/update/remove still refuse on it.
+        logger.warning("Plugin list without pin info: %s", exc)  # ty: ignore[unresolved-reference]  # server globals
+        ref_pins = {}
     # git installs the last update check found behind (the gateway's daily check or `check-updates`); no
     # network here — the listing must stay fast.
     git_updates = _tools_mod("hermes_cli.plugins_cadence").cached_git_updates(ref_pins)
@@ -1652,6 +1678,7 @@ def _plugin_rows() -> list[dict]:
         # ``desktop/`` plugin.js). The app pairs its app-level copy of that half with this ONE row.
         _dir_path = Path(str(_dir)) if _dir else None
         portable = pc._is_portable_plugin_dir(_dir)
+        provenance = cat.catalog_row_fields(_dir, pins, versions)
         out.append({
             "name": name, "key": key, "version": str(version or ""), "description": desc or "",
             "source": source, "status": status, "portable": portable,
@@ -1662,7 +1689,9 @@ def _plugin_rows() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
-            **cat.catalog_row_fields(_dir, pins, versions),
+            **(cat.installed_source_fields(_dir_path) if _dir_path else {}),
+            **provenance,
+            "catalog_default": provenance.get("catalog_name") in defaults,
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),
             **({"pinned_sha": sha} if (sha := pc.pinned_revision(name, ref_pins)) else {})})
@@ -1714,7 +1743,7 @@ def _plugins_toggle(rid, params):
         return _err(rid, 4019, "plugins.toggle requires a 'key' or 'name'")
     _ensure_plugin_activation_listener()
     toggle = _tools_mod("hermes_cli.plugins_cmd").dashboard_set_agent_plugin_enabled
-    result = toggle(ident, enabled=bool(params.get("enable")))
+    result = toggle(ident, enabled=bool(params.get("enable")), force=params.get("force") is True)
     if not result.get("ok"):
         return _err(rid, 5026, result.get("error") or "toggle failed")
     # The toggle resolves a bare leaf / manifest name to the canonical key it wrote; report that key.
@@ -1824,7 +1853,8 @@ def _plugins_remove(rid, params):
     name = (params.get("name") or "").strip()
     if not name:
         return _err(rid, 4019, "plugins.remove requires a 'name'")
-    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(name)
+    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(
+        name, force=params.get("force") is True)
     return _ok(rid, result) if result.get("ok") else _err(rid, 5026, result.get("error") or "remove failed")
 
 

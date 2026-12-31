@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS, type ReasoningEffort } from '@hermes/shared'
+import { DEFAULT_REASONING_EFFORT, REASONING_EFFORTS, type ReasoningEffort } from '@hermes/shared'
 
 import {
   DropdownMenuItem,
@@ -19,9 +19,15 @@ import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from 
 // by the Thinking toggle, not the radio.
 
 /** The radio's levels: only the model's declared ones when it declares any
- *  (#164122: a template that rejects `medium` never offers it), else all. */
-export function declaredEffortChoices(levels?: readonly string[] | null): readonly ReasoningEffort[] {
-  return levels?.length ? REASONING_EFFORTS.filter(value => levels.includes(value)) : REASONING_EFFORTS
+ *  (#164122: a template that rejects `medium` never offers it), else all.
+ *  `persistent` stays hidden unless the model/route explicitly offers it (#168388). */
+export function declaredEffortChoices(
+  levels?: readonly string[] | null,
+  persistentSupported = false
+): readonly ReasoningEffort[] {
+  const base = levels?.length ? REASONING_EFFORTS.filter(value => levels.includes(value)) : REASONING_EFFORTS
+
+  return persistentSupported ? base : base.filter(value => value !== 'persistent')
 }
 
 /** The radio row to mark: a level the model does not offer (the unset `medium` default on a
@@ -118,7 +124,7 @@ interface ModelEditSubmenuProps {
   contextControl?: ContextControl
   /** Present only on models this account's Codex catalog lists for Daybreak. */
   daybreak?: DaybreakControl
-  /** The profile's configured default effort — what an unset row inherits.
+  /** What an unset row inherits: the model's configured level, else the profile default.
    *  Passed in (not read from a store) so this submenu stays pure. */
   defaultEffort: string
   /** This row's effective reasoning effort (live for the active model, else its
@@ -145,6 +151,10 @@ interface ModelEditSubmenuProps {
    *  controller decides what an edit means. That's what lets the same submenu
    *  drive a live chat session and a detached per-task override. */
   onSetOptions: (patch: { effort?: string; fast?: boolean; serviceTier?: string }) => void
+  /** Whether this model/route offers Persistent reasoning mode (#168388). */
+  persistentSupported?: boolean
+  /** The profile's default effort: what Thinking turns on to when the row's own default is Off. */
+  profileEffort: string
   /** This row's provider slug. */
   provider: string
   /** Whether this model supports reasoning effort. */
@@ -180,6 +190,8 @@ export function ModelOptionsContent({
   isActive,
   onSelectModel,
   onSetOptions,
+  persistentSupported = false,
+  profileEffort,
   reasoning
 }: ModelEditSubmenuProps) {
   const { t } = useI18n()
@@ -188,8 +200,10 @@ export function ModelOptionsContent({
   const effortValue = resolveReasoningEffort(effort, defaultEffort)
   const clamp = reasoningEffortClamp(effortValue, effortWire)
   const thinkingOn = isThinkingEnabled(effort, defaultEffort)
+  const thinkingOnEffort =
+    [defaultEffort, profileEffort].find(level => isThinkingEnabled(level)) ?? DEFAULT_REASONING_EFFORT
   const showThinkingToggle = reasoning && canDisableReasoning !== false
-  const effortChoices = declaredEffortChoices(effortLevels)
+  const effortChoices = declaredEffortChoices(effortLevels, persistentSupported)
   const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
 
   const setFast = (enabled: boolean) => {
@@ -235,7 +249,7 @@ export function ModelOptionsContent({
           <Switch
             checked={thinkingOn}
             className="ml-auto"
-            onCheckedChange={checked => onSetOptions({ effort: checked ? effortValue || defaultEffort : 'none' })}
+            onCheckedChange={checked => onSetOptions({ effort: checked ? thinkingOnEffort : 'none' })}
             size="xs"
           />
         </DropdownMenuItem>

@@ -23,6 +23,7 @@ GROUP_METHODS = {
     'groups.rename': 'session:control',
     'groups.members.update': 'session:control',
     'groups.context': 'session:control',
+    'groups.workspace.set': 'session:control',
     'groups.disband': 'session:control',
     'groups.send': 'session:submit',
     'groups.attachment.upload': 'session:submit',
@@ -35,6 +36,9 @@ GROUP_METHODS = {
     'groups.peer.register': 'session:control',
     'groups.peer.invite': 'session:operator',
     'groups.peer.revoke': 'session:operator',
+    # Both use this home's own sign-in to a machine in its saved list.
+    'groups.peer.seat': 'session:operator',
+    'groups.peer.reachable': 'session:operator',
 }
 _FIELDS = {
     'groups.capabilities': set(),
@@ -46,6 +50,7 @@ _FIELDS = {
     'groups.rename': {'room_id', 'event_id', 'name'},
     'groups.members.update': {'room_id', 'event_id', 'expected_revision', 'members'},
     'groups.context': {'room_id', 'event_id', 'purpose', 'notes', 'routing', 'lead_member_id'},
+    'groups.workspace.set': {'room_id', 'event_id', 'cwd'},
     'groups.disband': {'room_id', 'cancel_id'},
     'groups.send': {'room_id', 'event_id', 'payload'},
     'groups.attachment.upload': {'room_id', 'upload_id', 'kind', 'name', 'mime', 'data_base64'},
@@ -56,10 +61,13 @@ _FIELDS = {
     'groups.discard': {'room_id', 'member_id', 'task_id', 'execution_generation'},
     'groups.approve': {'room_id', 'member_id', 'task_id', 'execution_generation',
                        'choice', 'request_id'},
-    'groups.peer.register': {'room_id', 'member_id', 'target_url', 'target_profile', 'grant', 'catalog'},
+    'groups.peer.register': {'room_id', 'member_id', 'target_url', 'target_profile', 'grant', 'catalog',
+                             'connection_id'},
     'groups.peer.invite': {'room_id', 'home_install_id', 'authority_gateway_id', 'authority_epoch',
                            'member_id', 'ttl_seconds', 'status_ttl_seconds'},
     'groups.peer.revoke': {'grant'},
+    'groups.peer.seat': {'room_id', 'member_id', 'connection_id'},
+    'groups.peer.reachable': {'connection_ids', 'profiles'},
     'profiles.list': {'include_sessions'},
 }
 
@@ -188,9 +196,20 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
             'unread_profiles': unread}
 
 
+def _join_peer(service, actor, method, params):
+    if method == 'groups.peer.seat':
+        if set(params) != _FIELDS[method] or not all(isinstance(v, str) and v for v in params.values()):
+            raise AuthorityRefusal('invalid_params')
+        return service.saved_routes.seat(**params)
+    if params.get('connection_id') is not None and 'session:operator' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    from gateway.session_group_peers import register
+    return register(service, params)
+
+
 def _group(authority, actor, method, params, *, host_scope=False):
     from gateway import hosted_rooms as rooms
-    from gateway.hosted_room_context import groups_state_result, set_room_context
+    from gateway.hosted_room_context import groups_state_result, set_room_context, set_room_workspace
     if method == 'groups.disband':
         params = {**params, 'room_id': rooms._room_id(params.get('room_id'))}
     store = _store(authority)
@@ -240,11 +259,13 @@ def _group(authority, actor, method, params, *, host_scope=False):
             return {'room': service.replace_members(**params, eligible_profiles=homes, refused_profiles=refused)}
         except DiscussionValidationError as exc:
             raise AuthorityRefusal('invalid_params', field='members', detail=str(exc)) from exc
-    if method == 'groups.peer.register':
+    if method == 'groups.peer.reachable':
+        from tui_gateway.hosted_room_saved_routes import reachable
+        return reachable(params)
+    if method in {'groups.peer.register', 'groups.peer.seat'}:
         if service is None:
             raise AuthorityRefusal('runtime_coordination_required')
-        from gateway.session_group_peers import register
-        return register(service, params)
+        return _join_peer(service, actor, method, params)
 
     def capabilities():
         from gateway.session_group_peers import room_link
@@ -255,7 +276,8 @@ def _group(authority, actor, method, params, *, host_scope=False):
         return {'protocol_version': rooms.PROTOCOL_VERSION, 'driver': service is not None,
                 'persistent_process': True, 'authority_gateway_id': gateway_id,
                 'room_link': room_link(authority),
-                'features': ['room_identity', 'monotonic_log', 'replayable_disband', 'peer_renewal_horizon'],
+                'features': ['room_identity', 'monotonic_log', 'replayable_disband', 'peer_renewal_horizon',
+                             'saved_machine_link'],
                 'methods': list(GROUP_METHODS), 'max_log_limit': rooms.MAX_LOG_LIMIT,
                 'seatable_profiles': sorted(name for name in homes if name not in refused)}
 
@@ -336,6 +358,7 @@ def _group(authority, actor, method, params, *, host_scope=False):
         'groups.log': lambda: rooms.read_events(store, placement='profile', **params),
         'groups.rename': lambda: {'room': rooms.rename_room(store, placement='profile', **params)},
         'groups.context': lambda: set_room_context(store, placement='profile', **params),
+        'groups.workspace.set': lambda: set_room_workspace(store, placement='profile', service=service, **params),
         'groups.disband': disband,
     }
     return handlers[method]()

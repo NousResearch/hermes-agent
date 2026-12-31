@@ -619,11 +619,19 @@ def execute(frame, channel, controls_in=None):
                 tool_complete_callback=lambda call_id, name, args, result: channel.send('tool.complete',
                                                                                          **tool_frame(call_id, name, args, result)))
             controls.agent = agent
-            agent.clarify_context_callback = (
-                lambda text, *, already_streamed=False: (
-                    channel.send('delta', text=text) if text and not already_streamed else None
-                )
-            )
+
+            def send_clarify_context(text, *, already_streamed=False):
+                if not text or already_streamed:
+                    return
+                streamed = (getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
+                if streamed and text.startswith(streamed):
+                    text = text[len(streamed):]
+                elif streamed or getattr(agent, "_stream_needs_break", False):
+                    text = "\n\n" + text
+                if text:
+                    channel.send("delta", text=text)
+
+            agent.clarify_context_callback = send_clarify_context
             if isinstance(carried_miss, dict):
                 # The engine restored its counts while the agent was built; the turn has rewritten nothing yet.
                 from agent.prompt_cache_lifecycle.miss import adopt_worker_baseline

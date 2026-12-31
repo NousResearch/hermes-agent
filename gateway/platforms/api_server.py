@@ -2139,8 +2139,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         request_reasoning_config, request_service_tier = _request_reasoning_config(model_options), _request_service_tier(model_options)
         user_config = _load_gateway_config()
         enabled_toolsets = sorted(_get_platform_tools(user_config, "api_server"))
-        # Same gate the messaging gateway and TUI apply: ``display.interim_assistant_messages``
-        # off means no callback is installed, so mid-turn commentary never leaves the agent.
+        raw_interim_cb = interim_assistant_callback
         if not resolve_display_setting(user_config, "api_server", "interim_assistant_messages", True):
             interim_assistant_callback = None
         max_iterations = _current_max_iterations()
@@ -2178,11 +2177,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if request_service_tier is not _REQUEST_OPTION_MISSING:
             agent_kwargs["service_tier"] = request_service_tier
         agent = AIAgent(**agent_kwargs)
+        if interim_assistant_callback is None and raw_interim_cb is not None:
+            agent.clarify_context_callback = raw_interim_cb  # ty: ignore[unresolved-attribute]
         attach_primary_auth_failure(agent, failure_for_route(_primary_auth_failure, resolved_route, runtime_kwargs))
-        route_source = (
-            "session_model_lock" if confirmed_runtime_lock
-            else "session_model_override" if session_override
-            else "raw_request" if route or request_model or request_provider else "global")
+        route_source = ("session_model_lock" if confirmed_runtime_lock
+                        else "session_model_override" if session_override
+                        else "raw_request" if route or request_model or request_provider else "global")
         agent._hermes_api_runtime = {
             "provider": runtime_kwargs.get("provider") or getattr(agent, "provider", "") or "",
             "model": getattr(agent, "model", None) or model,

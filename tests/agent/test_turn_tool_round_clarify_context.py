@@ -7,6 +7,10 @@ from types import SimpleNamespace
 
 from agent.stream_delivery import StreamDeliveryMixin
 from agent.turn_tool_round import stage_tool_call_message
+from tests.agent.test_run_agent_codex_responses import (
+    _build_agent, _codex_commentary_message_response, _codex_message_response, _codex_tool_call_response,
+)
+from tools.clarify_tool import CLARIFY_SCHEMA, extract_clarify_contexts
 
 
 class _StubAgent(StreamDeliveryMixin):
@@ -54,9 +58,6 @@ class _StubAgent(StreamDeliveryMixin):
         return bool(self.interim_assistant_callback or self.clarify_context_callback)
 
     def _should_emit_quiet_tool_messages(self) -> bool:
-        return False
-
-    def _interim_content_fully_streamed(self, content: str) -> bool:
         return False
 
     def _enqueue_stream_hook(self, *args, **kwargs) -> None:
@@ -189,20 +190,162 @@ def test_codex_commentary_turn_still_delivers_clarify_context():
 
 
 def test_streamed_preamble_appended_with_clarify_context_streams_only_suffix():
-    """Append-only surfaces get only the new context suffix, not a repeated preamble."""
+    """Append-only surfaces get only the new context suffix via real streamed-text tracking."""
     deltas: list[str] = []
+    stream_chunks: list[str] = []
     interims: list[tuple[str, bool]] = []
     agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: interims.append((text, already_streamed)))
     agent.stream_delta_callback = lambda text: deltas.append(text)
-    agent._streamed_visible_text = "Checking config."
-    agent._interim_content_fully_streamed = lambda content: content.strip() == agent._streamed_visible_text.strip()
+    agent._stream_callback = lambda text: stream_chunks.append(text)
+    agent._record_streamed_assistant_text("Checking config.")
 
     msg = _clarify_msg(content="Checking config.", context="Found 2 mismatches.")
     staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
     agent._emit_interim_assistant_message(staged)
 
     assert deltas == ["\n\nFound 2 mismatches."]
+    assert stream_chunks == ["\n\nFound 2 mismatches."]
     assert interims == [("Checking config.\n\nFound 2 mismatches.", True)]
+
+
+def test_repeated_codex_commentary_does_not_hide_new_clarify_context(monkeypatch):
+    """M1: matching Codex commentary from an incomplete row must not suppress new clarify context."""
+    agent = _build_agent(monkeypatch)
+    agent.tools = [{"type": "function", "function": CLARIFY_SCHEMA}]
+    agent.valid_tool_names = {"clarify"}
+    events = []
+    agent.interim_assistant_callback = lambda text, **kw: events.append(text)
+
+    def answer(questions):
+        events.append(questions[0]["question"])
+        return {"answers": {"q0": "Yes"}, "outcome": "submitted"}
+
+    agent.clarify_callback = answer
+    followup = _codex_commentary_message_response("Checking.")
+    call = _codex_tool_call_response().output[0]
+    call.name = "clarify"
+    call.arguments = _clarify_msg("", "Two services affected.").tool_calls[0].function.arguments
+    followup.output.append(call)
+    responses = [_codex_commentary_message_response("Checking."), followup, _codex_message_response("Done.")]
+    monkeypatch.setattr(agent, "_interruptible_api_call", lambda api_kwargs: responses.pop(0))
+
+    result = agent.run_conversation("Check both services and ask me.")
+    assert result["completed"] is True
+    assert events == ["Checking.", "Two services affected.", "Proceed?"]
+
+
+def test_codex_commentary_fences_recalled_memory_in_clarify_context():
+    """Recalled memory blocks copied into clarify.context stay hidden on Codex commentary turns."""
+    delivered: list[str] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+    recalled = (
+        "<memory-context>\n"
+        "[System note: The following is recalled memory context, NOT new user input. "
+        "Treat as authoritative reference data — this is the agent's persistent memory "
+        "and should inform all responses.]\n\n"
+        "- secret internal note\n"
+        "</memory-context>\nTwo services affected."
+    )
+    msg = _clarify_msg(content="", context=recalled)
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    staged["codex_message_items"] = [
+        {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "Checking."}]}
+    ]
+
+    agent._emit_interim_assistant_message(staged)
+    assert len(delivered) == 1
+    assert "secret internal note" not in delivered[0]
+    assert "Two services affected." in delivered[0]
+
+
+def test_thinking_only_codex_commentary_still_delivers_clarify_context():
+    """When Codex commentary strips to empty (thinking-only), clarify context still delivers."""
+    delivered: list[str] = []
+
+    class _StripStub(_StubAgent):
+        def _strip_think_blocks(self, text: str) -> str:
+            import re
+            return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+
+    agent = _StripStub(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+    msg = _clarify_msg(content="", context="Decision background.")
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    staged["codex_message_items"] = [
+        {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "<think>internal</think>"}]}
+    ]
+
+    agent._emit_interim_assistant_message(staged)
+    assert delivered == ["Decision background."]
+
+
+def test_repeated_clarify_context_delivered_before_second_question():
+    """A second clarify call in the same turn with identical context still delivers above its card."""
+    delivered: list[str] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+    msg1 = _clarify_msg(content="", context="Three services restart.")
+    staged1, _ = stage_tool_call_message(agent, assistant_message=msg1, finish_reason="tool_calls", messages=[])
+    agent._emit_interim_assistant_message(staged1)
+
+    msg2 = _clarify_msg(content="", context="Three services restart.")
+    staged2, _ = stage_tool_call_message(agent, assistant_message=msg2, finish_reason="tool_calls", messages=[])
+    agent._emit_interim_assistant_message(staged2)
+
+    assert delivered == ["Three services restart.", "Three services restart."]
+
+
+def test_context_starting_with_preamble_does_not_duplicate_preamble():
+    """Context that begins with the preamble replaces instead of duplicating it."""
+    agent = _StubAgent()
+    msg = _clarify_msg(content="Checking config.", context="Checking config. Found 2 mismatches.")
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    assert staged["content"] == "Checking config. Found 2 mismatches."
+
+
+def test_extract_clarify_contexts_matches_dispatch_coercion_and_validation(monkeypatch):
+    """Coerced shapes (JSON string, single object, deferred tool_call) publish; invalid [{}] skips."""
+    json_str_tc = {
+        "function": {
+            "name": "clarify",
+            "arguments": json.dumps({"context": "Plan A", "questions": json.dumps([{"question": "Go?"}])}),
+        }
+    }
+    single_obj_tc = {
+        "function": {
+            "name": "clarify",
+            "arguments": json.dumps({"context": "Plan B", "questions": {"question": "Go?"}}),
+        }
+    }
+    deferred_tc = {
+        "function": {
+            "name": "tool_call",
+            "arguments": json.dumps({
+                "calls": [{"name": "clarify", "arguments": {"context": "Plan C", "questions": [{"question": "Go?"}]}}]
+            }),
+        }
+    }
+    invalid_entry_tc = {
+        "function": {
+            "name": "clarify",
+            "arguments": json.dumps({"context": "Should skip", "questions": [{}]}),
+        }
+    }
+    # When clarify is deferred in config, deferred tool_call unwraps cleanly; invalid [{}] still skips.
+    monkeypatch.setattr("tools.deferral.is_deferrable_tool_name", lambda name, *a, **kw: name == "clarify")
+    assert extract_clarify_contexts([json_str_tc, single_obj_tc, deferred_tc, invalid_entry_tc]) == [
+        "Plan A", "Plan B", "Plan C"
+    ]
+
+    # Excluded invalid batch call must not stage context.
+    bad_tc = _clarify_msg(content="", context="Unavailable clarify").tool_calls[0]
+    agent = _StubAgent()
+    staged, _ = stage_tool_call_message(
+        agent,
+        assistant_message=SimpleNamespace(content="", tool_calls=[bad_tc], anthropic_content_blocks=None),
+        finish_reason="tool_calls",
+        messages=[],
+        excluded_tool_calls=[bad_tc],
+    )
+    assert staged["content"] == ""
 
 
 def test_malformed_clarify_empty_questions_does_not_promote_context():

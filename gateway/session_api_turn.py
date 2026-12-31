@@ -625,6 +625,13 @@ def wire_api_observers(agent, owner, want_interim):
     agent.tool_progress_callback = tool_progress_callback
     if want_interim:
         agent.interim_assistant_callback = interim_assistant_callback
+    else:
+        clarify_ctx = getattr(agent, "clarify_context_callback", None)
+        if clarify_ctx is not None:
+            def clarify_context_callback(text, *, already_streamed=False):
+                publish('interim_assistant_callback', text, already_streamed=already_streamed)
+                return clarify_ctx(text, already_streamed=already_streamed)
+            agent.clarify_context_callback = clarify_context_callback
 
 
 def publish_api_event(authority, session_id, event_type, payload):

@@ -343,17 +343,29 @@ class StreamDeliveryMixin:
             if key and key not in pending and not self._interim_text_was_delivered(part):
                 pending[key] = part
         undelivered_parts = list(pending.values())
-        asks_clarify = any(isinstance(tc, dict) and (tc.get("function") or {}).get("name") == "clarify"
-                           for tc in assistant_msg.get("tool_calls") or ())
-        if asks_clarify and commentary_parts:
+        from tools.clarify_tool import extract_clarify_contexts, is_clarify_tool_call
+
+        asks_clarify = any(is_clarify_tool_call(tc) for tc in assistant_msg.get("tool_calls") or ())
+        explicit_clarify_contexts = extract_clarify_contexts(assistant_msg.get("tool_calls")) if asks_clarify else []
+        has_codex_commentary = bool(_codex_commentary_texts(self, assistant_msg))
+        if asks_clarify and has_codex_commentary and explicit_clarify_contexts:
             from types import SimpleNamespace
             from agent.chat_completion_helpers import _assistant_content_for_storage
-            from tools.clarify_tool import extract_clarify_contexts
 
-            for raw_ctx in extract_clarify_contexts(assistant_msg.get("tool_calls")):
-                cleaned_ctx = _assistant_content_for_storage(self, SimpleNamespace(content=raw_ctx))
+            delivered_norm = getattr(self, "_delivered_interim_texts", set()) or set()
+            for raw_ctx in explicit_clarify_contexts:
+                cleaned_ctx = fence_recalled_context(
+                    _assistant_content_for_storage(self, SimpleNamespace(content=raw_ctx))
+                ).strip()
+                if not cleaned_ctx:
+                    continue
+                # Strip an already-delivered live commentary prefix if context extends it.
+                for prev_key in delivered_norm:
+                    if prev_key and cleaned_ctx.startswith(prev_key) and len(cleaned_ctx) > len(prev_key):
+                        cleaned_ctx = cleaned_ctx[len(prev_key):].lstrip()
+                        break
                 key = self._normalize_interim_visible_text(cleaned_ctx)
-                if key and key not in pending and not self._interim_text_was_delivered(cleaned_ctx):
+                if key and key not in pending:
                     pending[key] = cleaned_ctx
             undelivered_parts = list(pending.values())
         # With interim off, the text beside a clarify call is decision context, not Codex progress.
@@ -363,28 +375,37 @@ class StreamDeliveryMixin:
         clarify_content = (fence_recalled_context(self._strip_think_blocks(
             flatten_message_text(assistant_msg.get("content"))).strip()) if clarify_fallback else "")
         visible = clarify_content or (
-            "\n\n".join(undelivered_parts).strip() if commentary_parts else self._interim_assistant_visible_text(assistant_msg)
+            "\n\n".join(undelivered_parts).strip()
+            if (commentary_parts or undelivered_parts)
+            else self._interim_assistant_visible_text(assistant_msg)
         )
-        if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
+        if not visible or visible == "(empty)":
             return
+        if not explicit_clarify_contexts and self._interim_text_was_delivered(visible):
+            return
+        # If an earlier round already delivered the leading preamble, deliver only the new clarify suffix.
+        if explicit_clarify_contexts and not commentary_parts:
+            delivered_norm = getattr(self, "_delivered_interim_texts", set()) or set()
+            for prev_key in sorted(delivered_norm, key=len, reverse=True):
+                if prev_key and visible.startswith(prev_key) and len(visible) > len(prev_key):
+                    remainder = visible[len(prev_key):].lstrip()
+                    if remainder:
+                        visible = remainder
+                    break
         already_streamed = self._interim_content_fully_streamed(visible)
         if asks_clarify and not already_streamed:
-            # When clarify context was appended to an already-streamed preamble, emit only the
-            # unstreamed suffix so append-only surfaces never repeat the preamble.
-            streamed = (getattr(self, "_streamed_visible_text", "") or "").strip()
+            # When clarify context was appended to an already-streamed preamble, stream only the
+            # unstreamed suffix through the real stream sinks so append-only surfaces never repeat it.
+            raw_streamed = getattr(self, "_current_streamed_assistant_text", "") or ""
+            streamed = self._strip_think_blocks(raw_streamed).strip()  # ty: ignore[unresolved-attribute]
             if streamed and visible.startswith(streamed) and len(visible) > len(streamed):
                 suffix = visible[len(streamed):].lstrip()
                 if suffix:
-                    delta_cb = getattr(self, "stream_delta_callback", None)
-                    if callable(delta_cb):
-                        try:
-                            delta_cb(f"\n\n{suffix}")
-                            self._streamed_visible_text = visible
-                            already_streamed = self._interim_content_fully_streamed(visible)
-                        except Exception:
-                            logger.debug("stream_delta_callback error for clarify context", exc_info=True)
-                    else:
-                        visible = suffix
+                    sep = "" if raw_streamed.endswith("\n\n") else ("\n" if raw_streamed.endswith("\n") else "\n\n")
+                    delta_text = f"{sep}{suffix}"
+                    if self._deliver_to_stream_callbacks(delta_text):
+                        self._record_streamed_assistant_text(delta_text)
+                        already_streamed = self._interim_content_fully_streamed(visible)
         self._enqueue_stream_hook("on_interim_message", text=visible, already_streamed=already_streamed)
         self._deliver_interim(visible, already_streamed=already_streamed,
                               record=[visible] if clarify_content else undelivered_parts or [visible],

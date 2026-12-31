@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from agent import turn_tool_tally
 from agent.message_metadata import append_message
+from agent.stream_delivery import withhold_held_row
 from session_rules.turns import coalesce_tool_call_id
 from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
@@ -125,7 +126,8 @@ def run_tool_round(
     ] if _tvv.mixed_invalid_batch else []
 
     assistant_msg, duplicate_previous_interim = stage_tool_call_message(
-        agent, assistant_message=assistant_message, finish_reason=finish_reason, messages=messages
+        agent, assistant_message=assistant_message, finish_reason=finish_reason, messages=messages,
+        excluded_tool_calls=_invalid_batch_calls,
     )
     append_message(messages, assistant_msg)
     turn_tool_tally.count_issued(agent, assistant_msg)
@@ -273,7 +275,8 @@ def run_tool_round(
 
 
 def stage_tool_call_message(
-    agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any
+    agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
+    excluded_tool_calls: Any = (),
 ) -> tuple[dict[str, Any], bool]:
     """Build the assistant tool-call row and update the per-turn fallback/mute state.
 
@@ -304,24 +307,34 @@ def stage_tool_call_message(
     # Clean through the exact same storage/redaction boundary as ordinary assistant text,
     # and compose onto the already-cleaned ``assistant_msg["content"]`` so masked secrets
     # and stripped ``<think>`` blocks from the preamble are never restored.
+    raw_contexts: list[str] = []
     if assistant_message.tool_calls:
         from types import SimpleNamespace
         from agent.chat_completion_helpers import _assistant_content_for_storage
         from session_rules.turns import flatten_message_text
         from tools.clarify_tool import extract_clarify_contexts
 
-        raw_contexts = extract_clarify_contexts(assistant_message.tool_calls)
+        excluded_ids = {id(tc) for tc in excluded_tool_calls} if excluded_tool_calls else set()
+        valid_tcs = [tc for tc in assistant_message.tool_calls if id(tc) not in excluded_ids]
+        raw_contexts = extract_clarify_contexts(valid_tcs)
         if raw_contexts:
             existing_clean = flatten_message_text(assistant_msg.get("content")).strip()
-            new_contexts: list[str] = []
+            combined = existing_clean
             for raw_ctx in raw_contexts:
                 cleaned_ctx = _assistant_content_for_storage(agent, SimpleNamespace(content=raw_ctx))
-                if cleaned_ctx and cleaned_ctx not in existing_clean and cleaned_ctx not in new_contexts:
-                    new_contexts.append(cleaned_ctx)
-            if new_contexts:
-                joined = "\n\n".join(new_contexts)
-                combined = f"{existing_clean}\n\n{joined}" if existing_clean else joined
+                if not cleaned_ctx:
+                    continue
+                if not combined:
+                    combined = cleaned_ctx
+                elif cleaned_ctx in combined:
+                    continue
+                elif cleaned_ctx.startswith(combined):
+                    combined = cleaned_ctx
+                else:
+                    combined = f"{combined}\n\n{cleaned_ctx}"
+            if combined != existing_clean:
                 assistant_msg["content"] = combined
+                withhold_held_row(agent, assistant_msg)
                 turn_content = combined
 
     # Classify tools regardless of visible content: a substantive tool-only turn must
@@ -370,6 +383,9 @@ def stage_tool_call_message(
     current_interim_visible = agent._interim_assistant_visible_text(assistant_msg)
     duplicate_previous_interim = (
         bool(current_interim_visible)
+        # Matching Codex commentary says nothing about new decision text. Let the
+        # emitter deduplicate the individual parts instead of skipping the whole row.
+        and not raw_contexts
         and isinstance(previous_msg, dict)
         and previous_msg.get("role") == "assistant"
         and previous_msg.get("finish_reason") == "incomplete"

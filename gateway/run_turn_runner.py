@@ -731,6 +731,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             self._local_notice_callback_sync if local_viewer_turn(self) else self._notice_callback_sync)
         from gateway.slash_access import is_private_chat
         agent._shared_chat_turn = not local_viewer_turn(self) and not is_private_chat(ctx.source)
+        agent.clarify_callback = self._clarify_callback_sync
+        from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
+        # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
+        # Assign before wire_api_observers so API streams wrap the clarify fallback when interims are off.
+        agent.clarify_context_callback = (
+            None if want_interim_messages or _finite_viewer_turn() else clarify_context_sink(self))
         agent.reasoning_callback = None  # per turn: a reused agent never keeps an earlier API turn's sink
         if self._approval_owner is not None:
             from gateway.session_api_turn import api_execution, wire_api_observers
@@ -772,11 +778,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if isinstance(mem_notif, bool):
             mem_notif = "on" if mem_notif else "off"
         agent.memory_notifications = str(mem_notif).lower() if mem_notif else "on"
-        agent.clarify_callback = self._clarify_callback_sync
-        from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
-        # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
-        agent.clarify_context_callback = (
-            None if want_interim_messages or _finite_viewer_turn() else clarify_context_sink(self))
         # A muted (notification-only) turn's presentation is ``notification_turn``'s alone: it clears
         # every presentation callback around ``run_conversation`` (``_run_conversation_with_approval``).
         # Thinking between tool calls rides ``tool_progress_callback`` gated by ``ctx._thinking_enabled``.

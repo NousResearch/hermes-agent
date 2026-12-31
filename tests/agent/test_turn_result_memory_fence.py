@@ -9,7 +9,9 @@ the same gap.
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from agent.turn_tool_round import stage_tool_call_message
 from run_agent import AIAgent
+from tests.agent.test_turn_tool_round_clarify_context import _clarify_msg
 
 SENTINEL = "SENTINEL_XYZZY_shpat_0123456789abcdef"
 ECHOED_BLOCK = (
@@ -154,6 +156,17 @@ def _held_tool_round_row(agent, content: str, commentary: str | None = None) -> 
         }]
     agent._hold_stream = True
     return agent._build_assistant_message(msg, "tool_calls")
+
+
+def test_held_clarify_context_is_hidden_but_kept_for_replay():
+    agent = _make_agent()
+    agent._hold_stream = True
+    msg = _clarify_msg("", "Two services affected.")
+    msg.tool_calls[0].type = "function"
+    row, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+
+    assert row["content"] == "Two services affected."
+    assert row.get("display_kind") == "hidden"
 
 
 def test_held_row_with_memory_only_commentary_stays_hidden():

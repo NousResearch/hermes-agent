@@ -777,6 +777,14 @@ DANGEROUS_PATTERNS = [
     (r'\bdocker(?:-compose|\s+compose)\s+' + _GLOBAL_FLAGS + r'rm\b', "docker compose rm (container destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'volume\s+(?:rm|remove|prune)\b', "docker/podman volume rm/prune (volume data destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'(?:container\s+prune|system\s+(?:prune|reset))\b', "docker/podman container/system prune, podman system reset (deletes stopped containers and unused data)"),
+    # Destroying a guest, a storage volume or a ZFS dataset leaves nothing to restart (#100532). Matched anywhere in
+    # the command like the docker rules above, because agents run these verbs inside a quoted remote command
+    # (`ssh pve 'pct destroy 101'`); a quoted mention costs one prompt. `virsh destroy` is left out: it is libvirt's
+    # forced power-off, not a removal. The shell may be handed the verb quoted (`pct 'destroy' 101`).
+    (r'\b(?:pct|qm)\s+' + _GLOBAL_FLAGS + r'["\']?destroy\b', "pct/qm destroy (Proxmox container/VM destruction)"),
+    (r'\bvirsh\s+' + _GLOBAL_FLAGS + r'["\']?(?:undefine|vol-delete)\b', "virsh undefine/vol-delete (VM definition or storage volume destruction)"),
+    (r'\b(?:(?:lxc|incus)\s+' + _GLOBAL_FLAGS + r'["\']?(?:delete|rm|remove)\b|lxc-destroy\s+["\']?[\w$`{-]|xargs\s+' + _GLOBAL_FLAGS + r'lxc-destroy\b)', "lxc/incus delete (container/VM destruction)"),
+    (r'\b(?:zfs|zpool)\s+' + _GLOBAL_FLAGS + r'["\']?destroy\b', "zfs/zpool destroy (dataset/pool destruction)"),
     # Gateway protection: never start gateway outside systemd management
     (r'gateway\s+run\b.*(&\s*$|&\s*;|\bdisown\b|\bsetsid\b)', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
     (r'\bnohup\b.*gateway\s+run\b', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
@@ -952,11 +960,20 @@ _PS_QUOTED_SCRIPT_LAUNCHERS = frozenset({
 # Content-level rules (ported from tirith in #133832, where they were separate findings with their own
 # keys). They describe WHAT the command carries rather than which verb runs it, so a command that also
 # matches one of them needs consent for it even when its first, verb-level rule is already approved.
-_CONTENT_RULE_DESCRIPTIONS = frozenset({
+# The destruction rules join them, in both directions: `zfs destroy` is allowlisted for unattended snapshot
+# pruning, and that answer must not cover `&& git reset --hard`, so they are the first match only when no
+# other rule matches (detect_dangerous_command).
+_DESTRUCTION_DESCRIPTIONS = frozenset({
+    "pct/qm destroy (Proxmox container/VM destruction)",
+    "virsh undefine/vol-delete (VM definition or storage volume destruction)",
+    "lxc/incus delete (container/VM destruction)",
+    "zfs/zpool destroy (dataset/pool destruction)",
+})
+_CONTENT_RULE_DESCRIPTIONS = _DESTRUCTION_DESCRIPTIONS | {
     "upload a secret or credential file via curl/wget (possible exfiltration)",
     "pipe a credential file into a curl/wget upload (possible exfiltration)",
     "invisible or bidirectional Unicode control character (possible obfuscation)",
-})
+}
 
 # Descriptions whose blast radius is the OPERATOR's own work rather than anything the session
 # owns, so an auxiliary-LLM APPROVE is not consent for them: smart mode asks the human instead of
@@ -1937,10 +1954,14 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
 
 
 def detect_dangerous_command(command: str) -> tuple:
-    """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match."""
+    """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match; a
+    destruction rule counts only when nothing else matches (``_DESTRUCTION_DESCRIPTIONS``)."""
     try:
         with _parser_budget.parser_budget(command):
-            description = next(_iter_dangerous_descriptions(command), None)
+            matches = _iter_dangerous_descriptions(command)
+            description = next(matches, None)
+            if description in _DESTRUCTION_DESCRIPTIONS:
+                description = next((d for d in matches if d not in _DESTRUCTION_DESCRIPTIONS), description)
     except _parser_budget.ParserBudgetExceeded:
         description = _SCAN_INCOMPLETE_DESCRIPTION
     except RecursionError:

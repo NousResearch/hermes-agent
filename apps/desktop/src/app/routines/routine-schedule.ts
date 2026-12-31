@@ -1,6 +1,9 @@
-import type { CronJobSchedule } from '@/hermes'
+import type { CronJob, CronJobSchedule } from '@/hermes'
 import { formatClock as formatClockOf, formatDate, formatDayTime, formatDayTimeWithYear } from '@/lib/time'
 
+import { jobState } from '../cron/job-state'
+
+import { routinePaused, runLimit } from './routine-model'
 import type { RoutinesCopy } from './routines-copy'
 
 // "When to run" (proposal point 1: one schedule picker, read back in plain words). The picker composes
@@ -289,6 +292,32 @@ export function describeSchedule(
   }
 
   return words.copy.schedule.custom
+}
+
+/** Lists have one line. The detail card already shows the last run in its own field. */
+export function describeRoutineSchedule(job: CronJob, words: ScheduleWords) {
+  const { copy, locale } = words
+  // One-shots get a limit of one automatically. Their scheduled date is more useful than a countdown.
+  const limit = job.schedule?.kind === 'once' ? null : runLimit(job)
+  const completed = job.repeat?.completed
+
+  // Only the scheduler can retire a routine. A failed last run can still consume the last slot.
+  if (limit !== null && jobState(job) === 'completed') {
+    const count = completed == null ? null : copy.schedule.runCount(completed, limit)
+    const progress = count ?? `${copy.runLimit} ${limit}`
+    const last = job.last_run_at && formatMoment(job.last_run_at, locale)
+    const summary = [progress, last && `${copy.lastRan} ${last}`].filter(Boolean).join(' · ')
+
+    return { label: copy.runLimit, summary, value: count ?? String(limit) }
+  }
+
+  const cadence = describeSchedule(job.schedule, words, job.next_run_at)
+  // A job can still read as scheduled when the scheduler blocks it by flag or pause marker.
+  const active = job.enabled !== false && !job.paused_at && !routinePaused(job)
+  const remaining = active && limit !== null && completed != null ? limit - completed : 0
+  const value = remaining > 0 ? `${cadence} · ${copy.schedule.runsLeft(remaining)}` : cadence
+
+  return { label: copy.frequency, summary: value, value }
 }
 
 // ── Moments ───────────────────────────────────────────────────────────────────────────────────────

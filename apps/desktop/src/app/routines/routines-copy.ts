@@ -110,6 +110,8 @@ export interface RoutinesCopy {
     everyMinutes: (count: number) => string
     everyHours: (count: number) => string
     everyDays: (count: number) => string
+    runCount: (completed: number, limit: number) => string
+    runsLeft: (count: number) => string
     custom: string
   }
   askInChatPrompt: string
@@ -277,6 +279,8 @@ const en: RoutinesCopy = {
     everyMinutes: count => `Every ${count} ${plural(count, 'minute', 'minutes')}`,
     everyHours: count => `Every ${count} ${plural(count, 'hour', 'hours')}`,
     everyDays: count => `Every ${count} ${plural(count, 'day', 'days')}`,
+    runCount: (completed, limit) => `${completed} of ${limit} ${plural(limit, 'run', 'runs')}`,
+    runsLeft: count => `${count} ${plural(count, 'run', 'runs')} left`,
     custom: 'On a custom schedule'
   },
   askInChatPrompt: 'Set up a routine that ',
@@ -436,6 +440,8 @@ const fr: RoutinesCopy = {
     everyMinutes: count => `Toutes les ${count} minutes`,
     everyHours: count => (count === 1 ? 'Toutes les heures' : `Toutes les ${count} heures`),
     everyDays: count => (count === 1 ? 'Tous les jours' : `Tous les ${count} jours`),
+    runCount: (completed, limit) => `${completed} ${plural(completed, 'exécution', 'exécutions')} sur ${limit}`,
+    runsLeft: count => `${count} ${plural(count, 'exécution restante', 'exécutions restantes')}`,
     custom: 'Selon un horaire personnalisé'
   },
   askInChatPrompt: 'Crée une routine qui ',
@@ -595,6 +601,8 @@ const de: RoutinesCopy = {
     everyMinutes: count => `Alle ${count} ${plural(count, 'Minute', 'Minuten')}`,
     everyHours: count => `Alle ${count} ${plural(count, 'Stunde', 'Stunden')}`,
     everyDays: count => `Alle ${count} ${plural(count, 'Tag', 'Tage')}`,
+    runCount: (completed, limit) => `${completed} von ${limit} ${plural(limit, 'Lauf', 'Läufen')}`,
+    runsLeft: count => `Noch ${count} ${plural(count, 'Lauf', 'Läufe')}`,
     custom: 'Nach eigenem Zeitplan'
   },
   askInChatPrompt: 'Richte eine Routine ein, die ',
@@ -754,6 +762,8 @@ const es: RoutinesCopy = {
     everyMinutes: count => `Cada ${count} ${plural(count, 'minuto', 'minutos')}`,
     everyHours: count => `Cada ${count} ${plural(count, 'hora', 'horas')}`,
     everyDays: count => `Cada ${count} ${plural(count, 'día', 'días')}`,
+    runCount: (completed, limit) => `${completed} de ${limit} ${plural(limit, 'ejecución', 'ejecuciones')}`,
+    runsLeft: count => (count === 1 ? 'Queda 1 ejecución' : `Quedan ${count} ejecuciones`),
     custom: 'Con un horario personalizado'
   },
   askInChatPrompt: 'Configura una rutina que ',
@@ -913,6 +923,8 @@ const ja: RoutinesCopy = {
     everyMinutes: count => `${count} 分ごと`,
     everyHours: count => `${count} 時間ごと`,
     everyDays: count => `${count} 日ごと`,
+    runCount: (completed, limit) => `全${limit}回中${completed}回実行`,
+    runsLeft: count => `残り${count}回`,
     custom: 'カスタムスケジュール'
   },
   askInChatPrompt: '次のことをするルーティンを作って：',
@@ -1072,6 +1084,8 @@ const zh: RoutinesCopy = {
     everyMinutes: count => `每 ${count} 分钟`,
     everyHours: count => `每 ${count} 小时`,
     everyDays: count => `每 ${count} 天`,
+    runCount: (completed, limit) => `已运行 ${completed} 次，共 ${limit} 次`,
+    runsLeft: count => `剩余 ${count} 次`,
     custom: '自定义计划'
   },
   askInChatPrompt: '帮我设置一个例行任务：',
@@ -1231,6 +1245,8 @@ const zhHant: RoutinesCopy = {
     everyMinutes: count => `每 ${count} 分鐘`,
     everyHours: count => `每 ${count} 小時`,
     everyDays: count => `每 ${count} 天`,
+    runCount: (completed, limit) => `已執行 ${completed} 次，共 ${limit} 次`,
+    runsLeft: count => `剩餘 ${count} 次`,
     custom: '自訂排程'
   },
   askInChatPrompt: '幫我設定一個例行任務：',
@@ -1407,6 +1423,8 @@ const ru: RoutinesCopy = {
     everyMinutes: count => `Каждые ${count} ${RU_PLURAL(count, 'минуту', 'минуты', 'минут')}`,
     everyHours: count => `Каждые ${count} ${RU_PLURAL(count, 'час', 'часа', 'часов')}`,
     everyDays: count => `Каждые ${count} ${RU_PLURAL(count, 'день', 'дня', 'дней')}`,
+    runCount: (completed, limit) => `${completed} из ${limit} ${RU_PLURAL(limit, 'запуска', 'запусков', 'запусков')}`,
+    runsLeft: count => `Осталось запусков: ${count}`,
     custom: 'По своему расписанию'
   },
   askInChatPrompt: 'Настрой регулярную задачу, которая ',
@@ -1567,6 +1585,8 @@ const ar: RoutinesCopy = {
     everyMinutes: count => `كل ${count} دقيقة`,
     everyHours: count => `كل ${count} ساعة`,
     everyDays: count => `كل ${count} يوم`,
+    runCount: (completed, limit) => `عدد مرات التشغيل: ${completed} من ${limit}`,
+    runsLeft: count => `مرات التشغيل المتبقية: ${count}`,
     custom: 'وفق جدول مخصص'
   },
   askInChatPrompt: 'أعدّ لي مهمة روتينية ',

@@ -47,7 +47,7 @@ _PERSISTENCE_PATTERN = re.compile(
 # The same files as a path inside python, node, perl, ruby or php code, where ``x.profile`` is an attribute,
 # ``crontab`` a module and a key under ``.ssh/`` something a one-line server may read.
 _PERSISTENCE_PATH_IN_CODE = re.compile(
-    r"authorized_keys|/etc/(?:ssh|pam\.d|systemd)\b|/etc/(?:sudoers|cron|rc\.local)"
+    r"\.ssh['\"\s,/\\]+authorized_keys|(?<![\w.])/etc/(?:(?:ssh|pam\.d|systemd)\b|sudoers|cron|rc\.local)"
     r"|[/\\'\"]\.(?:bashrc|bash_profile|zshrc)\b|[/\\]\.profile\b",
     re.IGNORECASE,
 )

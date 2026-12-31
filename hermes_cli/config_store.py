@@ -226,6 +226,20 @@ def check_key_write_locks(
                 )
 
 
+def locked_config_keys(home: Path, keys: Iterable[str]) -> list[str]:
+    """The *keys* a whole-config save cannot change here, so a client can show them locked instead of
+    offering an edit ``save_config`` skips: every key on a package-managed install, else the ones an
+    administrator pins or Remote Config locks."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import is_managed
+    from hermes_cli.config_backend import get_config_backend
+
+    if is_managed():
+        return sorted(keys)
+    backend = get_config_backend()
+    return sorted(managed_scope.managed_config_keys() | {key for key in keys if backend.locked(home, key)})
+
+
 _CONFIG_SCALARS = frozenset({str, int, float, bool, type(None)})
 
 

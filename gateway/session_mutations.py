@@ -6,6 +6,7 @@ branch/compress/model still require their own prepared runtime publication.
 """
 import asyncio
 import logging
+import time
 from contextlib import nullcontext
 from functools import partial
 
@@ -400,6 +401,7 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
         return {'snapshot': {'receipt': snapshot.receipt, 'target': snapshot.target,
                              'target_revision': snapshot.target_revision}}
 
+    started = time.monotonic()
     prepared = None
     if operation == 'branch':
         from gateway.session_local_mcp import prepare_branch_editor
@@ -455,6 +457,12 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 with protect_branch_secrets(authority, ref.session_id) if operation == 'branch' else nullcontext():
                     outcome = await asyncio.to_thread(commit)
                 result, applied = outcome.result, not outcome.replayed
+                if applied and operation == 'compress':
+                    # The summary call logs nothing while it runs: mark the commit so a long /compress
+                    # reads as finished in agent.log, not hung (#161602). Exact retries replay silently.
+                    logger.info('context compression done: session=%s target=%s revision=%s messages=%d in %.1fs',
+                                ref.session_id, result.get('target_session_id'), result.get('revision'),
+                                len((prepared or {}).get('messages') or ()), time.monotonic() - started)
             finally:
                 if operation == 'compress':
                     # Before the projection's boundary eviction ends the resident agent's engine
@@ -505,7 +513,7 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     if operation == 'compress' and applied and owns_projection and live is not None:
         # Before the boundary evicts the agent whose compressor holds the running count.
         from gateway.session_usage import note_compression
-        note_compression(authority, ref, live)
+        note_compression(authority, ref, live, committed_target=result['target_session_id'])
     elif operation == 'reset' and applied and live is not None:
         live.compression_count = 0  # a fresh conversation, as main's /new builds a fresh agent
     if editor_servers is not None and (operation == 'branch' or owns_projection):

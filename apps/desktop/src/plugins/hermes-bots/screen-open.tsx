@@ -39,7 +39,8 @@ export function openBotScreen(bot: RosterRow, meta?: BotMeta | null): void {
 
   const close = host.openWorkspace(`${ID}:screen:${key}`, {
     title: `${displayName(bot, meta ?? null)} · ${botsText().screen.title}`,
-    minWidth: '22rem',
+    // On a phone the chat beside it keeps its 80px floor: a wider pane would put Take over off the screen.
+    minWidth: 'min(22rem, 100vw - 80px)',
     surface: 'tool-panel',
     tabLead: () => <Codicon name="hubot" size="0.8125rem" />,
     render: () => <BotScreenPane bot={bot} />,

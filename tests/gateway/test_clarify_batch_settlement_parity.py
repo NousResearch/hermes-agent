@@ -84,7 +84,7 @@ def _owner(ending):
     out = {}
     timeout = 0.5 if ending == 'timeout' else 10
     worker = threading.Thread(target=lambda: out.update(result=ask_viewer_result(
-        events, 's1', 'clarify', {'questions': QUESTIONS}, timeout=timeout, qids=QIDS)))
+        events, 's1', 'clarify', {'questions': QUESTIONS}, timeout=timeout, qids=QIDS)[0]))
     worker.start()
     _wait_for(lambda: any(f.get('method') == 'clarify' for f in peer.frames))
     rid = next(f['id'] for f in peer.frames if f.get('method') == 'clarify')

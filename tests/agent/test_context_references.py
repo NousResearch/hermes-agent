@@ -154,6 +154,16 @@ def test_folder_listing_inside_cwd_unchanged(sample_repo: Path):
 
 
 
+@pytest.mark.parametrize("name", [".env.bak-20261214T122529Z", ".env.pre-docker-migrate.20261214-122529"])
+def test_file_reference_to_an_env_backup_is_refused(sample_repo: Path, name: str):
+    from agent.context_references import preprocess_context_references
+
+    (sample_repo / name).write_text(f"API_KEY={_FAKE_VALUE}\n", encoding="utf-8")
+    result = preprocess_context_references(f"Read @file:{name}", cwd=sample_repo, context_length=100_000)
+    assert _FAKE_VALUE not in result.message
+    assert any("cannot be attached" in warning for warning in result.warnings), result.warnings
+
+
 def test_staged_diff_refuses_credential_env_patch(sample_repo: Path):
     from agent.context_references import preprocess_context_references
 
@@ -1144,6 +1154,37 @@ async def test_blocks_canonical_read_denylist_credential_stores(tmp_path: Path, 
     ):
         assert secret not in result.message
     assert sum("sensitive credential" in warning for warning in result.warnings) == 5
+
+
+@pytest.mark.asyncio
+async def test_blocks_windows_appdata_credential_stores(tmp_path: Path, monkeypatch):
+    """On Windows gcloud and the GitHub CLI keep credentials under %APPDATA% (~/AppData/Roaming),
+    not ~/.config, so the home-relative credential dirs must name those too."""
+    from agent.context_references import preprocess_context_references_async
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / ".hermes").mkdir()
+    roaming = tmp_path / "AppData" / "Roaming"
+    adc = roaming / "gcloud" / "application_default_credentials.json"
+    adc.parent.mkdir(parents=True)
+    adc.write_text('{"refresh_token": "GCLOUD-SECRET"}\n', encoding="utf-8")
+    hosts = roaming / "GitHub CLI" / "hosts.yml"
+    hosts.parent.mkdir(parents=True)
+    hosts.write_text("github.com:\n    oauth_token: GH-SECRET\n", encoding="utf-8")
+
+    result = await preprocess_context_references_async(
+        'inspect @file:AppData/Roaming/gcloud/application_default_credentials.json '
+        'and @file:"AppData/Roaming/GitHub CLI/hosts.yml"',
+        cwd=tmp_path,
+        allowed_root=tmp_path,
+        context_length=100_000,
+    )
+
+    assert "GCLOUD-SECRET" not in result.message
+    assert "GH-SECRET" not in result.message
+    assert sum("sensitive credential" in warning for warning in result.warnings) == 2
 
 
 @pytest.mark.asyncio

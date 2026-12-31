@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OwnerScope } from '@/api/client'
 import { useI18n } from '@/i18n'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
+import { cancelsTaskElsewhere } from '@/lib/voice-fixed-phrases'
 import {
   type LiveAuthFallback,
   type LiveEngineMode,
@@ -51,6 +52,7 @@ import {
 } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
+import { useQuietHangUp } from './wake-call-quiet'
 
 /** How long an accepted delegation may sit before the gateway shows the turn running. */
 const SUBMIT_SETTLE_GRACE_MS = 15_000
@@ -101,6 +103,10 @@ interface VoiceLiveConversationOptions {
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
   onStopWord?: () => void
+  /** End the call once nobody has spoken for this long (wake-call-quiet.ts); null: never. */
+  quietLimitMs?: null | number
+  /** The quiet limit was reached: the call is over. */
+  onQuietEnd?: () => void
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
    *  persisted row), `voiceContext` the recent spoken exchange for the model. */
   onSubmit: (text: string, voiceContext: string) => LiveAdmission | Promise<LiveAdmission | void> | void
@@ -181,6 +187,9 @@ export function liveEndedMessage(
 }
 
 
+/** cancel_hermes with a question card open waits this long for the words it is for. */
+const CANCEL_WORDS_WAIT_MS = 2_000
+
 /** A stop phrase with nothing after it (or nothing at all). */
 const isBareStop = (prompt: string) => !prompt || isVoiceStopCommand(prompt)
 
@@ -209,6 +218,8 @@ export function useVoiceLiveConversation({
   onStartFailed,
   onSteer,
   onStopWord,
+  quietLimitMs = null,
+  onQuietEnd,
   onSubmit,
   beginSpokenLine,
   pendingResponse,
@@ -371,31 +382,7 @@ export function useVoiceLiveConversation({
       })
   )
 
-  const latest = useRef({
-    turnProgress,
-    voicePrompts,
-    beforeMicOpen,
-    busyInputMode,
-    onAside,
-    onFatalError,
-    onAuthFallback,
-    onReconnect,
-    callOwner,
-    onInterrupt,
-    onStartFailed,
-    onSteer,
-    onStopWord,
-    onSubmit,
-    beginSpokenLine,
-    pendingResponse,
-    consumePendingResponse,
-    seedHistory,
-    turnStarts,
-    admissionStatus,
-    cancelAdmission
-  })
-
-  latest.current = {
+  const options = {
     turnProgress,
     voicePrompts,
     beforeMicOpen,
@@ -418,6 +405,8 @@ export function useVoiceLiveConversation({
     admissionStatus,
     cancelAdmission
   }
+  const latest = useRef(options)
+  latest.current = options
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -926,6 +915,58 @@ export function useVoiceLiveConversation({
       return askedRepeat
     }
 
+    /** cancel_hermes while a question card is open can be the user's answer to it ("Cancel" of Cancel /
+     *  Send): true when the card took the words, or there is nothing left to cancel. The call can come
+     *  before they are written. */
+    const cardTakesCancel = async (epoch: number) => {
+      const until = Date.now() + CANCEL_WORDS_WAIT_MS
+
+      while (session.userWordsSettled?.() === false && Date.now() < until && stillOwns(session, undefined, epoch)) {
+        await new Promise(resolve => window.setTimeout(resolve, 50))
+      }
+
+      // The call ended, or another cancel came first, meanwhile.
+      if (!stillOwns(session, undefined, epoch)) {
+        return true
+      }
+
+      const heard = delegationPrompt(session.contextWindow(), delegatedThroughRef.current)
+      const claim = askedCard.claimCancel(utteranceIdRef.current, userUtteranceRef.current.trim() || heard.prompt)
+
+      return claim !== null && (await cardHandled(claim, heard.through, epoch))
+    }
+
+    /** cancel_hermes: the running task and what waits behind it stop, unless a question card took the words. */
+    const cancelTask = async (context: LiveTranscriptFragment[], utterance: number, epoch: number) => {
+      const cardFirst = askedCard.openQuestion() !== null || askedCard.picked(utterance)
+
+      if (cardFirst && (await cardTakesCancel(epoch))) {
+        return
+      }
+
+      delegationGenRef.current += 1
+      cancelEpochRef.current += 1
+      // "Cancel that" is taken: it never opens the next request.
+      delegatedThroughRef.current = delegationPrompt(context, delegatedThroughRef.current).through
+      cancelRunning()
+      cancelWaiting()
+      setDelegation(null)
+      forgetUnsaid()
+      progressNoteRef.current = null
+      sentNoteRef.current = null
+      resultFlowingRef.current = false
+      refreshStatus()
+    }
+
+    /** GPT-Live keeps a bare "Abbrechen!" to itself: it stops the task it was said about. Not while a card
+     *  asks something, nor when it answered one: there it may be the name of an option. */
+    const cancelsAside = (delegationId: string, utterance: number, options?: VoiceLiveDelegationOptions) =>
+      options?.action === 'aside' &&
+      delegationId === delegationRef.current &&
+      cancelsTaskElsewhere(options.request ?? '') &&
+      !latest.current.voicePrompts?.pending() &&
+      !askedCard.picked(utterance)
+
     const handlers: VoiceLiveHandlers = {
       onAuthFallback: whileCurrent(fallback => latest.current.onAuthFallback?.(fallback, modeRef.current)),
       // The voice model answers a bare "stop" itself (it just goes quiet) and
@@ -976,9 +1017,11 @@ export function useVoiceLiveConversation({
             return
           }
 
-          void askedCard.claim(utteranceIdRef.current, utterance)
+          const id = utteranceIdRef.current
+          void askedCard.claim(id, utterance)
 
-          if (isVoiceStopCommand(utterance)) {
+          // "Cancel" that picked the card's Cancel ends nothing.
+          if (isVoiceStopCommand(utterance) && !askedCard.picked(id)) {
             stopTimerRef.current = window.setTimeout(() => {
               stopTimerRef.current = null
 
@@ -1037,6 +1080,10 @@ export function useVoiceLiveConversation({
         // Snapshot before any await: a spoken cancel or a hang-up meanwhile takes this one too.
         const epoch = cancelEpochRef.current
 
+        if (cancelsAside(delegationId, utterance, options)) {
+          return cancelTask(context, utterance, epoch)
+        }
+
         // The chat shows what the user said, never the voice's rewrite of it (that reaches the model).
         const { prompt: said, restatement } = delegationTurn(
           heard,
@@ -1064,23 +1111,11 @@ export function useVoiceLiveConversation({
           return
         }
 
-        const generation = ++delegationGenRef.current
-
         if (options?.action === 'cancel') {
-          cancelEpochRef.current += 1
-          // "Cancel that" is taken: it never opens the next request.
-          delegatedThroughRef.current = delegationPrompt(context, delegatedThroughRef.current).through
-          cancelRunning()
-          cancelWaiting()
-          setDelegation(null)
-          forgetUnsaid()
-          progressNoteRef.current = null
-          sentNoteRef.current = null
-          resultFlowingRef.current = false
-          refreshStatus()
-
-          return
+          return cancelTask(context, utterance, epoch)
         }
+
+        const generation = ++delegationGenRef.current
 
         // What the user just said became a Hermes request: its prompt row shows it.
         spokenLines.delegated()
@@ -1175,7 +1210,7 @@ export function useVoiceLiveConversation({
                 }
               },
               error => {
-                notifyError(error, voiceCopy.liveDelegationFailed)
+                notifyError(error, voiceCopy.liveDelegationFailed, { durationMs: 0 })
 
                 if (stillOwns(session, entry)) {
                   leave()
@@ -1229,7 +1264,7 @@ export function useVoiceLiveConversation({
               own.admission = activeAdmissionRef.current ?? undefined
             }
           }, error => {
-            notifyError(error, voiceCopy.liveDelegationFailed)
+            notifyError(error, voiceCopy.liveDelegationFailed, { durationMs: 0 })
 
             if (stillOwns(session, own)) {
               session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')
@@ -1429,14 +1464,13 @@ export function useVoiceLiveConversation({
       }
     }
 
-    /** Before any reply: ask a blocking card aloud once, or say a progress line on a long silence. */
+    /** Before any reply: ask a blocking card aloud (again after an unclear answer), or say a
+     *  progress line on a long silence. */
     const speakWhileWaiting = (now: number, hasReply: boolean) => {
-      const prompts = latest.current.voicePrompts
-      const prompt = prompts?.pending() ?? null
+      const prompt = latest.current.voicePrompts?.pending() ?? null
 
-      if (prompt && askedCard.isNew(prompt) && floorRef.current.free(now)) {
-        askedCard.markAsked(prompt)
-        session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
+      if (prompt && askedCard.isDue(prompt) && floorRef.current.free(now)) {
+        session.speak(delegationId, askedCard.ask(prompt))
       }
 
       const note = progressNoteRef.current
@@ -1650,6 +1684,13 @@ export function useVoiceLiveConversation({
     stillOwns,
     status
   ])
+
+  // Only the user's turn counts toward the call's quiet limit (wake-call-quiet.ts).
+  const userTurn = enabled && !muted && !busy && status === 'listening'
+  useQuietHangUp(quietLimitMs, userTurn, floorRef, micFeed.stream, () => {
+    void end()
+    onQuietEnd?.()
+  })
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

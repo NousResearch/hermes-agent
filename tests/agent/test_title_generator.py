@@ -121,6 +121,9 @@ class TestGenerateTitle:
 
         assert is_titleable_user_message(msg) is True
         assert derive_title(msg) == "Review @file:notes.txt and fix the off-by-one"
+        # A dropped file leads the message: the instant title is the request, not the path.
+        dropped = "@file:`/srv/shared documents/Q3 plan.pdf` Please review this"
+        assert derive_title(dropped) == derive_title("@file:/srv/plan.pdf\n\nPlease review this") == "Please review this"
 
     def test_title_input_budget_and_manual_attachments_stay_unread(self):
         title_input = build_title_input("Describe the release plan", "p" * MAX_TITLE_INPUT_CHARS)
@@ -374,6 +377,16 @@ class TestGenerateTitle:
         assert generate_title("the login button is broken on desktop") == (
             "Fix login button on desktop"
         )
+
+    @pytest.mark.parametrize("leak", ["<|channel|>final", "<|open|>response", "Fix login<|end|>",
+                                      '{"title": "<|im_start|>assistant"}', "Fix the login bug " + "x" * 57 + "<|end|>"])
+    def test_rejects_leaked_control_token(self, fake_llm, leak):
+        """A title model that emits its chat-template token instead of a title is rejected (so the
+        next exchange retries); a token the user typed survives. Port of can1357/oh-my-pi#22502."""
+        fake_llm.push_aux(Text(leak))
+        assert generate_title("fix the login bug") is None
+        fake_llm.push_aux(Text("Explain <|endoftext|> token"))
+        assert generate_title("what does <|endoftext|> do?") == "Explain <|endoftext|> token"
 
     def test_invokes_failure_callback_on_exception(self, fake_llm):
         """failure_callback must fire so the user sees a warning (issue #15775)."""

@@ -67,7 +67,7 @@ export function isAllProfilesSessionListRequest(method: string | undefined, path
  *  edit reads `/mutation-snapshot` before its PATCH; both must reach the backend that
  *  owns the row, or the revision fence compares against the wrong store (#138905). */
 export function isRemoteSessionRequestPath(pathname: string): boolean {
-  return /^\/api\/sessions\/[^/]+(?:\/(?:messages|messages\/around|messages\/\d+|mutation-snapshot|timeline))?$/.test(
+  return /^\/api\/sessions\/[^/]+(?:\/(?:library-items|messages|messages\/around|messages\/\d+|mutation-snapshot|timeline))?$/.test(
     pathname
   )
 }
@@ -96,7 +96,9 @@ function tagRowsWithConnection(rows: unknown[], connectionId: string): void {
  * window is on the primary. A window pinned to another gateway (e.g. an SSH box)
  * still gets the primary's local rows merged into its all-profiles list. Left
  * untagged, a local-only profile like `laptop` is filed under the remote gateway,
- * and opening it dials a profile that does not exist there. Only fills in rows
+ * and opening it dials a profile that does not exist there. A window pinned to
+ * nothing reads a bare row as This device's, so a primary served by a saved
+ * remote is named there too (#168080). Only fills in rows
  * that have no tag yet, and does nothing when the primary IS the pinned
  * connection (the renderer's stamp is already right). */
 export function tagPrimarySessionRows(
@@ -107,7 +109,7 @@ export function tagPrimarySessionRows(
   const pinned = String(pinnedConnectionId ?? '').trim()
   const owner = String(primaryConnectionId ?? '').trim() || 'local'
 
-  if (!pinned || pinned === owner) {
+  if (pinned ? pinned === owner : owner === 'local') {
     return data
   }
 
@@ -334,6 +336,12 @@ export function buildSidebarSessionSliceParams(searchParams: URLSearchParams): S
     messaging.set('exclude_sources', messagingExclude)
   }
 
+  const messagingSources = searchParams.get('messaging_sources')
+
+  if (messagingSources) {
+    messaging.set('sources', messagingSources)
+  }
+
   return {
     cron: slice('cron_limit', '50', { profile, source: 'cron' }),
     messaging,
@@ -350,6 +358,11 @@ export interface ProfileSessionAggregateRouteOptions {
 
 export interface ProfileSessionAggregateFetchOptions extends ProfileSessionAggregateRouteOptions {
   fetchJsonForGlobalRemote: FetchJsonForProfile
+}
+
+/** One read of the aggregate. `servedBy`: the backend that answered it, null when none did; it never dials. */
+export interface OwnedAggregateFetchOptions extends ProfileSessionAggregateFetchOptions {
+  servedBy: () => Promise<unknown>
 }
 
 // The primary backend normally owns aggregate profile reads. In mixed remote
@@ -1166,13 +1179,9 @@ export function ownerSessionScope(
   pinnedConnectionId: null | string | undefined,
   primaryConnectionId: null | string | undefined,
   registryTotals?: RegistrySessionTotals
-): { ownerConnectionId: null | string; profileTotals: Record<string, number> } {
+): { agentTotals: AgentTotals; ownerConnectionId: null | string; profileTotals: Record<string, number> } {
   const pinned = String(pinnedConnectionId ?? '').trim()
   const primary = String(primaryConnectionId ?? '').trim() || null
-
-  if (pinned && pinned !== primary) {
-    return { ownerConnectionId: pinned, profileTotals: { ...(registryTotals?.get(pinned) ?? {}) } }
-  }
 
   const aliases = new Map(outcomes.flatMap(({ profile, list }) => (list ? [[profile, remoteOwnerProfileKey(profile, rowsOf(list))]] : [])))
   // Accumulate totals by final row profile key so an SSH alias sharing a local profile name never overwrites it.
@@ -1181,8 +1190,18 @@ export function ownerSessionScope(
     const key = aliases.get(profile) ?? profile
     counts.set(key, (counts.get(key) ?? 0) + total)
   }
-  return { ownerConnectionId: primary, profileTotals: Object.fromEntries(counts) }
+  const own = Object.fromEntries(counts)
+  // The primary's rows go under `''` when no saved connection names it.
+  const agentTotals = { ...Object.fromEntries(registryTotals ?? []), [primary ?? '']: own }
+
+  return pinned && pinned !== primary
+    ? { agentTotals, ownerConnectionId: pinned, profileTotals: { ...(registryTotals?.get(pinned) ?? {}) } }
+    : { agentTotals, ownerConnectionId: primary, profileTotals: own }
 }
+
+/** How many chats each connection holds per profile. `profile_totals` counts a name two machines share
+ *  as one agent, so it cannot say whether either agent's list is complete. */
+export type AgentTotals = Record<string, Record<string, number>>
 
 /** Compose the unified aggregate's response (#75712): failures ride the
  *  payload, not the void — base scan errors and each dead remote's named
@@ -1208,6 +1227,8 @@ export function composeUnifiedSessionResponse(
     ownerProfileTotals?: Record<string, number>
     ownerConnectionId?: null | string
     requireOwnerTag?: boolean
+    /** Every connection's own per-profile totals, by the id its rows are tagged with. */
+    agentTotals?: AgentTotals
   } = {}
 ) {
   const baseErrors = Array.isArray((base as { errors?: unknown })?.errors)
@@ -1232,6 +1253,7 @@ export function composeUnifiedSessionResponse(
     limit,
     offset,
     ...(options.ownerProfileTotals === undefined ? {} : { profiles_truncated: truncated }),
+    ...(options.agentTotals ? { agent_totals: options.agentTotals } : {}),
     ...(scanErrors.length ? { errors: scanErrors } : {})
   }
 }
@@ -1446,6 +1468,7 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
   const rows: Record<(typeof SIDEBAR_SLICES)[number], unknown[]> = { recents: [], cron: [], messaging: [] }
   const truncated: Record<string, boolean> = {}
   const usage: Record<string, unknown> = {}
+  const messagingTotals: Record<string, unknown> = {}
   const errors: SessionScanError[] = []
   const storage: Record<string, unknown> = {}
   const failed: SessionScanError[] = []
@@ -1482,6 +1505,7 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
     contributed ||= SIDEBAR_SLICES.some(key => rowsOf(data?.[key]).length > 0)
     Object.assign(truncated, data?.recents?.profiles_truncated)
     Object.assign(usage, data?.recents?.profiles_usage)
+    Object.assign(messagingTotals, data?.messaging?.profile_totals)
     messagingTotal += Number(data?.messaging?.total) || rowsOf(data?.messaging).length
   }
 
@@ -1506,7 +1530,11 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
       profiles_usage: usage
     },
     cron: { sessions: sortedWindow(rows.cron, recencyOf, 0, caps.cron) },
-    messaging: { sessions: sortedWindow(rows.messaging, recencyOf, 0, caps.messaging), total: messagingTotal },
+    messaging: {
+      sessions: sortedWindow(rows.messaging, recencyOf, 0, caps.messaging),
+      total: messagingTotal,
+      profile_totals: messagingTotals
+    },
     errors,
     storage
   }
@@ -1679,13 +1707,21 @@ function mergeProfilePullRequests(reads: ProfileRead[]) {
 
 // The gateway's own cross-profile list (`_list_cron_jobs_sync`): a job copied into a second
 // profile is listed once, the default profile's copy winning, and a job without an id is never
-// folded. A profile that cannot be read is left out, as the gateway logs and skips it.
-function mergeProfileCronJobs(reads: ProfileRead[]) {
+// folded. With `include_errors`, as in the gateway's own list, a profile that cannot be read is named
+// and each profile's copy is its own row.
+function mergeProfileCronJobs(reads: ProfileRead[], includeErrors: boolean) {
   const byId = new Map<string, any>()
   const unkeyed: unknown[] = []
+  const errors: SessionScanError[] = []
 
   for (const read of reads) {
-    if ('error' in read || !Array.isArray(read.data)) {
+    if ('error' in read) {
+      errors.push({ profile: read.profile, error: read.error })
+
+      continue
+    }
+
+    if (!Array.isArray(read.data)) {
       continue
     }
 
@@ -1702,15 +1738,18 @@ function mergeProfileCronJobs(reads: ProfileRead[]) {
         continue
       }
 
-      const existing = byId.get(id)
+      const key = includeErrors ? `${read.profile}\0${id}` : id
+      const existing = byId.get(key)
 
       if (!existing || (job.is_default_profile && !existing.is_default_profile)) {
-        byId.set(id, job)
+        byId.set(key, job)
       }
     }
   }
 
-  return [...byId.values(), ...unkeyed]
+  const jobs = [...byId.values(), ...unkeyed]
+
+  return includeErrors ? { jobs, errors } : jobs
 }
 
 /** The all-profiles project tree, PR scan or cron list, assembled from one read per profile.
@@ -1728,6 +1767,7 @@ export async function fetchAllProfilesAggregatePerProfile(
   const reads = await readEachProfile(profiles, profile => {
     const params = new URLSearchParams(url.searchParams)
     params.set('profile', profile)
+    params.delete('include_errors')
 
     return fetchProfile(profile, `${url.pathname}?${params}`)
   })
@@ -1743,7 +1783,7 @@ export async function fetchAllProfilesAggregatePerProfile(
   }
 
   if (pathname === '/api/cron/jobs') {
-    return mergeProfileCronJobs(reads)
+    return mergeProfileCronJobs(reads, url.searchParams.get('include_errors') === 'true')
   }
 
   return mergeProfilePullRequests(reads)
@@ -1769,12 +1809,12 @@ export async function primaryAggregateConnectionId(resolve: () => Promise<unknow
   }
 }
 
-/** Tag the primary aggregate's rows for a window pinned to another gateway, when the primary's
+/** Tag the primary aggregate's rows for a window on another gateway (or on none), when the primary's
  *  owner is known (see `primaryAggregateConnectionId`). Returns that owner. */
 export async function tagPrimaryAggregateRows(
   data: unknown,
   resolve: () => Promise<unknown>,
-  pinnedConnectionId: string
+  pinnedConnectionId: null | string
 ): Promise<null | string> {
   const owner = await primaryAggregateConnectionId(resolve)
 
@@ -1783,6 +1823,35 @@ export async function tagPrimaryAggregateRows(
   }
 
   return owner
+}
+
+/** `fetchPrimaryProfileSessions` with its rows filed under the gateway that answered this very read. */
+export async function fetchOwnedPrimarySessions(
+  searchParams: URLSearchParams,
+  fetchJsonForProfile: FetchJsonForProfile,
+  options: { prefixForMerge?: boolean; aggregate: OwnedAggregateFetchOptions },
+  pinnedConnectionId: null | string
+): Promise<{ data: ProfileSessionsResponse; owner: null | string }> {
+  const data = await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, options)
+
+  return { data, owner: await tagPrimaryAggregateRows(data, options.aggregate.servedBy, pinnedConnectionId) }
+}
+
+/** A reply the app-wide remote gave directly (no merge): its rows are its saved machine's, not this device's, and a
+ *  whole list covers that machine, so the sidebar drops a chat that is gone from it. */
+export function tagAppWideResponse(
+  request: { method?: string; path: string },
+  connection: { connectionId?: string; source?: string },
+  response: unknown,
+  saved: () => readonly { id: string; kind?: string }[]
+): unknown {
+  const owner = connection.connectionId
+
+  if (connection.source !== 'settings' || !owner || (request.method || 'GET').toUpperCase() !== 'GET') {
+    return response
+  }
+
+  return withUncoveredConnections(request, tagRegistrySessionResponse(request.path, response, owner), saved(), owner)
 }
 
 /** A 404 raised by `fetchJson` — the shape is `404: <body>` (see fetchJson). Session lookups are a

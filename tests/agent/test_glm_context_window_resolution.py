@@ -2,7 +2,7 @@
 check inherit the right window instead of the ``glm`` 202,752 catch-all (#97398, #98387, #89500)."""
 from types import SimpleNamespace
 
-from agent.compaction import conversation_compression as cc
+from agent.compaction import _feasibility as feas
 from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS, get_model_context_length
 from hermes_cli.config_providers import get_custom_provider_context_length
 
@@ -25,7 +25,7 @@ def test_feasibility_check_inherits_main_window_when_aux_is_the_main_model(monke
     """Main pinned at 1M via model.context_length; aux compression = same model on the same route → the
     threshold must NOT be auto-lowered to a re-resolved catalog value."""
     lowered = []
-    monkeypatch.setattr(cc, "_lower_threshold_to_aux_context", lambda *a, **k: lowered.append(k))
+    monkeypatch.setattr(feas, "_lower_threshold_to_aux_context", lambda *a, **k: lowered.append(k))
     import agent.auxiliary_client as aux
     monkeypatch.setattr(aux, "_resolve_task_provider_model", lambda task: ("auto", None, None, None, None))
     client = SimpleNamespace(base_url="https://relay.example/v1/", api_key="k")
@@ -38,5 +38,5 @@ def test_feasibility_check_inherits_main_window_when_aux_is_the_main_model(monke
         _current_main_runtime=lambda: None, status_callback=None, _emit_status=lambda m: None,
         context_compressor=SimpleNamespace(context_length=1_000_000, threshold_tokens=500_000),
     )
-    cc.check_compression_model_feasibility(agent)
+    feas.check_compression_model_feasibility(agent)
     assert lowered == []

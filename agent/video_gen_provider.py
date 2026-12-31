@@ -219,16 +219,20 @@ def _media_parameters(arg, args, spec, allowed, out):
 
 
 _GENERATED_VIDEO_KIND = f"{provider_media.GENERATED_SUBDIR}/videos"
+_MAX_VIDEO_BYTES = 200 * 1024 * 1024  # same as ``save_url_video``
 
 
 def save_b64_video(b64_data: str,*, prefix: str="video", extension: str="mp4") -> Path:
-    """Decode base64 video data into ``$HERMES_HOME/cache/generated/videos/``; return the path."""
-    return provider_media.save_b64(_GENERATED_VIDEO_KIND, b64_data, prefix=prefix, extension=extension)
+    """Decode base64 video data into ``$HERMES_HOME/cache/generated/videos/``; return the path.
+    Raises ``ValueError`` when the data is empty or decodes to more than 200 MB."""
+    return provider_media.save_b64(_GENERATED_VIDEO_KIND, b64_data, prefix=prefix, extension=extension,
+                                   max_bytes=_MAX_VIDEO_BYTES, label="Video")
 
 
 def save_bytes_video(raw: bytes,*, prefix: str="video", extension: str="mp4") -> Path:
-    """Write raw video bytes (e.g. an HTTP download body) to the cache."""
-    return provider_media.save_bytes(_GENERATED_VIDEO_KIND, raw, prefix=prefix, extension=extension)
+    """Write raw video bytes (e.g. an HTTP download body) to the cache; same limits as :func:`save_b64_video`."""
+    return provider_media.save_bytes(_GENERATED_VIDEO_KIND, raw, prefix=prefix, extension=extension,
+                                     max_bytes=_MAX_VIDEO_BYTES, label="Video")
 
 
 _URL_VIDEO_CONTENT_TYPES = {

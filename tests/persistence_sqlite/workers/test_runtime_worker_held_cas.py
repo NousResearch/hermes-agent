@@ -52,3 +52,39 @@ def test_slim_held_rows_still_refuse_a_rewritten_row(worker):
         store.archive_and_compact('owned', [dict(m) for m in live], held_for_cas=live)
     rows = get_messages_as_conversation(persistence.holder(), 'owned')
     assert [m['content'] for m in rows] == ['question', 'answer', 'next']
+
+
+@pytest.mark.parametrize('stale', [False, True])
+def test_prune_pairs_replayed_copies_and_releases_a_refused_write(worker, stale):
+    """A carried user message and its summary can both be active under one logical id."""
+    from agent.runtime_session_store import WorkerPersistenceError
+    from gateway.session_worker import persist_tracked
+    from persistence.core.errors import AuthorityRefusal, HeldRowRewritten
+
+    persistence, store = worker
+    store.append_messages_batch('owned', [
+        {'role': 'user', 'content': 'steer', 'message_uid': 'twin'},
+        {'role': 'assistant', 'content': 'working'},
+        {'role': 'user', 'content': 'summary with steer', 'message_uid': 'twin'},
+        {'role': 'assistant', 'content': 'long answer'}])
+    held = store.get_messages_as_conversation('owned', repair_alternation=True)
+    pruned = [*held[:3], dict(held[3], content='[pruned]')]
+
+    def rpc(method, **params):
+        try:
+            return persist_tracked(persistence, ('fixture', 'worker', 0, params['sequence']), **params)
+        except AuthorityRefusal as exc:
+            raise WorkerPersistenceError(exc.reason) from exc  # only the wire code reaches the worker
+
+    store.rpc = rpc
+    if stale:
+        held[0] = dict(held[0], _db_row_snapshot='stale')
+        with pytest.raises(HeldRowRewritten):
+            store.archive_and_compact('owned', pruned, held_for_cas=held)
+        assert store.journal['pending'] == []
+        assert store.failure is None
+    else:
+        store.archive_and_compact('owned', pruned, held_for_cas=held)
+    store.append_messages_batch('owned', [{'role': 'user', 'content': 'next'}])
+    assert [m['content'] for m in store.get_messages_as_conversation('owned')] == [
+        'steer', 'working', 'summary with steer', 'long answer' if stale else '[pruned]', 'next']

@@ -172,14 +172,21 @@ def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessag
     if transcript is None:
         return []
     by_id = {row.id: row for row in transcript.rows}
+    claimed = {int(m.row_id) for m in held if m.persisted and m.row_id is not None
+               and m.role in ("user", "assistant", "tool")}
+    by_uid: dict[tuple[str, str], list[_StoredRow]] = {}
+    for active in transcript.active():
+        if active.id not in claimed and active.message.message_uid:
+            by_uid.setdefault((active.message.role, active.message.message_uid), []).append(active)
     mismatches: list[int] = []
-    for message in held:
+    for message in reversed(held):
         if not message.persisted or message.role not in ("user", "assistant", "tool"):
             continue
         if message.row_id is not None:
             row = by_id.get(int(message.row_id))
         elif message.db_row_snapshot is not None and message.message_uid:
-            row = next((r for r in reversed(transcript.active()) if r.message.role == message.role and r.message.message_uid == message.message_uid), None)
+            copies = by_uid.get((message.role, message.message_uid))
+            row = copies.pop() if copies else None
         else:
             continue
         if row is None or row.visibility is not RowVisibility.ACTIVE:
@@ -190,7 +197,7 @@ def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessag
             stale = _stored_identity(row) != _held_identity(message)
         if stale:
             mismatches.append(row.id)
-    return mismatches
+    return mismatches[::-1]
 
 
 def _uncounted_merged_rows(tail: Sequence[NewMessage]) -> int:

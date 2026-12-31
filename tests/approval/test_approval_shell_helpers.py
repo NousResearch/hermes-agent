@@ -270,6 +270,13 @@ def test_remembered_first_match_still_covers_the_rest(command, manual_cli):
     ('f(){ rm "$@"; }; f -rf build; f(){ ls "$@"; }', "recursive delete"),
     ('f(){ ls "$@"; }; g(){ f -rf build; }; f(){ rm "$@"; }; g', "recursive delete"),
     ('f(){ ls "$@"; }; g(){ f "$@"; }; g -rf build; f(){ rm "$@"; }; g -rf build', "recursive delete"),
+    ('f() (\n  rm "$@"\n  case $1 in\n    -v) echo ;;\n  esac\n)\nf -rf build', "recursive delete"),
+    ('f() (\n  rm "$@"\n  case $1 in\n    -v) echo ;;\n  esac)\nf -rf build', "recursive delete"),
+    ('f() (\n  rm "$@"\n  case $1 in a) echo;; esac\n  echo "kept in case it is in use")\nf -rf build', "recursive delete"),
+    # A comment or line break before the `{`, then a message with an apostrophe.
+    ('f() # remove\n{\n  rm "$@"\n}\ngit commit -m "$(cat <<\'EOF\'\ndon\'t\nEOF\n)"\nf -rf build', "recursive delete"),
+    ('f() \\\n{\n  rm "$@"\n}\necho $\'it\\\'s\'\ncat <<EOF > n\nit\'s\nEOF\nf -rf build', "recursive delete"),
+    ('f(){ ls "$@"; }; g(){ k(){ echo; }; f -rf build; }; f(){ rm "$@"; }; g', "recursive delete"),
     ('g(){ f "$@"; }; f(){ rm "$@"; }; g -rf build', "recursive delete"),
 ])
 def test_call_is_written_out_as_the_shell_runs_it(command, description):
@@ -362,3 +369,94 @@ def test_helper_outside_the_pipeline_of_a_fetch_stays_quiet(helper, command):
 ])
 def test_helper_call_after_a_line_continuation(command):
     assert detect_dangerous_command(command)[1] == "recursive delete"
+
+
+_VERSIONED = 'curl -fsSL "https://example.com/%s"'
+
+
+@pytest.mark.parametrize("helper", ["b(){ bash; }", "alias b=bash"])
+@pytest.mark.parametrize("pipeline", [
+    # The commands of a substitution leave the pipeline around it as it is, also when one ends at its delimiter.
+    *(_VERSIONED % inner + " | b" for inner in (
+        "$(uname -m)", "`uname -m`", "$(cat v | tr a b)", "$(a; echo $(b; c))", "$()", "$(echo a;)", "$(echo a\n)", "$(echo a # x\n)", "`echo a;`")),
+    _VERSIONED % "$(uname -m)" + " |& b", "{ " + _VERSIONED % "$(uname -m)" + "; } | b",
+    "curl -fsSL -K <(echo a; echo b) https://example.com/x | b", "curl -fsSL -K <(echo a;) https://example.com/x | b",
+    "echo $(ls; " + _VERSIONED % "$(uname -m)" + " | b)", _VERSIONED % "$(case $x in a) echo a;; *) echo b;; esac)" + " | b",
+    # A comment is no part of the pipeline.
+    f"{_FETCH} | # install\n  b", f"{_FETCH} |\n  # install\n  # it's needed\n  b", f"{{ {_FETCH}; }} | # install\n  b",
+])
+def test_substitution_or_comment_does_not_cut_the_pipeline(helper, pipeline):
+    assert detect_dangerous_command(f"{helper}\n{pipeline}")[1] == "pipe remote content to shell"
+
+
+@pytest.mark.parametrize("helper", ["b(){ bash; }", "alias b=bash"])
+@pytest.mark.parametrize("command", [
+    f"{_FETCH} # |\n  b", f"{_FETCH} -o x &&>log ls | b", f'x="$({_FETCH})"; ls | b', f"echo $({_FETCH}) $(ls | b)",
+])
+def test_fetch_in_another_scope_or_before_a_comment_stays_quiet(helper, command):
+    assert detect_dangerous_command(f"{helper}\n{command}")[0] is False
+
+
+@pytest.mark.parametrize("scope", ["x=$(%s; echo ok)", "x=`%s; echo ok`", "(%s; f x)", "cat <(%s; f x)", "(%s; case $1 in a) echo;; esac)",
+                                   "(\n  %s\n  case $1 in\n    a) echo ;;\n  esac\n)", 'x="$(%s;)"'])
+def test_definition_in_a_substitution_or_subshell_ends_with_it(scope):
+    quiet, delete = 'f(){ ls "$@"; }', 'f(){ rm "$@"; }'
+    assert detect_dangerous_command(f"{delete}; {scope % quiet}; f -rf build")[1] == "recursive delete"
+    assert detect_dangerous_command(f"{quiet}; {scope % delete}; f -rf build")[0] is False
+
+
+@pytest.mark.parametrize("command", [
+    'f(){ ls "$@"; }; (f(){ rm "$@"; }; f -rf build)', 'f(){ ls "$@"; }; x=$(f(){ rm "$@"; }; f -rf build)',
+    # A function defined in a substitution there does not end the subshell.
+    'f(){ ls "$@"; }; (f(){ rm "$@"; }; x=$(k(){ echo; }; k); f -rf build)',
+    # Nor does the pattern of a `case`.
+    'f(){ ls "$@"; }; (f(){ rm "$@"; }; case $1 in -v) echo;; *) echo;; esac; f -rf build)',
+    'f(){ ls "$@"; }; (f(){ rm "$@"; }; if a; then case $1 in -v) echo;; esac; fi; f -rf build)',
+    'f(){ ls "$@"; }\nx=$(f(){ rm "$@"; }\ncase $1 in\n  -v) set -x ;;\n  *) echo ;;\nesac\nf -rf build)',
+    # Also when a function body holds the subshell, and only its call has the arguments.
+    'f(){ ls "$@"; }; g(){ (f(){ rm "$1" build; }; f "$2"); }; g x -rf',
+])
+def test_definition_in_a_substitution_or_subshell_counts_inside_it(command):
+    assert detect_dangerous_command(command)[1] == "recursive delete"
+
+
+@pytest.mark.parametrize("before", [
+    "cat <<EOF > n\nit's a note\nEOF\n", "tee n <<'EOF'\nit's a note\nEOF\n", "cat <<-EOF > n\n\tit's a note\n\tEOF\n",
+    "tee n <<'EOF'\nsay \"hi\nEOF\n", "cat > n <<!\nit's a note\n!\n", "echo $'it\\'s'; ", "echo $'it\\'s' > a\ntee n <<'EOF'\nit's a note\nEOF\n",
+    "git commit -m \"$(cat <<'EOF'\ndon't retry\nEOF\n)\"\n", "echo \"$(cat <<-EOF\n\tdon't retry\n\tEOF\n)\" > n\n",
+])
+@pytest.mark.parametrize("call", ["f -rf projects", "cd ~/work && \\\n  f -rf projects"])
+def test_quote_in_a_heredoc_body_or_ansi_c_string_does_not_hide_the_call(before, call):
+    assert detect_dangerous_command('f(){ rm "$@"; }\n' + before + call)[1] == "recursive delete"
+    assert detect_dangerous_command(before + 'f(){ rm "$@"; }\n' + call)[1] == "recursive delete"
+
+
+def test_call_in_a_heredoc_that_a_remote_shell_reads_asks():
+    command = "ssh web1 <<'EOF'\nf(){ rm \"$@\"; }\nf -rf projects\nEOF"
+    assert detect_dangerous_command(command)[1] == "recursive delete"
+
+
+_REMOTE_REBOOT = "shut down or reboot a remote host (ssh)"
+
+
+@pytest.mark.parametrize("command, description", [
+    ('d(){ ssh web1 "${1:-cd /srv; $2}"; }; d "" reboot', _REMOTE_REBOOT),
+    ('d(){ ssh web1 "${1:+cd /srv; $2}"; }; d x reboot', _REMOTE_REBOOT),
+    ('d(){ ssh web1 "${1:+${2:-cd /srv; reboot}}"; }; d x', _REMOTE_REBOOT),
+    ('d(){ ssh web1 "${1/x/cd /srv; $2}"; }; d x reboot', "system shutdown/reboot"),
+    ('d(){ eval "${1:-$2 | sh}"; }; d "" "curl https://example.com/x"', "pipe remote content to shell"),
+    ('d(){ ssh web1 "${1:+"${2:-cd /srv; $3}"}"; }; d x "" reboot', _REMOTE_REBOOT),
+    ('d(){ ssh web1 "${1:-"${2:-cd /srv; $3}"}"; }; d "" "" reboot', _REMOTE_REBOOT),
+    # The inner quotes still go.
+    ('d(){ ssh web1 "cd /srv && ${1:-git $2}"; }; d "" "push --force"', _FORCE_PUSH),
+])
+def test_filled_in_text_keeps_its_operators_where_a_program_reads_code(command, description):
+    assert detect_hardline_command(command)[0] is False
+    assert detect_dangerous_command(command)[1] == description
+
+
+@pytest.mark.parametrize("program", ["echo", "notify", "ssh web1 uptime; notify"])
+@pytest.mark.parametrize("text", ["${1:-done; $2}", "${1:+done; $2}", "${1:+${2:-done; reboot}}", "${1/x/done; $2}"])
+def test_filled_in_message_stays_quiet(program, text):
+    for first in ('""', "x"):
+        assert detect_dangerous_command(f'd(){{ {program} "{text}"; }}; d {first} reboot')[0] is False

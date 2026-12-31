@@ -15,6 +15,7 @@ import bisect
 import re
 from itertools import chain
 
+from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.fetch_exec import heredoc_scan_sources
 from approval.detection.parser_budget import ParserBudgetExceeded, _scan_shell, memo, parser_budget
 from approval.detection.patterns import (
@@ -26,6 +27,8 @@ from approval.detection.patterns import (
 
 _NAME = r"[^\s(){};&|<>'\"$`\\=#]++"
 _HELPER_HINT_RE = re.compile(r"\balias\s|\bfunction\s|\(\s*+\)\s*+[{(]")
+# The same before comments and line continuations are taken out.
+_RAW_HELPER_HINT_RE = re.compile(r"\balias\s|\bfunction\s|\([\s\\]*+\)")
 _FUNCTION_HEAD_RE = re.compile(rf"(?:function\s++({_NAME})(?:\s*+\(\s*+\))?|({_NAME})\s*+\(\s*+\))\s*+([{{(])")
 _ALIAS_RE = re.compile(r"alias(?=\s)")
 _ALIAS_VALUE_RE = re.compile(rf"({_NAME})=(.*)", re.DOTALL)
@@ -36,6 +39,11 @@ _DEFAULT_RE = re.compile(r"(:?)-(.*)", re.DOTALL)
 _DEFAULT_HINT_RE = re.compile(r"\$\{[@*\d]++:?-")
 # `/text/new` and `//text/new` with a text that is no pattern and holds no quote.
 _LITERAL_EDIT_RE = re.compile(r"""/(/?)((?![#%])(?:[^\\/*?\[$`'"]|\\[^'"])++)(?:/(.*))?""", re.DOTALL)
+# The `)` after this ends a pattern (`case $1 in -v)`, `;; *)`), not a subshell.
+_CASE_PATTERN_RE = re.compile(r"(?:(?:^|[;&|({\n]|\b(?:do|then|else)\s)\s*+case\s[^;\n]{1,100}\sin|;;&?|;&)"
+                              r"\s++(?!esac\b)[^();\n]{1,100}\Z")
+# Found by its text, also inside quotes (`-m "$(cat <<'EOF' ...)"`): the copy without it is an extra read.
+_HEREDOC_RE = re.compile(r"""((?<!<)<<(-)?+[ \t]*+(['"\\]?+)([^\s;&|<>()'"\\]++)[^\n]*+\n)(?:.*\n)*?(?(2)\t*)\4(?=\n|\Z)""")
 _SUBSTITUTION_RE = re.compile(r"\$\([^()]*\)")
 _PLAIN_WORD_RE = re.compile(r"[\w./:=@%+-]+")
 # Programs that read a quoted argument as code, at the call (`run bash -c "..."`, `run su - root -c "..."`)
@@ -47,15 +55,57 @@ _MAX_NESTED_HELPERS = 3
 _MAX_WRITTEN_CHARS = 8_192
 
 
+def _is_case_pattern_end(command: str, pos: int) -> bool:
+    return "esac" in command and bool(_CASE_PATTERN_RE.search(command, max(pos - 200, 0), pos))
+
+
 def _group_end(command: str, start: int) -> int | None:
     """Offset of the brace or parenthesis closing the group whose body begins at *start*."""
     opener, closer, depth = command[start - 1], {"{": "}", "(": ")"}[command[start - 1]], 1
     for kind, i, _, quote in _scan_shell(command, start, subst="uq", brace=True, comments=True):
-        if kind == "char" and quote is None:
+        if kind == "char" and quote is None and not (command[i] == ")" and _is_case_pattern_end(command, i)):
             depth += (command[i] == opener) - (command[i] == closer)
             if depth == 0:
                 return i
     return None
+
+
+def _scopes(command: str, places: list[int], *, subshells: bool) -> list[tuple[int, int]]:
+    """For each of the sorted *places*, the innermost ``$(...)``, backticks or ``<(...)`` around it, with
+    *subshells* also ``(...)``: where its text begins, and the offset of its closing delimiter. A command start
+    can fall on that delimiter (``$(a;)``) and is still inside."""
+    spans: list[tuple[int, int]] = []
+
+    def scan(start: int, end: int) -> None:
+        opened: list[int] = []
+        resume = 0
+        for kind, i, j, quote in _scan_shell(command, start, end, subst="uq", comments=True):
+            if i < resume:
+                continue
+            if kind == "subst":
+                inner = i + (1 if command[i] == "`" else 2)
+                # The scanner ends `$(f(){ ...; }; f)` at the `)` of `f()`.
+                close = _group_end(command, inner) if command[i] == "$" else None
+                resume = j if close is None else min(close, end) + 1
+                spans.append((inner, resume - 1))
+                scan(inner, resume - 1)
+            elif kind == "char" and quote is None and command[i] == "(":
+                opened.append(i)
+            elif kind == "char" and quote is None and command[i] == ")" and opened and not _is_case_pattern_end(command, i):
+                opener = opened.pop()
+                if subshells or command[max(opener - 1, 0)] in "<>":
+                    spans.append((opener + 1, i))
+
+    scan(0, len(command))
+    spans.sort(reverse=True)
+    around, found = [(0, len(command) + 1)], []
+    for place in places:
+        while spans and spans[-1][0] <= place:
+            around.append(spans.pop())
+        while around[-1][1] < place:
+            around.pop()
+        found.append(around[-1])
+    return found
 
 
 class _Helpers:
@@ -68,7 +118,8 @@ class _Helpers:
             if head := _FUNCTION_HEAD_RE.match(command, start):
                 end = _group_end(command, head.end())
                 if end is not None:
-                    self.bodies.append((start, end))
+                    if not self.bodies or start > self.bodies[-1][1]:  # the outermost ones, in order
+                        self.bodies.append((start, end))
                     self._add(head[1] or head[2], start, command[head.end() - 1:end + 1], True)
             elif alias := _ALIAS_RE.match(command, start):
                 pos = alias.end()
@@ -76,24 +127,32 @@ class _Helpers:
                     pos = word[1]
                     if value := _ALIAS_VALUE_RE.fullmatch(word[2]):
                         self._add(value[1], start, _strip_shell_word_syntax(value[2]), False)
-        # Only a name defined more than once makes the place of a call matter.
-        self.redefined = sorted({entry[0] for entries in self.found.values() if len(entries) > 1 for entry in entries})
+        # Only a name defined more than once makes the place of a call matter. A definition in a substitution
+        # or subshell ends with it; one in a function body counts wherever the function is called.
+        places = sorted({entry[0] for entries in self.found.values() if len(entries) > 1 for entry in entries})
+        self.until = {place: scope[1] for place, scope in zip(places, _scopes(command, places, subshells=True))
+                      if not self._in_body(place)}
+        self.redefined = sorted({*places, *self.until.values()})
 
     def _add(self, name: str, start: int, text: str, is_function: bool) -> None:
         self.found.setdefault(name, []).append((start, text, is_function))
 
+    def _in_body(self, pos: int) -> bool:
+        before = bisect.bisect_left(self.bodies, (pos,)) - 1
+        return before >= 0 and pos < self.bodies[before][1]
+
     def moment(self, pos: int) -> tuple[int, bool]:
-        """When a call at *pos* runs: the last definition before it, and whether later ones can count too
-        because the call stands in a function body."""
+        """When a call at *pos* runs: the last place before it where a definition begins or ends to count, and
+        whether later ones can count too because the call stands in a function body."""
         before = bisect.bisect_right(self.redefined, pos)
-        return (self.redefined[before - 1] if before else -1,
-                bool(self.redefined) and any(start < pos < end for start, end in self.bodies))
+        return self.redefined[before - 1] if before else -1, bool(self.redefined) and self._in_body(pos)
 
     def called(self, name: str, moment: tuple[int, bool]) -> list[tuple[int, str, bool]]:
         """The definitions of *name* that a call at *moment* may run."""
-        entries = self.found[name]
-        earlier = [entry for entry in entries if entry[0] <= moment[0]]
-        return earlier[-1:] + (entries[len(earlier):] if moment[1] or not earlier else [])
+        entries, (now, in_body) = self.found[name], moment
+        earlier = [entry for entry in entries if entry[0] <= now < self.until.get(entry[0], now + 1)]
+        later = [entry for entry in entries if entry[0] > now] if in_body or not earlier else []
+        return earlier[-1:] + later or entries
 
 
 def _arguments(call: str, pos: int) -> list[str]:
@@ -176,35 +235,38 @@ def _is_body_text(match: re.Match[str], words: list[str]) -> bool:
     return not word or not _expanded(word, words) or _is_body_text(word, words)
 
 
-def _expanded(match: re.Match[str], words: list[str]) -> str | None:
+def _expanded(match: re.Match[str], words: list[str], in_code: bool = False) -> str | None:
     """The text a parameter stands for in a call with *words*; None for a missing argument."""
     name, operand, chosen = match[1] or match[2], match[4] or "", _chosen(match, words)
     if alternate := _ALTERNATE_RE.fullmatch(operand):
         is_set = any(map(_strip_shell_word_syntax, chosen)) if alternate[1] else chosen
-        return _with_arguments(alternate[2], words, words) if is_set else ""
+        return _with_arguments(alternate[2], words, words, in_code) if is_set else ""
     if (default := _used_default(operand, chosen)) is not None:
-        return _with_arguments(default, words, words)
+        return _with_arguments(default, words, words, in_code)
     if not chosen and name.isdigit():
         return None
     if edit := _LITERAL_EDIT_RE.fullmatch(operand):
-        old, new = re.sub(r"\\(.)", r"\1", edit[2]), _with_arguments(edit[3] or "", words, words)
-        new = re.sub(r"[;&|()<>\n]", ",", new)  # text to the shell, where the rules would read an operator
+        old, new = re.sub(r"\\(.)", r"\1", edit[2]), _with_arguments(edit[3] or "", words, words, in_code)
+        if not in_code:  # text to the shell, where the rules would read an operator
+            new = re.sub(r"[;&|()<>\n]", ",", new)
         if sum(word.count(old) for word in chosen) * len(new) <= _MAX_WRITTEN_CHARS:
             chosen = [word.replace(old, new, -1 if edit[1] else 1) for word in chosen]
     return " ".join(chosen)
 
 
-def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
+def _with_arguments(body: str, words: list[str], code_words: list[str], in_code: bool = False) -> str:
     """*body* with ``$1``, ``$@`` ... replaced by *words*, or by *code_words* where a program in
     the body reads them as code. A parameter that fills its quotes (``"$@"``) becomes the words as written; one
-    inside a longer quoted text stays quoted text. A text past the size limit is dropped."""
+    inside a longer quoted text stays quoted text. With *in_code* such a program reads all of *body*. A text
+    past the size limit is dropped."""
     parts, size, resume = [], 0, 0
-    code = memo(_code_spans, body) if words != code_words else []
+    code = memo(_code_spans, body) if words != code_words or "${" in body else []
     for kind, i, j, quote in _scan_shell(body, subst="uq", comments=True):
         if i < resume:
             continue
         match = _PARAMETER_RE.match(body, i) if kind == "char" and body[i] == "$" and quote != "'" else None
-        chosen = match and _expanded(match, code_words if any(a <= i < b for a, b in code) else words)
+        is_code = match is not None and (in_code or any(a <= i < b for a, b in code))
+        chosen = match and _expanded(match, code_words if is_code else words, is_code)
         if kind == "subst":  # quotes start afresh inside `$(...)`
             inner = i + (1 if body[i] == "`" else 2)
             parts.append(body[i:inner] + _with_arguments(body[inner:j - 1], words, code_words) + body[j - 1:j])
@@ -218,7 +280,8 @@ def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
                 parts.pop()
                 resume += 1
             elif quote and not (is_text and _SUBSTITUTION_RE.fullmatch(chosen)):
-                chosen = re.sub(r'["\\`;&|()<>\n]', "", _strip_shell_word_syntax(chosen))
+                syntax = r'["\\`]' if is_code and is_text else r'["\\`;&|()<>\n]'
+                chosen = re.sub(syntax, "", _strip_shell_word_syntax(chosen))
             parts.append(chosen)
         size += len(parts[-1])
         if size > _MAX_WRITTEN_CHARS:
@@ -227,8 +290,19 @@ def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
 
 
 def _pipeline_starts(command: str, starts: list[int]) -> list[int]:
-    """For each command start, where its pipeline begins: a sink rule needs the fetch before ``| f``, also
-    when either side is a group (``{ ...; } | f``, ``... | { f; }``)."""
+    """For each command start, where its pipeline begins. The commands of a substitution are apart from those
+    around it: ``curl "$(a; b)" | f`` is one pipeline."""
+    scopes: dict[tuple[int, int], list[int]] = {}
+    for start, scope in zip(starts, _scopes(command, starts, subshells=False)):
+        scopes.setdefault(scope, []).append(start)
+    begins = {start: begin for inside in scopes.values()
+              for start, begin in zip(inside, _scope_pipeline_starts(command, inside))}
+    return [begins[start] for start in starts]
+
+
+def _scope_pipeline_starts(command: str, starts: list[int]) -> list[int]:
+    """The same for the *starts* of one scope: a sink rule needs the fetch before ``| f``, also when either
+    side is a group (``{ ...; } | f``, ``... | { f; }``)."""
     begins: list[int] = []
     openers: list[tuple[int, int]] = []  # groups whose end is not looked up yet, with their pipeline's begin
     ends: dict[int, int] = {}  # end of a group -> begin of its pipeline
@@ -238,7 +312,7 @@ def _pipeline_starts(command: str, starts: list[int]) -> list[int]:
             before -= 1
         begin, last, operator = start, starts[len(begins) - 1], command[max(before - 1, 0):before + 1]
         # The `&` of `2>&1` and `&>` starts no command of its own.
-        redirects = operator in (">&", "<&") or command.startswith("&>", before)
+        redirects = operator in (">&", "<&") or operator != "&&" and command.startswith("&>", before)
         if begins and (redirects or operator == "|&" or operator[-1:] == "|" and operator != "||"):
             for opener, group_begin in openers:
                 if (end := _group_end(command, opener + 1)) is not None:
@@ -280,27 +354,27 @@ def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None
             yield pipeline + text, as_code, at, is_read
 
 
-def _joined_lines(text: str) -> str:
-    """*text* without its line continuations, as the shell reads it: a backslash-newline in single quotes or
-    in a comment is none."""
-    if "\\\n" not in text:
+def _plain_lines(text: str) -> str:
+    """*text* without its comments and line continuations, as the shell reads it: a backslash-newline in single
+    quotes or in a comment is none."""
+    if "\\\n" not in text and "#" not in text:
         return text
     parts = []
     for kind, i, j, _ in _scan_shell(text, subst="uq", comments=True):
         if kind == "subst":
             inner = i + (1 if text[i] == "`" else 2)
-            parts.append(text[i:inner] + _joined_lines(text[inner:j - 1]) + text[j - 1:j])
-        elif kind != "esc" or text[i + 1] != "\n":
+            parts.append(text[i:inner] + _plain_lines(text[inner:j - 1]) + text[j - 1:j])
+        elif kind != "comment" and (kind != "esc" or text[i + 1] != "\n"):
             parts.append(text[i:j])
     return "".join(parts)
 
 
-def inline_shell_helpers(command: str) -> str:
-    """One line per distinct call in *command* of a function or alias it defines, with the call written out;
-    empty when there is none. Past the limits the remaining calls stay as the command spells them."""
-    command = _joined_lines(command)
+def inline_shell_helpers(command: str) -> list[str]:
+    """One text per distinct call in *command* of a function or alias it defines, with the call written out.
+    Past the limits the remaining calls stay as the command spells them."""
+    command = _plain_lines(expand_ansi_c_quotes(command))
     if not _HELPER_HINT_RE.search(command):
-        return ""
+        return []
     helpers = _Helpers(command)
     lines: dict[str, None] = {}
     seen: set[tuple[str, str, tuple[int, bool], bool]] = set()
@@ -316,7 +390,7 @@ def inline_shell_helpers(command: str) -> str:
                     continue
                 room -= 1 if line in lines else len(line)
                 if room < 0:
-                    return "\n".join(lines)
+                    return list(lines)
                 seen.add((line, as_code, at, is_read))
                 if is_read:
                     lines[line] = None
@@ -324,7 +398,7 @@ def inline_shell_helpers(command: str) -> str:
                 if not (is_read and line.endswith(as_code)):
                     written.setdefault((at, True), []).append(as_code)
         sources = written
-    return "\n".join(lines)
+    return list(lines)
 
 
 def _read(command: str, scan, unread):
@@ -337,8 +411,14 @@ def _read(command: str, scan, unread):
 
 
 def _calls_text(command: str) -> str:
-    return _read(command, lambda: "\n".join(filter(None, map(
-        inline_shell_helpers, heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=False)))), "")
+    """Every helper call of *command* written out, one per line. An apostrophe in a heredoc body hides the calls
+    after it, so the command is read without its bodies first, then with those that a shell may run."""
+    sources = heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=False)
+    bare = _HEREDOC_RE.sub(r"\1", command) if _RAW_HELPER_HINT_RE.search(command) else command
+    # The copy without bodies has a budget of its own, so that it costs the other read nothing.
+    lines = _read(command, lambda: inline_shell_helpers(bare), []) if bare not in (command, *sources) else []
+    lines += _read(command, lambda: [line for source in sources for line in inline_shell_helpers(source)], [])
+    return "\n".join(dict.fromkeys(lines))
 
 
 def _first_rule(command: str, scan) -> str | None:

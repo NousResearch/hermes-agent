@@ -65,7 +65,7 @@ On the next dispatcher tick (60s by default, or immediately if you hit **Nudge d
 
 ```python
 # worker tool calls — NOT commands you run
-kanban_show()
+kanban_show(detail="full")
 # → returns title, body, worker_context, parents, prior attempts, comments
 
 # (worker reads worker_context, uses terminal/file tools to design the schema,
@@ -86,7 +86,7 @@ kanban_complete(
 
 `kanban_show` defaults `task_id` to `$HERMES_KANBAN_TASK`, so the worker doesn't need to know its own id. `kanban_complete` writes the summary + metadata onto the current `task_runs` row, closes that run, and transitions the task to `done` — all in one atomic hop through `kanban_db`.
 
-When `SCHEMA` hits `done`, the dependency engine promotes `API` to `ready` automatically. The API worker, when it picks up, will call `kanban_show()` and see `SCHEMA`'s summary and metadata attached to the parent handoff — so it knows the schema decisions without re-reading a long design doc.
+When `SCHEMA` hits `done`, the dependency engine promotes `API` to `ready` automatically. The API worker, when it picks up, will call `kanban_show(detail="full")` and see `SCHEMA`'s summary and metadata attached to the parent handoff — so it knows the schema decisions without re-reading a long design doc.
 
 Click the completed schema task on the board and the drawer shows everything:
 
@@ -175,7 +175,7 @@ kanban_request_changes(
 #   to backend-dev in ready/todo without touching block-loop accounting
 
 # --- Engineer: second implementation attempt ---
-kanban_show()  # prior review evidence is in worker_context
+kanban_show(detail="full")  # prior review evidence is in worker_context
 # (apply feedback and re-run tests)
 kanban_request_review(
     summary="added zxcvbn validation and single-use reset tokens",
@@ -263,7 +263,7 @@ Run 1 — `crashed`, with the error `OOM kill at row 2.3M (process 99999 gone)`.
 
 In every story above, workers called `kanban_complete(summary=..., metadata=...)` at the end. That's not decoration — it's the primary handoff channel between stages of a workflow.
 
-When a worker on task B is spawned and calls `kanban_show()`, the `worker_context` it gets back includes:
+When a worker on task B is spawned and calls `kanban_show(detail="full")`, the `worker_context` it gets back includes:
 
 - B's **prior attempts** (previous runs: outcome, summary, error, metadata) so a retrying worker doesn't repeat a failed path.
 - **Parent task results** — for each parent, the most-recent completed run's summary and metadata — so downstream workers see why and how the upstream work was done.

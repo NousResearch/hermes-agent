@@ -1182,7 +1182,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                 backoff = min(backoff * 2, 30.0)
 
     async def _ws_read_loop(self, websocket, subscriptions: dict[str, Optional[str]]) -> None:
-        """Read frames until the relay closes; a close or an idle read raises ConnectionError to reconnect."""
+        """Read frames until the relay closes; a close, or an idle read whose ping probe fails, raises ConnectionError."""
         frame_iter = websocket.__aiter__()
         while True:
             read_task = asyncio.ensure_future(frame_iter.__anext__())

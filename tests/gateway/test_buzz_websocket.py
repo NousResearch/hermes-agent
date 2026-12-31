@@ -13,6 +13,7 @@ import time
 import pytest
 
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
+from tests.waiting import async_wait_until
 
 _buzz_mod = load_plugin_adapter("buzz")
 BuzzAdapter = _buzz_mod.BuzzAdapter
@@ -147,6 +148,14 @@ class _ScriptedWebSocket(_FakeWebSocket):
         return await self._anext_behavior()
 
 
+async def _cancel(task):
+    task.cancel()
+    try:
+        await asyncio.wait_for(task, 5.0)
+    except (TimeoutError, asyncio.CancelledError):
+        pass
+
+
 @pytest.mark.asyncio
 async def test_websocket_loop_reconnects_when_read_goes_silent(monkeypatch, caplog):
     """A relay close the transport never surfaces must not park the loop.
@@ -240,20 +249,14 @@ async def test_websocket_loop_keeps_quiet_connection_that_answers_pings(monkeypa
 
     task = asyncio.create_task(adapter._websocket_loop())
     try:
-        deadline = time.monotonic() + 5.0
-        while (not sockets or sockets[0].pings < 3) and time.monotonic() < deadline:
-            await asyncio.sleep(0.01)
+        await async_wait_until(
+            lambda: sockets and sockets[0].pings >= 3, timeout=5, what="three idle probes of the quiet connection"
+        )
         frames.put_nowait(json.dumps(["NOTICE", "still here"]))
-        while not handled and time.monotonic() < deadline:
-            await asyncio.sleep(0.01)
+        await async_wait_until(lambda: handled, timeout=5, what="the frame after the quiet stretch")
     finally:
-        task.cancel()
-        try:
-            await asyncio.wait_for(task, 5.0)
-        except (TimeoutError, asyncio.CancelledError):
-            pass
+        await _cancel(task)
 
-    assert sockets and sockets[0].pings >= 3, "the idle bound never probed the quiet connection"
     assert len(sockets) == 1, "a connection that answers pings was torn down for being quiet"
     assert handled == [["NOTICE", "still here"]]
 
@@ -280,20 +283,6 @@ def _probe_test_adapter(monkeypatch, frames, sockets, handled):
     return adapter
 
 
-async def _wait_until(condition, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while not condition() and time.monotonic() < deadline:
-        await asyncio.sleep(0.01)
-
-
-async def _cancel(task):
-    task.cancel()
-    try:
-        await asyncio.wait_for(task, 5.0)
-    except (TimeoutError, asyncio.CancelledError):
-        pass
-
-
 @pytest.mark.asyncio
 async def test_websocket_frame_arriving_mid_probe_is_handled_without_waiting_for_the_pong(monkeypatch):
     """The pending read races the ping probe: a frame is dispatched at once, not after the probe settles."""
@@ -302,9 +291,10 @@ async def test_websocket_frame_arriving_mid_probe_is_handled_without_waiting_for
 
     task = asyncio.create_task(adapter._websocket_loop())
     try:
-        await _wait_until(lambda: sockets and sockets[0].pings >= 1)
+        await async_wait_until(lambda: sockets and sockets[0].pings >= 1, timeout=5, what="the idle ping probe")
         frames.put_nowait(json.dumps(["NOTICE", "mid-probe"]))
-        await _wait_until(lambda: handled, timeout=1.0)
+        # Well inside the 30s probe: dispatch must not wait for the pong.
+        await async_wait_until(lambda: handled, timeout=2, what="the frame that arrived mid-probe")
     finally:
         await _cancel(task)
 
@@ -321,13 +311,78 @@ async def test_websocket_read_loop_cancelled_mid_probe_cancels_the_probe(monkeyp
 
     task = asyncio.create_task(adapter._websocket_loop())
     try:
-        await _wait_until(lambda: sockets and sockets[0].pings >= 1)
+        await async_wait_until(lambda: sockets and sockets[0].pings >= 1, timeout=5, what="the idle ping probe")
     finally:
         await _cancel(task)
     await asyncio.sleep(0)
 
     assert sockets and sockets[0].pings == 1
     assert sockets[0].pong_waiters[0].cancelled(), "cancelling the read loop leaked the in-flight ping probe"
+
+
+async def _reconnects_after_failed_probe(monkeypatch, caplog, ping):
+    """Run the loop against a silent relay whose ``ping`` is replaced; return the sockets and warnings."""
+    import logging
+
+    import websockets as _ws_mod
+
+    adapter = _make_adapter()
+    monkeypatch.setattr(_buzz_mod, "_WS_READ_IDLE_TIMEOUT", 0.02)
+    monkeypatch.setattr(_buzz_mod, "_WS_PING_PROBE_TIMEOUT", 0.05)
+    caplog.set_level(logging.WARNING)
+    sockets = []
+
+    async def silent_anext():
+        await asyncio.Event().wait()
+
+    def fake_connect(*args, **kwargs):
+        ws = _ScriptedWebSocket(silent_anext)
+        ws.ping = ping
+        sockets.append(ws)
+        return ws
+
+    monkeypatch.setattr(_ws_mod, "connect", fake_connect)
+    task = asyncio.create_task(adapter._websocket_loop())
+    try:
+        await async_wait_until(lambda: len(sockets) >= 2, timeout=5, what="a reconnect after the failed probe")
+    finally:
+        await _cancel(task)
+    return sockets, [record.message for record in caplog.records]
+
+
+@pytest.mark.asyncio
+async def test_websocket_ping_that_raises_reconnects(monkeypatch, caplog):
+    """A ping refused by a closed transport is a dead connection, not a quiet one."""
+    from websockets.exceptions import ConnectionClosedError
+
+    async def refused_ping():
+        raise ConnectionClosedError(None, None)
+
+    sockets, warnings = await _reconnects_after_failed_probe(monkeypatch, caplog, refused_ping)
+
+    assert sockets[0].exited, "the dead connection was not closed before reconnecting"
+    assert any("ping probe failed" in message for message in warnings), warnings
+
+
+@pytest.mark.asyncio
+async def test_websocket_ping_that_ignores_cancellation_still_reconnects(monkeypatch, caplog):
+    """A ping wedged below asyncio must not hold the probe's bound hostage (#112049)."""
+    release_parked_ping = asyncio.Event()
+
+    async def wedged_ping():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release_parked_ping.wait()
+            raise
+
+    try:
+        sockets, warnings = await _reconnects_after_failed_probe(monkeypatch, caplog, wedged_ping)
+    finally:
+        release_parked_ping.set()
+
+    assert sockets[0].exited, "the wedged connection was not closed before reconnecting"
+    assert any("no pong" in message for message in warnings), warnings
 
 
 @pytest.mark.asyncio

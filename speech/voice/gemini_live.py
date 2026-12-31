@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
+import http.client
 import json
 import logging
 import re
@@ -191,10 +192,12 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
         scrubbed = _scrub(exc.reason)
         logger.warning("Gemini Live API unreachable: %s", scrubbed)
         raise RuntimeError(f"Could not reach the Gemini API: {scrubbed}") from None
-    except OSError as exc:
+    except (http.client.HTTPException, OSError) as exc:
+        # OSError covers DNS/TLS/timeouts; reading the body raises HTTPException (IncompleteRead)
+        # when Google closes before ``Content-Length``. Either way the answer never arrived.
         scrubbed = _scrub(exc)
         logger.warning("Gemini Live API I/O error: %s", scrubbed)
-        raise RuntimeError(f"Gemini Live API request failed: {scrubbed}") from None
+        raise RuntimeError(f"Gemini Live API request failed: {scrubbed}") from exc
 
 
 def list_gemini_live_models(api_key: str, include_all: bool = False) -> list[dict[str, Any]]:

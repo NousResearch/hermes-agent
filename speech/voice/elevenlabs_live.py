@@ -20,6 +20,7 @@ Division of labour:
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import urllib.error
@@ -142,6 +143,10 @@ def create_elevenlabs_session(voice: dict[str, Any], history: Optional[list[Any]
             key = "voice.elevenlabs_live.api_key" if section.get("api_key") else "ELEVENLABS_API_KEY"
             raise KeyRejected("ElevenLabs Realtime", "ElevenLabs", exc.code, reason, key) from exc
         raise RuntimeError(f"ElevenLabs refused the realtime session ({exc.code}): {reason}") from exc
+    except (http.client.HTTPException, OSError) as exc:
+        # No usable HTTP answer: DNS, TLS, a timeout, or a body cut short before Content-Length.
+        logger.warning("ElevenLabs Realtime client secret mint failed: %s", exc)
+        raise RuntimeError(f"Could not reach ElevenLabs: {exc}") from exc
     token = str(payload.get("value") or "").strip()
     if not token:
         raise RuntimeError("ElevenLabs returned no realtime client secret")

@@ -1,7 +1,6 @@
 """Delivery routing for cron job outputs and agent responses, by target: explicit ("telegram:123456789"),
 platform home channel ("telegram"), origin (back to where the job was created), or local (files)."""
 
-import hashlib
 import logging
 import re
 from pathlib import Path
@@ -10,7 +9,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Any
 
 from hermes_cli.config import get_hermes_home
-from utils.path_component import safe_path_component
+from utils.path_component import path_component
 
 from .config import Platform, GatewayConfig, PlatformConfig
 from .session import SessionSource
@@ -253,8 +252,7 @@ class DeliveryRouter:
                        metadata: Optional[dict[str, Any]]) -> dict[str, Any]:
         """Save content to local files."""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        folder = safe_path_component(str(job_id or "").strip() or "misc", what="delivery job id")
-        output_path = self.output_dir / folder / f"{timestamp}.md"
+        output_path = self.output_dir / path_component(job_id or "misc") / f"{timestamp}.md"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         lines = [f"# {job_name}" if job_name else "# Delivery Output", "",
                  f"**Timestamp:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"]
@@ -265,12 +263,8 @@ class DeliveryRouter:
 
     def _save_full_output(self, content: str, job_id: str) -> Path:
         """Save full cron output to disk and return the file path."""
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        try:
-            name = safe_path_component(job_id, what="delivery job id")
-        except ValueError:  # the text is still saved, under a name of its own: two such jobs may share a second
-            name = f"unknown-{hashlib.sha256(str(job_id).encode('utf-8', 'replace')).hexdigest()[:12]}"
-        path = get_hermes_home() / "cron" / "output" / f"{name}_{timestamp}.txt"
+        suffix = f"_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        path = get_hermes_home() / "cron" / "output" / f"{path_component(job_id, suffix=suffix)}{suffix}"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         return path

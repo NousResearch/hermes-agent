@@ -25,9 +25,13 @@ from cron.jobs import (
     claim_job_for_fire,
     heartbeat_run_claim,
     get_due_jobs,
+    get_cron_output_dir,
     save_job_output,
     _hermes_now,
 )
+from cron.jobs_oneshot_diagnostics import write_missed
+from cron.scheduler_failure_copy import cron_output_dir_display
+from hermes_cli.plugin_sdk.cron import _record
 
 
 # =========================================================================
@@ -354,18 +358,34 @@ class TestJobCRUD:
         assert remove_job(job["id"]) is True
         assert get_job(job["id"]) is None
 
-    def test_a_record_whose_id_is_no_path_component_can_still_be_removed(self, hermes_home):
-        """Such an id comes from a hand-edited or restored jobs.json. Its record goes; the directory
-        its id points at is not the job's and stays."""
+    @pytest.mark.parametrize("job_id", ["../keep", "..", "a/b", "...", "a\tb"])
+    def test_a_hand_edited_job_id_keeps_its_output_inside_the_output_folder(self, hermes_home, job_id):
+        """Such an id comes from a hand-edited or restored jobs.json. Its output, diagnostics included, is
+        saved and goes with the record; a directory the id points at is not the job's and stays."""
         neighbour = hermes_home / "cron" / "keep"
         neighbour.mkdir(parents=True)
         job = create_job(prompt="Temp job", schedule="30m", name="restored")
-        save_jobs([{**job, "id": "../keep"}], removed_ids={job["id"]})
-        with pytest.raises(ValueError, match="Invalid cron job id"):
-            save_job_output("../keep", "content")
+        save_jobs([{**job, "id": job_id}], removed_ids={job["id"]})
+        output_root = get_cron_output_dir()
+        saved = save_job_output(job_id, "content")
+        assert saved.parent.parent.resolve() == output_root.resolve()
+        assert saved.read_text(encoding="utf-8") == "content"
+        write_missed({"id": job_id, "name": "restored"}, "2026-01-01T00:00:00+00:00")
+        assert any("removed before firing" in p.read_text(encoding="utf-8") for p in saved.parent.glob("*.md"))
+        # The failure notice and the plugin API name the folder that exists.
+        assert cron_output_dir_display(job_id).endswith(f"/cron/output/{saved.parent.name}/")
+        assert _record({"id": job_id})["output_dir"] == str(saved.parent)
         assert remove_job("restored") is True
-        assert get_job("../keep") is None
+        assert get_job(job_id) is None
+        assert list(output_root.iterdir()) == []
         assert neighbour.is_dir()
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("job_id", ["...", "a\tb"])
+    def test_reports_saved_earlier_under_an_unusual_id_stay_the_jobs(self, hermes_home, job_id):
+        earlier = get_cron_output_dir() / job_id
+        earlier.mkdir(parents=True)
+        assert save_job_output(job_id, "content").parent == earlier
 
 
     def test_repeat_string_forms_coerced(self, hermes_home):

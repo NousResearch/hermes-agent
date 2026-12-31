@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
-from utils.path_component import safe_path_component
+from utils.path_component import path_component
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
@@ -434,9 +434,9 @@ _IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "owner_plugin"})
 
 
 def _job_output_dir(job_id: str) -> Path:
-    """Resolve a job's output directory, rejecting any path-escape attempt (``..``, absolute
-    paths, separators): only a single safe path component is accepted."""
-    return _current_cron_store().output_dir / safe_path_component(job_id, what="cron job id for output path")
+    """A job's output directory, always a direct child of the output root: an id that would name anything
+    else (``..``, absolute paths, separators) gets a neutral folder of its own (``path_component``)."""
+    return _current_cron_store().output_dir / path_component(job_id)
 
 
 def _normalize_skill_list(skill: Optional[str] = None, skills: Optional[Any] = None) -> list[str]:
@@ -2331,19 +2331,15 @@ def remove_job(job_id: str) -> bool:
         jobs = [j for j in jobs if j["id"] != canonical_id]
         if len(jobs) == original_len:
             return False
-        # Resolve BEFORE saving: an unsafe ID has no output directory to clean up, but its record is
-        # still removed, or the entry could never be deleted.
-        try:
-            job_output_dir = _job_output_dir(canonical_id)
-        except ValueError:
-            job_output_dir = None
+        # Resolve BEFORE saving, so a failure here cannot leave a half-applied removal.
+        job_output_dir = _job_output_dir(canonical_id)
         save_jobs(jobs, removed_ids={canonical_id})
         marker = _self_removal_delivery.get()
         if marker is not None and marker.job_id == canonical_id:
             marker.removed = True
         else:  # someone else removed it: its live run must stop, not burn tokens to a discard
             cancel_job_run(canonical_id, reason="job removed while running")
-        if job_output_dir is not None and job_output_dir.exists():
+        if job_output_dir.exists():
             shutil.rmtree(job_output_dir)
         try:
             from cron.notepad import clear_notepad

@@ -227,17 +227,15 @@ def commit_staged_monitor_state(job_id: str, staged: dict, claim_by: Optional[st
 
     from cron.jobs import _ensure_cron_dir, _hermes_now, _jobs_lock, get_job, update_job
 
-    path = temp = None
+    path = _snapshot_path(job_id)
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:  # best-effort, as _write_last_output: a failed snapshot never blocks the alert
-        path = _snapshot_path(job_id)  # ValueError: the id cannot name an output folder
-        temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
         _ensure_cron_dir(path.parent)
         temp.write_text(staged["output"], encoding="utf-8")
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
         logger.warning("Monitor: failed to persist last output for %r: %s", job_id, exc)
-        if temp is not None:
-            with contextlib.suppress(OSError):
-                temp.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)
         temp = None
     published = False
     try:
@@ -249,7 +247,7 @@ def commit_staged_monitor_state(job_id: str, staged: dict, claim_by: Optional[st
             current = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
             if (claim_by is None or owner == claim_by) and current == staged["baseline"]:
                 published = True
-                if path is not None and temp is not None:
+                if temp is not None:
                     try:
                         os.replace(temp, path)
                     except OSError as exc:

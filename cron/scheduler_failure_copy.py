@@ -12,11 +12,12 @@ import re
 from typing import Any, Optional
 
 from hermes_constants import display_hermes_home
+from utils.path_component import path_component
 
 
 def cron_output_dir_display(job_id: str) -> str:
     """User-facing path of a job's saved run output (profile-aware)."""
-    return f"{display_hermes_home()}/cron/output/{job_id}/"
+    return f"{display_hermes_home()}/cron/output/{path_component(job_id)}/"
 
 
 _HTTP_STATUS_IN_TEXT = re.compile(r"(?:\bHTTP\b|\bError code\b|\bstatus(?: code)?\b)\W{0,3}(\b[45]\d\d\b)", re.IGNORECASE)

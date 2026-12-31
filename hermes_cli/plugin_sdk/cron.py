@@ -28,7 +28,7 @@ _NAMING: dict[tuple[str, str], threading.Lock] = {}
 
 
 def _record(job: Mapping[str, object]) -> JsonRecord:
-    from cron.jobs import get_cron_output_dir
+    from cron.jobs import _job_output_dir
 
     skills = job.get("skills")
     return {
@@ -43,7 +43,7 @@ def _record(job: Mapping[str, object]) -> JsonRecord:
         "last_run_at": job.get("last_run_at"),
         "last_status": job.get("last_status"),
         "timezone": job.get("timezone"),
-        "output_dir": str(get_cron_output_dir() / str(job["id"])),
+        "output_dir": str(_job_output_dir(str(job["id"]))),
         "paused_reason": job.get("paused_reason"),
     }
 

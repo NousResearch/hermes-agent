@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from typing import Any, cast
 
+from cron.jobs import _job_output_dir
 from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig
 from gateway.delivery import DeliveryRouter, DeliveryTarget
 from gateway.relay.adapter import RelayAdapter
@@ -361,19 +362,17 @@ def test_local_delivery_writes_non_ascii_on_windows_codepage(tmp_path, monkeypat
     assert "日次レポート" in written
 
 
-NOT_ONE_COMPONENT = ["../escape", "..", ".", "a/b", "a\\b", ".. .", "a\x00b", "a\nb", "a" * 300]
-
-
-@pytest.mark.parametrize("job_id", NOT_ONE_COMPONENT)
-def test_local_delivery_refuses_a_job_id_that_is_not_one_path_component(tmp_path, monkeypatch, job_id):
+@pytest.mark.parametrize("job_id", ["../escape", "..", ".", "a/b", "a\\b", "a\x00b", "a\nb", "a" * 300, " ", " a/b "])
+def test_local_delivery_stays_a_direct_child_of_the_output_folder(tmp_path, monkeypatch, job_id):
     monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path / "home")
-    router = DeliveryRouter(GatewayConfig())
-    with pytest.raises(ValueError, match="Invalid delivery job id"):
-        router._deliver_local("x", job_id=job_id, job_name=None, metadata=None)
-    assert list(tmp_path.rglob("*.md")) == []
+    DeliveryRouter(GatewayConfig())._deliver_local("THE REPORT", job_id=job_id, job_name=None, metadata=None)
+    (saved,) = tmp_path.rglob("*.md")
+    assert saved.parent.parent == tmp_path / "home" / "cron" / "output"
+    assert saved.parent.name == _job_output_dir(job_id).name  # the folder the scheduler saves the run in
+    assert "THE REPORT" in saved.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("job_id", ["", "  ", None])
+@pytest.mark.parametrize("job_id", ["", None])
 def test_local_delivery_without_a_job_id_uses_the_shared_folder(tmp_path, monkeypatch, job_id):
     monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path)
     result = DeliveryRouter(GatewayConfig())._deliver_local("x", job_id=job_id, job_name=None, metadata=None)
@@ -382,14 +381,17 @@ def test_local_delivery_without_a_job_id_uses_the_shared_folder(tmp_path, monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("splits", [True, False])
-async def test_oversized_output_of_an_unsafe_job_id_is_saved_under_a_neutral_name(tmp_path, monkeypatch, splits):
+@pytest.mark.parametrize("job_id", [
+    "../../escape", "a" * 240, pytest.param("\u4e8b" * 100, marks=pytest.mark.platforms("linux"))])
+async def test_oversized_output_of_an_unusable_job_id_is_saved_under_a_neutral_name(
+        tmp_path, monkeypatch, splits, job_id):
     """The delivery goes out either way, and the full text is saved inside the output folder."""
     monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path / "home")
     adapter = NonChunkingAdapter()
     adapter.splits_long_messages = splits
     router = DeliveryRouter(GatewayConfig(), adapters={Platform.DISCORD: adapter})
     results = await router.deliver("x" * 5000, [DeliveryTarget.parse("discord:123")],
-                                   metadata={"job_id": "../../escape"})
+                                   metadata={"job_id": job_id})
     assert results["discord:123"]["success"] is True
     (saved,) = tmp_path.rglob("*.txt")
     assert saved.parent == tmp_path / "home" / "cron" / "output" and saved.name.startswith("unknown-")

@@ -85,17 +85,21 @@ def test_run_one_job_agent_declared_failure_is_delivered_verbatim(monkeypatch, e
     assert (incident["failure_type"], incident["error"]) == ("agent", evidence)
 
 
-@pytest.mark.parametrize("job_id", ["...", "a\tb", "../escape"])
-def test_a_job_id_that_names_no_folder_loses_only_the_saved_file(monkeypatch, job_id):
-    """jobs.json is not validated on load, so such a job runs; its result is still delivered."""
+@pytest.mark.parametrize("job_id", ["...", "a\tb", "../escape", "a" * 300])
+def test_a_local_job_with_a_hand_edited_id_keeps_its_only_copy(monkeypatch, job_id):
+    """jobs.json is not validated on load, so such a job runs. Nothing is sent for ``deliver: local``: the
+    saved file is the only copy, and the manual-run excerpt has to find it."""
     from cron.jobs import get_cron_output_dir, save_job_output
+    from tools.cronjob_tools import _latest_job_output_excerpt
 
-    calls = _patch_pipeline(monkeypatch)
+    calls = _patch_pipeline(monkeypatch, output="THE REPORT")
     monkeypatch.setattr(s, "save_job_output", save_job_output)
 
-    assert s.run_one_job({"id": job_id, "name": "restored", "deliver": "telegram"}) is True
-    assert calls == [("run_job", job_id), ("enqueue", job_id), ("mark", job_id, True)]
-    assert list(get_cron_output_dir().parent.rglob("*.md")) == []
+    assert s.run_one_job({"id": job_id, "name": "restored", "deliver": "local"}) is True
+    assert calls[-1] == ("mark", job_id, True)
+    (saved,) = get_cron_output_dir().parent.rglob("*.md")
+    assert saved.parent.parent == get_cron_output_dir()
+    assert _latest_job_output_excerpt(job_id) == "THE REPORT"
 
 
 def test_run_one_job_marker_mentioned_in_report_stays_successful(monkeypatch):

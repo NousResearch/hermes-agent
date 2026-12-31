@@ -80,7 +80,7 @@ def test_mixed_version_update_imports_succeed_with_preupdate_cached_utils(monkey
 
     assert booleans.parse_bool("off", default=True) is False
     assert containment.is_within("../child", "..") is True
-    assert component.safe_path_component("job1") == "job1"
+    assert component.path_component("job1") == "job1"
     assert bot_guard.settings_from_config({"gateway": {"bot_loop_guard": {"enabled": "off"}}}).enabled is False
 
 

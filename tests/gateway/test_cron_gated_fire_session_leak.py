@@ -248,11 +248,12 @@ def test_gated_ticks_end_rows_retain_receipts_and_never_replay(owner):
     asyncio.run(probe())
 
 
-@pytest.mark.parametrize('job_id', ['...', 'a\tb'])
-def test_a_monitor_job_id_that_names_no_folder_skips_only_the_saved_files(owner, job_id):
+@pytest.mark.parametrize('job_id', ['...', 'a\tb', '../escape'])
+def test_a_monitor_job_with_a_hand_edited_id_keeps_its_snapshot(owner, job_id):
     """Such an id comes from a hand-edited or restored jobs.json. The change still reaches the agent
-    and is recorded, so the next unchanged tick is suppressed."""
-    from cron import jobs, scheduler
+    and is recorded with its snapshot, so the next unchanged tick is suppressed and a later change
+    has a text to be compared with."""
+    from cron import jobs, monitor, scheduler
     job = _jobs(owner.home)['monitor']
     jobs.save_jobs([{**job, 'id': job_id}], removed_ids={job['id']})
 
@@ -271,8 +272,9 @@ def test_a_monitor_job_id_that_names_no_folder_skips_only_the_saved_files(owner,
 
     asyncio.run(probe())
     assert owner.server.requests
-    output = owner.home / 'cron' / 'output'
-    assert [p for p in output.rglob('*') if p.is_file()] == []
+    (snapshot,) = (owner.home / 'cron').rglob('monitor_last_output.txt')
+    assert snapshot.parent.parent == owner.home / 'cron' / 'output'
+    assert monitor._read_last_output(job_id) == snapshot.read_text(encoding='utf-8') != ''
 
 
 def _ungated_submit(job, **kwargs):

@@ -30,7 +30,7 @@ from hermes_cli.web_routers._common import log as _log
 from hermes_time import get_timezone as _get_timezone
 from persistence.authority.bindings import legacy_cron_run_job
 from persistence.conversation.sessions import SessionWindow
-from utils.path_component import safe_path_component
+from utils.path_component import path_component
 from hermes_constants import (
     get_hermes_home as _get_hermes_home,
     reset_hermes_home_override as _reset_hermes_home_override,
@@ -215,7 +215,7 @@ def _cron_output_runs_dir(profile: Optional[str], job_id: str) -> Path:
             profile_home = _get_hermes_home()
     else:
         profile_home = _get_hermes_home()
-    return Path(profile_home) / "cron" / "output" / safe_path_component(job_id, what="cron job id")
+    return Path(profile_home) / "cron" / "output" / path_component(job_id)
 
 
 @contextmanager
@@ -419,14 +419,14 @@ def _list_cron_output_runs(
     from ``last_run_at`` proximity, which mislabels an older doc when the newest
     run's doc is missing.
     """
+    output_dir = _cron_output_runs_dir(profile, canonical_job_id)
     try:
-        output_dir = _cron_output_runs_dir(profile, canonical_job_id)
         files = sorted(
             (path for path in output_dir.glob("*.md") if path.is_file()),
             key=lambda path: path.name,
             reverse=True,
         )
-    except (OSError, ValueError):  # ValueError: the id cannot name an output directory
+    except OSError:
         files = []
 
     attempts = _owner_profile_executions(canonical_job_id)

@@ -1795,9 +1795,9 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
         return None
 
     def _refresh() -> None:
-        from hermes_cli.codex_models import CATALOG_BACKGROUND_TIMEOUT, CATALOG_TIMEOUT
-        CATALOG_TIMEOUT.set(CATALOG_BACKGROUND_TIMEOUT)  # nobody waits here; this copied context ends with the thread
         try:
+            from hermes_cli.codex_models import CATALOG_BACKGROUND_TIMEOUT, CATALOG_TIMEOUT
+            CATALOG_TIMEOUT.set(CATALOG_BACKGROUND_TIMEOUT)  # nobody waits here; this copied context ends with the thread
             entry = (refresh_fn or _default_refresh)()
             if entry:
                 # Re-reads under the write lock: a plain load-modify-save would let concurrent warms drop rows.

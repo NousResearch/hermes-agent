@@ -23,6 +23,7 @@ import type { PreparedCanonicalGroupSend } from './canonical-group-send'
 import { actCanonicalGroup, canonicalGroupProfileRoute, canonicalGroupRequest, disbandCanonicalGroup } from './canonical-groups'
 import type { CanonicalGroupBinding, CanonicalPendingAction, CanonicalRoom, CanonicalRoomContext, CanonicalRoomMember } from './canonical-groups'
 import { focusComposerEnd, GroupMentionInput } from './group-chat-parts'
+import { $groupMainTabsRev } from './group-panes'
 import { RoomBotAvatar } from './group-room-avatar'
 import type { MemberStatus } from './group-room-status'
 import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomReplyChip } from './group-room-ui'
@@ -250,6 +251,16 @@ function roomComposerAbove({ dictation, labels, onCancelReply, reply }: {
   </>
 }
 
+/** The room's current name on its tab, whoever renamed it. Read again on every tab open: opening a room
+ *  that is already open puts back the name its opener knew. */
+function useRoomTabTitle(paneId: string | undefined, name: string | undefined) {
+  const opens = useValue($groupMainTabsRev)
+
+  useEffect(() => {
+    if (paneId && name && typeof host.setWorkspaceTitle === 'function') {host.setWorkspaceTitle(paneId, name)}
+  }, [name, opens, paneId])
+}
+
 function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplaced, paneId }: {
   binding: CanonicalGroupBinding; visible: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
 }) {
@@ -260,6 +271,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   // The bots of this group chat open pages beside it only while a window has it open.
   useEffect(() => trackRoomView?.(binding.roomId, visible), [binding, visible])
   const [state, setState] = useState<RoomState | null>(null)
+  useRoomTabTitle(paneId, state?.room?.name)
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')

@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { $routeOverlayOpen, $workspaceIsPage, syncWorkspaceRoute } from '@/app/routes'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
-import { $workspaceOwnerLabels, setWorkspaceOwnerLabel } from '@/components/pane-shell/workspace-scope'
+import {
+  $workspaceOwnerChats,
+  $workspaceOwnerLabels,
+  setWorkspaceOwnerChats,
+  setWorkspaceOwnerLabel
+} from '@/components/pane-shell/workspace-scope'
 import { registry } from '@/contrib/registry'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -18,8 +23,10 @@ import {
   $cronSessions,
   $messagingSessions,
   $selectedStoredSessionId,
+  $sessionResumeRequest,
   $sessions,
   $unreadFinishedSessionIds,
+  requestSessionResume,
   setMessagingSessions,
   setSessions
 } from './session'
@@ -45,6 +52,8 @@ function reset() {
   $connectionsRegistry.set(null)
   $botChatScopes.set({})
   $workspaceOwnerLabels.set({})
+  $workspaceOwnerChats.set({})
+  $sessionResumeRequest.set(null)
   $sessionTiles.set([])
   $sessions.set([])
   $messagingSessions.set([])
@@ -182,6 +191,24 @@ describe('installBrowserTabTitle', () => {
     })
   })
 
+  it.each([
+    ['its route names the agent twice', { ownerRoute: { connectionId: 'mini', profile: 'mini-w', targetProfile: 'w' } }],
+    ['only its key names the agent', {}]
+  ])('keeps the name of a hidden Bot Chat opened by address when %s', (_case, owner) => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    const connectionId = 'ownerRoute' in owner ? 'mini' : 'local'
+    setWorkspaceOwnerLabel(`bot:${connectionId}::mini-w`, 'Research Assistant')
+    $botChatScopes.set({
+      b1: { ...owner, workspaceMode: 'bots', workspaceOwnerKey: `bot:${connectionId}::mini-w`, workspaceTabTitle: 'Bot Chat' }
+    })
+    $selectedStoredSessionId.set('b1')
+    requestSessionResume('b1', { connectionId, profile: 'mini-w' })
+    uninstall = installBrowserTabTitle()
+
+    expect($browserTabAgent.get()).toMatchObject({ connectionId, ownerLabel: 'Research Assistant', profile: 'mini-w' })
+    expect(document.title).toMatch(/^Research Assistant/)
+  })
+
   it('captions a messaging session that the recents list does not carry', () => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     setMessagingSessions([row({ id: 'm1', source: 'telegram', title: 'Telegram chat' })])
@@ -231,23 +258,82 @@ describe('installBrowserTabTitle', () => {
     dispose()
   })
 
+  describe.each(['main', 'second'] as const)('two copies of one chat id, shown in the %s tab', tab => {
+    const LISTS = { cron: $cronSessions, telegram: $messagingSessions }
+    let dispose = () => {}
+    afterEach(() => dispose())
+
+    const scopeOf = (profile: string) => ({
+      ownerRoute: { connectionId: 'local', profile },
+      workspaceMode: 'bots' as const,
+      workspaceOwnerKey: `bot:local::${profile}`,
+      workspaceTabTitle: 'Bot Chat'
+    })
+
+    /** `shown` is the copy on screen; Bot Mode remembers the same id as `botOf`'s own chat. */
+    const show = (source: keyof typeof LISTS, titles: Record<string, null | string>, shown: null | string, botOf: string) => {
+      document.documentElement.dataset.hermesDesktopHost = 'browser'
+      LISTS[source].set(
+        Object.entries(titles).map(([profile, title]) =>
+          row({ connection_id: 'local', id: 'same', preview: null, profile, source, title })
+        )
+      )
+      setWorkspaceOwnerLabel(`bot:local::${botOf}`, `${botOf} bot`)
+      setWorkspaceOwnerChats(`bot:local::${botOf}`, ['same'])
+      $botChatScopes.set({ same: scopeOf(botOf) })
+      const ownerRoute = shown ? { connectionId: 'local', profile: shown } : undefined
+      $selectedStoredSessionId.set(tab === 'main' ? 'same' : 'other')
+
+      if (tab === 'second') {
+        dispose = registry.register({ area: 'panes', id: 'session-tile:same', render: () => null })
+        $sessionTiles.set([{ ownerRoute, storedSessionId: 'same' }])
+        $layoutTree.set(group(['workspace', 'session-tile:same'], { active: 'session-tile:same' }))
+      } else if (ownerRoute) {
+        requestSessionResume('same', ownerRoute)
+      }
+
+      uninstall = installBrowserTabTitle()
+    }
+
+    describe.each(['telegram', 'cron'] as const)('%s', source => {
+      it.each([
+        ['default', 'writer', 'Hermes'],
+        ['writer', 'default', 'writer']
+      ])('shows %s, not the Bot Chat of %s', (shown, other, name) => {
+        show(source, { [other]: 'Other', [shown]: 'Mine' }, shown, other)
+        expect(document.title).toBe(`Mine – ${name}`)
+        expect($browserTabAgent.get()).toEqual({ connectionId: 'local', ownerLabel: undefined, profile: shown })
+
+        // Untitled: no name, and not the other's either.
+        LISTS[source].set(LISTS[source].get().map(chat => (chat.profile === shown ? { ...chat, title: null } : chat)))
+        expect(document.title).toBe(name)
+      })
+
+      it('shows the Bot Chat of the agent it is, by that name alone', () => {
+        show(source, { default: 'Other', writer: 'Bot Chat' }, 'writer', 'writer')
+        expect(document.title).toBe('writer bot')
+      })
+
+      it("shows the window's agent and no name while it is unknown which copy it is", () => {
+        show(source, { reviewer: 'Other', writer: 'Mine' }, null, 'writer')
+        expect(document.title).toBe('Hermes')
+        expect($browserTabAgent.get().profile).toBe('default')
+      })
+    })
+  })
+
   it('names the group chat in front, not the private chat behind it', () => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     setSessions([row({ id: 's1', profile: 'writer', title: 'Draft essay' })])
     $selectedStoredSessionId.set('s1')
     const pane = 'plugin-workspace:hermes-bots:group:harbor-crew'
-    const room = { area: 'panes', id: pane, render: () => null }
-    const dispose = registry.register({ ...room, title: 'Harbor crew' })
+    const dispose = registry.register({ area: 'panes', id: pane, render: () => null, title: 'Harbor crew' })
     const zone = group(['workspace', pane], { active: pane })
     $layoutTree.set(zone)
     noteActiveTreeGroup(zone.id)
     uninstall = installBrowserTabTitle()
 
     expect(document.title).toBe('Harbor crew – Hermes')
-
-    registry.register({ ...room, title: 'Harbor team' })
-    expect(document.title).toBe('Harbor team – Hermes')
-
     dispose()
   })
 

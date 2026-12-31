@@ -1,11 +1,19 @@
+import { useLayoutEffect, useRef } from 'react'
+
 import { getActiveComposer } from '@/app/chat/composer/focus'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
-import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
+import { queryAllVisible, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 
 import { isEditableTarget } from './combo'
 import { composerFocusBlockedBySurface, isActivateOnEnterTarget } from './composer-focus-keys'
 
-let heldStack: HTMLElement | null = null
+/** The terminal clients give their approval prompts the same half second (#138730). */
+export const APPROVAL_KEY_GRACE_MS = 500
+
+const stackShownAt = new WeakMap<HTMLElement, number>()
+
+/** 'spent': the press came too early, so holding it on never approves either. */
+let heldStack: HTMLElement | 'spent' | null = null
 
 export const approvalKeyHeld = (): boolean => heldStack !== null
 
@@ -34,6 +42,28 @@ function activeApprovalStack(focused: HTMLElement | null): HTMLElement | undefin
   })
 }
 
+/** Ref for a chat's stack host. Times the stack coming on screen (its first card, or its tab brought to
+ *  the front), never each card, so a held Enter still drains the cards behind the first (#107073). */
+export function useApprovalStackClock(sessionId: null | string, waiting: boolean) {
+  const ref = useRef<HTMLElement | null>(null)
+  const shown = usePaneVisible() && waiting
+
+  useLayoutEffect(() => {
+    if (shown && ref.current) {
+      stackShownAt.set(ref.current, performance.now())
+    }
+  }, [sessionId, shown])
+
+  return ref
+}
+
+/** An Enter that lands as the first card appears was meant for something else. Escape and clicks act at once. */
+function pressOwner(event: KeyboardEvent, stack: HTMLElement): HTMLElement | 'spent' {
+  const shownFor = performance.now() - (stackShownAt.get(stack) ?? -Infinity)
+
+  return event.key === 'Enter' && shownFor < APPROVAL_KEY_GRACE_MS ? 'spent' : stack
+}
+
 /** One dispatch per keydown, never one listener per card or per session. */
 /** The button a key press answers. A job card asks to run work later, unwatched: a held Enter that
  *  drained the command cards above it never approves one unseen; it takes a fresh keypress (GottZ). */
@@ -42,6 +72,10 @@ function approvalKeyTarget(
   stack: HTMLElement | null | undefined,
   runTarget: HTMLElement | null | undefined
 ): HTMLButtonElement | undefined {
+  if (heldStack === 'spent') {
+    return undefined
+  }
+
   if (event.key === 'Enter' && !event.repeat && runTarget) {
     return runTarget as HTMLButtonElement
   }
@@ -100,9 +134,9 @@ export function handleApprovalKey(event: KeyboardEvent): boolean {
       return false
     }
 
-    heldStack = stack
     event.preventDefault()
     event.stopPropagation()
+    heldStack = pressOwner(event, stack)
   }
 
   const button = approvalKeyTarget(event, stack, runTarget)

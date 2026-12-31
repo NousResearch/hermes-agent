@@ -4,8 +4,8 @@
 
 const RETRY_MS = 2_000
 
-/** Text that no plugin page holds: the chat's own field, and the terminal's hidden one. */
-const NOT_A_PAGE = '[data-slot="composer-rich-input"], .xterm'
+/** Text that no plugin page holds: the chat's own field, the browser's address, and the terminal's hidden one. */
+const NOT_A_PAGE = '[data-slot="composer-rich-input"], [data-slot="preview-browser-bar"], .xterm'
 const SEARCH = '[type=search], [role=searchbox], [data-slot="search-field"] input'
 
 /** Fields somebody typed in. A plugin draws in pages, panes, settings and dialogs outside all of them, so what
@@ -25,7 +25,7 @@ if (typeof document !== 'undefined') {
 }
 
 const textOf = (field: Element) =>
-  field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && !field.matches('[type=checkbox], [type=radio], [type=range]'))
+  field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && !field.matches('[type=checkbox], [type=color], [type=radio], [type=range]'))
     ? field.value
     : field instanceof HTMLElement && field.matches('[contenteditable]')
       ? field.textContent

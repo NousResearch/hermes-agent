@@ -93,6 +93,18 @@ it('waits for a draft wherever it is, also when another window already made the 
   expect(loads).toEqual(['board 2'])
 })
 
+it('notices that another window turned a folder without a package into one', async () => {
+  disk.plain = { 'plugin.js': copy('plain', 1)['plugin.js'] }
+  await discoverRuntimePlugins()
+  await setPluginEnabled('plain', true)
+  loads.length = 0
+  disk.plain = copy('plain', 2)
+  reconcile.mockResolvedValue([])
+  await refreshPluginPages()
+  await refreshPluginPages()
+  expect(loads).toEqual(['plain 2'])
+})
+
 it('keeps a draft begun while the new page was being read', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout'] })
   document.body.innerHTML = '<textarea></textarea>'
@@ -116,12 +128,15 @@ it('keeps a draft begun while the new page was being read', async () => {
   expect(loads).toEqual(['board 2'])
 })
 
-it('does not wait for text nobody typed, or a search left standing', async () => {
+it('does not wait for text nobody typed, a search left standing or the address in the browser', async () => {
   document.body.innerHTML =
-    '<div data-plugin-page><textarea>saved settings</textarea></div><div data-slot="search-field"><input type="text"></div>'
-  const search = document.querySelector('input')!
-  search.value = 'invoices'
-  search.dispatchEvent(new Event('input', { bubbles: true }))
+    '<div data-plugin-page><textarea>saved settings</textarea></div><div data-slot="search-field"><input type="text"></div><div data-slot="preview-browser-bar"><input type="text"></div>'
+
+  for (const field of document.querySelectorAll('input')) {
+    field.value = 'example.com'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
   disk.board = copy('board', 2)
   reconcile.mockResolvedValue([])
   await refreshPluginPages()

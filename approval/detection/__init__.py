@@ -22,6 +22,7 @@
 - ``applescript``: AppleScript / JXA (``osascript``) classification.
 - ``windows_hardline``: Windows hardline rules.
 - ``wmic``: the ``wmic shadowcopy delete`` matcher.
+- ``numeric_permissions``: octal world-writable ``chmod`` modes and recursive ``chown`` to uid 0.
 - ``sudo_stdin``: the sudo stdin guard (``sudo -S`` with no profile ``SUDO_PASSWORD``).
 - ``variation_selectors``: the hidden variation-selector matcher.
 """

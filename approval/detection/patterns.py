@@ -30,6 +30,7 @@ from approval.detection.find_exec import FIND_EXEC_RM_DESCRIPTION, find_exec_rm_
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.numeric_permissions import numeric_permission_findings
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
@@ -1879,8 +1880,11 @@ def _execution_flag_findings_both_reads(command: str):
         yield from _execution_flag_findings(_normalize_command_for_detection(text))
 
 
-def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):
+def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None, *,
+                                 numeric_permissions: list[str] | None = None):
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
+    Numeric chmod/chown matches go into *numeric_permissions* instead: they count only when nothing
+    else does, which the caller knows after its own checks.
     *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
     gateway-splice checks, which no content rule is."""
     if _command_parser_limit_exceeded(command):
@@ -1897,6 +1901,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
     capped: list[str] = []
+    numeric_found = numeric_permissions if numeric_permissions is not None else []
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
@@ -1920,6 +1925,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                 yield description
         if only is None:
             yield from _output_option_write_findings(command_variant)
+            numeric_found += numeric_permission_findings(command_lower)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:
@@ -1938,15 +1944,19 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
 
 def detect_dangerous_command(command: str) -> tuple:
     """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match."""
+    numeric_permissions: list[str] = []
     try:
         with _parser_budget.parser_budget(command):
-            description = next(_iter_dangerous_descriptions(command), None)
+            description = next(_iter_dangerous_descriptions(command, numeric_permissions=numeric_permissions), None)
     except _parser_budget.ParserBudgetExceeded:
         description = _SCAN_INCOMPLETE_DESCRIPTION
     except RecursionError:
         description = _PARSER_LIMIT_DESCRIPTION
     if description is None and hardline_scan_incomplete(command):
         description = _SCAN_INCOMPLETE_DESCRIPTION
+    # Last: only the first match counts at the gate, and these must not answer for any other check.
+    if description is None and numeric_permissions:
+        description = numeric_permissions[0]
     if description is None:
         return (False, None, None)
     return (True, description, description)

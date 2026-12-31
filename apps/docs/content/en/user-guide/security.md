@@ -261,9 +261,9 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 |---------|-------------|
 | `rm -r` / `rm --recursive` | Recursive delete |
 | `rm ... /` | Delete in root path |
-| `chmod 777/666` / `o+w` / `a+w` | World/other-writable permissions |
+| `chmod 777/666` and other octal modes of three or more digits with a write bit for others (`0777`, `1777`, `757`) / `o+w` / `a+w` | World/other-writable permissions |
 | `chmod --recursive` with unsafe perms | Recursive world/other-writable (long flag) |
-| `chown -R root` / `chown --recursive root` | Recursive chown to root |
+| `chown -R root` / `chown --recursive root`, also as uid `0` | Recursive chown to root |
 | `mkfs` | Format filesystem |
 | `dd if=` | Disk copy |
 | `> /dev/sd` | Write to block device |

@@ -68,8 +68,6 @@ def has_triggers(token: str) -> bool:
         log_connector_outcome("events.triggers", None, code=type(exc).__name__)
         raise EventsRefused("later") from exc
     status = response.status_code
-    if status == 404:
-        return False
     if status != 200:
         refusal = refusal_of(status, response.content, response.headers)
         log_connector_outcome("events.triggers", status, code=refusal.kind)

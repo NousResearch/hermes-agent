@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import InitVar, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import EllipsisType
 from typing import Optional
 
 from .errors import StoreScopeRefused
@@ -91,23 +92,34 @@ class ProfileScope:
 
     profile_dir: Optional[Path]
     name: str
-    store_key: str = field(default="", repr=False, kw_only=True)
-    canonical: InitVar[bool] = False
+    # dataclasses.replace passes constructor fields back in. Only an opaque key is an input;
+    # a local key must be derived again if the caller replaces the folder.
+    _folderless_key: str = field(default="", repr=False, kw_only=True)
+    _local_key: str = field(init=False, repr=False)
 
-    def __post_init__(self, canonical: bool) -> None:
-        if not self.name:
+    def __init__(self, profile_dir: Optional[Path], name: str, canonical: bool = False, *,
+                 store_key: str | EllipsisType = ..., _folderless_key: str = "") -> None:
+        if not name:
             raise ValueError("ProfileScope.name must be non-empty")
-        if self.profile_dir is None:
-            if not isinstance(self.store_key, str) or not self.store_key:
+        key = _folderless_key if store_key is ... else store_key
+        if profile_dir is None:
+            if not isinstance(key, str) or not key:
                 raise ValueError("a ProfileScope without a profile_dir needs a non-empty string store_key")
-            return
-        if not str(self.profile_dir):
-            raise ValueError("ProfileScope.profile_dir must be non-empty")
-        if self.store_key:
-            raise ValueError("a ProfileScope with a profile_dir takes its store_key from that folder")
-        if not canonical:
-            object.__setattr__(self, "profile_dir", _canonical_dir(self.profile_dir))
-        object.__setattr__(self, "store_key", os.path.normcase(str(self.profile_dir)))
+        else:
+            if not str(profile_dir):
+                raise ValueError("ProfileScope.profile_dir must be non-empty")
+            if key:
+                raise ValueError("a ProfileScope with a profile_dir takes its store_key from that folder")
+            if not canonical:
+                profile_dir = _canonical_dir(profile_dir)
+        object.__setattr__(self, "profile_dir", profile_dir)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "_folderless_key", key)
+        object.__setattr__(self, "_local_key", os.path.normcase(str(profile_dir)) if profile_dir is not None else "")
+
+    @property
+    def store_key(self) -> str:
+        return self._folderless_key or self._local_key
 
     @property
     def local(self) -> bool:

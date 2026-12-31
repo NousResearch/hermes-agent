@@ -128,6 +128,25 @@ def test_no_repository_verb_takes_a_scope():
     assert offenders == []
 
 
+def test_replacing_a_scope_recomputes_local_identity_and_preserves_opaque_keys(tmp_path):
+    from dataclasses import replace
+
+    local = ProfileScope(tmp_path, "first")
+    renamed = replace(local, name="second")
+    assert renamed.name == "second" and renamed == local
+    moved = replace(local, profile_dir=tmp_path / "other")
+    assert moved != local and moved == ProfileScope(tmp_path / "other", "first")
+    remote = ProfileScope(None, "first", store_key="opaque")
+    assert replace(remote, name="second") == remote
+    assert replace(remote, store_key="different") != remote
+    with pytest.raises(ValueError):
+        replace(remote, store_key="")
+    with pytest.raises(ValueError):
+        replace(remote, store_key=None)
+    with pytest.raises(ValueError):
+        replace(local, store_key="chosen-by-hand")
+
+
 def test_a_scope_without_a_folder_is_identified_by_its_store_key_alone(tmp_path):
     first = ProfileScope(profile_dir=None, name="default", store_key="agent-1")
     # CONTRACT: the key is the whole identity of a folderless scope; its label is not part of it.

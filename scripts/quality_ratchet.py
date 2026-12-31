@@ -9,7 +9,7 @@
     {"files": 1234, "findings": [{"file", "line", "rule", "severity", "remediation", ...}]}
 
 ``severity`` is ``error`` (a new one fails) or ``warning`` (advisory). ``remediation`` is
-``mechanical`` when a tool may apply ``fix`` unattended, else ``review``. Exit 2 means the scan itself
+``mechanical`` when a tool may set ``line`` to the finding's ``replacement`` unattended, else ``review``. Exit 2 means the scan itself
 failed and there is no report. ``--base`` compares from the merge-base of that revision and HEAD, so a
 branch behind main is judged on its own changes; in CI the merge commit's first parent is that base.
 
@@ -33,8 +33,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-
-from scripts.code_health.quality import diff_scan, full_scan
+sys.dont_write_bytecode = True  # read-only; the scan's worker processes run this file too
 
 
 def _summary(report: dict) -> str:
@@ -50,11 +49,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print the JSON report (default: counts per rule)")
     args = parser.parse_args(argv)
     try:
+        from scripts.code_health.quality import diff_scan, full_scan
+
         report = full_scan(REPO) if args.base is None else diff_scan(REPO, args.base)
+        print(json.dumps(report, indent=1) if args.json else _summary(report), flush=True)
     except Exception:  # health: allow BLE001 -- exit 1 means "new errors", so any crash must become exit 2
         traceback.print_exc()
         return 2
-    print(json.dumps(report, indent=1) if args.json else _summary(report))
     return int(args.base is not None and any(f["severity"] == "error" for f in report["findings"]))
 
 

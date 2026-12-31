@@ -20,7 +20,7 @@ from scripts.code_health.cli import diff_findings, enforcement
 from scripts.code_health.config import METRIC_FIX, REDUNDANT_WAIVER, RULES_BY_ID, TARGETS, TESTS, _matches, in_scope
 from scripts.code_health.measure import Measurer
 from scripts.code_health.model import MODULE_SCOPE, FileMeasure, Finding
-from scripts.code_health.report import apply_allows
+from scripts.code_health.report import apply_allows, without_waiver
 from scripts.code_health.ruff_runner import resolve_ruff
 
 DUPLICATE = "DUPLICATE_FUNCTION"
@@ -45,7 +45,7 @@ def _record(finding: Finding, fm: FileMeasure, seen: Counter[tuple[str, ...]]) -
     seen[identity] += 1
     digest = hashlib.sha256("\0".join((*identity, str(seen[identity]))).encode("utf-8", "surrogateescape"))
     rule = RULES_BY_ID.get(finding.rule)
-    return {
+    record = {
         "file": finding.path,
         "line": finding.line,
         "rule": finding.rule,
@@ -56,6 +56,10 @@ def _record(finding: Finding, fm: FileMeasure, seen: Counter[tuple[str, ...]]) -
         "fix": rule.fix if rule else METRIC_FIX.get(finding.rule, _DUPLICATE_FIX),
         "fingerprint": digest.hexdigest()[:16],
     }
+    if comment:  # the whole new text of `line`: the one fix a tool may apply unattended
+        code, _, tail = fm.source_line(finding.line).rpartition(comment)
+        record["replacement"] = f"{code}{without_waiver(comment)}{tail}"
+    return record
 
 
 def _standing(fm: FileMeasure) -> list[Finding]:
@@ -127,6 +131,12 @@ def full_scan(repo: Path) -> dict:
     return {"files": files, "findings": sorted(findings, key=lambda f: (f["file"], f["line"], f["rule"]))}
 
 
+def _python_side(change: gitio.Change) -> gitio.Change:
+    """``change`` without a side that is not Python: a module renamed to TypeScript is just gone."""
+    old, new = (path if path and in_scope(path) == "py" else None for path in (change.old, change.new))
+    return gitio.Change(change.status if old and new else "A" if new else "D", old, new)
+
+
 def diff_scan(repo: Path, base: str) -> dict:
     """What the working tree adds over ``base``. ``files`` is the Python in scope, not the changed part.
 
@@ -134,8 +144,8 @@ def diff_scan(repo: Path, base: str) -> dict:
     added here. No merge-base (a shallow clone) compares with ``base`` itself.
     """
     tip = gitio.resolve_rev(repo, base)
-    fork = gitio.git(repo, "merge-base", tip, "HEAD", check=False).strip() or tip
-    changes = [c for c in gitio.changed_files(repo, fork, None) if any(p and in_scope(p) == "py" for p in (c.old, c.new))]
+    fork = gitio.merge_base(repo, tip, "HEAD") or tip
+    changes = [_python_side(c) for c in gitio.changed_files(repo, fork, None)]
     findings, measures = diff_findings(repo, fork, None, changes)
     if enforcement(repo, tip) != "blocking":  # the maintainers' switch, never read from the tree under test
         for finding in findings:

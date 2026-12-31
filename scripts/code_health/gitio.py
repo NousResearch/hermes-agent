@@ -58,6 +58,24 @@ def default_base(repo: Path, tip: str = "HEAD") -> str:
     raise RuntimeError("no merge-base with origin/main or main; pass --base")
 
 
+def merge_base(repo: Path, one: str, other: str) -> str | None:
+    """Their merge-base, or None when they share no history (git's exit 1; anything else is a failure)."""
+    proc = subprocess.run(
+        ["git", "merge-base", one, other],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+        check=False,
+    )
+    if proc.returncode not in (0, 1):
+        raise RuntimeError(f"git merge-base {one} {other} failed: {proc.stderr.strip()}")
+    return proc.stdout.strip() or None
+
+
 @dataclass(frozen=True)
 class Change:
     status: str  # A, M, D, R

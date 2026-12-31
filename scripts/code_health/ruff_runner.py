@@ -92,7 +92,11 @@ def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFil
         )
         if proc.returncode != 0:
             raise RuntimeError(f"ruff failed: {proc.stderr.strip()[:2000]}")
-        for diag in json.loads(proc.stdout or "[]"):
+        try:
+            diagnostics = json.loads(proc.stdout)  # `[]` when clean: no output is a failure, not a pass
+        except ValueError as exc:
+            raise RuntimeError(f"ruff printed no JSON report: {proc.stdout[:200]!r}") from exc
+        for diag in diagnostics:
             _record(results, root, diag)
     return results
 

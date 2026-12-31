@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import pytest
 
 from scripts.code_health import gitio
 from scripts.code_health.py_rules import CHECKERS, Ctx
+from scripts.code_health.ruff_runner import pinned_version
 from tests.scripts.test_code_health import _LEGACY, _SWALLOW, _commit, _git
 
 REPO = Path(__file__).resolve().parents[2]
@@ -70,7 +72,53 @@ def test_full_scan_reports_debt_and_passes_while_a_diff_reports_only_what_it_add
     (repo / "pkg/a.py").write_text(_LEGACY + "\n\n" + _SWALLOW_2, encoding="utf-8")
     code, added = _report(repo, "--base", base)
     assert code == 1 and {(f["scope"], f["rule"]) for f in added} == {("fresh", "BLE001"), ("fresh", "S110")}
-    assert _git(repo, "status", "--porcelain") == "M pkg/a.py"  # the scan left nothing behind
+    # The scan left nothing behind, ignored files included.
+    assert _git(repo, "status", "--porcelain", "--ignored") == "M pkg/a.py"
+
+
+_BRANCHES = "def f(a, b, g):\n    if a:\n        {}\n    if b:\n        {}\n"
+
+
+@pytest.mark.parametrize("rule, bad, good", [
+    ("PGH003", "g()  # type: ignore", "g()"),
+    ("HX025", "return\n        g()", "g()"),
+    ("BLE001", "try:\n            g()\n        except Exception:\n            return",
+     "try:\n            g()\n        except Exception:\n            raise"),
+])
+@pytest.mark.parametrize("elsewhere", ["", "def also():\n    return 1\n\n\n"])
+def test_moving_a_violation_to_an_identical_line_is_new(repo, rule, bad, good, elsewhere):
+    base = _commit(repo, {"pkg/b.py": _BRANCHES.format(bad, good)})
+    (repo / "pkg/b.py").write_text(elsewhere + _BRANCHES.format(good, bad), encoding="utf-8")
+    code, added = _report(repo, "--base", base)
+    assert code == 1 and [f["rule"] for f in added] == [rule]
+
+
+def test_old_debt_stays_old_when_its_block_is_wrapped_unwrapped_or_edited(repo):
+    clean = "    try:\n        g()\n    except Exception:\n        raise\n"  # the twin that makes the line ambiguous
+    debt = "    if a:\n        try:\n            g()\n        except Exception:\n            return\n"
+    base = _commit(repo, {"pkg/b.py": "def f(a, g):\n" + clean + debt})
+    wrapped = "    with a:\n" + "".join("    " + line for line in debt.splitlines(keepends=True))
+    unwrapped = "".join(line[4:] for line in debt.splitlines(keepends=True)[1:])
+    for body in (wrapped, unwrapped, debt.replace("if a:", "if a is None:")):
+        (repo / "pkg/b.py").write_text("def f(a, g):\n" + clean + body, encoding="utf-8")
+        assert _report(repo, "--base", base) == (0, []), body
+
+
+def test_a_moved_function_keeps_its_blanket_ignore_but_not_a_new_one(repo):
+    held = "def held(g):\n    g()  # type: ignore\n    g()\n"
+    other = "def other():\n" + "".join(f"    x{i} = {i}\n" for i in range(9))
+    base = _commit(repo, {"pkg/b.py": held + "\n\n" + other, "pkg/c.py": "C = 1\n"})
+    for b, c in ((other + "\n\n" + held, "C = 1\n"), (other, "C = 1\n\n\n" + held)):
+        (repo / "pkg/b.py").write_text(b, encoding="utf-8")
+        (repo / "pkg/c.py").write_text(c, encoding="utf-8")
+        assert _report(repo, "--base", base) == (0, [])
+    (repo / "pkg/c.py").write_text("C = 1\n\n\n" + held + "    g()  # type: ignore\n", encoding="utf-8")
+    assert [f["rule"] for f in _report(repo, "--base", base)[1]] == ["PGH003"]
+
+
+def test_a_module_renamed_to_typescript_needs_no_typescript_toolchain(repo):
+    _git(repo, "mv", "pkg/a.py", "pkg/a.ts")
+    assert _report(repo, "--base", "HEAD") == (0, [])
 
 
 def test_an_identity_ignores_lines_above_it_and_tells_repeats_apart(repo):
@@ -99,6 +147,27 @@ def test_a_scan_that_could_not_run_exits_2_with_no_report(repo, args, sabotage):
     proc = _run(repo, "--json", *args)
     assert (proc.returncode, proc.stdout) == (2, ""), proc.stderr
     assert proc.stderr
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("tool, script", [
+    ("git", 'case "$1" in merge-base) exit 128;; esac\nexec {real} "$@"\n'),
+    ("ruff", 'case "$1" in --version) echo "ruff {pin}";; esac\n'),  # exits 0 and reports nothing
+])
+def test_a_tool_that_fails_quietly_is_not_a_clean_scan(repo, tmp_path, monkeypatch, tool, script):
+    (tmp_path / "bin").mkdir()
+    stub = tmp_path / "bin" / tool
+    stub.write_text("#!/bin/sh\n" + script.format(real=shutil.which("git"), pin=pinned_version(REPO)), encoding="utf-8")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(stub.parent), prepend=os.pathsep)
+    (repo / "pkg/b.py").write_text("B = 1\n", encoding="utf-8")
+    proc = _run(repo, "--json", "--base", "HEAD")
+    assert (proc.returncode, proc.stdout) == (2, ""), proc.stderr
+
+
+def test_a_broken_engine_exits_2(repo):
+    (repo / "scripts/code_health/quality.py").unlink()
+    assert _run(repo, "--json").returncode == 2
 
 
 def test_a_branch_behind_its_base_is_judged_on_its_own_changes(repo):
@@ -143,7 +212,7 @@ def test_an_unparseable_file_is_a_new_error(repo):
     ("pkg/b.py", "try:\n    print(1)\nexcept OSError:\n    raise ValueError('x')\n", "B904", False),
     ("pkg/b.py", "def f():\n    return 1\n    print(2)\n", "HX025", True),
     ("tests/test_b.py", "import pytest\n\n\ndef test_b():\n    with pytest.raises(Exception):\n        f()\n", "B017", True),
-    ("tests/test_b.py", "def test_b():\n    assert False\n", "PT015", True),
+    ("tests/test_b.py", "def test_b():\n    assert False\n", "PT015", False),
 ])
 def test_a_planted_case_fails_the_diff_only_when_its_rule_blocks(repo, path, source, rule, blocks):
     (repo / path).parent.mkdir(exist_ok=True)
@@ -166,10 +235,20 @@ def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
         "pkg/out_of_scope.py": f"import os  {waive.format('PLC0415')}\n\nos.getcwd()\n",
         "pkg/base_dependent.py": f"X = 1  {waive.format('HX002')}\n",
         "pkg/several.py": f"X = 1  {waive.format('BLE001, S110')}\n",
+        **{f"pkg/directive_{i}.py": f"X = 1  # health: allow BLE001 -- {why}\n"
+           for i, why in enumerate(("noqa", "type: ignore", "see # noqa", "pragma: no cover"))},
     })
     _, standing = _report(repo)
     assert [(f["file"], f["rule"]) for f in standing if f["remediation"] == "mechanical"] == [("pkg/stale.py", "HX026")]
     assert not [f for f in standing if f["file"] == "pkg/a.py"]
+
+    # Applying the replacement removes that finding, adds none, and leaves the program as it was.
+    [fix] = [f for f in standing if f["remediation"] == "mechanical"]
+    lines = stale.splitlines()
+    lines[fix["line"] - 1] = fix["replacement"]
+    assert lines == ["def f():", "    return 1  # why"]
+    (repo / "pkg/stale.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert _report(repo)[1] == [f for f in standing if f != fix]
 
     # Swapping one stale waiver for another, comment-only lines included, is a new finding.
     lone = "X = 1\n{}\nY = 2\n"
@@ -191,6 +270,7 @@ def test_copies_are_reported_from_product_code_only(repo):
     ("match x:\n    case 1:\n        raise E\n        x()\n", 4),
     ("if x:\n    raise E\nx()\n", None),
     ("def f():\n    raise E\n    yield\n", None),  # the empty-generator idiom
+    ("def f():\n    return 1\n    x()\n    def g():\n        yield\n", 3),  # g's yield, not f's
     ("f = lambda: 1 if x else 2\n", None),
 ])
 def test_unreachable_statement(body, line):

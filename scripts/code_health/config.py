@@ -69,6 +69,8 @@ class Rule:
 WARN_UNTIL_REPLAYED = False
 
 REDUNDANT_WAIVER = "HX026"
+# Findings about a comment: unchanged code does not mean the finding was there before.
+COMMENT_RULES = frozenset({"PGH003", "PGH004", REDUNDANT_WAIVER})
 
 RULES: tuple[Rule, ...] = (
     # Swallowed exceptions: the top statically-catchable bug cause in the fix sample.
@@ -202,7 +204,7 @@ RULES: tuple[Rule, ...] = (
          " block, a typo included, satisfies this", "ruff", include=TESTS, exclude=()),
     Rule("PT015", "assertion that always fails", "`pytest.fail(...)`, or `pytest.raises(...)` around the"
          " call that should raise: `assert False` inside a `try` is caught by a broad except", "ruff",
-         include=TESTS, exclude=()),
+         include=TESTS, exclude=(), blocking=WARN_UNTIL_REPLAYED),
     Rule("HX014", "private API-error predicate", "use `classify_api_error` (`agent.auxiliary_error_policy`"
          " on the aux path); add the phrasing to its pattern tables", "ast",
          include=("agent/auxiliary*.py", "agent/context_compressor*.py", "agent/turn_*.py",

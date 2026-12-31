@@ -23,7 +23,7 @@ from scripts.code_health.config import (
 )
 from scripts.code_health.gitio import read_file
 from scripts.code_health.model import FileMeasure, Unit
-from scripts.code_health.report import waived_rules
+from scripts.code_health.report import waived_rules, without_waiver
 from scripts.code_health.ruff_runner import run_ruff
 from scripts.code_health.ts_measure import measure_ts
 
@@ -121,13 +121,14 @@ def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
     Narrow on purpose, because a tool may fix these unattended. Editing the comment cannot change
     the program, and with no hit in the file no finding loses its waiver. Left alone: a rule that hits
     elsewhere in the file (the comment may only be misplaced), a rule out of scope here, a comment naming
-    several rules, a size metric, and HX002, whose verdict depends on the base revision's names.
+    several rules, a reason that reads as a directive once it stands alone (``noqa``), a size metric, and
+    HX002, whose verdict depends on the base revision's names.
     """
     hit_rules = {hit.rule for hit in fm.hits}
     named = ((line, waived_rules(comment)[0]) for line, comment in fm.comments.items())
     return [(line, rules[0]) for line, rules in named
             if len(rules) == 1 and rules[0] in RULES_BY_ID and rules[0] not in hit_rules and rules[0] != "HX002"
-            and applies(RULES_BY_ID[rules[0]], fm.path)]
+            and applies(RULES_BY_ID[rules[0]], fm.path) and without_waiver(fm.comments[line]) is not None]
 
 
 class Measurer:

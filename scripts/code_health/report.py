@@ -19,6 +19,19 @@ def waived_rules(comment: str) -> tuple[list[str], str]:
     return (re.split(r"[,\s]+", match.group(1).strip()), match.group(2).strip()) if match else ([], "")
 
 
+# What may not be left behind when a directive is dropped: another directive.
+_DIRECTIVE = re.compile(r"#|noqa|coding[:=]|^[\w-]+:", re.IGNORECASE)
+
+
+def without_waiver(comment: str) -> str | None:
+    """``comment`` with its waiver's reason as plain prose, or None when that would not be plain prose."""
+    match = _ALLOW.search(comment)
+    if match is None or _DIRECTIVE.search(match.group(2)):
+        return None
+    before = comment[: match.start()]
+    return before + match.group(2) if before.rstrip().endswith("#") else None
+
+
 def _allow_lines(finding: Finding, fm: FileMeasure) -> list[int]:
     """Where an allow for this finding may sit: its own line, or a comment-only line right
     above it. A trailing allow on the previous statement waives only that statement."""

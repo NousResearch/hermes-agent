@@ -1584,13 +1584,13 @@ def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
         _, response_item_id = agent._split_responses_tool_id(raw_id)
     response_item_id = agent._derive_responses_function_call_id(call_id,
         response_item_id if isinstance(response_item_id, str) else None)
-    # Arguments are deliberately NOT redacted: this dict is replayed to the model every
-    # turn, so a ``***`` mask would break credential-dependent commands (#43083).
     tc_dict = {"id": call_id, "call_id": call_id, "response_item_id": response_item_id,
         "type": tool_call.type,
         "function": {"name": tool_call.function.name, "arguments": tool_call.function.arguments}}
     if type(output_index := getattr(tool_call, "_codex_output_index", None)) is int:
         tc_dict["_codex_output_index"] = output_index
+    if isinstance(namespace_identity := getattr(tool_call, "_responses_namespace", None), dict):
+        tc_dict["_responses_namespace"] = dict(namespace_identity)
     # Tool-call arguments are intentionally NOT redacted here. This dict enters the in-memory conversation
     # history that is replayed to the model on every subsequent turn AND persisted to state.db, which is
     # itself replayed verbatim on session resume (get_messages_as_conversation). Masking a credential to

@@ -20,6 +20,10 @@ from agent.reasoning_effort import (
     codex_supported_efforts,
 )
 from agent.message_metadata import data_use_requirement
+from agent.responses_namespaces import (
+    NamespaceBindings, bind_namespace_tools, namespace_overrides, pin_namespace_request,
+    require_namespace_response, validate_namespace_request,
+)
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
 from agent.codex_headers import is_official_codex_base_url
@@ -832,6 +836,7 @@ class ResponsesApiTransport(ProviderTransport):
     _last_issuer_model: Optional[str] = None
     # ``{wire_alias: original}`` of the most recent build_kwargs. None = no request built (legacy map).
     _last_wire_aliases: Optional[dict[str, str]] = None
+    _last_namespace_bindings: NamespaceBindings | None = None
     # Wire models that 400'd on ``reasoning.context`` this session (the transport is cached per agent).
     _all_turns_rejected: frozenset = frozenset()
     _last_sent_all_turns: bool = False
@@ -959,7 +964,8 @@ class ResponsesApiTransport(ProviderTransport):
 
         # Lazy: provider plugins import this transport during model_metadata init.
         from agent.model_metadata import strip_codex_context_variant_suffix as _strip_ctx_variant
-        request_overrides = params.get("request_overrides") or {}
+        self._last_namespace_bindings = None
+        request_overrides, namespace_enabled = namespace_overrides(params.get("request_overrides") or {})
         # An override may rewrite the wire model; provenance must be stamped with what actually goes out.
         wire_model = _strip_ctx_variant(request_overrides.get("model", model))
 
@@ -969,6 +975,7 @@ class ResponsesApiTransport(ProviderTransport):
             self.convert_tools(tools), params, is_xai_responses, is_codex_backend,
         )
         response_tools = _attach_persistent_clock_tool(response_tools, self._last_wire_aliases, persistent_mode)
+        response_tools, namespace_bindings = bind_namespace_tools(response_tools, namespace_enabled)
 
         # GPT-6.3 Astra's client video_read tool exists only on the OpenAI API (the Codex backend 400s it).
         from agent.transports.video_read import WIRE_TOOL, model_reads_video
@@ -1112,16 +1119,22 @@ class ResponsesApiTransport(ProviderTransport):
             kwargs["extra_body"] = extra_body
 
         _bound_prompt_cache_key_field(kwargs.get("extra_body"))
+        pin_namespace_request(kwargs, namespace_bindings)
+        self._last_namespace_bindings = namespace_bindings
         return kwargs
 
     def normalize_response(self, response: Any, **kwargs) -> NormalizedResponse:
         """Normalize Codex Responses API response to NormalizedResponse."""
         from agent.codex_responses_adapter import _normalize_codex_response
 
-        msg, finish_reason = _normalize_codex_response(
-            response, issuer_kind=kwargs.get("issuer_kind") or self._last_issuer_kind,
-            issuer_model=kwargs.get("issuer_model") or self._last_issuer_model,
-        )
+        require_namespace_response(response, self._last_namespace_bindings)
+        normalize_kwargs: dict[str, Any] = {
+            "issuer_kind": kwargs.get("issuer_kind") or self._last_issuer_kind,
+            "issuer_model": kwargs.get("issuer_model") or self._last_issuer_model,
+        }
+        if self._last_namespace_bindings is not None:
+            normalize_kwargs["namespace_bindings"] = self._last_namespace_bindings
+        msg, finish_reason = _normalize_codex_response(response, **normalize_kwargs)
 
         tool_calls = None
         if msg and msg.tool_calls:
@@ -1129,7 +1142,7 @@ class ResponsesApiTransport(ProviderTransport):
             alias_map = self._last_wire_aliases
             for tc in msg.tool_calls:
                 provider_data = {
-                    key: value for key in ("call_id", "response_item_id", "_codex_output_index")
+                    key: value for key in ("call_id", "response_item_id", "_codex_output_index", "_responses_namespace")
                     if (value := getattr(tc, key, None)) is not None
                 }
                 has_fn = hasattr(tc, "function")
@@ -1175,6 +1188,10 @@ class ResponsesApiTransport(ProviderTransport):
             "content_filter", "reasoning_deadline_exceeded",
         }
 
+    def validate_namespace_request(self, kwargs: dict) -> NamespaceBindings | None:
+        """Recheck the qualified catalog and history at the provider dispatch boundary."""
+        return validate_namespace_request(kwargs, self._last_namespace_bindings)
+
     def preflight_kwargs(
         self, api_kwargs: Any, *, allow_stream: bool = False, drop_replay_item_ids: bool = False,
         sanitize_harmony_tokens: bool = False,
@@ -1186,10 +1203,16 @@ class ResponsesApiTransport(ProviderTransport):
         """
         from agent.codex_responses_adapter import _preflight_codex_api_kwargs
 
+        bindings = self._last_namespace_bindings
+        if isinstance(api_kwargs, dict):
+            self.validate_namespace_request(api_kwargs)
         normalized = _preflight_codex_api_kwargs(
             api_kwargs, allow_stream=allow_stream, drop_replay_item_ids=drop_replay_item_ids,
             sanitize_harmony_tokens=sanitize_harmony_tokens,
         )
+        if bindings is not None:
+            bindings.record_normalized(normalized)
+            bindings.validate_request(normalized)
         _bound_prompt_cache_key_field(normalized)
         _bound_prompt_cache_key_field(normalized.get("extra_body"))
         return normalized

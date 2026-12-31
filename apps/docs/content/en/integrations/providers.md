@@ -1462,6 +1462,31 @@ extra_body:
 
 The configured `extra_body` follows the provider everywhere: it is merged at agent construction, **survives every gateway turn** (including turns where `/fast` layers `service_tier`/`speed` overrides on top — those merge over your `extra_body` rather than replacing it), and is **re-derived on `/model` switches** — switching to a named custom provider applies its `extra_body`, and switching away clears it so it never leaks to another provider.
 
+**Experimental Responses namespaces.** For an endpoint that supports the Responses
+`namespace` tool type, opt in on that provider only:
+
+```yaml
+providers:
+  my-responses:
+    api: https://example.com/v1
+    transport: codex_responses
+    default_model: my-model
+    extra_body:
+      hermes_namespaced_tools: true
+```
+
+Hermes consumes this local flag rather than sending it. The already offered MCP
+functions with unambiguous registry names become eager members of their respective
+namespaces (for example, `mcp__crm` with member `lookup`). Calls are decoded to the
+exact original registry names; unknown members and changed namespace receipts are
+rejected. No new tools are granted, and flat tool behavior is unchanged by default.
+The original qualified wire identity is retained in tool history. Start a new
+chat before toggling this opt-in or removing a tool referenced by a qualified
+call; replaying that history with a different wire identity is rejected.
+This uses the SDK's namespace types and needs an endpoint that implements them.
+Deferred loading and native client tool-search receipts are not enabled; Hermes'
+existing flat search/describe/call bridge remains in use.
+
 The `hermes model` → Custom Endpoint wizard now prompts for the API mode explicitly and persists your answer to `config.yaml` (as `transport` on the provider entry). URL-based auto-detection (e.g. `/anthropic` paths → `anthropic_messages`) still happens as a fallback when the field is left blank.
 
 **Native vision for custom-provider models.** If your custom endpoint serves a vision-capable model that isn't in models.dev, set `model.supports_vision: true` so Hermes routes attached images natively (as `image_url` parts) instead of pre-processing them through `vision_analyze`. Single knob — no need to also set `agent.image_input_mode: native`.

@@ -1118,6 +1118,29 @@ class _CodexResponseAssembler:
     def _safe(self, cb: Callable | None, label: str, *args: Any) -> None:
         _call_guarded(cb, f"Codex stream {label} raised", args=args)
 
+    def _verify_namespace_position(self, item: Any, item_id: str, output_index: int | None) -> None:
+        """Qualified call identities cannot change at an already observed output position."""
+        if _event_field(item, "type") != "function_call":
+            return
+        from agent.responses_namespaces import verify_stream_namespace_identity
+
+        for key, pending in self.pending_function_calls.items():
+            if (item_id and key == item_id) or (output_index is not None and pending["output_index"] == output_index):
+                verify_stream_namespace_identity(pending["item"], item)
+        for previous, index in zip(self.output_items, self.output_indexes):
+            if _event_field(previous, "type") != "function_call":
+                continue
+            if (item_id and str(_event_field(previous, "id", "")) == item_id) or (
+                output_index is not None and index == output_index
+            ):
+                verify_stream_namespace_identity(previous, item)
+
+    def _verify_terminal_namespace_positions(self, response: Any) -> None:
+        output = _event_field(response, "output")
+        if isinstance(output, list):
+            for index, item in enumerate(output):
+                self._verify_namespace_position(item, str(_event_field(item, "id", "")), index)
+
     def _on_item_added(self, event: Any, event_type: str) -> None:
         item = _event_field(event, "item")
         item_type = _event_field(item, "type", "")
@@ -1133,6 +1156,7 @@ class _CodexResponseAssembler:
         # Record first-observed ordering for EVERY announced item; .done must reuse it or a mixed
         # announced/pending stream without output_index values reorders the calls.
         item_id = str(_event_field(item, "id", ""))
+        self._verify_namespace_position(item, item_id, _event_field(event, "output_index"))
         if item_id and item_type == "message":
             self.message_phases[item_id] = self.active_message_phase
         if item_id and item_id not in self.announced_output_order:
@@ -1236,13 +1260,15 @@ class _CodexResponseAssembler:
         done_item = _event_field(event, "item")
         if done_item is None:
             return
+        # Reuse the announced position when known (fresh tail sequence for unannounced items); the .done
+        # event's own output_index wins over the announced one.
+        done_id = str(_event_field(done_item, "id", ""))
+        self._verify_namespace_position(done_item, done_id, _event_field(event, "output_index"))
         self.output_items.append(done_item)
         if _event_field(done_item, "type", "") == "message" and _message_phase(done_item) not in ("commentary", "analysis"):
             self.answer_open = False
             self.unsettled_text.clear()
-        # Reuse the announced position when known (fresh tail sequence for unannounced items); the .done
-        # event's own output_index wins over the announced one.
-        done_id = str(_event_field(done_item, "id", ""))
+        from agent.responses_namespaces import verify_stream_namespace_identity
         announced_sequence, announced_index = self.announced_output_order.get(done_id, (None, None))
         pending_keys = []
         if "function_call" in str(_event_field(done_item, "type", "")):
@@ -1284,6 +1310,7 @@ class _CodexResponseAssembler:
             else:
                 done_item.arguments = streamed
         for pending_key in pending_keys:
+            verify_stream_namespace_identity(self.pending_function_calls[pending_key]["item"], done_item)
             self.pending_function_calls.pop(pending_key, None)
         if _message_phase(done_item) == "commentary" and self.on_commentary_message is not None:
             # Cleaned like the stored copy, or the interim display sees two texts and shows both.
@@ -1298,6 +1325,11 @@ class _CodexResponseAssembler:
         self.saw_terminal = True
         resp_obj = _event_field(event, "response")
         if resp_obj is not None:
+            from agent.responses_namespaces import verify_terminal_namespace_identity
+            self._verify_terminal_namespace_positions(resp_obj)
+            verify_terminal_namespace_identity(
+                resp_obj, [*self.output_items, *(pending["item"] for pending in self.pending_function_calls.values())],
+            )
             self.terminal_usage, self.terminal_response_id = _event_field(resp_obj, "usage"), _event_field(resp_obj, "id")
             self.terminal_service_tier = _event_field(resp_obj, "service_tier")
             rstatus = _event_field(resp_obj, "status")
@@ -1338,7 +1370,8 @@ class _CodexResponseAssembler:
             item = pending["item"]
             indexed.append((pending.get("output_index"), pending["sequence"], SimpleNamespace(
                 type="function_call", id=_event_field(item, "id", None), call_id=_event_field(item, "call_id", None),
-                name=_event_field(item, "name", None), status="completed",
+                name=_event_field(item, "name", None), namespace=_event_field(item, "namespace", None),
+                caller=_event_field(item, "caller", None), status="completed",
                 # Empty/whitespace arguments become "{}" so zero-delta calls stay executable; malformed
                 # non-empty JSON passes through untouched.
                 arguments=(pending["arguments"] or "").strip() or "{}",
@@ -1357,6 +1390,15 @@ class _CodexResponseAssembler:
                 and not any(_event_field(item, "type", "") == "custom_tool_call" for item in self.output_items))
 
     def result(self) -> SimpleNamespace:
+        # Legacy flat Responses streams can end cleanly without a terminal
+        # frame. A qualified call, however, cannot acquire execution authority
+        # from the assembler's default "completed" status or a cut-answer stub.
+        if not self.saw_response_completed and any(
+            _event_field(item, "type", "") == "function_call"
+            and _event_field(item, "namespace") not in (None, "")
+            for item in [*self.output_items, *(row["item"] for row in self.pending_function_calls.values())]
+        ):
+            raise ValueError("Responses namespace call requires an explicit completed response")
         # Successful completion orders all output, even when no calls remain pending.
         # Done items stay authoritative; only successful streams settle missing done events.
         output: list[Any] = self._settled_output() if self.saw_response_completed else list(self.output_items)
@@ -1476,6 +1518,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     import httpx as _httpx
     from openai import APIConnectionError as _APIConnectionError
     from agent import relay_llm
+    from agent.responses_namespaces import attest_namespace_response, validate_final_namespace_request
+    namespace_binding = None
     transport_errors = (_httpx.RemoteProtocolError, _httpx.ReadTimeout, _httpx.ReadError, _httpx.ConnectError, ConnectionError)
     active_client = client or agent._ensure_primary_openai_client(reason="codex_stream_direct")
     max_stream_retries, model = 1, api_kwargs.get("model")
@@ -1565,6 +1609,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         return watchdog_state is not None and watchdog_state.killed and not agent._interrupt_requested
 
     def _open_codex_stream(next_api_kwargs: dict[str, Any]):
+        nonlocal namespace_binding
         from agent.transports.codex_websocket import open_responses_stream
         from hermes_cli.providers import is_actual_route
 
@@ -1576,6 +1621,10 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 "Actual requests require Chat Completions; refusing to call /responses."
             )
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
+        # Relay can replace a request after the turn's main preflight. Resolve
+        # only the already-bound catalog (including a removed group), before the
+        # SDK or WebSocket path crosses the provider boundary.
+        namespace_binding = validate_final_namespace_request(agent, stream_kwargs)
         stream_kwargs["stream"] = True
         return api_timed_open(agent, functools.partial(open_responses_stream, agent, active_client),
                               **bypass_sdk_request_transform(stream_kwargs))
@@ -1681,6 +1730,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     on_commentary_message = _live(agent._fire_streamed_codex_commentary) if wants_commentary else None
     call_role = relay_llm.model_call_role(agent)
     for attempt in range(max_stream_retries + 1):
+        namespace_binding = None
         if not _request_is_current():
             raise TimeoutError("Codex Responses stream request retired before retry")
         if agent._interrupt_requested:
@@ -1742,7 +1792,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             except RuntimeError:
                 # "No terminal response"; Relay may still hold a finalizer-assembled response.
                 if event_stream is not None and event_stream.final_response is not None:
-                    return event_stream.final_response
+                    return attest_namespace_response(event_stream.final_response, namespace_binding)
                 raise
             except _APIConnectionError as exc:
                 # The SDK wraps every connect/receive failure (``raise APIConnectionError from err``), so the
@@ -1767,7 +1817,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                                "(incomplete_details=%s, error=%s, streamed_chars=%d). %s",
                                final.status, final.incomplete_details, final.error,
                                sum(len(p) for p in agent._codex_streamed_text_parts), agent._client_log_context())
-            return final
+            return attest_namespace_response(final, namespace_binding)
         finally:
             # relay_llm.stream is ManagedLlmStream, whose close() always owns the provider stream; only
             # when construction itself failed (event_stream None) may a raw stream be left to close here.

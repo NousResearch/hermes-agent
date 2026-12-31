@@ -15,6 +15,9 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
 from agent.message_sanitization import coerce_tool_name
+from agent.responses_namespaces import (
+    NamespaceBindings, is_namespace_name, replay_namespace_identity, response_local_name, response_namespace_identity,
+)
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from agent.turn_tool_validation import fallback_call_id
 from hermes_cli.route_identity import normalize_route_base_url
@@ -878,10 +881,11 @@ def _replay_tool_call_items(
                 video_calls[call_id] = video_item["type"]
                 replayed.append(_ReplayItem.from_stored(tc, video_item))
                 continue
+        wire_call_id = wire_ids.for_call(call_id) if wire_ids else _clamp_responses_call_id(call_id)
         replayed.append(_ReplayItem.from_stored(tc, {
-            "type": "function_call",
-            "call_id": wire_ids.for_call(call_id) if wire_ids else _clamp_responses_call_id(call_id),
+            "type": "function_call", "call_id": wire_call_id,
             "name": coerce_tool_name(fn_name, fallback="fn"), "arguments": _coerce_arguments(arguments),
+            **replay_namespace_identity(tc, fn_name, call_id, wire_call_id),
         }))
     if active_variant_ids is not None:
         active_variant_ids.update(unique_variant_map(variant_pairs))
@@ -1229,10 +1233,15 @@ def _preflight_function_call(item: dict[str, Any], idx: int, ctx: _PreflightCtx)
         raise ValueError(f"Codex Responses input[{idx}] function_call is missing call_id.")
     if not _nonblank(name):
         raise ValueError(f"Codex Responses input[{idx}] function_call is missing name.")
-    return {
+    result = {
         "type": "function_call", "call_id": call_id.strip(), "name": coerce_tool_name(name, fallback="fn"),
         "arguments": ctx.sanitize_text(_coerce_arguments(item.get("arguments", "{}"))),
     }
+    if (namespace := item.get("namespace")) is not None:
+        if not is_namespace_name(namespace) or not is_namespace_name(name) or not is_namespace_name(call_id):
+            raise ValueError("Invalid Responses namespace function history identity")
+        result["namespace"] = namespace
+    return result
 
 
 def _preflight_function_call_output(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
@@ -1395,6 +1404,8 @@ def _preflight_tool(tool: Any, idx: int) -> dict[str, Any]:
     tool_type = tool.get("type")
     if tool_type in _RESPONSES_BUILTIN_TOOL_TYPES or tool_type == "video_read":  # built-ins: no name/parameters
         return dict(tool)
+    if tool_type == "namespace":
+        return _preflight_namespace_tool(tool, idx)
     if tool_type != "function":
         raise ValueError(f"Codex Responses tools[{idx}] has unsupported type {tool.get('type')!r}.")
     name, parameters = tool.get("name"), tool.get("parameters")
@@ -1405,6 +1416,22 @@ def _preflight_tool(tool: Any, idx: int) -> dict[str, Any]:
         "type": "function", "name": name.strip(), "description": _str_or_empty(tool.get("description", "")),
         "strict": bool(tool.get("strict", False)), "parameters": parameters,
     }
+
+
+def _preflight_namespace_tool(tool: dict[str, Any], idx: int) -> dict[str, Any]:
+    name, members = tool.get("name"), tool.get("tools")
+    if not is_namespace_name(name) or not isinstance(members, list) or not members:
+        raise ValueError(f"Codex Responses tools[{idx}] has an invalid namespace definition.")
+    valid = []
+    names = set()
+    for member in members:
+        if (not isinstance(member, dict) or member.get("type") != "function"
+                or not is_namespace_name(member.get("name")) or member.get("defer_loading")
+                or member["name"] in names):
+            raise ValueError(f"Codex Responses tools[{idx}] has an invalid namespace member.")
+        names.add(member["name"])
+        valid.append(_preflight_tool(member, idx))
+    return {"type": "namespace", "name": name, "description": _str_or_empty(tool.get("description")), "tools": valid}
 
 
 # Optional scalar request fields, in wire order: (key, accept(value), coerce). Values
@@ -1629,9 +1656,13 @@ def _format_responses_error(error_obj: Any, response_status: str) -> str:
 
 # --- Full response normalization ----------------------------------------------
 
-def _response_tool_call(item: Any, item_type: str, index: int) -> SimpleNamespace:
+def _response_tool_call(
+    item: Any, item_type: str, index: int, bindings: NamespaceBindings | None = None,
+) -> SimpleNamespace:
     """Build a chat-style tool_call from a ``function_call``/``custom_tool_call`` item."""
-    fn_name = getattr(item, "name", "") or ""
+    if item_type != "function_call" and getattr(item, "namespace", None):
+        raise ValueError("Unsupported Responses namespace custom tool call")
+    fn_name = response_local_name(item, bindings)
     arguments = getattr(item, "arguments" if item_type == "function_call" else "input", "{}")
     if not isinstance(arguments, str):
         arguments = json.dumps(arguments, ensure_ascii=False)
@@ -1641,6 +1672,7 @@ def _response_tool_call(item: Any, item_type: str, index: int) -> SimpleNamespac
     return SimpleNamespace(
         id=call_id, call_id=call_id, response_item_id=fc_id, type="function",
         function=SimpleNamespace(name=fn_name, arguments=arguments),
+        _responses_namespace=response_namespace_identity(item),
     )
 
 
@@ -1677,7 +1709,9 @@ def _capture_encrypted_item(
 class _OutputScan:
     """Accumulated view of one Responses ``output`` list (phase 1 of normalization)."""
 
-    def __init__(self, response_status: Optional[str]) -> None:
+    def __init__(self, response_status: Optional[str], bindings: NamespaceBindings | None) -> None:
+        self.namespace_bindings = bindings
+        self.response_status = response_status
         self.content_parts, self.reasoning_parts, self.tool_calls = [], [], []
         self.reasoning_items_raw, self.message_items_raw, self.timing_items_raw = [], [], []
         self.has_incomplete_items = response_status in _INCOMPLETE_STATUSES
@@ -1716,9 +1750,18 @@ class _OutputScan:
                             "Native Responses compaction item captured (%d chars encrypted).", len(raw_item["encrypted_content"]),
                         )
             elif item_type == "custom_tool_call" or (item_type == "function_call" and item_status not in _INCOMPLETE_STATUSES):
-                call = _response_tool_call(item, item_type, len(self.tool_calls))
-                call._codex_output_index = output_index
-                self.tool_calls.append(call)
+                self._append_function_call(item, item_type, output_index)
+
+    def _append_function_call(self, item: Any, item_type: str, output_index: int) -> None:
+        if getattr(item, "namespace", None) and self.response_status != "completed":
+            raise ValueError("Responses namespace call requires a completed response")
+        call = _response_tool_call(item, item_type, len(self.tool_calls), self.namespace_bindings)
+        if self.namespace_bindings is not None and (
+            call.id in self.namespace_bindings.history_call_ids or any(tc.id == call.id for tc in self.tool_calls)
+        ):
+            raise ValueError("Duplicate or replayed Responses namespace call ID")
+        call._codex_output_index = output_index
+        self.tool_calls.append(call)
 
     def _timing(
         self, item: Any, item_type: str, output_index: int, issuer_kind: Optional[str], issuer_model: Optional[str],
@@ -1778,7 +1821,7 @@ def _untrusted_completed_issuers() -> frozenset:
 
 def _normalize_codex_response(
     response: Any, *, issuer_kind: Optional[str] = None, issuer_model: Optional[str] = None,
-    recover_leaked_tool_call: bool = True,
+    recover_leaked_tool_call: bool = True, namespace_bindings: NamespaceBindings | None = None,
 ) -> tuple[Any, str]:
     """Normalize a Responses API object to ``(assistant_message, finish_reason)``.
     ``issuer_kind`` / ``issuer_model`` are stamped onto captured reasoning items for provenance replay drops.
@@ -1806,7 +1849,7 @@ def _normalize_codex_response(
         ]
     if response_status in {"failed", "cancelled"}:
         raise RuntimeError(_format_responses_error(getattr(response, "error", None), response_status))
-    scan = _OutputScan(response_status)
+    scan = _OutputScan(response_status, namespace_bindings)
     scan.scan(output, issuer_kind, issuer_model)
     tool_calls, reasoning_parts = scan.tool_calls, scan.reasoning_parts
     final_text = "\n\n".join(scan.content_parts).strip()

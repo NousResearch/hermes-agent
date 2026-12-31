@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from contextlib import nullcontext
 from typing import Any, MutableMapping, Optional
 from session_rules.checkpoints import newest_checkpoint_carrier as _newest_checkpoint_carrier, without_checkpoints
 from session_rules.tool_call_uids import tool_call_uid_map
@@ -14,8 +15,11 @@ from session_rules.turns import (
     COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
     restates_inflight_request, sidecar_steer_text, stamp_message_uid, STEER_DISPLAY_KIND,
 )
+from persistence.conversation.messages import TranscriptTooLarge
+from persistence.core.identity import SessionId
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
 from persistence.sqlite._state.packed_rows import fetch_rows
+from persistence.sqlite._state.read_pins import interrupted_at
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _MERGE_DISPLAY_META, _RESET_END_REASONS, _RESET_END_REASONS_SQL, _legacy_reset_child_sql, _sql_json_extract,
@@ -28,7 +32,9 @@ from persistence.sqlite.conversation._store.compaction_display import (
     _clone_message_rows, carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
     prepare_repaired_replies,
 )
-from persistence.sqlite.conversation._store.display_reconcile import DisplayCheck, check_display_keys, reconcile_display_orders
+from persistence.sqlite.conversation._store.display_reconcile import (
+    DisplayCheck, check_display_keys, reconcile_display_orders, walked_body_bytes,
+)
 from persistence.sqlite.conversation._store.local_lineage import is_overflow_reset
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, recall_visible_sql, resolve_uid_rows, slot_sql, uid_admit_sql
@@ -1221,25 +1227,34 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     return [shown[key] for key in keys]
 
 
-def _ensure_display_order(holder: StoreHolder, session_id: str) -> bool:
-    """Backfill one legacy session once, preserving the pre-index display identity exactly."""
+def _ensure_display_order(holder: StoreHolder, session_id: str, *, deadline: Optional[float] = None,
+                          max_bytes: Optional[int] = None) -> bool:
+    """Backfill one legacy session once, preserving the pre-index display identity exactly. False when the
+    index cannot be read: a store without its columns, or missing slots a read may not fill (a read-only store,
+    or ``reads_only``: a pinned snapshot would not see them and its page would come back empty). *deadline* (``time.monotonic()``) ends the
+    backfill, which then stores nothing. *max_bytes* refuses it with ``TranscriptTooLarge``, before it loads a body,
+    when the rows it walks (the displayed ones and removed steers) hold more."""
     with holder._read_ctx() as conn:
         columns = set(_message_column_names(holder, conn))
     if not {"display_order", "display_identity", "message_uid"} <= columns:
         return False
     if holder._read_one(_DISPLAY_INDEX_MISSING_SQL, (session_id,)) is None:
         return True
-    if getattr(holder, "read_only", False):
+    if getattr(holder, "read_only", False) or holder.reads_only():
         return False
 
     def _do(conn):
         missing = conn.execute(_DISPLAY_INDEX_MISSING_SQL, (session_id,)).fetchone()
         if missing is None:
             return True
-        reconcile_display_orders(holder, conn, session_id)
+        with nullcontext() if deadline is None else interrupted_at(conn, deadline):
+            if max_bytes is not None and (walked := walked_body_bytes(conn, session_id)) > max_bytes:
+                raise TranscriptTooLarge(SessionId(session_id), walked, max_bytes)
+            reconcile_display_orders(holder, conn, session_id)
         return True
 
-    return bool(holder._execute_write(_do))
+    patience_s = None if deadline is None else min(holder._WRITE_PATIENCE_S, max(0.0, deadline - time.monotonic()))
+    return bool(holder._execute_write(_do, patience_s=patience_s))
 
 
 def _row_to_message_dict(holder: StoreHolder, row, *, warn_context: str, summary_flag: bool) -> dict[str, Any]:
@@ -1484,6 +1499,9 @@ _REMOVED_IDENTITY_COLUMNS = (
     f"CASE WHEN display_identity IS NULL OR display_kind = '{STEER_DISPLAY_KIND}' THEN api_content END AS api_content")
 
 
+_REMOVED_ROWS_CLAUSE = " AND active = 0 AND compacted = 0"
+
+
 def _with_removed_identities(holder: ReadHolder, rows, session_ids: list[str], conn=None, *, since: int = 0) -> list[Any]:
     """*rows* (ordered by id) merged with the identities of *session_ids*' removed rows (``active=0,
     compacted=0``), which ``_dedupe_display_generations(drop_removed=True)`` needs only to hide a copy, never
@@ -1491,7 +1509,7 @@ def _with_removed_identities(holder: ReadHolder, rows, session_ids: list[str], c
     does a steer row, keyed again: one stored before its sidecar was keyed holds the prompt's identity).
     *conn*: read on the caller's transaction, else on a read of its own (*holder* is a store holder or a
     worker's compression view). *since*: only rows from that id on."""
-    sql = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids, f" AND active = 0 AND compacted = 0 AND id >= {int(since)}")
+    sql = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids, f"{_REMOVED_ROWS_CLAUSE} AND id >= {int(since)}")
     removed = fetch_rows(conn, sql, tuple(session_ids)) if conn is not None else holder._read_all(sql, tuple(session_ids))
     return sorted([*rows, *removed], key=lambda row: row["id"]) if removed else list(rows)
 

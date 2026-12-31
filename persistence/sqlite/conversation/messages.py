@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
+import sqlite3
+import time
+from contextlib import ExitStack, contextmanager
 from typing import Any, ContextManager, Generator, Iterator, Literal, Mapping, Optional, Sequence
 
 from persistence.sqlite._state.errors import classify_persistence_error
+from persistence.sqlite._state.read_pins import read_deadline, whole_read_transaction
 from persistence import (
-    CooldownRestoreRefused, PersistenceError, RewindRefused, RowVisibility, SessionRowMissing,
+    CooldownRestoreRefused, PersistenceError, RewindRefused, RowVisibility, SessionRowMissing, StoreContention,
+    TransientStoreError,
 )
 from persistence.conversation.messages import (
     AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
@@ -16,7 +20,7 @@ from persistence.conversation.messages import (
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
     PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
     RewindPlan, RowDisposition, RowOutcome, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry,
-    TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView,
+    TranscriptPage, TranscriptRead, TranscriptReadTimedOut, TranscriptRow, TranscriptTooLarge, TranscriptView,
     UnseenReaction, UserTurnRewind, Watermark,
 )
 from persistence.core.identity import JsonValue, MessageId, SessionId
@@ -53,10 +57,25 @@ from ._store.uid_projection import recall_visible_sql
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
-from ._store.transcript_paging import get_messages_page
+from ._store.transcript_paging import get_messages_page, reads_display_index, transcript_body_bytes
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
 from ._errors import refusals
 from ._store import stored_reads, timeline
+
+def _interrupted(exc: BaseException) -> bool:
+    """Whether *exc* (or what it chains) is SQLite's ``interrupted`` from a read deadline's progress handler."""
+    seen: set[int] = set()
+    link: Optional[BaseException] = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        if isinstance(link, sqlite3.OperationalError) and "interrupt" in str(link).lower():
+            return True
+        link = link.__cause__ or link.__context__
+    return False
+
+
+# Edits landing between a bounded read's backfill and its next look at the index before it gives up.
+_BOUNDED_READ_ATTEMPTS = 3
 
 __all__ = ["SQLiteMessageRepository"]
 
@@ -587,6 +606,51 @@ class SQLiteMessageRepository:
         return self.read_transcript_page(session_id, request).rows
 
     def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
+        if request.max_bytes is None and request.deadline_s is None:
+            return self._read_page(session_id, request)
+        deadline_s = request.deadline_s
+        if deadline_s is None:
+            return self._read_bounded_page(session_id, request, None)
+        deadline = time.monotonic() + deadline_s
+        try:
+            page = self._read_bounded_page(session_id, request, deadline)
+        except PersistenceError as exc:
+            if _interrupted(exc) or (isinstance(exc, StoreContention) and time.monotonic() >= deadline):
+                raise TranscriptReadTimedOut(session_id, deadline_s) from exc
+            raise
+        if time.monotonic() >= deadline:
+            # Past the deadline between statements, after SQLite's last progress check.
+            raise TranscriptReadTimedOut(session_id, deadline_s)
+        return page
+
+    def _read_bounded_page(self, session_id: SessionId, request: TranscriptRead, deadline: Optional[float]) -> TranscriptPage:
+        """The page ``_read_page`` returns, its byte count and its rows read in one generation. A display index
+        missing a slot is backfilled as an unbounded read does, but outside that generation, which would not see it,
+        and after the count, since it loads the bodies; then both are read again. The backfill counts the rows it
+        walks against the same limit in its own write. A display read across a lineage uses no index, so its one
+        count covers all it loads."""
+        holder = self._store.holder()
+        backfill = request.view is TranscriptView.DISPLAY and not holder.reads_only()
+        for _ in range(_BOUNDED_READ_ATTEMPTS):
+            with ExitStack() as bounds:
+                if deadline is not None:
+                    bounds.enter_context(read_deadline(holder, deadline))
+                bounds.enter_context(_refusals(holder, session_id))
+                bounds.enter_context(whole_read_transaction(holder))
+                if request.max_bytes is not None:
+                    stored = transcript_body_bytes(holder, session_id, view=request.view,
+                                                   include_ancestors=request.include_lineage)
+                    if stored > request.max_bytes:
+                        raise TranscriptTooLarge(session_id, stored, request.max_bytes)
+                if not backfill or not reads_display_index(
+                        holder, session_id, view=request.view, include_ancestors=request.include_lineage
+                ) or stored_reads.transcript_display_index_complete(holder, session_id):
+                    return self._read_page(session_id, request)
+            with _refusals(holder, session_id):
+                backfill = _ensure_display_order(holder, session_id, deadline=deadline, max_bytes=request.max_bytes)
+        raise TransientStoreError(f"the display index of session {str(session_id)!r} kept losing slots during the read")
+
+    def _read_page(self, session_id: SessionId, request: TranscriptRead) -> TranscriptPage:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             rows, has_more, next_cursor = get_messages_page(

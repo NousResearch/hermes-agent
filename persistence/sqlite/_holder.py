@@ -49,6 +49,7 @@ from persistence.sqlite._state.guard import (
     _register_test_instance,
 )
 from persistence.sqlite._state import readpool as _readpool
+from persistence.sqlite._state.read_pins import ReadPins
 from persistence.sqlite._state.readpool import (
     _READ_POOL_MAX, _fd_headroom_ok, _proc_fd_targets, _read_budget_for,
     note_read_pool_exhausted,
@@ -67,7 +68,7 @@ from persistence.sqlite._state.dbfile import (
 )
 from persistence.sqlite._state.repair import _claim_repair_attempt, preflight_db_writability, repair_state_db_schema
 from persistence.conversation.messages import ReadCheck
-from persistence.core.errors import CompressionInProgress, DeclarativeDrift, StoreContention
+from persistence.core.errors import CompressionInProgress, DeclarativeDrift, StoreContention, TransientStoreError
 from sqlite_support import _on_disk_journal_mode, apply_database_pragmas, apply_wal_with_fallback
 from storage_errors import is_malformed_db_error, is_sqlite_lock_error
 from storage_user_copy import set_last_init_error
@@ -429,7 +430,7 @@ class StoreHolder:
         self._fts_stale_retry_interval = 0.0
         self._message_columns_cache: Optional[list[str]] = None
         # The read connection each thread's open ``transcript_read_snapshot`` pinned.
-        self._snapshot_pins = threading.local()
+        self._snapshot_pins = ReadPins()
         self._conn: Optional[sqlite3.Connection] = None
         # Async token accounting; distinct from self._lock so enqueue/flush never contends with writes.
         self._token_queue: deque = deque()
@@ -762,7 +763,8 @@ class StoreHolder:
             closed = self._read_conns_closed
         if closed or backing_off:
             return None
-        wait_s = 0.0 if getattr(self._thread_read_conn, "no_wait", False) else _readpool._READ_POOL_WAIT_S
+        wait_s = 0.0 if getattr(self._thread_read_conn, "no_wait", False) else self._snapshot_pins.wait_before_deadline(
+            _readpool._READ_POOL_WAIT_S)
         if wait_s > 0 and _fd_headroom_ok():
             started = time.monotonic()
             deadline = started + wait_s
@@ -817,7 +819,12 @@ class StoreHolder:
         ``transcript_read_snapshot``: its connection, so every read there sees one generation.
         ``pooled_only``: None instead of the writer connection when no pooled reader is available; with
         ``pooled_wait`` it first waits for a returned slot like a plain read does."""
-        return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only, pooled_wait=pooled_wait)
+        ctx = self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only, pooled_wait=pooled_wait)
+        return ctx if self._snapshot_pins.deadline is None else self._snapshot_pins.under_deadline(ctx)
+
+    def reads_only(self) -> bool:
+        """Whether this thread's reads must not write on the way (``ReadPins.reads_only``)."""
+        return self._snapshot_pins.reads_only()
 
     def _release_thread_read_conn(self) -> None:
         depth = getattr(self._thread_read_conn, "depth", 0) - 1
@@ -851,6 +858,8 @@ class StoreHolder:
         check_storage_io("read")
         pinned = self._pinned_read_conn()
         if pinned is not None:
+            if self._snapshot_pins.whole and not pinned.in_transaction:
+                raise TransientStoreError(f"the read transaction on {self.db_path.name} ended before its reads did")
             yield pinned
             return
         # Nested _read_ctx() on the same thread reuses its already-checked-out pooled connection
@@ -885,13 +894,14 @@ class StoreHolder:
             yield None
             return
         site = read_site()
-        if not self._lock.acquire(timeout=_READ_WRITER_LOCK_TIMEOUT_S):
+        lock_wait_s = self._snapshot_pins.wait_before_deadline(_READ_WRITER_LOCK_TIMEOUT_S)
+        if not self._lock.acquire(timeout=lock_wait_s):
             # Degraded read path (no pooled reader: DELETE mode, a read-only handle or a full pool).
             # Waiting unbounded here pinned request threads behind a wedged writer; contention is
             # transient, so the caller's retry policy can act on it.
             raise StoreContention(
                 f"database is locked (writer mutex unavailable for a read of "
-                f"{self.db_path.name} after {_READ_WRITER_LOCK_TIMEOUT_S:g}s)"
+                f"{self.db_path.name} after {lock_wait_s:g}s)"
             )
         self._writer_owner = (threading.current_thread().name, site, time.monotonic())
         try:
@@ -937,7 +947,7 @@ class StoreHolder:
     def _pinned_read_conn(self) -> Optional[sqlite3.Connection]:
         """The connection this thread's open ``transcript_read_snapshot`` holds, else None (``_read_ctx``
         then checks one out as usual)."""
-        return getattr(self._snapshot_pins, "conn", None)
+        return self._snapshot_pins.conn
 
     def _write_generation(self) -> Any:
         """What any committed or pending write moves: the writer connection (a reopen is a new one), its
@@ -974,16 +984,8 @@ class StoreHolder:
                 start = self._write_generation()
                 yield ReadCheck(lambda: self._write_generation() == start, pinned=False)
                 return
-            began = not conn.in_transaction
-            if began:
-                conn.execute("BEGIN")
-            self._snapshot_pins.conn = conn
-            try:
+            with self._snapshot_pins.pinned(conn):
                 yield ReadCheck(lambda: conn.in_transaction, pinned=True)
-            finally:
-                self._snapshot_pins.conn = None
-                if began and conn.in_transaction:
-                    conn.execute("ROLLBACK")
 
     def _log_reopen_notice(self, context: str) -> None:
         """Log once, for the first read or write through a holder that replaces a swept one, the warning a reopen after
@@ -1821,7 +1823,9 @@ class StoreHolder:
         every socket for up to the 5 s flush budget. Nor in a worker answering a waiting client
         (``client_waiting``): a ``session.resume`` makes about ten such reads, one after another. That
         read sees totals stale by the queued deltas, which the next read picks up; write barriers keep
-        calling ``flush_token_counts`` and still wait."""
+        calling ``flush_token_counts`` and still wait. Nor where a read must not write (``reads_only``)."""
+        if self.reads_only():
+            return not self._token_queue and not self._token_writer_busy
         if client_waiting():
             return self.flush_token_counts(timeout=0.0)
         try:

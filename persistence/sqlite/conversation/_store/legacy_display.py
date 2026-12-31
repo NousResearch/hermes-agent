@@ -35,7 +35,9 @@ def legacy_display_page_with_cursor(
     representatives: dict[bytes, tuple[int, int]] = {}
     first_seen: dict[bytes, int] = {}
     with holder._read_ctx() as conn:
-        conn.execute("BEGIN")
+        began = not conn.in_transaction
+        if began:
+            conn.execute("BEGIN")
         try:
             has_session_index = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -106,5 +108,5 @@ def legacy_display_page_with_cursor(
             cursor_key = (page_entries[0][0], page_entries[0][0]) if (latest and has_more and page_entries) else None
             return result_rows, has_more, cursor_key
         finally:
-            if conn.in_transaction:
+            if began and conn.in_transaction:
                 conn.execute("ROLLBACK")

@@ -17,7 +17,7 @@ import sqlite3
 from typing import Any, Iterable, NamedTuple, Optional
 
 from session_rules.turns import STEER_DISPLAY_KIND
-from persistence.sqlite.conversation._store.messages_sql import logger
+from persistence.sqlite.conversation._store.messages_sql import ROW_BODY_BYTES_SQL, logger
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite.conversation._store.uid_rows import uid_keys_source, uid_source
 
@@ -94,6 +94,13 @@ def reconcile_display_orders(holder: Any, conn, session_id: str, check: Optional
     else:
         pages = _all_rows(conn, session_id)
     _fold(holder, conn, session_id, pages)
+
+
+def walked_body_bytes(conn, session_id: str) -> int:
+    """The stored body bytes of every row a whole walk of *session_id* loads, summed in SQL without loading one."""
+    return int(conn.execute(
+        f"SELECT COALESCE(SUM({ROW_BODY_BYTES_SQL}), 0) FROM messages INDEXED BY idx_messages_session_id "
+        f"WHERE session_id = ? AND {_WALKED_SQL}", (session_id,)).fetchone()[0])
 
 
 def _all_rows(conn, session_id: str) -> Iterable[Iterable[Any]]:

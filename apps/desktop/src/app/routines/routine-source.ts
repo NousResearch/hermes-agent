@@ -5,7 +5,6 @@ import { $apiRequestScope } from '@/api/client'
 import type { CronJob, CronOwnerScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
-  $cronJobs,
   $cronJobsLoadFailure,
   $cronJobsSnapshotScope,
   invalidateCronJobsRequests
@@ -17,6 +16,7 @@ import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profil
 import { mutateAndRefreshCronJobs, refreshCronJobs } from '../cron/cron-actions'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 
+import { $routineJobs } from './routine-dismissal'
 import { $heldRoutine } from './routine-held-delete'
 
 /**
@@ -72,7 +72,7 @@ export function useRailRoutineSource(): RoutineSource {
 /** Every agent's routines on this window's machine. */
 function useWindowRoutineSource(): RoutineSource {
   const { t } = useI18n()
-  const jobs = useStore($cronJobs)
+  const jobs = useStore($routineJobs)
   const snapshotScope = useStore($cronJobsSnapshotScope)
   const failure = useStore($cronJobsLoadFailure)
   const apiScope = useStore($apiRequestScope)

@@ -22,6 +22,9 @@ execution stream, and the process sinks route by the process's ``session_key`` t
 session's event stream (a background process outlives the turn that started it). The callbacks
 are installed per turn on the cached agent and restored with the other turn sinks.
 
+A group-chat member's session has no viewer of its own: its preview requests go to the windows showing
+the group chat (``gateway/room_windows.py``).
+
 ``desktop_project`` switch (``tools/project_tools.py``) moves the chat like the user's Move to
 project: the tool records the folder (``moved: pending``) and the running turn keeps its own; the
 session's ``workspace`` mutation (policy cwd, state.db row, terminal drop, ``session.info``) is
@@ -37,6 +40,10 @@ import logging
 import threading
 import time
 from typing import Any, Callable
+
+from gateway import room_windows
+from hermes_constants import hermes_home_key
+from home_retirement import on_retire
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +82,7 @@ _TOUR_BRIDGE_UNAVAILABLE = json.dumps({
 
 _lock = threading.Lock()
 # turn key (the turn's bound HERMES_SESSION_ID) -> publish(event_type, payload) of the live turn
-_turns: dict[str, Callable[[str, dict[str, Any]], None]] = {}
+_turns: dict[str, Callable[[str, dict[str, Any]], Any]] = {}
 # canonical session id -> {"state": "answered"|"unanswered", "retry_at": monotonic}
 _preview_bridge: dict[str, dict] = {}
 # canonical session id -> "answered" | "unanswered" (main: the session record's ``tour_bridge``)
@@ -84,6 +91,16 @@ _tour_bridge: dict[str, str] = {}
 _process_routes: dict[str, tuple] = {}
 # turn key (the turn's task id, ``ctx.session_id``) -> (authority, canonical session id, route session key, publish)
 _workspace_routes: dict[str, tuple] = {}
+
+
+@on_retire
+def _forget_process_routes(home_key: str) -> None:
+    """A route holds its chat's whole session owner: a removed profile's go with it."""
+    with _lock:
+        for key in [k for k, (owner, _sid) in _process_routes.items() if hermes_home_key(owner.profile_id) == home_key]:
+            del _process_routes[key]
+
+
 _emitter_installed = False
 _process_sinks_installed = False
 
@@ -97,7 +114,8 @@ def _emit(sid, event, payload) -> None:
     if publish is None:
         # Raised outside a local-viewer turn (a messaging route, a background thread): no window.
         raise RuntimeError("no Hermes desktop window is attached to this turn")
-    publish(event, dict(payload or {}))
+    if publish(event, dict(payload or {})) is False:
+        raise RuntimeError("no Hermes Desktop window is showing this chat, so nothing changed on the user's screen")
 
 
 def _install_emitter() -> None:
@@ -146,7 +164,6 @@ def _install_connection_hook() -> None:
         return
 
     def on_change(operation, change, snapshot):
-        from hermes_constants import hermes_home_key
         with _lock:
             route = _process_routes.get(operation.session_key)
         live = route[0].sessions.get(route[1]) if route is not None else None
@@ -283,12 +300,14 @@ def _ask(turn, agent, method, params, timeout):
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
 
-def _read_block(turn, agent, method, timeout):
-    return lambda start=None, count=None: _ask(
-        turn, agent, method, {k: v for k, v in (("start", start), ("count", count)) if v is not None}, timeout)
+def _read_block(turn, agent, method, timeout, room=None):
+    def read(start=None, count=None):
+        params = {k: v for k, v in (("start", start), ("count", count)) if v is not None}
+        return room.read(params, timeout) if room is not None else _ask(turn, agent, method, params, timeout)
+    return read
 
 
-def _preview_action(turn, agent, payload) -> str:
+def _preview_action(turn, agent, payload, room=None) -> str:
     """main's ``_preview_action_request`` ladder: a short probe until the renderer has answered once,
     then the full deadline; an unanswered probe fails fast for a cooldown instead of stacking waits."""
     session_id = turn._approval_owner[1]
@@ -300,8 +319,8 @@ def _preview_action(turn, agent, payload) -> str:
             return _PREVIEW_ACTION_BRIDGE_UNAVAILABLE
         if state == "unanswered":
             bridge["retry_at"] = now + _PREVIEW_ACTION_REPROBE_COOLDOWN_S
-    answer = _ask(turn, agent, "preview.act", payload,
-                  _PREVIEW_ACTION_TIMEOUT_S if state == "answered" else _PREVIEW_ACTION_PROBE_TIMEOUT_S)
+    timeout = _PREVIEW_ACTION_TIMEOUT_S if state == "answered" else _PREVIEW_ACTION_PROBE_TIMEOUT_S
+    answer = room.act(payload, timeout) if room is not None else _ask(turn, agent, "preview.act", payload, timeout)
     with _lock:
         if answer:
             bridge["state"] = "answered"
@@ -324,7 +343,8 @@ def wire(turn, agent):
     except Exception:  # health: allow BLE001 -- the window bridges are optional; the turn must run
         logger.warning("Desktop UI sink install failed", exc_info=True)
     key = str(getattr(turn._ctx, "session_id", "") or owner[1])
-    publish = turn._publish_execution
+    room = room_windows.for_turn(turn, agent)
+    publish = turn._publish_execution if room is None else room.publish
     process_key = str(getattr(turn._ctx, "session_key", "") or "")
     with _lock:
         _turns[key] = publish
@@ -332,8 +352,8 @@ def wire(turn, agent):
         if process_key:
             _process_routes[process_key] = (owner[0], owner[1])
     agent.read_terminal_callback = _read_block(turn, agent, "terminal.read", _TERMINAL_READ_TIMEOUT_S)
-    agent.read_preview_callback = _read_block(turn, agent, "preview.read", _PREVIEW_READ_TIMEOUT_S)
-    agent.drive_preview_callback = lambda payload: _preview_action(turn, agent, dict(payload or {}))
+    agent.read_preview_callback = _read_block(turn, agent, "preview.read", _PREVIEW_READ_TIMEOUT_S, room)
+    agent.drive_preview_callback = lambda payload: _preview_action(turn, agent, dict(payload or {}), room)
     agent.read_window_below_callback = lambda: _ask(turn, agent, "window.read", {}, _WINDOW_READ_TIMEOUT_S)
     agent.theme_callback = lambda payload: _theme(turn, agent, dict(payload or {}))
     agent.tour_callback = lambda payload: _tour(turn, agent, dict(payload or {}))

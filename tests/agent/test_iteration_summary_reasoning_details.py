@@ -141,8 +141,8 @@ class TestSummaryPrefixParity:
         assert next(m for m in out if m["role"] == "user")["content"] == "clip \ufffd paste"
         assistant = next(m for m in out if m["role"] == "assistant")
         assert assistant["content"] == "ok \ufffd"
-        # Canonicalization runs first, so argument surrogates are already ASCII \udXXX escapes.
-        assert assistant["tool_calls"][0]["function"]["arguments"] == '{"k":"v\\ud800"}'
+        # Canonicalization runs first and leaves the lone half literal, so the same pass repairs it.
+        assert assistant["tool_calls"][0]["function"]["arguments"] == '{"k":"v\ufffd"}'
         assert out[-1]["content"][0]["text"] == "part \ufffd"
         json.dumps(out, ensure_ascii=False).encode("utf-8")
         # The sanitizer is in-place and list-content parts are shared nested dicts:
@@ -235,7 +235,7 @@ class TestAnthropicSummaryThinkingBinding:
         from agent.turn_api_request import build_request_payload
 
         kw, history = self._summary_request(anthropic_agent, monkeypatch)
-        from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+        from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
         history.append({"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
         anthropic_agent._empty_content_retries = 0
         loop = build_request_payload(

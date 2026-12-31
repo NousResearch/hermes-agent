@@ -18,6 +18,7 @@ import {
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import {
   $sidebarSnapshotRefreshing,
   _resetSidebarSnapshotForTests,
@@ -366,3 +367,33 @@ it.each(['fails', 'is superseded'])(
     }
   }
 )
+
+it('an open unsent chat keeps its row from the first paint on, launch after launch', async () => {
+  const scope = sidebarSnapshotScopeForProfile('default')!
+  const unsent = { message_count: 0, title: null, tool_call_count: 0 }
+  const ids = () => $sessions.get().map(session => session.id)
+
+  $sessionTiles.set([{ dir: 'center', storedSessionId: 'draft' }])
+
+  try {
+    // `closed` was as unsent, but its tab is gone: nothing vouches for it.
+    saveSidebarSnapshot(scope, [
+      row('draft', { ...unsent, last_active: 3_000 }),
+      row('closed', { ...unsent, last_active: 2_000 }),
+      row('listed')
+    ])
+    // A gateway lists a chat from its first message on.
+    listSidebarSessions.mockResolvedValue(page([row('listed')]))
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    for (let refresh = 0; refresh < 2; refresh++) {
+      await act(() => result.current.refreshSessions())
+      expect(ids().sort()).toEqual(['draft', 'listed'])
+    }
+
+    expect(readSidebarSnapshot(scope)!.map(session => session.id)).toEqual(['draft', 'listed'])
+  } finally {
+    $sessionTiles.set([])
+  }
+})

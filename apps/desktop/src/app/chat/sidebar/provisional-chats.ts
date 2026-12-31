@@ -13,6 +13,7 @@ import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { $newChatShown } from '@/store/launch-restore'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -28,7 +29,6 @@ import {
   $cronSessions,
   $currentCwd,
   $freshDraftKey,
-  $freshDraftReady,
   $messagingSessions,
   $newChatWorkspaceTarget,
   $selectedStoredSessionId,
@@ -171,7 +171,7 @@ export function collectProvisionalChats(input: ProvisionalChatInput): SessionInf
  *  `resolveNewChatOwnerRoute`). Null when main is not showing a fresh draft. */
 export function mainDraftOwner(): MainDraft | null {
   if (
-    !$freshDraftReady.get() ||
+    !$newChatShown.get() ||
     $selectedStoredSessionId.get() ||
     $activeSessionId.get() ||
     $workspaceIsPage.get() ||
@@ -203,7 +203,7 @@ export function collectCurrentProvisionalChats(untitledLabel: string): SessionIn
 /** The current draft owner, subscribed to every input `resolveNewChatOwnerRoute`
  *  reads: the explicit agent route, the profile pick, the source captured with
  *  that pick (`$newChatConnectionId`), and the ambient gateway/profile. */
-function useDraftOwner(): DraftOwner {
+export function useDraftOwner(): DraftOwner {
   const route = useStore($newChatRoute)
   const newChatProfile = useStore($newChatProfile)
   const newChatConnection = useStore($newChatConnectionId)
@@ -224,7 +224,7 @@ function useDraftOwner(): DraftOwner {
 /** The main draft's folder, computed FROM the subscribed values: the React
  *  Compiler memoizes an atom read whose inputs it cannot see, so a bare
  *  `resolveFreshDraftCwd()` here would keep the first folder forever. */
-function useFreshDraftCwd(): string {
+export function useFreshDraftCwd(): string {
   const target = useStore($newChatWorkspaceTarget)
   const cwd = useStore($currentCwd)
   const scope = useStore($projectScope)
@@ -262,7 +262,7 @@ export function useProvisionalChats(): SessionInfo[] {
   // sidebar's rows (and with them every agent card) when the draft row stays closed either way.
   const mainDraftOpen = useStoresSelector(
     [
-      $freshDraftReady,
+      $newChatShown,
       $selectedStoredSessionId,
       $activeSessionId,
       $workspaceIsPage,
@@ -270,7 +270,7 @@ export function useProvisionalChats(): SessionInfo[] {
       $dismissedMainDraftKey
     ],
     () =>
-      $freshDraftReady.get() &&
+      $newChatShown.get() &&
       !$selectedStoredSessionId.get() &&
       !$activeSessionId.get() &&
       !$workspaceIsPage.get() &&

@@ -27,6 +27,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
 from gateway.session_detached import batch_admission_route, detached_session_id, follow_detached_pin
 from gateway.session_local_recovery import restore_completion_route
+from gateway.session_private_reply import send_result_notice
 from gateway.run_profile_home import completion_event_scope_or_refuse
 from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_target_key, _send_error, _send_failed
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
@@ -68,7 +69,7 @@ def _safe_delivery_transport(platform, config, adapters, *, profile: Optional[st
 
 _VIDEO_EXTS = {'.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp'}
 # Routing fields copied verbatim from a process watcher onto its synthetic completion event.
-_WATCHER_ROUTE_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id", "user_name")
+_WATCHER_ROUTE_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id", "user_name", "private_to", "borrowed_sender")
 _IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
 # Storage causes that clear on their own (one session's lease/compression, not the store): the
 # home-channel notice appends the operator restart tail for every OTHER cause.
@@ -177,9 +178,8 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
     proven_session_id = str(evt.get("proven_session_id") or "").strip()
     if proven_session_id:
         metadata["gateway_proven_session_id"] = proven_session_id
-    requester_user_id = str(evt.get("user_id") or "").strip()
-    if requester_user_id:
-        metadata["requester_user_id"] = requester_user_id
+    metadata.update({"requester_user_id" if key == "user_id" else key: value for key in ("user_id", "private_to", "borrowed_sender")
+                     if (value := str(evt.get(key) or "").strip())})
     if completion_ids := evt.get("completion_ids"):
         metadata["gateway_completion_ids"] = list(completion_ids)
     return metadata
@@ -189,7 +189,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
     """Process/completion/update notifications, media delivery and async-delegation delivery for GatewayRunner."""
 
     # Coalescing keys: process completions (short-window fan-in) and async delegations (+ parent session).
-    _COMPLETION_BATCH_KEY_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id")
+    _COMPLETION_BATCH_KEY_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id", "private_to", "borrowed_sender")
     _ASYNC_GROUP_KEY_FIELDS = ("session_key", "parent_session_id", "task_failure_notice", *_COMPLETION_BATCH_KEY_FIELDS[1:])
 
     @dataclasses.dataclass
@@ -350,13 +350,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # a plain send here would duplicate it.
                 _reconciled = False
                 _sc_msg_id = getattr(stream_consumer, "message_id", None)
-                if (
-                    _sc_msg_id
-                    and _sc_msg_id != "__no_edit__"
-                    and not getattr(stream_consumer, "_turn_split_delivery", False)
-                ):
+                if (_sc_msg_id and _sc_msg_id != "__no_edit__"
+                        and not getattr(stream_consumer, "_turn_split_delivery", False)):
                     try:
-                        from gateway.run_turn_final_reconcile import TURN_REPLACED, edit_preview_to_final
+                        from gateway.run_turn_final_reconcile import TURN_REPLACED, edit_preview_to_final, may_show_whole
                         _edit_res = await edit_preview_to_final(
                             adapter, source.chat_id, _sc_msg_id, text_content, metadata,
                             still_current=getattr(stream_consumer, "_run_still_current", None))
@@ -366,10 +363,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                             return True
                         if getattr(_edit_res, "success", False):
                             _reconciled = True
-                            logger.info(
-                                "Queued-lane final reconciled by editing message %s in place (no duplicate send).",
-                                _sc_msg_id,
-                            )
+                            logger.info("Queued-lane final reconciled by editing message %s in place (no duplicate send).", _sc_msg_id)
+                        elif session_key and may_show_whole(_edit_res, text_content):
+                            _reconciled = True
+                            await self._ledger_uncertain_streamed_final(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                                self._queued_ledger_event(source, inbound_message_id, session_key), session_key, response, adapter)
                         else:
                             # P5(b): a DECLINE is not "editing unavailable". The
                             # send below re-delivers the whole response to the
@@ -1729,9 +1727,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
     def _redacted_output_tail(session, limit: int) -> str:
         """Last ``limit`` chars of process output through the secret redactors (unconditional floor)."""
         from gateway.run import _redact_gateway_user_facing_secrets
-        from utils.text import strip_ansi
         from terminal_backends.process_registry import transform_process_output
-        new_output = strip_ansi(session.output_buffer[-limit:]) if session.output_buffer else ""
+        from terminal_backends.process_registry_results import chat_hider, output_tail
+        new_output = output_tail(session, limit, chat_hider(session, _redact_gateway_user_facing_secrets))
         if new_output:
             from agent.redact import redact_terminal_output
             _command = getattr(session, "command", "") or ""
@@ -1760,19 +1758,20 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if adapter and chat_id:
             with _log_suppressed(logging.ERROR, "Watcher delivery error: %s"):
                 send_meta = {"thread_id": thread_id} if thread_id else None
-                await adapter.send(
-                    chat_id, message_text, metadata=_non_conversational_metadata(send_meta, platform=platform_name),
-                )
+                await send_result_notice(
+                    adapter, source, watcher.get("private_to"), chat_id, message_text,
+                    metadata=_non_conversational_metadata(send_meta, platform=platform_name))
 
     @staticmethod
     def _build_process_completion_event(watcher: dict, session, session_id: str) -> dict:
         """Build the synthetic ``completion`` event for an agent-notify watcher."""
         from gateway.run import _redact_gateway_user_facing_secrets
         from agent.redact import redact_terminal_output
-        from utils.text import strip_ansi
         from terminal_backends.process_registry import COMPLETION_OUTPUT_CHARS, transform_process_output
+        from terminal_backends.process_registry_results import chat_hider, output_tail
         _command = getattr(session, "command", "") or ""
-        _raw = strip_ansi(session.output_buffer) if session.output_buffer else ""
+        _raw = output_tail(session, len(session.output_buffer),
+                           chat_hider(session, _redact_gateway_user_facing_secrets))
         _raw = transform_process_output(_raw, command=_command, returncode=session.exit_code,
                                         task_id=getattr(session, "task_id", "") or "") if _raw else _raw
         _raw = redact_terminal_output(_raw, _command)

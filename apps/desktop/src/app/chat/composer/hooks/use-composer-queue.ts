@@ -34,13 +34,13 @@ import {
   withQueueDrainClaim
 } from '@/store/composer-queue'
 import { activeGateway } from '@/store/gateway'
-import { notify } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
 import { clearReplyTarget, type ReplyTarget, replyTargetFor } from '@/store/reply-target'
 import { $sessionsLoading } from '@/store/session'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
-import { replaceQueuedPrompt } from '../discard-lost-prompt'
+import { replaceQueuedPrompt, sendQueuedPromptNext } from '../discard-lost-prompt'
 import { composerPlainText } from '../rich-editor'
 import { useComposerScope } from '../scope'
 import { steerServerQueued } from '../steer-server-queued'
@@ -724,6 +724,26 @@ export function useComposerQueue({
         return false
       }
 
+      // A row the gateway holds: its owner reorders its own FIFO and stops the running turn.
+      if (getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id)?.serverControls?.includes('send_next')) {
+        const gateway = activeGateway()
+
+        if (!gateway) {
+          return false
+        }
+
+        triggerHaptic('submit')
+
+        return sendQueuedPromptNext(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).then(
+          () => true,
+          (error: unknown) => {
+            notifyError(error, t.composer.queueStuckTitle)
+
+            return false
+          }
+        )
+      }
+
       if (busy) {
         // Promote to the head, then interrupt. The gateway always emits a
         // settle (message.complete + session.info running:false) when the
@@ -748,7 +768,7 @@ export function useComposerQueue({
 
       return runDrain(entries => entries.find(e => e.id === id))
     },
-    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain, sessionLoading]
+    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain, sessionId, sessionLoading, t]
   )
 
   // Deliver a queued entry as a mid-turn redirect — the queue-panel sibling of

@@ -14,8 +14,7 @@
   margin-top: 0;
   min-width: 0;
   overflow: hidden;
-  /* Translucent shell token: the window's artwork shows through (Panel 16292:18203). The zone clips the
-     outer corner, so the seam with the stage stays square. */
+  /* Translucent shell token: the window's artwork shows through (Panel 16292:18203). */
   background: var(--artwork-panel-noise), var(--portal-sidebar-panel-background);
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -682,16 +681,23 @@ button.portal-section-title:hover {
 .portal-sidebar [data-slot='agent-section'] .portal-section-scroll {
   flex: 1 1 auto;
   /* An open machine's card is wider than the rows by its pad on each side: the scroller takes that
-     pad itself, so the card is neither clipped nor scrollable sideways. Hiding the scrollbar keeps
-     the card flush against both edges so the 12px top radius clips BOTH top corners cleanly while
-     scrolling without clipping a scrollbar thumb. */
+     pad itself, so the card is neither clipped nor scrollable sideways.
+     The list takes the same bar as the Group Chat section instead of hiding it: the sidebar's
+     scroll cue is the hover fade, not a page's resting bar (portal-controls.css), and a second
+     list must not drop it. Linux trackpads get the same visible scroll affordance here as on
+     Group chats (HADESK-1363). Overlay scrollbars paint over this scroller's own pad and take no
+     width from the card; a classic bar reserves the same thin gutter Group chats already gives
+     up. */
   margin-inline: calc(-1 * var(--portal-sidebar-machine-pad));
   padding-inline: var(--portal-sidebar-machine-pad);
   padding-bottom: 1.25rem;
-  border-radius: var(--portal-sidebar-machine-radius) var(--portal-sidebar-machine-radius) 0 0;
-  scrollbar-width: none;
   /* Only the bottom edge fades: an open machine's header sticks to the top edge and must stay
-     legible over the agents scrolling under it. */
+     legible over the agents scrolling under it. Never round or corner-mask this scroller: a classic
+     bar pushes the card in by the bar's own width, so a radius here lands on the bar's gutter (its
+     track corner cut clean through at scrollTop=0, RTL's edge included) instead of on the card's
+     corners. The card keeps them itself — the sticky heading below is rounded, and every row inside
+     a machine sits --portal-sidebar-machine-pad + --portal-sidebar-agent-inset (11px) in from the
+     card's edge, past where the 12px radius leaves a spandrel to bleed into. */
   mask-image: linear-gradient(
     to bottom,
     var(--portal-raw-black) calc(100% - (var(--scroll-fade-pad) + var(--scroll-fade-size)) * var(--scroll-fade-bottom)),
@@ -2148,7 +2154,7 @@ button.portal-section-title:hover {
 }
 
 /* The renderer pause flag settles the same chrome without racing Web Animations. */
-:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, [data-slot='agent-heading']) {
+:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, .portal-agent-heading) {
   transition: none;
 }
 
@@ -2652,6 +2658,11 @@ button.portal-section-title:hover {
   opacity: 1;
 }
 
+/* The third action must not paint over the project name on a narrow sidebar. */
+.portal-project-item:has(.portal-project-worktree):is(:hover, :focus-within, :has([data-state='open'])) > .portal-project-row {
+  padding-inline-end: 5.125rem;
+}
+
 /* No hover on touch: keep the project menu visible (it carries New chat), drop the separate plus
    button as agent cards do, and reserve the trailing lane so count and chevron stay legible. */
 @media (hover: none), (pointer: coarse) {
@@ -2674,6 +2685,11 @@ button.portal-section-title:hover {
     padding-inline-end: 2.5rem;
   }
 
+  .portal-project-item:has(.portal-project-worktree) > .portal-project-row,
+  .portal-project-item:has(.portal-project-worktree):is(:hover, :focus-within, :has([data-state='open'])) > .portal-project-row {
+    padding-inline-end: calc(var(--portal-touch-target) + 2rem);
+  }
+
   html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-actions {
     inset-inline-end: 0;
   }
@@ -2686,6 +2702,10 @@ button.portal-section-title:hover {
 
   html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-row {
     padding-inline-end: var(--portal-touch-target);
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-item:has(.portal-project-worktree) > .portal-project-row {
+    padding-inline-end: calc(var(--portal-touch-target) + 2rem);
   }
 }
 

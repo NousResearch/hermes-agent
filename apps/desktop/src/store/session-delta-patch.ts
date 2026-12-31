@@ -37,6 +37,7 @@ import {
   tombstoneLifecycleChanged,
   tombstoneRowIds
 } from '@/store/session-removal'
+import { $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
@@ -207,7 +208,11 @@ function samePatchedSlice(prev: SessionInfo[], next: SessionInfo[]): boolean {
     const a = prev[idx]
     const b = next[idx]
 
-    if (Boolean(a.unread) !== Boolean(b.unread) || Boolean(a.is_active) !== Boolean(b.is_active)) {
+    if (
+      Boolean(a.unread) !== Boolean(b.unread) ||
+      Boolean(a.is_active) !== Boolean(b.is_active) ||
+      Boolean(a.is_running) !== Boolean(b.is_running)
+    ) {
       return false
     }
   }
@@ -249,7 +254,7 @@ function findExistingRow(
 }
 
 function derivePatchedUnread(
-  fetched: SessionInfo & { last_read_at?: null | number },
+  fetched: SessionInfo,
   existing: SessionInfo | undefined,
   fallbackLastActive: number
 ): boolean | undefined {
@@ -324,6 +329,12 @@ function normalizePatchedRow(
     fetched.is_active !== undefined
       ? Boolean(fetched.is_active)
       : fetched.ended_at == null && Date.now() / 1000 - fallbackLastActive < 300
+  const isRunning =
+    fetched.is_running !== undefined
+      ? Boolean(fetched.is_running)
+      : fetched.ended_at != null && existing?.is_running
+        ? false
+        : undefined
   const unread = derivePatchedUnread(raw, existing, fallbackLastActive)
   const stampedConnectionId = resolvePatchedConnectionId(fetched, owner, activeConnectionId)
 
@@ -334,6 +345,7 @@ function normalizePatchedRow(
     archived: Boolean(fetched.archived),
     is_active: isActive,
     is_default_profile: profile === 'default',
+    ...(isRunning !== undefined ? { is_running: isRunning } : {}),
     last_active: fallbackLastActive,
     pinned: Boolean(fetched.pinned),
     preview: fetched.preview || existing?.preview || null,
@@ -382,8 +394,18 @@ function fetchScopeFor(
 /** The listing's message floor: a row needs a message, unless it is a voice-only chat (`_voice_chat`). */
 const belowMessageFloor = (row: SessionInfo) => (row.message_count ?? 0) < 1 && row._voice_chat !== true
 
+/** Its turn is running or just ended, so a row with no message is a first send read before the gateway
+ *  stored it, not an empty draft. A list refresh keeps the same rows (`sessionsToKeep`). */
+const hasLiveTurn = (id: string) => $workingSessionIds.get().includes(id) || getRecentlySettledSessionIds().includes(id)
+
 function shouldRemoveFromSidebar(row: SessionInfo, hidden: boolean): boolean {
-  return Boolean(row.archived || hidden || row.is_internal_child || belowMessageFloor(row) || rowIsTombstoned(row))
+  return Boolean(
+    row.archived ||
+    hidden ||
+    row.is_internal_child ||
+    rowIsTombstoned(row) ||
+    (belowMessageFloor(row) && !hasLiveTurn(row.id))
+  )
 }
 
 function reconcileArchivedForDelta(
@@ -536,6 +558,10 @@ function routePatchedSessionRow(
     const { needsProjectTreeRefresh } = removeSessionEverywhere(owner, row.id, !row.archived, allow)
 
     return { fallbackToFullRefresh: false, needsProjectTreeRefresh, stalePortalProjects: [], touchedArchived }
+  }
+
+  if (belowMessageFloor(row)) {
+    return emptyDeltaPatchResult({ touchedArchived })
   }
 
   const source = normalizeSessionSource(row.source ?? '')

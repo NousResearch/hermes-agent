@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from agent.i18n import t
 from approval import preapproved
 from approval.context import get_current_session_key
 from hermes_cli.mcp_config import _get_mcp_servers
@@ -277,6 +278,22 @@ def _detail(exc: Any, runner: _Runner, target: Target) -> str:
     return redact_sensitive_text(text, force=True) or "error"
 
 
+def _sign_in_failure(exc: Any, runner: _Runner, target: Target) -> str:
+    """``_detail`` of a failed sign-in, plus what became of an earlier one. The card tried that one before it
+    asked for a new sign-in, so it is still saved but may not work; the card has no sign-out of its own."""
+    from hermes_cli.mcp_config import sign_out_command, stored_sign_in  # health: allow PLC0415 -- only a failed sign-in needs it
+    detail = _detail(exc, runner, target)
+    try:
+        if not stored_sign_in(target.name):
+            return detail
+        return " ".join((detail if detail.endswith((".", "!", "?")) else f"{detail}.",
+                         t("cli.mcp_sign_in.still_saved", name=target.name),
+                         t("cli.mcp_sign_in.how_to_sign_out", command=sign_out_command(target.name))))
+    except Exception:  # health: allow BLE001 -- the failure itself must still reach the card
+        logger.debug("Could not look up the stored sign-in of %s", target.name, exc_info=True)
+        return detail
+
+
 def _move(operation: ConnectionOperation, target: Target, to: TargetState, actor: Actor, **fields: Any) -> bool:
     try:
         operation.transition(target.name, to, actor, **fields)
@@ -414,7 +431,7 @@ def _start_oauth(runner: _Runner, operation: ConnectionOperation, target: Target
     try:
         attempt = _call_start_oauth(runner, target.name)
     except Exception as exc:
-        _fail(operation, target, _detail(exc, runner, target))
+        _fail(operation, target, _sign_in_failure(exc, runner, target))
         return
     _begin_oauth_attempt(runner, operation, target, attempt, actor)
 
@@ -542,7 +559,7 @@ def _observe_oauth(runner: _Runner, operation: ConnectionOperation, target: Targ
             _connect(operation, target, tools, registration_error, **extra)
         return
     error = snapshot.get("error") or "the authorization flow failed"
-    _fail(operation, target, _detail(error, runner, target))
+    _fail(operation, target, _sign_in_failure(error, runner, target))
 
 
 def _nothing(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:

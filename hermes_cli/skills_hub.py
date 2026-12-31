@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from rich.console import Console
-from rich.markup import render
+from rich.markup import escape, render
 from rich.panel import Panel
 from rich.table import Table
 
@@ -1182,13 +1182,14 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
     from tools.skills_tool import _skill_catalog
     from agent.skill_utils import TIER_CREATE_DIR, TIER_EXTERNAL, TIER_PROJECT, get_disabled_skill_names
     from agent.skill_commands import skill_command_collision_note
+    from hermes_cli.skill_catalog.installed import hidden_skill_notes
     c = console or _console
     ensure_hub_dirs()
     hub_installed = {e["name"]: e for e in HubLockFile().list_installed()}
     builtin_names = set(_read_manifest())
     # Rows are what skill_view loads: shadowed copies hidden, same-tier duplicates under their exact path.
-    all_skills = [{**s, "name": s["load_name"]}
-                  for s in _skill_catalog(skip_disabled=True, include_hidden_revoked=True) if s["load_name"]]
+    catalog = _skill_catalog(skip_disabled=True, include_hidden_revoked=True)
+    all_skills = [{**s, "name": s["load_name"]} for s in catalog if s["load_name"]]
     root_labels = {TIER_PROJECT: "project", TIER_CREATE_DIR: "create_dir", TIER_EXTERNAL: "external"}
     disabled_names = get_disabled_skill_names()
 
@@ -1228,6 +1229,8 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
             f"{counts['local']} local — {tail}[/]\n")
     for notice in filter(None, (skill["revoked"] for skill in all_skills)):
         c.print(notice, style="red", markup=False, emoji=False, soft_wrap=True)
+    if hidden := hidden_skill_notes(catalog):
+        c.print("[yellow]Not listed (same name as another skill):[/]\n" + escape("\n".join(hidden)) + "\n")
 
 
 def _print_revoked(c: Console, rows: list[dict]) -> bool:

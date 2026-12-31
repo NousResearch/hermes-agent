@@ -61,7 +61,10 @@ export function useTopRow(search: string, page: string | null) {
      *  runs a row listed for the text before. */
     command: {
       onKeyDownCapture: (event: KeyboardEvent) => {
-        if (event.key === 'Enter') {
+        if (event.key === 'Enter' && event.repeat) {
+          // A held Enter must not choose a row that came after the key went down.
+          event.preventDefault()
+        } else if (event.key === 'Enter') {
           flushSync(() => setEnteredFor(search))
         } else if (!marking.current && (MOVES.has(event.key) || (event.ctrlKey && CTRL_MOVES.has(event.key)))) {
           moved.current = true

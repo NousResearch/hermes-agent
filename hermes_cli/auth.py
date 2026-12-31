@@ -2359,9 +2359,9 @@ def logout_command(args) -> None:
         return
     if target == "nous":
         # A profile logout must not be re-adopted from the cross-profile store on the next boot.
-        from hermes_cli.auth_nous import _clear_shared_nous_state
-        _clear_shared_nous_state("logout")
-    if should_reset_config:
+        from hermes_cli.nous_logout import clear_shared_login
+        clear_shared_login(_reset_config_provider if should_reset_config else None)
+    elif should_reset_config:
         _reset_config_provider()
     print(f"Logged out of {provider_name}.")
     if not should_reset_config:

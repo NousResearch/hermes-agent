@@ -101,7 +101,7 @@ export interface SessionCookieRecoveryDeps<T> {
 }
 
 /** The session-token cookies in a `Cookie` header Desktop built, name to value. */
-function sessionCookiesIn(cookieHeader: string): Map<string, string> {
+export function sessionCookiesIn(cookieHeader: string): Map<string, string> {
   const sent = new Map<string, string>()
 
   for (const pair of cookieHeader.split(';')) {

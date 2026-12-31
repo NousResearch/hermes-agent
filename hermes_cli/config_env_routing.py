@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from home_retirement import per_home
 from hermes_constants import hermes_home_key
 
 # Environment-variable shape: what every shell and ``os.getenv`` caller treats as a variable name.
@@ -226,7 +227,7 @@ _BUNDLED_PLUGIN_READS = """
     HERMES_TELEGRAM_TEXT_BATCH_SPLIT_DELAY_SECONDS HERMES_WHATSAPP_BRIDGE_TOKEN KREA_IMAGE_MODEL
     LINE_BUTTON_LABEL LINE_DELIVERED_TEXT LINE_EXPIRED_TEXT LINE_INTERRUPTED_TEXT LINE_PENDING_TEXT
     MATRIX_ALLOWED_ROOMS MATRIX_ALLOW_PUBLIC_ROOMS MATRIX_ALLOW_ROOM_MENTIONS MATRIX_APPROVAL_REQUIRE_SENDER
-    MATRIX_APPROVAL_TIMEOUT_SECONDS MATRIX_DM_MENTION_THREADS MATRIX_E2EE_MODE MATRIX_IGNORE_USER_PATTERNS
+    MATRIX_APPROVAL_TIMEOUT_SECONDS MATRIX_DM_MENTION_THREADS MATRIX_E2EE_BACKEND MATRIX_E2EE_MODE MATRIX_IGNORE_USER_PATTERNS
     MATRIX_MAX_MEDIA_BYTES MATRIX_MAX_MESSAGE_LENGTH MATRIX_PROCESS_NOTICES MATRIX_REACTIONS
     MATRIX_RECOVERY_KEY_OUTPUT_FILE MATRIX_ROOM_IDENTITY_TTL_SECONDS MATTERMOST_ALLOW_BOTS MATTERMOST_BOT_USERS
     META_IMAGE_MODEL NOUS_IMAGE_MODEL OAUTHLIB_RELAX_TOKEN_SCOPE OPENAI_IMAGE_MODEL OPENROUTER_IMAGE_MODEL
@@ -254,7 +255,7 @@ UNDECLARED_ENV_NAMES = frozenset((_CORE_READS + _BUNDLED_PLUGIN_READS).split())
 # per profile home: ``reload_env`` drops a removed ``.env`` line for the reloading profile's names, as
 # for core's own, including a plugin installed after ``hermes_cli.config`` read the manifests on disk
 # at import (an in-process install). Another profile's plugin names are not this profile's to drop.
-_LOADED_PLUGIN_ENV: dict[str, set[str]] = {}
+_LOADED_PLUGIN_ENV: dict[str, set[str]] = per_home({})
 
 
 def note_loaded_plugin_env(manifest) -> None:

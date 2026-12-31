@@ -48,7 +48,7 @@ def chat(tmp_path, monkeypatch):
         history = [m for m in conversation(db, agent.session_id, ConversationRequest(repair_alternation=True))]
         agent.client.chat.completions.create.reset_mock()
         agent.client.chat.completions.create.side_effect = [_reply("answer " + "lorem ipsum " * 300, tokens)]
-        with patch("agent.context_compressor.call_llm", summary or (lambda **_kw: _reply("## Goal\nSteps."))):
+        with patch("agent.compaction.context_compressor.call_llm", summary or (lambda **_kw: _reply("## Goal\nSteps."))):
             return agent.run_conversation(text, conversation_history=history, task_id="sid", **kwargs)
 
     for n in range(14):
@@ -305,7 +305,7 @@ def _turn_with_history(chat, text, reshape=None, tokens=5_000, error=None):
     create = chat.agent.client.chat.completions.create
     create.reset_mock()
     create.side_effect = error or [_reply("answer " + "lorem ipsum " * 300, tokens)] * 3
-    with patch("agent.context_compressor.call_llm", lambda **_kw: _reply("## Goal\nSteps.")):
+    with patch("agent.compaction.context_compressor.call_llm", lambda **_kw: _reply("## Goal\nSteps.")):
         return chat.agent.run_conversation(text, conversation_history=history, task_id="sid")
 
 

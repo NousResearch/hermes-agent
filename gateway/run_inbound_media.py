@@ -174,3 +174,16 @@ def durable_user_text(event: Any, message_text: Any) -> Any:
     if not refs:
         return authored or text
     return f"{authored}\n{refs}" if authored else refs
+
+
+def unprepared_user_text(event: Any) -> str:
+    """The durable user text of an event whose turn ended before its text was prepared: what the sender
+    typed (references as chips, as a finished turn stores them) plus a ref per attachment the text does
+    not name, so a message that is only a photo is not stored as nothing."""
+    from agent.context_references import format_reference_value, parse_context_references, render_reference_chips
+    from gateway.run import _event_media_is_image
+    text = durable_user_text(event, event.text) if isinstance(event.text, str) else ""
+    text = render_reference_chips(text, parse_context_references(text))
+    refs = [f"@{'image' if _event_media_is_image(event, i) else 'file'}:{format_reference_value(path)}"
+            for i, path in enumerate(event.media_urls or []) if path and path not in text]
+    return "\n".join(part for part in (text, *refs) if part)

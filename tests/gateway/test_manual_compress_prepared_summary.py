@@ -21,7 +21,8 @@ from tests.agent.test_prepared_compaction import _compressor, _messages, _summar
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("idle", [False, True], ids=["manual", "idle"])
-async def test_compaction_helper_leaves_the_live_engine_session_open(tmp_path, idle):
+async def test_a_chat_that_ends_after_a_compaction_is_ended_once_for_the_engine(tmp_path, idle):
+    """The compaction evicts the live agent, so /new finds none: the helper's close is the engine's only end call."""
     from tests.agent.test_context_engine_host_binding import _agent, _ProbeEngine, _SUMMARY
     from tests.gateway.test_background_idle_compaction import BIG_HISTORY, KEY, _idle_agent, _source
 
@@ -43,10 +44,11 @@ async def test_compaction_helper_leaves_the_live_engine_session_open(tmp_path, i
             await runner._compact_idle_session(KEY, entry, _idle_agent(entry.session_id), BIG_HISTORY)
         else:
             await runner._run_manual_compression(entry.origin, entry, BIG_HISTORY, CompressRequest())
+        await runner._cleanup_old_agent_for_reset(KEY)
 
     runner._persist_manual_compression.assert_awaited_once()
     assert "compression" in engine.events
-    assert engine.ended == []
+    assert engine.ended == [helper.session_id]
 
 
 def _manual_compress(live, tmp_cc, msgs):

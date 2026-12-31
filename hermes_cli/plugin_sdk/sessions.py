@@ -410,6 +410,13 @@ class HostSessions:
                 store.close()
         return [str(removed_id) for removed_id in removed]
 
+    def record_delivery(
+        self, text: str, title: str | None = None, scheduled: bool = False, platform: str | None = None
+    ) -> JsonRecord:
+        from .delivery_record import record
+
+        return record(self._ctx, self._home(), text, title, scheduled, platform)
+
     def identity(self) -> JsonRecord:
         from gateway.session_context import NON_MESSAGING_SESSION_SURFACES, bound_session_env, bound_session_key
 
@@ -561,6 +568,15 @@ class _Sessions:
         self._check()
         with _store_error():
             return tuple(str(removed) for removed in self._ctx.sessions.delete(session_id))
+
+    def record_delivery(
+        self, text: str, *, title: str | None = None, scheduled: bool = False, platform: str | None = None
+    ) -> "SessionInfo":
+        from hermes_sdk.services import SessionInfo
+
+        self._check()
+        with _store_error():
+            return _rebuilt(SessionInfo, self._ctx.sessions.record_delivery(text, title, scheduled, platform))
 
 
 class _HostFacts:

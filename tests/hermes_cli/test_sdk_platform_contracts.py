@@ -692,6 +692,7 @@ def test_cron_does_not_queue_text_the_transport_took_over(load, monkeypatch, tmp
     target = SimpleNamespace(
         job={"id": "j1"}, platform=Platform("beacon"), platform_name="beacon", chat_id=chat, thread_id=None,
         transport=None, pconfig=config, where=f"beacon:{chat}", is_relay=False, notify_delivery=False,
+        run_session_id=None,
         force_document=False, live_error="Not connected", live_retryable=True, standalone_in_flight=False,
         mirror_this_target=False, mirror_text="", origin_user_id=None)
     errors: list[str] = []
@@ -783,7 +784,7 @@ def test_standalone_send_without_a_policy_takes_files_and_cron_facts(load, tmp_p
     for name in ("left", "right"):
         target = SimpleNamespace(
             job={"id": "j1"}, platform=Platform(name), platform_name=name, chat_id="c", thread_id=None, pconfig=config,
-            where=name, notify_delivery=True, force_document=False, standalone_in_flight=False)
+            where=name, notify_delivery=True, run_session_id=None, force_document=False, standalone_in_flight=False)
         for files in ([], media):
             result, error = scheduler_delivery_standalone._standalone_send(target, "brief", files)
             assert error is None and json.loads(result["message_id"]) == {"notify": True, "job_id": "j1"}

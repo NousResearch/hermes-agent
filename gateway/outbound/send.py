@@ -517,11 +517,11 @@ async def _dispatch_on_gateway_loop(runner, make_coro, log_message):
 
 
 async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None, media_files=None,
-                            force_document=False, notify=None, job_id=None, live=None):
+                            force_document=False, notify=None, job_id=None, session_id=None, live=None):
     """Live in-process gateway adapter first, else the plugin's ``standalone_sender_fn`` (cron),
     else an error naming both; media uses the adapter's native media APIs under the same rules.
-    ``live`` is a ``_live_adapter`` answer the caller already holds. ``notify`` and ``job_id`` reach
-    only a standalone sender that takes them."""
+    ``live`` is a ``_live_adapter`` answer the caller already holds. ``notify``, ``job_id`` and
+    ``session_id`` (the cron run's own) reach only a standalone sender that takes them."""
     platform_name = platform.value if hasattr(platform, "value") else str(platform)
     try:
         runner, adapter = live or _live_adapter(platform, chat_id, thread_id)
@@ -560,7 +560,7 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
     try:
         result = await sender(pconfig, chat_id, chunk, thread_id=thread_id, media_files=media_files,
                               force_document=force_document,
-                              **_optional_sender_kwargs(sender, notify=notify, job_id=job_id))
+                              **_optional_sender_kwargs(sender, notify=notify, job_id=job_id, session_id=session_id))
     except asyncio.CancelledError:
         raise
     except Exception as e:
@@ -630,7 +630,8 @@ def _standalone_send_policy(platform_name):
 
 
 async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chunks, media_files, *, thread_id,
-                                  max_len, force_document, mentions=None, notify=None, job_id=None):
+                                  max_len, force_document, mentions=None, notify=None, job_id=None,
+                                  session_id=None):
     """Chunked send through a plugin's standalone_sender_fn; one captionable file + short text
     rides as the media caption. WhatsApp re-pings recipients on every message that carries
     ``mentions``, so only the first payload of a logical send gets them."""
@@ -639,7 +640,7 @@ async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chun
     sender, err = _plugin_standalone_sender(platform_name, label=policy.label or None)
     if err:
         return err
-    extra = _optional_sender_kwargs(sender, notify=notify, job_id=job_id)
+    extra = _optional_sender_kwargs(sender, notify=notify, job_id=job_id, session_id=session_id)
     if policy.forward_force_document:
         extra["force_document"] = force_document
     first_only = {"mentions": mentions} if mentions else {}
@@ -697,8 +698,8 @@ def _via_adapter_route(p, pc, cid, chunk, media, tid, fd, **facts):
 
 # Native-media chunked routes for built-in platforms; media rides on the final chunk, non-final
 # chunks get the sentinel. platform -> (media required, sentinel, sender(platform, pconfig,
-# chat_id, chunk, media, thread_id, force_document, **notify and job_id)). Matrix: ALL sends use the native adapter
-# (E2EE text). Slack text: live adapter (multi-workspace, ignored_channels gates) else the plugin's
+# chat_id, chunk, media, thread_id, force_document, **notify, job_id and session_id)). Matrix: ALL sends
+# use the native adapter (E2EE text). Slack text: live adapter (multi-workspace, ignored_channels gates) else the plugin's
 # standalone sender. A plugin whose media needs the running gateway declares
 # ``StandaloneSendPolicy.media_via_adapter`` (WeCom). Names resolve at call time so tests can
 # monkeypatch the senders.
@@ -735,7 +736,7 @@ async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,
-                            force_document=False, mentions=None, args=None, notify=None, job_id=None):
+                            force_document=False, mentions=None, args=None, notify=None, job_id=None, session_id=None):
     """Route to the platform sender, chunking long text with the adapters' splitter. Order matters:
     Telegram (chunks itself), plugin standalone sends, native chunked, generic text. The transport is
     settled before the text is split: a live adapter and a standalone sender can have different limits."""
@@ -748,7 +749,8 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
         return err or await sender(pconfig, chat_id, message, thread_id=thread_id, media_files=media_files,
                                    force_document=force_document, **_optional_sender_kwargs(sender, notify=notify))
     from gateway.platforms.base import BasePlatformAdapter
-    facts = {key: value for key, value in (("notify", notify), ("job_id", job_id)) if value is not None}
+    facts = {key: value for key, value in (("notify", notify), ("job_id", job_id), ("session_id", session_id))
+             if value is not None}
     policy = _standalone_send_policy(platform_name)
 
     def split(limit):

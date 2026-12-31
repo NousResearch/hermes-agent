@@ -149,7 +149,8 @@ class Outbound:
     thread_id: str | None = None
     payload: Media | ApprovalCard | ClarifyCard | None = None
     metadata: Mapping[str, object] | None = field(default=None, hash=False)
-    """Plain delivery facts from the sender, such as a cron `job_id`. The thread is in `thread_id`."""
+    """Plain delivery facts from the sender, such as a cron `job_id`, and `session_id` when the text is that
+    run's own answer. The thread is in `thread_id`."""
     origin: str | None = None
     """The platform whose session is sending, or `None` outside a session."""
     interim: bool = False

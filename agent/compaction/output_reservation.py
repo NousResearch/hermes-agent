@@ -2,12 +2,9 @@
 
 The compaction trigger is ``threshold x (window - reserved output)``, so the reservation must be the output
 cap the next request on the CURRENT route really carries, adapter defaults included. ``route_output_reservation``
-is the one decision of that cap, built from the request builders' own steps; the agent build and every in-place
-route change (``/model``, fallback, primary restore) read it, the latter through
-``refresh_compressor_output_reservation`` right before ``update_model()``, which keeps a reservation it is not
-given. ``switched_route_output_reservation`` answers the same question for the route a ``/model`` switch would
-install, so the switch warning previews the trigger the switch really leaves. Standard library only at module
-level; everything else is read at call time.
+is the one decision of that cap, built from the request builders' own steps; the agent build, every in-place
+route change (``refresh_compressor_output_reservation``) and the ``/model`` switch preview
+(``switched_route_output_reservation``) read it. Standard library only at module level.
 """
 
 from __future__ import annotations
@@ -20,13 +17,10 @@ def route_output_reservation(agent: Any) -> int | None:
     """The output cap the next request on *agent*'s route sends; None = no cap, nothing reserved.
 
     A MoA preset is judged at its aggregator's route (the call that answers). On the chat-completions wire
-    the request's cap is the transport's own pick (``max_tokens``, else the profile cap), after
-    ``request_overrides`` and ``unsupported_params``; every other wire sends ``max_tokens`` as given. The
-    destination adapter's default then fills an absent cap (``destination_output_cap``)."""
-    provider, model = agent.provider or "", agent.model or ""
+    the request's cap is the transport's own pick; every other wire sends ``max_tokens`` as given."""
+    provider, model, sent = agent.provider or "", agent.model or "", agent.max_tokens
     if provider.strip().lower() == "moa":
-        return _moa_aggregator_reservation(model, agent.max_tokens)
-    sent = agent.max_tokens
+        return _moa_aggregator_reservation(model, sent)
     if agent.api_mode == "chat_completions":
         with suppress(Exception):
             sent = _chat_completions_sent_cap(agent)
@@ -36,9 +30,7 @@ def route_output_reservation(agent: Any) -> int | None:
 def switched_route_output_reservation(agent: Any, *, model: str, provider: str, base_url: str = "",
                                       api_mode: str = "") -> int | None:
     """``route_output_reservation`` for the route ``switch_model`` would put *agent* on, without switching:
-    what ``/model``'s compaction warning must preview. The view carries the switch's own normalised
-    ``(api_mode, base_url)`` and keeps every other field (``max_tokens``, ``request_overrides``) as the
-    switch leaves it when it refreshes the reservation. *agent* is never written: the view is a shallow copy
+    what ``/model``'s compaction warning must preview. *agent* is never written: the view is a shallow copy
     whose provider-hook failure set is its own, so a failing hook on the incoming route stays out of it."""
     import copy
 
@@ -107,8 +99,9 @@ def _moa_aggregator_reservation(preset: str, max_tokens: int | None) -> int | No
         from agent.moa_loop import aggregator_runtime
 
         rt = aggregator_runtime(preset)
-        return destination_output_cap(str(rt.get("provider") or ""), str(rt.get("model") or ""),
-                                      str(rt.get("base_url") or ""), str(rt.get("api_mode") or ""), max_tokens)
+        provider, model, base_url, api_mode = (
+            str(rt.get(key) or "") for key in ("provider", "model", "base_url", "api_mode"))
+        return destination_output_cap(provider, model, base_url, api_mode, max_tokens)
     return None
 
 

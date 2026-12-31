@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Literal, Sequence
 
 from hermes_cli.gateway_multiplex_s6 import AUTOSTART_STATES as _AUTOSTART_STATES, fold_named_slot_intent
+from hermes_cli.service_manager import validate_profile_name
 from utils import atomic_json_write
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,17 @@ def _named_profile_dirs(hermes_home: Path) -> list[tuple[str, Path]]:
         if entry.name == "default":
             log.warning("profiles/default/ exists — skipping to avoid colliding with the "
                         "reserved root-profile s6 slot")
+            continue
+        # The name becomes the s6 service dir name (`gateway-<name>`), so a stray dir such as an
+        # archived copy (`profiles/amanda-scaffold-20261113T003640Z`) or a human-named one
+        # (`profiles/Ops Team`) cannot get a slot. Skipping it here (rather than letting
+        # `_register_service` raise) keeps one bad dir from aborting the boot pass for every
+        # profile sorted after it (#179696).
+        try:
+            validate_profile_name(entry.name)
+        except ValueError as exc:
+            log.warning("profiles/%s/ is not a usable profile name (%s) — skipping; every other "
+                        "profile still reconciles", entry.name, exc)
             continue
         found.append((entry.name, entry))
     return found
@@ -383,8 +395,7 @@ def _register_service(scandir: Path, profile: str, *, start: bool) -> None:
     """
     import shutil
 
-    from hermes_cli.service_manager import (
-        S6ServiceManager, _seed_supervise_skeleton, validate_profile_name)
+    from hermes_cli.service_manager import S6ServiceManager, _seed_supervise_skeleton
 
     validate_profile_name(profile)
     service_dir = scandir / f"gateway-{profile}"

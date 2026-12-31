@@ -1038,6 +1038,7 @@ hermes kanban dispatch [--dry-run] [--max N]           # one-shot pass
 hermes kanban daemon --force                           # DEPRECATED — standalone dispatcher (use `hermes gateway start` instead)
         [--failure-limit N] [--pidfile PATH] [-v]
 hermes kanban stats [--json]                           # per-status + per-assignee counts
+hermes kanban snapshot [--json] [--out PATH]           # one JSON view of the board for scripts/LLMs
 hermes kanban log <id> [--tail BYTES]                  # worker log from ~/.hermes/kanban/logs/
 hermes kanban notify-subscribe <id>                    # gateway bridge hook (used by /kanban in the gateway)
         --platform <name> --chat-id <id> [--thread-id <id>] [--user-id <id>]
@@ -1053,6 +1054,16 @@ hermes kanban gc [--event-retention-days N]            # workspaces + old events
 ```
 
 All commands are also available as a slash command in the interactive CLI and in the messaging gateway (see [`/kanban` slash command](#kanban-slash-command) below).
+
+### Snapshot (`hermes kanban snapshot`)
+
+`hermes kanban snapshot --json` prints one JSON document for scripts and triage prompts:
+`schema`, `board`, `generated_at`, `counts` (per-status and per-assignee), and `sections` with
+every non-archived task bucketed under its status (`triage`, `todo`, `scheduled`, `ready`,
+`running`, `blocked`, `review`) plus `recent_completed` (done tasks from the last 24 h). Each card
+entry carries `id`, `title`, `status`, `assignee`, `priority`, `created_at`, `parents`, and a
+one-line `body_preview`. `--out PATH` writes the same JSON atomically to a file (admin-only over
+the gateway). The snapshot is read-only and safe to run while workers are active.
 
 `--max-retries` is a per-task circuit-breaker override for the dispatcher. `--max-retries 1` blocks the task on the first non-successful attempt, while `--max-retries 3` allows two retries and blocks on the third failure. Omit it to use `kanban.failure_limit` from `config.yaml`, then the built-in default.
 

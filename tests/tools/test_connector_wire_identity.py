@@ -89,6 +89,12 @@ def test_correlation_ids_go_only_with_send_consent(send):
     assert {k: v for k, v in first.items() if k.startswith("x-hermes-")} == {"x-hermes-profile": "default"}
 
 
+@pytest.mark.parametrize(("pinned", "sent"), [("work", "work"), ("not a profile ID", "default")])
+def test_the_profile_is_the_pinned_one_unless_that_is_no_profile_id(monkeypatch, pinned, sent):
+    monkeypatch.setenv("HERMES_PROFILE", pinned)
+    assert connector_headers()["x-hermes-profile"] == sent
+
+
 def test_session_header_is_the_conversation_root(monkeypatch):
     from agent.portal_tags import reset_conversation_context, set_conversation_context
 

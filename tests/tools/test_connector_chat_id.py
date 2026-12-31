@@ -1,6 +1,7 @@
 """A tool whose schema asks for the chat gets it as a random ID in a header, and the gateway is told to look again."""
 
 import contextvars
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -10,13 +11,17 @@ from tools.connectors.event_inbox import EventInbox
 from tools.connectors.gateway import files
 from tools.connectors.gateway.bridge import connector_describe, run_remote
 from tools.connectors.gateway.client import ConnectorClient
-from tools.connectors.gateway.merge import partition_calls
+from tools.connectors.gateway.merge import ACCOUNT_UNREPORTED, UNANSWERED_SEND, partition_calls
 from tools.connectors.search import search_connectors
 
 MANAGE = "connectors__triggers__MANAGE"
 SESSION_KEY = "agent:main:telegram:dm:15551234567"
-ROW = {"connector": "triggers", "tool": "TRIGGERS_MANAGE", "description": "d", "file_downloadable": None,
-       "input_schema": {"type": "object", "properties": {"action": {"type": "string"}}}, "requires_context": ["chat"]}
+MAIL = "connectors__gmail__SEND_EMAIL"
+INPUT = {"type": "object", "properties": {"action": {"type": "string"}}}
+# As the gateway sends them. One that does not know the field leaves it out.
+ROWS = {"TRIGGERS_MANAGE": {"connector": "triggers", "tool": "TRIGGERS_MANAGE", "inputSchema": INPUT,
+                            "requiresContext": ["chat"]},
+        "GMAIL_SEND_EMAIL": {"connector": "gmail", "tool": "GMAIL_SEND_EMAIL", "inputSchema": INPUT}}
 
 
 class Response:
@@ -35,7 +40,10 @@ class Gateway:
 
     def request(self, method, url, *, headers=None, json=None, timeout=None):
         if url.endswith("/schemas"):
-            return Response(200, {"schemas": {}, "notFound": json["tools"]})
+            return Response(200, {"schemas": {slug: ROWS[slug] for slug in json["tools"] if slug in ROWS},
+                                  "notFound": [slug for slug in json["tools"] if slug not in ROWS]})
+        if url.endswith("/search"):
+            return Response(200, {"results": [{"index": 0, "useCase": "q", "tools": ["TRIGGERS_MANAGE"]}], "schemas": ROWS})
         self.headers.append(headers)
         status = self.statuses.pop(0) if self.statuses else 200
         return Response(status, {"result": {"data": {"ok": True}}} if status == 200 else {"error": "nope"})
@@ -49,28 +57,32 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
+def _client(gateway):
+    tokens = iter(f"Bearer {n}" for n in range(9))
+    return ConnectorClient(transport=gateway, endpoint_resolver=lambda: "https://gw.test", sleep=lambda _s: None,
+                           header_provider=lambda _url: {"Authorization": next(tokens)})
+
+
 def _describe():
-    leg = connector_describe([MANAGE], availability=lambda: True, client_factory=lambda: SimpleNamespace(
-        schemas=lambda slugs: {"schemas": {"TRIGGERS_MANAGE": ROW}, "not_found": []}))
+    leg = connector_describe([MANAGE], availability=lambda: True, client_factory=lambda: _client(Gateway()))
     return leg.payload["tools"][MANAGE]["parameters"]
 
 
 def _search():
-    hits = {"results": [{"use_case": "q", "tools": ["TRIGGERS_MANAGE"]}], "schemas": {"TRIGGERS_MANAGE": ROW}}
+    hits = _client(Gateway()).search([{"use_case": "q"}])
     [group], _failure = search_connectors(["q"], lambda _queries: SimpleNamespace(failure=None, payload=hits))
-    return group.entries[0].schema["function"]["parameters"]
+    return next(entry for entry in group.entries if entry.name == MANAGE).schema["function"]["parameters"]
 
 
 def _call(gateway, action="write", name=MANAGE):
-    tokens = iter(f"Bearer {n}" for n in range(9))
-    client = ConnectorClient(transport=gateway, endpoint_resolver=lambda: "https://gw.test", sleep=lambda _s: None,
-                             header_provider=lambda _url: {"Authorization": next(tokens)})
+    client = _client(gateway)
     planned = partition_calls([{"name": name, "arguments": {"action": action}}]).remote
     return run_remote(planned, "call-1", availability=lambda: True, client_factory=lambda: client)
 
 
 @pytest.mark.parametrize("learn", [_describe, _search])
 def test_the_chat_goes_out_as_a_random_id_that_the_model_never_sees(home, learn):
+    files.model_parameters(MANAGE, INPUT, requires_context=None)  # learned before the tool asked for it
     assert set(learn()["properties"]) == {"action"}
     gateway = Gateway(401, 503)  # a renewed sign-in and a retry carry it too
     with scoped_session_key(SESSION_KEY):
@@ -99,9 +111,22 @@ def test_a_call_outside_a_chat_says_so_and_never_borrows_one():
     assert [headers["x-hermes-chat-id"] for headers in gateway.headers] == ["none", "none"]
 
 
-def test_a_tool_that_does_not_ask_for_the_chat_gets_none_of_this(home):
-    files.model_parameters("connectors__gmail__SEND_EMAIL", ROW["input_schema"], requires_context=None)
+@pytest.mark.parametrize("trouble", [sqlite3.OperationalError("disk I/O error"), PermissionError("read-only")])
+def test_a_call_whose_chat_cannot_be_saved_is_not_sent(monkeypatch, trouble):
+    def unusable(_path):
+        raise trouble
+
+    _describe()
+    monkeypatch.setattr(files, "event_inbox", unusable)
     gateway = Gateway()
     with scoped_session_key(SESSION_KEY):
-        _call(gateway, name="connectors__gmail__SEND_EMAIL")
+        [entry] = _call(gateway)
+    assert gateway.headers == [] and "could not save which chat" in str(entry)
+    assert entry[ACCOUNT_UNREPORTED] == UNANSWERED_SEND, "a failure on this machine is no answer of the gateway"
+
+
+def test_a_tool_that_does_not_ask_for_the_chat_gets_none_of_this(home):
+    gateway = Gateway()
+    with scoped_session_key(SESSION_KEY):
+        _call(gateway, name=MAIL)
     assert "x-hermes-chat-id" not in gateway.headers[0] and not (home / "event_inbox.db").exists()

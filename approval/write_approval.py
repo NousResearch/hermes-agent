@@ -513,7 +513,7 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
     manager = _skill_manager()
     parts = []
     for i, op in enumerate(ops):
-        op_action, op_name = op.get("action", ""), op.get("name") or ""
+        op_action, op_name = op.get("action", ""), op.get("name") or payload.get("name") or ""
         gist = skill_gist(op_action, op_name, content=op.get("content") or "",
                           file_path=op.get("file_path") or "",
                           old_string=op.get("old_string") or "",

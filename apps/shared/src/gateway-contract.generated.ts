@@ -5792,9 +5792,11 @@ export interface InboxListParams {
   profile?: string | null
   limit?: number
 }
+/** ``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A gateway that does not say so keeps listing archived runs. */
 export interface InboxListResult {
   items: InboxItem[]
   unread_count: number
+  archive?: boolean
 }
 /** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
 export interface InboxItem {

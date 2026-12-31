@@ -38,6 +38,12 @@ import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES } from '@/store/profile'
 import { $gatewayState, $messagingSessions, $sessions, sessionMatchesStoredId } from '@/store/session'
+import {
+  $removedSessionIds,
+  captureSessionTombstoneGenerations,
+  removedFromProjectSnapshot,
+  type SessionTombstoneGenerationSnapshot
+} from '@/store/session-removal'
 import { isProfilePinnedWindow, secondaryWindowOwnerRoute } from '@/store/windows'
 
 export interface InboxItem {
@@ -54,12 +60,16 @@ export interface InboxItem {
 }
 
 export interface InboxRow extends InboxItem {
+  /** Archiving takes it out of the Inbox: its gateway says so, and the run is over. */
+  archivable?: boolean
   connectionId: null | string
   profile: string
   key: string
 }
 
 interface InboxListResponse {
+  /** Set by a gateway that leaves out the runs the user archived. */
+  archive?: boolean
   items: InboxItem[]
   unread_count: number
 }
@@ -109,6 +119,10 @@ interface OwnerPage {
   settled: Set<string>
   pendingWrites: Map<string, { unread: boolean }>
   answer: number
+  /** The newest delivery ever listed. */
+  newest: number
+  /** Removals as they were when this page was asked for: one made since is not in it yet. */
+  removals: SessionTombstoneGenerationSnapshot
 }
 
 interface InboxScope {
@@ -188,9 +202,48 @@ interface OwnerRead {
 const reads = new Map<string, OwnerRead>()
 let answers = 0
 
+// Results out of view because the user archived or deleted them here, until that is undone.
+const removed = new Map<string, InboxRow>()
+
+const isRemoved = (row: InboxRow, since: SessionTombstoneGenerationSnapshot) =>
+  removedFromProjectSnapshot(
+    { connection_id: row.connectionId, id: row.session_id, profile: row.profile },
+    since,
+    $removedSessionIds.get()
+  )
+
+/** An agent's page without what the user removed since it was asked for. A gateway that keeps listing
+ *  archived runs has the last word on them, so its page is left alone. */
+function withoutRemoved(page: OwnerPage): Pick<OwnerPage, 'items' | 'unreadCount'> {
+  const gone = page.items.filter(row => row.archivable && isRemoved(row, page.removals))
+
+  if (!gone.length) {
+    return page
+  }
+
+  gone.forEach(row => removed.set(row.key, row))
+
+  return {
+    items: page.items.filter(row => !gone.includes(row)),
+    unreadCount: Math.max(0, page.unreadCount - gone.filter(row => row.unread).length)
+  }
+}
+
+/** Hide a result the moment it is archived, and read its agent's list again once that is undone. */
+function onRemovals(): void {
+  publish()
+
+  const back = [...removed.values()].filter(row => !isRemoved(row, new Map()))
+
+  if (back.length) {
+    back.forEach(row => removed.delete(row.key))
+    void refreshInbox(new Set(back.map(row => row.profile)))
+  }
+}
+
 function publish(): void {
   const loaded = pages.size > 0
-  const lists = [...pages.values()]
+  const lists = [...pages.values()].map(withoutRemoved)
   const empty = lists.every(page => !page.items.length)
   const allUnsupported = Boolean(scope?.profiles.every(profile => unsupported.has(profile)))
   const items = lists.flatMap(page => page.items).sort((a, b) => b.delivered_at - a.delivered_at)
@@ -279,11 +332,17 @@ function announce(fresh: InboxRow[]): void {
   })
 }
 
-function commit(connectionId: null | string, profile: string, response: InboxListResponse): InboxRow[] {
+function commit(
+  connectionId: null | string,
+  profile: string,
+  response: InboxListResponse,
+  removals: SessionTombstoneGenerationSnapshot
+): InboxRow[] {
   const previous = pages.get(profile)
   const pendingWrites = previous?.pendingWrites ?? new Map<string, { unread: boolean }>()
   const settled = previous?.settled ?? new Set<string>()
   const known = new Map(previous?.items.map(row => [row.key, row]))
+  const newest = previous?.newest ?? -Infinity
   const fresh: InboxRow[] = []
   let unreadCount = response.unread_count ?? response.items.filter(item => item.unread).length
 
@@ -298,14 +357,16 @@ function commit(connectionId: null | string, profile: string, response: InboxLis
       pendingWrites.delete(key)
     }
 
-    const next = { ...item, connectionId, key, profile, unread }
+    const archivable = Boolean(response.archive) && !item.running
+    const next = { ...item, archivable, connectionId, key, profile, unread }
     const before = known.get(key)
     const row = before && sameShallow(before, next) ? before : next
 
     if (!row.running && !settled.has(key)) {
       settled.add(key)
 
-      if (previous) {
+      // An older one is not news: archiving made room for it in the window, or it was restored.
+      if (previous && (known.has(key) || row.delivered_at >= newest)) {
         fresh.push(row)
       }
     }
@@ -313,7 +374,15 @@ function commit(connectionId: null | string, profile: string, response: InboxLis
     return row
   })
 
-  pages.set(profile, { answer: ++answers, items, pendingWrites, settled, unreadCount: Math.max(0, unreadCount) })
+  pages.set(profile, {
+    answer: ++answers,
+    items,
+    newest: Math.max(newest, ...items.map(item => item.delivered_at)),
+    pendingWrites,
+    removals,
+    settled,
+    unreadCount: Math.max(0, unreadCount)
+  })
 
   return fresh
 }
@@ -323,6 +392,7 @@ function commit(connectionId: null | string, profile: string, response: InboxLis
 const MAX_CONCURRENT_LISTS = 4
 
 async function fetchOwner(start: InboxScope, profile: string): Promise<void> {
+  const removals = captureSessionTombstoneGenerations()
   let fresh: InboxRow[]
   let hadResults: boolean
 
@@ -336,7 +406,7 @@ async function fetchOwner(start: InboxScope, profile: string): Promise<void> {
     }
 
     hadResults = [...pages.values()].some(page => page.settled.size)
-    fresh = commit(start.connectionId, profile, response)
+    fresh = commit(start.connectionId, profile, response, removals)
     failed.delete(profile)
     unsupported.delete(profile)
   } catch (error) {
@@ -704,7 +774,8 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     $fleetRoster.listen(onOwners),
     $connectionsRegistry.listen(onOwners),
     $changeEventsAvailable.listen(syncPoll),
-    $sessionsChangeTick.listen(onTick)
+    $sessionsChangeTick.listen(onTick),
+    $removedSessionIds.listen(onRemovals)
   ]
 
   const onReturn = () => {
@@ -762,6 +833,7 @@ export function _resetInboxForTests(): void {
   pages.clear()
   failed.clear()
   unsupported.clear()
+  removed.clear()
   dropReads()
   announces = true
   $inboxAvailable.set(false)

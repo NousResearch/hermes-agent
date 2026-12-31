@@ -25587,6 +25587,7 @@
       },
       "InboxListResult": {
         "additionalProperties": false,
+        "description": "``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A\ngateway that does not say so keeps listing archived runs.",
         "properties": {
           "items": {
             "items": {
@@ -25598,6 +25599,11 @@
           "unread_count": {
             "title": "Unread Count",
             "type": "integer"
+          },
+          "archive": {
+            "default": false,
+            "title": "Archive",
+            "type": "boolean"
           }
         },
         "required": [

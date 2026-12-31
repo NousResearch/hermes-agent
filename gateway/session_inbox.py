@@ -133,7 +133,8 @@ def _fill_replies(store, items):
 def _list(store, limit):
     # One bounded query returns the newest LIST_MAX live marked ids (the partial index
     # ``idx_sessions_model_config_key_live`` makes it a walk over the marked rows, not a scan of every
-    # session, and a compressed root never appears: its continuation child carries the marker). A single
+    # session, and a compressed root never appears: its continuation child carries the marker). A run the
+    # user archived is left out there, before the limit; one the idle sweep hid stays listed. A single
     # batched summary query then loads metadata and unread state for those ids (skipping system_prompt
     # and message previews, since the inbox item carries its own marker preview). The unread badge
     # counts the LIST_MAX window; the page is its newest *limit* by delivery time.
@@ -157,7 +158,8 @@ async def list_items(connection, ref, params):
     limit = params.get('limit', LIST_LIMIT)
     if type(limit) is not int or not 1 <= limit <= LIST_MAX:
         raise AuthorityRefusal('invalid_params', field='limit', detail=f'must be an integer 1..{LIST_MAX}')
-    return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit)
+    listed = await asyncio.to_thread(_list, authority_persistence(connection.authority), limit)
+    return {**listed, 'archive': True}
 
 
 def _mark(store, session_id, read):

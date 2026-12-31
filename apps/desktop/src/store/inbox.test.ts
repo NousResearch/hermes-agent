@@ -34,6 +34,7 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import { $changeEventsAvailable, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES } from '@/store/profile'
 import { $gatewayState, $sessions } from '@/store/session'
+import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import type { ProfileInfo } from '@/types/hermes'
 
 import {
@@ -381,6 +382,42 @@ describe('inbox store', () => {
     lists.answer('default', item('seen'), item('waiting'))
     await pending
     expect(alerts()).toEqual(['Job waiting'])
+  })
+
+  it.each([
+    ['hides an archived result at once and reads it back when that is undone', true, 1],
+    ['leaves an archived result to a gateway that goes on listing it', false, 2]
+  ])('%s', async (_, archive, shown) => {
+    const stop = watchInbox()
+    let items = [item('a'), item('b')]
+    requestGatewayForAgent.mockImplementation(async () => ({ archive, items, unread_count: items.length }))
+    await refreshInbox()
+    // Another agent's run of the same id is not this one.
+    tombstoneSessions(['a'], { connection_id: 'local', profile: 'work' })
+    expect($inboxItems.get()).toHaveLength(2)
+
+    tombstoneSessions(['a'], { connection_id: 'local', profile: 'default' })
+    expect([$inboxItems.get().length, $inboxUnreadCount.get()]).toEqual([shown, shown])
+
+    items = archive ? [item('b')] : items
+    await refreshInbox()
+    items = [item('a'), item('b')]
+    untombstoneSessions(['a'], { connection_id: 'local', profile: 'default' })
+    await vi.waitFor(() => expect($inboxItems.get()).toHaveLength(2))
+    expect(alerts()).toEqual([])
+    untombstoneSessions(['a'])
+    stop()
+  })
+
+  it('does not announce an old result that archiving another one let back into the list', async () => {
+    serveList([item('new', { delivered_at: 20 })])
+    await refreshInbox()
+    serveList([item('old', { delivered_at: 10 })])
+    await refreshInbox()
+    expect(alerts()).toEqual([])
+    serveList([item('news', { delivered_at: 30 }), item('old', { delivered_at: 10 })])
+    await refreshInbox()
+    expect(alerts()).toEqual(['Job news'])
   })
 
   it('keeps the error up for a failed agent until that agent answers, whatever its siblings say', async () => {

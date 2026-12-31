@@ -14,14 +14,15 @@ import {
   $connection,
   $sessionResumeRequest,
   forgetSessionOwnerHintsForSession,
-  getSessionOwnerHint
+  getSessionOwnerHint,
+  setCronSessions
 } from '@/store/session'
 import { requestForSessionProfile } from '@/store/session-request-router'
-import { $sessionTiles } from '@/store/session-states'
+import { $sessionTiles, setSessionTileDelegate } from '@/store/session-states'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { $shellChoice } from '@/store/shell-variant'
 import type { CronJob } from '@/types/cron'
-import type { ProfileInfo } from '@/types/hermes'
+import type { ProfileInfo, SessionInfo } from '@/types/hermes'
 
 import { InboxNavBadge } from '../chat/sidebar/inbox-nav-badge'
 import { ErrorToasts } from '../contrib/error-toasts'
@@ -704,13 +705,15 @@ it('keeps the keyboard in the list when the result it opened has left Unread', a
 const digest = { delivered_at: 10, job_id: 'job', job_name: 'Digest', preview: 'Done', running: false, session_id: 'run' }
 
 /** One result of agent `work` on machine `lab`, in the redesign. */
-async function renderDigest(unread: boolean) {
+async function renderDigest(unread: boolean, reply: object = {}, run: object = {}) {
   $connection.set({ connectionId: 'lab', mode: 'remote' } as HermesConnection)
   $profiles.set([{ name: 'default' }, { name: 'work' }] as ProfileInfo[])
   $showAllProfiles.set(true)
   vi.mocked(Gateway.requestGatewayForAgent).mockClear()
   vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, profile) =>
-    profile === 'work' ? { items: [{ ...digest, unread }], unread_count: Number(unread) } : { items: [], unread_count: 0 }
+    profile === 'work'
+      ? { ...reply, items: [{ ...digest, unread, ...run }], unread_count: Number(unread) }
+      : { items: [], unread_count: 0 }
   )
   await renderInbox(true)
 
@@ -803,6 +806,38 @@ it('opens the routine that sent a result, and stops offering one that is gone', 
     expect($routineSelection.get()).toEqual({ connectionId: 'lab', id: 'job', profile: 'work' })
     expect(screen.getByLabelText('path').textContent).toBe(CRON_ROUTE)
   } finally {
+    forgetDigest()
+  }
+})
+
+it.each([
+  ['the gateway takes archived runs out of the Inbox', { archive: true }, {}, true],
+  ['an older gateway would keep listing it', {}, {}, false],
+  ['the run is still going', { archive: true }, { running: true }, false]
+])('offers Archive only where it works: %s', async (_, reply, run, offered) => {
+  try {
+    await renderDigest(false, reply, run)
+    openRowMenu()
+    expect(menu().includes('Archive')).toBe(offered)
+  } finally {
+    forgetDigest()
+  }
+})
+
+it('archives a result as the sidebar does, on its own agent, even one the idle sweep had hidden', async () => {
+  const archiveSession = vi.fn(async () => {})
+  const stored = { archived: true, connection_id: 'lab', id: 'run', profile: 'work', source: 'cron', title: 'Digest' }
+  setSessionTileDelegate({ archiveSession } as never)
+  setCronSessions([stored as SessionInfo])
+  try {
+    await renderDigest(false, { archive: true })
+    openRowMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }))
+    await act(async () => {})
+    expect(archiveSession).toHaveBeenCalledWith('run', { ...stored, archived: false })
+  } finally {
+    setCronSessions([])
+    setSessionTileDelegate(null as never)
     forgetDigest()
   }
 })

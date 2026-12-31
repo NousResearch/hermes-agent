@@ -8,9 +8,11 @@ const REPLACED_PAUSE_MS = 500
 const LONGEST_FRAME_MS = 100
 // How often a card that is not in view is looked for again.
 const LOOK_AGAIN_MS = 50
+// This much of a tall card in view is enough: its top half may never fit the pane.
+const TALL_STRETCH_PX = 96
 
 /** The window is on screen and nothing hides the card: not scrolled away, no dialog or menu over it. Its top
- *  half decides, where the request is written, so a card taller than its pane can still be answered. */
+ *  half decides, where the request is written; of a tall card any stretch of `TALL_STRETCH_PX` will do. */
 function inView(stack: Element | null, card: Element): boolean {
   if (document.hidden || document.documentElement.hasAttribute(RENDERER_ANIMATIONS_PAUSED_ATTRIBUTE)) {
     return false
@@ -19,9 +21,19 @@ function inView(stack: Element | null, card: Element): boolean {
   const { height, left, top, width } = card.getBoundingClientRect()
 
   // The waiting card is inert, so a hit lands on the stack around it.
-  return [Math.min(12, height / 2), height / 2].every(y =>
-    stack?.contains(document.elementFromPoint(left + width / 2, top + y))
-  )
+  const shows = (y: number) => stack?.contains(document.elementFromPoint(left + width / 2, top + y)) ?? false
+
+  if (height / 2 <= TALL_STRETCH_PX) {
+    return shows(Math.min(12, height / 2)) && shows(height / 2)
+  }
+
+  for (let y = 12; y + TALL_STRETCH_PX < height; y += TALL_STRETCH_PX / 4) {
+    if (shows(y) && shows(y + TALL_STRETCH_PX)) {
+      return true
+    }
+  }
+
+  return false
 }
 
 interface ReplacedPause {

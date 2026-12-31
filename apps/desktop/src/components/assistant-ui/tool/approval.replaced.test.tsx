@@ -268,6 +268,37 @@ describe('time that does not count as seeing the new request', () => {
   })
 
   it.each([
+    ['its top', 0, true],
+    ['its middle', -700, true],
+    ['its end with the buttons', -1200, true],
+    ['only a sliver of it', 240, false]
+  ])('a card far taller than its pane, showing %s', async (_, top, answerable) => {
+    const box = HTMLElement.prototype.getBoundingClientRect
+
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.slot === 'card-stack-front' ? new DOMRect(0, top, 400, 1500) : box.call(this)
+    })
+
+    onTestFinished(() => rect.mockRestore())
+    // The pane shows 300 px.
+    window.document.elementFromPoint = (_x, y) =>
+      window.document.querySelector(y >= 0 && y < 300 ? '[data-slot="card-stack"]' : 'body')
+    park('A')
+    park('B')
+    render(<Panel />)
+    settle('A')
+    fireEvent.click(run('B'))
+    expect(answers).toEqual([])
+
+    if (answerable) {
+      await live('B')
+    } else {
+      await pause(1500)
+      expect(run('B').disabled).toBe(true)
+    }
+  })
+
+  it.each([
     ['queued behind A', true],
     ['asked for only after A expired', false]
   ])('another chat opened in the same pane while A expired, B %s', async (_, queued) => {

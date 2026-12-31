@@ -40,9 +40,9 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const latestContent = () => {
+const latestContent = (trigger = screen.getByRole('button')) => {
   // The content attaches on the first hover.
-  fireEvent.pointerMove(screen.getByRole('button'))
+  fireEvent.pointerMove(trigger)
 
   return contentProps.mock.calls.at(-1)?.[0]
 }
@@ -117,6 +117,23 @@ describe('tooltip placement', () => {
 
     expect(contentProps).not.toHaveBeenCalled()
     expect(latestContent()).toBeDefined()
+  })
+
+  it('clears trailing actions when the title ends before the row does', () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return new DOMRect(20, 40, this.hasAttribute('data-row') ? 260 : 135, 30)
+    })
+
+    render(
+      <div data-row="">
+        <Tip label="Full title" rowSelector="[data-row]">
+          <button>Title</button>
+        </Tip>
+        <button>Actions</button>
+      </div>
+    )
+
+    expect(latestContent(screen.getByRole('button', { name: 'Title' })).sideOffset).toBe(260 - 135 + 5)
   })
 
   it('forwards object refs and clears them on unmount', () => {

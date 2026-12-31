@@ -326,7 +326,8 @@ READS = {"session.context_breakdown", "session.transcript", "session.account_usa
          "process.list", "config.get", "commands.catalog", "complete.path", "complete.slash", "session.active_list",
          "model.options", "setup.status", "inbox.list"}
 OWN_LANE = {"session.interrupt", "session.redirect", "session.steer", "prompt.cancel", "prompt.replace_queued",
-            "prompt.steer_queued", "prompt.send_queued_next", "client.capabilities", "client.activity", "clarify.lock", "gateway.ping"}
+            "prompt.steer_queued", "prompt.send_queued_next", "client.capabilities", "client.activity", "clarify.lock",
+            "clarify.activity", "gateway.ping"}
 
 
 @pytest.fixture

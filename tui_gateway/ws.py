@@ -196,8 +196,9 @@ _WS_COMPRESS_OVERTAKERS = frozenset({"session.resume", "session.control.read", "
 _WS_PROFILE_START_WAIT_S = 20.0
 # A viewer's answer to an open server→client request (its response frame, a batch clarify's
 # ``clarify.lock``) settles in memory and never queues: the serial lane may be running the very handler
-# that waits for it (a plugin slash command's ``ctx.ask_choice`` under ``slash.exec``).
-_WS_ANSWER_METHODS = frozenset({"clarify.lock"})
+# that waits for it (a plugin slash command's ``ctx.ask_choice`` under ``slash.exec``). So does the
+# card's ``clarify.activity`` while they are still filling it in.
+_WS_ANSWER_METHODS = frozenset({"clarify.lock", "clarify.activity"})
 
 
 def _answers_open_request(req: Any) -> bool:

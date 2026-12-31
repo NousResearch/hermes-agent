@@ -941,6 +941,7 @@ from hermes_cli.web_routers import (
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
     room_link as _room_link_routes,
+    library_items as _library_items_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
@@ -974,6 +975,7 @@ app.include_router(_messaging_routes.router)
 app.include_router(_messaging_relay_routes.router)
 app.include_router(_oauth_routes.router)
 app.include_router(_sessions_routes.manage_router)
+app.include_router(_library_items_routes.router)
 app.include_router(_status_routes.logs_router)
 app.include_router(_cron_routes.router)
 app.include_router(_mcp_routes.router)
@@ -1246,9 +1248,13 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         app.state.live_sockets = IdleClientTracker()
         served_app = wrap_asgi_with_ws_tracking(served_app, app.state.live_sockets)
 
+    # Imported here: a gateway updated in place mounts this module beside the lifecycle module it loaded at
+    # boot, from before this name existed, and it never calls this function.
+    from hermes_cli.web_server_lifecycle import hsts_app
+
     _uvicorn_console_logging()  # log_config=None: uvicorn's dictConfig would close every live handler
     config = uvicorn.Config(
-        served_app, host=host, port=port, log_level="warning", log_config=None,
+        hsts_app(served_app, _dash_cfg), host=host, port=port, log_level="warning", log_config=None,
         # Off by default so _ws_client_is_allowed sees the real peer, not
         # X-Forwarded-For. Gated mode runs behind a TLS terminator and needs
         # X-Forwarded-Proto for cookie Secure flags.

@@ -3266,6 +3266,7 @@ cli:
     import:
       usage: "Usage : /backup import <archive.tar.gz> [--name <nom>]"
       imported: "✓ Profil '{name}' importé dans {path}"
+      left_out: "Non copié depuis le config.yaml partagé (à définir vous-même si besoin) : {settings}"
       wrapper_created: "Wrapper créé : {path}"
       use_it: "Utilisez-le : hermes -p {name}"
     stop:

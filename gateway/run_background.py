@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import ExitStack, suppress
+from dataclasses import replace
 import logging
 import os
 from pathlib import Path
@@ -10,7 +11,9 @@ from typing import Optional
 from agent.i18n import t
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, cache_image_from_url
+from gateway.platforms.event import MessageEvent
 from gateway.relay.egress import declined_send
+from gateway.run_inbound_media import rehome_inbound_media
 from gateway.session import SessionSource
 from gateway.session_ingress_media import _IMAGE_EXT, sniff_image_mime
 from hermes_cli.config import cfg_get
@@ -66,19 +69,39 @@ async def _send_linked_image(adapter, source: SessionSource, url: str, caption: 
 class GatewayBackgroundMixin:
     async def _run_background_task(
         self, prompt: str, source: SessionSource, task_id: str,
-        event_message_id: Optional[str] = None, media_urls: Optional[list[str]] = None,
-        media_types: Optional[list[str]] = None,
+        event_message_id: Optional[str] = None, event: Optional[MessageEvent] = None,
     ) -> None:
         """Profile-scoping wrapper around the background agent task (mirrors ``_run_agent``)."""
         with self._profile_scope_for_source(source):
             return await self._run_background_task_inner(
-                prompt, source, task_id, event_message_id, media_urls, media_types,
+                prompt, source, task_id, event_message_id, event,
             )
+
+    async def _prepare_background_prompt(
+        self, prompt: str, event: MessageEvent, source: SessionSource,
+    ) -> tuple[str, list[str]]:
+        """*prompt* with what a chat turn says about the message's attachments, by the chat turn's own
+        steps in its order (``_prepare_inbound_message_text``) → ``(text, voice transcripts)``. The
+        steps left out belong to the chat's conversation. A /bg run takes no native media: a picture
+        is described, an audio file or a video is named by its path."""
+        event = replace(event, text=prompt)
+        rehome_inbound_media(event)
+        text, transcripts = "\n\n".join(filter(None, (event.text, event.attachment_note))), []
+        images, clips, audio_files, videos = self._classify_inbound_media(event, False)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if images:
+            try:
+                text = await self._enrich_message_with_vision(text, images)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            except Exception as e:
+                logger.warning("Background task vision enrichment failed: %s", e, exc_info=True)
+        if clips:
+            text, transcripts = await self._enrich_inbound_voice(event, source, text, clips)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        names = self._inbound_original_names(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        text = self._prepend_inbound_media_file_notes(text, audio_files, videos, names)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return self._prepend_inbound_document_notes(event, text), transcripts  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _run_background_task_inner(
         self, prompt: str, source: SessionSource, task_id: str,
-        event_message_id: Optional[str] = None, media_urls: Optional[list[str]] = None,
-        media_types: Optional[list[str]] = None,
+        event_message_id: Optional[str] = None, event: Optional[MessageEvent] = None,
     ) -> None:
         """Execute a background agent task and deliver the result to the chat."""
         from gateway.run import (
@@ -87,15 +110,14 @@ class GatewayBackgroundMixin:
         )
         from gateway.session_policy import policy_for_source
         from run_agent import AIAgent
-        media_urls = media_urls or []
-        media_types = media_types or []
         adapter = self._delivery_adapter_for(source)
         if not adapter:
             logger.warning("No adapter for platform %s in background task %s", source.platform, task_id)
             return
         _thread_metadata = self._thread_metadata_for_source(source, event_message_id)
         # For the notices that quote the prompt. Scrubbed before it is cut: half a key matches no pattern.
-        quoted_prompt = _sanitize_gateway_final_response(source.platform, prompt, replace_errors=False)
+        quoted_prompt = _sanitize_gateway_final_response(
+            source.platform, prompt or t("gateway.background.voice_prompt"), replace_errors=False)
 
         cleanup = ExitStack()
         try:
@@ -117,17 +139,12 @@ class GatewayBackgroundMixin:
             service_tier = self._resolve_session_service_tier(source=source)
             turn_route = self._resolve_turn_agent_config(prompt, model, runtime_kwargs, tier=service_tier)
 
-            # Enrich the prompt with image descriptions (same as the main flow).
             enriched_prompt = prompt
-            image_paths = [
-                path for i, path in enumerate(media_urls)
-                if (media_types[i] if i < len(media_types) else "").startswith("image/")
-            ]
-            if image_paths:
-                try:
-                    enriched_prompt = await self._enrich_message_with_vision(prompt, image_paths)
-                except Exception as e:
-                    logger.warning("Background task vision enrichment failed: %s", e, exc_info=True)
+            if event is not None:
+                enriched_prompt, transcripts = await self._prepare_background_prompt(prompt, event, source)
+                if transcripts and not prompt:  # the voice note is the prompt: quote what it said
+                    quoted_prompt = _sanitize_gateway_final_response(
+                        source.platform, " ".join(transcripts), replace_errors=False)
 
             def run_sync():
                 from gateway.session_context import declare_stateless_channel, engage_session_context

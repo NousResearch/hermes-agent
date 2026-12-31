@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Komutlar onaylandı (desen kalıcı olarak onaylandı) ({count} komut). Ajan devam ediyor..."
   background:
     usage: "Kullanım: /bg <prompt>\nÖrnek: /bg Bugünün öne çıkan HN haberlerini özetle\n\nİstemi ayrı bir oturumda çalıştırır. Sohbete devam edebilirsin — sonuç tamamlandığında burada görünecek."
+    voice_prompt: "🎙️ sesli mesaj"
     started: "🔄 Arka plan görevi başlatıldı: \"{preview}\"\nGörev kimliği: {task_id}\nSohbete devam edebilirsin — sonuçlar tamamlandığında burada görünecek."
     task_finished: "✅ Arka plan görevi tamamlandı"
     task_failed: "❌ Arka plan görevi başarısız oldu"

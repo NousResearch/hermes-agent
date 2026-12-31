@@ -164,7 +164,7 @@ export async function downloadLibraryPicks(
   }
 
   if (taken.size === 0) {
-    notify({ kind: 'error', message: copy.zipEmpty })
+    notify({ kind: 'error', durationMs: 0, message: copy.zipEmpty })
 
     return
   }

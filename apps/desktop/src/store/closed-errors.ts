@@ -43,6 +43,11 @@ export function markAllClosedErrorsSeen(): void {
   $closedErrors.set($closedErrors.get().map(kept => (kept.seen ? kept : { ...kept, seen: true })))
 }
 
+/** Another gateway or account: these are not its errors, and Ask Hermes must not hand them to it. */
+export function clearClosedErrors(): void {
+  $closedErrors.set([])
+}
+
 export function removeClosedError(error: ClosedError): void {
   $closedErrors.set($closedErrors.get().filter(kept => kept !== error))
 }

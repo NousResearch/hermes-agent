@@ -98,7 +98,7 @@ export function usePortalAnnouncements({
 
     if (conversationActive && wasActive) {
       if (conversationMuted && !wasMuted) {
-        announce(c.hermesMuted(agentName))
+        announce(c.micMuted)
       }
 
       if (!conversationMuted && wasMuted) {

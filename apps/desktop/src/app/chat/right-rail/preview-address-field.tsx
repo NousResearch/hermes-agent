@@ -127,6 +127,9 @@ export function PreviewAddressField({
     }
 
     if (event.key === 'Escape') {
+      // The field's own: it must not also restore an expanded page or close the sheet around it.
+      event.preventDefault()
+
       if (expanded) {
         setOpen(false)
 

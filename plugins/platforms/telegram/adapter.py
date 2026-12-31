@@ -156,6 +156,7 @@ import sys
 from gateway.authz_mixin import _coerce_allow_set
 from agent.i18n import get_language, t
 from gateway.config import Platform, PlatformConfig
+from speech.audio_container import may_be_ogg_opus
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice, approval_expired_text, approval_kind_scope, ea_t,
     cache_image_from_bytes_async, cache_audio_from_bytes_async, cache_video_from_bytes_async, resolve_proxy_url, safe_proxy_url_for_log, describe_proxy_error, SUPPORTED_VIDEO_TYPES,
@@ -4842,11 +4843,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return SendResult(success=False, error=self._missing_media_path_error("Audio", audio_path))
             # sendVoice only accepts Ogg/Opus: an explicit voice-bubble request (is_voice) transcodes via
             # ffmpeg; otherwise route by extension (.mp3/.m4a → sendAudio, others → document).
-            if kwargs.get("is_voice") and os.path.splitext(audio_path)[1].lower() not in (".ogg", ".opus"):
+            playable = await asyncio.to_thread(may_be_ogg_opus, audio_path)  # an .ogg can hold Vorbis or FLAC
+            if kwargs.get("is_voice") and not playable:
                 from gateway.platforms.base import transcode_to_ogg_opus
                 _transcoded_voice_path = await asyncio.to_thread(transcode_to_ogg_opus, audio_path)
                 if _transcoded_voice_path:
-                    audio_path = _transcoded_voice_path
+                    audio_path, playable = _transcoded_voice_path, True
                 else:
                     logger.warning(
                         "[%s] voice transcode unavailable for %s — sending original format (install ffmpeg for voice bubbles)",
@@ -4855,7 +4857,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             _duration_secs = await asyncio.to_thread(_probe_voice_duration_seconds, audio_path)
             with open(audio_path, "rb") as audio_file:  # noqa: ASYNC230 -- file handle is streamed to the upload; a local open() is non-blocking in practice
                 ext = os.path.splitext(audio_path)[1].lower()
-                if ext in {".ogg", ".opus"}:  # round playable voice bubble
+                if playable:  # round playable voice bubble
                     msg = await self._send_voice_bubble(audio_file, chat_id, reply_to, metadata, caption, _duration_secs)
                 elif ext in {".mp3", ".m4a"}:  # Bot API sendAudio only accepts MP3 / M4A
                     player = await asyncio.to_thread(audio_player_fields, audio_path)

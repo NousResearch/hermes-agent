@@ -167,6 +167,9 @@ export interface PreviewActHolder {
   place?: (el: Element) => { height: number; left: number; top: number; width: number }
   /** Is this element still on the page, and every frame around it? */
   live?: (el: Element) => boolean
+  /** Selectors the agent was told for controls that have since left the page,
+   *  and the tree each was in, newest last. */
+  gone?: { home: WeakRef<Node>; selector: string }[]
   /** URL the snapshot was taken on; a navigation retires every handle. */
   url?: string
 }

@@ -180,6 +180,9 @@ export function allMessagingSessionSourceIds(): string[] {
     : [...MESSAGING_SESSION_SOURCE_IDS]
 }
 
+/** The rows that are nobody's chat, on any platform. */
+export const AUTOMATION_SESSION_SOURCE_IDS = ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool']
+
 /** Sources a chat listing leaves out — pass as `excludeSources` to a session
  *  page: cron runs, kanban dispatcher workers, finite one-shot runs
  *  (`hermes -z`, `chat -q`), subagent/tool rows, editor-driven ACP sessions
@@ -188,7 +191,7 @@ export function allMessagingSessionSourceIds(): string[] {
  *  rows, so an unfiltered page lets them starve real conversations out of the
  *  window. */
 export function chatExcludedSessionSourceIds(): string[] {
-  return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', ...allMessagingSessionSourceIds()]
+  return [...AUTOMATION_SESSION_SOURCE_IDS, ...allMessagingSessionSourceIds()]
 }
 
 /** Sources Library and classic Artifacts leave out of their 30-session window:

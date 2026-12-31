@@ -22,7 +22,7 @@ from contextvars import ContextVar, copy_context
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
-from gateway.platforms.base_media_flags import pad_inline_flags
+from gateway.platforms.base_media_flags import delete_spans, media_link_spans, pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -1278,12 +1278,13 @@ def _mask_media_scan_text(text: str) -> str:
 
 
 def remove_media_tags(text: str, spans: list[tuple[int, int]]) -> str:
-    """Delete the tags at ``spans`` (from ``media_tags``) and, with them, a terminal ``<|eos|>``
-    sentinel, which is a control token and never user content."""
+    """Delete the tags at ``spans`` (from ``media_tags``), the Markdown link around one, and a terminal
+    ``<|eos|>`` sentinel, which is a control token and never user content."""
     start = _terminal_sentinel_start(text)
+    spans = [part for span in spans for part in media_link_spans(text, *span)]
     if spans and start >= 0:
         spans = [*spans, (start, len(text.rstrip()))]
-    return _delete_spans(text, spans)
+    return delete_spans(text, spans)
 
 
 _BACKUP_END = re.compile(r"\.(?:" + _MEDIA_EXT_ALTERNATION + r")_\S+(?=\s)", re.IGNORECASE)
@@ -1339,23 +1340,6 @@ def _blank_spans(text: str, spans: list) -> str:
     for start, end in spans:
         chars[start:end] = [c if c == '\n' else ' ' for c in chars[start:end]]
     return ''.join(chars)
-
-
-def _delete_spans(text: str, spans: list) -> str:
-    """Delete ``spans`` from ``text``, merging overlapping/nested ones first so multi-pattern
-    matches over the same tag never double-delete adjacent text."""
-    if not spans:
-        return text
-    merged: list = []
-    for s, e in sorted(spans):
-        if merged and s <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
-        else:
-            merged.append((s, e))
-    chars = list(text)
-    for start, end in reversed(merged):
-        del chars[start:end]
-    return "".join(chars)
 
 
 def _strip_media_tag_directives(text: str) -> str:

@@ -36,7 +36,7 @@ from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRI
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import _local_conversations, retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
-from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
+from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _DELEGATE_CHILD_SQL, _not_pinned_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
@@ -261,6 +261,17 @@ def _continued_ancestors_sql(candidates_where: str) -> str:
             ") SELECT id FROM kept")
 
 
+def _kept_chats_subagents_sql(selected_where: str) -> str:
+    """Subagent rows, at any depth, of every row *selected_where* (alias ``s``) does not select."""
+    subagent = _DELEGATE_CHILD_SQL.format(a="c")
+    return ("WITH RECURSIVE linked(id) AS ("
+            " SELECT c.id FROM sessions c JOIN sessions p ON p.id = c.parent_session_id"
+            f" WHERE {subagent} AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = p.id AND {selected_where})"
+            " UNION"
+            f" SELECT c.id FROM linked l JOIN sessions c ON c.parent_session_id = l.id WHERE {subagent}"
+            ") SELECT id FROM linked")
+
+
 _PRUNE_FILTER_NAMES = frozenset(name for name, _, _ in _PRUNE_FILTERS) | {"archived", "include_pinned", "lineage_tips_only"}
 
 
@@ -299,10 +310,11 @@ def _prune_filter_where(*, archived: Optional[bool] = None, include_pinned: bool
     return " AND ".join(clauses), params
 
 
-def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = False) -> tuple[str, list]:
+def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = False,
+                 keep_linked_subagents: bool = False) -> tuple[str, list]:
     """Translate the legacy age window into the shared activity filter, then build WHERE.
     ``whole_lineages`` (prune) keeps a compression ancestor while any continuation after it
-    is unmatched."""
+    is unmatched; ``keep_linked_subagents`` (automatic prune) also keeps the subagents of a chat that stays."""
     if (older_than_days is not None and filters.get("last_active_before") is None
             and filters.get("started_before") is None):
         if older_than_days < 0:
@@ -315,7 +327,11 @@ def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = Fal
         return where, params
     # A compressed-away segment ages with its conversation, not on its own: while any later
     # segment stays, deleting it would cut the start off a chat that is still in use.
-    return f"{where} AND s.id NOT IN ({_continued_ancestors_sql(where)})", [*params, *params]
+    where, params = f"{where} AND s.id NOT IN ({_continued_ancestors_sql(where)})", [*params, *params]
+    if keep_linked_subagents:
+        # A subagent's clock stops when it finishes, so on its own age it would go while the chat that links it stays.
+        where, params = f"{where} AND s.id NOT IN ({_kept_chats_subagents_sql(where)})", [*params, *params]
+    return where, params
 
 
 def _row_bytes_sql(holder) -> str:
@@ -362,13 +378,14 @@ class SQLiteSessionMaintenance(SessionPortability):
 
     def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *,
                        criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False,
-                       media_root: str) -> PruneResult:
+                       keep_linked_subagents: bool = False, media_root: str) -> PruneResult:
         filters = asdict(criteria)
         if filters.get("include_open"):
             # Deletion is not reversible, so the ended-session guard is structural here: the
             # archive-only escape hatch must never reach the delete path.
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
-        where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
+        where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True,
+                                           keep_linked_subagents=keep_linked_subagents)
         removed_ids: list[str] = []
         incomplete = False
         with _prune_progress(removed_ids):
@@ -627,8 +644,10 @@ class SQLiteSessionMaintenance(SessionPortability):
 
     def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *,
                                criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True,
+                               keep_linked_subagents: bool = False,
                                measure_total_bytes: bool = True) -> PruneReclaimEstimate:
-        where, params = _prune_where(older_than_days, source, asdict(criteria), whole_lineages=whole_lineages)
+        where, params = _prune_where(older_than_days, source, asdict(criteria), whole_lineages=whole_lineages,
+                                     keep_linked_subagents=keep_linked_subagents)
         prunable_bytes, total_bytes = 0, None
         with translated():
             holder = self._store.holder()

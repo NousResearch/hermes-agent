@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Optional
+from contextlib import suppress
+from typing import Any, Optional
 
 # First hyphen-delimited token of a bare model name → vendor slug used by aggregator APIs
 # ("claude-sonnet-4.6" → "anthropic/claude-sonnet-4.6").
@@ -49,13 +50,6 @@ _AUTHORITATIVE_NATIVE_PROVIDERS: frozenset[str] = frozenset({
 _MATCHING_PREFIX_STRIP_PROVIDERS: frozenset[str] = frozenset({
     "zai",
     "kimi-coding",
-    # Providers whose endpoint does not accept image input, even though the provider's broader ecosystem has
-    # vision models available elsewhere. When `auxiliary.vision.provider: auto` sees one of these as the
-    # main provider, it must skip straight to the aggregator chain instead of returning a client that will
-    # 404 on every vision request. kimi-coding / kimi-coding-cn: the Kimi Coding Plan routes through
-    # api.kimi.com/coding (Anthropic Messages wire) which Kimi's own docs describe as having no image_in
-    # capability. Vision lives on the separate Kimi Platform (api.moonshot.ai, OpenAI-wire, pay-as-you-go).
-    # See #17076.
     "kimi-coding-cn",
     "minimax",
     "minimax-oauth",
@@ -175,13 +169,13 @@ def _repair_prefix_from_catalogue(model_name: str, provider: str) -> str:
     if "/" in model_name:
         return model_name
     try:
-        from hermes_cli.models import _PROVIDER_MODELS
+        from hermes_cli.models import static_catalog
     except Exception:
         return model_name
     # Compare against the catalogue's own suffix, tag included: a bare ``…:free`` id must resolve to
     # the ``:free`` entry, not its paid sibling.
     needle = model_name.strip().lower()
-    catalogue = _PROVIDER_MODELS.get(provider) or []
+    catalogue = static_catalog(provider) or []
     matches = {e for e in catalogue if "/" in e and e.split("/", 1)[1].strip().lower() == needle}
     return matches.pop() if len(matches) == 1 else model_name
 
@@ -260,3 +254,19 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
 
     # Authoritative native providers, custom and all others: pass through as-is.
     return name
+
+
+def startup_spelling(model: Any, provider: str) -> Any:
+    """The id an agent on *provider* starts *model* under: the same model, respelled for a provider with its own
+    ids. An aggregator keeps the id as typed."""
+    with suppress(Exception):  # a failed respelling keeps the configured id
+        if provider not in _AGGREGATOR_PROVIDERS:
+            return normalize_model_for_provider(model, provider)
+    return model
+
+
+def startup_model(provider: str, base_url: Any, model: Any) -> Any:
+    """The model an agent built for this route starts on: *model* respelled for the provider, then replaced where
+    the endpoint serves only its own (the Nous welcome host). Shared by agent start and the delegation preflight."""
+    from hermes_cli.anon_auth import pin_model_for_route  # health: allow PLC0415 -- pulls the sign-in stack
+    return pin_model_for_route(provider, base_url, startup_spelling(model, provider))

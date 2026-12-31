@@ -69,9 +69,10 @@ async def gapped(answer, run):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("own, code", [("queued", 3), (None, 0)])
-async def test_adopted_approval_ends_the_oneshot_only_while_the_snapshot_lists_it(own, code):
+async def test_adopted_approval_ends_the_oneshot_only_while_the_snapshot_lists_it(own, code, capsys):
     """Queued behind another turn's approval: adoption wakes the one-shot, which detaches (3). Ended in the hole
-    while a successor waits for approval: its own receipt settles it (0)."""
+    while a successor waits for approval: its own receipt settles it (0), with the full-disk warning its
+    completion frame carried."""
     async def answer(method, params):
         if method == "prompt.submit":
             return {"admission_id": "a", "status": "queued"}
@@ -80,9 +81,38 @@ async def test_adopted_approval_ends_the_oneshot_only_while_the_snapshot_lists_i
                                                                              if own else [])],
                     "prompts": [{"prompt_id": "p", "kind": "approval", "execution_generation": 8}]}
         return {"admission_id": "a", "status": "terminal", "outcome": "completed",
-                "result": {"final_response": "DONE", "completed": True}}
+                "result": {"final_response": "DONE", "completed": True, "storage_warning": "DISK IS FULL"}}
     view, result = await gapped(answer, lambda view: view.run("q", oneshot=True))
     assert result == code and (own or view.completions["a"]["text"] == "DONE")
+    assert ("DISK IS FULL" in capsys.readouterr().err) == (own is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settlement_warning", [None, "Disk full during settlement"])
+async def test_a_reply_recovered_from_its_receipt_keeps_its_unsaved_note(capsys, settlement_warning):
+    """The finalizer stamps ``unsaved`` + ``warning`` on a reply the store did not take; a completion
+    lost in the gap and rebuilt from the receipt must say so exactly like the live frame."""
+    from storage_user_copy import unsaved_exit_notice, unsaved_reply_notice
+
+    async def answer(method, params):
+        if method == "prompt.submit":
+            return {"admission_id": "a", "status": "queued"}
+        if method == "session.resume":
+            return {"pending": [], "prompts": []}
+        return {"admission_id": "a", "status": "terminal", "outcome": "completed",
+                "result": {"final_response": "DONE", "completed": True, "unsaved": "disk",
+                           "warning": unsaved_reply_notice("disk"), "storage_warning": settlement_warning}}
+
+    async def oneshot(view):
+        view.resume_footer = True
+        return await view.run("q", oneshot=True)
+
+    _view, code = await gapped(answer, oneshot)
+    out = capsys.readouterr()
+    assert code == 0 and unsaved_exit_notice("disk") in out.out and "--resume" not in out.out
+    assert (settlement_warning or unsaved_reply_notice("disk")) in out.err
+    if settlement_warning:
+        assert unsaved_reply_notice("disk") not in out.err
 
 
 @pytest.mark.asyncio

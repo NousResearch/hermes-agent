@@ -215,7 +215,6 @@ export const zh: Translations = {
 
   models: {
     modelsUsed: "使用模型数",
-    estimatedCost: "预估费用",
     tokens: "Token",
     sessions: "会话",
     avgPerSession: "平均/会话",
@@ -793,5 +792,24 @@ export const zh: Translations = {
       "工作区路径（可选，留空则根据负责人推导）",
     logTruncated: "（显示最后 100 KB — 完整日志位于 ",
     logAt: "）",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用之前登录 ${name} 的账户。`,
+    keep: "保留",
+    signOut: "退出登录",
+    signedOut: (name: string) => `已退出 ${name}。`,
+  },
+  channelsCatalog: {
+    title: "可安装",
+    hint: "来自 Hermes 插件目录的消息平台。安装后会添加并启用其插件，然后打开设置。",
+    badgeOfficial: "官方",
+    badgeVerified: "已验证",
+    disclosure: "披露：",
+    lazyInstallsOff: "自动安装插件已关闭（security.allow_lazy_installs）。",
+    run: "运行：",
+    install: "安装",
+    installing: "正在安装…",
+    installed: (title: string) => `${title} 已安装。输入其凭据以完成连接。`,
+    installFailed: (title: string) => `无法安装 ${title}`,
   },
 };

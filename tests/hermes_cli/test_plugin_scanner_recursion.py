@@ -274,17 +274,8 @@ class TestBundledBackendAutoLoad:
 class TestRegisterImageGenProvider:
     def test_accepts_valid_provider(self, tmp_path, monkeypatch):
         from agent import image_gen_registry
-        from agent.image_gen_provider import ImageGenProvider
 
         image_gen_registry._reset_for_tests()
-
-        class FakeProvider(ImageGenProvider):
-            @property
-            def name(self) -> str:
-                return "fake-test"
-
-            def generate(self, prompt, aspect_ratio="landscape", **kw):
-                return {"success": True, "image": "test://fake"}
 
         import os
         hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture

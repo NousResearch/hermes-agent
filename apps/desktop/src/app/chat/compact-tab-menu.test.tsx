@@ -3,12 +3,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import { group } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import { $confirmRequest } from '@/store/confirm'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import { $sessionTiles, type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -45,7 +48,12 @@ let disposeWorkspace = () => {}
 function Host() {
   const node = useStore($layoutTree)
 
-  return <MemoryRouter>{node?.type === 'group' && <TreeGroup node={node} />}</MemoryRouter>
+  return (
+    <MemoryRouter>
+      {node?.type === 'group' && <TreeGroup node={node} />}
+      <ConfirmHost />
+    </MemoryRouter>
+  )
 }
 
 /** Opens the phone picker, then the given tab's own menu from its row. */
@@ -61,6 +69,8 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  // The phone tab picker belongs to the explicit classic rollback.
+  $shellChoice.set(false)
   stubResizeObserver()
   stubMenuDomApis()
   vi.stubGlobal('CSS', { escape: (value: string) => value })
@@ -86,6 +96,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $confirmRequest.set(null)
+  $shellChoice.set(null)
   disposeWorkspace()
   $layoutTree.set(null)
   $narrowViewport.set(false)

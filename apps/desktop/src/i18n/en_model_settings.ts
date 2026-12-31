@@ -49,7 +49,7 @@ export const enModelSettings: ModelSettingsTranslations = {
   followTask: task => `Follow ${task}`,
   providerDefault: '(provider default)',
   fallbackAdd: 'Add fallback',
-  fallbackEmpty: 'No fallback models — the default model is used unless it fails.',
+  fallbackEmpty: 'No fallback models — the main model is used unless it fails.',
   notInCatalog: "isn't in this provider's model list — calls may fall back to a backup.",
   moaTitle: 'Mixture of Agents',
   moaPreset: 'Preset',
@@ -58,6 +58,8 @@ export const enModelSettings: ModelSettingsTranslations = {
   moaAggregator: 'Aggregator',
   moaAggregatorBilled: 'acting model · billed for the run',
   moaReferenceHint: 'advises once per turn by default',
+  moaNotConnected: 'Not connected',
+  moaOpenProviders: 'Open Providers',
   tasks: enAuxTasks,
   subagents: {
     inherit: 'Inherit from main agent',

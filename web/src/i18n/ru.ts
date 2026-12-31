@@ -217,7 +217,6 @@ export const ru: Translations = {
 
   models: {
     modelsUsed: "Использовано моделей",
-    estimatedCost: "Оценка стоимости",
     tokens: "токены",
     sessions: "сессии",
     avgPerSession: "ср./сессию",
@@ -798,5 +797,24 @@ export const ru: Translations = {
       "путь к рабочей области (необязательно, выводится из исполнителя, если не указан)",
     logTruncated: "(показаны последние 100 KB — полный журнал в ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Прежний вход в ${name} всё ещё используется.`,
+    keep: "Оставить",
+    signOut: "Выйти",
+    signedOut: (name: string) => `Выполнен выход из ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Доступно для установки",
+    hint: "Платформы обмена сообщениями из каталога плагинов Hermes. Установка добавляет и включает плагин, затем открывает его настройку.",
+    badgeOfficial: "Официальный",
+    badgeVerified: "Проверенный",
+    disclosure: "Раскрытие:",
+    lazyInstallsOff: "Автоматическая установка плагинов отключена (security.allow_lazy_installs).",
+    run: "Выполните:",
+    install: "Установить",
+    installing: "Установка…",
+    installed: (title: string) => `${title} установлен. Введите учётные данные, чтобы подключить его.`,
+    installFailed: (title: string) => `Не удалось установить ${title}`,
   },
 };

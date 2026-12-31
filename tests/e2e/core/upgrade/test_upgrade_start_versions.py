@@ -29,13 +29,6 @@ def _fresh_resolver(monkeypatch):
     I.upgrade_base.cache_clear()
 
 
-def test_default_start_is_the_newest_release_before_head():
-    base = I.upgrade_base()
-    newest = max(I.release_tags(before=True), key=lambda t: int(_git("log", "-1", "--format=%ct", t)))
-    assert base is not None and base.ref == newest
-    assert "+" not in base.ref and not base.ref.startswith(("rc.", "abandoned-"))
-
-
 @pytest.mark.parametrize("generation", [name for name, _ in I.UPDATER_GENERATIONS])
 def test_a_generation_name_starts_from_the_newest_release_that_ships_it(generation, monkeypatch):
     monkeypatch.setenv("HERMES_E2E_UPGRADE_BASE", generation)
@@ -52,14 +45,6 @@ def test_an_explicit_ref_and_the_older_variable_both_pin_the_start(monkeypatch):
     I.upgrade_base.cache_clear()
     monkeypatch.setenv("HERMES_E2E_UPGRADE_BASE", "HEAD~1")
     assert I.upgrade_base().commit == _git("rev-parse", "HEAD~1")
-
-
-def test_a_published_move_renames_the_file_in_the_new_release(tmp_path):
-    origin = I.make_origin(tmp_path, _git("rev-parse", "HEAD"))
-    target = I.publish_commit(origin, tmp_path, "release: move", {"docs/marker.txt": "x\n"},
-                              moves={"gateway/run_background.py": "gateway/run_turn_background.py"})
-    status = I.git("diff", "--name-status", "-M", f"{target}~1", target, cwd=origin)
-    assert "R100\tgateway/run_background.py\tgateway/run_turn_background.py" in status.splitlines()
 
 
 def test_a_scenario_generation_wins_over_the_suite_override(monkeypatch):

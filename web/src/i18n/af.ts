@@ -217,7 +217,6 @@ export const af: Translations = {
 
   models: {
     modelsUsed: "Modelle Gebruik",
-    estimatedCost: "Geskatte Koste",
     tokens: "tokens",
     sessions: "sessies",
     avgPerSession: "gem./sessie",
@@ -798,5 +797,24 @@ export const af: Translations = {
       "werkruimtepad (opsioneel, afgelei van toegewysde indien leeg)",
     logTruncated: "(toon laaste 100 KB — volledige log by ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Jou vorige aanmelding by ${name} is steeds in gebruik.`,
+    keep: "Hou",
+    signOut: "Meld af",
+    signedOut: (name: string) => `Afgemeld van ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Beskikbaar om te installeer",
+    hint: "Boodskapplatforms uit die Hermes-inpropkatalogus. Installering voeg die inprop by en aktiveer dit, en maak dan die opstelling oop.",
+    badgeOfficial: "Amptelik",
+    badgeVerified: "Geverifieer",
+    disclosure: "Openbaarmaking:",
+    lazyInstallsOff: "Outomatiese inprop-installasies is af (security.allow_lazy_installs).",
+    run: "Voer uit:",
+    install: "Installeer",
+    installing: "Installeer tans…",
+    installed: (title: string) => `${title} geïnstalleer. Voer sy geloofsbriewe in om dit te koppel.`,
+    installFailed: (title: string) => `Kon nie ${title} installeer nie`,
   },
 };

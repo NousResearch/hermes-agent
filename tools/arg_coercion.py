@@ -91,10 +91,10 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                                    "string but could not be parsed — keeping the original "
                                    "string for the tool to reject.", tool_name, key)
                     continue
-                args[key] = [value]
+                args[key] = _normalize_json_strings_for_schema([value], prop_schema, parameters, keep_strings=keep_strings)
                 logger.info("coerce_tool_args: wrapped bare string in list for %s.%s", tool_name, key)
                 continue
-            args[key] = [value]
+            args[key] = _normalize_json_strings_for_schema([value], prop_schema, parameters, keep_strings=keep_strings)
             logger.info("coerce_tool_args: wrapped bare %s in list for %s.%s", type(value).__name__, tool_name, key)
             continue
 

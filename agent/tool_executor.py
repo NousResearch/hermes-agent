@@ -681,6 +681,7 @@ def _dispatch_authorized_once(
     with approvals_checked() as approved_effects:
         if block_message is None:
             block_error_type = "plugin_block"
+            ref.args = coerce_tool_args(ref.name, ref.args)  # hooks judge the shape the tool runs with
             resolve = lambda: _pre_tool_block(agent, ref)
             block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
             state.args = ref.args

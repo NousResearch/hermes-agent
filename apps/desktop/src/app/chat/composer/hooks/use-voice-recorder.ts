@@ -78,9 +78,9 @@ export function useVoiceRecorder({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = owner ?? scope
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
-  // Ordinary composer takes survive mid-recording re-renders (e.g. fresh-draft ->
-  // created-session handoffs or draft/busy updates), so the default destination reads
-  // the current render's callbacks while custom plugin destinations stay latched.
+  // Transcribing takes a while and ordinary composer takes survive mid-recording re-renders
+  // (reply ended, file added, fresh-draft handoff), so the default destination reads the
+  // current render's callbacks while custom plugin destinations stay latched.
   const defaultCallbacksRef = useRef({ focusInput, onTranscript, onTranscriptAndSend })
   defaultCallbacksRef.current = { focusInput, onTranscript, onTranscriptAndSend }
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')

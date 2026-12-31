@@ -712,6 +712,7 @@ from hermes_cli.runtime_provider_custom import (
     _get_named_custom_provider, _lift_common_custom_fields, _lift_extra_headers,
     _lift_model_capabilities, _normalize_base_url_for_match, _normalize_custom_provider_name, _resolve_named_custom_runtime,
     _try_resolve_from_custom_pool, canonical_custom_identity, codex_model_provider_id, expand_direct_api_alias,
+    mark_launch_key, runtime_credential_source,
     find_custom_provider_identity,
     find_custom_provider_identity_by_model, has_named_custom_provider, is_routable_provider,
 )
@@ -1465,7 +1466,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     from hermes_cli.runtime_provider_missing_key import raise_if_declared_key_missing
     raise_if_declared_key_missing(requested_provider, runtime, _get_model_config(), _FROZEN_RUNTIME_CONFIG.get(),
                                   explicit_api_key=explicit_api_key)
-    return runtime
+    return mark_launch_key(runtime, explicit_api_key)
 
 
 def _raise_for_credentialless_bare_custom(requested_provider: str, runtime: dict[str, Any]) -> None:
@@ -1606,7 +1607,11 @@ def resolve_named_at_url(*, requested: Optional[str] = None, explicit_base_url: 
         raise AuthError(cooldown or (
             f"No usable credentials for provider '{provider}' at the --base-url address. Run `hermes auth add {provider}` "
             "or pass --api-key."), provider=provider, code=MODEL_RATE_LIMITED_CODE if cooldown else "missing_credentials")
-    return resolve_runtime_provider(requested=requested, explicit_api_key=key or None, explicit_base_url=url, target_model=target_model)
+    runtime = resolve_runtime_provider(requested=requested, explicit_api_key=key or None, explicit_base_url=url,
+                                       target_model=target_model)
+    if not explicit_api_key:
+        runtime["explicit_credential"] = False  # the endpoint's stored credential, not a launch key
+    return runtime
 
 
 def format_runtime_provider_error(error: Exception) -> str:

@@ -181,7 +181,7 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
     else:
         # A different provider, or an alias that names its own endpoint and key (``model_aliases``), does
         # not keep this session's pool, endpoint, or key: the route ``switch_model`` resolved runs whole.
-        runtime.update(credential_pool=None, command=None, args=[],
+        runtime.update(credential_pool=None, credential_source=None, command=None, args=[],
                        api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode or None,
                        request_overrides=dict(result.request_overrides or {}),
                        capabilities=dict(result.runtime_capabilities or {}))

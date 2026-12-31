@@ -2558,10 +2558,6 @@ button.portal-section-title:hover {
 }
 
 .portal-project-item {
-  --portal-project-gap: 0.5rem;
-  --portal-project-chevron-size: 0.75rem;
-  --portal-project-action-gap: 0.125rem;
-
   /* Show less scrolls back here: stop below the machine heading that sticks to the top. */
   scroll-margin-top: var(--portal-sidebar-machine-head);
   position: relative;
@@ -2575,7 +2571,7 @@ button.portal-section-title:hover {
   width: 100%;
   min-height: var(--portal-sidebar-chat-row);
   align-items: center;
-  gap: var(--portal-project-gap);
+  gap: var(--portal-space-tight);
   padding-inline: var(--portal-sidebar-chat-start) var(--portal-sidebar-chat-end);
   border: 0;
   border-radius: var(--portal-sidebar-row-radius);
@@ -2618,7 +2614,7 @@ button.portal-section-title:hover {
   min-inline-size: 0;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--portal-project-gap);
+  gap: var(--portal-space-tight);
 }
 
 .portal-project-count {
@@ -2644,8 +2640,8 @@ button.portal-section-title:hover {
 }
 
 .portal-project-chevron {
-  width: var(--portal-project-chevron-size);
-  height: var(--portal-project-chevron-size);
+  width: var(--portal-space-compact);
+  height: var(--portal-space-compact);
   flex-shrink: 0;
   color: var(--portal-sidebar-meta);
   transition: transform var(--portal-motion-fast) var(--portal-ease);
@@ -2661,10 +2657,10 @@ button.portal-section-title:hover {
 
 .portal-project-actions {
   position: absolute;
-  inset-inline-end: calc(var(--portal-sidebar-chat-end) + var(--portal-project-chevron-size) + var(--portal-project-gap));
+  inset-inline-end: calc(var(--portal-sidebar-chat-end) + var(--portal-space-compact) + var(--portal-space-tight));
   display: flex;
   align-items: center;
-  gap: var(--portal-project-action-gap);
+  gap: 0.125rem;
   opacity: 0;
   pointer-events: none;
 }
@@ -2685,11 +2681,11 @@ button.portal-section-title:hover {
 /* The lane is as wide as its two actions, or three, so they never paint over the project name. */
 @media (hover: hover) and (pointer: fine) {
   .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-meta {
-    min-inline-size: calc(2 * var(--portal-target-min) + var(--portal-project-action-gap));
+    min-inline-size: calc(2 * var(--portal-target-min) + 0.125rem);
   }
 
   .portal-project-item:has(.portal-project-worktree):is(:hover, :focus-within, :has([data-state='open'])) .portal-project-meta {
-    min-inline-size: calc(3 * var(--portal-target-min) + 2 * var(--portal-project-action-gap));
+    min-inline-size: calc(3 * var(--portal-target-min) + 2 * 0.125rem);
   }
 }
 

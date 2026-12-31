@@ -121,8 +121,12 @@ def redact_capture(source: str | TerminalCapture, command: str, control_markers:
     hide = partial(redact_terminal_output, command=command, force=True)
     text, capped, after = _consume_capture(source)
     text, after = text.replace("\r\n", "\n"), after.replace("\r\n", "\n")
+    removed_control = False
     for marker in control_markers:
         if marker and (split := _split_cwd_marker(text, marker)):
+            # The removed line can still straddle a cut in the preview.
+            # A clean artifact no longer proves those fragments were safe.
+            removed_control = True
             text = split[1]
     if after:
         text = text[:clean_cut(text + after, len(text), hide, keep="head")]
@@ -132,7 +136,7 @@ def redact_capture(source: str | TerminalCapture, command: str, control_markers:
     if capped:
         shown = redact_unterminated_quoted_headers(shown)
     redacted = hide(shown)
-    return RedactedOutput(redacted, capped, not capped and redacted == strip_ansi(text))
+    return RedactedOutput(redacted, capped, not removed_control and not capped and redacted == strip_ansi(text))
 
 
 def save_terminal_output(output: RedactedOutput, total_chars: int | None) -> dict:

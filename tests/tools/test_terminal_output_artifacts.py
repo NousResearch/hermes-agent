@@ -177,6 +177,60 @@ def _make_capture(home, text: str, *, capped: bool = False):
     return cap
 
 
+def test_removed_control_line_never_vouches_for_unchecked_preview_content(tmp_path, monkeypatch):
+    from tools.terminal_output_artifacts import redact_capture
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    marker = "__HERMES_CWD_TEST__"
+    for text, clean in (("first\nlast", True), (f"first\n{marker}/work{marker} hidden\nlast", False)):
+        output = redact_capture(_make_capture(tmp_path, text), "fixture", (marker,))
+        assert output.clean is clean
+        assert "hidden" not in output.text
+
+
+def test_artifact_cell_reads_keep_requested_lines_and_raw_text(tmp_path, monkeypatch):
+    from tools.builtin.files.tracking import programmatic_file_read
+    from tools.terminal_output_artifacts import publish_terminal_output
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("tools.builtin.files.tool._get_max_read_chars", lambda: 1024)
+    rows = [f"{index} | fixture row" for index in range(1250)]
+    body = "\n".join(rows)
+    ref = publish_terminal_output(_make_capture(tmp_path, body), len(body), "fixture", ())["uri"]
+    rendered = json.loads(read_file_tool(ref, limit=1200))
+    assert "text" not in rendered and rendered["next_offset"] < 1201
+    with programmatic_file_read():
+        first = json.loads(read_file_tool(ref, limit=1200))
+        last = json.loads(read_file_tool(ref, offset=first["next_offset"], limit=1200))
+    assert first["text"] == "\n".join(rows[:1200])
+    assert first["next_offset"] == 1201 and first["truncated"]
+    assert last["text"] == "\n".join(rows[1200:])
+    assert not last["truncated"] and "next_offset" not in last
+
+
+def test_user_device_reads_only_host_artifacts_without_contacting_the_device(tmp_path, monkeypatch):
+    from tools.builtin.files.tool import _handle_read_file
+    from tools.terminal_output_artifacts import publish_terminal_output
+    from tools.user_device.dispatch import device_dispatch
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    ref = publish_terminal_output(_make_capture(tmp_path, "saved"), 5, "fixture", ())["uri"]
+    calls = []
+    monkeypatch.setattr("tools.user_device.dispatch.route_for_task", lambda task: calls.append(task))
+
+    def read(path):
+        return json.loads(device_dispatch(
+            "read_file", {"device": "user", "path": path}, {"task_id": "t"}, "id",
+            lambda args, kw: _handle_read_file(args, **kw),
+        ))
+
+    assert read(ref)["content"] == "1|saved"
+    assert "error" in read(ref + "/../not-a-file")
+    assert calls == []
+    assert "error" in read("other.txt")
+    assert calls == ["t"]
+
+
 def test_artifact_paging_preserves_cr_and_unicode_line_separators(tmp_path, monkeypatch):
     """P2: paging splits only on \\n, preserving \\r progress updates and U+2028."""
     from tools.builtin.files.tool import read_file_tool

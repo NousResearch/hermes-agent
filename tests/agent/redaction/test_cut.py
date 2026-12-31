@@ -33,7 +33,7 @@ def assert_no_part(shown: str) -> None:
     assert not parts, rest[-200:]
 
 
-def terminal(text: str, monkeypatch, tmp_path) -> dict:
+def terminal(text: str, monkeypatch, tmp_path, *, env=None) -> dict:
     from terminal_backends import environment_output
     from tools import terminal_tool_result
 
@@ -45,7 +45,7 @@ def terminal(text: str, monkeypatch, tmp_path) -> dict:
         collector.append(text[i:i + 700])
     raw = environment_output._finalize_wait_result(collector, collector.render(), 0)
     return json.loads(terminal_tool_result.finalize_foreground_result(
-        command="make", result=raw, env=None, env_type="local", effective_task_id="t", task_id="t", session_id="t",
+        command="make", result=raw, env=env, env_type="local", effective_task_id="t", task_id="t", session_id="t",
         session_key="", workdir="/", command_cwd="/", approval_note=None))
 
 
@@ -70,6 +70,20 @@ def test_terminal_output(side, monkeypatch, tmp_path):
         if MASKED not in shown:  # the count still adds up
             omitted = int(notice[1].replace(",", ""))
             assert abs(len(text) - omitted - (len(shown) - len(notice[0]))) <= 2  # blanks at the ends are stripped
+
+
+def test_control_marker_removal_does_not_hide_a_secret_from_preview_sealing(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    notice = NOTICE.search(terminal(words(6000), monkeypatch, tmp_path)["output"])
+    assert notice
+    marker = "__HERMES_CWD_TEST__"
+    line = f"\n{marker}/work{marker} "
+    before = words(notice.start() - len(line) - 15) + line
+    text = before + TOKEN + "\n" + words(6000 - len(before) - len(TOKEN) - 1)
+    result = terminal(text, monkeypatch, tmp_path, env=SimpleNamespace(_cwd_marker=marker))
+    assert_no_part(result["output"])
+    assert_no_part(saved_output(result))
 
 
 def test_saved_terminal_output_at_its_size_limit(monkeypatch, tmp_path):

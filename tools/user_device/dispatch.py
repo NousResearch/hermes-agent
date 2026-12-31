@@ -21,6 +21,7 @@ from tools.context import is_interrupted
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
 from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
+from tools.terminal_output_artifacts import PREFIX as TERMINAL_ARTIFACT_PREFIX
 from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names, is_agent_device
 from tools.user_device.binding import (
     bind_machine_shell, bind_process_owner, device_env_key, register_env_route, route_for_task,
@@ -209,6 +210,11 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         return call(args, kwargs)
     if device != "user":
         return _dispatch_ssh_machine(name, str(device), args, kwargs, call)
+    # This namespace belongs to the host even when terminal ran on a user device.
+    # The ordinary read_file handler validates the opaque reference before path resolution.
+    path = args.get("path")
+    if name == "read_file" and isinstance(path, str) and path.startswith(TERMINAL_ARTIFACT_PREFIX):
+        return call(args, kwargs)
     task_id = kwargs.get("task_id")
     route = route_for_task(task_id)
     if route is None or name not in device_tool_names(route.descriptor):

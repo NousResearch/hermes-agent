@@ -508,7 +508,9 @@ def _read_before_resolution(reference: str, offset: int, limit: int, tail: int |
         result["long_lines_wrapped_at"] = width
     if result["truncated"]:
         result["next_offset"] = offset + limit
-    if len(content) > max_chars:
+    if is_programmatic_read():
+        result.update(cell_read_fields(content, True, offset=offset, limit=limit, total_lines=len(lines)))
+    elif len(content) > max_chars:
         _apply_char_budget(result, content, offset, len(lines), max_chars)
     return json.dumps(result, ensure_ascii=False)
 

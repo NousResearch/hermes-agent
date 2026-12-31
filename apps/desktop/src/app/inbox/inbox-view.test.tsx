@@ -293,6 +293,7 @@ function layOutRows() {
   }
 
   const fakes: PropertyDescriptorMap = {
+    clientHeight: { get: () => 300 },
     getBoundingClientRect: {
       value(this: HTMLElement) {
         return new DOMRect(0, top(this), 0, this.matches('[data-inbox-key]') ? 100 : 300)
@@ -304,6 +305,7 @@ function layOutRows() {
         box.scrollTop += Math.min(top(this), 0) + Math.max(top(this) - 200, 0)
       }
     },
+    scrollHeight: { get: () => 10_000 },
     scrollTop: {
       get(this: HTMLElement) {
         return offsets.get(this) ?? 0

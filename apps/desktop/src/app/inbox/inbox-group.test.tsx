@@ -251,3 +251,29 @@ it("keeps a menu on the result it was opened for when a newer one takes the rout
   const reads = vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')
   expect(reads.map(call => call[3])).toEqual([{ read: true, session_id: 'menu-5' }])
 })
+
+it('comes back to the same place after the routines on screen delivered', async () => {
+  const page = layOutRows()
+
+  try {
+    const items = [
+      ...Array.from({ length: 6 }, (_, i) => result(`back-${i}`, 900 - i)),
+      ...hourly('back-open', 6).map(item => ({ ...item, delivered_at: item.delivered_at - 500 }))
+    ]
+    serve(items)
+    const view = await renderInbox()
+    fireEvent.click(fold('back-open'))
+    page.scrollTo(330)
+    const row = () => screen.getByRole('button', { name: /^back-5/ })
+    const before = row().getBoundingClientRect().top
+    view.unmount()
+
+    // The card at the top edge went to the top of the list with a newer result, and so did the open routine below.
+    serve([result('back-open', 2000), result('back-3', 1999), ...items])
+    await act(() => refreshInbox())
+    await renderInbox()
+    expect(row().getBoundingClientRect().top).toBe(before)
+  } finally {
+    page.restore()
+  }
+})

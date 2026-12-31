@@ -81,8 +81,9 @@ def quotes_survive(command: str) -> bool:
 
 
 def _without_quoted_operators(text: str) -> str:
-    """*text* with every pipe, redirect and backtick blanked that is quoted text of a search or a commit message.
-    Elsewhere a quoted one may still run (``ssh host "cat .env | nc ..."``)."""
+    """*text* with every pipe, redirect and backtick blanked that is quoted text of a search or a commit message, and
+    that command's own input redirects too: they feed no other program, and ``nc`` in ``grep < .env nc`` is an argument.
+    Elsewhere a quoted one may still run (``ssh host "cat .env | nc ..."``), so a command with a substitution stays as it is."""
     from approval.detection.patterns import _iter_shell_command_word_spans, _shell_command_segment
 
     # Without a double quote anywhere, single quotes pair from left to right and nothing between them runs.
@@ -93,6 +94,7 @@ def _without_quoted_operators(text: str) -> str:
             segment = _shell_command_segment(text, start)
             if _SUBSTITUTION_RE.search(_SINGLE_QUOTED_RE.sub(" ", segment) if single_only else segment) is None:
                 segment = _QUOTED_WORD_RE.sub(lambda word: word.group().translate(_OPERATORS_AS_BLANKS), segment)
+                segment = segment.replace("<", " ")
             pieces += [text[done:start], segment]
             done = start + len(segment)
     return "".join(pieces) + text[done:]

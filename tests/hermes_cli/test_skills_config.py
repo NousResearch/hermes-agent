@@ -160,6 +160,25 @@ class TestGetCategories:
         skills = [{"name": "a", "category": None, "description": ""}]
         assert "uncategorized" in _get_categories(skills)
 
+    def test_category_picker_keeps_individual_choices_in_untouched_categories(self):
+        from hermes_cli.skills_config import _toggle_by_category
+
+        skills = [
+            {"name": "alpha", "category": "work"},
+            {"name": "beta", "category": "work"},
+            {"name": "gamma", "category": "writing"},
+        ]
+        disabled = {"alpha"}
+        with patch("hermes_cli.curses_ui.curses_checklist") as picker:
+            picker.side_effect = lambda *args, **kw: kw["cancel_returns"]
+            assert _toggle_by_category(skills, disabled) == disabled
+
+            # Toggle only writing, leaving work partially enabled.
+            picker.side_effect = lambda title, labels, selected, **kw: selected ^ {1}
+            toggled = _toggle_by_category(skills, disabled)
+            assert toggled == {"alpha", "gamma"}
+            assert _toggle_by_category(skills, toggled) == disabled
+
 
 class TestRevokedSkillsInPicker:
     def test_revoked_skills_shown_only_as_notices_outside_pickers(self, monkeypatch, capsys):

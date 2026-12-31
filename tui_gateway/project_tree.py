@@ -192,6 +192,14 @@ def _place_by_heuristic(path: str) -> Optional[dict]:
     return _placement(path, _branch_lane_id(path, DEFAULT_BRANCH_LABEL), base, path, True, False, is_git=False)
 
 
+def _linked_placement(repo_root: str, worktree_root: str) -> dict:
+    kanban_dir = kanban_worktree_dir(worktree_root)
+    if kanban_dir:
+        return _kanban_placement(repo_root, kanban_dir)
+    label = base_name(worktree_root) or worktree_root
+    return _placement(repo_root, worktree_root, label, worktree_root, False, False)
+
+
 def _share_folder(cwd: str, root: str, branch: str, resolve: Optional[Resolve]) -> dict:
     """Only a chat with the same recorded repository may inherit a parent checkout."""
     folder, repo = checkout_key(cwd), checkout_key(root)
@@ -203,7 +211,7 @@ def _share_folder(cwd: str, root: str, branch: str, resolve: Optional[Resolve]) 
                 top = known.get("worktree_root") or ""
                 if (checkout_key(known.get("repo_root") or "") == repo
                         and checkout_key(top) == checkout_key(parent)):
-                    return _place(parent, branch, resolve, root)
+                    return _linked_placement(root, top)
                 break
             parent = _with_base_name(parent)
 
@@ -232,11 +240,7 @@ def _place(
         )
         if same or info.get("is_main"):
             return _trunk_placement(repo_root, branch)
-        kanban_dir = kanban_worktree_dir(worktree_root)
-        if kanban_dir:
-            return _kanban_placement(repo_root, kanban_dir)
-        label = base_name(worktree_root) or worktree_root
-        return _placement(repo_root, worktree_root, label, worktree_root, False, False)
+        return _linked_placement(repo_root, worktree_root)
 
     # No live probe: trust the persisted root; kanban tasks still collapse by path shape.
     if persisted_root:

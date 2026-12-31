@@ -44,7 +44,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
-from cron import extra_fire, jobs_error_text, store_health
+from cron import extra_fire, jobs_error_text, oneshot_retry, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -2573,7 +2573,7 @@ def mark_job_run(
             if success:
                 drop_retry(job)
             extra_fire.settle(job, now)
-        else:
+        elif success or not model_unreachable or not oneshot_retry.park(job):
             _advance_after_run(job, now, ladder_rung=ladder_rung)
         from cron import quota_hold
 

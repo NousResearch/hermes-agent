@@ -10,6 +10,7 @@ import { settlePendingClarifyToolCall, textPart } from '@/lib/chat-messages'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import {
   type ConnectionRequest,
+  hasConnectionRequest,
   normalizeConnectionRequest,
   setConnectionRequest,
   updateConnectionRequest
@@ -24,7 +25,6 @@ import {
   $vaultUnlockRequests,
   accessTarget,
   type ApprovalRequest,
-  clearApprovalRequest,
   clearSecretRequest,
   clearSudoRequest,
   clearVaultCodeRequest,
@@ -34,6 +34,7 @@ import {
   networkTarget,
   networkTargetName,
   sessionApprovalRequests,
+  withdrawApprovalRequest,
   withSpaceRuns
 } from '@/store/prompts'
 import { requestRoute, SAFETY_SETTINGS_ROUTE } from '@/store/recovery-requests'
@@ -140,7 +141,7 @@ function approvalTimeoutNotice(approval: ApprovalRequest) {
 function withdrawApproval(ctx: GatewayEventContext, approval: ApprovalRequest, id: string): void {
   const { deps, occurredAt, payload, sessionId } = ctx
 
-  clearApprovalRequest(sessionId, approval.requestId)
+  withdrawApprovalRequest(sessionId, approval.requestId)
 
   if (!sessionId) {
     return
@@ -161,7 +162,7 @@ function withdrawApproval(ctx: GatewayEventContext, approval: ApprovalRequest, i
   }
 
   // Another request in this chat still needs the user: its mark stays.
-  if (!hasBlockingPromptRequest(sessionId) && !$clarifyRequests.get()[sessionId]) {
+  if (!hasBlockingPromptRequest(sessionId) && !$clarifyRequests.get()[sessionId] && !hasConnectionRequest(sessionId)) {
     deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
   }
 }

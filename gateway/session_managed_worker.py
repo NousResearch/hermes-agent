@@ -124,6 +124,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     request['schedule_outcome_v1'] = True
     # This owner reads ``shell_masked`` on an approval frame (an older one refuses the unknown field).
     request['approval_shell_v1'] = True
+    # This owner reads ``reason: timeout`` on a settle frame (an older one refuses the unknown field).
+    request['settle_timeout_v1'] = True
     # This owner holds the chat's prompt-cache miss ledger between workers (``_hold_cache_miss``).
     from agent.prompt_cache_lifecycle.miss import held_state
     request[CACHE_MISS_FIELD] = held_state(authority.profile_id, scope['session_id'])
@@ -515,9 +517,9 @@ def _prompt_frame(authority, ref, row, worker, frame):
     live = authority.sessions[ref.session_id]
     controls = live.controls
     kind = frame.get('type')
-    if kind == 'prompt_settled' and set(frame) == {'type', 'prompt_id'}:
+    if kind == 'prompt_settled' and set(frame) - {'reason'} == {'type', 'prompt_id'}:
         prompt_id = frame['prompt_id']
-        controls.close(ref.session_id, prompt_id)
+        controls.close(ref.session_id, prompt_id, 'timeout' if frame.get('reason') == 'timeout' else None)
         from gateway.session_prompt_restore import settle_prompt
         settle_prompt(authority, ref.session_id, prompt_id)
         return True

@@ -302,6 +302,7 @@ def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
 class WorkerControls:
     # Set when the owner reads ``shell_masked``: *command* is a shell command, and whether it is masked already.
     tags_shell = False
+    tells_timeout = False
 
     def __init__(self, channel, route, stream=None):
         self.channel, self.route = channel, route
@@ -409,8 +410,9 @@ class WorkerControls:
             frame['shell_masked'] = True
         self.channel.send('approval', data={**frame, **({'optional': True} if is_optional_card(data) else {})})
 
-        def settled(_reason):
-            self.channel.send('prompt_settled', prompt_id=prompt_id)
+        def settled(reason):
+            timed_out = self.tells_timeout and reason == 'timeout'
+            self.channel.send('prompt_settled', prompt_id=prompt_id, **({'reason': reason} if timed_out else {}))
 
         # Register after sending, so even an immediate answer cannot withdraw a not-yet-sent card.
         if not observe_gateway_settle(self.route, prompt_id, settled):
@@ -589,6 +591,7 @@ def execute(frame, channel, controls_in=None):
         controls = WorkerControls(channel, frame['route'], controls_in)
     request = worker_request(frame)
     controls.tags_shell = request.get('approval_shell_v1') is True
+    controls.tells_timeout = request.get('settle_timeout_v1') is True
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity

@@ -104,7 +104,7 @@ class PendingControls:
     def close(self, session_id, prompt_id, reason=None):
         """The wait behind *prompt_id* ended: every viewer drops its card now, so an expired one cannot
         stay in front of the next request. *reason* (``RequestCancelReason``) lets a viewer say it timed
-        out; a wait that ended elsewhere (a managed worker) sends none and is judged by its deadline."""
+        out; a managed worker that sends none is judged by the prompt's deadline, if it has one."""
         with self.events.lock:
             self.remote_responders.pop(prompt_id, None)
             _route, prompt = self.pending.pop(prompt_id, (None, None))

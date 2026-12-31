@@ -185,13 +185,44 @@ def test_a_card_closed_without_this_terminal_leaves_the_screen_and_the_turn_goes
     assert cli._approval_state is None and "approval.respond" not in dict(client.calls)
 
 
-def test_a_timed_out_card_is_left_to_the_panels_own_deadline(make_agent):
-    """The gateway closes an expired card as the panel's own countdown ends: the panel must not read that as
-    answered elsewhere, or it closes without its "timed out" line."""
-    agent, _ = make_agent([])
-    for reason, withdrawn in (("timeout", False), ("resolved", True), (None, True)):
-        agent.connection.events.put(frame("approval.settled", {"prompt_id": f"p-{reason}", "reason": reason}))
-        assert agent._prompt_settled(f"p-{reason}") is withdrawn
+@pytest.mark.parametrize("order", ["open", "queued", "answered late"])
+def test_a_card_the_gateway_timed_out_closes_as_timed_out(make_agent, monkeypatch, order):
+    """The panel's own countdown starts when the panel opens, so a card opened late in its request's life outlived
+    the request by a full window and held back the finished turn. The gateway's time-out ends the panel, with the
+    panel's own wording, and an answer given after it is neither sent nor reported as given."""
+    from agent.i18n import t
+    from tests.hermes_cli.test_cli_approval_ui import _make_cli_stub
+    from tests.waiting import wait_until
+    from tools.terminal_tool import set_approval_callback
+    cli, summaries = _make_cli_stub(), []
+    monkeypatch.setattr(cli, "_persist_prompt_summary", lambda *a: summaries.append(a[-1]), raising=False)
+
+    def request(prompt_id):
+        return frame("approval.request", {"kind": "approval", "prompt_id": prompt_id, "execution_generation": 7,
+                                          "command": prompt_id, "description": "d", "choices": ["once", "deny"]})
+
+    def expired(prompt_id):
+        return frame("approval.settled", {"prompt_id": prompt_id, "execution_generation": 7, "reason": "timeout"})
+    if order == "answered late":
+        poll = cli._poll_modal_queue
+        monkeypatch.setattr(cli, "_poll_modal_queue",
+                            lambda q, *a, **kw: (wait_until(kw["settled"], what="the time-out"), q.put("once"), poll(q, *a, **kw))[-1])
+    script = [request("p1"), "wait", expired("p1")] if order != "queued" else [
+        request("p1"), request("p2"), "wait", expired("p1"), expired("p2")]
+    agent, client = make_agent([*script, frame("message.complete", {"text": "ok", "outcome": "completed"})])
+
+    def turn():
+        set_approval_callback(cli._approval_callback)  # per thread, as the CLI's agent thread sets it
+        agent.run_conversation("do it")
+    worker = threading.Thread(target=turn, daemon=True)
+    worker.start()
+    worker.join(20)
+    closed = not worker.is_alive()
+    if not closed:
+        cli._approval_state["response_queue"].put("deny")  # let the thread go
+    assert closed, "the finished turn waits behind a panel whose request is over"
+    assert "approval.respond" not in dict(client.calls)
+    assert summaries == [t("cli.approval.timed_out_no_response")] * (2 if order == "queued" else 1)
 
 
 def test_connection_card_events_reach_the_cli_card(make_agent):

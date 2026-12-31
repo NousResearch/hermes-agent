@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { clearConnectionRequest, type ConnectionRequest, setConnectionRequest } from '@/store/connection-request'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $approvalRequests, clearApprovalRequest, setApprovalRequest } from '@/store/prompts'
 
@@ -70,7 +71,13 @@ describe('canonical approval.settled', () => {
 
     handleInputRequestEvent(settled('p-1', 'resolved', update))
     expect(marks).toEqual([])
+    setConnectionRequest({ opId: 'op-1', sessionId: 's1', settled: false } as ConnectionRequest)
     handleInputRequestEvent(settled('p-2', 'resolved', update))
+    expect(marks, 'a connection card in this chat still waits').toEqual([])
+    clearConnectionRequest()
+
+    setApprovalRequest({ sessionId: 's1', command: 'c', description: '', requestId: 'p-3', serverRequestId: 'p-3' })
+    handleInputRequestEvent(settled('p-3', 'resolved', update))
     expect(marks).toEqual([false])
   })
 })

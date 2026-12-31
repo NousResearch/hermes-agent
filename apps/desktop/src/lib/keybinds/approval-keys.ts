@@ -14,9 +14,10 @@ export function releaseApprovalKey(): void {
   heldSpent = false
 }
 
-/** A card this window did not answer was replaced: a key still down must be released and pressed again. */
-export function spendHeldApprovalKey(): void {
-  heldSpent = heldStack !== null
+/** A card this window did not answer was replaced in the stack around `within`: a key still down from that
+ *  stack must be released and pressed again. A key held in another chat keeps answering that chat. */
+export function spendHeldApprovalKey(within: Element | null): void {
+  heldSpent ||= Boolean(heldStack?.contains(within))
 }
 
 /** The stack's front card has just been replaced and nothing in it takes input yet (`CardStack.onReplaced`). */

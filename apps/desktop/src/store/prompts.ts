@@ -573,8 +573,38 @@ export const $approvalRequest = computed(
   [approval.$all, $activeSessionId],
   (all, activeId) => all[keyFor(activeId)] ?? null
 )
-export const setApprovalRequest = approval.set
 export const clearApprovalRequest = approval.clear
+
+// Requests that follow one that ended without this window's answer, and chats whose next request will: the
+// agent often asks for the next one only once the first has expired. Kept outside the card stack, because the
+// chat may be left and opened again before anyone sees that the front card changed.
+const followsUnanswered = new Set<string>()
+const endedUnanswered = new Set<string>()
+
+export function setApprovalRequest(request: ApprovalRequest): void {
+  if (endedUnanswered.delete(keyFor(request.sessionId)) && request.requestId) {
+    followsUnanswered.add(request.requestId)
+  }
+
+  approval.set(request)
+}
+
+/** Drop a request that ended without this window's answer: it timed out, or another window answered it. */
+export function withdrawApprovalRequest(sessionId: string | null, requestId?: string): void {
+  const key = keyFor(sessionId)
+  const wasFront = approval.$all.get()[key]?.requestId === requestId
+  clearApprovalRequest(sessionId, requestId)
+  const next = approval.$all.get()[key]?.requestId
+
+  if (wasFront && next) {
+    followsUnanswered.add(next)
+  } else if (wasFront) {
+    endedUnanswered.add(key)
+  }
+}
+
+export const approvalFollowsUnanswered = (request: ApprovalRequest): boolean =>
+  followsUnanswered.has(request.requestId ?? '')
 
 export async function receiveApprovalRequest(gateway: ApprovalGateway | null, request: ApprovalRequest): Promise<void> {
   // Nothing is parked for it, so nothing is acknowledged either.
@@ -925,6 +955,8 @@ export type ClearPromptsMode = 'all' | 'turn-end'
 
 export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMode = 'all'): void {
   if (sessionId === undefined) {
+    endedUnanswered.clear()
+    followsUnanswered.clear()
     approval.reset()
     sudo.reset()
     secret.reset()
@@ -936,6 +968,7 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     return
   }
 
+  endedUnanswered.delete(keyFor(sessionId))
   approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnApproval : undefined)
   sudo.clear(sessionId)
   secret.clear(sessionId)

@@ -47,6 +47,7 @@ import {
   answerApproval,
   type ApprovalEffect,
   type ApprovalFileDiff,
+  approvalFollowsUnanswered,
   type ApprovalJob,
   type ApprovalRequest,
   clearApprovalRequest,
@@ -110,7 +111,13 @@ export const PendingApprovalStack: FC = () => {
     >
       {/* The run summary explains a command or new-job approval; a folder or site card is not about the turn's tools. */}
       <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isTurnApproval)} />
-      <ApprovalQueue floating={placement === 'floating'} requests={requests} total={total} />
+      {/* Per chat: opening another chat in this pane is not one card replacing another. */}
+      <ApprovalQueue
+        floating={placement === 'floating'}
+        key={sessionId ?? ''}
+        requests={requests}
+        total={total}
+      />
       {/* A remote agent reaching for this computer the first time waits in the same place. */}
       <DeviceConsentStack />
     </motion.section>
@@ -244,8 +251,8 @@ export function ApprovalQueue({
   const [replacedBy, setReplacedBy] = useState<string>()
   const announced = replacedBy === undefined ? undefined : requests.find(request => approvalKey(request) === replacedBy)
 
-  const onReplaced = useCallback((key: string | undefined) => {
-    spendHeldApprovalKey()
+  const onReplaced = useCallback((key: string | undefined, stack: Element | null) => {
+    spendHeldApprovalKey(stack)
     setReplacedBy(key)
   }, [])
 
@@ -266,6 +273,7 @@ export function ApprovalQueue({
               notifyError(error, t.assistant.approval.sendFailed)
             })
         }}
+        startsReplaced={approvalFollowsUnanswered}
         surfaceClassName={cn(
           'rounded-xl border bg-(--ui-chat-surface-background)',
           floating ? 'border-(--stroke-nous) shadow-nous' : 'border-(--ui-stroke-secondary)'

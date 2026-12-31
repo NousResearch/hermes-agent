@@ -1,13 +1,15 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import type * as MotionReact from 'motion/react'
+import type * as React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/api/client'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import { handleInputRequestEvent } from '@/app/session/hooks/use-message-stream/gateway-event/input-requests'
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
-import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { handleApprovalKey, releaseApprovalKey, spendHeldApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $gateway } from '@/store/gateway'
 import { clearNotifications } from '@/store/notifications'
 import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
@@ -25,8 +27,9 @@ vi.mock('motion/react', async original => ({
 }))
 
 let answers: [string, unknown][] = []
+let covered = false
 
-function park(id: string) {
+function park(id: string, sessionId = 's') {
   rememberServerRequest({
     fail: vi.fn(),
     id,
@@ -34,7 +37,7 @@ function park(id: string) {
     params: {},
     respond: answer => void answers.push([id, answer])
   })
-  setApprovalRequest({ command: `command ${id}`, description: '', requestId: id, serverRequestId: id, sessionId: 's' })
+  setApprovalRequest({ command: `command ${id}`, description: '', requestId: id, serverRequestId: id, sessionId })
 }
 
 /** The gateway closes a card this window did not answer: it timed out, or another window answered it. */
@@ -53,13 +56,15 @@ function settle(id: string, reason = 'timeout') {
   })
 }
 
-function Panel({ placement }: { placement: 'floating' | 'inline' }) {
+function Panel({ paneVisible = true, placement = 'inline' }: { paneVisible?: boolean; placement?: 'floating' | 'inline' }) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning: false, messages: [], onNew: async () => {} })
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ApprovalPlacementContext.Provider value={placement}>
-        <PendingApprovalStack />
+        <PaneVisibleContext value={paneVisible}>
+          <PendingApprovalStack />
+        </PaneVisibleContext>
       </ApprovalPlacementContext.Provider>
     </AssistantRuntimeProvider>
   )
@@ -81,6 +86,9 @@ beforeEach(() => {
   stubMenuDomApis()
   stubResizeObserver()
   answers = []
+  covered = false
+  // jsdom has no layout: what is painted at the card is the stack itself, or something over it.
+  window.document.elementFromPoint = () => window.document.querySelector(covered ? 'body' : '[data-slot="card-stack"]')
   $activeSessionId.set('s')
   $gateway.set({ request: vi.fn().mockResolvedValue({}) } as unknown as HermesGateway)
 })
@@ -212,4 +220,105 @@ describe('what the pause covers', () => {
     expect(card('A'), 'A is still leaving').not.toBeNull()
     expect(run('B').disabled).toBe(false)
   })
+})
+
+const pause = (ms: number) => act(() => new Promise<void>(resolve => setTimeout(resolve, ms)))
+
+function hideWindow(hidden: boolean) {
+  Object.defineProperty(window.document, 'hidden', { configurable: true, value: hidden })
+  act(() => void window.document.dispatchEvent(new Event('visibilitychange')))
+}
+
+describe('time that does not count as seeing the new request', () => {
+  afterEach(() => void Reflect.deleteProperty(window.document, 'hidden'))
+
+  const ways: Record<string, (hidden: boolean, rerender: (ui: React.ReactElement) => void) => void> = {
+    'a dialog, a menu or the edge of the scroller over the card': hidden => void (covered = hidden),
+    'another tab or page in front of the chat': (hidden, rerender) => rerender(<Panel paneVisible={!hidden} />),
+    'the window hidden': hidden => hideWindow(hidden)
+  }
+
+  it.each(Object.keys(ways))('%s: the pause starts when the card is back in view', async way => {
+    park('A')
+    park('B')
+    const { rerender } = render(<Panel />)
+    ways[way](true, rerender)
+    settle('A')
+    await pause(1000)
+
+    ways[way](false, rerender)
+    press('Enter')
+    releaseApprovalKey()
+    fireEvent.click(run('B'))
+    expect(answers, 'B answered before anyone saw it').toEqual([])
+
+    await pause(300)
+    ways[way](true, rerender)
+    await pause(100)
+    ways[way](false, rerender)
+    await pause(300)
+    press('Enter')
+    releaseApprovalKey()
+    expect(answers, 'two short looks were added up').toEqual([])
+
+    await live('B')
+    press('Enter')
+    await waitFor(() => expect(answers).toEqual([['B', { choice: 'once' }]]))
+  })
+
+  it.each([
+    ['queued behind A', true],
+    ['asked for only after A expired', false]
+  ])('another chat opened in the same pane while A expired, B %s', async (_, queued) => {
+    park('A')
+
+    if (queued) {
+      park('B')
+    }
+
+    park('other', 'other-chat')
+    render(<Panel />)
+    act(() => $activeSessionId.set('other-chat'))
+    expect(run('other').disabled, 'a card that replaced nothing is live as soon as its chat is opened').toBe(false)
+    settle('A')
+    await pause(700)
+
+    if (!queued) {
+      act(() => park('B'))
+    }
+
+    act(() => $activeSessionId.set('s'))
+    press('Enter')
+    releaseApprovalKey()
+    expect(answers).toEqual([])
+    await live('B')
+  })
+
+  it('holds back nothing in the turn after the one whose request expired', () => {
+    park('A')
+    settle('A')
+    clearAllPrompts('s', 'turn-end')
+    park('B')
+    render(<Panel />)
+    expect(run('B').disabled).toBe(false)
+  })
+
+  it('never holds back a request that replaced nothing and arrived while its chat was hidden', async () => {
+    const { rerender } = render(<Panel paneVisible={false} />)
+    act(() => park('A'))
+    rerender(<Panel />)
+    press('Enter')
+    await waitFor(() => expect(answers).toEqual([['A', { choice: 'once' }]]), { timeout: 200 })
+  })
+})
+
+it('a card replaced in another chat does not stop the key held in this one', async () => {
+  park('A')
+  park('B')
+  render(<Panel />)
+  press('Enter')
+  await live('B')
+  spendHeldApprovalKey(window.document.createElement('div'))
+  press('Enter', true)
+  await waitFor(() => expect(answers.map(([id]) => id)).toEqual(['A', 'B']))
 })

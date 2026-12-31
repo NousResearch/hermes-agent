@@ -11,6 +11,7 @@ import contextvars
 import json
 import logging
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -70,3 +71,32 @@ async def test_a_timed_out_card_closes_before_the_next_request_opens(owner, monk
     # Nobody was attached for the first card: the log says so instead of calling it sent.
     levels = [r.levelno for r in caplog.records if r.message.startswith("Approval prompt ")]
     assert levels == [logging.WARNING, logging.INFO]
+
+
+@pytest.mark.parametrize("owner_asks", [True, False], ids=["this owner", "an owner or a worker without it"])
+def test_a_managed_workers_timeout_says_so_when_its_card_closes(monkeypatch, owner_asks):
+    """The wait runs in the worker, whose request carries no deadline: only the worker knows it timed out."""
+    from agent.managed_worker import WorkerControls
+    from gateway.session_managed_worker import _prompt_frame
+    from tests.gateway.test_approval_card_shell_text import _controls
+    sent, ended, published = [], [], []
+    worker = WorkerControls.__new__(WorkerControls)  # no reader thread: only the outbound frames are under test
+    worker.channel, worker.route = SimpleNamespace(send=lambda kind, **kw: sent.append({"type": kind, **kw})), "r"
+    if owner_asks:
+        worker.tells_timeout = True
+    monkeypatch.setattr(gate, "observe_gateway_settle", lambda _route, _id, observer: ended.append(observer) or True)
+    controls = _controls()
+    monkeypatch.setattr(controls.events, "publish", lambda _sid, payload, event_type: published.append((event_type, payload)))
+    live = SimpleNamespace(controls=controls, route="r")
+    authority = SimpleNamespace(sessions={"s": live}, register_approval=lambda sid, gen, route, card:
+                                controls.register(sid, route, gen, card))
+    monkeypatch.setattr("gateway.session_prompt_restore.settle_prompt", lambda *_a: None)
+    for prompt_id, reason in (("late", "timeout"), ("answered", "resolved")):
+        worker.approval({"request_id": prompt_id, "command": "x", "description": "d"})
+        ended[-1](reason)
+    for frame in sent:
+        assert _prompt_frame(authority, SimpleNamespace(session_id="s"), {"generation": 1},
+                             SimpleNamespace(respond=None), frame)
+    settled = {payload["prompt_id"]: payload.get("reason") for kind, payload in published if kind == "approval.settled"}
+    assert settled == {"late": "timeout" if owner_asks else None, "answered": None}
+    assert not controls.pending

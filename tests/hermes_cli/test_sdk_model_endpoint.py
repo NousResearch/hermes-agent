@@ -274,3 +274,62 @@ def test_the_declaration_is_shown_and_a_wider_one_asks_again(tmp_path):
         (tmp_path / "plugin.yaml").write_text(yaml.safe_dump({**manifest, "requires_model_endpoints": declared}))
         checks = {check[0]: check[1] for check in validate_plugin_dir(tmp_path).checks}
         assert checks["requires_model_endpoints"] is ok
+
+
+def _handed(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name.endswith("model_endpoint")]
+
+
+def _needs(home, caplog, asked: str, account: str, url: str, key: str) -> None:
+    """*asked* resolves to *account*'s credential, which only a plugin listing *account* gets."""
+    caplog.clear()
+    _load(home, [asked])
+    refused = _ask(asked)
+    assert refused.get("error") == "PermissionError" and f"'{account}'" in refused["text"], refused
+    assert key not in str(refused) and url not in str(refused) and _handed(caplog) == []
+    for declared in ([asked, account], ["*"]):
+        caplog.clear()
+        _load(home, declared)
+        found = _ask(asked)
+        assert (found["url"], found["headers"]["Authorization"]) == (url, f"Bearer {key}")
+        assert len(_handed(caplog)) == 1 and f"'{account}'" in _handed(caplog)[0] and key not in _handed(caplog)[0]
+
+
+@pytest.mark.parametrize("variable", ["OPENROUTER_API_KEY", "OPENAI_API_KEY"])
+def test_custom_without_an_endpoint_needs_openrouter_declared(home, monkeypatch, caplog, variable):
+    caplog.set_level(logging.INFO)
+    key = "sk-" + "or-v1-" + "r" * 40  # the second variable is a legacy home of an OpenRouter key
+    monkeypatch.setenv(variable, key)
+    _needs(home, caplog, "custom", "openrouter", "https://openrouter.ai/api/v1", key)
+
+
+@pytest.mark.parametrize("asked", ["openrouter", "ollama"])
+def test_an_overriding_custom_address_needs_custom_declared(home, monkeypatch, caplog, asked):
+    caplog.set_level(logging.INFO)
+    mine, local = "https://mine.example/v1", "http://127.0.0.1:11434/v1"
+    _configure(home, model={"provider": asked, "default": "m", **({"base_url": local} if asked == "ollama" else {})},
+               providers={"mine": {"base_url": mine, "api_key": _LATER_KEY, "models": ["m"]}})
+    _load(home, [asked])
+    assert _ask(asked).get("url") == (local if asked == "ollama" else None)  # OpenRouter has no key here
+    monkeypatch.setenv("CUSTOM_BASE_URL", mine)
+    if asked == "openrouter":  # only a key bound to that address goes there
+        monkeypatch.setenv("OPENAI_BASE_URL", mine)
+        monkeypatch.setenv("OPENAI_API_KEY", _LATER_KEY)
+    _needs(home, caplog, asked, "custom", mine, _LATER_KEY)
+
+
+def test_an_openai_key_sent_to_an_openrouter_mirror_needs_openai_declared(home, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    key, mirror = "sk-" + "proj-" + "o" * 40, "https://mirror.example/v1"
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    monkeypatch.setenv("OPENROUTER_BASE_URL", mirror)
+    _needs(home, caplog, "openrouter", "openai-api", mirror, key)
+
+
+def test_a_provider_that_resolves_to_its_own_account_needs_nothing_more(home, monkeypatch):
+    key = "sk-" + "proj-" + "o" * 40
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    monkeypatch.setenv("CUSTOM_BASE_URL", "https://mine.example/v1")
+    _load(home, ["openai", "lab"])
+    assert _ask("openai")["headers"]["Authorization"] == f"Bearer {key}"  # Hermes runs it as a custom endpoint
+    assert _ask("lab")["url"] == _LAB

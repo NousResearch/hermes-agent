@@ -63,6 +63,50 @@ def require_access(ctx: "PluginContext", provider: str, normalize: Callable[[str
             f"Plugin '{ctx.plugin_id}' must list {provider!r} under `requires_model_endpoints` in plugin.yaml")
 
 
+def _account(asked: str, runtime: Mapping[str, Any], normalize: Callable[[str], str]) -> str:
+    """The provider whose credential *runtime* holds. The resolver may answer *asked* with another one's: the
+    variables CUSTOM_BASE_URL and OPENROUTER_BASE_URL move a route, and a missing endpoint falls back to OpenRouter."""
+    from hermes_cli.auth import looks_like_openrouter_key
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.runtime_provider import _same_registered_provider
+    from hermes_cli.runtime_provider_backends import _openrouter_env_binding
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider, expand_direct_api_alias
+    from utils import base_url_host_matches, base_url_origin
+
+    from .facts import _is_main_route, _main_model
+
+    used, url = str(runtime.get("provider") or "").strip().lower(), str(runtime.get("base_url") or "")
+    config = load_config_readonly() or {}
+    if used == "custom" and _get_named_custom_provider(asked, config=config, resolve_credentials=False):
+        return asked
+    if used == "openrouter" or (used == "custom" and base_url_host_matches(url, "openrouter.ai")):
+        variable, key = _openrouter_env_binding(url)
+        if key and key == runtime["api_key"]:
+            return "openai-api" if variable == "OPENAI_API_KEY" and not looks_like_openrouter_key(key) else "openrouter"
+    if used != "custom":
+        same = normalize(asked) == normalize(used) or _same_registered_provider(asked, used)
+        return asked if same else used
+    if expand_direct_api_alias(asked, None)[0] != asked:  # `openai`, which Hermes runs as a custom endpoint
+        return asked
+    main = _main_model(config)
+    own = _is_main_route(asked, main) and base_url_origin(str(main.get("base_url") or "")) == base_url_origin(url)
+    return asked if own else "custom"
+
+
+def _require_account(ctx: "PluginContext", asked: str, account: str, normalize: Callable[[str], str]) -> None:
+    """`PermissionError` when *asked* resolved to the credential of an *account* the plugin does not list."""
+    declared = {name.lower() for name in ctx.manifest.requires_model_endpoints}
+    if account == asked or declared & {ANY_PROVIDER, account}:
+        return
+    canonical = normalize(account)
+    if canonical != "custom" and canonical in map(normalize, declared):
+        return
+    if account == "openai-api" and "openai" in declared:
+        return
+    raise PermissionError(f"Plugin '{ctx.plugin_id}' must list {account!r} under `requires_model_endpoints` in "
+                          f"plugin.yaml: in this profile {asked!r} uses that provider's credential")
+
+
 def _failure(exc: Exception) -> str:
     """What the user can act on. An unexpected exception may quote a request, so only its type is named."""
     from agent.redact import redact_for_egress
@@ -144,8 +188,8 @@ def _headers(runtime: Mapping[str, Any], key: str, base_url: str) -> dict[str, s
     return client["default_headers"]
 
 
-def resolve_endpoint(provider: str, model: str) -> "ModelEndpoint":
-    """*provider*'s endpoint for *model* in the bound profile, resolved now. The caller checked access."""
+def _endpoint(provider: str, model: str, runtime: Mapping[str, Any]) -> "ModelEndpoint":
+    """What the plugin gets of *runtime*, *provider*'s for *model*. The caller checked access."""
     from agent.anthropic_adapter import _base_client_kwargs
     from agent.image_routing import _lookup_supports_vision
     from hermes_cli.auth_constants import LMSTUDIO_NOAUTH_PLACEHOLDER
@@ -153,9 +197,6 @@ def resolve_endpoint(provider: str, model: str) -> "ModelEndpoint":
     from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
     from hermes_sdk.models import EndpointApiMode, ModelEndpoint
 
-    runtime, failure = _runtime(provider, model)
-    if failure:
-        raise LookupError(f"Model provider {provider!r} cannot be used now: {failure}")
     api_mode, base_url = str(runtime.get("api_mode") or ""), str(runtime.get("base_url") or "").strip()
     if api_mode not in get_args(EndpointApiMode):
         raise ValueError(f"Model provider {provider!r} uses the {api_mode or 'unknown'} API for {model!r}, "
@@ -183,6 +224,12 @@ def plugin_endpoint(ctx: "PluginContext", provider: str, model: str, normalize: 
     if asked in _NOT_A_PROVIDER or not model:
         raise ValueError("Name one model provider and a model")
     require_access(ctx, asked, normalize)
-    found = resolve_endpoint(asked, model)
-    logger.info("Plugin %s was handed the endpoint and credential of model provider %r", ctx.plugin_id, asked)
+    runtime, failure = _runtime(asked, model)
+    if failure:
+        raise LookupError(f"Model provider {asked!r} cannot be used now: {failure}")
+    account = _account(asked, runtime, normalize)
+    _require_account(ctx, asked, account, normalize)
+    found = _endpoint(asked, model, runtime)
+    logger.info("Plugin %s was handed the endpoint and credential of model provider %r (asked for %r)",
+                ctx.plugin_id, account, asked)
     return found

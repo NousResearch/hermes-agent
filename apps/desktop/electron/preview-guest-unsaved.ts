@@ -66,7 +66,10 @@ export function guardBrowserWindowClose(
       return true
     }
 
-    revealWindow(win)
+    if (!isOnScreen(win)) {
+      revealWindow(win)
+    }
+
     const answer = askToMove(guest)
     noteShown(isOnScreen(win))
 

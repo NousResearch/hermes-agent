@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { watchHeldKeys } from './ask-once'
 import { UNSAVED_ANSWER_MS } from './preview-guest-unsaved'
-import { NO_ACTIVE_WORK } from './quit-guard'
+import { type ActiveWork, NO_ACTIVE_WORK } from './quit-guard'
 import { createQuitHold } from './quit-hold'
+import { onSessionEnd } from './session-end'
 
 vi.mock('electron', () => ({ webContents: { getAllWebContents: () => [] } }))
 vi.mock('./preview-guest-throttle', () => ({ isPreviewGuestSession: () => true }))
@@ -28,7 +29,7 @@ const STATES: WindowState[] = ['front', 'hidden', 'minimized', 'none', 'cannot b
 type Source = 'menu' | 'session end' | 'shortcut' | 'update restart' | 'window x'
 
 /** The app as main wires it: `before-quit` and the last window's `close` both come by the hold. */
-function app(state: WindowState, page: PageKind) {
+function app(state: WindowState, page: PageKind, running: ActiveWork = NO_ACTIVE_WORK) {
   const on = { hidden: state === 'hidden' || state === 'cannot be shown', minimized: state === 'minimized' }
 
   const window = Object.assign(new EventEmitter(), {
@@ -53,7 +54,7 @@ function app(state: WindowState, page: PageKind) {
   let reply!: (response: number) => void
   const showMessageBox = vi.fn((..._args: unknown[]) => new Promise(resolve => (reply = response => resolve({ response }))))
   const showMainWindow = vi.fn()
-  const seen = { mustGo: false, quit: false }
+  const seen = { mustGo: false, quit: false, work: running }
 
   const hold = createQuitHold({
     hiddenWindow: () => windows[0],
@@ -63,9 +64,11 @@ function app(state: WindowState, page: PageKind) {
     prompts: { showMessageBox } as never,
     quit: () => quit(),
     showMainWindow,
+    restoreFromTray: () => undefined,
     unhide: () => undefined,
     windows: () => windows,
-    work: () => NO_ACTIVE_WORK
+    work: () => seen.work,
+    workWindow: () => windows.find(one => one.isVisible())
   })
 
   const request = () => void (seen.quit = !hold.hold({ preventDefault: () => undefined }))
@@ -85,6 +88,16 @@ function app(state: WindowState, page: PageKind) {
     'window x': request
   }
 
+  const signals = new EventEmitter()
+  const idle = new EventEmitter()
+  onSessionEnd({
+    app: Object.assign(new EventEmitter(), { quit }),
+    platform: 'linux',
+    powerMonitor: idle,
+    settle: hold.confirm,
+    signals
+  })
+
   return {
     from,
     hasQuit: () => seen.quit,
@@ -96,6 +109,8 @@ function app(state: WindowState, page: PageKind) {
     },
     showMainWindow,
     showMessageBox,
+    signals,
+    startsWork: (work: ActiveWork) => (seen.work = work),
     window
   }
 }
@@ -182,6 +197,84 @@ describe.each<Source>(['session end', 'update restart'])('%s', source => {
   )
 })
 
+it('asks about a page on Ctrl-C, by the same rule, and not on SIGTERM', async () => {
+  const one = app('front', 'always asks to stay')
+  one.signals.emit('SIGINT')
+  one.signals.emit('SIGINT')
+  await settled()
+  expect(one.hasQuit()).toBe(false)
+  expect(one.showMessageBox).toHaveBeenCalledOnce()
+  one.signals.emit('SIGINT')
+  expect(one.hasQuit()).toBe(true)
+
+  const ended = app('front', 'always asks to stay')
+  ended.signals.emit('SIGTERM')
+  expect(ended.hasQuit()).toBe(true)
+})
+
+// With no unsaved page a quit does what it did before pages were asked.
+describe.each([
+  ['running chats', { count: 1, titles: ['Fix login'] }],
+  ['unsaved files', { ...NO_ACTIVE_WORK, unsavedFiles: ['notes.md'] }]
+])('a quit with %s and no unsaved page', (name, work: ActiveWork) => {
+  describe.each<PageKind>(['none', 'has nothing unsaved'])('page: %s', page => {
+    it.each(['menu', 'Ctrl-C'])('asks once from %s, and ignores further requests until the answer', async source => {
+      const one = app('front', page, work)
+      const request = source === 'menu' ? one.from.menu : () => void one.signals.emit('SIGINT')
+
+      for (let times = 0; times < 4; times++) {
+        request()
+        await settled()
+        expect(one.hasQuit()).toBe(false)
+      }
+
+      expect(one.showMessageBox).toHaveBeenCalledOnce()
+      await one.reply(1)
+      expect(one.hasQuit()).toBe(true)
+    })
+
+    it('leaves a minimized window as it is, and goes when no window is visible', async () => {
+      const minimized = app('minimized', page, work)
+      minimized.from.menu()
+      await settled()
+      await minimized.reply(0)
+      expect(minimized.hasQuit()).toBe(false)
+      expect(minimized.isShown()).toBe(false)
+      expect(minimized.showMainWindow).not.toHaveBeenCalled()
+
+      const hidden = app('hidden', page, work)
+      hidden.from.menu()
+      await settled()
+      expect(hidden.hasQuit()).toBe(true)
+      expect(hidden.showMessageBox).not.toHaveBeenCalled()
+    })
+
+    it('keeps files, and nothing else, when the dialog fails, each time', async () => {
+      const one = app('front', page, work)
+      one.showMessageBox.mockRejectedValue(new Error('no display'))
+
+      for (let times = 0; times < 2; times++) {
+        one.from.menu()
+        await settled()
+        expect(one.hasQuit()).toBe(name === 'running chats')
+      }
+    })
+  })
+})
+
+it('still asks about a chat that starts while a quit nobody was asked about waits', async () => {
+  const one = app('front', 'has nothing unsaved')
+  one.from.menu()
+  await settled()
+  expect(one.hasQuit()).toBe(true)
+  one.startsWork({ count: 1, titles: [] })
+  one.from.menu()
+  await settled()
+  expect(one.hasQuit()).toBe(false)
+  expect(one.showMessageBox).toHaveBeenCalledOnce()
+})
+
+// Last: it leaves the time of a held key behind, and the next test's clock starts anew.
 it('takes a held key for no second request, however long it is held', async () => {
   const electron = new EventEmitter()
   const contents = new EventEmitter()

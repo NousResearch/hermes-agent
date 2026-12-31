@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { $routeOverlayOpen, $workspaceIsPage, syncWorkspaceRoute } from '@/app/routes'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { $workspaceOwnerLabels, setWorkspaceOwnerLabel } from '@/components/pane-shell/workspace-scope'
+import { registry } from '@/contrib/registry'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type { SessionInfo } from '@/types/hermes'
@@ -11,6 +15,7 @@ import { makeSessionInfo } from '../test/session-info'
 import { $browserTabAgent, type BrowserTabStatus, browserTabTitle, installBrowserTabTitle } from './browser-tab-title'
 import { $connectionsRegistry } from './connection-registry-state'
 import {
+  $cronSessions,
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
@@ -43,6 +48,11 @@ function reset() {
   $sessionTiles.set([])
   $sessions.set([])
   $messagingSessions.set([])
+  $cronSessions.set([])
+  $layoutTree.set(null)
+  $routeOverlayOpen.set(false)
+  $workspaceIsPage.set(false)
+  noteActiveTreeGroup(null)
   $selectedStoredSessionId.set(null)
   $sessionSeenCounts.set({})
   $unreadFinishedMarkers.set({})
@@ -179,6 +189,181 @@ describe('installBrowserTabTitle', () => {
     uninstall = installBrowserTabTitle()
 
     expect(document.title).toBe('Telegram chat – Hermes')
+  })
+
+  it('names a routine run of another agent, and follows a rename and a switch', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    const run = row({ connection_id: 'local', id: 'c1', profile: 'writer', source: 'cron', title: 'Morning digest' })
+    $cronSessions.set([run])
+    setMessagingSessions([row({ connection_id: 'local', id: 'm1', source: 'signal', title: 'Family' })])
+    $selectedStoredSessionId.set('c1')
+    uninstall = installBrowserTabTitle()
+
+    expect(document.title).toBe('Morning digest – writer')
+
+    $cronSessions.set([{ ...run, title: 'Evening digest' }])
+    expect(document.title).toBe('Evening digest – writer')
+
+    $selectedStoredSessionId.set('m1')
+    expect(document.title).toBe('Family – Hermes')
+
+    $selectedStoredSessionId.set(null)
+    expect(document.title).toBe('Hermes')
+  })
+
+  it("never shows the title of another agent's or machine's chat with the same id", () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    const copy = (connection_id: string, profile: string, title: string) =>
+      row({ connection_id, id: 'same', profile, source: 'telegram', title })
+    setMessagingSessions([copy('local', 'default', 'Mine'), copy('local', 'writer', 'Drafts')])
+    setSessions([copy('studio', 'default', 'Studio plan')])
+    const dispose = registry.register({ area: 'panes', id: 'session-tile:same', render: () => null })
+    $sessionTiles.set([{ ownerRoute: { connectionId: 'local', profile: 'writer' }, storedSessionId: 'same' }])
+    $selectedStoredSessionId.set('same')
+    $layoutTree.set(group(['workspace', 'session-tile:same'], { active: 'session-tile:same' }))
+    uninstall = installBrowserTabTitle()
+
+    expect(document.title).toBe('Drafts – writer')
+
+    // Its own row is gone: no name rather than a namesake's.
+    setMessagingSessions([copy('local', 'default', 'Mine')])
+    expect(document.title).toBe('writer')
+    dispose()
+  })
+
+  it('names the group chat in front, not the private chat behind it', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    setSessions([row({ id: 's1', profile: 'writer', title: 'Draft essay' })])
+    $selectedStoredSessionId.set('s1')
+    const pane = 'plugin-workspace:hermes-bots:group:harbor-crew'
+    const room = { area: 'panes', id: pane, render: () => null }
+    const dispose = registry.register({ ...room, title: 'Harbor crew' })
+    const zone = group(['workspace', pane], { active: pane })
+    $layoutTree.set(zone)
+    noteActiveTreeGroup(zone.id)
+    uninstall = installBrowserTabTitle()
+
+    expect(document.title).toBe('Harbor crew – Hermes')
+
+    registry.register({ ...room, title: 'Harbor team' })
+    expect(document.title).toBe('Harbor team – Hermes')
+
+    dispose()
+  })
+
+  describe('a chat covered by something else', () => {
+    const room = 'plugin-workspace:hermes-bots:group:harbor-crew'
+    const pageTab = 'route-tile:/artifacts'
+    let dispose: (() => void)[] = []
+
+    beforeEach(() => {
+      dispose = ['workspace', 'session-tile:t1', pageTab, room].map(id =>
+        registry.register({ area: 'panes', id, render: () => null, title: id === room ? 'Harbor crew' : id })
+      )
+    })
+
+    afterEach(() => dispose.forEach(undo => undo()))
+
+    const open = {
+      group: () => {
+        const zone = group(['workspace', room], { active: room })
+        $layoutTree.set(zone)
+        noteActiveTreeGroup(zone.id)
+        setMessagingSessions([row({ connection_id: 'local', id: 'c1', profile: 'writer', title: 'Behind the group' })])
+      },
+      routine: () => {
+        $layoutTree.set(group(['workspace'], { active: 'workspace' }))
+        $cronSessions.set([
+          row({ connection_id: 'local', id: 'c1', profile: 'writer', source: 'cron', title: 'Digest' })
+        ])
+      },
+      telegram: () => {
+        $layoutTree.set(group(['workspace'], { active: 'workspace' }))
+        setMessagingSessions([
+          row({ connection_id: 'local', id: 'c1', profile: 'writer', source: 'telegram', title: 'Family' })
+        ])
+      }
+    }
+
+    it.each([
+      ['telegram', 'Family – writer', 'writer'],
+      ['routine', 'Digest – writer', 'writer'],
+      ['group', 'Harbor crew – Hermes', 'default']
+    ] as const)('is not named by the tab: %s', (kind, title, profile) => {
+      document.documentElement.dataset.hermesDesktopHost = 'browser'
+      $selectedStoredSessionId.set('c1')
+      open[kind]()
+      uninstall = installBrowserTabTitle()
+      expect(document.title).toBe(title)
+
+      for (const page of ['/settings', '/cron', '/profiles']) {
+        syncWorkspaceRoute(page)
+        expect([page, document.title, $browserTabAgent.get().profile]).toEqual([page, 'Hermes', 'default'])
+
+        syncWorkspaceRoute('/c1')
+        expect([page, document.title, $browserTabAgent.get().profile]).toEqual([page, title, profile])
+      }
+    })
+
+    it.each(['/artifacts', '/messaging'])('is not named while %s takes its pane', page => {
+      document.documentElement.dataset.hermesDesktopHost = 'browser'
+      $selectedStoredSessionId.set('c1')
+      open.telegram()
+      uninstall = installBrowserTabTitle()
+
+      syncWorkspaceRoute(page)
+      expect(document.title).toBe('Hermes')
+
+      syncWorkspaceRoute('/c1')
+      expect(document.title).toBe('Family – writer')
+    })
+
+    it('is not named behind a page tab or a preview, and is again beside one', () => {
+      document.documentElement.dataset.hermesDesktopHost = 'browser'
+      $selectedStoredSessionId.set('c1')
+      open.telegram()
+      uninstall = installBrowserTabTitle()
+
+      const covering = group(['workspace', pageTab], { active: pageTab })
+      $layoutTree.set(covering)
+      noteActiveTreeGroup(covering.id)
+      expect(document.title).toBe('Hermes')
+
+      const beside = group([pageTab], { active: pageTab })
+      $layoutTree.set(split('row', [group(['workspace'], { active: 'workspace' }), beside]))
+      noteActiveTreeGroup(beside.id)
+      expect(document.title).toBe('Family – writer')
+    })
+
+    it('leaves the name to the half being worked in when main shows a page', () => {
+      document.documentElement.dataset.hermesDesktopHost = 'browser'
+      setMessagingSessions([
+        row({ connection_id: 'local', id: 'c1', title: 'Family' }),
+        row({ connection_id: 'local', id: 't1', profile: 'writer', title: 'Boat repairs' })
+      ])
+      $sessionTiles.set([{ ownerRoute: { connectionId: 'local', profile: 'writer' }, storedSessionId: 't1' }])
+      $selectedStoredSessionId.set('c1')
+      const main = group(['workspace'], { active: 'workspace' })
+      const tile = group(['session-tile:t1'], { active: 'session-tile:t1' })
+      $layoutTree.set(split('row', [main, tile]))
+      noteActiveTreeGroup(main.id)
+      uninstall = installBrowserTabTitle()
+      expect(document.title).toBe('Family – Hermes')
+
+      syncWorkspaceRoute('/artifacts')
+      expect(document.title).toBe('Hermes')
+
+      noteActiveTreeGroup(tile.id)
+      expect(document.title).toBe('Boat repairs – writer')
+
+      syncWorkspaceRoute('/settings')
+      expect(document.title).toBe('Hermes')
+
+      syncWorkspaceRoute('/artifacts')
+      noteActiveTreeGroup(main.id)
+      syncWorkspaceRoute('/c1')
+      expect(document.title).toBe('Family – Hermes')
+    })
   })
 
   it('never puts unsent or untitled text in the tab', () => {

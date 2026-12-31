@@ -19,7 +19,23 @@
 
 import { computed } from 'nanostores'
 
-import { $workspaceOwnerChats, $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import { $routeOverlayOpen, $workspaceIsPage } from '@/app/routes'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import {
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  displayedPaneInGroup
+} from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import {
+  $workspaceMode,
+  $workspaceOwnerChats,
+  $workspaceOwnerKey,
+  $workspaceOwnerLabels,
+  workspaceOwnerTitle
+} from '@/components/pane-shell/workspace-scope'
+import { $registryVersion, contributionById, registry } from '@/contrib/registry'
 import { agentNameWithMachine } from '@/lib/chat-agent-identity'
 import { hostHas } from '@/lib/host-capabilities'
 
@@ -28,18 +44,25 @@ import { $connectionsRegistry } from './connection-registry-state'
 import { $activeConnectionId } from './connections'
 import { $fleetRoster } from './fleet-roster'
 import { $focusedAgentOwner, $focusedAgentProfile } from './focused-agent'
-import { $profiles } from './profile'
+import { $mainBoundOwner, MAIN_TAB_PANE, openTabChat } from './open-tab-chat'
+import { $activeGatewayProfile, $profiles } from './profile'
+import { $projectTree } from './projects'
 import {
+  $connection,
   $cronSessions,
   $messagingSessions,
+  $sessionOwnerHintsVersion,
+  $sessionResumeRequest,
   $sessions,
-  $unlistedSessionOwnerRows,
-  ownerLookupSessionRows,
-  sessionMatchesStoredId
+  $unlistedSessionOwnerRows
 } from './session'
 import { $unreadSessionCount } from './session-dot-state'
-import { $focusedStoredSessionId } from './session-focus'
+import { $focusedSessionIsTile, $focusedStoredSessionId, $frontContentPane, TILE_PANE_PREFIX } from './session-focus'
 import { $attentionSessionIds, $botChatScopes, $sessionTiles, $workingSessionIds } from './session-states'
+import { $groupChatInFront } from './workspace-focus'
+
+const APP_NAME = 'Hermes'
+
 export interface BrowserTabStatus {
   /** The focused chat's agent, with its machine when that has a real name. */
   agent: string
@@ -62,65 +85,121 @@ export function browserTabTitle({ agent, caption, needsInput, unread, working }:
   return [unread > 0 ? `(${unread})` : '', mark, name].filter(Boolean).join(' ')
 }
 
-// Every loaded session slice, not just recents: a telegram/signal or cron
-// conversation is listed only in its own slice, and the in-app workspace tab
-// already titles itself from this same lookup (app/contrib/controller.tsx).
-const $ownerLookupRows = computed(
-  [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows],
-  () => ownerLookupSessionRows()
+/** The conversation being worked in: a group chat's pane, a chat's own tab, or main. */
+const $workedInPane = computed(
+  [$groupChatInFront, $frontContentPane, $focusedSessionIsTile, $focusedStoredSessionId],
+  (group, front, isTile, focused) => (group && front ? front : isTile ? TILE_PANE_PREFIX + focused : MAIN_TAB_PANE)
 )
 
-const $focusedCaption = computed(
+/** That conversation while the window really shows it. Focus remembers a chat that Settings, Routines,
+ *  another page or a preview covers; the tab strip must not go on naming it. */
+const $shownPane = computed(
   [
-    $focusedStoredSessionId,
-    $ownerLookupRows,
-    $sessionTiles,
-    $botChatScopes,
-    $workspaceOwnerLabels,
-    $workspaceOwnerChats
+    $workedInPane,
+    $routeOverlayOpen,
+    $workspaceIsPage,
+    $layoutTree,
+    // Read inside `displayedPaneInGroup`.
+    $hiddenTreePanes,
+    $routeCollapsedPanes,
+    $narrowViewport,
+    $workspaceMode,
+    $workspaceOwnerKey,
+    $registryVersion
   ],
-  (focused, sessions, tiles, botChatScopes) => {
-    if (!focused) {
-      return ''
+  (pane, overlay, isPage, tree) => {
+    if (overlay || (isPage && pane === MAIN_TAB_PANE)) {
+      return null
     }
 
-    const row = sessions.find(session => sessionMatchesStoredId(session, focused))
-    const tile = tiles.find(candidate => candidate.storedSessionId === focused)
-    // Hidden relationship chats (canonical Bot Chats) are absent from the list
-    // and, when they land in main, have no tile either: their Bot Mode scope is
-    // remembered per stored id in $botChatScopes, and its stable title is what
-    // the owner label then replaces. Same precedence as sessionTabScope: a
-    // legacy tile without a mode never shadows the remembered scope.
-    const scope = tile?.workspaceMode ? tile : (botChatScopes[focused] ?? tile)
-    const title = row?.title?.trim() || scope?.workspaceTabTitle || ''
+    const zone = tree && findGroupOfPane(tree, pane)
+
+    // Before the layout exists main is all there is.
+    return !tree || (zone && !zone.minimized && displayedPaneInGroup(zone) === pane) ? pane : null
+  }
+)
+
+/** The name a group chat's tab carries while it is shown: its room name, following a rename. */
+const $groupCaption = computed([$groupChatInFront, $shownPane, $registryVersion], (group, pane) =>
+  group && pane ? (contributionById(registry.getArea('panes'), pane)?.title?.trim() ?? '') : null
+)
+
+/** The stored id of the chat shown; null for a new chat, a group chat or anything that is no chat. */
+const $shownChatId = computed([$focusedStoredSessionId, $shownPane, $groupChatInFront], (focused, pane, group) =>
+  pane && !group ? focused : null
+)
+
+/** The chat in front as its tab knows it: the exact copy it shows. Recents, routines and messaging
+ *  chats each have their own list, and two agents or machines can hold the same id, so an id alone
+ *  could name somebody else's chat. */
+const $focusedChat = computed(
+  [
+    $shownChatId,
+    $focusedSessionIsTile,
+    $sessions,
+    $cronSessions,
+    $messagingSessions,
+    $unlistedSessionOwnerRows,
+    $projectTree,
+    $sessionTiles,
+    $mainBoundOwner,
+    $sessionOwnerHintsVersion,
+    $sessionResumeRequest,
+    $connection
+  ],
+  (focused, isTile) => (focused ? openTabChat(focused, isTile ? TILE_PANE_PREFIX + focused : MAIN_TAB_PANE) : null)
+)
+
+/** What the chat's tab was opened as. Hidden relationship chats (canonical Bot Chats) are absent
+ *  from the list and, when they land in main, have no tile either: their Bot Mode scope is
+ *  remembered per stored id in $botChatScopes. Same precedence as sessionTabScope: a legacy tile
+ *  without a mode never shadows the remembered scope. */
+const $focusedScope = computed([$shownChatId, $sessionTiles, $botChatScopes], (focused, tiles, scopes) => {
+  const tile = tiles.find(candidate => candidate.storedSessionId === focused)
+
+  return tile?.workspaceMode ? tile : ((focused ? scopes[focused] : undefined) ?? tile)
+})
+
+const $focusedCaption = computed(
+  [$shownChatId, $focusedChat, $focusedScope, $groupCaption, $workspaceOwnerLabels, $workspaceOwnerChats],
+  (focused, chat, scope, group) => {
+    if (group !== null || !focused) {
+      return group ?? ''
+    }
+
+    const title = chat?.row?.title?.trim() || scope?.workspaceTabTitle || ''
 
     // A tab captioned with its bot's name has nothing to add to the agent's.
     return workspaceOwnerTitle(title, scope, focused) === title ? title : ''
   }
 )
 
-/** The agent the browser tab stands for, in its title and its icon. */
+/** The agent the browser tab stands for, in its title and its icon: the shown chat's, else the window's. */
 export const $browserTabAgent = computed(
   [
-    $focusedStoredSessionId,
-    $sessionTiles,
-    $botChatScopes,
+    $shownPane,
+    $groupChatInFront,
+    $focusedChat,
+    $focusedScope,
     $focusedAgentOwner,
     $focusedAgentProfile,
     $activeConnectionId,
+    $activeGatewayProfile,
     $workspaceOwnerLabels
   ],
-  (focused, tiles, botChatScopes, focusedOwner, focusedProfile, activeConnectionId, ownerLabels) => {
+  (pane, group, chat, scope, focusedOwner, focusedProfile, activeConnectionId, windowProfile, ownerLabels) => {
+    if (!pane || group) {
+      return { connectionId: activeConnectionId, ownerLabel: undefined, profile: windowProfile }
+    }
+
     // A hidden Bot Chat has no list row to name its agent; its tile or main-pane
     // botChatScope records the owner and workspace owner label.
-    const scope =
-      tiles.find(candidate => candidate.storedSessionId === focused) ?? (focused ? botChatScopes[focused] : undefined)
-    const owner = scope?.ownerRoute ?? focusedOwner
+    const owner = scope?.ownerRoute ?? chat?.ownerRoute ?? focusedOwner
 
     return {
       connectionId: owner?.connectionId || activeConnectionId,
       ownerLabel: ownerLabels[scope?.workspaceOwnerKey ?? ''],
-      profile: owner?.profile ?? scope?.ownerProfile ?? focusedProfile
+      profile: owner?.profile ?? scope?.ownerProfile ?? chat?.profile ?? chat?.row?.profile ?? focusedProfile
     }
   }
 )
@@ -141,9 +220,16 @@ const $browserTabAgentName = computed(
 )
 
 const $browserTabTitle = computed(
-  [$browserTabAgentName, $focusedCaption, $attentionSessionIds, $workingSessionIds, $unreadSessionCount],
-  (agent, caption, attention, working, unread) =>
-    browserTabTitle({ agent, caption, needsInput: attention.length > 0, unread, working: working.length > 0 })
+  [$browserTabAgentName, $focusedCaption, $groupCaption, $attentionSessionIds, $workingSessionIds, $unreadSessionCount],
+  (agent, caption, group, attention, working, unread) =>
+    browserTabTitle({
+      // A group chat is no single agent's: the one behind it is the private chat it covers.
+      agent: group === null ? agent : APP_NAME,
+      caption,
+      needsInput: attention.length > 0,
+      unread,
+      working: working.length > 0
+    })
 )
 
 /** Keep the tab title in step with session status. A no-op outside a browser

@@ -117,6 +117,40 @@ def test_direct_retry_reuses_generated_fire_identity(monkeypatch, initial):
     assert requests[0] == requests[1]
 
 
+@pytest.mark.parametrize('contents', [
+    pytest.param(b'not JSON', id='corrupt-json'),
+    pytest.param(b'{"params":', id='truncated-json'),
+    pytest.param(b'{"params":{"job_id":"job","request_id":"fire","extra_prompt":null},"note":"\xff"}',
+                 id='invalid-utf8'),
+    pytest.param(b'[]', id='non-object'),
+    pytest.param(b'{}', id='missing-params'),
+    pytest.param(b'{"params":null}', id='non-object-params'),
+])
+def test_unreadable_admission_journal_stops_fire(monkeypatch, contents):
+    journal = scheduler_authority.journal_path('job', 'fire')
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_bytes(contents)
+    peer(monkeypatch, lambda method, params: pytest.fail(f'Unexpected RPC {method}'))
+
+    with pytest.raises(scheduler_authority.CronExecutionUnknown):
+        scheduler_authority.run_canonical_job({'id': 'job'}, execution_id='fire')
+    assert journal.read_bytes() == contents
+
+
+@pytest.mark.parametrize('contents', [b'{"params":', b'{"params":null}', b'{"params":{}}'],
+                         ids=['truncated-json', 'non-object-params', 'missing-identity'])
+def test_pause_for_unknown_preserves_unreadable_journal(contents):
+    job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')
+    journal = scheduler_authority.journal_path(job['id'], 'fire')
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_bytes(contents)
+
+    scheduler_authority.pause_for_unknown(job['id'], 'fire', 'unverified admission')
+    paused = jobs.get_job(job['id'])
+    assert (paused['state'], paused['paused_reason']) == ('paused', 'unverified admission')
+    assert journal.read_bytes() == contents
+
+
 @pytest.mark.parametrize('answer', ['  \n', '[CRON_FAILURE]\nchild task failed'], ids=['blank', 'declared'])
 def test_recovered_receipt_books_the_same_failure_verdicts_as_the_firer(tmp_path, monkeypatch, answer):
     """A blank answer and an agent-declared [CRON_FAILURE] fail the run on the ordinary tail;

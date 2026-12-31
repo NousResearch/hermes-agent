@@ -21,6 +21,25 @@ def _toolchain(*, realize: bool = True, explicit: bool = False) -> tuple[Path, P
     from pm.install import _installed_location, _lockfile, ensure, sealed
     from pm.user_facing import writable_copy
 
+    from pm.package_admission import system_package
+
+    if system_package() is not None:
+        import os
+        import sys
+
+        executable = Path(sys.executable)
+        uv_name = "uv.exe" if os.name == "nt" else "uv"
+        directories = (Path(sys.base_prefix) / ("Scripts" if os.name == "nt" else "bin"), executable.parent)
+        candidates = [directory / uv_name for directory in directories]
+        uv_path = next((candidate for candidate in candidates
+                        if candidate.is_file() and os.access(candidate, os.X_OK)), None)
+        if uv_path is None:
+            if not realize:
+                return None
+            raise InstallError("uv", "the system package does not provide an executable uv",
+                               "install uv with the system package manager")
+        return Path(native(uv_path)), Path(native(executable))
+
     if realize:
         ensure("uv", explicit=explicit)
 

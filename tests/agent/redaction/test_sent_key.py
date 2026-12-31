@@ -86,8 +86,9 @@ def _agent(server, api_mode="chat_completions"):
     )
 
 
-def _refusal(message: str, *, key: str = KEY) -> openai.AuthenticationError:
-    request = httpx.Request("POST", "https://llm.example/v1/chat/completions", headers={"Authorization": f"Bearer {key}"})
+def _refusal(message: str, *, key: str = KEY, headers=None, query="") -> openai.AuthenticationError:
+    request = httpx.Request("POST", f"https://llm.example/v1/chat/completions{query}",
+                            headers=headers or {"Authorization": f"Bearer {key}"})
     response = httpx.Response(401, json={"error": {"message": message}}, request=request)
     return openai.AuthenticationError(message, response=response, body={"message": message})
 
@@ -300,6 +301,22 @@ def test_the_key_is_found_on_the_response_when_the_error_has_no_request():
 def test_a_key_that_only_partly_looks_like_a_known_one_is_masked_whole(key):
     hide = hide_sent_keys(redact_sensitive_text, _refusal("", key=key))
     assert hide(f"rejected ({key})") == "rejected (***)"
+
+
+@pytest.mark.parametrize("sent", [
+    {"headers": {name: KEY}} for name in (
+        "CF-Access-Client-Secret", "Proxy-Authorization", "cf-aig-authorization", "X-Auth-Token", "apikey", "X-Custom-Key")
+] + [{"headers": {"User-Agent": "x"}, "query": f"?api-version=2025-04-15&{name}={KEY}"} for name in ("key", "api_key", "api-key", "access_token")],
+    ids=lambda sent: str(sent).split(KEY)[0])
+def test_a_credential_in_any_header_or_in_the_query_is_masked(sent):
+    assert ApiErrorSummaryMixin._summarize_api_error(_refusal(f"rejected {KEY}", **sent)) == "HTTP 401: rejected ***"
+
+
+def test_ordinary_request_fields_stay_readable():
+    text = "custom-agent/1.2.3 session-8a3f9cQ2 retry-8a3f9cQ2 2025-04-15"
+    error = _refusal(text, headers={"User-Agent": "custom-agent/1.2.3", "X-Session-Id": "session-8a3f9cQ2",
+                                    "Idempotency-Key": "retry-8a3f9cQ2"}, query="?api-version=2025-04-15")
+    assert ApiErrorSummaryMixin._summarize_api_error(error) == f"HTTP 401: {text}"
 
 
 def test_a_stream_error_is_cut_after_the_key_is_masked():

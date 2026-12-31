@@ -11,7 +11,10 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import Any, Optional
 
-_AUTH_HEADERS = ("authorization", "x-api-key", "api-key", "x-goog-api-key")
+# Headers and query parameters that carry a credential, by the word their name ends in: a proxy in front of the
+# endpoint has its own (``CF-Access-Client-Secret``, ``?key=``), and ``extra_headers`` can name any.
+_CREDENTIAL_NAME_RE = re.compile(
+    r"(?!idempotency)(?:.*[-_])?(?:api|access|auth)?(?:authorization|key|token|secret|password)", re.IGNORECASE)
 _SCHEME_RE = re.compile(r"(?:bearer|basic|token)\s+", re.IGNORECASE)
 # Local servers take any key, so people type a word there (``ollama``, ``not-needed``). Masking that word would
 # remove it from the provider's sentence and protect nothing.
@@ -28,10 +31,12 @@ def request_of(response: Any) -> Any:
 
 
 def _credentials(request: Any) -> list[Any]:
-    """The values of *request*'s credential headers."""
-    with suppress(Exception):  # no request, or a stand-in without headers
-        return [request.headers.get(name) for name in _AUTH_HEADERS]
-    return []
+    """The values of *request*'s credential headers and query parameters."""
+    values: list[Any] = []
+    for fields in (lambda: request.headers, lambda: request.url.params):
+        with suppress(Exception):  # no request, or a stand-in without these
+            values += [value for name, value in fields().items() if _CREDENTIAL_NAME_RE.fullmatch(name)]
+    return values
 
 
 def _sent_values(error: Any) -> list[Any]:

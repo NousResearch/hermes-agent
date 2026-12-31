@@ -137,23 +137,21 @@ def _refuse_multiplexer(home: Path) -> None:
 
 
 @contextmanager
-def quiescent_home(home: Path):
+def quiescent_home(home: Path, *, make_home: bool = False):
     """Hold existing writer locks through deletion; do not remove their inodes. A named home an interrupted
-    delete left is locked like any other. A home that goes meanwhile is not made again, nor is a named one
-    already gone; only a missing root is made, to hold the locks while desktop data left without it goes."""
-    from hermes_constants import named_profile_home
+    delete left is locked like any other. A home that is gone, or goes meanwhile, is not made again.
+    ``make_home``: only for a plan's ``missing_root``, to hold the locks while desktop data left without it goes."""
     from gateway.status import _release_file_lock, _try_acquire_file_lock
     from hermes_cli.active_sessions import _FileLock, _prune_dead, _read_entries
     from hermes_cli.runtime_state import _lock
     from agent.checkpoints.pruning import store_lock
 
     home = home.resolve()
-    must_exist = named_profile_home(home) is not None or home.exists()
     _refuse_backend_writers(home)
     _refuse_multiplexer(home)
     _drain_manual_gateway(home)
     with ExitStack() as stack:
-        stack.enter_context(store_lock(home / "checkpoints", existing_dir=must_exist))
+        stack.enter_context(store_lock(home / "checkpoints", existing_dir=not make_home))
         gateway_lock = stack.enter_context((home / "gateway.lock").open("a+", encoding="utf-8"))
         if not _try_acquire_file_lock(gateway_lock):
             raise RuntimeError(f"gateway is still active for {home}")

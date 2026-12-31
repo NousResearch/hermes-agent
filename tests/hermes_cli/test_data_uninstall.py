@@ -94,15 +94,60 @@ def test_named_home_does_not_erase_siblings_or_desktop_data(layout, monkeypatch)
     assert (userdata / "preferences.json").read_text(encoding="utf-8") == "keep"
 
 
-def test_data_only_removes_desktop_data_left_without_a_home(layout, monkeypatch):
-    home, _, _ = layout
-    userdata = home.parent / "desktop-data"
+def _default_home(layout, monkeypatch, target=None):
+    """``(platform default home, desktop data beside it)``, the home a link to ``target`` when given."""
+    default, userdata = layout[0].parent / ".hermes", layout[0].parent / "desktop-data"
     userdata.mkdir()
-    missing = home.parent / ".hermes"
-    monkeypatch.setenv("HERMES_HOME", str(missing))
-    monkeypatch.setattr(uninstall, "get_hermes_home", lambda: missing)
+    if target is not None:
+        try:
+            default.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"native symlink creation unavailable: {exc}")
+    monkeypatch.setenv("HERMES_HOME", str(default))
+    monkeypatch.setattr(uninstall, "get_hermes_home", lambda: default)
+    return default, userdata
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_data_only_removes_desktop_data_left_without_a_home(layout, tmp_path, monkeypatch, linked):
+    """Also when the default home links to a missing folder whose own path looks like a named profile."""
+    target = tmp_path / "other" / ".hermes" / "profiles" / "local-data"
+    _, userdata = _default_home(layout, monkeypatch, target if linked else None)
     uninstall.run_data_uninstall(SimpleNamespace(yes=True))
     assert not userdata.exists()
+
+
+@pytest.mark.parametrize("kind", ["root", "linked root", "named"])
+def test_data_only_never_recreates_a_home_gone_during_confirmation(layout, tmp_path, monkeypatch, kind):
+    target = tmp_path / "other" / ".hermes" / "profiles" / "local-data"
+    default, userdata = _default_home(layout, monkeypatch, target if kind == "linked root" else None)
+    home = {"root": default, "linked root": target, "named": default / "profiles" / "active"}[kind]
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("model: selected", encoding="utf-8")
+    if kind == "named":
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(uninstall, "get_hermes_home", lambda: home)
+    moved = home.with_name("elsewhere")
+
+    def confirm(*_args):
+        home.rename(moved)
+        return "yes"
+    monkeypatch.setattr("builtins.input", confirm)
+    with pytest.raises(SystemExit):
+        uninstall.run_data_uninstall(SimpleNamespace(yes=False))
+    assert (moved / "config.yaml").exists() and userdata.exists()
+    assert not home.exists()
+
+
+def test_only_a_missing_root_is_planned_as_one(layout, monkeypatch):
+    from hermes_cli.data_cleanup import plan_data_removal
+
+    default, _ = _default_home(layout, monkeypatch)
+    project = uninstall.get_project_root()
+    assert plan_data_removal(default, project).missing_root
+    assert not plan_data_removal(default / "profiles" / "gone", project).missing_root
+    default.mkdir()
+    assert not plan_data_removal(default, project).missing_root
 
 
 @pytest.fixture
@@ -244,11 +289,10 @@ def test_data_only_never_recreates_a_home_gone_right_before_its_first_lock(retir
     with pytest.raises(FileNotFoundError), quiescent_home(home):
         pytest.fail("the home is gone")
     assert moved.is_dir() and not home.exists()
-    if kind != "root":  # nor is a named home that is already gone at the start
-        monkeypatch.setattr(pruning, "store_lock", take)
-        with pytest.raises(FileNotFoundError), quiescent_home(home):
-            pytest.fail("the home is gone")
-        assert not home.exists()
+    monkeypatch.setattr(pruning, "store_lock", take)  # nor is one already gone at the start
+    with pytest.raises(FileNotFoundError), quiescent_home(home):
+        pytest.fail("the home is gone")
+    assert not home.exists()
 
 
 def test_directory_replaced_with_a_link_does_not_expand_removal(layout, tmp_path):

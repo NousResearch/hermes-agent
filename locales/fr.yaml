@@ -166,7 +166,8 @@ gateway:
       {output}
       ```
   btw:
-    usage: "Usage : /btw <question>\nExemple : /btw dans quel fichier était cette erreur ?\n\nRépond à une question rapide sur cette conversation sans l'interrompre. Pour une tâche d'arrière-plan indépendante, utilisez /bg <prompt>."
+    usage: "Usage : /btw <question>\nExemple : /btw dans quel fichier était cette erreur ?\n\nRépond à une question rapide sur cette conversation sans l'interrompre. Pour une tâche d'arrière-plan indépendante, utilisez /bg <prompt>.\nLes questions de suivi voient vos /btw précédents ; /btw clear les oublie."
+    cleared: "Questions /btw précédentes oubliées."
     no_history: "Pas encore de conversation — envoyez plutôt votre question comme un message normal."
     no_provider: "❌ Impossible de répondre : aucun identifiant de fournisseur configuré."
     started: "💬 Question annexe : « {preview} »\nRéponse à partir d'un instantané de cette conversation — le travail en cours continue."
@@ -3492,6 +3493,7 @@ cli:
         Exemple : /btw dans quel fichier était cette erreur ?
         Répond à une question rapide sur cette conversation sans l'interrompre.
         (Pour une tâche d'arrière-plan indépendante, utilisez /bg <prompt>.)
+        Les questions de suivi voient vos /btw précédents ; /btw clear les oublie.
       no_credentials: "(>_<) Impossible de répondre à la question annexe : aucun identifiant valide."
       header: "💬 /btw : « {preview} »"
       title_suffix: "(btw)"

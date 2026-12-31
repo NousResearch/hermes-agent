@@ -143,7 +143,8 @@ gateway:
     still_running: "⏳ A háttérfeladat még fut"
     recent_output: "{header}\n\nLegutóbbi kimenet:\n```\n{output}\n```"
   btw:
-    usage: "Használat: /btw <kérdés>\nPélda: /btw melyik fájlban volt az a hiba?\n\nGyors mellékkérdésre válaszol erről a beszélgetésről anélkül, hogy megszakítaná. Független háttérfeladathoz használd a /bg <prompt> parancsot."
+    usage: "Használat: /btw <kérdés>\nPélda: /btw melyik fájlban volt az a hiba?\n\nGyors mellékkérdésre válaszol erről a beszélgetésről anélkül, hogy megszakítaná. Független háttérfeladathoz használd a /bg <prompt> parancsot.\nA követő kérdések látják a korábbi /btw kérdéseidet; a /btw clear elfelejti őket."
+    cleared: "A korábbi /btw kérdések elfelejtve."
     no_history: "Még nincs beszélgetés — küldd el a kérdésed normál üzenetként."
     no_provider: "❌ A mellékkérdés nem válaszolható meg: nincs szolgáltatói hitelesítő adat beállítva."
     started: "💬 Mellékkérdés: \"{preview}\"\nA beszélgetés pillanatképéből válaszolunk — a jelenlegi munka folytatódik."
@@ -3215,7 +3216,7 @@ cli:
       title_suffix: "(bejelentkezés)"
       no_result: "(Nincs eredmény)"
     btw:
-      usage: "Használat: /btw <kérdés>\nPélda: /btw melyik fájlban volt az a hiba?\nGyors kérdésre válaszol erről a beszélgetésről anélkül, hogy megszakítaná.\n(Független háttérfeladathoz használd a /bg <prompt> parancsot.)"
+      usage: "Használat: /btw <kérdés>\nPélda: /btw melyik fájlban volt az a hiba?\nGyors kérdésre válaszol erről a beszélgetésről anélkül, hogy megszakítaná.\n(Független háttérfeladathoz használd a /bg <prompt> parancsot.)\nA követő kérdések látják a korábbi /btw kérdéseidet; a /btw clear elfelejti őket."
       no_credentials: "(>_<) A mellékkérdés nem válaszolható meg: nincs érvényes hitelesítő adat."
       header: "💬 /btw: \"{preview}\""
       title_suffix: "(btw)"

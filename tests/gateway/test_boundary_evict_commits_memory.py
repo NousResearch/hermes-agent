@@ -106,9 +106,12 @@ async def test_reset_and_compress_mutations_use_the_boundary_evict(tmp_path, mon
     assert 'result' in created, created
     sid = created['result']['session_id']
     route = authority.sessions[sid].route
+    from agent.side_question import record_side_exchange, side_memory
+    record_side_exchange(side_memory(sid), 'which file?', 'parse.py')
     reset = await conn.dispatch({'id': 2, 'method': 'session.mutate', 'params': dict(
         session_id=sid, request_id='reset', expected_revision=0, expected_generation=0, operation='reset', payload={})})
     assert 'result' in reset, reset
+    assert side_memory(sid) == []  # /btw follow-ups were about the conversation the reset ended
     assert evicted['boundary'] == [route] and evicted['plain'] == []
     await conn.close()
     close_stores_under(authority.persistence.scope.profile_dir)

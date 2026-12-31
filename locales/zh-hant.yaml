@@ -140,7 +140,8 @@ gateway:
     still_running: "⏳ 背景任務仍在執行"
     recent_output: "{header}\n\n最近輸出：\n```\n{output}\n```"
   btw:
-    usage: "用法：/btw <問題>\n範例：/btw 那個錯誤在哪個檔案？\n\n在不打斷目前工作的情況下，回答關於此對話的快速問題。若要執行獨立的背景任務，請使用 /bg <提示>。"
+    usage: "用法：/btw <問題>\n範例：/btw 那個錯誤在哪個檔案？\n\n在不打斷目前工作的情況下，回答關於此對話的快速問題。若要執行獨立的背景任務，請使用 /bg <提示>。\n後續提問可以看到先前的 /btw 問答；/btw clear 會忘記它們。"
+    cleared: "已忘記先前的 /btw 問題。"
     no_history: "尚無對話 — 請將問題作為一般訊息傳送。"
     no_provider: "❌ 無法回答問題：未設定供應商憑證。"
     started: "💬 順帶一問：「{preview}」\n正根據此對話的快照回答 — 目前的工作繼續進行。"
@@ -3198,7 +3199,7 @@ cli:
       title_suffix: "（登入）"
       no_result: "（無結果）"
     btw:
-      usage: "用法：/btw <question>\n範例：/btw 那個錯誤是在哪個檔案裡？\n在不打斷對話的情況下，快速回答關於這段對話的問題。\n（若是獨立的背景任務，請使用 /bg <prompt>。）"
+      usage: "用法：/btw <question>\n範例：/btw 那個錯誤是在哪個檔案裡？\n在不打斷對話的情況下，快速回答關於這段對話的問題。\n（若是獨立的背景任務，請使用 /bg <prompt>。）\n後續提問可以看到先前的 /btw 問答；/btw clear 會忘記它們。"
       no_credentials: "(>_<) 無法回答附帶問題：沒有有效的憑證。"
       header: "💬 /btw：\"{preview}\""
       title_suffix: "(btw)"

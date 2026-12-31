@@ -140,7 +140,8 @@ gateway:
     still_running: "⏳ 后台任务仍在运行"
     recent_output: "{header}\n\n最近输出：\n```\n{output}\n```"
   btw:
-    usage: "用法：/btw <问题>\n示例：/btw 那个错误在哪个文件？\n\n在不打断当前工作的情况下，回答关于此对话的快速问题。要运行独立的后台任务，请使用 /bg <提示>。"
+    usage: "用法：/btw <问题>\n示例：/btw 那个错误在哪个文件？\n\n在不打断当前工作的情况下，回答关于此对话的快速问题。要运行独立的后台任务，请使用 /bg <提示>。\n后续提问可以看到之前的 /btw 问答；/btw clear 会忘记它们。"
+    cleared: "已忘记之前的 /btw 问题。"
     no_history: "还没有对话 — 请将问题作为普通消息发送。"
     no_provider: "❌ 无法回答问题：未配置提供商凭据。"
     started: "💬 顺便一问：「{preview}」\n正根据此对话的快照回答 — 当前工作继续进行。"
@@ -3198,7 +3199,7 @@ cli:
       title_suffix: "(登录)"
       no_result: "(无结果)"
     btw:
-      usage: "用法：/btw <question>\n示例：/btw 刚才那个错误在哪个文件里？\n在不打断当前对话的情况下，快速回答一个关于本次对话的问题。\n（如需运行独立的后台任务，请使用 /bg <prompt>。）"
+      usage: "用法：/btw <question>\n示例：/btw 刚才那个错误在哪个文件里？\n在不打断当前对话的情况下，快速回答一个关于本次对话的问题。\n（如需运行独立的后台任务，请使用 /bg <prompt>。）\n后续提问可以看到之前的 /btw 问答；/btw clear 会忘记它们。"
       no_credentials: "(>_<) 无法回答附带问题：没有有效的凭据。"
       header: "💬 /btw：\"{preview}\""
       title_suffix: "(btw)"

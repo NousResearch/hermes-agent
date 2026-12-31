@@ -140,7 +140,8 @@ gateway:
     still_running: "⏳ Agtergrondtaak loop nog"
     recent_output: "{header}\n\nOnlangse uitvoer:\n```\n{output}\n```"
   btw:
-    usage: "Gebruik: /btw <vraag>\nVoorbeeld: /btw in watter lêer was daardie fout?\n\nBeantwoord 'n vinnige newevraag oor hierdie gesprek sonder om dit te onderbreek. Vir 'n onafhanklike agtergrondtaak, gebruik /bg <prompt>."
+    usage: "Gebruik: /btw <vraag>\nVoorbeeld: /btw in watter lêer was daardie fout?\n\nBeantwoord 'n vinnige newevraag oor hierdie gesprek sonder om dit te onderbreek. Vir 'n onafhanklike agtergrondtaak, gebruik /bg <prompt>.\nOpvolgvrae sien jou vorige /btw-vrae; /btw clear vergeet hulle."
+    cleared: "Vorige /btw-vrae is vergeet."
     no_history: "Nog geen gesprek nie — stuur jou vraag eerder as 'n gewone boodskap."
     no_provider: "❌ Kan nie newevraag beantwoord nie: geen verskaffer-geloofsbriewe opgestel nie."
     started: "💬 Newevraag: \"{preview}\"\nBeantwoord vanaf 'n momentopname van hierdie gesprek — die huidige werk gaan voort."
@@ -3198,7 +3199,7 @@ cli:
       title_suffix: "(aanmelding)"
       no_result: "(Geen resultaat nie)"
     btw:
-      usage: "Gebruik: /btw <vraag>\nVoorbeeld: /btw in watter lêer was daardie fout?\nBeantwoord 'n vinnige vraag oor hierdie gesprek sonder om dit te onderbreek.\n(Vir 'n onafhanklike agtergrondtaak, gebruik /bg <prompt>.)"
+      usage: "Gebruik: /btw <vraag>\nVoorbeeld: /btw in watter lêer was daardie fout?\nBeantwoord 'n vinnige vraag oor hierdie gesprek sonder om dit te onderbreek.\n(Vir 'n onafhanklike agtergrondtaak, gebruik /bg <prompt>.)\nOpvolgvrae sien jou vorige /btw-vrae; /btw clear vergeet hulle."
       no_credentials: "(>_<) Kan nie newevraag beantwoord nie: geen geldige geloofsbriewe nie."
       header: "💬 /btw: \"{preview}\""
       title_suffix: "(btw)"

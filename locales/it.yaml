@@ -140,7 +140,8 @@ gateway:
     still_running: "⏳ Attività in background ancora in esecuzione"
     recent_output: "{header}\n\nOutput recente:\n```\n{output}\n```"
   btw:
-    usage: "Uso: /btw <domanda>\nEsempio: /btw in quale file era quell'errore?\n\nRisponde a una rapida domanda su questa conversazione senza interromperla. Per un'attività in background indipendente usa /bg <prompt>."
+    usage: "Uso: /btw <domanda>\nEsempio: /btw in quale file era quell'errore?\n\nRisponde a una rapida domanda su questa conversazione senza interromperla. Per un'attività in background indipendente usa /bg <prompt>.\nLe domande successive vedono i tuoi /btw precedenti; /btw clear le dimentica."
+    cleared: "Domande /btw precedenti dimenticate."
     no_history: "Nessuna conversazione ancora — invia la domanda come messaggio normale."
     no_provider: "❌ Impossibile rispondere: nessuna credenziale del provider configurata."
     started: "💬 Domanda a margine: \"{preview}\"\nRispondo da uno snapshot di questa conversazione — il lavoro attuale continua."
@@ -3198,7 +3199,7 @@ cli:
       title_suffix: "(accesso)"
       no_result: "(Nessun risultato)"
     btw:
-      usage: "Uso: /btw <question>\nEsempio: /btw in quale file era quell'errore?\nRisponde a una rapida domanda su questa conversazione senza interromperla.\n(Per un'attività in background indipendente, usa /bg <prompt>.)"
+      usage: "Uso: /btw <question>\nEsempio: /btw in quale file era quell'errore?\nRisponde a una rapida domanda su questa conversazione senza interromperla.\n(Per un'attività in background indipendente, usa /bg <prompt>.)\nLe domande successive vedono i tuoi /btw precedenti; /btw clear le dimentica."
       no_credentials: "(>_<) Impossibile rispondere alla domanda a margine: nessuna credenziale valida."
       header: "💬 /btw: \"{preview}\""
       title_suffix: "(btw)"

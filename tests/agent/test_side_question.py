@@ -1,10 +1,13 @@
 """Tests for agent/side_question.py — the /btw context-aware side question engine."""
 
+import threading
 from unittest.mock import patch
 
 from agent.side_question import (
+    _FORK_PROMPT,
     SIDE_QUESTION_TASK,
     answer_side_question,
+    clear_side_exchanges,
     render_history_for_side_question,
     trim_snapshot_for_fork,
 )
@@ -214,3 +217,103 @@ class TestForkPath:
                 assert not _Env.cleaned
             finally:
                 terminal_tool._active_environments.pop("sess-btw", None)
+
+
+class TestSideConversationMemory:
+    """A follow-up /btw sees the session's earlier side exchanges."""
+
+    SNAPSHOT = [
+        {"role": "user", "content": "fix foo.py"},
+        {"role": "assistant", "content": "fixed"},
+    ]
+
+    def _ask(self, question, session_id, answer):
+        """Ask through the real fork path; return the ``(user_message, history)`` the fork ran on."""
+        sent = []
+
+        class FakeFork:
+            def run_conversation(self, user_message, conversation_history):
+                sent.append((user_message, conversation_history))
+                return {"final_response": answer}
+
+        with patch("agent.background_review.build_cache_parity_fork", lambda *a, **kw: (FakeFork(), {}, False)), \
+             patch("agent.background_review.release_cache_parity_fork"), \
+             patch("agent.oneshot.run_oneshot", return_value="digest answer"):
+            answer_side_question(question, self.SNAPSHOT, parent_agent=object(),
+                                 main_runtime={"session_id": session_id})
+        return sent[0]
+
+    def test_every_follow_up_carries_the_rules_and_replays_what_was_asked_after_the_snapshot(self):
+        # q1's fork answers nothing, so the one-shot fallback does; ten more outlast the count cap.
+        questions = [f"q{n}?" for n in range(1, 12)]
+        try:
+            for n, question in enumerate(questions):
+                message, replay = self._ask(question, "btw-mem", f"a{n + 1}" if n else "")
+                assert message == f"{_FORK_PROMPT}\n\nSide question: {question}"
+                assert replay[:2] == self.SNAPSHOT  # the cached prefix stays verbatim
+                expected = [(f"q{i + 1}?", f"a{i + 1}" if i else "digest answer") for i in range(n)][-8:]
+                assert replay[2:] == [turn for q, a in expected for turn in (
+                    {"role": "user", "content": f"Side question: {q}"}, {"role": "assistant", "content": a})]
+            assert self._ask("q?", "btw-mem-other", "a")[1] == self.SNAPSHOT
+        finally:
+            clear_side_exchanges("btw-mem")
+            clear_side_exchanges("btw-mem-other")
+
+    def test_oneshot_fallback_sees_earlier_exchanges_until_clear(self):
+        sent = []
+
+        def fake_run_oneshot(**kwargs):
+            sent.append(kwargs["user_input"])
+            return "line 3"
+
+        runtime = {"session_id": "btw-mem-clear"}
+        self._ask("which file?", "btw-mem-clear", "foo.py")
+        with patch("agent.oneshot.run_oneshot", side_effect=fake_run_oneshot):
+            answer_side_question("which line?", self.SNAPSHOT, main_runtime=runtime)
+            answer_side_question("clear", self.SNAPSHOT, main_runtime=runtime)
+            answer_side_question("why?", [], main_runtime={"session_id": "btw-mem-clear"})
+        clear_side_exchanges("btw-mem-clear")
+        assert len(sent) == 2  # clear asks no model
+        assert "Q: which file?\nA: foo.py" in sent[0]
+        assert "foo.py" not in sent[1] and "line 3" not in sent[1]
+
+    def test_profiles_holding_the_same_session_id_keep_separate_memories(self, tmp_path):
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        def ask_in(profile, question):
+            token = set_hermes_home_override(tmp_path / profile)
+            try:
+                if question != "clear":
+                    return self._ask(question, "btw-shared", f"answer {profile}")[1][2:]
+                clear_side_exchanges("btw-shared")
+            finally:
+                reset_hermes_home_override(token)
+
+        try:
+            ask_in("a", "in a?")
+            assert ask_in("b", "in b?") == []
+            ask_in("b", "clear")
+            assert [m["content"] for m in ask_in("a", "again?")] == ["Side question: in a?", "answer a"]
+        finally:
+            ask_in("a", "clear")
+
+    def test_a_question_still_running_at_clear_is_not_remembered(self):
+        asked, release = threading.Event(), threading.Event()
+        runtime = {"session_id": "btw-late"}
+
+        def slow_run_oneshot(**_kwargs):
+            asked.set()
+            assert release.wait(30)
+            return "late answer"
+
+        with patch("agent.oneshot.run_oneshot", side_effect=slow_run_oneshot):
+            late = threading.Thread(target=answer_side_question, args=("q1?", []), kwargs={"main_runtime": runtime})
+            late.start()
+            assert asked.wait(30)
+            answer_side_question("clear", [], main_runtime=runtime)
+            release.set()
+            late.join(30)
+        try:
+            assert self._ask("q2?", "btw-late", "a2")[1] == self.SNAPSHOT
+        finally:
+            clear_side_exchanges("btw-late")

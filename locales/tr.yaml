@@ -140,7 +140,8 @@ gateway:
     still_running: "⏳ Arka plan görevi hâlâ çalışıyor"
     recent_output: "{header}\n\nSon çıktı:\n```\n{output}\n```"
   btw:
-    usage: "Kullanım: /btw <soru>\nÖrnek: /btw o hata hangi dosyadaydı?\n\nBu konuşma hakkında hızlı bir yan soruyu, konuşmayı kesmeden yanıtlar. Bağımsız bir arka plan görevi için /bg <prompt> kullan."
+    usage: "Kullanım: /btw <soru>\nÖrnek: /btw o hata hangi dosyadaydı?\n\nBu konuşma hakkında hızlı bir yan soruyu, konuşmayı kesmeden yanıtlar. Bağımsız bir arka plan görevi için /bg <prompt> kullan.\nDevam soruları önceki /btw sorularını görür; /btw clear onları unutur."
+    cleared: "Önceki /btw soruları unutuldu."
     no_history: "Henüz konuşma yok — sorunu normal bir mesaj olarak gönder."
     no_provider: "❌ Yan soru yanıtlanamıyor: sağlayıcı kimlik bilgileri yapılandırılmamış."
     started: "💬 Yan soru: \"{preview}\"\nBu konuşmanın anlık görüntüsünden yanıtlanıyor — mevcut çalışma devam ediyor."
@@ -3198,7 +3199,7 @@ cli:
       title_suffix: "(giriş)"
       no_result: "(Sonuç yok)"
     btw:
-      usage: "Kullanım: /btw <soru>\nÖrnek: /btw o hata hangi dosyadaydı?\nBu konuşma hakkındaki hızlı bir soruyu, konuşmayı kesmeden yanıtlar.\n(Bağımsız bir arka plan görevi için /bg <prompt> kullanın.)"
+      usage: "Kullanım: /btw <soru>\nÖrnek: /btw o hata hangi dosyadaydı?\nBu konuşma hakkındaki hızlı bir soruyu, konuşmayı kesmeden yanıtlar.\n(Bağımsız bir arka plan görevi için /bg <prompt> kullanın.)\nDevam soruları önceki /btw sorularını görür; /btw clear onları unutur."
       no_credentials: "(>_<) Yan soru yanıtlanamıyor: geçerli kimlik bilgisi yok."
       header: "💬 /btw: \"{preview}\""
       title_suffix: "(btw)"

@@ -140,7 +140,8 @@ gateway:
     still_running: "⏳ 백그라운드 작업이 아직 실행 중이에요"
     recent_output: "{header}\n\n최근 출력:\n```\n{output}\n```"
   btw:
-    usage: "사용법: /btw <질문>\n예시: /btw 그 오류가 어느 파일에 있었지?\n\n현재 작업을 중단하지 않고 이 대화에 대한 간단한 질문에 답합니다. 독립적인 백그라운드 작업은 /bg <prompt>를 사용하세요."
+    usage: "사용법: /btw <질문>\n예시: /btw 그 오류가 어느 파일에 있었지?\n\n현재 작업을 중단하지 않고 이 대화에 대한 간단한 질문에 답합니다. 독립적인 백그라운드 작업은 /bg <prompt>를 사용하세요.\n후속 질문은 이전 /btw 질문을 참고합니다. /btw clear로 잊게 할 수 있습니다."
+    cleared: "이전 /btw 질문을 잊었습니다."
     no_history: "아직 대화가 없습니다 — 질문을 일반 메시지로 보내주세요."
     no_provider: "❌ 질문에 답할 수 없습니다: 공급자 자격 증명이 설정되지 않았습니다."
     started: "💬 사이드 질문: \"{preview}\"\n이 대화의 스냅샷을 바탕으로 답변합니다 — 현재 작업은 계속됩니다."
@@ -3198,7 +3199,7 @@ cli:
       title_suffix: "(로그인)"
       no_result: "(결과 없음)"
     btw:
-      usage: "사용법: /btw <question>\n예시: /btw 그 오류가 어느 파일에 있었어?\n대화를 중단하지 않고 이 대화에 관한 간단한 질문에 답해요.\n(독립적인 백그라운드 작업은 /bg <prompt>을 사용하세요.)"
+      usage: "사용법: /btw <question>\n예시: /btw 그 오류가 어느 파일에 있었어?\n대화를 중단하지 않고 이 대화에 관한 간단한 질문에 답해요.\n(독립적인 백그라운드 작업은 /bg <prompt>을 사용하세요.)\n후속 질문은 이전 /btw 질문을 참고합니다. /btw clear로 잊게 할 수 있습니다."
       no_credentials: "(>_<) 사이드 질문에 답할 수 없어요: 유효한 자격 증명이 없어요."
       header: "💬 /btw: \"{preview}\""
       title_suffix: "(btw)"

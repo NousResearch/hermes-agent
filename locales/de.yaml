@@ -140,7 +140,8 @@ gateway:
     still_running: "⏳ Hintergrund-Aufgabe läuft noch"
     recent_output: "{header}\n\nLetzte Ausgabe:\n```\n{output}\n```"
   btw:
-    usage: "Verwendung: /btw <Frage>\nBeispiel: /btw in welcher Datei war dieser Fehler?\n\nBeantwortet eine kurze Nebenfrage zu dieser Konversation, ohne sie zu unterbrechen. Für eine unabhängige Hintergrundaufgabe /bg <prompt> verwenden."
+    usage: "Verwendung: /btw <Frage>\nBeispiel: /btw in welcher Datei war dieser Fehler?\n\nBeantwortet eine kurze Nebenfrage zu dieser Konversation, ohne sie zu unterbrechen. Für eine unabhängige Hintergrundaufgabe /bg <prompt> verwenden.\nFolgefragen sehen deine früheren /btw-Fragen; /btw clear vergisst sie."
+    cleared: "Frühere /btw-Fragen vergessen."
     no_history: "Noch keine Konversation — senden Sie Ihre Frage stattdessen als normale Nachricht."
     no_provider: "❌ Nebenfrage kann nicht beantwortet werden: keine Anbieter-Zugangsdaten konfiguriert."
     started: "💬 Nebenfrage: \"{preview}\"\nAntwort aus einem Schnappschuss dieser Konversation — die aktuelle Arbeit läuft weiter."
@@ -3198,7 +3199,7 @@ cli:
       title_suffix: "(Anmeldung)"
       no_result: "(Kein Ergebnis)"
     btw:
-      usage: "Verwendung: /btw <question>\nBeispiel: /btw in welcher Datei war dieser Fehler?\nBeantwortet eine kurze Frage zu dieser Konversation, ohne sie zu unterbrechen.\n(Für eine unabhängige Hintergrund-Aufgabe verwenden Sie /bg <prompt>.)"
+      usage: "Verwendung: /btw <question>\nBeispiel: /btw in welcher Datei war dieser Fehler?\nBeantwortet eine kurze Frage zu dieser Konversation, ohne sie zu unterbrechen.\n(Für eine unabhängige Hintergrund-Aufgabe verwenden Sie /bg <prompt>.)\nFolgefragen sehen deine früheren /btw-Fragen; /btw clear vergisst sie."
       no_credentials: "(>_<) Nebenfrage kann nicht beantwortet werden: keine gültigen Zugangsdaten."
       header: "💬 /btw: \"{preview}\""
       title_suffix: "(btw)"

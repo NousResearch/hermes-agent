@@ -259,11 +259,12 @@ async def btw(connection, ref, params):
     handle = _SideQuestionStop()
 
     def body():
-        from agent.side_question import answer_side_question
+        from agent.side_question import answer_side_question, side_memory
         from gateway.session_persistence import authority_persistence
-        history = snapshot or [m.as_openai_message() for m in
-                               authority_persistence(authority).messages.read_conversation(target)]
         with _side_scope(authority, policy, task_id):
+            memory = side_memory(ref.session_id)  # before the slow setup, so a later clear reaches it
+            history = snapshot or [m.as_openai_message() for m in
+                                   authority_persistence(authority).messages.read_conversation(target)]
             model, runtime = _resolve_runtime(authority, policy)
             main_runtime = {'model': model, 'session_id': ref.session_id,
                             **{key: runtime.get(key) for key in ('provider', 'base_url', 'api_key', 'api_mode')}}
@@ -273,7 +274,7 @@ async def btw(connection, ref, params):
             try:
                 return answer_side_question(question, history, parent_agent=agent or cold, main_runtime=main_runtime,
                                             on_fork=handle.set_fork, should_stop=handle.stopped.is_set,
-                                            attachments=files) or ''
+                                            attachments=files, memory=memory) or ''
             finally:
                 if cold is not None:
                     cold.close()

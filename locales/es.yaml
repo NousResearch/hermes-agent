@@ -140,7 +140,8 @@ gateway:
     still_running: "⏳ La tarea en segundo plano sigue en ejecución"
     recent_output: "{header}\n\nSalida reciente:\n```\n{output}\n```"
   btw:
-    usage: "Uso: /btw <pregunta>\nEjemplo: /btw ¿en qué archivo estaba ese error?\n\nResponde una pregunta rápida sobre esta conversación sin interrumpirla. Para una tarea independiente en segundo plano, usa /bg <prompt>."
+    usage: "Uso: /btw <pregunta>\nEjemplo: /btw ¿en qué archivo estaba ese error?\n\nResponde una pregunta rápida sobre esta conversación sin interrumpirla. Para una tarea independiente en segundo plano, usa /bg <prompt>.\nLas preguntas de seguimiento ven tus /btw anteriores; /btw clear las olvida."
+    cleared: "Preguntas /btw anteriores olvidadas."
     no_history: "Aún no hay conversación — envía tu pregunta como un mensaje normal."
     no_provider: "❌ No se puede responder la pregunta: no hay credenciales de proveedor configuradas."
     started: "💬 Pregunta aparte: \"{preview}\"\nRespondiendo desde una instantánea de esta conversación — el trabajo actual continúa."
@@ -3198,7 +3199,7 @@ cli:
       title_suffix: "(inicio de sesión)"
       no_result: "(Sin resultado)"
     btw:
-      usage: "Uso: /btw <pregunta>\nEjemplo: /btw ¿en qué archivo estaba ese error?\nResponde una pregunta rápida sobre esta conversación sin interrumpirla.\n(Para una tarea independiente en segundo plano, usa /bg <prompt>.)"
+      usage: "Uso: /btw <pregunta>\nEjemplo: /btw ¿en qué archivo estaba ese error?\nResponde una pregunta rápida sobre esta conversación sin interrumpirla.\n(Para una tarea independiente en segundo plano, usa /bg <prompt>.)\nLas preguntas de seguimiento ven tus /btw anteriores; /btw clear las olvida."
       no_credentials: "(>_<) No se puede responder la pregunta rápida: no hay credenciales válidas."
       header: "💬 /btw: \"{preview}\""
       title_suffix: "(btw)"

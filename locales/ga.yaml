@@ -140,7 +140,8 @@ gateway:
     still_running: "⏳ Tasc cúlra fós ag rith"
     recent_output: "{header}\n\nAschur le déanaí:\n```\n{output}\n```"
   btw:
-    usage: "Úsáid: /btw <ceist>\nSampla: /btw cén comhad ina raibh an earráid sin?\n\nFreagraíonn ceist thaobhach ghasta faoin gcomhrá seo gan cur isteach air. Le haghaidh tasc cúlra neamhspleách, úsáid /bg <leid>."
+    usage: "Úsáid: /btw <ceist>\nSampla: /btw cén comhad ina raibh an earráid sin?\n\nFreagraíonn ceist thaobhach ghasta faoin gcomhrá seo gan cur isteach air. Le haghaidh tasc cúlra neamhspleách, úsáid /bg <leid>.\nFeiceann ceisteanna leantacha do cheisteanna /btw roimhe seo; déanann /btw clear dearmad orthu."
+    cleared: "Dearmadadh na ceisteanna /btw roimhe seo."
     no_history: "Níl aon chomhrá ann fós — seol do cheist mar ghnáth-theachtaireacht ina ionad."
     no_provider: "❌ Ní féidir an cheist a fhreagairt: níl dintiúir sholáthraí cumraithe."
     started: "💬 Ceist thaobhach: \"{preview}\"\nÁ freagairt ó léargas ar an gcomhrá seo — leanann an obair reatha ar aghaidh."
@@ -3198,7 +3199,7 @@ cli:
       title_suffix: "(síniú isteach)"
       no_result: "(Gan toradh)"
     btw:
-      usage: "Úsáid: /btw <question>\nSampla: /btw cén comhad ina raibh an earráid sin?\nFreagraíonn sé ceist ghasta faoin gcomhrá seo gan cur isteach air.\n(Le haghaidh tasc cúlra neamhspleách, úsáid /bg <prompt>.)"
+      usage: "Úsáid: /btw <question>\nSampla: /btw cén comhad ina raibh an earráid sin?\nFreagraíonn sé ceist ghasta faoin gcomhrá seo gan cur isteach air.\n(Le haghaidh tasc cúlra neamhspleách, úsáid /bg <prompt>.)\nFeiceann ceisteanna leantacha do cheisteanna /btw roimhe seo; déanann /btw clear dearmad orthu."
       no_credentials: "(>_<) Ní féidir an cheist thaobhach a fhreagairt: níl dintiúir bhailí ann."
       header: "💬 /btw: \"{preview}\""
       title_suffix: "(btw)"

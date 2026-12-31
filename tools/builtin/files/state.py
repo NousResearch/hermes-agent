@@ -372,21 +372,26 @@ class FileLedger:
                     out[writer_tid].append(p)
         return dict(out)
 
-    def forget_task(self, task_id: str, *, scope: str | None = None) -> None:
+    def forget_task(self, task_id: str, *, scope: str | None = None, keep_complete_views: bool = False) -> None:
         """Release read views and writer claims owned by *task_id*.
+
+        *keep_complete_views* keeps the files it saw in full, for a task id the next turn reuses. Each
+        view still counts only while the file has that exact version, so a change in between is refused.
 
         When called outside a hosted scope (``scope is None`` and no sandbox is bound),
         clears every scope's entries for *task_id* so cleanup never leaks hosted keys.
         """
         bound = _current_scope_key() if scope is None else scope
         with self._state_lock:
-            if scope is not None or bound:
-                self._views.pop((bound, task_id), None)
+            everywhere = scope is None and not bound
+            for key in [k for k in self._views if k[1] == task_id and (everywhere or k[0] == bound)]:
+                kept = {path: view for path, view in self._views.pop(key).items() if view.complete}
+                if keep_complete_views and kept:
+                    self._views[key] = kept
+            if not everywhere:
                 for key in [k for k, (wt, _s, _t) in self._writers.items() if k[0] == bound and wt == task_id]:
                     del self._writers[key]
             else:
-                for key in [k for k in self._views if k[1] == task_id]:
-                    del self._views[key]
                 for key in [k for k, (wt, _s, _t) in self._writers.items() if wt == task_id]:
                     del self._writers[key]
 

@@ -4,6 +4,8 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmHost } from '@/components/confirm-host'
+import { I18nProvider } from '@/i18n/context'
+import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { $changeEventsAvailable, $pairingChangeTick, $platformsChangeTick } from '@/store/live-sync'
 import { $profiles } from '@/store/profile'
 import { $settingsScopeOverride } from '@/store/settings-scope'
@@ -116,6 +118,7 @@ afterEach(() => {
   cleanup()
   $profiles.set([])
   $settingsScopeOverride.set(null)
+  setRuntimeI18nLocale('en')
   $shellChoice.set(null)
   vi.clearAllMocks()
 })
@@ -139,6 +142,78 @@ async function renderMessaging() {
 
   return result!
 }
+
+describe('MessagingView platform translations', () => {
+  it('keeps the original copy of unknown integrations', async () => {
+    getMessagingPlatforms.mockResolvedValue({
+      platforms: [platform({ id: 'custom-channel', name: 'Custom Channel', description: 'Custom server description' })]
+    })
+    render(
+      <I18nProvider configClient={null} initialLocale="ru">
+        <MemoryRouter>
+          <MessagingView />
+        </MemoryRouter>
+      </I18nProvider>
+    )
+    expect((await screen.findAllByText('Custom server description')).length).toBeGreaterThan(0)
+  })
+
+  it.each([
+    [
+      'ru',
+      'Личные сообщения, группы и темы Telegram.',
+      'Напишите @BotFather',
+      'Секрет вебхука',
+      'Обязателен при использовании TELEGRAM_WEBHOOK_URL'
+    ],
+    [
+      'de',
+      'Direktnachrichten, Gruppen und Themen in Telegram.',
+      'Schreibe @BotFather',
+      'Webhook-Geheimnis',
+      'Bei Verwendung von TELEGRAM_WEBHOOK_URL'
+    ]
+  ])(
+    'renders the %s Telegram card with server-supplied webhook metadata',
+    async (locale, description, intro, label, help) => {
+      getMessagingPlatforms.mockResolvedValue({
+        platforms: [
+          platform({
+            id: 'telegram',
+            name: 'Telegram',
+            description: 'Run Hermes from Telegram DMs, groups, and topics.',
+            env_vars: [
+              {
+                key: 'TELEGRAM_WEBHOOK_SECRET',
+                prompt: 'Webhook secret',
+                description: 'Secret token Telegram sends',
+                required: true,
+                advanced: false,
+                is_password: true,
+                is_set: false,
+                redacted_value: '',
+                url: null
+              }
+            ]
+          })
+        ]
+      })
+      render(
+        <I18nProvider configClient={null} initialLocale={locale}>
+          <MemoryRouter>
+            <MessagingView />
+          </MemoryRouter>
+        </I18nProvider>
+      )
+      expect(await screen.findByText(description)).toBeTruthy()
+      expect(screen.getByText(new RegExp(intro))).toBeTruthy()
+      expect(screen.getByText(label)).toBeTruthy()
+      expect(screen.getByText(new RegExp(help))).toBeTruthy()
+      expect(screen.queryByText(/Webhook secret|Run Hermes from|In Telegram, talk/)).toBeNull()
+    }
+  )
+
+})
 
 describe('MessagingView profile scope', () => {
   it('honors agentProfile on the classic /messaging route for reads, selector, saves, and restarts', async () => {

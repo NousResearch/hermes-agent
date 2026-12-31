@@ -1106,7 +1106,7 @@ export function TreeGroup({
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
       data-tree-group={node.id}
-      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, minimized: Boolean(node.minimized), portal })}
+      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, minimized: Boolean(node.minimized), portal, shown })}
       // The zone menu opens from the strip, the rail, the edit veil and the
       // body. Only the strip can name a chip, so resolve the target HERE for
       // every one of them — otherwise a right-click off the strip reused the

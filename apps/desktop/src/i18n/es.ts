@@ -418,6 +418,7 @@ export const esOverrides = {
     send: 'Enviar',
     set: 'Definir',
     skip: 'Omitir',
+    suggestions: 'Sugerencias',
     update: 'Actualizar',
     tryHint: term => `Prueba “${term}”`,
     on: 'Activado',
@@ -4583,6 +4584,8 @@ export const esOverrides = {
       continuationBusy:
         'Objetivo reanudado: la sesión está ocupada; detén primero la respuesta actual (botón Stop o Esc) para continuar',
       controlUnavailable: (msg: string) => `Controles de sesión no disponibles: ${msg}`,
+      mustUsePlatform: (platform: string) => `Este es un chat de ${platform}. Hazlo en ${platform}.`,
+      cannotControl: 'Este chat no se puede controlar desde aquí.',
       dismissError: 'Descartar error',
       add: 'Añadir'
     },
@@ -5301,6 +5304,8 @@ export const esOverrides = {
       'Este gateway no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayTooOldBody: 'El Hermes de este gateway es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
     terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus gateways guardados, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.',
+    terminalPasteRefused:
+      'El navegador bloqueó el pegado. Pulsa Mayús+Insert o permite pegar en los ajustes del navegador e inténtalo de nuevo.',
     terminalDisconnectedBody:
       'Terminal desconectada. Pulsa Intro para iniciar una nueva shell; el historial se conserva.',
     terminalExitedBody: (code: null | number, signal: null | string) =>

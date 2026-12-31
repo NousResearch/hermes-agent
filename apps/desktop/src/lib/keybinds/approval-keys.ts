@@ -9,6 +9,8 @@ let heldStack: HTMLElement | null = null
 // The held key was pressed before the card now in front could be answered: it answers nothing more.
 let heldSpent = false
 
+export const approvalKeyHeld = (): boolean => heldStack !== null
+
 export function releaseApprovalKey(): void {
   heldStack = null
   heldSpent = false

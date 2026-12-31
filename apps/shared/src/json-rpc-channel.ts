@@ -113,6 +113,9 @@ export const JSON_RPC_INTERNAL_ERROR = -32603
 /** A window-owned request's session is not shown by any window of this client (tui_gateway/server_requests.py::NOT_SHOWN_CODE). */
 export const JSON_RPC_SESSION_NOT_SHOWN = 4404
 
+/** The window took a plugin request and gave it up: unanswered, and no other window may run it (gateway/session_plugin_rpc.py::ABANDONED_CODE). */
+export const JSON_RPC_REQUEST_ABANDONED = 4409
+
 /** Map a raw `error` member of a response frame to the typed error every surface inspects. */
 export function jsonRpcErrorFromFrame(raw: unknown, fallbackMessage = 'Hermes RPC failed'): JsonRpcGatewayError {
   const err = (raw && typeof raw === 'object' ? raw : {}) as JsonRpcErrorPayload

@@ -415,6 +415,7 @@ export const deOverrides = {
     send: 'Senden',
     set: 'Setzen',
     skip: 'Überspringen',
+    suggestions: 'Vorschläge',
     update: 'Aktualisieren',
     tryHint: term => `Versuchen Sie „${term}“`,
     on: 'An',
@@ -4592,6 +4593,8 @@ export const deOverrides = {
       continuationBusy:
         'Ziel fortgesetzt — Session ist beschäftigt; stoppe zuerst die aktuelle Antwort (Stopp-Button oder Esc), um fortzufahren',
       controlUnavailable: msg => `Session-Steuerung nicht verfügbar: ${msg}`,
+      mustUsePlatform: platform => `Das ist ein ${platform}-Chat. Verwenden Sie dafür ${platform}.`,
+      cannotControl: 'Dieser Chat lässt sich von hier aus nicht steuern.',
       dismissError: 'Fehler verwerfen',
       add: 'Hinzufügen'
     },
@@ -5317,6 +5320,8 @@ export const deOverrides = {
       'Dieser Gateway bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.',
     terminalGatewayTooOldBody: 'Das Hermes auf diesem Gateway ist zu alt für Remote-Terminals. Aktualisiere Hermes dort und öffne dann ein neues Terminal.',
     terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
+    terminalPasteRefused:
+      'Dein Browser hat das Einfügen blockiert. Drücke Umschalt+Einfg oder erlaube das Einfügen in den Browsereinstellungen und versuche es erneut.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',
     terminalExitedBody: (code: null | number, signal: null | string) =>

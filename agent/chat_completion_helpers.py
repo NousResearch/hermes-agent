@@ -2484,7 +2484,7 @@ class _BedrockStream:
             wants_reasoning = agent.reasoning_callback or agent.stream_delta_callback or plugin_reasoning_observer
             try:
                 streamed_response = stream_converse_with_callbacks({"stream": stream},
-                    on_text_delta=self._after_first(agent._fire_stream_delta) if agent._has_stream_consumers() else None,
+                    on_text_delta=self._after_first(agent._fire_stream_delta) if agent.stream_delta_callback or agent._has_stream_consumers() else None,
                     on_tool_start=self._after_first(agent._fire_tool_gen_started),
                     on_reasoning_delta=self._after_first(agent._fire_reasoning_delta) if wants_reasoning else None,
                     on_interrupt_check=lambda: agent._interrupt_requested, on_event=_stamp_event)
@@ -2714,10 +2714,10 @@ class _StreamingCall(StreamingWaitMonitor):
         self.agent._fire_tool_gen_started(name)
 
     def _route_suppressed_text(self, text: str) -> None:
-        """Tool-call turns suppress preambles, but the CLI delta callback extracts
-        reasoning tags (and drops non-reasoning text once its stream box closes)."""
+        """Tool-call turns suppress preambles, but the CLI delta callback extracts reasoning tags (and drops other
+        text once its box closes). An onlooker has no such filter: it gets the cleaned interim message."""
         from agent.reply_delivery import reply_held
-        if self.agent.stream_delta_callback and not reply_held(self.agent):
+        if self.agent.stream_delta_callback and getattr(self.agent.stream_delta_callback, "onlooker", False) is not True and not reply_held(self.agent):
             self._quiet(lambda: (self.agent.stream_delta_callback(text), self.agent._record_streamed_assistant_text(text)))
 
     def _new_diag(self) -> dict:

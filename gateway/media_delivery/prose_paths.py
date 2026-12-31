@@ -35,7 +35,7 @@ def bare_path_withheld(verdict: Optional[bool], named: str, resolved: Path, home
     if verdict is not None:
         return not verdict
     roots = _spellings(homes)
-    outputs = _spellings(Path(folder).expanduser() for folder in output_dirs)
+    outputs = _spellings(map(Path, output_dirs), expand=True)
     if _in_further_output(resolved, roots, outputs):
         return False
     written = Path(os.path.abspath(named))
@@ -43,14 +43,17 @@ def bare_path_withheld(verdict: Optional[bool], named: str, resolved: Path, home
         _hermes_own_file(written, roots) and not _in_further_output(written, roots, outputs))
 
 
-def _spellings(folders: Iterable[Path]) -> set[Path]:
-    """Each folder as written and with its links followed."""
+def _spellings(folders: Iterable[Path], *, expand: bool = False) -> set[Path]:
+    """Each folder as written and with its links followed. One that cannot be resolved must not stop the others:
+    a card's workspace is free text and may name an unknown ``~user``."""
     found = set()
     for folder in folders:
-        found.add(Path(os.path.abspath(folder)))
         try:
+            if expand:
+                folder = folder.expanduser()
+            found.add(Path(os.path.abspath(folder)))
             found.add(folder.resolve())
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             continue
     return found
 

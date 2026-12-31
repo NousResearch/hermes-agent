@@ -139,6 +139,14 @@ async def test_finished_card_attaches_reports_from_its_own_workspace(root, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("workspace", ["~no-such-user-here/x", "bad\0path"])
+async def test_unusable_card_workspace_keeps_the_other_attachments(root, monkeypatch, workspace):
+    report, outside = _file(root / "cache/scratch/r.pdf"), _file(root.parent / "ordinary.pdf")
+    state = _file(root / "plans/a.md")
+    assert await _notify(monkeypatch, f"Done: {report} {outside} {state}", workspace) == [report, outside]
+
+
+@pytest.mark.asyncio
 @pytest.mark.platforms("posix")
 async def test_card_workspace_reached_through_links(root, monkeypatch):
     report = _file(root / "projects/team/report.pdf")

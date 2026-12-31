@@ -98,20 +98,37 @@ def test_a_turn_that_starts_on_a_fallback_still_has_the_others(agent):
     assert not agent._try_activate_fallback(FailoverReason.billing), "each entry once per turn"
 
 
-@pytest.mark.parametrize("cycles", [0, 1])
-def test_a_held_fallback_answers_before_the_turn_fails(agent, clock, cycles):
+def test_a_rebuilt_agent_of_the_chat_still_knows_the_failed_fallback(agent, clock):
+    """Messaging chats rebuild the agent after a fallback answered; a new chat starts clean."""
+    a, b = A["base_url"], B["base_url"]
+    assert _turn(agent, down={a}) == [a, b]
+    chat = agent.session_id
+    for session_id, chain, expected in ((chat, [A, B], [b]), ("another-chat", [A, B], [a]), (chat, [{**A, "reasoning_echo": False}, B], [a])):
+        rebuilt = AIAgent(
+            api_key="k", provider="custom", base_url="http://127.0.0.1:9101/v1", model="primary", session_id=session_id,
+            quiet_mode=True, skip_context_files=True, skip_memory=True, fallback_model=chain)
+        rebuilt.client = MagicMock()
+        assert _turn(rebuilt) == expected
+
+
+@pytest.mark.parametrize("cycles, failure", [(0, "503"), (1, "503"), (0, "503, do not retry"), (0, "content filter")])
+def test_a_held_fallback_answers_before_the_turn_fails(agent, clock, cycles, failure):
     """b is down for the whole turn; a recovered while on hold. b's retries and recovery waits run first."""
     a, b = A["base_url"], B["base_url"]
     down, tried = {a}, []
 
     def call(*_a, **_kw):
         tried.append(agent.base_url)
-        if agent.base_url in down or agent.model == "primary":
+        filtered = failure == "content filter" and b in down and agent.base_url == b
+        if not filtered and (agent.base_url in down or agent.model == "primary"):
             code = 401 if agent.model == "primary" else 429 if agent.base_url == a else 503
-            raise APIStatusError(f"HTTP {code}", body=None, response=httpx.Response(code, request=httpx.Request("POST", agent.base_url)))
+            headers = {"x-should-retry": "false"} if "do not retry" in failure else {}
+            raise APIStatusError(f"HTTP {code}", body=None, response=httpx.Response(
+                code, headers=headers, request=httpx.Request("POST", agent.base_url)))
         message = SimpleNamespace(content="ok", tool_calls=None, reasoning=None, reasoning_content=None)
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=message, finish_reason="stop")], model=agent.model, usage=None, id="x")
+            choices=[SimpleNamespace(message=message, finish_reason="length" if filtered else "stop")], model=agent.model,
+            usage=None, id="x", _content_filter_terminated=filtered)
 
     agent._auto_recovery_cycles = cycles
     with (

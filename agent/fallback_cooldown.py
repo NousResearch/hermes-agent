@@ -2,6 +2,7 @@
 fallback walk (chat_completion_helpers) and restore_primary_runtime (agent_runtime_helpers)."""
 import logging
 import math
+import threading
 import time
 from collections.abc import Iterator
 
@@ -32,6 +33,10 @@ _FALLBACK_HOLD_S = {
                      FailoverReason.region_blocked, FailoverReason.ssl_cert_verification), _FALLBACK_HOLD_MAX_S),
     FailoverReason.model_entitlement: math.inf,
 }
+# Per chat, not per agent: messaging and the API server build a new agent for the next message (oldest chat dropped first).
+_CHAT_HOLDS: dict[str, dict[tuple[str, ...], tuple[float, dict]]] = {}
+_CHAT_HOLDS_MAX = 512
+_CHAT_HOLDS_LOCK = threading.Lock()
 # A billing refusal in these words is about the plan, not the balance: no window reopens it.
 _PLAN_REFUSAL_PATTERNS = (
     *_FREE_TIER_REFUSAL_PATTERNS, "plan does not include", "requires a subscription", "upgrade for access", "account is deactivated")
@@ -41,6 +46,19 @@ def _hold_key(entry: dict) -> tuple[str, ...]:
     """The whole route: two endpoints, or two keys, of one provider and model fail separately."""
     from agent.chat_completion_helpers import _fallback_entry_key
     return (*_fallback_entry_key(entry), str(entry.get("key_env") or entry.get("api_key_env") or entry.get("api_key") or ""))
+
+
+def _chat_holds(agent, create: bool = False) -> dict[tuple[str, ...], tuple[float, dict]] | None:
+    """The chat's holds: route -> (deadline, the entry as it was). An edited entry is no longer held."""
+    session_id = getattr(agent, "session_id", None)
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    with _CHAT_HOLDS_LOCK:
+        if create and session_id not in _CHAT_HOLDS:
+            while len(_CHAT_HOLDS) >= _CHAT_HOLDS_MAX:
+                del _CHAT_HOLDS[next(iter(_CHAT_HOLDS))]
+            _CHAT_HOLDS[session_id] = {}
+        return _CHAT_HOLDS.get(session_id)
 
 
 def _active_fallback_entry(agent) -> dict | None:
@@ -62,23 +80,28 @@ def hold_failed_fallback(agent, reason: FailoverReason | None, reset_at=None) ->
         stashed_reason, words = getattr(agent, "_fallback_trigger", None) or (None, "")
         if stashed_reason is reason and any(p in words.lower() for p in _PLAN_REFUSAL_PATTERNS):
             seconds = math.inf
-    if getattr(agent, "_fallback_holds", None) is None:
-        agent._fallback_holds = {}
-    agent._fallback_holds[_hold_key(entry)] = hermes_time.deadline_clock() + seconds
+    if (holds := _chat_holds(agent, create=True)) is not None:
+        holds[_hold_key(entry)] = (hermes_time.deadline_clock() + seconds, dict(entry))
     logger.info("Fallback %s/%s failed (%s): tried after the others %s", entry.get("provider"), entry.get("model"), reason.value,
-                "until the fallback config changes" if seconds == math.inf else f"for {seconds:.0f} s")
+                "until its config entry changes" if seconds == math.inf else f"for {seconds:.0f} s")
 
 
 def release_answering_fallback(agent) -> None:
     """The active fallback answered: it takes its configured place again."""
-    holds = getattr(agent, "_fallback_holds", None)
+    holds = _chat_holds(agent)
     if holds and (entry := _active_fallback_entry(agent)) is not None:
         holds.pop(_hold_key(entry), None)
 
 
+def forget_fallback_holds(agent) -> None:
+    """The user edited the chain: every entry gets its try again."""
+    if holds := _chat_holds(agent):
+        holds.clear()
+
+
 def _is_on_hold(agent, entry: dict) -> bool:
-    holds = getattr(agent, "_fallback_holds", None)
-    return isinstance(holds, dict) and holds.get(_hold_key(entry), 0.0) > hermes_time.deadline_clock()
+    until, held = (_chat_holds(agent) or {}).get(_hold_key(entry), (0.0, None))
+    return until > hermes_time.deadline_clock() and held == entry
 
 
 def has_passed_over_fallback(agent) -> bool:

@@ -305,10 +305,11 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
     """Content-filter stream stall → fallback. ``_content_filter_terminated`` is
     content-deterministic, so escalate before retrying the primary; without a fallback
     fall through to normal continuation (best-effort, may loop)."""
+    from agent.fallback_cooldown import has_passed_over_fallback
     agent = st.agent
     if not (
         getattr(st.response, "_content_filter_terminated", False)
-        and agent._fallback_index < len(agent._fallback_chain)
+        and (agent._fallback_index < len(agent._fallback_chain) or has_passed_over_fallback(agent))
     ):
         return None
     agent._vprint(

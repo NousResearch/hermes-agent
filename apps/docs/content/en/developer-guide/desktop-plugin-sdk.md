@@ -1378,7 +1378,7 @@ silently: `send()` returns a Promise that resolves `{ ok: true }` once the
 chat has taken the prompt, or `{ ok: false, error }` where `error` is
 `too_long` (with `maxLength`), `throttled` (with `retryAfterMs`), `invalid`,
 `no_user_activity`, or `undelivered` (the chat did not take it: it is still loading, read-only, or a
-scheduled job that will not run it). Check it
+scheduled job that is still running). Check it
 before showing a widget as saved. A prompt is taken only within a few seconds
 of a click or key press by the person using the app, and resolves
 `no_user_activity` otherwise. Send from the handler of the click itself: a

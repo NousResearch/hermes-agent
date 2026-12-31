@@ -486,6 +486,8 @@ function InlineHtmlFrame({
     // Human-speed gate on widget intents. A closure local, not state: it's
     // a rate limiter read inside the handler, never rendered.
     let lastIntentAt = 0
+    // Prompts still on their way: pressing again meanwhile waits for the same answer, never sends it twice.
+    const sending = new Map<string, Promise<boolean>>()
 
     const onMessage = (event: MessageEvent) => {
       // Sandboxed origins all serialize as "null", so identify the sender by its window.
@@ -530,15 +532,19 @@ function InlineHtmlFrame({
           // but the row is typed hidden — no bubble, no UI space. The widget
           // updating IS the visible response. `false` means the chat did not
           // take it; the widget is told instead of assuming.
-          const sent =
-            requestComposerSubmit(decision.prompt, { displayKind: 'hidden', target: composerTarget }) &&
-            composerSubmitOutcome()
+          const { prompt } = decision
+          let sent = sending.get(prompt)
 
-          const stillSending = new Promise<boolean>(resolve => setTimeout(resolve, INTENT_DELIVERY_WAIT_MS, true))
+          if (!sent) {
+            const outcome =
+              requestComposerSubmit(prompt, { displayKind: 'hidden', target: composerTarget }) && composerSubmitOutcome()
 
-          void Promise.race([sent, stillSending]).then(ok =>
-            reply(ok ? { ok: true } : { error: 'undelivered', ok: false })
-          )
+            const stillSending = new Promise<boolean>(resolve => setTimeout(resolve, INTENT_DELIVERY_WAIT_MS, true))
+            sent = Promise.race([outcome, stillSending]).finally(() => sending.delete(prompt))
+            sending.set(prompt, sent)
+          }
+
+          void sent.then(ok => reply(ok ? { ok: true } : { error: 'undelivered', ok: false }))
         }
 
         return

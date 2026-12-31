@@ -1,8 +1,7 @@
 import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 
-import { cronRunWriteGateApplies, isCronRunSession } from '@/app/cron/open-cron-run'
-import { jobChatRan, refusalCard } from '@/app/cron/refused-reply'
+import { isUnfinishedCronRun } from '@/app/cron/open-cron-run'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
@@ -422,12 +421,9 @@ export function useComposerSubmit({
             // under its own submission id (a rejection can follow an uncertain delivery, and the
             // owner dedupes by id) and in the scope the send landed in.
             if (displayKind) {
-              const jobChat = sessionId && cronRunWriteGateApplies(queueKey) ? sessionId : null
-              const refusedBefore = refusalCard(jobChat)
-
-              detail.accepted = new Promise<boolean>(resolve =>
+              detail.accepted = new Promise(resolve =>
                 current.dispatchSubmit(text, [], displayKind, undefined, () => {}, resolve)
-              ).then(sent => sent && (!jobChat || jobChatRan(jobChat, refusedBefore)))
+              )
             } else {
               current.dispatchSubmit(text, [], undefined, undefined, (scope, id) => enqueue(scope ?? queueKey, id))
             }
@@ -440,7 +436,7 @@ export function useComposerSubmit({
           if (displayKind) {
             const queueHidden = () => {
               // A scheduled run still working refuses whatever waited behind it: say so now.
-              if (isCronRunSession(queueKey)) {
+              if (isUnfinishedCronRun(queueKey)) {
                 return false
               }
 

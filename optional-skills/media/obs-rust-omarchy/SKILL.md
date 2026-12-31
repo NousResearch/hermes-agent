@@ -35,15 +35,20 @@ capped systemd slice, Omarchy bar widget (`MCPVOT/omarchy-obs-rust`), Hermes plu
   `config.example.toml`). Never commit personal paths, usernames, or private presets to git.
 - **Runtime state:** `${XDG_STATE_HOME:-~/.local/state}/obs-rust-omarchy/` (`obs-rec.state`,
   `obs-rust.log`).
-- **Rust CLI (`cli/`):** `obs-ws` (`info|list|settings|props|doctor|scene|chapter|pause|req`),
-  `obs-rec` (`SUPER+ALT+O`), `obs-open` (`SUPER+ALT+K`), `obs-close` (`SUPER+ALT+SHIFT+O`),
-  `obs-move` (`SUPER+ALT+M`), `obs-zoom +|-|0` (`SUPER+ALT+=/-/0`), `obs-rust`, `obs-leaderboard`.
-- **Hermes plugin:** `hermes-plugin/` (`obs_rust_status`, `obs_rust_record`, `obs_rust_sources`,
-  `obs_rust_studio`).
-- **Omarchy widget:** `MCPVOT/omarchy-obs-rust` (`omarchy plugin add https://github.com/MCPVOT/omarchy-obs-rust.git --enable --yes`),
-  zero-timer `FileView` watching `obs-rec.state`.
-- **Guides:** `AGENTS.md`, `docs/AI-CUSTOMIZATION.md`, `docs/STUDIO-WORKFLOW.md`,
-  `docs/ARCHITECTURE.md`, `docs/DIAGRAMS.md`, `docs/WORKFLOWS.md`, `notes/pitfalls.md`.
+- **Rust CLI (`cli/`, 11 binaries):** `obs-ws` (`info|list|settings|props|doctor|repair|preview|scene|chapter|pause|mcp|req`),
+  `obs-studio` (Rust Studio HUD at `127.0.0.1:4456`), `obs-size` (`small|medium|large|full|+|-`),
+  `obs-clip` (`list|probe|remux|web|vertical|blur|sheet`), `obs-rec` (`SUPER+ALT+O`),
+  `obs-open` (`SUPER+ALT+K`), `obs-close` (`SUPER+ALT+SHIFT+O`), `obs-move` (`SUPER+ALT+M`),
+  `obs-zoom +|-|0` (`SUPER+ALT+=/-/0`), `obs-rust`, `obs-leaderboard`.
+- **Lean Rust MCP server (`obs-ws mcp`):** 2 compact tools by default (`obs_ctl` + `obs_help`,
+  persistent localhost WebSocket, compact JSON) for minimal token overhead across Hermes,
+  DeepSeek V4.1 Flash 1214, Gemini, Claude, or local LLMs (`--full` for 8 separate tools).
+- **Hermes plugin:** `hermes-plugin/` v0.3.0 (`obs_rust_status`, `obs_rust_record`,
+  `obs_rust_sources`, `obs_rust_studio`, `obs_rust_window`, `obs_rust_clip`).
+- **Omarchy widget:** `MCPVOT/omarchy-obs-rust` (left: record, middle: `obs-ws repair`,
+  right: Studio HUD), zero-timer `FileView` watching `obs-rec.state`.
+- **Guides:** `AGENTS.md`, `docs/AGENT-WORKFLOWS.md`, `docs/AI-CUSTOMIZATION.md`,
+  `docs/STUDIO-WORKFLOW.md`, `docs/ARCHITECTURE.md`, `docs/DIAGRAMS.md`, `notes/pitfalls.md`.
 
 ## Rules that bite
 

@@ -14,7 +14,7 @@ import sys
 import threading
 import types
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -366,7 +366,7 @@ async def test_busy_drain_notice_is_silent_only_when_the_turn_was_queued(queue, 
     assert runner.queued == ([SESSION_KEY] if queue else [])
 
 
-async def _running_session_drain(adapter, *, queue: bool):
+async def _running_session_drain(adapter, *, queue: bool, event=None):
     """Drive the runner-level busy path (``_hm_handle_running_session_message``) during a drain."""
     runner = _drain_runner(adapter, queue=queue)
     runner._hm_busy_slash_or_photo = AsyncMock(return_value=(False, None))
@@ -375,10 +375,16 @@ async def _running_session_drain(adapter, *, queue: bool):
     runner._effective_busy_input_mode = lambda source: "interrupt"
     runner._hm_busy_telegram_grace_queue = lambda *a, **k: False
     runner._peek_session_state = lambda key: SimpleNamespace(turn=SimpleNamespace(agent=object()))
-    event = _busy_event(Platform.MATRIX)
+    event = event or _busy_event(Platform.MATRIX)
     result = await gateway_run.GatewayRunner._hm_handle_running_session_message(
         runner, event, event.source, SESSION_KEY)
     return runner, result
+
+
+def _room_messages(adapter):
+    """Contents of the ``m.room.message`` events the transport received (reactions etc. excluded)."""
+    return [call.args[2] for call in adapter._client.send_message_event.await_args_list
+            if call.args[1] == "m.room.message"]
 
 
 @pytest.mark.asyncio
@@ -393,12 +399,62 @@ async def test_running_session_drain_queued_ack_is_a_notice():
 
 
 @pytest.mark.asyncio
-async def test_running_session_drain_rejection_is_returned_as_a_notifying_reply():
+async def test_running_session_drain_rejection_reaches_matrix_as_one_text_event():
+    """End to end: the handler's rejection goes through the adapter's real reply path to the transport."""
     adapter = _matrix_adapter()
+    runner = None
 
-    runner, result = await _running_session_drain(adapter, queue=False)
+    async def handler(event):
+        nonlocal runner
+        runner, result = await _running_session_drain(adapter, queue=False, event=event)
+        return result
 
-    # Returned as the handler's reply: the reply path sends it unflagged, as m.text.
-    assert result == t("gateway.busy.drain_rejected", action="restarting")
-    assert _msgtypes(adapter) == []
-    assert runner.queued == []
+    adapter.set_message_handler(handler)
+    with patch.object(adapter, "_keep_typing", new=AsyncMock()):
+        await adapter._process_message_background(_busy_event(Platform.MATRIX), SESSION_KEY)
+
+    rejection = t("gateway.busy.drain_rejected", action="restarting")
+    sent = _room_messages(adapter)
+    assert len(sent) == 1, sent
+    assert sent[0]["msgtype"] == "m.text"
+    assert rejection in sent[0]["body"]
+    assert runner.queued == [], "a rejected turn is never queued"
+
+
+# --- runner-level queued drain ack on other platforms (behaviour change disclosed in the PR) ----------
+
+@pytest.mark.asyncio
+async def test_running_session_drain_queued_ack_on_telegram_is_sent_unflagged_without_notify():
+    """Off Matrix/Discord the ack carries neither flag: it is sent like the adapter-level drain ack."""
+    adapter = MagicMock()
+    adapter._send_with_retry = AsyncMock()
+    event = _busy_event(Platform.TELEGRAM)
+
+    runner, result = await _running_session_drain(adapter, queue=True, event=event)
+
+    assert result is None
+    assert runner.queued == [SESSION_KEY]
+    adapter._send_with_retry.assert_awaited_once()
+    kwargs = adapter._send_with_retry.await_args.kwargs
+    assert kwargs["content"] == t("gateway.busy.drain_queued", action="restarting")
+    assert kwargs["chat_id"] == event.source.chat_id
+    assert kwargs["reply_to"] == event.message_id
+    assert not _flag(kwargs["metadata"])
+    assert not (kwargs["metadata"] or {}).get("notify")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", [Platform.MATRIX, Platform.TELEGRAM])
+async def test_running_session_drain_queued_ack_is_not_sent_to_a_bot_peer(platform):
+    """#137027: a known bot would read the ack as a new request. The turn is still queued."""
+    adapter = MagicMock()
+    adapter._send_with_retry = AsyncMock()
+    source = SessionSource(platform=platform, chat_id="!room:example.org", chat_type="dm", user_id="bot",
+                           is_bot=True)
+    event = MessageEvent(text="hello", message_type=MessageType.TEXT, source=source, message_id="$bot-msg")
+
+    runner, result = await _running_session_drain(adapter, queue=True, event=event)
+
+    assert result is None
+    assert runner.queued == [SESSION_KEY]
+    adapter._send_with_retry.assert_not_awaited()

@@ -251,6 +251,33 @@ def adopt_legacy_engine(backend: str) -> bool:
     return False
 
 
+def _holds_binary(payload: Path, package, target: str) -> bool:
+    """The backend binary sits directly in ``payload`` as a real file that resolves inside it."""
+    exe = package.binary(payload, target)
+    return (exe is not None and exe.is_file() and not exe.is_symlink()
+            and exe.resolve().is_relative_to(payload.resolve()))
+
+
+def _nested_payloads(source: Path, package, target: str) -> list[Path]:
+    """Archive directories under ``source`` that directly hold the backend binary.
+
+    The payload may sit in an archive folder or deeper under ``build/bin`` (the layout
+    pm/packages.py stage() hoists), so the search descends at most three levels. Linked
+    directories are never entered and linked executables are never accepted (see
+    ``_holds_binary``), so nothing outside the payload is renamed into the store. A folder
+    that already holds the binary is the payload: its subdirectories belong to it and are
+    not searched.
+    """
+    payloads: list[Path] = []
+    frontier = [source]
+    for _ in range(3):
+        frontier = sorted(child for folder in frontier for child in folder.glob("*")
+                          if child.is_dir() and not child.is_symlink())
+        payloads.extend(child for child in frontier if _holds_binary(child, package, target))
+        frontier = [child for child in frontier if child not in payloads]
+    return payloads
+
+
 def _adopt(package, version: str, target: str, source: Path, manifest: dict, root: Path,
            facts_path: Path) -> bool:
     from pm.store import tree_digest
@@ -260,12 +287,17 @@ def _adopt(package, version: str, target: str, source: Path, manifest: dict, roo
     entry = root / entry_name
     if artifacts is None or entry.exists() or entry.is_symlink():
         return False
-    reason = package.verify(source, target)
+    verify_source = source
+    if package.binary(verify_source, target) is None or not package.binary(verify_source, target).is_file():
+        nested = _nested_payloads(source, package, target)
+        if len(nested) == 1:
+            verify_source = nested[0]
+    reason = package.verify(verify_source, target)
     if reason:
         logger.warning("pre-PM llama.cpp at %s left in place: %s", source, reason)
         return False
     try:
-        os.rename(source, entry)
+        os.rename(verify_source, entry)
     except OSError as exc:
         logger.warning("pre-PM llama.cpp at %s left in place: %s", source, exc)
         return False
@@ -274,8 +306,10 @@ def _adopt(package, version: str, target: str, source: Path, manifest: dict, roo
                                     target=target, artifacts=artifacts, digest=tree_digest(entry))
     except BaseException:
         with suppress(OSError):
-            os.rename(entry, source)
+            os.rename(entry, verify_source)
         raise
+    with suppress(OSError):
+        source.rmdir()
     with suppress(OSError):
         source.parent.rmdir()
     logger.info("moved llama.cpp b%s (%s) from %s into the PM store", version, package.name, source)

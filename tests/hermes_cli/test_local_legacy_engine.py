@@ -59,6 +59,19 @@ def legacy_install(home, package, target, backend, tag, digests, *, verified=Tru
     return install
 
 
+def _record_verify_probes(monkeypatch, package):
+    """Replace the --version probe with a layout check that records each verified directory."""
+    probes = []
+
+    def verify_layout(self, directory, selected_target):
+        probes.append(directory)
+        executable = self.binary(directory, selected_target)
+        return "llama-server missing" if executable is None or not executable.is_file() else ""
+
+    monkeypatch.setattr(type(package), "verify", verify_layout)
+    return probes
+
+
 def test_matching_legacy_engine_moves_into_the_store_as_current(legacy_env):
     from hermes_cli.local_runtime import binaries
 
@@ -76,6 +89,165 @@ def test_matching_legacy_engine_moves_into_the_store_as_current(legacy_env):
     assert fact["version"] == "10964" and fact["artifacts"] == legacy
     # Current exactly when the legacy install carries every archive PM pins.
     assert (binaries.installed_engine(backend, allow_outdated=False) == engine) == (legacy == pinned)
+
+
+@pytest.mark.parametrize("candidate_count", [0, 1, 2])
+def test_nested_legacy_adoption_requires_one_binary_directory(legacy_env, monkeypatch, candidate_count):
+    from hermes_cli.local_runtime import binaries
+
+    home, store, package, target, backend, pinned = legacy_env
+    legacy = legacy_digests(package, target, pinned)
+    install = legacy_install(home, package, target, backend, "b10964", legacy)
+    # Retain the real legacy manifest but put the payload inside archive folders.
+    # With no candidate, retain a folder that does not contain the executable.
+    nested = install / "llama-b10964"
+    nested.mkdir()
+    binary = package.binary(install, target)
+    binary.rename(nested / binary.name if candidate_count else nested / "not-the-engine")
+    (install / "ggml-base.dll").rename(nested / "ggml-base.dll")
+    second = install / "another-archive"
+    if candidate_count == 2:
+        second.mkdir()
+        (second / binary.name).write_bytes(b"other engine")
+    manifest_bytes = (install / "manifest.json").read_bytes()
+    probes = _record_verify_probes(monkeypatch, package)
+    engine = binaries.installed_engine(backend, allow_outdated=False)
+    entry = store / package.store_entry("10964", target)
+    fact = Facts(store / "facts.json").get(package.name)
+
+    if candidate_count == 1:
+        assert engine is not None and fact is not None
+        assert engine == binaries.Engine(backend, "b10964", package.binary(entry, target))
+        assert engine.binary.read_bytes() == b"engine b10964"
+        assert (entry / "ggml-base.dll").read_bytes() == b"dll"
+        assert probes == [nested]
+        assert not nested.exists()
+        assert fact["version"] == "10964" and fact["artifacts"] == legacy
+        # The manifest is a sibling of the moved payload, so keep it in place.
+        assert (install / "manifest.json").read_bytes() == manifest_bytes
+        assert (binaries.installed_engine(backend, allow_outdated=False) == engine) == (legacy == pinned)
+        assert probes == [nested]  # the recorded PM installation is reused
+    else:
+        assert engine is None
+        assert probes == [install]
+        assert nested.is_dir() and not entry.exists() and fact is None
+        assert (install / "manifest.json").read_bytes() == manifest_bytes
+        if candidate_count == 2:
+            assert (nested / binary.name).read_bytes() == b"engine b10964"
+            assert (second / binary.name).read_bytes() == b"other engine"
+
+
+@pytest.mark.platforms("posix")
+def test_nested_legacy_adoption_leaves_linked_directories_in_place(legacy_env, monkeypatch):
+    from hermes_cli.local_runtime import binaries
+
+    home, store, package, target, backend, pinned = legacy_env
+    install = legacy_install(home, package, target, backend, "b10964",
+                             legacy_digests(package, target, pinned))
+    nested = install / "llama-b10964"
+    nested.mkdir()
+    binary = package.binary(install, target)
+    binary.rename(nested / binary.name)
+    (install / "ggml-base.dll").rename(nested / "ggml-base.dll")
+    outside = home / "elsewhere" / "llama-b10964"
+    outside.parent.mkdir(parents=True)
+    nested.rename(outside)
+    nested.symlink_to(outside)
+    probes = _record_verify_probes(monkeypatch, package)
+
+    assert binaries.installed_engine(backend) is None
+    assert probes == [install]  # only the install itself was considered
+
+    entry = store / package.store_entry("10964", target)
+    fact = Facts(store / "facts.json").get(package.name)
+    assert not entry.exists() and fact is None
+    assert nested.is_symlink() and outside.is_dir()
+    assert (outside / binary.name).read_bytes() == b"engine b10964"
+    assert (outside / "ggml-base.dll").read_bytes() == b"dll"
+    assert (install / "manifest.json").is_file()  # the install stays where it was
+
+
+@pytest.mark.platforms("posix")
+def test_nested_legacy_adoption_leaves_escaping_executable_in_place(legacy_env, monkeypatch):
+    from hermes_cli.local_runtime import binaries
+
+    home, store, package, target, backend, pinned = legacy_env
+    install = legacy_install(home, package, target, backend, "b10964",
+                             legacy_digests(package, target, pinned))
+    nested = install / "llama-b10964"
+    nested.mkdir()
+    binary = package.binary(install, target)
+    binary.rename(nested / binary.name)
+    (install / "ggml-base.dll").rename(nested / "ggml-base.dll")
+    outside = home / "elsewhere" / binary.name
+    outside.parent.mkdir(parents=True)
+    (nested / binary.name).rename(outside)
+    (nested / binary.name).symlink_to(outside)
+    probes = _record_verify_probes(monkeypatch, package)
+
+    assert binaries.installed_engine(backend) is None
+    assert probes == [install]  # only the install itself was considered
+
+    entry = store / package.store_entry("10964", target)
+    fact = Facts(store / "facts.json").get(package.name)
+    assert not entry.exists() and fact is None
+    assert nested.is_dir() and (nested / binary.name).is_symlink()
+    assert outside.read_bytes() == b"engine b10964"
+    assert (install / "manifest.json").is_file()  # the install stays where it was
+
+
+@pytest.mark.parametrize("wrapper", ["llama-b10964/build/bin", "build/bin"])
+def test_deeper_build_bin_legacy_layout_is_adopted(legacy_env, monkeypatch, wrapper):
+    """pm/packages.py stage() hoists a build/bin payload; here the same layouts are adopted."""
+    from hermes_cli.local_runtime import binaries
+
+    home, store, package, target, backend, pinned = legacy_env
+    legacy = legacy_digests(package, target, pinned)
+    install = legacy_install(home, package, target, backend, "b10964", legacy)
+    binary = package.binary(install, target)
+    payload_dir = install.joinpath(*wrapper.split("/"))
+    payload_dir.mkdir(parents=True)
+    binary.rename(payload_dir / binary.name)
+    (install / "ggml-base.dll").rename(payload_dir / "ggml-base.dll")
+    manifest_bytes = (install / "manifest.json").read_bytes()
+    probes = _record_verify_probes(monkeypatch, package)
+    engine = binaries.installed_engine(backend, allow_outdated=False)
+    entry = store / package.store_entry("10964", target)
+    fact = Facts(store / "facts.json").get(package.name)
+
+    assert engine == binaries.Engine(backend, "b10964", package.binary(entry, target))
+    assert engine.binary.read_bytes() == b"engine b10964"
+    assert probes == [payload_dir]
+    assert fact["version"] == "10964" and fact["artifacts"] == legacy
+    # The wrapper directories and the manifest stay behind; only the payload moves.
+    assert (install / "manifest.json").read_bytes() == manifest_bytes
+    assert (binaries.installed_engine(backend, allow_outdated=False) == engine) == (legacy == pinned)
+
+
+def test_two_deeper_legacy_payloads_are_left_in_place(legacy_env, monkeypatch):
+    from hermes_cli.local_runtime import binaries
+
+    home, store, package, target, backend, pinned = legacy_env
+    install = legacy_install(home, package, target, backend, "b10964",
+                             legacy_digests(package, target, pinned))
+    binary = package.binary(install, target)
+    binary.unlink()
+    (install / "ggml-base.dll").unlink()
+    for archive in ("archive-a", "archive-b"):
+        bin_dir = install / archive / "build" / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / binary.name).write_bytes(b"engine " + archive.encode())
+    probes = _record_verify_probes(monkeypatch, package)
+
+    assert binaries.installed_engine(backend) is None
+    assert probes == [install]  # only the install itself was considered
+
+    entry = store / package.store_entry("10964", target)
+    fact = Facts(store / "facts.json").get(package.name)
+    assert not entry.exists() and fact is None
+    assert (install / "archive-a" / "build" / "bin" / binary.name).read_bytes() == b"engine archive-a"
+    assert (install / "archive-b" / "build" / "bin" / binary.name).read_bytes() == b"engine archive-b"
+    assert (install / "manifest.json").is_file()
 
 
 def test_older_legacy_engine_counts_as_installed_but_outdated(legacy_env):

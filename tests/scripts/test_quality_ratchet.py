@@ -139,6 +139,22 @@ def test_old_dead_code_does_not_hide_new_dead_code(repo):
     base = _commit(repo, {"pkg/b.py": "def f(log):\n    log()\n    return\n    log()\n"})
     (repo / "pkg/b.py").write_text("def f(log):\n    return\n    log()\n    log()\n", encoding="utf-8")
     assert [f["rule"] for f in _report(repo, "--base", base)[1]] == ["HX025"]
+    base = _commit(repo, {"pkg/b.py": "def f(a, log):\n    return\n    if a:\n        log(1)\n"})
+    (repo / "pkg/b.py").write_text("def f(a, log):\n    return\n    if a:\n        log(1)\n        log(2)\n", encoding="utf-8")
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", base)[1]] == [("HX025", 5)]
+
+
+def test_deleting_a_clean_twin_leaves_the_other_ones_debt_old(repo):
+    block = "    try:\n        g()\n    except Exception:\n        {}\n"
+    clean, debt = block.format("raise"), block.format("pass")
+    for before, after in ((clean + debt, debt), (debt + clean, debt), (clean + clean + debt, clean + debt)):
+        base = _commit(repo, {"pkg/b.py": "def f(g):\n" + before})
+        (repo / "pkg/b.py").write_text("def f(g):\n" + after, encoding="utf-8")
+        assert _report(repo, "--base", base) == (0, []), (before, after)
+    # Identical lines side by side: one fixed, the next broken, none deleted.
+    base = _commit(repo, {"pkg/b.py": "def f(g):\n    g()  # type: ignore\n    g()\n"})
+    (repo / "pkg/b.py").write_text("def f(g):\n    g()\n    g()  # type: ignore\n", encoding="utf-8")
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", base)[1]] == [("PGH003", 3)]
 
 
 def test_a_module_renamed_to_typescript_needs_no_typescript_toolchain(repo):
@@ -264,7 +280,7 @@ def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
         "pkg/base_dependent.py": f"X = 1  {waive.format('HX002')}\n",
         "pkg/several.py": f"X = 1  {waive.format('BLE001, S110')}\n",
         **{f"pkg/directive_{i}.py": f"X = 1  # health: allow BLE001 -- {why}\n"
-           for i, why in enumerate(("noqa", "type: ignore", "see # noqa", "pragma: no cover"))},
+           for i, why in enumerate(("noqa", "type: ignore", "see # noqa", "pragma: no cover", "/// script"))},
     })
     _, standing = _report(repo)
     assert [(f["file"], f["rule"]) for f in standing if f["remediation"] == "mechanical"] == [("pkg/stale.py", "HX026")]
@@ -316,6 +332,8 @@ def test_copies_are_reported_from_product_code_only(repo):
     ("def f():\n    yield 1\n    return\n    yield 2\n", 4),  # already a generator without it
     ("def f():\n    return\n    data = load()\n    yield from data\n", 3),  # every yield, but real work
     ("def f():\n    raise E\n    yield ''\n", None),
+    ("def f():\n    raise E\n    yield from ()\n", None),
+    ("def f():\n    raise E\n    yield from g()\n", 3),
     ("f = lambda: 1 if x else 2\n", None),
 ])
 def test_unreachable_statement(body, line):

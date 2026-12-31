@@ -19,8 +19,9 @@ def waived_rules(comment: str) -> tuple[list[str], str]:
     return (re.split(r"[,\s]+", match.group(1).strip()), match.group(2).strip()) if match else ([], "")
 
 
-# What may not be left behind when a directive is dropped: another directive.
-_DIRECTIVE = re.compile(r"#|noqa|coding[:=]|^[\w-]+:", re.IGNORECASE)
+# What may not be left behind when a directive is dropped: another directive (`noqa`, `type: ignore`,
+# `/// script`). Prose starts with a word or a quote.
+_DIRECTIVE = re.compile(r"""#|noqa|coding[:=]|^[\w-]+:|^[^\w`'"(]""", re.IGNORECASE)
 
 
 def without_waiver(comment: str) -> str | None:

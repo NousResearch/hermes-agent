@@ -912,16 +912,21 @@ _LEAVES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 
 
 def _generator_marker(dead: list[ast.stmt]) -> bool:
-    """A lone `yield` of nothing (bare, `None`, `""`), kept after a return or raise to make the function a generator."""
-    if len(dead) != 1 or not isinstance(dead[0], ast.Expr) or not isinstance(dead[0].value, ast.Yield):
+    """A lone `yield` of nothing (bare, `None`, `""`, `yield from ()`), kept after a return or raise to
+    make the function a generator."""
+    if len(dead) != 1 or not isinstance(dead[0], ast.Expr):
         return False
-    value = dead[0].value.value
-    return value is None or isinstance(value, ast.Constant) and not value.value
+    match dead[0].value:
+        case ast.Yield(value=None) | ast.YieldFrom(value=ast.Tuple(elts=[]) | ast.List(elts=[])):
+            return True
+        case ast.Yield(value=ast.Constant(value=value)) | ast.YieldFrom(value=ast.Constant(value=value)):
+            return not value
+    return False
 
 
 def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    """Every statement after a return/raise/break/continue in the same block, so that new dead code
-    cannot hide behind old."""
+    """Every statement after a return/raise/break/continue in the same block, those nested in it
+    included, so that new dead code cannot hide behind or inside old."""
     for node in ast.walk(tree):
         for name in ("body", "orelse", "finalbody"):
             block = getattr(node, name, None)
@@ -930,7 +935,7 @@ def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
             leaves = next((i for i, stmt in enumerate(block) if isinstance(stmt, _LEAVES)), len(block))
             dead = block[leaves + 1:]
             if not _generator_marker(dead):
-                yield from (stmt.lineno for stmt in dead)
+                yield from (n.lineno for stmt in dead for n in ast.walk(stmt) if isinstance(n, ast.stmt))
 
 
 CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {

@@ -31,6 +31,10 @@ export function measureVisualLines(root: HTMLElement): VisualLineBand[] {
     if (node.nodeValue && node.nodeValue.trim().length > 0) {
       const range = doc.createRange()
 
+      if (typeof range.getClientRects !== 'function') {
+        return []
+      }
+
       range.selectNodeContents(node)
       const clientRects = range.getClientRects()
 
@@ -72,6 +76,81 @@ export function measureVisualLines(root: HTMLElement): VisualLineBand[] {
   return bands
 }
 
+function buildSanitizedClone(source: HTMLElement): HTMLElement {
+  const clone = source.cloneNode(true) as HTMLElement
+
+  clone.removeAttribute('id')
+  for (const el of clone.querySelectorAll('[id]')) {
+    el.removeAttribute('id')
+  }
+
+  clone.setAttribute('aria-hidden', 'true')
+  clone.inert = true
+
+  return clone
+}
+
+/**
+ * Mounts an inert, `aria-hidden` DOM clone of `source` clipped to one visual
+ * line band `[top, bottom]` and animates the content itself (`-7px -> 0px`,
+ * `opacity 0.15 -> 1`, `inset(0 0 100% 0) -> inset(0 0 0 0)`). Because it
+ * animates real content rather than background-colored overlays, it works on
+ * opaque themes, Portal artwork, and transparent Glass surfaces alike.
+ */
+function VisualLineSlice({
+  band,
+  containerHeight,
+  index,
+  source
+}: {
+  band: VisualLineBand
+  containerHeight: number
+  index: number
+  source: HTMLElement
+}) {
+  const slotRef = useRef<HTMLDivElement | null>(null)
+
+  useLayoutEffect(() => {
+    const slot = slotRef.current
+
+    if (!slot) {
+      return
+    }
+
+    const clone = buildSanitizedClone(source)
+
+    slot.replaceChildren(clone)
+
+    return () => {
+      slot.replaceChildren()
+    }
+  }, [source])
+
+  const bottomInset = Math.max(0, containerHeight - band.bottom)
+
+  return (
+    <div
+      className="response-reveal__slice"
+      data-response-reveal-line={index}
+      style={
+        {
+          clipPath: `inset(${band.top}px 0 ${bottomInset}px 0)`
+        } as CSSProperties
+      }
+    >
+      <div
+        className="response-reveal__slice-inner"
+        ref={slotRef}
+        style={
+          {
+            '--response-line-delay': `${index * RESPONSE_REVEAL_LINE_DELAY_MS}ms`
+          } as CSSProperties
+        }
+      />
+    </div>
+  )
+}
+
 /**
  * Line-by-line response reveal (`tool-call-motion.md`).
  *
@@ -94,9 +173,11 @@ export function ResponseLineReveal({
   instant?: boolean
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
   const [revealState, setRevealState] = useState<null | {
     height: number
     lines: VisualLineBand[]
+    source: HTMLElement
     width: number
   }>(null)
   const triggeredRef = useRef(false)
@@ -107,8 +188,9 @@ export function ResponseLineReveal({
     }
 
     const root = containerRef.current
+    const content = contentRef.current
 
-    if (!root) {
+    if (!root || !content) {
       return
     }
 
@@ -123,20 +205,41 @@ export function ResponseLineReveal({
       return
     }
 
-    const rect = root.getBoundingClientRect()
-    const lines = measureVisualLines(root)
+    const startReveal = (): boolean => {
+      const rect = content.getBoundingClientRect()
+      const lines = measureVisualLines(content)
 
-    triggeredRef.current = true
+      if (lines.length === 0 || rect.height <= 0) {
+        return false
+      }
 
-    if (lines.length === 0 || rect.height <= 0) {
+      triggeredRef.current = true
+      setRevealState({
+        height: rect.height,
+        lines,
+        source: content,
+        width: Math.round(rect.width)
+      })
+
+      return true
+    }
+
+    if (startReveal()) {
       return
     }
 
-    setRevealState({
-      height: rect.height,
-      lines,
-      width: Math.round(rect.width)
+    // MarkdownTextSurface defers text updates via useDeferredValue; retry once
+    // on the next frame so lines that land right at completion still animate.
+    const raf = window.requestAnimationFrame(() => {
+      if (!triggeredRef.current) {
+        startReveal()
+        triggeredRef.current = true
+      }
     })
+
+    return () => {
+      window.cancelAnimationFrame(raf)
+    }
   }, [enabled, instant])
 
   useEffect(() => {
@@ -185,21 +288,18 @@ export function ResponseLineReveal({
       ref={containerRef}
       style={active && revealState ? ({ minHeight: `${revealState.height}px` } as CSSProperties) : undefined}
     >
-      <div className={active ? 'response-reveal__content' : undefined}>{children}</div>
+      <div className={active ? 'response-reveal__content' : undefined} ref={contentRef}>
+        {children}
+      </div>
       {active && revealState && (
-        <div aria-hidden="true" className="response-reveal__masks pointer-events-none absolute inset-0">
-          {revealState.lines.map((line, index) => (
-            <div
-              className="response-reveal__line"
-              data-response-reveal-line={index}
-              key={`${line.top}:${line.bottom}`}
-              style={
-                {
-                  '--response-line-delay': `${index * RESPONSE_REVEAL_LINE_DELAY_MS}ms`,
-                  height: `${Math.max(1, line.bottom - line.top)}px`,
-                  top: `${line.top}px`
-                } as CSSProperties
-              }
+        <div aria-hidden="true" className="response-reveal__slices pointer-events-none absolute inset-0 select-none">
+          {revealState.lines.map((band, index) => (
+            <VisualLineSlice
+              band={band}
+              containerHeight={revealState.height}
+              index={index}
+              key={`${band.top}:${band.bottom}`}
+              source={revealState.source}
             />
           ))}
         </div>

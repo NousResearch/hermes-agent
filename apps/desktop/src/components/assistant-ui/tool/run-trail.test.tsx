@@ -108,21 +108,10 @@ describe('ToolRunTrail', () => {
     expect(firstButton.ownerDocument.activeElement).toBe(firstButton)
     expect(mounts).toBe(1)
 
-    // Second call arrives -> trail activates without remounting row 1
+    // Second call arrives while row 1 has focus -> reel stays disengaged so row 1
+    // is never made inert and focus is preserved without remounting!
     rerender(
       <ToolRunTrail active>
-        <FocusableRow key="first" label="Step 1" />
-        <FocusableRow key="second" label="Step 2" />
-      </ToolRunTrail>
-    )
-
-    expect(container.querySelector('[data-tool-trail]')).not.toBeNull()
-    expect(mounts).toBe(2)
-    expect(firstButton.ownerDocument.activeElement).toBe(firstButton)
-
-    // Drawer opens -> trail deactivates without remounting or dropping focus
-    rerender(
-      <ToolRunTrail active={false}>
         <FocusableRow key="first" label="Step 1" />
         <FocusableRow key="second" label="Step 2" />
       </ToolRunTrail>
@@ -131,6 +120,62 @@ describe('ToolRunTrail', () => {
     expect(container.querySelector('[data-tool-trail]')).toBeNull()
     expect(mounts).toBe(2)
     expect(firstButton.ownerDocument.activeElement).toBe(firstButton)
+
+    // Blur row -> reel engages without remounting
+    fireEvent.blur(firstButton)
+    expect(container.querySelector('[data-tool-trail]')).not.toBeNull()
+    expect(mounts).toBe(2)
+
+    // Third call arrives -> newly appended center row gets one-shot entering mark
+    rerender(
+      <ToolRunTrail active>
+        <FocusableRow key="first" label="Step 1" />
+        <FocusableRow key="second" label="Step 2" />
+        <FocusableRow key="third" label="Step 3" />
+      </ToolRunTrail>
+    )
+
+    const items = [...container.querySelectorAll('.tool-trail__row')]
+
+    expect(items[2].hasAttribute('data-tool-trail-entering')).toBe(true)
+    expect(items[1].hasAttribute('data-tool-trail-entering')).toBe(false)
+  })
+
+  it('keeps the disclosure button mounted with updated aria-expanded across expand/collapse toggles', () => {
+    const onToggleExpand = vi.fn()
+    const { container, rerender } = render(
+      <ToolRunTrail active expanded={false} onToggleExpand={onToggleExpand}>
+        <div data-tool-row="" key="a">
+          Step 1
+        </div>
+        <div data-tool-row="" key="b">
+          Step 2
+        </div>
+      </ToolRunTrail>
+    )
+
+    const toggle = container.querySelector<HTMLButtonElement>('[data-tool-trail-toggle]')!
+
+    toggle.focus()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+
+    rerender(
+      <ToolRunTrail active expanded onToggleExpand={onToggleExpand}>
+        <div data-tool-row="" key="a">
+          Step 1
+        </div>
+        <div data-tool-row="" key="b">
+          Step 2
+        </div>
+      </ToolRunTrail>
+    )
+
+    const sameToggle = container.querySelector<HTMLButtonElement>('[data-tool-trail-toggle]')!
+
+    expect(sameToggle).toBe(toggle)
+    expect(sameToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(sameToggle.ownerDocument.activeElement).toBe(sameToggle)
+    expect(container.querySelector('[data-tool-trail]')).toBeNull()
   })
 
   it('excludes silent calls from visible slots, counter, and offset without leaving blank rows', () => {

@@ -5,8 +5,9 @@ import { RESPONSE_REVEAL_LINE_DELAY_MS, RESPONSE_REVEAL_LINE_DURATION_MS, Respon
 
 function mockLineGeometry(container: HTMLElement, rects: { bottom: number; top: number }[], width = 480) {
   const host = container.firstElementChild as HTMLElement
+  const content = host.firstElementChild as HTMLElement
 
-  vi.spyOn(host, 'getBoundingClientRect').mockReturnValue({
+  vi.spyOn(content, 'getBoundingClientRect').mockReturnValue({
     bottom: 60,
     height: 60,
     left: 0,
@@ -72,16 +73,17 @@ describe('ResponseLineReveal', () => {
 
     const host = container.querySelector<HTMLElement>('[data-response-reveal="active"]')
     const lines = [...container.querySelectorAll<HTMLElement>('[data-response-reveal-line]')]
+    const inners = [...container.querySelectorAll<HTMLElement>('.response-reveal__slice-inner')]
 
     expect(host).not.toBeNull()
     expect(host?.style.minHeight).toBe('60px')
     expect(lines).toHaveLength(3)
-    expect(lines.map(el => el.style.getPropertyValue('--response-line-delay'))).toEqual([
+    expect(inners.map(el => el.style.getPropertyValue('--response-line-delay'))).toEqual([
       '0ms',
       `${RESPONSE_REVEAL_LINE_DELAY_MS}ms`,
       `${RESPONSE_REVEAL_LINE_DELAY_MS * 2}ms`
     ])
-    expect(container.querySelector('.response-reveal__masks')?.getAttribute('aria-hidden')).toBe('true')
+    expect(container.querySelector('.response-reveal__slices')?.getAttribute('aria-hidden')).toBe('true')
 
     act(() => {
       vi.advanceTimersByTime(RESPONSE_REVEAL_LINE_DELAY_MS * 2 + RESPONSE_REVEAL_LINE_DURATION_MS + 50)

@@ -806,6 +806,7 @@ gateway:
     stopped_before_finishing: "⚠️ 我不得不在完成前停止{reason}。使用 /retry 重试；如果这段对话已经很长，请使用 /compress。"
     no_response: "⚠️ 处理已完成，但未生成响应。这可能是暂时性错误——请重新发送消息试试。"
     previous_turn_cleanup: "⚠️ 你的消息未被处理（上一回合仍在清理中）。请重新发送。"
+    public_run_failed: "⚠️ 此次自动运行未能完成。运行此机器人的人可以在网关日志中查看原因。"
     unexpected_silence: "⚠️ 对于一条需要回复的消息，模型只返回了静默标记。请重试或换种说法。"
     empty_response_model_label: "模型"
     empty_response_final: "{model} 这次即使重试后也没有生成最终回复。发送 `continue` 重试，或用 /model 切换模型。"
@@ -2195,8 +2196,9 @@ cli:
     approval_view: "显示完整命令"
     approval_title: "⚠️  危险命令"
     approval_choose_full: "…（选择 {label}）"
-    approval_command_truncated: "…（命令已截断 — 用 /logs 或 /debug 查看全文）"
+    approval_command_truncated: "…（命令已截断 — 全文已打印在上方）"
     approval_description_truncated: "…（说明已截断）"
+    approval_description_printed_above: "…（说明已截断 — 全文已打印在上方）"
     approval_schedule_truncated: "…（完整任务已打印在上方）"
     approval_title_schedule: "⏰  要安排这个任务吗？"
     approval_title_schedule_batch: "⏰  要安排这些任务吗？"
@@ -2991,6 +2993,7 @@ cli:
     import:
       usage: "用法：/backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 已导入配置档 '{name}' 到 {path}"
+      left_out: "未从共享的 config.yaml 复制（如有需要请自行设置）：{settings}"
       wrapper_created: "已创建包装脚本：{path}"
       use_it: "使用方式：hermes -p {name}"
     stop:

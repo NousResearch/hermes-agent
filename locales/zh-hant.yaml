@@ -806,6 +806,7 @@ gateway:
     stopped_before_finishing: "⚠️ 我在完成前不得不停止{reason}。請使用 /retry 重試；若這段對話已相當長，可使用 /compress。"
     no_response: "⚠️ 處理已完成，但沒有產生任何回應。這可能是暫時性錯誤 — 請試著重新傳送訊息。"
     previous_turn_cleanup: "⚠️ 你的訊息未被處理（上一輪仍在清理中）。請重新傳送。"
+    public_run_failed: "⚠️ 這次自動執行未能完成。執行此機器人的人可以在閘道記錄中查看原因。"
     unexpected_silence: "⚠️ 對於需要回覆的訊息，模型只回傳了靜默標記。請重試或換個說法。"
     empty_response_model_label: "模型"
     empty_response_final: "{model} 這次沒有產生最終回覆，重試後仍然如此。傳送 `continue` 再試一次，或用 /model 切換模型。"
@@ -2195,8 +2196,9 @@ cli:
     approval_view: "顯示完整指令"
     approval_title: "⚠️  危險指令"
     approval_choose_full: "…（選擇 {label}）"
-    approval_command_truncated: "…（指令已截斷 — 使用 /logs 或 /debug 查看全文）"
+    approval_command_truncated: "…（指令已截斷 — 全文已印在上方）"
     approval_description_truncated: "…（說明已截斷）"
+    approval_description_printed_above: "…（說明已截斷 — 全文已印在上方）"
     approval_schedule_truncated: "…（完整工作已列印在上方）"
     approval_title_schedule: "⏰  要排程這個工作嗎？"
     approval_title_schedule_batch: "⏰  要排程這些工作嗎？"
@@ -2991,6 +2993,7 @@ cli:
     import:
       usage: "用法：/backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 已匯入設定檔「{name}」至 {path}"
+      left_out: "未從共用的 config.yaml 複製（如有需要請自行設定）：{settings}"
       wrapper_created: "已建立包裝腳本：{path}"
       use_it: "使用方式：hermes -p {name}"
     stop:

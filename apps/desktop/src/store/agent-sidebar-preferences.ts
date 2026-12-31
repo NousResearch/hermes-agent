@@ -17,7 +17,12 @@ export function agentSidebarKey(owner: AgentSidebarOwner): string {
   return JSON.stringify([!connection || connection === 'local' ? null : connection, owner.profile.trim() || 'default'])
 }
 
-export const $hiddenSidebarAgents = persistentAtom('hermes.desktop.hiddenSidebarAgents.v1', [], Codecs.stringArray)
+/** Shared by every window and browser of this machine. An empty list is stored, not removed, so
+ *  showing the last agent here keeps the ones another browser hid meanwhile. */
+export const $hiddenSidebarAgents = persistentAtom<string[]>('hermes.desktop.hiddenSidebarAgents.v1', [], {
+  decode: Codecs.stringArray.decode,
+  encode: value => JSON.stringify(value)
+})
 
 const booleanRecord = Codecs.json<Record<string, boolean>>(value =>
   value && typeof value === 'object' && !Array.isArray(value)

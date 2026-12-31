@@ -811,23 +811,58 @@ class SessionListingMixin:
         return PickerFacts(roots=roots, segments=segments,
                            last_replies={SessionId(sid): self._last_reply(scope, sid) for sid in dict.fromkeys(reply_ids)})
 
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        from .sessions_delete import _continued_parent
+
+        table = self._table(self._backend.scope)
+        found: dict[SessionId, str] = {}
+        for sid in dict.fromkeys(session_ids):
+            segment: Optional[str] = str(sid)
+            while segment is not None:
+                if text := self._segment_outcome(segment):
+                    found[SessionId(sid)] = text
+                    break
+                segment = _continued_parent(table, table.get(segment))
+        return found
+
+    def _segment_outcome(self, session_id: str) -> Optional[str]:
+        """How the newest settled turn of one segment reads: a finished reply (no tool calls), a failed turn's notice or a refusal's."""
+        from session_rules.turns import flatten_message_text, refused_turn_notice
+
+        transcript = self._transcripts(self._backend.scope).get(session_id)
+        rows = transcript.rows if transcript is not None else ()
+        shown = [row for row in rows if row.visibility is not RowVisibility.REWOUND and row.message.content not in (None, "")]
+        notices = [(row.id, _shape_preview(refused_turn_notice(row.message.display_metadata) if row.message.role == "user"
+                                           else flatten_message_text(row.message.content)))
+                   for row in shown if (row.message.role, row.message.display_kind) in
+                   (("assistant", "failed_turn"), ("user", "content_refused"))]
+        replies = self._shown_replies(self._backend.scope, session_id, [row for row in rows if not row.message.tool_calls])
+        ended = max(notices + replies[:1], default=None)
+        return ended[1] if ended else None
+
     def _last_reply(self, scope: ProfileScope, session_id: str) -> Optional[str]:
-        """The newest of the segment's eight newest shown assistant replies with text whose display projection shows text, shaped as a preview."""
+        return next((text for _, text in self._shown_replies(scope, session_id)), None)
+
+    def _shown_replies(self, scope: ProfileScope, session_id: str, rows: Optional[Sequence[Any]] = None) -> list[tuple[int, str]]:
+        """``(row id, text)``, newest first, of the segment's (or *rows*') eight newest shown assistant replies with text whose display projection shows text, shaped as a preview."""
         from session_rules.turns import flatten_message_text, project_compaction_message_for_display
 
         transcript = self._transcripts(scope).get(session_id)
-        replies = [row for row in (transcript.rows if transcript is not None else ())
+        if rows is None:
+            rows = transcript.rows if transcript is not None else ()
+        replies = [row for row in rows
                    if row.message.role == "assistant" and row.visibility is not RowVisibility.REWOUND
                    and row.message.content not in (None, "") and row.message.display_kind not in ("hidden", "failed_turn")
                    and not (row.message.display_metadata or {}).get("model_only")]
+        found = []
         for row in sorted(replies, key=lambda row: row.id, reverse=True)[:8]:
             shown = project_compaction_message_for_display(
                 {"role": "assistant", "content": row.message.content, "_compressed_summary": row.message.compressed_summary,
                  "tool_calls": row.message.tool_calls})
             text = _shape_preview(flatten_message_text(shown["content"])) if shown is not None else ""
             if text:
-                return text
-        return None
+                found.append((row.id, text))
+        return found
 
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:
         rows = [row for row in self._table(self._backend.scope).values()
@@ -873,6 +908,7 @@ class SessionListingMixin:
             if stored.message.role in ("user", "assistant") and str(stored.message.content or "").strip()
         ]
         text = " ".join(str(lines[-1]).split()) if lines else ""
+        _last_active, last_message = self._activity_and_message_times(scope, target)
         return RosterSession(
             id=SessionId(root["session_id"]),
             resolved_id=SessionId(tip),
@@ -883,6 +919,8 @@ class SessionListingMixin:
             last_active=activity_or_start(target),
             message_count=self._counter(scope, tip),
             earlier_ids=tuple(sid for sid in segments if sid not in (root["session_id"], tip)),
+            unread=_unread(target["last_read_at"], last_message),
+            last_read_at=target["last_read_at"],
         )
 
     def roster_sessions(self, *, owner_user_id: Optional[str], owner: OwnerRule | None) -> RosterSessions:

@@ -32,5 +32,8 @@ export const esVersionHistory: VersionHistoryTranslations = {
   restored: when => `Se restauró la versión del ${when}.`,
   conflict: 'No se restauró nada porque el archivo cambió después de abrir esta comparación. La comparación ya está al día: revísala y vuelve a restaurar.',
   restoreFailed: reason => `El archivo no se restauró. ${reason}`,
-  unsaved: 'Este archivo tiene cambios sin guardar en su vista previa. Guárdalos o cancélalos antes de restaurar una versión.'
+  unsaved: 'Este archivo tiene cambios sin guardar en su vista previa. Guárdalos o cancélalos antes de restaurar una versión.',
+  saveCopy: 'Guardar una copia',
+  copySaved: when => `Se guardó una copia de la versión del ${when}.`,
+  copyFailed: reason => `La copia no se guardó. ${reason}`
 }

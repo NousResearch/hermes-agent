@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import threading
+import time
 import types
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import quote
@@ -17,6 +18,7 @@ import pytest
 
 from hermes_cli import doctor_connectivity as dc
 from hermes_cli import doctor_live as live
+from hermes_cli.doctor_report import format_probe_error
 from hermes_constants import get_hermes_home
 
 
@@ -176,6 +178,16 @@ def test_a_placeholder_key_does_not_garble_the_message(error, expected, monkeypa
         raise error
 
     assert live._run_one("Browser", fail, []).detail == expected
+
+
+@pytest.mark.parametrize("value, message", [
+    ("-".join(["word"] * 26) + "/x", "connection refused"),
+    ("a1-" * 30 + "q7ZP3mN8", "a1-" * 30 + "is not a known key"),
+], ids=["looks-like-a-name", "partly-repeated"])
+def test_a_long_value_with_many_separators_does_not_stall_the_check(value, message):
+    started = time.process_time()  # CPU time: a busy machine does not count
+    assert format_probe_error(RuntimeError(message), value) == message
+    assert time.process_time() - started < 2
 
 
 def test_masking_does_not_change_the_timeout_wording(monkeypatch, capsys):

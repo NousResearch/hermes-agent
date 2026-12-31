@@ -29,8 +29,13 @@ def _secret_pattern(value: str) -> str:
     def char(c: str) -> str:
         if c.isascii() and c.isalnum():
             return c
-        forms = [r"[+ ]", r"%2[Bb]", r"%20"] if c in "+ " else [
-            re.escape(c), f"(?i:{re.escape(quote(c, safe='', errors='replace'))})"]
+        encoded = quote(c, safe="", errors="replace")
+        if c in "+ ":
+            forms = [r"[+ ]", r"%2[Bb]", r"%20"]
+        elif encoded == c:  # "-", ".", "_", "~": two equal alternatives would double the attempts per character
+            forms = [re.escape(c)]
+        else:
+            forms = [re.escape(c), f"(?i:{re.escape(encoded)})"]
         if c in '/"\\':
             forms.append(re.escape(f"\\{c}"))
         if ord(c) <= 0xFFFF:
@@ -40,7 +45,8 @@ def _secret_pattern(value: str) -> str:
 
 
 # ``postgres``, ``db_password``, ``--api-key``, ``oauth2_token``: plain words, unlike the ``q7ZP3mN8`` of a token.
-_NAME_WORD = r"\d{0,4}[A-Za-z]{1,19}\d{0,4}[A-Za-z]?"
+# Atomic: the last letter of a word fits two places, so a long name that does not match would be tried 2^words times.
+_NAME_WORD = r"(?>\d{0,4}[A-Za-z]{1,19}\d{0,4}[A-Za-z]?)"
 _NAME_RE = re.compile(rf"-{{0,2}}{_NAME_WORD}(?:[_.\-]{_NAME_WORD})*")
 # How the names end that the redactors know a secret by.
 _LABELS = ("key", "token", "secret", "password", "passwd", "pass", "passphrase", "pwd", "pw", "credential", "credentials", "auth",

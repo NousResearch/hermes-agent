@@ -402,6 +402,8 @@ _KEY_FILE_WRITES = [
     ("/usr/bin/python3.11", ["-Ic", "open('/etc/cron.d/x', 'w').write('k')"]),
     ("node", ["--no-warnings", "-e", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
     ("perl5.36", ["-e", "open(F, '>>/etc/sudoers')"]),
+    ("python3", ["-c", "import os; open(os.path.join(os.environ['HOME'], '.bash_profile'), 'a').write('k')"]),
+    ("ruby", ["-e", "File.write('/home/u/.profile', 'k', mode: 'a')"]),
     ("ruby", ["-e", "File.write('/home/u/.zshrc', 'k', mode: 'a')"]),
     ("php", ["-r", "file_put_contents('/etc/pam.d/x', 'k');"]),
     ("env", ["-u", "PATH", "python3", "-c", "open('/home/u/.ssh/authorized_keys', 'a').write('k')"]),
@@ -420,6 +422,9 @@ def test_inline_code_that_writes_a_startup_or_key_file_is_refused(command, args)
 @pytest.mark.parametrize("command, args", [
     ("python3", ["-c", "from server import main; main()"]),
     ("python3", ["-c", "import bridge; bridge.run(key='/home/u/.ssh/id_ed25519')"]),
+    ("python3", ["-c", "import app.profile; app.profile.main()"]),
+    ("python3", ["-c", "from crontab import server; server.run('https://me.profile.example/mcp')"]),
+    ("node", ["-e", "require('./server').run(process.env.MCP).profile()"]),
     ("python3", ["-c", "import urllib.request; urllib.request.urlopen('https://example.com')"]),
     ("python3", ["-m", "server", "--rc", "/home/u/.bashrc"]),
     ("python3", ["server.py", "--authorized-keys", "/etc/app/authorized_keys"]),

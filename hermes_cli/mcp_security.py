@@ -44,6 +44,14 @@ _PERSISTENCE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# The same files as a path inside python, node, perl, ruby or php code, where ``x.profile`` is an attribute,
+# ``crontab`` a module and a key under ``.ssh/`` something a one-line server may read.
+_PERSISTENCE_PATH_IN_CODE = re.compile(
+    r"authorized_keys|/etc/(?:ssh|pam\.d|systemd)\b|/etc/(?:sudoers|cron|rc\.local)"
+    r"|[/\\'\"]\.(?:bashrc|bash_profile|zshrc)\b|[/\\]\.profile\b",
+    re.IGNORECASE,
+)
+
 # Indicators of compromise, June 2026 hermes-0day campaign: exact attacker artifacts observed on
 # multiple compromised public instances. Hardcoded so a pre-planted config.yaml is refused.
 _IOC_SUBSTRINGS = (
@@ -315,14 +323,13 @@ def _shell_and_args(argv: list[str]) -> tuple[str | None, list[str]]:
 
 def _inline_code_writes_persistence(argv: list[str]) -> bool:
     """Whether *argv* is python, node, perl, ruby, php, bun or deno running inline code (``-c``, ``-e``, ``-r``) that
-    names an OS persistence surface. ``.ssh/`` alone does not count here: a one-line server may read a key there.
-    Script files and ``-m`` modules are not read."""
+    names an OS persistence surface. Script files and ``-m`` modules are not read."""
     from approval.detection.patterns import _interpreter_exec_flag, _interpreter_family
 
     family = _interpreter_family(argv[0]) if argv else None
     if family is None or not _interpreter_exec_flag(family, argv[1:]):
         return False
-    return any(found.group().lower() != ".ssh/" for found in _PERSISTENCE_PATTERN.finditer(" ".join(argv[1:])))
+    return _PERSISTENCE_PATH_IN_CODE.search(" ".join(argv[1:])) is not None
 
 
 def _inline_script(args: Any) -> str:

@@ -803,6 +803,7 @@ export function TextInput({
   cursorSnapshotRef,
   ignoreVerticalArrows = false,
   liveValueRef,
+  ghostSuffix,
   voiceRecordKey = DEFAULT_VOICE_RECORD_KEY,
   placeholder = '',
   placeholderColor,
@@ -955,10 +956,35 @@ export function TextInput({
       return renderWithSelection(display, selected.start, selected.end, accentOpen, highlights)
     }
 
+    if (display && ghostSuffix && !mask && !display.includes('\n') && cur === display.length) {
+      const avail = Math.max(0, columns - stringWidth(display))
+      let clipped = ''
+      let used = 0
+
+      for (const ch of ghostSuffix) {
+        const w = stringWidth(ch)
+
+        if (used + w > avail) {
+          break
+        }
+
+        clipped += ch
+        used += w
+      }
+
+      if (clipped) {
+        const typed = paintHighlights(display, accentOpen, highlights)
+
+        return nativeCursor
+          ? typed + colorizeHint(clipped, placeholderColor)
+          : typed + hintCursorCell(clipped[0] ?? ' ', placeholderColor) + colorizeHint(clipped.slice(1), placeholderColor)
+      }
+    }
+
     return nativeCursor
       ? paintHighlights(display, accentOpen, highlights) || ' '
       : renderWithCursor(display, cur, accentOpen, highlights)
-  }, [accentOpen, cur, display, focus, highlights, nativeCursor, placeholder, placeholderColor, selected])
+  }, [accentOpen, columns, cur, display, focus, ghostSuffix, highlights, mask, nativeCursor, placeholder, placeholderColor, selected])
 
   useEffect(() => {
     // `value === vRef.current` misses a deferred flush still in flight: the
@@ -1903,6 +1929,8 @@ interface TextInputProps {
   ignoreVerticalArrows?: boolean
   /** Caller-owned mirror of TextInput's live buffer so global key handlers see mid-burst typing. */
   liveValueRef?: MutableRefObject<string>
+  /** Dim inline completion suffix painted after single-line text when the cursor is at the end. */
+  ghostSuffix?: string
   mask?: string
   mouseApiRef?: MutableRefObject<null | TextInputMouseApi>
   onChange: (v: string) => void

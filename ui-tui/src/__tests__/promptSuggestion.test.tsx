@@ -264,3 +264,44 @@ it('clips wide CJK suggestions by terminal cells so the Tab hint stays on one ro
   expect(hint.endsWith(PROMPT_SUGGESTION_KEY_HINT)).toBe(true)
   expect(stringWidth(hint)).toBeLessThanOrEqual(columns)
 })
+
+it('match-as-you-type keeps the remaining suffix on a matching prefix and completes on Tab', async () => {
+  const stdin = new FakeInput()
+  const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
+  let latest = ''
+
+  function Harness() {
+    const [input, setInput] = useState('')
+    const liveInputRef = useRef('')
+
+    latest = input
+    useInputHandlers({
+      actions: { countPrompts: () => 2, dispatchSubmission: vi.fn(), openBacktrack: vi.fn(), sys: vi.fn() },
+      composer: {
+        actions: { clearIn: vi.fn(), setInput },
+        liveInputRef,
+        refs: { queueRef: { current: [] } },
+        state: { completions: [], historyIdx: null, input, inputBuf: [], queueEditIdx: null, tokens: [] },
+        suggestion: 'run the tests'
+      },
+      gateway: { gw: { isCanonical: true } },
+      terminal: { hasSelection: false, stdout },
+      voice: { recordKey: 'ctrl+b' },
+      wheelStep: 3
+    } as any)
+
+    return <TextInput columns={60} ghostSuffix="un the tests" liveValueRef={liveInputRef} onChange={setInput} value={input} />
+  }
+
+  const instance = renderSync(<Harness />, {
+    exitOnCtrlC: false,
+    patchConsole: false,
+    stdin: stdin as any,
+    stdout: stdout as any
+  })
+
+  unmount = () => instance.unmount()
+
+  stdin.send('r\t')
+  await vi.waitFor(() => expect(latest).toBe('run the tests'))
+})

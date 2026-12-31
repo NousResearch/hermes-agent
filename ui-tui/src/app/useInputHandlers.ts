@@ -282,6 +282,7 @@ function handleLeadKeys(
   o: Parameters<typeof handleEscBacktrack>[0]
 ): boolean {
   const suggestion = o.isVoiceKey ? null : composer.suggestion
+  const liveDraft = composer.liveInputRef?.current ?? o.cState.input
 
   return (
     handlePromptSuggestionKey(
@@ -289,7 +290,9 @@ function handleLeadKeys(
       suggestion,
       o.cState.completions.length > 0,
       o.cActions.setInput,
-      composer.liveInputRef?.current
+      liveDraft,
+      o.cState.input,
+      liveDraft.length === 0
     ) || handleEscBacktrack(o)
   )
 }

@@ -1,9 +1,9 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks + Passport A2A
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 524a79fcc9d39a47b81d93b5318126e76e9a7635
+sha: b49dfc95cd3c20be7a5643f4c7f4819e24dc548e
 subdir: packages/webhooks
-version: "0.3.13"
+version: "0.3.14"
 description: >-
   Consolidated IdentyClaw peer platform for Hermes: RODiT-signed /hooks/wake and
   /hooks/agent (Ed25519 via the identyclaw-auth sidecar) plus Passport A2A beside

@@ -379,13 +379,16 @@ def load_reports_from_paths(
     for path, run_id in pw_targets:
         try:
             payload = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             failures += 1
             continue
-        if isinstance(payload, dict) and isinstance(payload.get("suites"), list):
-            failures += _playwright_errors(payload)
-            reports_parsed += 1
-            observations.extend(parse_playwright_json(payload, run_id=run_id))
+        if not (isinstance(payload, dict) and isinstance(payload.get("suites"), list)):
+            # Match artifact collection: an unrecognised report is missing telemetry.
+            failures += 1
+            continue
+        failures += _playwright_errors(payload)
+        reports_parsed += 1
+        observations.extend(parse_playwright_json(payload, run_id=run_id))
 
     for path, run_id in junit_targets:
         try:

@@ -701,6 +701,42 @@ def test_parse_artifact_zip_counts_each_unrecognised_report_next_to_a_valid_one(
     assert (empty.reports_parsed, empty.failures) == (2, 0)
 
 
+@pytest.mark.parametrize(
+    "payload, reports_parsed, failures",
+    [("{}", 1, 1), ("[]", 1, 1), ('{"suites": {}}', 1, 1), ("not JSON", 1, 1), ('{"suites": []}', 2, 0)],
+)
+@pytest.mark.parametrize("via_directory", [False, True])
+def test_local_playwright_reports_match_artifact_collection_health(tmp_path, payload, reports_parsed, failures, via_directory):
+    """Missing telemetry must not look complete when a sibling report is valid."""
+    ok = json.dumps(_pw_report([("a.spec.ts", None, "works", "expected")]))
+    valid = tmp_path / "ok.json"
+    other = tmp_path / "other.json"
+    valid.write_text(ok, encoding="utf-8")
+    other.write_text(payload, encoding="utf-8")
+    if via_directory:
+        local = fw.load_reports_from_paths(reports_dir=tmp_path)
+    else:
+        local = fw.load_reports_from_paths(playwright_files=[valid, other])
+    artifact = fw.parse_artifact_zip_result(_zip_files({"ok.json": ok, "other.json": payload}), run_id="1")
+    assert (local.reports_parsed, local.failures, local.complete) == (reports_parsed, failures, failures == 0)
+    assert (local.reports_parsed, local.failures, local.complete) == (
+        artifact.reports_parsed, artifact.failures, artifact.complete
+    )
+    assert [(o.test_id, o.outcome) for o in local.observations] == [("apps/desktop/e2e/core/a.spec.ts::works", "passed")]
+
+
+def test_local_playwright_invalid_utf8_is_a_collection_failure(tmp_path):
+    valid = tmp_path / "ok.json"
+    valid.write_text(json.dumps(_pw_report([("a.spec.ts", None, "works", "expected")])), encoding="utf-8")
+    invalid = tmp_path / "invalid.json"
+    invalid.write_bytes(b"\xff")
+
+    result = fw.load_reports_from_paths(playwright_files=[valid, invalid])
+
+    assert (result.reports_parsed, result.failures, result.complete) == (1, 1, False)
+    assert len(result.observations) == 1
+
+
 @pytest.mark.parametrize("payload, failures", [
     ({"suites": [], "errors": []}, 0),  # what the workflow leaves for a proven all-quarantined shard
     ({"suites": [], "errors": [{"message": "Error: No tests found."}]}, 1),  # a stale title or spec path

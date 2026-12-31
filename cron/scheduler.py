@@ -2452,6 +2452,8 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
+        # Display only: the run's chat and its preview show what the person wrote, not the frame around it.
+        agent._job_prompt = str(job.get("prompt") or "").strip()
         if owner_execution is not None:
             from cron.session_events import wire_cron_session_events
             wire_cron_session_events(agent, owner_execution, _cfg)

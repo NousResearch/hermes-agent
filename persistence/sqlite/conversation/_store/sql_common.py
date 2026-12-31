@@ -19,6 +19,7 @@ from session_rules.turns import (
     LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES, _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER, _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
 )
+from session_rules.typed_ask import JOB_PROMPT
 
 
 # Session preview = head of the first user message (shown when a session has no title).  A /skill invocation
@@ -151,11 +152,21 @@ _PREVIEW_RAW_SELECT = (
     f" ELSE SUBSTR({_sql_ltrim_whitespace(_PREVIEW_CONTENT_SQL)}, 1, {_PREVIEW_HEAD_CHARS}) END")
 
 
+_PREVIEW_JOB_PROMPT_SQL = _sql_json_extract("m.display_metadata", f"$.{JOB_PROMPT}")
+
+
+# A scheduled run's first row shows the job's own prompt, not the scheduler's instructions its content opens with.
+_PREVIEW_ROW_SELECT = (
+    f"CASE WHEN m.display_metadata IS NOT NULL AND {_PREVIEW_JOB_PROMPT_SQL} <> ''"
+    f" AND NOT {_PREVIEW_STANDALONE_SUMMARY_SQL} AND NOT {_PREVIEW_MERGED_SUMMARY_SQL}"
+    f" THEN SUBSTR({_PREVIEW_JOB_PROMPT_SQL}, 1, {_PREVIEW_REFERENCE_WINDOW}) ELSE {_PREVIEW_RAW_SELECT} END")
+
+
 def _sql_preview_raw(session_id_expr: str = "s.id") -> str:
     """Correlated ``_preview_raw`` column: the first eligible user message of *session_id_expr*.
     ``INDEXED BY`` walks the session in timestamp order and stops at the first eligible row; with planner
     stats older than idx_messages_session_id, SQLite otherwise reads and sorts the whole session (#119403)."""
-    return (f"COALESCE((SELECT {_PREVIEW_RAW_SELECT} FROM messages m INDEXED BY idx_messages_session"
+    return (f"COALESCE((SELECT {_PREVIEW_ROW_SELECT} FROM messages m INDEXED BY idx_messages_session"
         f" WHERE m.session_id = {session_id_expr} AND m.role = 'user' AND m.content IS NOT NULL"
         f" AND {_PREVIEW_ELIGIBLE_SQL} ORDER BY m.timestamp, m.id LIMIT 1), '') AS _preview_raw")
 

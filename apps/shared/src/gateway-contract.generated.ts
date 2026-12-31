@@ -5078,7 +5078,7 @@ export interface PluginToolsetRow {
   description: string
   default_platforms?: string[] | null
 }
-/** ``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile elsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only) (+ ``force`` to remove a plugin that runs a profile elsewhere); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. */
+/** ``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile elsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``update_approval`` = the ``update_review`` the user confirmed, sent only to a backend that returned one; ``accept_capabilities`` is the older form and covers only a re-pin's ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only) (+ ``force`` to remove a plugin that runs a profile elsewhere); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. */
 export interface PluginsManageParams {
   profile?: string | null
   action?: PluginsAction
@@ -5093,6 +5093,7 @@ export interface PluginsManageParams {
   inspected_sha?: string | null
   capability_consent?: PluginCapabilityConsent | null
   accept_capabilities?: boolean | null
+  update_approval?: PluginUpdateApproval | null
   values?: Record<string, unknown> | null
   names?: string[] | null
 }
@@ -5101,7 +5102,15 @@ export interface PluginCapabilityConsent {
   sha: string
   hash: string
 }
-/** ``list`` → ``plugins`` + counts; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name`` (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the running gateway picked it up and re-wired its handlers) and ``activation`` — the honest split of what is live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``); ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the ``delta`` (``{surface: [added...]}``) / ``delta_lines`` a widened pin adds — nothing changed until the client retries with ``accept_capabilities`` — or ``ok=false`` + ``scan_blocked`` with ``scan_verdict`` / ``scan_findings`` (retry a caution verdict with ``force``); ``remove`` → ``ok``/``name`` plus ``cleared_memory_provider`` when the removed plugin was the live ``memory.provider``. */
+/** The ``update_review`` the user confirmed, sent back unchanged (without ``delta_lines``). It applies only while the update still equals it. ``revision`` alone holds ``force`` to the ``sha`` of the ``scan_blocked`` answer the user saw. */
+export interface PluginUpdateApproval {
+  revision: string
+  delta?: Record<string, string[]>
+  python_dependencies?: string[]
+  packaging_only?: boolean
+  activation_required?: boolean
+}
+/** ``list`` → ``plugins`` + counts; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name`` (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the running gateway picked it up and re-wired its handlers) and ``activation`` — the honest split of what is live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``); ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the ``update_review`` the client shows and sends back as ``update_approval`` (``delta`` / ``delta_lines`` repeat it for older clients) — nothing changed until then — or ``ok=false`` + ``scan_blocked`` with ``scan_verdict`` / ``scan_findings`` (retry a caution verdict with ``force``); ``remove`` → ``ok``/``name`` plus ``cleared_memory_provider`` when the removed plugin was the live ``memory.provider``. */
 export interface PluginsManageResult {
   plugins?: AgentPluginRow[] | null
   user_count?: number | null
@@ -5127,6 +5136,7 @@ export interface PluginsManageResult {
   consent_required?: boolean | null
   delta?: Record<string, string[]> | null
   delta_lines?: string[] | null
+  update_review?: PluginUpdateReview | null
   scan_blocked?: boolean | null
   scan_verdict?: string | null
   scan_findings?: PluginScanFinding[] | null
@@ -5228,6 +5238,15 @@ export interface PluginCapabilityDisclosure {
   declared: string[]
   hash: string
   descriptions: Record<string, string>
+}
+/** Everything an ``update`` asks the user, read from one candidate. ``revision``: its full commit. ``delta`` / ``delta_lines``: what a catalog pin adds. ``python_dependencies``: requirements new to Hermes's shared environment; ``packaging_only``: it installs packages through its ``pyproject.toml`` without a new requirement to name. ``activation_required``: the plugin is off and this version turns it on. */
+export interface PluginUpdateReview {
+  revision: string
+  delta?: Record<string, string[]>
+  delta_lines?: string[]
+  python_dependencies?: string[]
+  packaging_only?: boolean
+  activation_required?: boolean
 }
 /** One security-scan finding (``hermes_cli.plugins_install_scan``) on a plugin tree the scan blocked. */
 export interface PluginScanFinding {

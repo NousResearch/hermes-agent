@@ -1823,17 +1823,18 @@ def _plugins_update(rid, params):
     """The same update as the dashboard and ``hermes plugins update``: a catalog install re-pins to the
     current catalog SHA, a git install pulls. Every update is scanned. A refusal changes nothing and
     answers ``ok: false`` with what the client must show before retrying: ``consent_required`` +
-    ``delta``/``delta_lines`` for a re-pin that widens the plugin (retry with ``accept_capabilities``), or
-    ``scan_blocked`` + ``scan_verdict``/``scan_findings`` for a scan block (retry a caution verdict with
-    ``force``)."""
+    ``update_review`` (retry with it as ``update_approval``; an older client's ``accept_capabilities`` covers
+    only ``delta``), or ``scan_blocked`` + ``scan_verdict``/``scan_findings`` for a scan block (retry a
+    caution verdict with ``force``)."""
     name = (params.get("name") or "").strip()
     if not name:
         return _err(rid, 4019, "plugins.update requires a 'name'")
     _ensure_plugin_activation_listener()
     result = _tools_mod("hermes_cli.plugins_cmd").dashboard_update_user_plugin(
-        name, accept_capabilities=bool(params.get("accept_capabilities")), force=bool(params.get("force")))
+        name, accept_capabilities=bool(params.get("accept_capabilities")), force=bool(params.get("force")),
+        update_approval=params.get("update_approval"))
     if result.get("consent_required") or result.get("scan_blocked"):
-        keys = ("ok", "name", "sha", "error", "consent_required", "delta", "delta_lines",
+        keys = ("ok", "name", "sha", "error", "consent_required", "delta", "delta_lines", "update_review",
                 "scan_blocked", "scan_verdict", "scan_findings")
         return _ok(rid, {k: result[k] for k in keys if k in result})
     if not result.get("ok"):

@@ -124,6 +124,8 @@ class PluginScanBlocked(PluginOperationError):
     """Plugin failed the security scan and was not installed."""
 
     failure_class = "scan_blocked"
+    # The full commit an update scanned, so the client's override applies to that commit only.
+    revision = ""
 
     def __init__(self, message: str, scan_result=None):
         super().__init__(message)

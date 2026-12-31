@@ -22,6 +22,7 @@ import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux
 import type { StatusResponse } from "./api-status";
 import type { ProfileCreateResponse, ProfilesResponse } from "./api-profiles";
 import type {
+  AgentPluginUpdateOptions,
   AgentPluginUpdateResponse,
   AgentPluginsUpdateAllResponse,
   CatalogResponse,
@@ -1079,16 +1080,13 @@ export const api = {
 
   updateAgentPlugin: (
     name: string,
-    { acceptCapabilities = false, force = false }: { acceptCapabilities?: boolean; force?: boolean } = {},
+    { acceptCapabilities = false, force = false, approval }: AgentPluginUpdateOptions = {},
   ) =>
-    fetchJSON<AgentPluginUpdateResponse>(
-      `/api/dashboard/agent-plugins/${pluginPath(name)}/update`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accept_capabilities: acceptCapabilities, force }),
-      },
-    ),
+    fetchJSON<AgentPluginUpdateResponse>(`/api/dashboard/agent-plugins/${pluginPath(name)}/update`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accept_capabilities: acceptCapabilities, force, update_approval: approval }),
+    }),
 
   updateAllAgentPlugins: () =>
     fetchJSON<AgentPluginsUpdateAllResponse>("/api/dashboard/agent-plugins/update-all", {

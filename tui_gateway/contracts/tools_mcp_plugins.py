@@ -673,6 +673,33 @@ class PluginCapabilityDisclosure(Result):
     descriptions: dict[str, str]
 
 
+class PluginUpdateApproval(Params):
+    """The ``update_review`` the user confirmed, sent back unchanged (without ``delta_lines``). It applies
+    only while the update still equals it. ``revision`` alone holds ``force`` to the ``sha`` of the
+    ``scan_blocked`` answer the user saw."""
+
+    revision: str
+    delta: dict[str, list[str]] = Field(default_factory=dict)
+    python_dependencies: list[str] = Field(default_factory=list)
+    packaging_only: bool = False
+    activation_required: bool = False
+
+
+class PluginUpdateReview(Result):
+    """Everything an ``update`` asks the user, read from one candidate. ``revision``: its full commit.
+    ``delta`` / ``delta_lines``: what a catalog pin adds. ``python_dependencies``: requirements new to
+    Hermes's shared environment; ``packaging_only``: it installs packages through its ``pyproject.toml``
+    without a new requirement to name. ``activation_required``: the plugin is off and this version turns
+    it on."""
+
+    revision: str
+    delta: dict[str, list[str]] = Field(default_factory=dict)
+    delta_lines: list[str] = Field(default_factory=list)
+    python_dependencies: list[str] = Field(default_factory=list)
+    packaging_only: bool = False
+    activation_required: bool = False
+
+
 class PluginsManageParams(ProfileParams):
     """``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile
     elsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name``
@@ -681,8 +708,9 @@ class PluginsManageParams(ProfileParams):
     ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always
     with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto
     the host that serves this client; ``remove_desktop``: ``name``
-    (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
-    that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
+    (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``update_approval`` = the
+    ``update_review`` the user confirmed, sent only to a backend that returned one; ``accept_capabilities``
+    is the older form and covers only a re-pin's ``delta``, + ``force`` to apply an update whose
     security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)
     (+ ``force`` to remove a plugin that runs a profile elsewhere);
     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
@@ -701,6 +729,7 @@ class PluginsManageParams(ProfileParams):
     inspected_sha: str | None = None
     capability_consent: PluginCapabilityConsent | None = None
     accept_capabilities: bool | None = None
+    update_approval: PluginUpdateApproval | None = None
     values: dict[str, JsonValue] | None = None
     names: list[str] | None = None
 
@@ -915,8 +944,8 @@ class PluginsManageResult(Result):
     running gateway picked it up and re-wired its handlers) and ``activation`` — the honest split of what is
     live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running
     gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``); ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the
-    ``delta`` (``{surface: [added...]}``) / ``delta_lines`` a widened pin adds — nothing changed until the
-    client retries with ``accept_capabilities`` — or ``ok=false`` + ``scan_blocked`` with ``scan_verdict`` /
+    ``update_review`` the client shows and sends back as ``update_approval`` (``delta`` / ``delta_lines``
+    repeat it for older clients) — nothing changed until then — or ``ok=false`` + ``scan_blocked`` with ``scan_verdict`` /
     ``scan_findings`` (retry a caution verdict with ``force``); ``remove`` → ``ok``/``name`` plus
     ``cleared_memory_provider`` when the removed plugin was the live ``memory.provider``."""
 
@@ -947,6 +976,7 @@ class PluginsManageResult(Result):
     consent_required: bool | None = None
     delta: dict[str, list[str]] | None = None
     delta_lines: list[str] | None = None
+    update_review: PluginUpdateReview | None = None
     # ``update`` of a git install whose new code the security scan blocked: nothing changed. A ``caution``
     # verdict can be retried with ``force`` once the user saw ``scan_findings``; ``dangerous`` cannot.
     scan_blocked: bool | None = None

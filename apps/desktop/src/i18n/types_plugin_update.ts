@@ -39,6 +39,13 @@ export interface PluginUpdateTranslations {
   updateConsentTitle: (name: string) => string
   updateConsentBody: (name: string, sha: string) => string
   updateConsentConfirm: string
+  /** One dialog for everything an update needs a yes for: added surfaces, Python packages, activation. */
+  updateReviewBody: (name: string, sha: string) => string
+  updateReviewPackages: (packages: string) => string
+  updateReviewPackaging: string
+  updateReviewTurnsOn: (name: string) => string
+  /** The source moved after the user approved an earlier version. */
+  updateReviewChanged: string
   updateScanTitle: (name: string) => string
   updateScanBody: (name: string, count: number) => string
   updateScanMore: (count: number) => string

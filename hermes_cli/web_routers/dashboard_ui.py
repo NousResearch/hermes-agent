@@ -288,17 +288,22 @@ async def post_agent_plugin_disable(request: Request, name: str, force: bool = F
 @router.post("/api/dashboard/agent-plugins/{name:path}/update")
 async def post_agent_plugin_update(request: Request, name: str):
     from hermes_cli.plugins_cmd import dashboard_update_user_plugin
-    # Body is optional: ``{"accept_capabilities": true}`` applies a re-pin the user confirmed after a
-    # ``consent_required`` answer; ``{"force": true}`` applies an update whose scan returned caution
-    # after the user saw the ``scan_findings``.
+    # Body is optional: ``{"update_approval": {...}}`` is the ``update_review`` of a ``consent_required``
+    # answer the user confirmed (``{"accept_capabilities": true}`` from an older client covers only a
+    # re-pin's wider surface); ``{"force": true}`` applies an update whose scan returned caution after
+    # the user saw the ``scan_findings``.
     try:
         body = await request.json()
     except Exception:
         body = {}
     body = body if isinstance(body, dict) else {}
     accept, force = body.get("accept_capabilities") is True, body.get("force") is True
+    approval = body.get("update_approval")
+    if approval is not None and not isinstance(approval, dict):
+        raise HTTPException(status_code=400, detail="update_approval must be an object.")
     return await _named_plugin_action(
-        request, name, lambda n: dashboard_update_user_plugin(n, accept_capabilities=accept, force=force),
+        request, name, lambda n: dashboard_update_user_plugin(n, accept_capabilities=accept, force=force,
+                                                              update_approval=approval),
         "Update failed.", rescan=True, client_decides=("consent_required", "scan_blocked"))
 
 

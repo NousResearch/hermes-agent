@@ -441,7 +441,7 @@ def interactive_scan_decision(console, verb: str) -> Callable[[Any], bool]:
 
 def scan_blocked_result(exc) -> dict[str, Any]:
     """The non-interactive surfaces' answer to a scan block: the verdict and findings, so the client can
-    show them and, for a caution verdict, retry with ``force``."""
+    show them and, for a caution verdict, retry with ``force``. An update adds the full ``sha`` it scanned."""
     fields = ("pattern_id", "severity", "category", "file", "line", "description")
     return {
         "ok": False, "error": str(exc), "scan_blocked": True,
@@ -450,6 +450,7 @@ def scan_blocked_result(exc) -> dict[str, Any]:
             {k: getattr(f, k) for k in fields}
             for f in (exc.scan_result.findings if exc.scan_result is not None else ())
         ],
+        **({"sha": exc.revision} if exc.revision else {}),
     }
 
 
@@ -504,7 +505,7 @@ def _install_plugin_core(
     reviewed_scan_findings: tuple = (),
     scan_notes: Optional[list] = None,
     python_deps: bool = True,
-    assume_deps_consent: bool = False,
+    assume_deps_consent: bool | Callable[[dict, Path], None] = False,
     catalog: Optional[dict] = None,
     allow_removed: bool = False,
     before_swap=None,
@@ -522,7 +523,8 @@ def _install_plugin_core(
     (the caller's result ``warnings``) instead of printed. *python_deps* False refuses active
     replacements; it never bypasses PM dependency admission. *assume_deps_consent* is the
     caller's ``--yes-deps`` answer carried into the publication consent gate, so a headless
-    install of an active replacement is not refused non-interactively (#122134). *catalog*
+    install of an active replacement is not refused non-interactively (#122134); an update's
+    re-clone passes the check that settles it (``publish_plugin``). *catalog*
     (``{"name", "repo", "tier", "pin"}``) is recorded on the install-metadata record with the
     checked-out sha — provenance lives OUTSIDE the plugin tree, so a repo cannot forge it;
     its ``pin`` is kept only when the checkout satisfies it (a ``--ref`` install is off-pin).

@@ -36,6 +36,12 @@ export const enPluginUpdate: PluginUpdateTranslations = {
   updateConsentBody: (name: string, sha: string) =>
     `The new catalog pin of ${name} (${sha}) adds surfaces the installed version does not have. Apply it only if you trust them:`,
   updateConsentConfirm: 'Apply update',
+  updateReviewBody: (name: string, sha: string) =>
+    `The update of ${name} (${sha}) needs your approval. Apply it only if you trust the plugin.`,
+  updateReviewPackages: (packages: string) => `Installs Python packages: ${packages}`,
+  updateReviewPackaging: 'Installs Python packages declared in its pyproject.toml',
+  updateReviewTurnsOn: (name: string) => `Turns ${name} on. It is not enabled now.`,
+  updateReviewChanged: 'The update changed after you reviewed it, so nothing was installed.',
   updateScanTitle: (name: string) => `Security scan flagged ${name}`,
   updateScanBody: (name: string, count: number) =>
     `The update to ${name} got a caution verdict (${count} ${count === 1 ? 'finding' : 'findings'}). Every update is scanned. Apply it only if you trust the source:`,

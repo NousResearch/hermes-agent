@@ -248,6 +248,11 @@ def worker_route(policy, construct):
     provider and model, so the primary never carries it; the agent's own fallback chain switches them
     together (#139155).
 
+    A key-less launch (every Kanban run) additionally carries the route's credential pool, as the
+    in-process turn's agent gets it: a quota wall (429/402) or a dead account (a 401 whose refresh
+    fails) then rotates to the route's next entry instead of ending the run. A fallback entry's key
+    (and pool) belong to another provider and model, so the primary never carries them.
+
     A primary AuthError walks the chain the agent will actually get: the owner's per-turn
     ``construct_v1`` chain (an ordinary session's refreshed profile fallbacks) when it was sent,
     the frozen snapshot's otherwise (older owner)."""
@@ -266,8 +271,13 @@ def worker_route(policy, construct):
             and not (frozen.get('model') or {}).get('api_mode')):
         api_mode = None
     # The resolved key, not the launch key: a sign-in that keeps its own address does not take a key typed for another.
-    return {'api_key': runtime.get('api_key'), 'base_url': runtime.get('base_url'),
-            'api_mode': api_mode}
+    route = {'api_key': runtime.get('api_key'), 'base_url': runtime.get('base_url'),
+             'api_mode': api_mode}
+    if not construct['api_key']:
+        # Key-less: the route's own key and its pool travel together, so the agent can rotate past an
+        # exhausted or dead account. A bound launch key travels without the route's pool.
+        route['credential_pool'] = runtime.get('credential_pool')
+    return route
 
 
 def checkpoint_agent_kwargs(config):

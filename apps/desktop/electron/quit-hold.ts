@@ -2,7 +2,7 @@
 
 import type { BrowserWindow, WebContents } from 'electron'
 
-import { createAskOnce } from './ask-once'
+import { createAskOnce, type NoteShown } from './ask-once'
 import { allPreviewGuests, unsavedAmong } from './preview-guest-unsaved'
 import { type ActiveWork, quitPromptFor } from './quit-guard'
 import { confirmQuit, isOnScreen, revealWindow } from './unsaved-edits-guard'
@@ -39,8 +39,6 @@ export function createQuitHold({
   windows,
   work
 }: QuitHoldOptions) {
-  /** What opened the question, while its second event may still come. */
-  let copyOf: null | string = null
   const promptFor = (unsavedPages: string[]) => quitPromptFor({ ...work(), unsavedPages }, false, ownsBackend())
 
   /** The window to ask in. Undefined: none can show the question, which then stands alone. */
@@ -56,29 +54,25 @@ export function createQuitHold({
     return revealed && isOnScreen(revealed) ? revealed : undefined
   }
 
-  const askUser = async (guests: WebContents[]): Promise<boolean> => {
+  const askUser = async (guests: WebContents[], noteShown: NoteShown): Promise<boolean> => {
     const titles = (await unsavedAmong(guests)).map(page => page.getTitle() || page.getURL())
     const prompt = promptFor(titles)
     const losesText = titles.length > 0 || Boolean(work().unsavedFiles)
-    const leaves = !prompt || (await confirmQuit(prompt, parent(), prompts, losesText))
+    const leaves = !prompt || (await confirmQuit(prompt, parent(), prompts, losesText, noteShown))
 
-    if (!leaves) {
-      copyOf = null
-
-      // The app must not go on running where nobody sees it.
-      if (!windows().some(isOnScreen)) {
-        showMainWindow()
-      }
+    // The app must not go on running where nobody sees it.
+    if (!leaves && !windows().some(isOnScreen)) {
+      showMainWindow()
     }
 
     return leaves
   }
 
-  const { hold, isAsking, isSettled, settle } = createAskOnce({
-    ask: () => {
+  const { hold, isSettled, settle } = createAskOnce({
+    ask: noteShown => {
       const guests = pages()
 
-      return guests.length > 0 || promptFor([]) ? askUser(guests) : null
+      return guests.length > 0 || promptFor([]) ? askUser(guests, noteShown) : null
     },
     go: quit,
     mustGo
@@ -90,16 +84,6 @@ export function createQuitHold({
     hasPages: () => pages().length > 0,
     /** True when the quit was stopped to ask; the confirm button quits again. */
     hold,
-    isSettled,
-
-    /** Quits for something that reaches the app as two events, named by `source`: the second is no new request. */
-    quitOnce(source: 'interrupt' | 'no window left') {
-      const isCopy = isAsking() && copyOf === source
-      copyOf = isCopy ? null : source
-
-      if (!isCopy) {
-        quit()
-      }
-    }
+    isSettled
   }
 }

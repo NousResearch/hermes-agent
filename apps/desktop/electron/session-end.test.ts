@@ -57,7 +57,7 @@ describe('onSessionEnd', () => {
       expect(signals.listenerCount(signal)).toBe(1)
     })
 
-    it('keeps both copies of a Ctrl-C on the ordinary quit, which may still ask about running chats', () => {
+    it('keeps both copies of a Ctrl-C on the ordinary quit, which is no session end', () => {
       const { calls, signals } = start(platform)
 
       signals.emit('SIGINT')

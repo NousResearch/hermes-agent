@@ -95,17 +95,30 @@ it('holds the close of a popped-out window for unsaved text, on screen, until th
   }
 })
 
-it('closes on the second request, with the question open or not yet there', async () => {
-  const asked = browserWindow(yes)
-  asked.win.close()
-  await vi.waitFor(() => expect(asked.owner.send).toHaveBeenCalledOnce())
-  asked.win.close()
-  expect(asked.isClosed()).toBe(true)
+it('closes on a second request, not on the other half of a double click', async () => {
+  vi.useFakeTimers()
 
-  const hung = browserWindow(() => new Promise(() => undefined))
-  hung.win.close()
-  hung.win.close()
-  expect(hung.isClosed()).toBe(true)
+  try {
+    const { isClosed, owner, win } = browserWindow(yes)
+    win.close()
+    win.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(owner.send).toHaveBeenCalledOnce()
+
+    for (const [wait, closes] of [
+      [100, false],
+      [350, false],
+      [150, true]
+    ] as const) {
+      await vi.advanceTimersByTimeAsync(wait)
+      win.close()
+      expect(isClosed()).toBe(closes)
+    }
+
+    expect(owner.send).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('closes it without a word when nothing is unsaved, or when the whole app goes', async () => {

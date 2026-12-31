@@ -42,12 +42,8 @@ interface ConfirmSecondaryAction {
   onClick: () => void
 }
 
-// Shared confirmation dialog: opens focused on Confirm, Enter confirms (from
-// anywhere in the dialog), Esc/Cancel/backdrop dismiss. Owns the pending → done
-// → close beat and inline error, so callers pass only an async onConfirm that
-// does the work. The redesign has one confirm anatomy: no corner X, a bordered
-// Cancel beside the solid action, and a destructive confirm opens on Cancel,
-// where Enter answers the focused button, so a stray Enter never destroys.
+// The focused control owns Enter/Space in either shell. Initial focus stays
+// on Confirm unless safeDefault or a redesigned destructive dialog selects Cancel.
 export function ConfirmDialog({
   open,
   onClose,
@@ -155,19 +151,9 @@ export function ConfirmDialog({
         onKeyDown={event => {
           // React events bubble through portals: a dialog behind this one must not act on its keys.
           event.stopPropagation()
-
-          // Enter/Space confirm regardless of which button holds focus
-          // (preventDefault stops a focused Cancel from swallowing it).
-          if ((event.key === 'Enter' || event.key === ' ') && !busy && !safeDefault) {
-            event.preventDefault()
-            void run()
-          }
         }}
         onOpenAutoFocus={event => {
-          // Focus must land inside the dialog or the handler above never sees
-          // the key: it stays on whatever opened the dialog (a menu item, a
-          // sidebar row) and Enter re-triggers that instead. Radix's default
-          // would take the X — confirm is the button Enter maps to.
+          // Override Radix's first focusable control (the classic corner close).
           event.preventDefault()
           const target = safeDefault ? cancelRef : confirmRef
           target.current?.focus()
@@ -183,7 +169,10 @@ export function ConfirmDialog({
 
         {children}
         {error && (
-          <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <div
+            className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            role="alert"
+          >
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
             <span>{error}</span>
           </div>

@@ -44,6 +44,18 @@ function strip(): HTMLElement {
 }
 
 describe('GlyphSpinner', () => {
+  it('can be decorative beside visible loading text while standalone loaders keep a status', () => {
+    const { container, rerender } = render(<GlyphSpinner decorative />)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(container.querySelector('.glyph-spinner')?.parentElement?.getAttribute('aria-hidden')).toBe('true')
+
+    rerender(<GlyphSpinner />)
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy()
+
+    rerender(<GlyphSpinner ariaLabel="Connecting" />)
+    expect(screen.getByRole('status', { name: 'Connecting' })).toBeTruthy()
+  })
+
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))

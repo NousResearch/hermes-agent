@@ -391,6 +391,10 @@ function StatusbarHideHint() {
   return hint ? <span className="ml-auto pl-2 text-(--ui-text-quaternary)">{hint}</span> : null
 }
 
+function iconOnlyLabel(item: StatusbarItem) {
+  return !item.label && !item.detail ? item.title || item.toggleLabel : undefined
+}
+
 /** Memoized: `useStatusbarItems` rebuilds the item array whenever ANY of its
  *  inputs change, but each individual item object is usually identical across
  *  those rebuilds. Without this, one changed item (the running timer, say)
@@ -418,6 +422,7 @@ export const StatusbarItemView = memo(function StatusbarItemView({
   }
 
   const tooltipLabel = item.actionId ? <TipKeybindLabel actionId={item.actionId} text={item.title} /> : item.title
+  const accessibleName = iconOnlyLabel(item)
 
   const content = (
     <>
@@ -496,7 +501,12 @@ export const StatusbarItemView = memo(function StatusbarItemView({
     // way profile-switcher.tsx stacks Popover/ContextMenu/Tooltip triggers.
     const trigger = (
       <DropdownMenuTrigger asChild {...openOnRelease}>
-        <button className={cn(STATUSBAR_ACTION_CLASS, item.className)} disabled={item.disabled} type="button">
+        <button
+          aria-label={accessibleName}
+          className={cn(STATUSBAR_ACTION_CLASS, item.className)}
+          disabled={item.disabled}
+          type="button"
+        >
           {content}
         </button>
       </DropdownMenuTrigger>
@@ -554,6 +564,7 @@ export const StatusbarItemView = memo(function StatusbarItemView({
     return (
       <Tip label={tooltipLabel}>
         <a
+          aria-label={accessibleName}
           className={cn(STATUSBAR_ACTION_CLASS, item.className)}
           href={item.href}
           onAuxClick={event => handleExternalAnchorAuxClick(event, item.href)}
@@ -570,6 +581,7 @@ export const StatusbarItemView = memo(function StatusbarItemView({
   return (
     <Tip label={tooltipLabel}>
       <button
+        aria-label={accessibleName}
         className={cn(STATUSBAR_ACTION_CLASS, item.className)}
         disabled={item.disabled}
         onClick={event => {

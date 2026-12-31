@@ -2903,15 +2903,15 @@ def set_config_value(key: str, value: str, force: bool = False):
 
     if key == "display.language":
         from hermes_cli.config_language import display_language_error
-        language_error = display_language_error(value)
-        if language_error:
+        if language_error := display_language_error(value):
             _exit_invalid(language_error)
-
+    from hermes_cli.config_model_slug import check_model_slug_before_write, warn_sibling_model_for_provider_write
+    check_model_slug_before_write(key, value, force=force)  # outside edit lock (#97656)
     from hermes_cli.config_secret_refs import masked_display_value
     config_path = get_config_path()
     with edit_for_config_set(config_path, key, value, force) as user_config:
         key, value, _route_notice = _set_user_key(config_path, user_config, key, value, legacy_key, force)
-
+    warn_sibling_model_for_provider_write(key, value, user_config)  # outside edit lock
     # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.
     env_var = terminal_config_env_var_for_key(key)
     if env_var and key != "terminal.cwd":

@@ -127,3 +127,91 @@ def test_stage_tool_call_message_appends_without_duplicating_existing_prose():
         agent, assistant_message=same_msg, finish_reason="tool_calls", messages=[]
     )
     assert staged_same["content"] == "Option A is faster; Option B is safer."
+
+
+def test_stage_tool_call_message_masks_secrets_in_context_and_preserves_cleaned_preamble():
+    """Secrets in context are masked and a cleaned preamble is never overwritten with raw text."""
+    from agent.chat_completion_helpers import _assistant_content_for_storage
+
+    fake_key = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890"
+    delivered: list[str] = []
+
+    class _CleaningStubAgent(_StubAgent):
+        def _strip_think_blocks(self, text: str) -> str:
+            import re
+            return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+
+        def _build_assistant_message(self, assistant_message, finish_reason):
+            msg = super()._build_assistant_message(assistant_message, finish_reason)
+            msg["content"] = _assistant_content_for_storage(self, assistant_message)
+            return msg
+
+    agent = _CleaningStubAgent(
+        interim_cb=lambda text, *, already_streamed=False: delivered.append(text),
+    )
+    msg = _clarify_msg(
+        content=f"<think>private</think>Preamble key {fake_key}",
+        context=f"Found key {fake_key} in config; rotate it?",
+    )
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    assert fake_key not in staged["content"]
+    assert "<think>" not in staged["content"]
+    assert "rotate it?" in staged["content"]
+
+    agent._emit_interim_assistant_message(staged)
+    assert len(delivered) == 1
+    assert fake_key not in delivered[0]
+
+    # Identical secret-bearing prose and context deduplicate after masking.
+    dup_msg = _clarify_msg(
+        content=f"Found key {fake_key} in config; rotate it?",
+        context=f"Found key {fake_key} in config; rotate it?",
+    )
+    staged_dup, _ = stage_tool_call_message(agent, assistant_message=dup_msg, finish_reason="tool_calls", messages=[])
+    assert staged_dup["content"].count("rotate it?") == 1
+    assert fake_key not in staged_dup["content"]
+
+
+def test_codex_commentary_turn_still_delivers_clarify_context():
+    """Codex commentary items must not hide clarify `context` when interims are enabled."""
+    delivered: list[str] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+    msg = _clarify_msg(content="", context="Decision background for Codex.")
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    staged["codex_message_items"] = [
+        {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "Checking"}]}
+    ]
+
+    agent._emit_interim_assistant_message(staged)
+    assert len(delivered) == 1
+    assert "Checking" in delivered[0]
+    assert "Decision background for Codex." in delivered[0]
+
+
+def test_streamed_preamble_appended_with_clarify_context_streams_only_suffix():
+    """Append-only surfaces get only the new context suffix, not a repeated preamble."""
+    deltas: list[str] = []
+    interims: list[tuple[str, bool]] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: interims.append((text, already_streamed)))
+    agent.stream_delta_callback = lambda text: deltas.append(text)
+    agent._streamed_visible_text = "Checking config."
+    agent._interim_content_fully_streamed = lambda content: content.strip() == agent._streamed_visible_text.strip()
+
+    msg = _clarify_msg(content="Checking config.", context="Found 2 mismatches.")
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    agent._emit_interim_assistant_message(staged)
+
+    assert deltas == ["\n\nFound 2 mismatches."]
+    assert interims == [("Checking config.\n\nFound 2 mismatches.", True)]
+
+
+def test_malformed_clarify_empty_questions_does_not_promote_context():
+    """A clarify call with empty questions must not stage or emit context."""
+    tc = SimpleNamespace(
+        id="call_bad",
+        function=SimpleNamespace(name="clarify", arguments=json.dumps({"context": "orphan", "questions": []})),
+    )
+    msg = SimpleNamespace(content="", tool_calls=[tc], anthropic_content_blocks=None)
+    agent = _StubAgent()
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    assert staged["content"] == ""

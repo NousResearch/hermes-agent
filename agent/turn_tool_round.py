@@ -301,18 +301,28 @@ def stage_tool_call_message(
     # Publish optional ``clarify`` tool ``context`` once as visible assistant prose
     # above the question card (#168346, #133320): reasoning models frequently place their
     # explanation inside thinking blocks and emit empty ``content`` beside ``clarify``.
+    # Clean through the exact same storage/redaction boundary as ordinary assistant text,
+    # and compose onto the already-cleaned ``assistant_msg["content"]`` so masked secrets
+    # and stripped ``<think>`` blocks from the preamble are never restored.
     if assistant_message.tool_calls:
-        from tools.clarify_tool import extract_clarify_context
+        from types import SimpleNamespace
+        from agent.chat_completion_helpers import _assistant_content_for_storage
+        from session_rules.turns import flatten_message_text
+        from tools.clarify_tool import extract_clarify_contexts
 
-        clarify_ctx = extract_clarify_context(assistant_message.tool_calls)
-        if clarify_ctx:
-            existing_visible = agent._strip_think_blocks(turn_content).strip() if turn_content else ""
-            if not existing_visible:
-                turn_content = clarify_ctx
-                assistant_msg["content"] = clarify_ctx
-            elif clarify_ctx not in existing_visible:
-                turn_content = f"{turn_content.rstrip()}\n\n{clarify_ctx}"
-                assistant_msg["content"] = turn_content
+        raw_contexts = extract_clarify_contexts(assistant_message.tool_calls)
+        if raw_contexts:
+            existing_clean = flatten_message_text(assistant_msg.get("content")).strip()
+            new_contexts: list[str] = []
+            for raw_ctx in raw_contexts:
+                cleaned_ctx = _assistant_content_for_storage(agent, SimpleNamespace(content=raw_ctx))
+                if cleaned_ctx and cleaned_ctx not in existing_clean and cleaned_ctx not in new_contexts:
+                    new_contexts.append(cleaned_ctx)
+            if new_contexts:
+                joined = "\n\n".join(new_contexts)
+                combined = f"{existing_clean}\n\n{joined}" if existing_clean else joined
+                assistant_msg["content"] = combined
+                turn_content = combined
 
     # Classify tools regardless of visible content: a substantive tool-only turn must
     # invalidate any older housekeeping fallback (so a two-turn-old housekeeping

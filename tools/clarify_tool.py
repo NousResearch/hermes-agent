@@ -114,8 +114,8 @@ def _result(normalized: list[dict], reply: dict, shown: list[dict] | None = None
     return json.dumps(result, ensure_ascii=False)
 
 
-def extract_clarify_context(tool_calls) -> str:
-    """Return deduplicated user-visible ``context`` strings from ``clarify`` tool calls in order."""
+def extract_clarify_contexts(tool_calls) -> list[str]:
+    """Return deduplicated user-visible ``context`` strings from valid ``clarify`` tool calls."""
     seen: list[str] = []
     for tc in tool_calls or ():
         fn = tc.get("function") if isinstance(tc, dict) else getattr(tc, "function", None)
@@ -134,12 +134,20 @@ def extract_clarify_context(tool_calls) -> str:
             continue
         if not isinstance(args, dict):
             continue
+        questions = args.get("questions")
+        if not isinstance(questions, list) or not questions:
+            continue
         ctx = args.get("context")
         if isinstance(ctx, str):
             cleaned = ctx.strip()
             if cleaned and cleaned not in seen:
                 seen.append(cleaned)
-    return "\n\n".join(seen)
+    return seen
+
+
+def extract_clarify_context(tool_calls) -> str:
+    """Return deduplicated user-visible ``context`` strings from ``clarify`` tool calls in order."""
+    return "\n\n".join(extract_clarify_contexts(tool_calls))
 
 
 def clarify_tool(

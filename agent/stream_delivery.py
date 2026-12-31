@@ -345,6 +345,17 @@ class StreamDeliveryMixin:
         undelivered_parts = list(pending.values())
         asks_clarify = any(isinstance(tc, dict) and (tc.get("function") or {}).get("name") == "clarify"
                            for tc in assistant_msg.get("tool_calls") or ())
+        if asks_clarify and commentary_parts:
+            from types import SimpleNamespace
+            from agent.chat_completion_helpers import _assistant_content_for_storage
+            from tools.clarify_tool import extract_clarify_contexts
+
+            for raw_ctx in extract_clarify_contexts(assistant_msg.get("tool_calls")):
+                cleaned_ctx = _assistant_content_for_storage(self, SimpleNamespace(content=raw_ctx))
+                key = self._normalize_interim_visible_text(cleaned_ctx)
+                if key and key not in pending and not self._interim_text_was_delivered(cleaned_ctx):
+                    pending[key] = cleaned_ctx
+            undelivered_parts = list(pending.values())
         # With interim off, the text beside a clarify call is decision context, not Codex progress.
         # Prefer the draft in content over an unrelated phase=commentary item.
         clarify_fallback = (asks_clarify and getattr(self, "interim_assistant_callback", None) is None
@@ -357,6 +368,23 @@ class StreamDeliveryMixin:
         if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
             return
         already_streamed = self._interim_content_fully_streamed(visible)
+        if asks_clarify and not already_streamed:
+            # When clarify context was appended to an already-streamed preamble, emit only the
+            # unstreamed suffix so append-only surfaces never repeat the preamble.
+            streamed = (getattr(self, "_streamed_visible_text", "") or "").strip()
+            if streamed and visible.startswith(streamed) and len(visible) > len(streamed):
+                suffix = visible[len(streamed):].lstrip()
+                if suffix:
+                    delta_cb = getattr(self, "stream_delta_callback", None)
+                    if callable(delta_cb):
+                        try:
+                            delta_cb(f"\n\n{suffix}")
+                            self._streamed_visible_text = visible
+                            already_streamed = self._interim_content_fully_streamed(visible)
+                        except Exception:
+                            logger.debug("stream_delta_callback error for clarify context", exc_info=True)
+                    else:
+                        visible = suffix
         self._enqueue_stream_hook("on_interim_message", text=visible, already_streamed=already_streamed)
         self._deliver_interim(visible, already_streamed=already_streamed,
                               record=[visible] if clarify_content else undelivered_parts or [visible],

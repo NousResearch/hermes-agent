@@ -503,23 +503,47 @@ def test_windows_bundles_leave_chromium_out_only_when_its_signed_download_exists
 
     root = Path(__file__).resolve().parents[2]
     [pin] = Lockfile(root / "pm/lock.json").artifacts("chromium", target)
-    builder, shipped = tmp_path / "builder.json", tmp_path / "shipped.json"
-    mapped = json.dumps({"schema": 1, "win32": {pin["sha256"]: "b" * 64}})
-    unmapped = json.dumps({"schema": 1, "win32": {"a" * 64: "b" * 64}})
-    monkeypatch.setattr(artifact_mirror, "SIGNED_ARTIFACTS_PATH", builder)
+    manifest = tmp_path / "signed-artifacts.json"
+    monkeypatch.setattr(artifact_mirror, "SIGNED_ARTIFACTS_PATH", manifest)
 
-    builder.write_text(mapped, encoding="utf-8")
-    shipped.write_text(unmapped, encoding="utf-8")
-    bundled = native._bundle_package_names(target, signed_manifest=shipped)
+    manifest.write_text(json.dumps({"schema": 1, "win32": {"a" * 64: "b" * 64}}), encoding="utf-8")
+    bundled = native._bundle_package_names(target)
     assert "chromium" in bundled
     assert {"python", "uv"} <= set(bundled)
 
-    builder.write_text(unmapped, encoding="utf-8")
-    shipped.write_text(mapped, encoding="utf-8")
-    bundled = native._bundle_package_names(target, signed_manifest=shipped)
+    manifest.write_text(json.dumps({"schema": 1, "win32": {pin["sha256"]: "b" * 64}}), encoding="utf-8")
+    bundled = native._bundle_package_names(target)
     assert "chromium" not in bundled
     assert {"python", "uv"} <= set(bundled)
     assert pin["sha256"] in {signed.sha256 for signed in signable_windows_pins(root)}
+
+
+@pytest.mark.parametrize("builder_mapped", [True, False])
+def test_windows_bundles_refuse_a_revision_that_maps_chromium_differently(builder_mapped, tmp_path, monkeypatch):
+    """The builder stages and records tools under its own mapping and the shipped PM reads them under the
+    revision's, so a --ref build across the two would ship a Chromium the app rejects or fetch an unsigned one."""
+    from pm import artifact_mirror
+    from pm.lock import Lockfile
+
+    target = "win32-x64"
+    lock = Lockfile(Path(__file__).resolve().parents[2] / "pm/lock.json")
+    [pin] = lock.artifacts("chromium", target)
+    engine = lock.artifacts("llamacpp-cpu", target)[0]
+    builder, shipped = tmp_path / "builder.json", tmp_path / "shipped.json"
+    monkeypatch.setattr(artifact_mirror, "SIGNED_ARTIFACTS_PATH", builder)
+
+    def write(path, *pins):
+        path.write_text(json.dumps({"schema": 1, "win32": {p["sha256"]: "b" * 64 for p in pins}}), encoding="utf-8")
+
+    write(builder, *([pin] if builder_mapped else []))
+    write(shipped, *([] if builder_mapped else [pin]))
+    with pytest.raises(ValueError, match="signed artifacts differ"):
+        native._bundle_package_names(target, signed_manifest=shipped)
+    assert "chromium" not in native._bundle_package_names("linux-x64", signed_manifest=shipped)
+
+    write(shipped, engine, *([pin] if builder_mapped else []))
+    bundled = native._bundle_package_names(target, signed_manifest=shipped)
+    assert ("chromium" in bundled) is not builder_mapped
 
 
 @pytest.mark.parametrize(

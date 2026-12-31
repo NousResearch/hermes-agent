@@ -45,7 +45,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 
 vi.mock('./profile-ops', () => ({ mergeServerMeta: vi.fn(), pullServerAvatars: vi.fn() }))
 vi.mock('./soul', () => ({ backfillMessagingProtocol: vi.fn() }))
-vi.mock('./roster-actions', () => ({ trackInboundActivity: vi.fn() }))
+vi.mock('./roster-actions', () => ({ $activityToasts: { get: () => false }, trackInboundActivity: vi.fn() }))
 
 import {
   $lastRoster,

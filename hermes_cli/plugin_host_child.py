@@ -1014,6 +1014,10 @@ class _RelayedModelHost:
     def login_dir(self) -> Path:
         return Path(self._fact("login_dir")())
 
+    def inherited_login_dir(self) -> Path | None:
+        folder = self._fact("inherited_login_dir")()
+        return None if folder is None else Path(folder)
+
     def cli_prefix(self) -> str:
         return str(self._fact("cli_prefix")())
 

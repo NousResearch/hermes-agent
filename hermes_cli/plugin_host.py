@@ -1055,6 +1055,7 @@ def _model_host_refs(host: Callable[[], ModelHost]) -> dict[str, tuple[int, Call
     """A fresh ref for each fact a hosted model package reads from this process, resolved when asked."""
     facts: dict[str, Callable[..., object]] = {
         "login_dir": lambda: host().login_dir(),
+        "inherited_login_dir": lambda: host().inherited_login_dir(),
         "cli_prefix": lambda: host().cli_prefix(),
         "owner_setting": lambda key: host().owner_setting(key),
         "plugin_setting": lambda key: host().plugin_setting(key),

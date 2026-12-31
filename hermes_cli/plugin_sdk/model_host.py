@@ -61,6 +61,8 @@ class ModelHost(Protocol):
 
     def login_dir(self) -> Path: ...
 
+    def inherited_login_dir(self) -> Path | None: ...
+
     def cli_prefix(self) -> str: ...
 
     def owner_setting(self, key: str) -> tuple[object, ...]: ...
@@ -88,12 +90,23 @@ class ProfileModelHost:
         self._package = ModelPackage(manifest, (installed or Path(manifest.path or "")).resolve(), published)
 
     def login_dir(self) -> Path:
-        from hermes_cli.plugins_state import _plugin_data_namespace
         from hermes_constants import get_hermes_home
+
+        return self._login_dir_in(get_hermes_home())
+
+    def inherited_login_dir(self) -> Path | None:
+        from hermes_cli.auth import _global_auth_file_path
+
+        self._package.require_reviewed()
+        lender = _global_auth_file_path()  # None in the default profile, or with auth.inherit_default_logins off
+        return None if lender is None else self._login_dir_in(lender.parent)
+
+    def _login_dir_in(self, home: Path) -> Path:
+        from hermes_cli.plugins_state import _plugin_data_namespace
 
         key = self._manifest.key  # the package's own name, unless scoped to the plugin that ships it
         folder = _plugin_data_namespace(key, "") if "/" in key or "\\" in key else key
-        return get_hermes_home() / CLI_LOGIN_DIRS / folder
+        return home / CLI_LOGIN_DIRS / folder
 
     def cli_prefix(self) -> str:
         from hermes_constants import profile_cli_selector

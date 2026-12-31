@@ -29,6 +29,13 @@ _ZFS = "zfs/zpool destroy (dataset/pool destruction)"
     ("lxc-destroy prod", _LXC),
     ('lxc-destroy "$c"', _LXC),
     ("lxc-ls | xargs -n1 lxc-destroy", _LXC),
+    ("find /srv/old -exec lxc-destroy {} \\;", _LXC),
+    ("find /srv/old -exec lxc-destroy '{}' +", _LXC),
+    ("pct 'destroy' 101", _GUEST),
+    ('qm "destroy" 107', _GUEST),
+    ("virsh 'undefine' prod-vm", _VIRSH),
+    ("incus 'delete' prod", _LXC),
+    ("zfs 'destroy' tank/data", _ZFS),
     ("zfs destroy -r tank/data", _ZFS),
     ("ssh nas \"zpool destroy tank\"", _ZFS),
 ])

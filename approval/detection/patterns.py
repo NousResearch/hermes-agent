@@ -779,11 +779,11 @@ DANGEROUS_PATTERNS = [
     # Destroying a guest, a storage volume or a ZFS dataset leaves nothing to restart (#100532). Matched anywhere in
     # the command like the docker rules above, because agents run these verbs inside a quoted remote command
     # (`ssh pve 'pct destroy 101'`); a quoted mention costs one prompt. `virsh destroy` is left out: it is libvirt's
-    # forced power-off, not a removal.
-    (r'\b(?:pct|qm)\s+' + _GLOBAL_FLAGS + r'destroy\b', "pct/qm destroy (Proxmox container/VM destruction)"),
-    (r'\bvirsh\s+' + _GLOBAL_FLAGS + r'(?:undefine|vol-delete)\b', "virsh undefine/vol-delete (VM definition or storage volume destruction)"),
-    (r'\b(?:(?:lxc|incus)\s+' + _GLOBAL_FLAGS + r'(?:delete|rm|remove)\b|lxc-destroy\s+["\']?[\w$`-]|xargs\s+' + _GLOBAL_FLAGS + r'lxc-destroy\b)', "lxc/incus delete (container/VM destruction)"),
-    (r'\b(?:zfs|zpool)\s+' + _GLOBAL_FLAGS + r'destroy\b', "zfs/zpool destroy (dataset/pool destruction)"),
+    # forced power-off, not a removal. The shell may be handed the verb quoted (`pct 'destroy' 101`).
+    (r'\b(?:pct|qm)\s+' + _GLOBAL_FLAGS + r'["\']?destroy\b', "pct/qm destroy (Proxmox container/VM destruction)"),
+    (r'\bvirsh\s+' + _GLOBAL_FLAGS + r'["\']?(?:undefine|vol-delete)\b', "virsh undefine/vol-delete (VM definition or storage volume destruction)"),
+    (r'\b(?:(?:lxc|incus)\s+' + _GLOBAL_FLAGS + r'["\']?(?:delete|rm|remove)\b|lxc-destroy\s+["\']?[\w$`{-]|xargs\s+' + _GLOBAL_FLAGS + r'lxc-destroy\b)', "lxc/incus delete (container/VM destruction)"),
+    (r'\b(?:zfs|zpool)\s+' + _GLOBAL_FLAGS + r'["\']?destroy\b', "zfs/zpool destroy (dataset/pool destruction)"),
     # Gateway protection: never start gateway outside systemd management
     (r'gateway\s+run\b.*(&\s*$|&\s*;|\bdisown\b|\bsetsid\b)', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
     (r'\bnohup\b.*gateway\s+run\b', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),

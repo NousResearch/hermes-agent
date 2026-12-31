@@ -71,9 +71,10 @@ def _match_user_deny_rule(command: str) -> str | None:
     # Code a read did not inspect (eval nested past the limit, a spent budget) refuses, not "no rule matched".
     capped: list[str] = []
     try:
-        # On Windows the path rules fold a home in any case to `~`, which would hide a folder below it from a rule
-        # that spells it out. The deny rules fold only the profile's own case, then read the command as written.
-        for mode in ("exact case", "off") if facts.os_family() == "win32" else ("any case",):
+        # Windows ignores case in a path, so a `~/` rule needs a home in any case folded to `~`. That hides a folder
+        # below the home from a rule that spells it out, so the rules also read the command with only the profile's
+        # own case folded (a rule may name both spellings) and as written.
+        for mode in ("any case", "exact case", "off") if facts.os_family() == "win32" else ("any case",):
             with home_fold_mode(mode):
                 pattern = _first_matching_glob(command, globs, capped)
             if pattern is not None:

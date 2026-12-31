@@ -103,6 +103,9 @@ class TestHomePrefixCaseFold:
         ("*> c:/users/casefoldprobe/secrets*", "echo x >| c:/users/casefoldprobe/secrets/a"),
         ("cd * && type *c:/users/casefoldprobe/secrets*", "cd /tmp && type${IFS}c:/users/casefoldprobe/secrets/a"),
         ("*~/appdata/*", r"type C:\Users\CaseFoldProbe\AppData\Local\HERMES\config.yaml"),
+        ("*~/.bashrc*", r"cp x c:\users\casefoldprobe\.bashrc"),
+        ("*~/.ssh/*", r"cp x c:\users\casefoldprobe\.ssh\id_rsa"),
+        ("*~/.hermes/config.yaml*", r"type c:\users\casefoldprobe\appdata\local\HERMES\config.yaml"),
         ("cp ~/* c:/users/casefoldprobe/secrets*",
          r"cp C:\Users\CaseFoldProbe\a c:\users\casefoldprobe\secrets\b"),
     ])

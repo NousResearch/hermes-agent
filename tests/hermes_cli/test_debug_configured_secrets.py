@@ -86,6 +86,57 @@ def test_a_credential_beside_a_configured_secret_stays_masked(home, template):
     assert neighbour not in out and OPAQUE not in out
 
 
+@pytest.mark.parametrize("name, label, line", [
+    ("DB_PASSWORD", "password", "db password={}"),
+    ("MY_API_KEY", "x-api-key", "x-api-key: {}"),
+    ("MY_API_KEY", "x-api-key", "GET https://api.example/v1?x-api-key={}&page=2"),
+    ("MY_TOKEN", "access_token", '{{"access_token": "{}"}}'),
+    ("MY_SECRET", "OPENAI_API_KEY", "OPENAI_API_KEY={}"),
+    ("AUTH_PASSWORD", "Authorization", "Authorization: {}"),
+])
+def test_a_configured_value_that_names_a_field_does_not_unmask_the_field(home, name, label, line):
+    (home / ".env").write_text(f"{name}={label}\n")
+
+    out = redact_debug_support_text(f"start {line.format('OtherSecretVal9x7q')}\nnext line")
+
+    assert "OtherSecretVal9x7q" not in out and label not in out
+    assert out.startswith("start ") and out.endswith(" line")  # an Authorization rule takes the next word too
+
+
+@pytest.mark.parametrize("secret", [
+    EMAIL_LIKE,
+    "sk-proj-1234567890abcdef1234/tail99",
+    "https://user:pass@host.example/tail99",
+    "pre password=innersecret123 post99",
+    "https://api.example/x?token=abc&sig99",
+])
+def test_no_part_of_a_configured_secret_is_left_by_a_pattern(home, secret):
+    (home / ".env").write_text(f"ACME_API_KEY='{secret}'\n")
+
+    assert redact_debug_support_text(f"sent {secret} on") == "sent REDACTED-ENV-VALUE on"
+
+
+@pytest.mark.parametrize("prefix, rest", [
+    ("sk-proj-", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdef"),
+    ("ghp_012345", "6789ABCDEFGHIJKLMNOPQRSTUV1234"),
+    ("xoxb-1234", "56789012-abcdefGHIJKLmnop"),
+    ("1234567890", ":AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw9"),
+])
+def test_a_longer_key_that_starts_with_a_configured_value_is_masked_whole(home, prefix, rest):
+    (home / ".env").write_text(f"ACME_API_KEY={prefix}\n")
+
+    out = redact_debug_support_text(f"call with {prefix}{rest} failed")
+
+    assert not any(rest[i:i + 6] in out for i in range(len(rest) - 5)) and prefix not in out
+    assert out.startswith("call with ") and out.endswith(" failed")
+
+
+def test_overlapping_configured_secrets_are_masked_whole(home):
+    (home / ".env").write_text("A_API_KEY=alpha12345beta\nB_API_KEY=12345beta67890\n")
+
+    assert redact_debug_support_text("saw alpha12345beta67890 here") == "saw REDACTED-ENV-VALUE here"
+
+
 def test_only_the_profile_being_shared_is_read(home):
     other = home / "profiles" / "work"
     other.mkdir(parents=True)

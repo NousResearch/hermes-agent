@@ -269,14 +269,20 @@ def _release(user_config: dict[str, Any], family: str, key: str, *, mask: bool =
 
 
 def _user_config_to_run_with() -> dict[str, Any]:
-    """The bound profile's own settings with `${VAR}`s as written, chosen as `load_user_config_effective` does."""
-    from agent.safe_worker_policy import worker_config_snapshot
+    """The bound profile's own settings as its file has them now, `${VAR}`s as written. A run that ignores the
+    user's config gets none, or in a managed worker the settings that worker was started with."""
+    from agent.safe_worker_policy import _current_policy
+    from hermes_cli.config import get_config_path
     from hermes_cli.config_backend import user_config_ignored
     from hermes_cli.config_effective import load_user_config_raw_last_good
 
-    if user_config_ignored() and worker_config_snapshot() is None:
+    worker = _current_policy()
+    if worker is not None and worker.ignore_user_config:
+        return load_user_config_raw_last_good()
+    if worker is None and user_config_ignored():
         return {}
-    return load_user_config_raw_last_good()
+    # The explicit path skips a worker's frozen copy, which misses what the plugin itself just saved.
+    return load_user_config_raw_last_good(get_config_path())
 
 
 class HostBackends:

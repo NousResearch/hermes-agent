@@ -11,6 +11,7 @@ import pytest
 
 import hermes_yaml as yaml
 from agent.subagent_lifecycle import bind_subagent_parent
+from agent import safe_worker_policy
 from browser import session_cloud
 from hermes_cli import plugins
 from hermes_cli.agent_plugins import PLUGIN_SCHEMA_V1
@@ -866,6 +867,21 @@ def test_effective_settings_leave_out_an_ignored_user_config(
     (managed / "config.yaml").write_text("tts: {voice-kit: {style: '${KIT_KEY}'}}\n")
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     assert call(raw, effective) == [{"model": "t1"}, {"style": "${KIT_KEY}"}]
+
+
+@pytest.mark.parametrize("ignored", [False, True])
+def test_effective_settings_follow_the_file_inside_a_managed_worker(
+    kit, monkeypatch: pytest.MonkeyPatch, ignored: bool,
+) -> None:
+    _, call = kit
+    raw, effective = (("backends.config", ["voice-kit"], {"family": "tts", **more}) for more in ({}, {"effective": True}))
+    frozen = {"model": "frozen"}
+    monkeypatch.setattr(safe_worker_policy, "_policy", safe_worker_policy._SafeWorkerPolicy(
+        os.getpid(), False, ignored, json.dumps({"tts": {"voice-kit": frozen}})))
+    saved = {"model": "t1", "voice": "${KIT_KEY}"}
+    edit = "backends.update_config", ["voice-kit", {"voice": "${KIT_KEY}"}], {"family": "tts"}
+    # A worker that ignores the user's config keeps to the settings it was started with.
+    assert call(edit, raw, effective) == [None, saved, frozen if ignored else saved]
 
 
 def _select_both_ways(family: str, name: str = "voice-kit") -> list[tuple]:

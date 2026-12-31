@@ -173,6 +173,13 @@ async def automation(connection, ref, params):
     authority.viewer_automation[ref.session_id] = connection
     runner = authority.runner
     home = Path(authority.profile_id)
+    if kind == "loop" and call == "set":
+        if "files" in kwargs:  # paths this gateway retained, never a client's
+            raise AuthorityRefusal("invalid_params", field="files")
+        if attachments := kwargs.pop("attachments", None):  # staged uploads, as ``slash.exec attachments``
+            from gateway.session_busy_controls import steer_attachments
+            paths, mimes = await steer_attachments(authority, attachments)
+            kwargs["files"] = [{"path": path, "mime": mime} for path, mime in zip(paths, mimes)]
 
     def run():
         from gateway.run import _profile_runtime_scope

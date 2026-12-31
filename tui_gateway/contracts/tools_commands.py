@@ -320,7 +320,7 @@ class SlashExecParams(Params):
     # Opaque viewer token echoed as ``owner`` on the clarify requests the command's ``ctx.ask_choice`` sends.
     ask_owner: str | None = None
     # Shared owner only (``slash-exec-attachments-v1``): image/audio/video uploads for a command whose
-    # agent runs inside slash.exec (``/review``), in ``prompt.submit``'s shape, captured immutably at
+    # agent runs inside slash.exec (``/review``) or that keeps them (``/loop``), in ``prompt.submit``'s shape, captured immutably at
     # admission. Any other command, or what prompt.submit would refuse, is ``invalid_params``; never
     # the staged queue. Non-media files ride ``command`` as ``@file:`` refs.
     attachments: list[SideAttachment] | None = None

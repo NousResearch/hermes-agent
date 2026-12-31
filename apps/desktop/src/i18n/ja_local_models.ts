@@ -31,6 +31,12 @@ export const jaLocalModels: TranslationOverride<Translations['settings']['localM
     'speed-gated-quality':
       'より高品質なモデルもこのマシンに載りますが、メモリ帯域の制約で応答が遅くなります — これは速度を保てる最良のモデルです。'
   } as Record<string, string>,
+  missingDefaultTitle: 'デフォルトのモデルが見つかりません',
+  missingDefaultDetail: model =>
+    `新しいチャットは ${model} を使う設定ですが、ファイルがディスク上にありません。別のモデルを選ぶか、もう一度ダウンロードしてください。`,
+  detectedServerTitle: '新しいチャットは別のローカルサーバーを使います',
+  detectedServerDetail: (model, server) =>
+    `${model} は Hermes に保存されていません。新しいチャットは ${server} の llama-server に送られ、別のモデルが動作している可能性があります。意図した設定でない場合は、別のモデルを選んでください。`,
   noRecommendationTitle: 'このマシン向けの自動推奨モデルはありません',
   noRecommendationDetail:
     '自動セットアップには、GPU メモリまたはユニファイドメモリに完全に載り、フルスピードで動く厳選モデルが必要です。下の一覧から選ぶか、ほかのモデルを探すこともできます。',

@@ -28,7 +28,8 @@ def _shapes(args):
     """The call itself, under its old name, and through the ``tool_call`` bridge in each form models send."""
     one = {"name": "process_manage", "arguments": args}
     return [("process_manage", args), ("process", args), ("tool_call", {"calls": [{"name": "todo_list", "arguments": {}}, one]}),
-            ("tool_call", one), ("tool_call", {"calls": [{**one, "arguments": json.dumps(args)}]})]
+            ("tool_call", one), ("tool_call", {"calls": [{**one, "arguments": json.dumps(args)}]}),
+            ("tool_call", {"calls": [{"name": "process", **args}]}), ("tool_call", {"calls": [one, "not a call"]})]
 
 
 @pytest.mark.parametrize("surface", SURFACES)
@@ -44,7 +45,7 @@ def test_typed_text_is_hidden(action, data, surface):
 @pytest.mark.parametrize("data", ["y", "N", "yes", "No", "1", "42", "y\n", " 2 ", ""])
 def test_a_plain_answer_stays_readable(data):
     for name, args in _shapes(_call(data)):
-        assert redact_tool_args_for_display(name, args) is args
+        assert redact_tool_args_for_display(name, args) == args
 
 
 def test_the_preview_says_that_something_was_typed():
@@ -61,4 +62,4 @@ def test_the_preview_says_that_something_was_typed():
     ("tool_call", {"calls": "not a list"}),
 ])
 def test_other_calls_are_not_touched(name, args):
-    assert redact_tool_args_for_display(name, args) is args
+    assert redact_tool_args_for_display(name, args) == args

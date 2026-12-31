@@ -1,0 +1,327 @@
+"""Interactive CLI UI for Hermes Mail (`hermes mail` and `/mail`).
+
+Provides bordered terminal panels and input prompts so users can claim their
+permanent Hermes Mail address, approve or discard drafts, release held mail,
+toggle outbound safety mode, verify trusted senders, compose/schedule mail,
+and copy calendar subscribe links without ever opening the Portal.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from rich.console import Console
+from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
+
+from tools.hermes_mail_native import (
+    HermesMailControlResponse,
+    HermesMailError,
+    hermes_mail_control,
+)
+
+ControlFn = Callable[[dict[str, Any]], HermesMailControlResponse]
+
+
+def _pick_inbox(view: dict[str, Any]) -> dict[str, Any] | None:
+    inboxes = view.get("inboxes")
+    if not isinstance(inboxes, list) or not inboxes:
+        return None
+    first = inboxes[0]
+    return first if isinstance(first, dict) else None
+
+
+def _render_overview(console: Console, view: dict[str, Any]) -> None:
+    inbox = _pick_inbox(view)
+    if inbox is None:
+        domain = view.get("defaultDomain") or "your Hermes Mail domain"
+        console.print(
+            Panel(
+                f"[bold]No Hermes Mail address claimed yet.[/bold]\n\n"
+                f"Domain: [cyan]@{domain}[/cyan]\n"
+                f"Addresses are [yellow]permanent[/yellow] once claimed.",
+                title="Hermes Mail",
+                border_style="cyan",
+            )
+        )
+        return
+
+    address = str(inbox.get("address") or inbox.get("inboxId") or "")
+    send_mode = str(inbox.get("sendMode") or "draft_first")
+    wake_mode = str(inbox.get("wakeMode") or "none")
+    pending = inbox.get("pendingDrafts") if isinstance(inbox.get("pendingDrafts"), list) else []
+    held = inbox.get("heldMessages") if isinstance(inbox.get("heldMessages"), list) else []
+    trusted = inbox.get("trustedSenders") if isinstance(inbox.get("trustedSenders"), list) else []
+    paused_note = "\n[yellow]Sending is currently paused by an administrator.[/yellow]" if view.get("sendingPaused") else ""
+
+    table = Table(show_header=False, box=None, padding=(0, 2))
+    table.add_column("Field", style="dim")
+    table.add_column("Value")
+    table.add_row("Address", f"[bold cyan]{address}[/bold cyan]")
+    table.add_row("Outbound mode", "[yellow]Draft-first (requires approval)[/yellow]" if send_mode == "draft_first" else "[green]Auto-send[/green]")
+    table.add_row("Inbound wake", wake_mode)
+    table.add_row("Pending approvals", f"[bold]{len(pending)}[/bold]" if pending else "0")
+    table.add_row("Held mail", f"[bold red]{len(held)}[/bold red]" if held else "0")
+    table.add_row("Trusted senders", ", ".join(str(x) for x in trusted) if trusted else "(none)")
+
+    console.print(Panel(table, title="Hermes Mail", subtitle=paused_note or None, border_style="cyan"))
+
+
+def _claim_flow(console: Console, view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    domain = str(view.get("defaultDomain") or "")
+    suffix = f"@{domain}" if domain else ""
+    console.print(
+        Panel(
+            f"Choose the permanent handle for your agent's email address.\n"
+            f"Preview: [cyan]<handle>{suffix}[/cyan]\n"
+            f"[dim]Addresses are permanent and cannot be renamed or deleted once claimed.[/dim]",
+            title="Claim Hermes Mail Address",
+            border_style="cyan",
+        )
+    )
+    while True:
+        handle = Prompt.ask("Handle (leave blank to cancel)", default="").strip().lower()
+        if not handle:
+            return view
+        preview = f"{handle}{suffix}"
+        if not Confirm.ask(f"Claim permanent address [bold cyan]{preview}[/bold cyan]?", default=True):
+            continue
+        try:
+            res = control({"kind": "claim", "username": handle})
+            if res.view is not None:
+                console.print(f"[green]Claimed {preview}.[/green]")
+                return res.view
+        except HermesMailError as exc:
+            console.print(f"[red]{exc}[/red]")
+
+
+def _handle_approvals(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    pending = inbox.get("pendingDrafts") if isinstance(inbox.get("pendingDrafts"), list) else []
+    if not pending:
+        console.print("[dim]No drafts waiting for approval.[/dim]")
+        return view
+    table = Table(title="Pending Draft Approvals", border_style="yellow")
+    table.add_column("#", style="bold")
+    table.add_column("To")
+    table.add_column("Subject")
+    table.add_column("Preview")
+    for idx, item in enumerate(pending, 1):
+        if not isinstance(item, dict):
+            continue
+        to_list = item.get("to") if isinstance(item.get("to"), list) else []
+        table.add_row(str(idx), ", ".join(str(x) for x in to_list), str(item.get("subject") or "(no subject)"), str(item.get("preview") or "")[:60])
+    console.print(table)
+    choice = Prompt.ask("Draft # to review (blank to go back)", default="").strip()
+    if not choice.isdigit():
+        return view
+    index = int(choice) - 1
+    if index < 0 or index >= len(pending):
+        return view
+    draft = pending[index]
+    draft_id = str(draft.get("draftId") or "")
+    inbox_id = str(inbox.get("inboxId") or "")
+    action = Prompt.ask("Action", choices=["approve", "discard", "cancel"], default="approve")
+    if action == "cancel":
+        return view
+    try:
+        res = control({"kind": action, "inboxId": inbox_id, "draftId": draft_id})
+        console.print(f"[green]Draft {action}d.[/green]")
+        return res.view or view
+    except HermesMailError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return view
+
+
+def _handle_held(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    held = inbox.get("heldMessages") if isinstance(inbox.get("heldMessages"), list) else []
+    if not held:
+        console.print("[dim]No held mail right now.[/dim]")
+        return view
+    table = Table(title="Held Mail", border_style="red")
+    table.add_column("#", style="bold")
+    table.add_column("From")
+    table.add_column("Subject")
+    table.add_column("Reason")
+    for idx, item in enumerate(held, 1):
+        if not isinstance(item, dict):
+            continue
+        table.add_row(str(idx), str(item.get("from") or ""), str(item.get("subject") or "(no subject)"), str(item.get("reason") or item.get("kind") or ""))
+    console.print(table)
+    choice = Prompt.ask("Message # to handle (blank to go back)", default="").strip()
+    if not choice.isdigit():
+        return view
+    index = int(choice) - 1
+    if index < 0 or index >= len(held):
+        return view
+    msg = held[index]
+    message_id = str(msg.get("messageId") or "")
+    inbox_id = str(inbox.get("inboxId") or "")
+    action = Prompt.ask("Action", choices=["release", "block", "cancel"], default="cancel")
+    if action == "cancel":
+        return view
+    payload: dict[str, Any] = {"kind": action, "inboxId": inbox_id, "messageId": message_id}
+    if action == "release":
+        payload["reason"] = Prompt.ask("Reason for release", default="Verified safe by owner").strip() or "Verified safe"
+    try:
+        res = control(payload)
+        console.print(f"[green]Message {action}d.[/green]")
+        return res.view or view
+    except HermesMailError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return view
+
+
+def _handle_trust(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    inbox_id = str(inbox.get("inboxId") or "")
+    email = Prompt.ask("Personal email to trust (blank to cancel)", default="").strip()
+    if not email:
+        return view
+    try:
+        res = control({"kind": "request_trust_code", "inboxId": inbox_id, "email": email})
+        view = res.view or view
+        console.print(f"[cyan]Verification code sent to {email}.[/cyan]")
+        code = Prompt.ask("Enter 6-digit verification code (blank to cancel)", default="").strip()
+        if not code:
+            return view
+        res2 = control({"kind": "verify_trust_code", "inboxId": inbox_id, "email": email, "code": code})
+        console.print(f"[green]{email} is now trusted.[/green]")
+        return res2.view or view
+    except HermesMailError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return view
+
+
+def _handle_calendar(console: Console, inbox: dict[str, Any], control: ControlFn, *, rotate: bool = False) -> None:
+    inbox_id = str(inbox.get("inboxId") or "")
+    kind = "rotate_subscribe_link" if rotate else "subscribe_link"
+    try:
+        res = control({"kind": kind, "inboxId": inbox_id})
+    except HermesMailError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return
+    links = res.links or {}
+    console.print(
+        Panel(
+            f"[bold]Google Calendar:[/bold] {links.get('googleCalendarUrl') or '-'}\n"
+            f"[bold]Apple / Webcal:[/bold]  {links.get('webcalUrl') or '-'}\n"
+            f"[bold]ICS Feed URL:[/bold]    {links.get('icsUrl') or '-'}\n\n"
+            f"[dim]Keep these subscription URLs private.[/dim]",
+            title="Hermes Mail Calendar Subscribe Links",
+            border_style="green",
+        )
+    )
+
+
+def _handle_compose(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    inbox_id = str(inbox.get("inboxId") or "")
+    to_raw = Prompt.ask("To (comma-separated, blank to cancel)", default="").strip()
+    if not to_raw:
+        return view
+    to = [part.strip() for part in to_raw.split(",") if part.strip()]
+    subject = Prompt.ask("Subject", default="").strip()
+    text = Prompt.ask("Message body", default="").strip()
+    send_at = Prompt.ask("Schedule UTC ISO timestamp (optional, blank to send now)", default="").strip()
+    payload: dict[str, Any] = {
+        "kind": "compose_send",
+        "inboxId": inbox_id,
+        "to": to,
+        "subject": subject,
+        "text": text,
+    }
+    if send_at:
+        payload["sendAt"] = send_at
+    try:
+        res = control(payload)
+        console.print("[green]Scheduled draft created.[/green]" if send_at else "[green]Message sent.[/green]")
+        return res.view or view
+    except HermesMailError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return view
+
+
+def run_mail_cli(
+    *,
+    subcommand: str | None = None,
+    username: str | None = None,
+    rotate: bool = False,
+    console: Console | None = None,
+    control: ControlFn = hermes_mail_control,
+) -> int:
+    """Entry point for both `hermes mail` and `/mail` in CLI."""
+    con = console or Console()
+    try:
+        if subcommand == "claim":
+            handle = (username or "").strip().lower()
+            if not handle:
+                status_res = control({"kind": "status"})
+                view = _claim_flow(con, status_res.view or {}, control)
+                _render_overview(con, view)
+                return 0
+            res = control({"kind": "claim", "username": handle})
+            _render_overview(con, res.view or {})
+            return 0
+
+        res = control({"kind": "status"})
+        view = res.view or {}
+    except HermesMailError as exc:
+        con.print(Panel(f"[red]{exc}[/red]", title="Hermes Mail", border_style="red"))
+        return 1
+
+    if subcommand == "status":
+        _render_overview(con, view)
+        return 0
+
+    if subcommand == "calendar":
+        inbox = _pick_inbox(view)
+        if inbox is None:
+            con.print("[yellow]Claim a Hermes Mail address first (`hermes mail claim`).[/yellow]")
+            return 1
+        _handle_calendar(con, inbox, control, rotate=rotate)
+        return 0
+
+    # Interactive zero-Portal menu
+    while True:
+        _render_overview(con, view)
+        inbox = _pick_inbox(view)
+        if inbox is None:
+            if not Confirm.ask("Claim your permanent Hermes Mail address now?", default=True):
+                return 0
+            view = _claim_flow(con, view, control)
+            if _pick_inbox(view) is None:
+                return 0
+            continue
+
+        choice = Prompt.ask(
+            "Action ([a]pprovals [h]eld [c]ompose [m]ode [t]rust [l]inks [R]otate-cal [r]efresh [q]uit)",
+            choices=["a", "h", "c", "m", "t", "l", "R", "r", "q"],
+            default="q",
+        )
+        if choice == "q":
+            return 0
+        if choice == "r":
+            try:
+                view = control({"kind": "status"}).view or view
+            except HermesMailError as exc:
+                con.print(f"[red]{exc}[/red]")
+        elif choice == "a":
+            view = _handle_approvals(con, inbox, view, control)
+        elif choice == "h":
+            view = _handle_held(con, inbox, view, control)
+        elif choice == "c":
+            view = _handle_compose(con, inbox, view, control)
+        elif choice == "m":
+            current = str(inbox.get("sendMode") or "draft_first")
+            nxt = "auto" if current == "draft_first" else "draft_first"
+            try:
+                res = control({"kind": "settings", "inboxId": str(inbox.get("inboxId") or ""), "sendMode": nxt})
+                view = res.view or view
+                con.print(f"[green]Outbound mode set to {nxt}.[/green]")
+            except HermesMailError as exc:
+                con.print(f"[red]{exc}[/red]")
+        elif choice == "t":
+            view = _handle_trust(con, inbox, view, control)
+        elif choice == "l":
+            _handle_calendar(con, inbox, control, rotate=False)
+        elif choice == "R":
+            _handle_calendar(con, inbox, control, rotate=True)

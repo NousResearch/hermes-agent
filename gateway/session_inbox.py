@@ -103,7 +103,8 @@ def _item_from_record(record, *, unread_when_active: bool, live: frozenset[str])
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
             'delivered_at': float(marker.get('delivered_at') or 0), 'preview': preview,
             'unread': unread,
-            'running': record.ended_at is None and not continued and str(record.session_id) in live}
+            'running': record.ended_at is None and not continued and str(record.session_id) in live,
+            **({'failed': True} if marker.get('failed') is True and not continued else {})}
 
 
 def _item(store, session_id):

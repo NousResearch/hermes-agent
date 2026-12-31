@@ -95,8 +95,9 @@ def _in_bot_chat() -> bool:
         return True
 
 
-def file_run(job: dict, content: str) -> Optional[str]:
-    """File this fire's run session into the inbox. None once filed, else the error."""
+def file_run(job: dict, content: str, *, for_failure: bool = False) -> Optional[str]:
+    """File this fire's run session into the inbox. None once filed, else the error. A failure is marked,
+    except the notice that a finished run's result could not be sent elsewhere: that run did not fail."""
     from persistence_assembly import open_persistence, profile_scope
     store = open_persistence(profile_scope())
     session_id = _run_session(store, job)
@@ -112,7 +113,8 @@ def file_run(job: dict, content: str) -> Optional[str]:
     # tip is returned so the unread watermark lands on the same row.
     tip = store.sessions.patch_model_config_at_tip(session_id, {INBOX_MARKER: {
         "job_id": job.get("id"), "job_name": job.get("name") or job.get("id"),
-        "delivered_at": time.time(), "preview": preview, "preview_plain": True}})
+        "delivered_at": time.time(), "preview": preview, "preview_plain": True,
+        **({"failed": True} if for_failure and not job.get("_delivery_failure_notice") else {})}})
     store.sessions.set_read(tip, False)
     return None
 

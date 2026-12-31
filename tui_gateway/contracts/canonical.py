@@ -664,6 +664,7 @@ class InboxItem(Result):
     preview: str
     unread: bool
     running: bool
+    failed: bool | None = None  # true only for a failed run the user has not replied in
 
 
 class InboxListResult(Result):

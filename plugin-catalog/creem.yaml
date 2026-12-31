@@ -1,7 +1,7 @@
 name: creem
 title: CREEM
 repo: https://github.com/armitage-labs/creem
-sha: 588b44d37300a493f5f0d40924def2894fc07297
+sha: b965049e7b69cbb4e274910549922e794409cb81
 subdir: packages/integrations/hermes
 description: |-
   Run your CREEM store from Hermes: products, checkouts, customers and refunds. After installing, sign in under Connections.
@@ -26,7 +26,7 @@ category: tools
 requires_hermes: ">=1.0.0"
 docs_url: https://docs.creem.io/ai/for-agents/hosted-mcp
 image: https://raw.githubusercontent.com/armitage-labs/creem/f3b7dd30b783cfc782ad962739c3b8e5fef25241/packages/integrations/hermes/assets/banner.png
-version: "1.0.0"
+version: "1.0.1"
 platforms: []
 capabilities:
   provides_tools: []

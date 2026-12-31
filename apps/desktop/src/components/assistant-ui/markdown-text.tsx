@@ -746,7 +746,7 @@ function MarkdownParagraph({
           }
 
           return (
-            <p className={paragraphClass} key={index} {...props}>
+            <p className={paragraphClass} key={index} lang={proseLanguage(segment.text)} {...props}>
               {segment.text.trim()}
             </p>
           )
@@ -764,7 +764,7 @@ function MarkdownParagraph({
   }
 
   return (
-    <p className={paragraphClass} {...props}>
+    <p className={paragraphClass} lang={proseLanguage(children)} {...props}>
       {children}
     </p>
   )
@@ -954,7 +954,7 @@ function MarkdownTextSurface({
               {decorateText ? decorateText(children) : children}
             </p>
           ) : (
-            <MarkdownParagraph {...props} dir={dir} lang={proseLanguage(children)} scratchpad={scratchpad}>
+            <MarkdownParagraph {...props} dir={dir} scratchpad={scratchpad}>
               {decorateText ? decorateText(children) : children}
             </MarkdownParagraph>
           )

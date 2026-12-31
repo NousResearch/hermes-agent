@@ -90,16 +90,15 @@ function hostAction(
 
 // Linux desktops take Ctrl+Alt+arrows for workspaces and window tiling, so pane focus ships on
 // Alt+Shift there. No Ctrl/⌘ in that chord, hence the editable-target opt-in to fire from the composer.
+// On macOS a browser tab uses ⌥⌘ + arrows itself (its tabs, and page to toolbar), so there they ship unbound.
 function paneFocusAction(side: 'left' | 'right' | 'up' | 'down'): KeybindActionMeta {
   const id = `view.focusPane${side[0].toUpperCase()}${side.slice(1)}`
   const defaults = [isLinuxPlatform() ? `alt+shift+${side}` : `mod+alt+${side}`]
 
-  const meta: KeybindActionMeta =
-    side === 'left' || side === 'right'
-      ? browserTabUnboundAction(id, 'view', defaults, { otherBrowserTabKeepsNative: true })
-      : { id, category: 'view', defaults }
-
-  return { ...meta, editableTargetPolicy: 'modified' }
+  // Assigned, not spread: `defaults` is a getter that must keep following the window.
+  return Object.assign(browserTabUnboundAction(id, 'view', defaults, { otherBrowserTabKeepsNative: true }), {
+    editableTargetPolicy: 'modified' as const
+  })
 }
 
 // The self-referential opener — bound + dispatched like any action, but shown in
@@ -347,10 +346,9 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   hostAction('view.closeTerminal', 'view', ['ctrl+shift+w'], { other: 'alt+shift+w' }),
   // ⌘\ — the backslash reads like a mirror line flipping the layout.
   { id: 'view.flipPanes', category: 'view', defaults: ['mod+\\'] },
-  // ⌥⌘ (Windows Ctrl+Alt, Linux Alt+Shift) + arrows move focus to the pane on that side.
-  // Not Control + H/J/K/L: off macOS those are the
-  // command palette (K), the right sidebar (J) and the composer (L), and on macOS they edit text. On
-  // macOS ⌥⌘←/→ switch the browser's own tabs, so a browser tab keeps those two.
+  // ⌥⌘ (Windows Ctrl+Alt, Linux Alt+Shift) + arrows move focus to the pane on that side. Not Control +
+  // H/J/K/L: off macOS those are the command palette (K), the right sidebar (J) and the composer (L),
+  // and on macOS they edit text.
   paneFocusAction('left'),
   paneFocusAction('right'),
   paneFocusAction('up'),

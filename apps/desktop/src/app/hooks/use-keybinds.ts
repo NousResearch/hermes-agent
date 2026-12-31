@@ -18,7 +18,13 @@ import { goBack, historyForward } from '@/app/shell/history-position'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { restoreExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
-import { focusNeighborPane, movePaneItem, openItemMenu, openLayer } from '@/components/pane-shell/tree/focus-neighbor'
+import {
+  focusNeighborPane,
+  isForwardedArrow,
+  movePaneItem,
+  openItemMenu,
+  openLayer
+} from '@/components/pane-shell/tree/focus-neighbor'
 import { trackKeyboardPane } from '@/components/pane-shell/tree/keyboard-pane'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
@@ -257,6 +263,21 @@ function focusKeepsKey(target: EventTarget | null, actionId: string, combo: stri
   }
 
   return isEditableTarget(target) && !actionAllowedInInput(actionId, combo, isMessageBoxInput(target))
+}
+
+const MOVES_FOCUS = /^view\.(?:focusPane|focusItem|openItemMenu)/
+
+/** The action ran, so the key is spent. One that moved the focus stops here: a chat row would also move
+ *  itself on Alt+arrow, a tree step a second time, and a terminal send the chord to its shell. */
+function takeKey(event: KeyboardEvent, actionId: string): void {
+  event.preventDefault()
+
+  if (MOVES_FOCUS.test(actionId)) {
+    event.stopPropagation()
+  }
+
+  markKeybindHandled(event, actionId)
+  recordAction(actionId, 'shortcut')
 }
 
 function typeIntoComposer(event: KeyboardEvent): void {
@@ -788,6 +809,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isForwardedArrow(event)) {
+        return
+      }
+
       noteSwitcherKeyDown(event.code)
 
       // An active IME composition owns the keyboard. Windows Chinese IMEs
@@ -910,9 +935,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           continue
         }
 
-        event.preventDefault()
-        markKeybindHandled(event, actionId)
-        recordAction(actionId, 'shortcut')
+        takeKey(event, actionId)
 
         return
       }

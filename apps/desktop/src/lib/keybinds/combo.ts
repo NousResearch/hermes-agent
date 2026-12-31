@@ -340,7 +340,8 @@ export function isChoiceInput(target: EventTarget | null): target is HTMLInputEl
 
 // Chords a focused CodeMirror editor keeps from the app-wide listener, which runs first. A chord
 // the editor then has no use for (a comment in a plain .txt) does nothing: it is not handed back.
-const CODE_EDITOR_COMBOS = new Set(['mod+/'])
+// Alt+Shift+Up/Down copies the line, and is the Linux default for moving between panes.
+const CODE_EDITOR_COMBOS = new Set(['mod+/', 'alt+shift+up', 'alt+shift+down'])
 
 export function codeEditorClaimsCombo(target: EventTarget | null, combo: string): boolean {
   return CODE_EDITOR_COMBOS.has(combo) && target instanceof Element && target.closest('.cm-editor') != null

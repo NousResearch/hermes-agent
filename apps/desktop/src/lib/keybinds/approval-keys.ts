@@ -1,6 +1,7 @@
 import { getActiveComposer } from '@/app/chat/composer/focus'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
+import { keyboardPane } from '@/components/pane-shell/tree/keyboard-pane'
 
 import { isEditableTarget } from './combo'
 import { composerFocusBlockedBySurface, isActivateOnEnterTarget } from './composer-focus-keys'
@@ -55,6 +56,11 @@ function approvalKeyTarget(
   return event.repeat && button?.closest('[data-approval-kind="schedule"]') ? undefined : button
 }
 
+/** Enter is for the focused control, or for a pane the keyboard was moved to, also when its focused row has gone.
+ *  Escape stays app-wide: it runs nothing. */
+const enterBelongsElsewhere = (target: HTMLElement | null): boolean =>
+  isActivateOnEnterTarget(target) || keyboardPane() !== null
+
 export function handleApprovalKey(event: KeyboardEvent): boolean {
   if (
     event.defaultPrevented ||
@@ -92,7 +98,7 @@ export function handleApprovalKey(event: KeyboardEvent): boolean {
       return false
     }
 
-    if (event.key === 'Enter' && isActivateOnEnterTarget(target) && !runTarget && !emptyComposer) {
+    if (event.key === 'Enter' && enterBelongsElsewhere(target) && !runTarget && !emptyComposer) {
       return false
     }
 

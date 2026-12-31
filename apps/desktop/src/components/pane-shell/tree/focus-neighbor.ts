@@ -119,20 +119,23 @@ function stopsIn(region: HTMLElement): HTMLElement[] {
 }
 
 /** Where focus lands inside a pane that is not a chat: the terminal's input, the item the pane marks
- *  as current (the open page, the open chat), its first list row, then its first control. */
+ *  as current (the open page, the open chat), its first list row, then its first control. A text field
+ *  only when the body has nothing else, or the next J would be typed into it. */
 function landingTarget(region: HTMLElement): HTMLElement | null | undefined {
   if (surfacesOf(region).some(surface => queryVisible(TERMINAL_SLOT, surface))) {
     return document.querySelector<HTMLElement>(TERMINAL_INPUT)
   }
 
   const stops = stopsIn(region)
+  // The body comes before the tab strip: the keys move between panes, not tabs.
+  const inBody = stops.filter(el => el.closest('[data-zone-body],[data-pane-host]'))
+  const controls = inBody.length ? inBody : stops
 
   return (
     stops.find(el => el.matches('[aria-current="page"]')) ??
     stops.find(el => el.matches('[data-slot="row-button"]')) ??
-    // The body comes before the tab strip: the keys move between panes, not tabs.
-    stops.find(el => el.closest('[data-zone-body],[data-pane-host]')) ??
-    stops[0]
+    controls.find(el => !takesText(el)) ??
+    controls[0]
   )
 }
 
@@ -253,19 +256,22 @@ const LAYER = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog
 
 const ARROW = { down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', up: 'ArrowUp' } as const
 
-let handingOver = false
+const forwarded = new WeakSet<Event>()
 
-/** Press an arrow in a widget that moves by arrows itself. */
-function pressArrow(el: Element, direction: PaneDirection): void {
+/** Whether this keydown is an arrow pressed for the user by {@link pressArrow}. It belongs to the widget:
+ *  the dispatcher resolves no shortcut for it, or a pane key rebound to that arrow would answer itself. */
+export const isForwardedArrow = (event: Event): boolean => forwarded.has(event)
+
+/** Press an arrow in a widget that moves by arrows itself. Returns whether it answered: some radio groups
+ *  and sliders carry the role without the keys. */
+function pressArrow(el: Element, direction: PaneDirection): boolean {
   const key = ARROW[direction]
-  // It comes back through the dispatcher, which must leave this one to the widget.
-  handingOver = true
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: key, key })
+  const before = document.activeElement
 
-  try {
-    el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: key, key }))
-  } finally {
-    handingOver = false
-  }
+  forwarded.add(event)
+
+  return !el.dispatchEvent(event) || document.activeElement !== before
 }
 
 /** The open menu, picker or dialog the keyboard is in. One fading out has let go of it. */
@@ -275,14 +281,46 @@ export function openLayer(): HTMLElement | null {
   return layer?.closest('[data-state="open"]') ? layer : null
 }
 
-/** Whether two controls sit side by side: the middle of each is level with the other. Mutual, so a tall
+/** Whether two boxes sit side by side: the middle of each is level with the other. Mutual, so a tall
  *  scroller is not on the line of everything in it. */
-function onSameLine(a: Element, b: Element): boolean {
-  const [one, two] = [boxOf(a), boxOf(b)]
+function level(one: DOMRect, two: DOMRect): boolean {
   const middle = (box: DOMRect) => box.top + box.height / 2
   const spans = (box: DOMRect, y: number) => box.height > 0 && y > box.top && y < box.bottom
 
   return spans(one, middle(two)) && spans(two, middle(one))
+}
+
+const onSameLine = (a: Element, b: Element) => level(boxOf(a), boxOf(b))
+
+/** The whole item a list row is part of: as far out as its containers are no taller than its line. */
+function itemOf(row: HTMLElement): Element {
+  const box = boxOf(row)
+  let item: Element = row
+
+  while (item.parentElement && level(box, boxOf(item.parentElement))) {
+    item = item.parentElement
+  }
+
+  return item
+}
+
+/** What up/down step between: everything but the buttons a list row carries beside it (its ⋮), which
+ *  left/right reach. */
+function linesOf(stops: readonly HTMLElement[]): HTMLElement[] {
+  const rows = stops
+    .filter(el => el.matches('[data-slot="row-button"]'))
+    .map(row => ({ box: boxOf(row), item: itemOf(row) }))
+
+  return stops.filter(el => {
+    // Rows can share a line too (Show more, Show less): none of them is another's button.
+    if (el.matches('[data-slot="row-button"]')) {
+      return true
+    }
+
+    const box = boxOf(el)
+
+    return !rows.some(({ box: rowBox, item }) => item.contains(el) && level(rowBox, box))
+  })
 }
 
 /** The items after (or before) `active`, nearest first. */
@@ -356,11 +394,17 @@ function moveInLayer(layer: HTMLElement, direction: PaneDirection): boolean {
   const panel = layer.matches('[role="menu"]') && !editing && !layer.querySelector('[role^="menuitem"]')
   const items = [...layer.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(el => el.tabIndex >= 0 && isShown(el))
 
-  if ((ownsArrows(active) && !panel) || (drivesList && isVertical(direction))) {
+  const owned = ownsArrows(active) && !panel
+
+  if (owned && pressArrow(active, direction)) {
+    return true
+  }
+
+  if (drivesList && isVertical(direction)) {
     pressArrow(active, direction)
   } else if (isVertical(direction)) {
     stepLine(items, direction === 'down' ? 1 : -1)
-  } else if (!editing && !stepAlongLine(items, direction)) {
+  } else if (!editing && !stepAlongLine(items, direction) && !owned) {
     // Nothing on that side: left still leaves a submenu.
     pressArrow(active, direction)
   }
@@ -372,10 +416,6 @@ function moveInLayer(layer: HTMLElement, direction: PaneDirection): boolean {
  *  items, left/right along one. Returns false when neither has the keyboard (the key then means what it
  *  always did). */
 export function movePaneItem(direction: PaneDirection): boolean {
-  if (handingOver) {
-    return false
-  }
-
   const layer = openLayer()
 
   if (layer) {
@@ -399,16 +439,19 @@ export function movePaneItem(direction: PaneDirection): boolean {
   // Not into a text field: j would type there and the arrows would move its caret. Tab reaches those.
   const stops = stopsIn(pane).filter(el => !takesText(el))
 
-  if (ownsArrows(active)) {
-    pressArrow(active, direction)
-  } else if (isVertical(direction)) {
-    const firstRow = stops.findIndex(el => el.matches('[data-slot="row-button"]'))
+  const owned = ownsArrows(active)
 
-    // In a list the rows are the items, not the buttons each row carries; the controls above it still count.
-    stepLine(
-      firstRow < 0 ? stops : stops.filter((el, i) => i < firstRow || el.matches('[data-slot="row-button"]')),
-      direction === 'down' ? 1 : -1
-    )
+  if (owned && pressArrow(active, direction)) {
+    return true
+  }
+
+  if (isVertical(direction)) {
+    stepLine(linesOf(stops), direction === 'down' ? 1 : -1)
+  } else if (owned) {
+    // A tree folds on left/right without marking the key as used.
+    if (!active.closest('[role="tree"]')) {
+      stepAlongLine(stops, direction)
+    }
   } else if (active.closest('[role="tablist"]') || !stepAlongLine(stops, direction)) {
     // Tabs, and a row that folds, have a left and right of their own.
     pressArrow(active, direction)
@@ -427,8 +470,10 @@ export function openItemMenu(): boolean {
   }
 
   const box = active.getBoundingClientRect()
+  // The file tree focuses a wrapper around the row its menu belongs to.
+  const row = active.querySelector(':scope > [data-slot="tree-row"]') ?? active
 
-  active.dispatchEvent(
+  row.dispatchEvent(
     new MouseEvent('contextmenu', {
       bubbles: true,
       button: 2,

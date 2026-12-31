@@ -7,7 +7,7 @@ import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
-import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $sidebarAgentScroll, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $connection, $gatewayState } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -37,26 +37,30 @@ const agent = (connectionId: string, profile: string, gateway: string): Simplifi
 const STUDIO = agent('studio', 'default', 'Studio')
 const LAB = agent('lab', 'ops', 'Lab box')
 
-function mount(agents: SimplifiedAgent[], query = '', extra: Partial<ComponentProps<typeof SimplifiedAgentList>> = {}) {
-  return render(
-    <MemoryRouter>
-      <StableNavigateProvider>
-        <RootTooltipProvider>
-          <SimplifiedAgentList
-            agents={{ agents, owner: 'studio', sessionsByAgent: new Map() }}
-            allSessions={[]}
-            expanded={{}}
-            onResumeSession={() => {}}
-            onToggle={() => {}}
-            query={query}
-            renderSessions={() => null}
-            {...extra}
-          />
-        </RootTooltipProvider>
-      </StableNavigateProvider>
-    </MemoryRouter>
-  )
-}
+const list = (
+  agents: SimplifiedAgent[],
+  query = '',
+  extra: Partial<ComponentProps<typeof SimplifiedAgentList>> = {}
+) => (
+  <MemoryRouter>
+    <StableNavigateProvider>
+      <RootTooltipProvider>
+        <SimplifiedAgentList
+          agents={{ agents, owner: 'studio', sessionsByAgent: new Map() }}
+          allSessions={[]}
+          expanded={{}}
+          onResumeSession={() => {}}
+          onToggle={() => {}}
+          query={query}
+          renderSessions={() => null}
+          {...extra}
+        />
+      </RootTooltipProvider>
+    </StableNavigateProvider>
+  </MemoryRouter>
+)
+
+const mount = (...args: Parameters<typeof list>) => render(list(...args))
 
 /** The section header's own "+", as distinct from a machine row's ("New agent: <machine>"). */
 /** A search no agent matches: no machine row is drawn, so the header offers New agent. */
@@ -83,6 +87,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $hiddenSidebarAgents.set([])
+  $sidebarAgentScroll.set(0)
   $fleetRoster.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
@@ -174,6 +179,25 @@ it('lists a machine that cannot take an agent, disabled, with the reason its row
 
   expect(item.getAttribute('aria-disabled')).toBe('true')
   expect(item.textContent).toBe(`Lab box${en.shell.gatewayMenu.offline}`)
+})
+
+it('leaves the scroll position to a key pressed in the list, also one a shortcut stops', () => {
+  $sidebarAgentScroll.set(400)
+  const view = mount([STUDIO])
+  const scroller = view.container.querySelector<HTMLElement>('.scroll-fade-y')!
+  const stop = (event: Event) => event.stopPropagation()
+
+  // Agents are still loading: the list is too short for the saved position.
+  scroller.scrollTop = 60
+  view.rerender(list([STUDIO, LAB]))
+  expect(scroller.scrollTop).toBe(400)
+
+  scroller.scrollTop = 60
+  window.addEventListener('keydown', stop, true)
+  fireEvent.keyDown(scroller.querySelector('button')!, { key: 'j' })
+  window.removeEventListener('keydown', stop, true)
+  view.rerender(list([STUDIO, LAB, agent('lab', 'research', 'Lab box')]))
+  expect(scroller.scrollTop).toBe(60)
 })
 
 it('hands the sidebar its reveal request object, so a repeat of the same chat is a new request', () => {

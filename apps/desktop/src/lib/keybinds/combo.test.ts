@@ -80,6 +80,9 @@ describe('codeEditorClaimsCombo', () => {
     document.body.append(editor)
 
     expect(codeEditorClaimsCombo(content, 'mod+/')).toBe(true)
+    // Copy line up / down, which would otherwise move to another pane on Linux.
+    expect(codeEditorClaimsCombo(content, 'alt+shift+down')).toBe(true)
+    expect(codeEditorClaimsCombo(content, 'alt+shift+left')).toBe(false)
     expect(codeEditorClaimsCombo(content, 'mod+k')).toBe(false)
     expect(codeEditorClaimsCombo(document.createElement('div'), 'mod+/')).toBe(false)
     expect(codeEditorClaimsCombo(document, 'mod+/')).toBe(false)

@@ -21,6 +21,8 @@ const BROWSER_RESERVED = {
     'ctrl+shift+tab',
     'mod+alt+left',
     'mod+alt+right',
+    'mod+alt+up',
+    'mod+alt+down',
     ...TAB_SLOTS.map(slot => `mod+${slot}`)
   ],
   other: [
@@ -64,7 +66,9 @@ const browserOwned = (mac: boolean) => [
   'nav.forward',
   ...TAB_SLOTS.map(slot => `view.tabSlot.${slot}`),
   ...TAB_SLOTS.map(slot => `profile.switch.${slot}`),
-  ...(mac ? ['view.focusPaneLeft', 'view.focusPaneRight'] : TAB_SLOTS.map(slot => `session.slot.${slot}`))
+  ...(mac
+    ? ['Left', 'Right', 'Up', 'Down'].map(side => `view.focusPane${side}`)
+    : TAB_SLOTS.map(slot => `session.slot.${slot}`))
 ]
 
 // The keydown a real keyboard sends for a combo: macOS reports Cmd (`mod`)

@@ -86,8 +86,6 @@ it('keeps a handled tab or session switch off the PTY and leaves the same keys u
   // Ctrl+3 as a tab or session jump: no ESC byte.
   expect(passToPty(ran('view.tabSlot.3', { ctrlKey: true, key: '3' }))).toBe(false)
   expect(passToPty(ran('session.slot.3', { ctrlKey: true, key: '3' }))).toBe(false)
-  // Ctrl+H rebound to move to the pane on the left: no Backspace byte.
-  expect(passToPty(ran('view.focusPaneLeft', { ctrlKey: true, key: 'h' }))).toBe(false)
 
   // Unhandled Tab and Ctrl+digit (a declined passthrough) still reach the shell,
   // as do shared Ctrl chords Hermes also ran.

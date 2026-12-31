@@ -1,3 +1,4 @@
+import { movingByKeyboard } from '@/components/pane-shell/tree/keyboard-pane'
 import { visibleClarifyCard } from '@/lib/keybinds/composer-focus-keys'
 
 interface ArrowMove {
@@ -30,7 +31,9 @@ export function isForeignKeystroke(event: globalThis.KeyboardEvent, form: HTMLFo
     return true
   }
 
-  return focusOwnsKeys(document.activeElement as HTMLElement | null)
+  // A pane the keyboard was moved to keeps its keys, as does a menu opened there: a letter never picks an
+  // answer in the chat.
+  return movingByKeyboard() || focusOwnsKeys(document.activeElement as HTMLElement | null)
 }
 
 const ARROWS = new Map<string, (columns: number | undefined) => ArrowMove | null>([

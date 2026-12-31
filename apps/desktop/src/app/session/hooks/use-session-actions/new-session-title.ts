@@ -61,6 +61,10 @@ export async function applyNewSessionTitle(
   const named = chosen ? await write({ session_id: runtimeSessionId, title: chosen }) : false
 
   if (voiceSaid) {
-    await write({ session_id: runtimeSessionId, title: named && chosen ? chosen : voiceChatTitle(voiceSaid), voice_chat: true })
+    await write({
+      session_id: runtimeSessionId,
+      title: named && chosen ? chosen : voiceChatTitle(voiceSaid),
+      voice_chat: true
+    })
   }
 }

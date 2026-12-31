@@ -29,7 +29,9 @@ it('a send behind a lost turn is a queue admission and never arms busy', async (
   $busy.set(false)
   $connection.set({ wsUrl: 'ws://localhost/api/ws?native_dial=unminted', mode: 'local' } as never)
   $queuedPromptsBySession.set({
-    [RUNTIME_SESSION_ID]: [{ attachments: [], id: 'lost-admission', queuedAt: 1, serverStatus: 'unknown', text: 'doomed' }]
+    [RUNTIME_SESSION_ID]: [
+      { attachments: [], id: 'lost-admission', queuedAt: 1, serverStatus: 'unknown', text: 'doomed' }
+    ]
   })
   const requestGateway = vi.fn(async () => ({}) as never)
 

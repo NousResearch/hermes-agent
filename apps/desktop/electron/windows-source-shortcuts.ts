@@ -94,7 +94,11 @@ function acceptedSourceRoot(root: string | null): string | null {
 }
 
 /** True only for the exact shape `install.ps1` New-DesktopShortcuts wrote for *sourceRoot*. */
-export function isInstallerSourceShortcut(details: ShortcutDetails, sourceRoot: string, env: NodeJS.ProcessEnv): boolean {
+export function isInstallerSourceShortcut(
+  details: ShortcutDetails,
+  sourceRoot: string,
+  env: NodeJS.ProcessEnv
+): boolean {
   return INSTALLER_UNPACKED_DIRS.some(dir =>
     matchesInstallerShape(details, win.join(sourceRoot, 'apps', 'desktop', 'release', dir), env)
   )
@@ -139,7 +143,10 @@ interface ShortcutCandidate {
 }
 
 /** Folders by role; a path listed as Start Menu wins so a package-AUMID shortcut never lands there. */
-function shortcutCandidates(desktopFolders: readonly string[], startMenuFolders: readonly string[]): ShortcutCandidate[] {
+function shortcutCandidates(
+  desktopFolders: readonly string[],
+  startMenuFolders: readonly string[]
+): ShortcutCandidate[] {
   const seen = new Map<string, ShortcutCandidate>()
 
   const add = (folders: readonly string[], role: ShortcutRole) => {
@@ -192,8 +199,16 @@ function ownedShortcuts(
  * shortcuts, and only once the running package identity is proven. A saved preference alone never
  * authorizes a change, so a later reinstall of the same checkout keeps its fresh shortcuts.
  */
-export async function repairSourceDesktopShortcuts(deps: SourceShortcutRepairDeps): Promise<SourceShortcutRepairResult> {
-  const result: SourceShortcutRepairResult = { status: 'not-applicable', retargeted: [], removed: [], kept: [], failed: [] }
+export async function repairSourceDesktopShortcuts(
+  deps: SourceShortcutRepairDeps
+): Promise<SourceShortcutRepairResult> {
+  const result: SourceShortcutRepairResult = {
+    status: 'not-applicable',
+    retargeted: [],
+    removed: [],
+    kept: [],
+    failed: []
+  }
   const sourceRoot = acceptedSourceRoot(deps.sourceRoot)
 
   if (deps.platform !== 'win32' || !sourceRoot) {
@@ -201,7 +216,12 @@ export async function repairSourceDesktopShortcuts(deps: SourceShortcutRepairDep
   }
 
   const kept = new Set<string>()
-  const ownedInProcess = ownedShortcuts(deps, sourceRoot, shortcutCandidates(deps.desktopFolders, deps.startMenuFolders), kept)
+  const ownedInProcess = ownedShortcuts(
+    deps,
+    sourceRoot,
+    shortcutCandidates(deps.desktopFolders, deps.startMenuFolders),
+    kept
+  )
 
   // Always ask the shell too: a redirected (e.g. OneDrive) Desktop or Start Menu folder the
   // in-process lookup missed may hold the only owned shortcut. This runs once, right after this
@@ -263,7 +283,9 @@ export async function repairSourceDesktopShortcuts(deps: SourceShortcutRepairDep
         deps.log(`[migration] could not remove source Start Menu shortcut ${shortcut}: ${failure}`)
       } else {
         result.removed.push(shortcut)
-        deps.log(`[migration] removed source Start Menu shortcut ${shortcut}; the package provides its own Start Menu entry`)
+        deps.log(
+          `[migration] removed source Start Menu shortcut ${shortcut}; the package provides its own Start Menu entry`
+        )
       }
 
       continue
@@ -343,7 +365,11 @@ function activationShortcut(
 }
 
 /** Replace one owned shortcut and confirm it reads back as the activation; returns a failure or null. */
-function retargetShortcut(deps: SourceShortcutRepairDeps, shortcut: string, details: ShortcutDetails & { args: string }): string | null {
+function retargetShortcut(
+  deps: SourceShortcutRepairDeps,
+  shortcut: string,
+  details: ShortcutDetails & { args: string }
+): string | null {
   try {
     if (!deps.writeShortcutLink(shortcut, 'replace', details)) {
       return 'writeShortcutLink returned false'

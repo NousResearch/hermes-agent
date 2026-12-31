@@ -18,7 +18,10 @@ const isKnown = (category: string): category is KnownCategory => CATEGORY_ORDER.
 
 /** Templates by category, each matching every word of the search in its title, description or
  *  category. Pure, so the order and the search are tested as data. */
-export function templateGroups(templates: readonly AutomationBlueprint[], query: string): [string, AutomationBlueprint[]][] {
+export function templateGroups(
+  templates: readonly AutomationBlueprint[],
+  query: string
+): [string, AutomationBlueprint[]][] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const groups = new Map<string, AutomationBlueprint[]>()
 
@@ -50,7 +53,8 @@ export function RoutineTemplates({ failed, loading, onPick, onRetry, templates }
   const copy = useRoutinesCopy()
   const [query, setQuery] = useState('')
   const groups = templateGroups(templates, query)
-  const categoryLabel = (category: string) => (isKnown(category) ? copy.templateCategories[category] : capitalized(category, locale))
+  const categoryLabel = (category: string) =>
+    isKnown(category) ? copy.templateCategories[category] : capitalized(category, locale)
 
   return (
     <div className="routines-templates">

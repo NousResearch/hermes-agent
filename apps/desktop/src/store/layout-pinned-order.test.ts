@@ -2,7 +2,14 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { adoptPinnedSession, dropPinnedSession, pinSession, setPinnedSessionOrder, unpinSession } from './layout'
-import { $pinnedOrder, inPinnedOrder, inPinnedOrderIds, placePinnedChat, rememberPinnedOrder, rememberPinnedRows } from './pinned-order'
+import {
+  $pinnedOrder,
+  inPinnedOrder,
+  inPinnedOrderIds,
+  placePinnedChat,
+  rememberPinnedOrder,
+  rememberPinnedRows
+} from './pinned-order'
 import { $pinnedSessionIds } from './pinned-sessions'
 
 const KEY = 'hermes.desktop.pinnedOrder.v1'

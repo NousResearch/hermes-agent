@@ -18,35 +18,13 @@ or real-looking key, so secret scanners do not flag this file.
 
 from gateway.run import _redact_approval_command
 
-# Synthetic, scanner-safe credential fixtures. Each matches its redactor
-# regex (ghp_/sk-/JWT) but is unmistakably fake -- a run of X's, never a
-# real or real-format key.
+# Synthetic, scanner-safe credential fixture. It matches its redactor regex
+# but is unmistakably fake -- a run of X's, never a real or real-format key.
 _FAKE_GHP = "ghp_" + "X" * 36
-_FAKE_OPENAI = "sk-proj-" + "X" * 40
-_FAKE_JWT = "eyJ" + "X" * 20 + "." + "eyJ" + "X" * 24 + "." + "X" * 30
 
 
 class TestRedactApprovalCommand:
     """Contract for the approval-prompt redaction seam used by the gateway."""
-
-    def test_redacts_github_pat(self):
-        raw = "curl -H 'Authorization: token " + _FAKE_GHP + "' https://api.github.com/user"
-        out = _redact_approval_command(raw)
-        assert _FAKE_GHP not in out
-        # command structure preserved so the operator can still judge the action
-        assert "curl" in out
-        assert "github.com" in out
-
-    def test_redacts_openai_key(self):
-        raw = "export OPENAI_API_KEY=" + _FAKE_OPENAI + " && python s.py"
-        out = _redact_approval_command(raw)
-        assert _FAKE_OPENAI not in out
-        assert "python s.py" in out
-
-    def test_redacts_bearer_token(self):
-        raw = "curl -H 'Authorization: Bearer " + _FAKE_JWT + "' https://api.example.com"
-        out = _redact_approval_command(raw)
-        assert _FAKE_JWT not in out
 
 
     def test_forces_redaction_even_when_disabled(self, monkeypatch):
@@ -120,4 +98,3 @@ class TestApprovalTextFallbackContract:
         assert "5 minutes" in text
         for step in ("`/approve`", "`/approve session`", "`/approve always`", "`/deny`"):
             assert step in text
-

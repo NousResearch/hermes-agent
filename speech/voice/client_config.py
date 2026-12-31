@@ -33,17 +33,37 @@ TTS_WIRE_ELEVENLABS = "elevenlabs-tts"
 def _client_direct_enabled() -> bool:
     try:
         from hermes_cli.config import load_config
-        voice_cfg = load_config().get("voice") or {}
+        from hermes_cli.config_read_errors import FailedConfigRead
+        config = load_config()
+        # A file that could not be read is served from an older copy or the defaults: what it
+        # says about the switch is unknown, and relay always works.
+        if isinstance(config, FailedConfigRead):
+            return False
+        voice_cfg = config.get("voice")
+        if voice_cfg is None:
+            voice_cfg = {}
         if not isinstance(voice_cfg, dict):
-            return True
+            return False
         value = voice_cfg.get("client_direct", True)
     except Exception:
+        return False
+    if value is None:  # ``client_direct:`` with nothing after it is an unset key: the default
         return True
-    if isinstance(value, bool):
-        return value
+    if isinstance(value, (bool, int)):  # YAML ``1`` / ``0`` are the switch written as a number
+        return bool(value)
     if isinstance(value, str):
         return value.strip().lower() not in {"0", "false", "no", "off"}
-    return True
+    return False
+
+
+# The Nous managed audio gateway answers no CORS preflight (a renderer fetch is blocked) and its
+# bearer is the profile's rotating Nous token: the host speaks and transcribes through it instead.
+MANAGED_GATEWAY_RELAY = "nous managed gateway (server-side)"
+
+
+def _is_managed_audio_gateway(base_url: Any) -> bool:
+    from tools.managed_tool_gateway import build_vendor_gateway_url
+    return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
 
 
 def _relay(reason: str) -> dict[str, Any]:
@@ -67,14 +87,9 @@ def stt_hallucination_filter() -> dict[str, Any]:
     (``transcribe_recording`` → ``is_whisper_hallucination``), shipped to the
     client so a client-direct transcription agrees with a relayed one instead
     of submitting "thank you" on silence as a real turn."""
-    from speech.voice_mode_transcript import WHISPER_HALLUCINATIONS
+    from speech.voice_mode_transcript import _HALLUCINATION_REPEAT_RE, WHISPER_HALLUCINATIONS
 
-    return {
-        "phrases": sorted(WHISPER_HALLUCINATIONS),
-        # Python's _HALLUCINATION_REPEAT_RE (IGNORECASE) for repetitive filler
-        # like "OK. OK. OK." — a JS regex source, so a single backslash.
-        "repeat_regex": "^(?:thank you|thanks|bye|you|ok|okay|the end|[.,!\\s])+$",
-    }
+    return {"phrases": sorted(WHISPER_HALLUCINATIONS), "repeat_regex": _HALLUCINATION_REPEAT_RE.pattern}
 
 
 def _deepinfra_model(section: dict[str, Any], kind: str) -> Optional[str]:
@@ -116,8 +131,11 @@ def _resolve_stt_client_config() -> dict[str, Any]:
     timeout_s = tc._config_number(_section(stt_config, "openai"), "timeout", 60.0)
 
     def direct(wire: str, base_url: Any, api_key: str, model: Any) -> dict[str, Any]:
-        return _direct(wire, provider, base_url, api_key, model, language=language, timeout_s=timeout_s,
-                       hallucination_filter=stt_hallucination_filter())
+        # Only these models take several languages; the desktop sends any other hint as one code.
+        hint = language if model in tc.OPENAI_LANGUAGE_LIST_MODELS else tc.single_language(language)
+        # ``label``: the name the desktop's own STT errors give the provider (one source with the relay's).
+        return _direct(wire, provider, base_url, api_key, model, language=hint, timeout_s=timeout_s,
+                       hallucination_filter=stt_hallucination_filter(), label=tc.stt_provider_label(provider))
 
     def env_base_url(env_var: str, default: str) -> str:
         from hermes_cli.config import get_env_value
@@ -137,6 +155,8 @@ def _resolve_stt_client_config() -> dict[str, Any]:
             api_key, base_url = tt._resolve_openai_audio_client_config()
         except ValueError as exc:
             return _relay(f"openai resolution failed: {exc}")
+        if _is_managed_audio_gateway(base_url):
+            return _relay(MANAGED_GATEWAY_RELAY)
         return direct(STT_WIRE_OPENAI, base_url, api_key, section.get("model") or tc.DEFAULT_STT_MODEL)
     if provider == "xai":
         # API key only: an xAI OAuth bearer refreshes server-side mid-session and
@@ -151,8 +171,9 @@ def _resolve_stt_client_config() -> dict[str, Any]:
         api_key = tt._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
         if not api_key:
             return _relay("no credentials")
+        # ElevenLabs keys this ``model_id``, not ``model``: the same key the relay path reads.
         return direct(STT_WIRE_ELEVENLABS, env_base_url("ELEVENLABS_STT_BASE_URL", tc.ELEVENLABS_STT_BASE_URL),
-                      api_key, section.get("model") or tc.DEFAULT_ELEVENLABS_STT_MODEL)
+                      api_key, section.get("model_id") or tc.DEFAULT_ELEVENLABS_STT_MODEL)
     if provider == "deepinfra":
         api_key = tt._resolve_provider_key("DEEPINFRA_API_KEY", "deepinfra")
         if not api_key:
@@ -168,7 +189,7 @@ def _resolve_stt_client_config() -> dict[str, Any]:
 # ── TTS ──
 def _resolve_tts_client_config() -> dict[str, Any]:
     from tools import tts_tool as tts
-    from speech.synthesis import openai_compatible as tts_tool_openai, providers as tts_tool_providers
+    from speech.synthesis import openai_compatible as tts_tool_openai, openai_realtime, providers as tts_tool_providers
 
     tts_config = tts._load_tts_config()
     provider = tts._get_provider(tts_config)
@@ -185,6 +206,8 @@ def _resolve_tts_client_config() -> dict[str, Any]:
             api_key, base_url, is_managed = tts_tool_openai._resolve_openai_audio_client_config()
         except ValueError as exc:
             return _relay(f"openai resolution failed: {exc}")
+        if is_managed:
+            return _relay(MANAGED_GATEWAY_RELAY)
         oai = _section(tts_config, "openai")
         model = oai.get("model") or tts_tool_openai.DEFAULT_OPENAI_MODEL
         config_base = oai.get("base_url")
@@ -193,14 +216,23 @@ def _resolve_tts_client_config() -> dict[str, Any]:
         # coercion text_to_speech applies server-side.
         if is_managed and not config_base and model not in tts_tool_openai.MANAGED_OPENAI_TTS_MODELS:
             model = tts_tool_openai.DEFAULT_OPENAI_MODEL
+        if openai_realtime.realtime_model_for(model, api_key, base_url):
+            return _relay("realtime speech is synthesized on the host")
         speed_default = tts_config.get("speed", 1.0) if isinstance(tts_config, dict) else 1.0
         try:
             speed = float(oai.get("speed", speed_default))
         except (TypeError, ValueError):
             speed = 1.0
+        instructions = tts_tool_openai.openai_tts_instructions(oai, model)
+        # A compatible server may stream PCM at another rate; the renderer plays it at this one
+        # unless the response reports its own, as the server's streaming path does.
+        rate = str(oai.get("pcm_sample_rate", "")).strip()
         return _direct(TTS_WIRE_OPENAI, "openai", base_url, api_key, model,
-                       voice=oai.get("voice") or tts_tool_openai.DEFAULT_OPENAI_VOICE, speed=speed,
-                       extra_body=tts_tool_openai._openai_extra_body(oai),
+                       pcm_sample_rate=int(rate) if rate.isdigit() and int(rate) > 0 else None,
+                       voice=oai.get("voice") or tts_tool_openai.default_openai_voice(
+                           model, base_url, is_managed=is_managed and not config_base), speed=speed,
+                       extra_body={**tts_tool_openai._openai_extra_body(oai),
+                                   **({"instructions": instructions} if instructions else {})},
                        min_len=min_len)
     if provider == "elevenlabs":
         api_key = tts._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
@@ -251,9 +283,27 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
                 out[key] = _relay("resolution error")
     # Live dictation always goes through the host's /api/audio/transcribe-stream socket (keys stay
     # server-side), independent of client_direct; the verdict above remains the blob fallback.
+    # `streaming_conversation` is the same wire for Voice Chat, gated by voice.streaming_stt.
+    # `preview` / `preview_conversation`: no wire, but the host re-transcribes the utterance for
+    # display-only live words (speech/transcription/preview.py).
+    from speech.transcription.preview import preview_available
     from speech.transcription.streaming import streaming_available
+    # Direct speech uses renderer HTTP, so only a relay needs the host's TTS dependencies. A client
+    # that relays a direct entry after all reads `relay_available`: whether this host can synthesize.
+    from tools.tts_tool import check_tts_requirements
+    host_field = "available"
+    if out["tts"]["mode"] == "direct":
+        out["tts"]["available"] = True
+        host_field = "relay_available"
+    try:
+        out["tts"][host_field] = bool(check_tts_requirements())
+    except Exception:
+        logger.debug("TTS availability probe failed", exc_info=True)
     try:
         out["stt"]["streaming"] = streaming_available()
+        out["stt"]["streaming_conversation"] = streaming_available(purpose="conversation")
+        out["stt"]["preview"] = preview_available()
+        out["stt"]["preview_conversation"] = preview_available(purpose="conversation")
     except Exception:
         logger.debug("live STT capability probe failed", exc_info=True)
     return out

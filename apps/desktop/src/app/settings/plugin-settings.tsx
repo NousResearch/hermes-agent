@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo } from 'react'
+import { Fragment, useCallback, useEffect, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { setEnvVar } from '@/api/config'
@@ -44,8 +44,9 @@ import { CAPABILITIES_ROUTE } from '../routes'
 import { PluginSettingsForm } from './plugin-settings-form'
 import { EmptyState, ListRowSkeleton, SectionHeading, SettingsContent } from './primitives'
 import { SettingsProfileScope, settingsScopeProfile, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
-import { SettingsFooter, SettingsPageDescription } from './settings-card'
+import { SettingsCard, SettingsCardSkeleton, SettingsFooter, SettingsPageDescription } from './settings-card'
 import { useSettingsGatewayRequest } from './settings-owner-request'
+import { SettingsSubviewTabs } from './settings-subview-tabs'
 
 /** Opens Settings ▸ Plugins at a route; `null` = the overview. */
 export type OpenPluginSettings = (route: null | PluginSettingsRoute) => void
@@ -312,6 +313,30 @@ function PluginSettingsOverview({
       )}
       {entries.length === 0 ? (
         <EmptyState title={copy.empty} />
+      ) : redesign ? (
+        <SettingsCard>
+          {entries.map(entry => {
+            const Icon = entryIcon(entry)
+            const pages = entry.children.length + 1
+
+            return (
+              <button
+                className="global-settings-link-row portal-row-bleed-hover settings-home-row"
+                data-testid={`plugin-settings-row-${entry.uid}`}
+                key={entry.uid}
+                onClick={() => onOpen(pluginSettingsRouteOf(entry))}
+                type="button"
+              >
+                <Icon aria-hidden className="settings-home-row-icon" />
+                <span className="global-settings-link-row-text">
+                  <span className="global-settings-link-row-title">{entry.title}</span>
+                </span>
+                {pages > 1 && <span className="global-settings-link-row-meta">{copy.pageCount(pages)}</span>}
+                <Codicon aria-hidden name="chevron-right" />
+              </button>
+            )
+          })}
+        </SettingsCard>
       ) : (
         <div className="mt-2 grid overflow-hidden rounded-lg border border-(--ui-stroke-tertiary)">
           {entries.map(entry => {
@@ -355,15 +380,21 @@ function PluginSettingsOverview({
 }
 
 function PluginSettingsLoading() {
+  const redesign = usePortalShell()
+
   return (
-    <SettingsContent>
+    <>
       <SettingsProfileScope className="mb-5" />
-      <div className="grid gap-1">
-        <ListRowSkeleton />
-        <ListRowSkeleton />
-        <ListRowSkeleton />
-      </div>
-    </SettingsContent>
+      {redesign ? (
+        <SettingsCardSkeleton rows={3} />
+      ) : (
+        <div className="grid gap-1">
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+        </div>
+      )}
+    </>
   )
 }
 
@@ -389,7 +420,7 @@ function PluginSchemaSettingsPage({ agentKey, owner }: { agentKey: string; owner
   }
 
   return (
-    <SettingsContent>
+    <>
       <SettingsProfileScope className="mb-5" />
       <PluginSettingsForm
         disabled={busy}
@@ -427,7 +458,23 @@ function PluginSchemaSettingsPage({ agentKey, owner }: { agentKey: string; owner
         }}
         title={row.name}
       />
-    </SettingsContent>
+    </>
+  )
+}
+
+/** The redesign draws no rail under Plugins, so a plugin's pages are tabs above the open one. Classic lists
+ *  them in its rail, and the tabs draw nothing there. */
+function PluginSettingsPageTabs({ onOpen, target }: { onOpen: OpenPluginSettings; target: PluginSettingsTarget }) {
+  const { entry } = target
+  const nodes = [undefined, ...entry.children]
+
+  return (
+    <SettingsSubviewTabs
+      label={entry.title}
+      onChange={id => onOpen(pluginSettingsRouteOf(entry, nodes.find(node => pluginSettingsNavId(entry, node) === id)))}
+      tabs={nodes.map(node => ({ id: pluginSettingsNavId(entry, node), label: (node ?? entry).title }))}
+      value={pluginSettingsNavId(entry, target.child)}
+    />
   )
 }
 
@@ -454,35 +501,36 @@ export function PluginSettingsPane({
 
   if (!target) {
     return pending ? (
-      <PluginSettingsLoading />
+      <SettingsContent>
+        <PluginSettingsLoading />
+      </SettingsContent>
     ) : (
       <PluginSettingsOverview entries={entries} missing={missing} onOpen={onOpen} />
     )
   }
 
-  const node = target.child ?? target.entry
+  const { child, entry } = target
+  const { agentKey, render } = child ?? entry
 
-  if (node.agentKey) {
-    // Keyed by (profile, plugin): a scope switch remounts the form, so a
-    // draft never outlives the profile it was typed against.
-    return (
-      <PluginSchemaSettingsPage agentKey={node.agentKey} key={JSON.stringify([owner, node.agentKey])} owner={owner} />
-    )
-  }
-
-  const render = node.render
-
-  if (!render) {
+  if (!agentKey && !render) {
     return <PluginSettingsOverview entries={entries} missing onOpen={onOpen} />
   }
 
-  // Keyed per page so a sub-page switch remounts the plugin's tree (fresh
-  // hook state, fresh error boundary) instead of reconciling across pages.
+  // Each page is keyed, so a switch remounts it: a plugin's tree starts with fresh hook state and a fresh error
+  // boundary, and a form's draft never outlives the profile it was typed against. The tabs stay mounted, so
+  // arrow keys keep their focus.
   return (
-    <SettingsContent key={JSON.stringify([target.entry.uid, target.child?.id ?? null])}>
-      <ContribBoundary id={target.entry.key}>
-        <ContribRender render={render} />
-      </ContribBoundary>
+    <SettingsContent key={entry.uid} scrollKey={JSON.stringify([agentKey && owner, pluginSettingsNavId(entry, child)])}>
+      {entry.children.length > 0 && <PluginSettingsPageTabs onOpen={onOpen} target={target} />}
+      {agentKey ? (
+        <PluginSchemaSettingsPage agentKey={agentKey} key={JSON.stringify([owner, agentKey])} owner={owner} />
+      ) : (
+        <Fragment key={JSON.stringify([entry.uid, child?.id ?? null])}>
+          <ContribBoundary id={entry.key}>
+            <ContribRender render={render!} />
+          </ContribBoundary>
+        </Fragment>
+      )}
     </SettingsContent>
   )
 }

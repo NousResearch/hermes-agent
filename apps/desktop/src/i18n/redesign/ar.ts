@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const arRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية لهذا الوكيل إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
+      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
     newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام الروتينية`
   },
   sharedMetrics: {
@@ -48,8 +48,6 @@ export const arRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      'تستخدم نسخة أخرى من Hermes هذا الوكيل. تتشارك النسختان إعداداته وبياناته، لذا قد تتعارض التغييرات. يمكنك المتابعة أو إغلاق النسخة الأخرى قبل إجراء تغييرات.',
     voice: {
       couldNotStartSession: 'تعذر بدء محادثة صوتية'
     },
@@ -482,6 +480,8 @@ export const arRedesign: RedesignOverlay = {
       grouping: 'الجهاز والوكيل',
       aliasHint: 'يتغير اسم العرض فقط؛ تبقى أسماء الجهاز والوكيل دون تغيير.'
     },
+    hidePinnedDetails: 'إخفاء الوكيل والجهاز',
+    showPinnedDetails: 'إظهار الوكيل والجهاز',
     profileRail: 'شريط الوكلاء',
     nav: {
       cron: 'المهام الروتينية',
@@ -497,6 +497,8 @@ export const arRedesign: RedesignOverlay = {
       showAllCount: count => `إظهار كل المحادثات (${count})`
     },
     row: {
+      pinFailed: 'تعذر تثبيت المحادثة',
+      unpinFailed: 'تعذر إلغاء تثبيت المحادثة',
       ownedByProfile: profile => `تابعة للوكيل ${profile}`,
       copyIdFailed: 'فشل نسخ معرّف المحادثة',
       sessionActions: 'إجراءات المحادثة',
@@ -583,7 +585,9 @@ export const arRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'حُذف الجهاز الذي كانت تعمل عليه هذه الطرفية، لذا لا يمكن إعادة فتحها. أغلق علامة التبويب هذه.',
     terminalGatewayNoShellBody:
-      'لا يوفر هذا الجهاز وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.'
+      'لا يوفر هذا الجهاز وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.',
+    terminalGatewayTooOldBody: 'إصدار Hermes على هذا الجهاز قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
+    terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل الأجهزة المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.'
   },
   preview: {
     saveScopeChanged: 'عُد إلى الاتصال والوكيل الأصليين لحفظ هذه المسودة.',
@@ -633,6 +637,9 @@ export const arRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: 'الجهاز غير متصل',
       allowSession: 'السماح لهذه المحادثة',
+      spoken: {
+        allowedSession: target => `تم السماح لهذه المحادثة: ${target}`
+      },
       alwaysDescription: pattern =>
         `يضيف هذا النمط «${pattern}» إلى قائمة السماح الدائمة (~/.hermes/config.yaml). لن يسأل الوكيل مجددًا عن أوامر كهذه — في هذه المحادثة أو في أي محادثة مستقبلية.`
     },
@@ -643,6 +650,21 @@ export const arRedesign: RedesignOverlay = {
       targetProfile: profile => `يُثبَّت للوكيل ${profile}`
     },
     tool: {
+      cronRow: {
+        running: 'جار إعداد مهمة روتينية',
+        leftOutUnnamed: 'مهمة روتينية مستبعدة',
+        done: {
+          create: name => `تم إعداد "${name}"`,
+          remove: name => `تم حذف "${name}"`
+        },
+        unnamed: {
+          create: 'تم إعداد مهمة روتينية',
+          update: 'تم تحديث مهمة روتينية',
+          remove: 'تم حذف مهمة روتينية',
+          pause: 'تم إيقاف مهمة روتينية مؤقتًا',
+          resume: 'تم استئناف مهمة روتينية'
+        }
+      },
       titles: {
         cronjob: {
           done: 'تم إعداد المهمة الروتينية',
@@ -694,7 +716,8 @@ export const arRedesign: RedesignOverlay = {
     sessionBusy: 'المحادثة مشغولة',
     sessionExported: 'تم تصدير المحادثة',
     sessionExportFailed: 'فشل تصدير المحادثة',
-    sessionOpenFailed: 'تعذّر فتح هذه المحادثة'
+    sessionOpenFailed: 'تعذّر فتح هذه المحادثة',
+    sessionReconnectFailed: 'تعذّر إعادة الاتصال بهذه المحادثة'
   },
   tips: {
     items: {

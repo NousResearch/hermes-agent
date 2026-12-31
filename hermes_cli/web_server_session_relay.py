@@ -132,6 +132,20 @@ def ticket_subject(identity: dict | None) -> str | None:
 #: inside it tells the gateway so (``gateway.runtime_bootstrap.DASHBOARD_LOGIN``). The keeper's dial
 #: and every other caller of ``dial_gateway`` mint a plain ticket.
 _LOGIN_DIAL: contextvars.ContextVar[bool] = contextvars.ContextVar("session_relay_login_dial", default=False)
+#: Beside it, where the relayed client's browser reaches this server (``prefix.browser_base``): the gateway
+#: only sees this process's own loopback dial.
+_BROWSER_BASE: contextvars.ContextVar[str] = contextvars.ContextVar("session_relay_browser_base", default="")
+
+
+def _browser_base_of(ws: Any) -> str:
+    """``prefix.browser_base`` for a client's socket, "" when it cannot be told. Only a card's sign-in
+    needs the address, so failing to work it out never keeps a chat from connecting."""
+    from hermes_cli.dashboard_auth.prefix import browser_base
+    try:
+        return browser_base(ws)
+    except Exception:  # health: allow BLE001 -- see above: no address is a normal answer here
+        _log.debug("session relay: no browser address for this socket", exc_info=True)
+        return ""
 
 
 def signed_in(identity: dict | None) -> bool:
@@ -257,25 +271,27 @@ def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool =
     bounds the whole call: each ensure/discover is given the time left."""
     from hermes_cli.gateway_runtime import (GatewayDiscovery, attachable, discover_gateway_endpoint,
                                            ensure_gateway_runtime, gateway_profile_home, run_elsewhere_verdict)
+    from hermes_cli.gateway_lock_repair import lock_decision
     if (refused := run_elsewhere_verdict(home)) is not None:  # as given: resolving may lead out of the root
         return refused
-    owner_home = gateway_profile_home(home)
-    why = attach_only_reason(owner_home)
-    deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
-    while True:
-        left = max(deadline - time.monotonic(), 0.5)
-        # Sessions only: a user who never started a gateway must not wake its messaging bots or cron.
-        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True, sessions_only=True)
-                 if why is None and start
-                 else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
-        if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
-            break
-        time.sleep(0.5)
-    if attachable(found) or why is None:
-        return found
-    return GatewayDiscovery(found.state, reason_code=f"attach_only_{why}",
-                            detail=f"no running gateway ({found.reason_code or found.state}); start it on this "
-                                   "host the usual way, this process never starts one here")
+    with lock_decision(home):  # one decision for the home asked about and its resolved owner
+        owner_home = gateway_profile_home(home)
+        why = attach_only_reason(owner_home)
+        deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
+        while True:
+            left = max(deadline - time.monotonic(), 0.5)
+            # Sessions only: a user who never started a gateway must not wake its messaging bots or cron.
+            found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True, sessions_only=True)
+                     if why is None and start
+                     else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
+            if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        if attachable(found) or why is None:
+            return found
+        return GatewayDiscovery(found.state, reason_code=f"attach_only_{why}",
+                                detail=f"no running gateway ({found.reason_code or found.state}); start it on this "
+                                       "host the usual way, this process never starts one here")
 
 
 def _local_owner(found) -> bool:
@@ -301,6 +317,7 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     try:
         ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(home), found.endpoint,
                                          scope="host", subject=subject,
+                                         browser_base=_BROWSER_BASE.get(),
                                          **({"via": DASHBOARD_LOGIN} if _LOGIN_DIAL.get() else {}))
     except (OSError, ValueError) as exc:  # DiscoveryError/GatewayClientError are ValueErrors
         raise GatewayUnavailable("ticket_unavailable", type(exc).__name__) from exc
@@ -416,6 +433,7 @@ class SessionRelay:
                                        "since": time.time()}
         self._keeper: asyncio.Task | None = None
         self._local_sockets = 0
+        self.homes: set[Path] = set()  # whose chats were relayed: a card's OAuth redirect may be for them
         from hermes_cli.web_server_display_relay import DisplayAdmissions
         #: Each display ticket a relayed ``/api/ws`` received: its gateway and browser credential.
         self.display_admissions = DisplayAdmissions()
@@ -564,11 +582,13 @@ class SessionRelay:
             if home is None:
                 raise home_error or GatewayUnavailable("profile_unknown")
             # The dial runs as a task, which copies this context when it is created.
-            login = _LOGIN_DIAL.set(signed_in(identity))
+            self.homes.add(home)
+            login, base = _LOGIN_DIAL.set(signed_in(identity)), _BROWSER_BASE.set(_browser_base_of(ws))
             try:
                 dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity))
             finally:
                 _LOGIN_DIAL.reset(login)
+                _BROWSER_BASE.reset(base)
         except GatewayUnavailable as exc:
             if is_launch:
                 self._note(exc.reason, exc.detail)

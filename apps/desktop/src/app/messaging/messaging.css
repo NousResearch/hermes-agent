@@ -375,7 +375,7 @@
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  padding: 3rem calc(var(--portal-sheet-bleed) + 2rem - var(--portal-scrollbar-size)) 2rem;
+  padding: 3rem calc(var(--portal-sheet-bleed) + 2rem - var(--portal-page-scrollbar-gutter)) 2rem;
 }
 
 :root[data-shell='portal'] .msg-sheet-close {
@@ -437,7 +437,7 @@
   display: flex;
   flex-direction: column;
   gap: 2.5rem;
-  padding: 0 calc(var(--portal-sheet-bleed) + 2rem - var(--portal-scrollbar-size)) 3rem;
+  padding: 0 calc(var(--portal-sheet-bleed) + 2rem - var(--portal-page-scrollbar-gutter)) 3rem;
 }
 
 /* The Team Gateway card is a PageCard inside the sheet: match the sibling msg-sheet-card geometry. */
@@ -841,10 +841,10 @@
 
   /* Compact keeps one 32px text edge, so cards bleed the token's 16px. */
   :root[data-shell='portal'] .msg-sheet-head {
-    padding: 1.5rem calc(var(--portal-sheet-bleed) + 1rem - var(--portal-scrollbar-size)) 1.5rem;
+    padding: 1.5rem calc(var(--portal-sheet-bleed) + 1rem - var(--portal-page-scrollbar-gutter)) 1.5rem;
   }
 
   :root[data-shell='portal'] .msg-sheet-body {
-    padding: 0 calc(var(--portal-sheet-bleed) + 1rem - var(--portal-scrollbar-size)) 1.5rem;
+    padding: 0 calc(var(--portal-sheet-bleed) + 1rem - var(--portal-page-scrollbar-gutter)) 1.5rem;
   }
 }

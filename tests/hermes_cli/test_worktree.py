@@ -629,16 +629,6 @@ class TestShallowCloneDeepening:
         self._age(wt)
         return up, clone, wt
 
-    def test_shallow_disconnect_reproduces_false_unpushed(self, tmp_path):
-        """Sanity: without deepening, the primitive misreports unpushed."""
-        import cli
-
-        _, _clone, wt = self._stuck_worktree(tmp_path)
-        assert cli._worktree_has_unpushed_commits(str(wt)), (
-            "expected the shallow disconnect to look like unpushed commits — "
-            "if this stops reproducing, the fixture no longer exercises the bug"
-        )
-
     def test_repo_is_shallow_detection(self, tmp_path, git_repo):
         import cli
 

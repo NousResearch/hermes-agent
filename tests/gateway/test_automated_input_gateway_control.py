@@ -22,7 +22,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.platforms.webhook import WebhookAdapter
 from gateway.session_envelope import restore_native
 from tests.fixtures.storage_holder import raw_holder
-from tests.gateway.fixtures.webhook_route_authority import mount_authority
+from tests.gateway.fixtures.webhook_route_authority import earlier_webhook_build, mount_authority
 from tests.gateway.test_automation_notification_category import _authority, _native_owner
 
 
@@ -110,10 +110,13 @@ def _rewriting_hook():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('rewritten', [False, True])
 async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_retry(rewritten):
-    """Upgrade: a delivery committed before webhook prompts were admitted as text stores the flag on.
-    The provider's unchanged retry after the upgrade gets the duplicate receipt; a retry with changed
-    input under the same delivery id still conflicts; the committed row restores as text. ``rewritten``
-    covers a row a ``pre_gateway_dispatch`` hook rewrote (compared by its ingress fingerprint)."""
+    """Upgrade: a delivery committed before webhook prompts were admitted as text stores the flag on,
+    keyed by its id header. The provider's unchanged retry after the upgrade gets the duplicate
+    receipt; the committed row restores as text. The same signed body rendered differently (the
+    route's prompt was edited) is not that delivery: a header-keyed row never blocks it, so it is
+    admitted under its signed identity, and a retry of that identity rendered otherwise conflicts.
+    ``rewritten`` covers a row a ``pre_gateway_dispatch`` hook rewrote (compared by its ingress
+    fingerprint)."""
     if rewritten:
         _rewriting_hook()
     adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={
@@ -128,14 +131,17 @@ async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_ret
                 'X-GitHub-Delivery': 'd-old', 'X-Hub-Signature-256':
                 'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()})
 
-        with patch.object(webhook, 'MessageEvent', _flag_on_event):
+        with patch.object(webhook, 'MessageEvent', _flag_on_event), earlier_webhook_build():
             assert (await post('ordinary text')).status == 202
         retry = await post('ordinary text')
         assert (retry.status, (await retry.json())['status']) == (200, 'duplicate')
-        assert (await post('changed text')).status == 503
+        adapter._routes['fixture']['prompt'] = 'edited {text}'
+        assert (await post('ordinary text')).status == 202
+        adapter._routes['fixture']['prompt'] = '{text}'
+        assert (await post('ordinary text')).status == 503
         runner = adapter._message_handler.__self__
-        [row] = raw_holder(runner.session_authority.persistence)._read_all(
-            'SELECT payload_json FROM session_admissions')
+        row, _edited = raw_holder(runner.session_authority.persistence)._read_all(
+            'SELECT payload_json FROM session_admissions ORDER BY seq')
     payload = json.loads(row['payload_json'])
     assert payload['native_text_v1']['event']['allow_gateway_control'] is True
     assert ('ingress_sha256' in payload['native_text_v1']) is rewritten

@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 import { ar, ja, ru, zh, zhHant } from './connections-copy-intl'
@@ -41,10 +42,30 @@ export interface ConnectionsCopy {
   }
   categories: Record<ConnectionCategoryId, { name: string; subtitle: string }>
   disconnect: {
+    /** The accounts an app-level disconnect signs out, by name. */
+    accounts: (names: string) => string
     body: (name: string) => string
     cancel: string
+    /** The accounts changed under an open confirmation: it shows the new set and asks again. */
+    changed: string
+    chooseOne: string
+    /** The accounts are still loading; nothing can be confirmed yet. */
+    loading: string
+    /** A connected app whose account list could not be read: nothing was disconnected. */
+    unavailable: (app: string) => string
     confirm: string
+    /** What disconnecting leaves behind: nothing in Hermes is deleted, and the app's own grant list. */
+    keeps: (name: string) => string
     title: (name: string) => string
+  }
+  /** The Apps page with no rows and no filter set. */
+  empty: {
+    addBody: string
+    offlineBody: string
+    offlineTitle: string
+    signIn: string
+    signedOutBody: string
+    signedOutTitle: string
   }
   errors: {
     connectBody: string
@@ -83,7 +104,7 @@ export interface ConnectionsCopy {
     statusNotConnected: string
     title: string
   }
-  page: { appsTab: string; subtitle: string; title: string }
+  page: { appsTab: string; emptyTitle: string; subtitle: string; title: string }
   /** A model provider's app (ChatGPT): signing in adds its models to the model picker. */
   provider: {
     account: (name: string) => string
@@ -122,6 +143,8 @@ export interface ConnectionsCopy {
     close: string
     connected: string
     connectedOn: (date: string) => string
+    /** An account name several accounts share, numbered in list order. */
+    numberedAccount: (name: string, n: number) => string
     disconnectFailed: (app: string) => string
     facetDescriptions: Record<ToolFacet, string>
     finishSignIn: string
@@ -265,10 +288,25 @@ export const en: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Accounts that stop working: ${names}.`,
     body: name => `Every agent loses access to ${name}. You can connect again anytime.`,
     cancel: 'Cancel',
+    chooseOne: 'Remove one account instead',
+    changed: 'The accounts changed since you opened this. Check the list, then confirm again.',
+    loading: 'Loading the accounts this disconnect signs out…',
+    unavailable: app => `Couldn’t load the ${app} accounts, so nothing was disconnected.`,
     confirm: 'Disconnect',
+    keeps: name =>
+      `Disconnecting deletes nothing in Hermes: chats and files that already used ${name} stay until you delete them. To make sure ${name} no longer lists Hermes, check the security settings of your ${name} account.`,
     title: name => `Disconnect ${name}?`
+  },
+  empty: {
+    addBody: 'You can still add an MCP server of your own.',
+    offlineBody: 'Your apps could not be checked. Try again when you are back online.',
+    offlineTitle: 'Hermes is offline',
+    signIn: 'Sign in',
+    signedOutBody: 'Managed apps come with your Nous account. You can add an MCP server without signing in.',
+    signedOutTitle: 'Sign in to see your apps'
   },
   errors: {
     connectBody: 'Check that you finished signing in, then try again.',
@@ -313,6 +351,7 @@ export const en: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
+    emptyTitle: 'No apps available yet',
     subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },
@@ -346,13 +385,14 @@ export const en: ConnectionsCopy = {
     addAnotherAccount: '+ Add another account',
     availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
     availableLocalTitle: 'Available to this agent',
-    availableSubtitle: "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
-    availableToAgents: 'Available to agents',
+    availableSubtitle: "When off, this agent stops seeing and using the app's tools. The account stays connected and other agents keep it.",
+    availableToAgents: 'Available to this agent',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',
     close: 'Close',
     connected: 'Connected',
     connectedOn: date => `Connected ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Couldn’t disconnect ${app}. Check your connection and `,
     facetDescriptions: {
       destructive: 'Permanent deletion',
@@ -379,7 +419,7 @@ export const en: ConnectionsCopy = {
     startsOn: 'Starts on',
     toolPermissions: 'Tool permissions',
     tools: 'Tools',
-    toolsCount: count => `${count} tools`,
+    toolsCount: count => `${count} ${count === 1 ? 'tool' : 'tools'}`,
     waiting: 'Waiting for sign-in',
     waitingFor: app => `Waiting for ${app}…`
   },
@@ -444,12 +484,12 @@ export const en: ConnectionsCopy = {
     off: 'Off',
     on: 'On',
     pageSummary: (on, total, app) =>
-      `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
+      `${on} of ${total} ${total === 1 ? 'tool' : 'tools'} on. Changes apply to every agent that uses ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,
     searchPlaceholder: 'Search tools',
-    showTools: count => `Show ${count} tools`,
+    showTools: count => `Show ${count} ${count === 1 ? 'tool' : 'tools'}`,
     subtitle: name => `Choose what ${name} can do.`,
     summary: (on, total) => `${on} of ${total} on`,
     title: 'All tools',
@@ -471,19 +511,18 @@ const COPY: Record<BundledLocale, ConnectionsCopy> = {
   'zh-hant': zhHant
 }
 
-/** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. */
-function bundledLocaleOf(locale: string): BundledLocale {
+/** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. Any other id passes
+ *  through, so a language pack for it still reaches this page. */
+function catalogLocaleOf(locale: string): string {
   const normalized = locale.toLowerCase()
 
-  if (isBundledLocale(normalized)) {
-    return normalized
-  }
-
-  return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : 'en'
+  return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : normalized
 }
 
+export const connectionsCopyResolver = redesignCopy('connections', COPY)
+
 export function connectionsCopy(locale: string): ConnectionsCopy {
-  return COPY[bundledLocaleOf(locale)]
+  return connectionsCopyResolver(catalogLocaleOf(locale))
 }
 
 export function useConnectionsCopy(): ConnectionsCopy {

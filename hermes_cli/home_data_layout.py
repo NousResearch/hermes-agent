@@ -127,12 +127,9 @@ def is_proxy_token_under(target: Path, hermes_root: Path) -> bool:
     return parts is not None and is_proxy_token_path(parts)
 
 
-def external_lands_on_proxy_token(home_rel: str, hermes_root: Path) -> bool:
-    """True when an ``_external/`` backup member (relative to the user's home) lands on a proxy
+def external_lands_on_proxy_token(target: Path, hermes_root: Path) -> bool:
+    """True when ``target``, the absolute destination of an ``_external/`` backup member, is a proxy
     token under ``hermes_root`` or under the installation root holding it: a profile's import must
-    not replace the default profile's or another profile's token either. The one decision both
-    import passes use: the integrity check and the restore. Resolution errors propagate."""
-    if not home_rel:
-        return False
-    target = Path.home().resolve() / home_rel
+    not replace the default profile's or another profile's token either. The one decision the
+    import's plan and every full backup's ``_external/`` files use. Resolution errors propagate."""
     return any(is_proxy_token_under(target, root) for root in {hermes_root, get_default_hermes_root(home=hermes_root)})

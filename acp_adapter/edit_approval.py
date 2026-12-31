@@ -8,17 +8,22 @@ gateway, and other sessions leave it unset and therefore bypass this guard.
 from __future__ import annotations
 
 import asyncio
+import errno
+import hashlib
 import json
 import logging
+import os
 import re
 import tempfile
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
-from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+from hermes_constants import get_real_home, get_subprocess_home
+from tools.builtin.files.models import ReadResult, WriteResult
+from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, apply_v4a_operations, parse_v4a_patch, patch_shape
 
 logger = logging.getLogger(__name__)
 
@@ -38,17 +43,30 @@ class EditProposal:
     paths: tuple[str, ...] = ()
 
 
+# One file on the card: (path, text now or None when absent, text after; "" once removed).
+FileChange = tuple[str, "str | None", str]
+
 EditApprovalRequester = Callable[[EditProposal], bool]
 
 _EDIT_APPROVAL_REQUESTER: ContextVar[EditApprovalRequester | None] = ContextVar("ACP_EDIT_APPROVAL_REQUESTER", default=None)
+# Task id of the call being approved: a subagent has its parent's requester but its own working folder.
+_EDIT_TASK_ID: ContextVar[str] = ContextVar("ACP_EDIT_TASK_ID", default="default")
 _PERMISSION_REQUEST_IDS = count(1)
 
 SENSITIVE_AUTO_APPROVE_NAMES = {".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"}
+# Folders below the user's home whose files run at login or at the next shell or git command.
+# Home-relative and lower case; a dotfile directly in the home counts without being listed.
+SENSITIVE_AUTO_APPROVE_HOME_DIRS = (
+    (".bashrc.d",), (".config", "autostart"), (".config", "systemd"), (".config", "environment.d"),
+    (".config", "plasma-workspace", "env"), (".config", "fish"), (".local", "share", "fish", "vendor_conf.d"),
+    (".config", "nushell"), (".config", "powershell"), (".config", "git"), (".local", "share", "systemd"),
+    ("library", "launchagents"), ("documents", "powershell"), ("documents", "windowspowershell"),
+)
 AUTO_APPROVE_ASK = "ask"
 AUTO_APPROVE_WORKSPACE = "workspace_session"
 AUTO_APPROVE_SESSION = "session"
 
-# ``\s*`` after the stars as in tools/patch_parser.py: a header the parser applies must not escape approval.
+# ``\s*`` after the stars as in tools/builtin/files/v4a.py: a header the parser applies must not escape approval.
 _V4A_FILE_RE = re.compile(r'^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$', re.MULTILINE)
 _V4A_MOVE_RE = re.compile(r'^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$', re.MULTILINE)
 
@@ -72,12 +90,12 @@ def _read_text_if_exists(path: str) -> str | None:
     return None
 
 
-def _required_path(arguments: dict[str, Any]) -> str:
+def _required_path(arguments: dict[str, Any], task_id: str = "default") -> str:
     path = str(arguments.get("path") or "")
     if not path:
         raise ValueError("path required")
     from terminal_backends.workspace_paths import _resolve_path_for_task
-    return str(_resolve_path_for_task(path))
+    return str(_resolve_path_for_task(path, task_id))
 
 
 def _proposal_for_write_file(arguments: dict[str, Any], local: bool) -> EditProposal:
@@ -100,10 +118,10 @@ def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditP
     if old_text is None:
         raise ValueError(f"Failed to read file: {path}")
 
-    from tools.fuzzy_match import fuzzy_find_and_replace
+    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 
     new_text, match_count, _strategy, error = fuzzy_find_and_replace(
-        old_text, str(old_string), str(new_string), bool(arguments.get("replace_all", False)))
+        old_text, str(old_string), str(new_string), bool(arguments.get("replace_all", False)), path=path)
     if error or match_count == 0:
         raise ValueError(error or f"Could not find match for old_string in {path}")
     return EditProposal("patch", path, old_text, new_text, dict(arguments))
@@ -133,6 +151,108 @@ def _proposal_for_patch_v4a(arguments: dict[str, Any], local: bool) -> EditPropo
     )
 
 
+# Most text the per-file diffs may add to an approval event, whose transport limits are a few MB for
+# everything pending. A larger edit keeps the raw patch card.
+_MAX_PREVIEW_BYTES = 256 * 1024
+
+
+class _PreviewFiles:
+    """The patch tool's file operations over memory: its own applier runs on this copy, so the card
+    shows what the edit will do without touching disk. A file the card cannot show truthfully (a symlink,
+    a binary, a large file) fails the preview, which leaves the exact patch text on the card."""
+
+    def __init__(self, task_id: str) -> None:
+        self._task_id = task_id
+        self.before: dict[str, str | None] = {}
+        self.after: dict[str, str | None] = {}
+
+    def _expand_path(self, path: str) -> str:  # also keys the applier's own bookkeeping
+        from terminal_backends.workspace_paths import _resolve_entry_for_task
+        return str(_resolve_entry_for_task(path, self._task_id))
+
+    def _load(self, path: str) -> str:
+        entry = self._expand_path(path)
+        if entry not in self.before:
+            if os.path.islink(entry):
+                raise OSError(f"symlink: {entry}")
+            text = None
+            if os.path.lexists(entry):
+                if not os.path.isfile(entry) or os.path.getsize(entry) > _MAX_PREVIEW_BYTES:
+                    raise OSError(f"not shown: {entry}")
+                text = Path(entry).read_text(encoding="utf-8-sig")
+                if "\0" in text:
+                    raise OSError(f"binary: {entry}")
+            self.before[entry] = self.after[entry] = text
+        return entry
+
+    def read_file_raw(self, path: str) -> ReadResult:
+        try:
+            text = self.after[self._load(path)]
+        except (OSError, ValueError) as exc:  # ValueError: not UTF-8
+            return ReadResult(error=str(exc))
+        return ReadResult(error=f"File not found: {path}", not_found=True) if text is None else ReadResult(content=text)
+
+    def write_file(self, path: str, content: str, pre_content: str | None = None) -> WriteResult:
+        self.after[self._load(path)] = content
+        return WriteResult()
+
+    def delete_file(self, path: str) -> WriteResult:
+        self.after[self._load(path)] = None
+        return WriteResult()
+
+    def move_file(self, src: str, dst: str) -> WriteResult:
+        source, target = self._load(src), self._load(dst)
+        self.after[target], self.after[source] = self.after[source], None
+        return WriteResult()
+
+    def entry_write_denied(self, path: str, verb: str) -> str | None:
+        return None  # the card only shows the edit; the real one still meets the backend's refusal
+
+
+def edit_changes(proposal: EditProposal) -> tuple[FileChange, ...]:
+    """Every file a V4A patch will change, in first-touched order. Empty when the card's single payload
+    says it all, or when the result cannot be shown (another backend, a patch that will not apply, see
+    ``_PreviewFiles``): the card then keeps the exact patch text."""
+    from agent.display import edit_runs_on_local_backend
+
+    task_id = _EDIT_TASK_ID.get()
+    if (proposal.tool_name != "patch" or patch_shape(proposal.arguments) is not PatchShape.V4A
+            or not edit_runs_on_local_backend(proposal.arguments, task_id)):
+        return ()
+    operations, error = parse_v4a_patch(proposal.arguments["patch"])
+    files = _PreviewFiles(task_id)
+    if error or not operations or not apply_v4a_operations(operations, files).success:
+        return ()
+
+    changes = tuple((path, old, files.after[path] or "")
+                    for path, old in files.before.items() if files.after[path] != old)
+    return changes if len(json.dumps(changes)) <= _MAX_PREVIEW_BYTES else ()
+
+
+def _touched_files(tool_name: str, arguments: dict[str, Any], task_id: str) -> dict[str, tuple]:
+    """What is on disk now at every path this edit names, also one it rewrites with the same text or
+    whose result the card cannot show. A link counts by where it points and by what it opens."""
+    from agent.display import edit_runs_on_local_backend
+    from terminal_backends.workspace_paths import _resolve_entry_for_task
+
+    if not edit_runs_on_local_backend(arguments, task_id):
+        return {}
+    v4a = tool_name == "patch" and patch_shape(arguments) is PatchShape.V4A
+    names = _extract_v4a_patch_paths(arguments["patch"]) if v4a else [str(arguments["path"])]
+    return {entry: _on_disk(entry) for entry in (str(_resolve_entry_for_task(name, task_id)) for name in names)}
+
+
+def _on_disk(entry: str) -> tuple:
+    target = os.path.realpath(entry) if os.path.islink(entry) else None
+    if not os.path.isfile(entry):
+        return target, os.path.lexists(entry)
+    try:
+        with open(entry, "rb") as handle:
+            return target, hashlib.file_digest(handle, "sha256").hexdigest()
+    except OSError as exc:
+        return target, type(exc).__name__
+
+
 # (tool_name, patch shape or None) -> proposal builder.
 _PROPOSAL_BUILDERS = {
     ("write_file", None): _proposal_for_write_file, ("patch", PatchShape.REPLACE): _proposal_for_patch_replace,
@@ -156,9 +276,33 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
     return builder(arguments, edit_runs_on_local_backend(arguments, task_id))
 
 
+def _homes() -> set[str]:
+    """The home of this process, of the OS account, and the one commands and file tools use as ``~``, each as
+    written and resolved: a candidate path comes both ways."""
+    homes = (os.path.expanduser("~"), get_real_home(), get_subprocess_home())
+    return {spelling for home in homes if home for spelling in (home, os.path.realpath(home))}
+
+
+def _is_home_startup_or_config_file(candidate: Path) -> bool:
+    """Whether *candidate* is a dotfile directly in the user's home (``.zshenv``, ``.gitconfig``) or lies in one
+    of the home folders above. Anchored to the home: the same names inside a project stay ordinary files."""
+    parts = tuple(part.lower() for part in candidate.parts)
+    for root in _homes():
+        base = tuple(part.lower() for part in Path(root).parts)
+        if parts[:len(base)] != base:
+            continue
+        rest = parts[len(base):]
+        if len(rest) == 1 and rest[0].startswith("."):
+            return True
+        if any(rest[:len(folder)] == folder for folder in SENSITIVE_AUTO_APPROVE_HOME_DIRS):
+            return True
+    return False
+
+
 def _path_is_sensitive(candidate: Path) -> bool:
     lowered = {part.lower() for part in candidate.parts}
-    return bool(lowered & {".git", ".ssh"}) or candidate.name.lower() in SENSITIVE_AUTO_APPROVE_NAMES
+    return (bool(lowered & {".git", ".ssh"}) or candidate.name.lower() in SENSITIVE_AUTO_APPROVE_NAMES
+            or _is_home_startup_or_config_file(candidate))
 
 
 def _is_sensitive_auto_approve_path(path: str) -> bool:
@@ -175,6 +319,40 @@ def _is_sensitive_auto_approve_path(path: str) -> bool:
         return _path_is_sensitive(expanded.resolve(strict=False))
     except (OSError, RuntimeError):
         return True
+
+
+def _names_on_the_way(path: Path) -> set[Path]:
+    """Every path that names the file *path* opens, collected by following one link at a time.
+
+    ``~/.config/fish`` linked into a dotfiles checkout still reads as that home folder, also when the way there
+    leads through another link. As on the system, ``..`` leaves the folder reached so far, with all its names."""
+    way: list[tuple[Path, set[Path]]] = []  # each folder the walk is in: its real path and all its names, that path included
+    links = count(1)
+
+    def walk(step: Path) -> None:
+        if step.anchor or not way:  # realpath: "/" for "//", and this process's folder for a path without a root
+            root = Path(os.path.realpath(step.anchor))
+            way[:] = [(root, {root})]
+        for part in step.relative_to(step.anchor).parts:
+            if part == "..":
+                del way[max(1, len(way) - 1):]
+                continue
+            real, names = way[-1][0] / part, {name / part for name in way[-1][1]}
+            try:
+                target = os.readlink(real)
+            except (OSError, ValueError):  # not a link, or not on this computer; ValueError: a OneDrive placeholder on Windows
+                way.append((real, names))
+                continue
+            # The system gives up after 40 links too. Links back to their own folder can double the names each time.
+            if next(links) > 40 or len(names) > 1000:
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+            if os.name == "nt":
+                target = target.replace("\\\\?\\UNC\\", "\\\\", 1).removeprefix("\\\\?\\")
+            walk(Path(target))
+            way[-1][1].update(names)
+
+    walk(path)
+    return way[-1][1]
 
 
 def _literal_paths(proposal: EditProposal) -> tuple[str, ...]:
@@ -201,8 +379,22 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
         return False
     # Builders canonicalize the target (symlinks followed), so a literal ``.git``
     # link to an innocuously named directory survives only in the raw arguments.
-    # Lexical only: a relative literal has no trustworthy base here.
-    if any(_path_is_sensitive(Path(p).expanduser()) for p in _literal_paths(proposal)):
+    # A relative literal gets the folder the call itself writes from; this check can only add a prompt.
+    literal = [Path(p).expanduser() for p in _literal_paths(proposal)]
+    literal += [Path(home + p[1:]) for p in _literal_paths(proposal) if p.startswith("~/") for home in _homes()]
+    # Resolved only for a relative one: on a remote backend finding the base can open its connection. A remote
+    # "/srv/x" has no drive, so on Windows it is not "absolute"; a local one takes the drive of the base there.
+    task_id = _EDIT_TASK_ID.get()
+    from agent.display import edit_runs_on_local_backend
+    local = edit_runs_on_local_backend(proposal.arguments, task_id)
+    full = all(p.is_absolute() or (p.root and not local) for p in literal)
+    base = Path() if full else Path(_required_path({"path": "."}, task_id))
+    # On Windows the proposal's paths still have their links, and "/c/x" is already "C:\x" as the file tools open it.
+    walked = [*(base / p for p in literal), *(Path(p).expanduser() for p in paths)]
+    try:
+        if any(_path_is_sensitive(name) for name in (*literal, *(n for p in walked for n in _names_on_the_way(p)))):
+            return False
+    except OSError:  # links that never end, or too many names to check
         return False
     resolved = [Path(p).expanduser().resolve(strict=False) for p in paths]
     if policy == AUTO_APPROVE_SESSION:
@@ -232,21 +424,33 @@ def maybe_require_edit_approval(tool_name: str, arguments: dict[str, Any], task_
         return None
     try:
         proposal = build_edit_proposal(tool_name, arguments, task_id)
+        touched = _touched_files(tool_name, arguments, task_id) if proposal is not None else {}
     except Exception as exc:
         logger.warning("Could not build ACP edit approval proposal for %s: %s", tool_name, exc)
         return _denied(f"Edit approval denied: could not prepare diff ({exc})")
     if proposal is None:
         return None
+    task = _EDIT_TASK_ID.set(task_id)
     try:
         approved = bool(requester(proposal))
     except Exception as exc:
         logger.warning("ACP edit approval requester failed: %s", exc)
         approved = False
-    return None if approved else _denied("Edit approval denied by ACP client; file was not modified.")
+    finally:
+        _EDIT_TASK_ID.reset(task)
+    if not approved:
+        return _denied("Edit approval denied by ACP client; file was not modified.")
+    # Names are resolved anew: a folder link may point elsewhere by now.
+    now = _touched_files(tool_name, arguments, task_id) if touched else touched
+    if changed := next((path for path, state in touched.items() if now.get(path) != state), None):
+        return _denied(f"Edit approval no longer applies: {changed} changed while the approval was open. "
+                       "Nothing was modified. Read the file again and propose the edit anew.")
+    return None
 
 
-def build_acp_edit_tool_call(proposal: EditProposal):
-    """Build the ToolCallUpdate payload for ACP request_permission."""
+def build_acp_edit_tool_call(proposal: EditProposal, changes: Iterable[FileChange] = ()):
+    """Build the ToolCallUpdate payload for ACP request_permission: one diff per entry of *changes*, or
+    the proposal's own single payload."""
     import acp
     from agent.redact import redact_approval_display
 
@@ -255,7 +459,8 @@ def build_acp_edit_tool_call(proposal: EditProposal):
         f"edit-approval-{next(_PERMISSION_REQUEST_IDS)}", title=f"Approve edit: {redact_approval_display(proposal.path)}",
         kind="edit",
         status="pending",
-        content=[acp.tool_diff_content(path=proposal.path, old_text=proposal.old_text, new_text=proposal.new_text)],
+        content=[acp.tool_diff_content(path=path, old_text=old, new_text=new)
+                 for path, old, new in changes or ((proposal.path, proposal.old_text, proposal.new_text),)],
         raw_input={"tool": proposal.tool_name, "arguments": proposal.arguments},
     )
 
@@ -265,7 +470,12 @@ def make_acp_edit_approval_requester(
     timeout: float | None = None, auto_approve_getter: Callable[[], tuple[str, str | None]] | None = None,
     send_update: Callable[[object], None] | None = None,
 ) -> EditApprovalRequester:
-    """Return a sync requester that bridges edit proposals to ACP permissions."""
+    """Return a sync requester that bridges edit proposals to ACP permissions.
+
+    Nothing in this release calls it. Editor processes started on v0.21.6, v0.21.7, v0.22.0 or v0.22.2
+    outlive ``hermes update`` and import it from this file on their first turn. When the import fails they
+    bind no requester and run every edit without asking. Keep it, name and parameters, while
+    ``hermes_agent/compat/required_names.py`` supports those releases."""
 
     def _requester(proposal: EditProposal) -> bool:
         from acp.schema import PermissionOption

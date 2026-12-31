@@ -21,8 +21,11 @@ from pm.lock import Facts
 from pm.registry import get_package, walk
 from pm.store import current_target
 from pm.testenv import DEVELOPER_TOOLS
+from scripts.bundles.bytecode import bake_bytecode
+from scripts.bundles.hpkg_packages import HPKG_MACOS_PACKAGES, HPKG_PILOT_PACKAGES, pack_pilot_site_packages
+from scripts.bundles.payload import relativize_links
 
-# Local AI engines (llamacpp-*) and Chromium install into the writable store on
+# Local AI engines (llamacpp-*), Whisper for Windows ARM64 and Chromium install into the writable store on
 # demand instead of packing every GPU backend into every desktop installer.
 _FIRST_USE_TOOLS = frozenset({
     "chromium",
@@ -31,6 +34,7 @@ _FIRST_USE_TOOLS = frozenset({
     "llamacpp-hip",
     "llamacpp-metal",
     "llamacpp-vulkan",
+    "whispercpp-cpu",
 })
 # Smart App Control blocks the unsigned Chrome for Testing download once its hash lacks cloud reputation; the bundle's signing pass signs this copy.
 _SIGNED_ON_WINDOWS = frozenset({"chromium"})
@@ -96,6 +100,7 @@ def _arch_guard(store_dir: Path) -> list[str]:
 
 
 
+from pm.uv_cache_archive import VENV_FILES_NAME, borrow_from_venv
 from pm.uv_cache_prune import lock_package_names, prune_uv_cache_to_lock
 
 __all__ = [
@@ -196,7 +201,7 @@ def _section_tail_pad(
     return b""
 
 
-def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
+def pack_uv_cache_archive(source: Path, archive_path: Path, *, venv: Path | None = None) -> int:
     """Pack a staged Windows uv-cache tree into a deterministic ZIP_STORED ``.hpkg``.
 
     Uses ``ZIP_STORED`` under the non-excluded ``.hpkg`` extension so MakeAppx
@@ -207,6 +212,9 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     ``archive-v0/<bucket>`` section (and the non-archive tail) starts on a 64 KiB
     MSIX block boundary via LFH-only zero padding so updating one dependency wheel
     never cascades block-hash changes across subsequent unchanged buckets.
+
+    Files that *venv*, beside the archive, holds byte for byte are listed instead of packed
+    (``pm.uv_cache_archive``). Returns the number of cache files the archive serves.
     """
     root = long_root(source)
     entries: list[tuple[str, Path]] = []
@@ -225,6 +233,9 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
             if rel == ".seeded":
                 continue
             entries.append((rel, candidate))
+    served, manifest = len(entries), b""
+    if venv is not None:
+        entries, manifest = borrow_from_venv(entries, archive_path.parent, venv)
     entries.sort(key=lambda item: (not item[0].startswith("archive-v0/"), item[0]))
     sections = _group_uv_cache_sections(entries)
 
@@ -251,10 +262,14 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
                             shutil.copyfileobj(src, dst, length=1024 * 1024)
                     # Clear LFH-only alignment padding before Central Directory emission.
                     info.extra = b""
+            if manifest:
+                info = zipfile.ZipInfo(VENV_FILES_NAME, date_time=_DETERMINISTIC_ZIP_TIME)
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, manifest)
         os.replace(staging_path, archive_path)
     finally:
         staging_path.unlink(missing_ok=True)
-    return len(entries)
+    return served
 
 
 # Audited non-runtime PortableGit trees to trim on Windows payloads:
@@ -562,10 +577,6 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         from scripts.bundles.msix_names import drop_msix_reserved_names
         for tree in drop_msix_reserved_names(out):
             print(f"✓ msix: dropped {tree.as_posix()} (holds a package-reserved name, never read at runtime)")
-        archive_path = out / UV_CACHE_ARCHIVE_NAME
-        packed = pack_uv_cache_archive(payload_cache, archive_path)
-        shutil.rmtree(long_root(payload_cache))
-        print(f"✓ uv-cache: packed {packed} entries into {UV_CACHE_ARCHIVE_NAME} (ZIP_STORED)", flush=True)
         git_fact = facts.get("git")
         if git_fact and git_fact.get("entry"):
             # record_tools() below hashes the trimmed tree into facts.json.
@@ -587,22 +598,8 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     site = dependency_site(venv_dir, python_fact["version"], current_target())
     (site / "hermes-agent.pth").write_text(
         Path(os.path.relpath(repo_dir, site)).as_posix() + "\n", encoding="utf-8")
-    # An MSIX holds no links, and uv's Windows cache uses pointer files instead.
-    if not current_target().startswith("win32-"):
-        linked = link_cache_to_venv(payload_cache, site)
-        print(f"✓ uv-cache: {linked} files the venv holds byte for byte ship once, as links into it")
-    from scripts.bundles.payload import relativize_links
-    relativize_links(out)
-    from scripts.bundles.bytecode import bake_bytecode
-    baked = bake_bytecode(out, python_bin)
-    print(f"✓ baked bytecode ({baked['modules']} modules, unchecked-hash, owner-writable caches)")
-    if current_target().startswith("win32-"):
-        from scripts.bundles.hpkg_packages import pack_pilot_site_packages
-        for info in pack_pilot_site_packages(site, python_bin):
-            print(
-                f"✓ hpkg: packed {info['package']} into {info['archive']} "
-                f"({info['members']} members, {info['pyc_checked']} unchecked-hash pycs verified)"
-            )
+    _seal_prepared_site(out=out, site=site, payload_cache=payload_cache, python_bin=python_bin,
+                        target=current_target())
     inputs = AgentInputs(
         project=repo_dir / "pyproject.toml", code=repo_dir, repo="hermes-agent",
         placement="contained", target=current_target(), python=python_bin,
@@ -612,6 +609,40 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         features=out / "enabled-features.json",
     )
     return publish_prepared(out, source, revision, inputs)
+
+
+def _link_prepared_cache(payload_cache: Path, site: Path) -> None:
+    linked = link_cache_to_venv(payload_cache, site)
+    print(f"✓ uv-cache: {linked} files the venv holds byte for byte ship once, as links into it")
+
+
+def _seal_prepared_site(*, out: Path, site: Path, payload_cache: Path, python_bin: Path, target: str) -> None:
+    macos = target.startswith("darwin-")
+    windows = target.startswith("win32-")
+    if not (macos or windows):
+        _link_prepared_cache(payload_cache, site)
+    relativize_links(out)
+    baked = bake_bytecode(out, python_bin)
+    print(f"✓ baked bytecode ({baked['modules']} modules, unchecked-hash, owner-writable caches)")
+    if macos or windows:
+        packages = HPKG_MACOS_PACKAGES if macos else HPKG_PILOT_PACKAGES
+        for info in pack_pilot_site_packages(site, python_bin, packages=packages):
+            print(
+                f"✓ hpkg: packed {info['package']} into {info['archive']} "
+                f"({info['members']} members, {info['pyc_checked']} unchecked-hash pycs verified)"
+            )
+    if macos:
+        # Earlier links would dangle when packing removes loose modules and their metadata.
+        _link_prepared_cache(payload_cache, site)
+    if windows:
+        # Last, so the archive lists each file where the finished venv holds it. A --ref build of a
+        # revision without the reader ships every file, as that revision expects.
+        archive_path = out / UV_CACHE_ARCHIVE_NAME
+        reader = out / "hermes-agent" / "pm" / "uv_cache_archive.py"
+        served = pack_uv_cache_archive(payload_cache, archive_path, venv=out / "venv" if reader.is_file() else None)
+        shutil.rmtree(long_root(payload_cache))
+        print(f"✓ uv-cache: {served} files served, {archive_path.stat().st_size >> 20} MiB of them packed in "
+              f"{UV_CACHE_ARCHIVE_NAME} and the rest read from the venv", flush=True)
 
 
 def finish_native(prepared: Path, frontends: dict[str, Path]) -> int:

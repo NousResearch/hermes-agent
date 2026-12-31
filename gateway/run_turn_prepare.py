@@ -13,12 +13,17 @@ import threading
 import time
 from agent.i18n import t
 from agent.session_activity import format_iteration_progress
+from agent.stream_diag import turn_trace_await
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
+from gateway.reaction_notes import pending_reaction_note
+from gateway.run_topics import telegram_dm_io
+from gateway.turn_setup_io import run_store_setup
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
+from gateway.run_turn_setup_guard import end_if_stopped
 from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
@@ -51,7 +56,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     so tests that bind the method onto bare namespaces still reach it. ``record_notice=False``
     leaves the turn's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""
     from gateway.run import _runtime_agent_kwargs
-    from gateway.session_policy import route_launch_key
+    from gateway.session_policy import later_backups, route_launch_key
     from gateway.session_worker_construct import route_runtime
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
@@ -59,7 +64,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     frozen, model = policy.effective(authority)
     provider = (frozen.get('model') or {}).get('provider')
     runtime, fallback_entry = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen),
-                                            fallback=fallback)
+                                            fallback=fallback, backups=lambda: later_backups(authority, policy))
     if fallback_entry is not None:
         from hermes_cli.fallback_config import pre_agent_fallback_notice
         from agent.primary_auth_fallback import RUNTIME_KEY, set_pending_fallback, set_pending_primary_auth_failure
@@ -115,42 +120,66 @@ def _recover_or_remember_model(runner, skey, model):
     return model
 
 
-def _managed_oauth_env_host(provider: str) -> str:
+_MANAGED_OAUTH_AUTH_TYPES = frozenset({"oauth_external", "oauth_device_code", "oauth_minimax"})
+
+
+def _oauth_registry_row(provider: str):
+    """Resolve *provider* (or a registered alias) to its canonical ``PROVIDER_REGISTRY`` row."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from providers import get_provider_profile
+
+    key = str(provider or "").strip().lower()
+    if not key:
+        return None
+    row = PROVIDER_REGISTRY.get(key)
+    if row is None and (profile := get_provider_profile(key)) is not None:
+        row = PROVIDER_REGISTRY.get(profile.name)
+    return row
+
+
+def _managed_oauth_env_host(provider: str, base_url_env_var: Optional[str] = None) -> str:
     """The profile's documented host override for a managed OAuth provider, read through the
     secret scope like the resolver reads it: the process env holds the launch profile's value."""
     from agent.secret_scope import get_secret_str
-    from hermes_cli.auth_xai import DEFAULT_XAI_OAUTH_BASE_URL, _xai_validate_inference_base_url
+    from hermes_cli.auth_constants import OAUTH_BASE_URL_ENV_VARS
 
-    if provider == "openai-codex":
-        return get_secret_str("HERMES_CODEX_BASE_URL", "").strip()
-    raw = get_secret_str("HERMES_XAI_BASE_URL", "").strip() or get_secret_str("XAI_BASE_URL", "").strip()
-    return _xai_validate_inference_base_url(raw, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+    if provider == "xai-oauth":
+        from hermes_cli.auth_xai import DEFAULT_XAI_OAUTH_BASE_URL, _xai_validate_inference_base_url
+
+        raw = get_secret_str("HERMES_XAI_BASE_URL", "").strip() or get_secret_str("XAI_BASE_URL", "").strip()
+        return _xai_validate_inference_base_url(raw, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+    env_var = base_url_env_var or OAUTH_BASE_URL_ENV_VARS.get(provider)
+    return get_secret_str(env_var, "").strip() if env_var else ""
 
 
 def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
-    """Only official Codex/xAI/Anthropic routes borrow the profile's current OAuth credential.
+    """Only official OAuth routes (Anthropic and OAuth providers/plugins on their managed host)
+    borrow the profile's current OAuth credential.
 
     A direct alias can retain the provider label but owns its endpoint/key. Never refresh a
     custom host's credential from the official provider's store (or the reverse).
     """
     from agent.anthropic_credentials import is_native_anthropic_host
-    from hermes_cli.auth import PROVIDER_REGISTRY
 
     if not override or override.get("owns_credentials"):
         return False
-    provider = str(override.get("provider") or "")
+    provider = str(override.get("provider") or "").strip().lower()
+    base_url = (override.get("base_url") or "").rstrip("/")
+    if not provider or not base_url:
+        return False
     if provider == "anthropic":
         # A refresh revokes the previous OAuth access token. Not gated on the recorded key's shape:
         # a turn that ran on the pool's Console-key backup must still return to the subscription.
-        base_url = override.get("base_url") or ""
-        return bool(base_url) and is_native_anthropic_host(base_url)
-    if provider not in ("openai-codex", "xai-oauth"):
+        return is_native_anthropic_host(base_url)
+    pconfig = _oauth_registry_row(provider)
+    if pconfig is None or pconfig.auth_type not in _MANAGED_OAUTH_AUTH_TYPES:
         return False
-    # The managed host is the registry default OR its documented override (HERMES_CODEX_BASE_URL /
-    # HERMES_XAI_BASE_URL): the auth store still owns the bearer for either.
-    managed_hosts = {PROVIDER_REGISTRY[provider].inference_base_url.rstrip("/"),
-                     _managed_oauth_env_host(provider).rstrip("/")} - {""}
-    return (override.get("base_url") or "").rstrip("/") in managed_hosts
+    managed_hosts = {
+        (pconfig.inference_base_url or "").rstrip("/"),
+        str((pconfig.extra or {}).get("cn_inference_base_url") or "").rstrip("/"),
+        _managed_oauth_env_host(pconfig.id, pconfig.base_url_env_var).rstrip("/"),
+    } - {""}
+    return base_url in managed_hosts
 
 
 def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_url: Optional[str]) -> dict:
@@ -184,7 +213,11 @@ def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_ur
 def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) -> dict:
     runtime = resolve_override_runtime_kwargs(override["provider"], override.get("model"), override.get("base_url"))
     if managed_oauth:
-        if (runtime.get("provider") != override["provider"]
+        expected = {override["provider"], str(override["provider"]).strip().lower()}
+        pconfig = _oauth_registry_row(override["provider"])
+        if pconfig is not None and pconfig.id:
+            expected.add(pconfig.id)
+        if (runtime.get("provider") not in expected
                 or (runtime.get("base_url") or "").rstrip("/") != override["base_url"].rstrip("/")
                 or not runtime.get("api_key")):
             raise RuntimeError("Managed OAuth resolution no longer matches the session route")
@@ -225,15 +258,18 @@ def _channel_override(runner, source):
     ) if cfg else None
 
 
-def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False) -> tuple[str, dict]:
-    from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False, resolve=None) -> tuple[str, dict]:
+    """The channel override laid over the default route. ``resolve`` looks up the override's provider: a turn
+    resolves its credentials, a bare /model reads its route from config (``configured_route``)."""
+    if resolve is None:
+        from gateway.run import _resolve_runtime_agent_kwargs_for_provider as resolve
 
     ch = _channel_override(runner, source)
     if ch:
         if ch.model and not (keep_model and not ch.provider):  # a fallback entry's model outranks a provider-less one
             model = ch.model
         if ch.provider:
-            runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=model or None)
+            runtime_kwargs = resolve(ch.provider, target_model=model or None)
             ch_runtime_model = runtime_kwargs.pop("model", None)
             # Adopt the provider's bundled model only when the override named none.
             if ch_runtime_model and not ch.model:
@@ -242,6 +278,9 @@ def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=F
 
 
 class GatewayTurnPrepareMixin:
+    if TYPE_CHECKING:
+        def _clear_session_env(self, tokens: list) -> None: ...
+
     def _run_still_current_fn(self, session_key: Optional[str], run_generation: Optional[int]) -> Callable[[], bool]:
         """Predicate: does this run's generation still own ``session_key``? (always True when untracked)."""
         def _run_still_current() -> bool:
@@ -264,8 +303,9 @@ class GatewayTurnPrepareMixin:
         primary route, ``set_pending_fallback``) is one turn's one-shot slot, so such a lookup must neither
         clear a pending notice nor leave one of its own for the next turn to consume."""
         from gateway.run import (
-            _credential_pool_for_provider, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
+            _credential_pool_for_provider, _load_gateway_config, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
         )
+        from hermes_cli.model_switch_providers import default_alias_request
         from hermes_cli.runtime_provider import _get_model_config
         from gateway.session_policy import policy_for_source
         # Every exit path starts clean: a stale notice must never attach to another session's next
@@ -336,7 +376,11 @@ class GatewayTurnPrepareMixin:
             ch = _channel_override(self, source)
             target = (override or {}).get("model") or (ch.model if ch and not ch.provider else None)
             runtime_kwargs, model = _resolve_runtime_agent_kwargs(target) if target else _resolve_runtime_agent_kwargs(), target or model
-            primary_route = unavailable_override or {"provider": _get_model_config().get("provider"), "model": model}
+            alias = None if target else default_alias_request(_load_gateway_config())
+            primary_route = unavailable_override or {
+                "provider": (alias and alias["requested"]) or _get_model_config().get("provider"),
+                "model": alias["target_model"] if alias else model,
+                **({"base_url": alias.get("explicit_base_url")} if alias else {})}
         # Private notice metadata must never reach an ``AIAgent(**runtime_kwargs)`` spread; the turn
         # runner surfaces it through the agent's one-shot fallback notice (#74349).
         notice = runtime_kwargs.pop("_fallback_notice", None)
@@ -466,8 +510,8 @@ class GatewayTurnPrepareMixin:
         # Plain lobby recovery here even with ``dm_topic_auto_transfer`` on: the opt-in topic transfer
         # already ran at adapter ingress (``apply_root_dm_topic_transfer`` -> runner hook
         # ``_transfer_telegram_root_dm``), before session keying.
-        recovered = (await asyncio.to_thread(self._recover_telegram_lobby_thread_id, source)
-                     if not expected_session_key else None)
+        recovered = (None if expected_session_key else
+                     await telegram_dm_io(self._recover_telegram_lobby_thread_id, source))
         if recovered is not None:
             logger.info(
                 "telegram topic recovery: chat=%s user=%s %r -> %s",
@@ -499,9 +543,16 @@ class GatewayTurnPrepareMixin:
         else:
             # Internal wakes observe reset policy without counting as user activity, or periodic
             # notifications keep the routing key alive across every daily/idle boundary.
-            session_entry = await self.async_session_store.get_or_create_session(
-                source, touch_activity=not bool(getattr(event, "internal", False)),
+            # The touch is not saved here: the turn's crash-marker write rewrites this same row a
+            # few ms later and carries it, and a turn that writes no marker saves it at that step.
+            # A turn that ends before that step leaves it in memory, for the route's next write.
+            touch = not bool(getattr(event, "internal", False))
+            session_entry = await run_store_setup(
+                self, self.async_session_store.get_or_create_session,
+                source, touch_activity=touch, persist_touch=not touch,
             )
+            if touch:
+                event._unsaved_touch = session_entry.session_key
         session_key = session_entry.session_key
         claim = getattr(event, "_claimed_owner", None)
         if claim is not None:
@@ -530,7 +581,7 @@ class GatewayTurnPrepareMixin:
                 return
             session_entry = resolved_entry
         self._cache_session_source(session_key, source)
-        if await asyncio.to_thread(self._is_telegram_topic_lane, source):
+        if await telegram_dm_io(self._is_telegram_topic_lane, source):
             session_entry = await self._hmwa_heal_telegram_topic_binding(source, session_entry, session_key)
         from gateway.run_heartbeat_acceptance import resolve_heartbeat_owner
         if not await resolve_heartbeat_owner(self, event, session_entry):
@@ -538,6 +589,8 @@ class GatewayTurnPrepareMixin:
         from gateway.run_loop_acceptance import loop_tick_is_current
         if not await loop_tick_is_current(self, event, session_entry.session_id):
             return  # its /loop was stopped or replaced while the tick waited in the queue
+        if not await self._goal_continuation_is_current(event, session_entry):  # ty: ignore[unresolved-attribute]  # GatewayRunner mixin
+            return
         return source, session_entry, session_key
 
     async def _hmwa_heal_telegram_topic_binding(self, source, session_entry, session_key):
@@ -902,17 +955,38 @@ class GatewayTurnPrepareMixin:
 
         await self._hmwa_acquire_turn_lease(_quick_key, run_generation, session_entry, _session_env_tokens)
 
+        # A stop that arrived before or during the marker write must not leave a crash marker behind.
+        end_if_stopped(self, event, _quick_key, run_generation)
         # A turn becomes durable recovery work only after it owns the per-session lease; marking
         # earlier would falsely recover a message that never began processing.
-        await self._mark_durable_active_turn(event, session_entry.session_key)
+        # A private-reply turn never runs while a marker it cannot clear would resume it in the channel.
+        _marked = await self._mark_durable_active_turn(
+            event, session_entry.session_key, expected_session_id=session_entry.session_id,
+        )
+        if not _marked:
+            from gateway.run_turn_setup_guard import save_unsaved_touch
+            await save_unsaved_touch(self, event)
+        end_if_stopped(self, event, _quick_key, run_generation)
+        if not _marked and self._reply_is_private(event) and not await self._private_turn_may_start(session_entry.session_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            logger.warning("Not starting a private-reply turn for %s: its session's restart marker stands", session_key)
+            self._clear_session_env(_session_env_tokens)
+            from gateway.session_results import record_unexecuted_failure
+            return record_unexecuted_failure(t("gateway.errors.history_unavailable")), _session_env_tokens
 
         # An unreadable store is not an empty conversation: stop before the agent invents continuity
         # from []. Restore task-local context here (before the broad cleanup finally).
         try:
-            history = await self.async_session_store.load_transcript(session_entry.session_id)
+            history = await turn_trace_await(
+                "session_load", "session_loaded",
+                run_store_setup(self, self.async_session_store.load_transcript, session_entry.session_id),
+            )
             history = await self._hmwa_run_session_hygiene(
                 event, source, session_entry, session_key, history, _quick_key, run_generation,
             )
+            if history is None:
+                self._clear_session_env(_session_env_tokens)
+                from gateway.session_results import record_unexecuted_failure
+                return record_unexecuted_failure(t("gateway.busy.compressing_history")), _session_env_tokens
         except TranscriptReadError:
             self._clear_session_env(_session_env_tokens)
             from gateway.session_results import record_unexecuted_failure
@@ -937,6 +1011,10 @@ class GatewayTurnPrepareMixin:
         message_text, persist_user_message, persist_user_timestamp = (
             self._hmwa_apply_message_timestamp(event, message_text)
         )
+
+        if persist_user_display_kind is None and not event.internal:
+            if _reaction_note := await pending_reaction_note(self, session_key, session_entry.session_id):
+                turn_sidecar_notes.append(_reaction_note)
 
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.

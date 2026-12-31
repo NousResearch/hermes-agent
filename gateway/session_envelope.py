@@ -16,6 +16,7 @@ import os
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_ingress_media import capture_native_media, restore_native_media
+from gateway.session_private_reply import mark_private
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ _EVENT_FIELDS = (
 )
 # ``reply_anchor_override`` = '' is Telegram topic transfer's "do not quote the root DM" (#139136).
 _CONTEXT_FIELDS = ('auto_skill', 'channel_prompt', 'channel_context', 'reply_expected', 'reply_anchor_override',
-                   'edit_revision')
+                   'edit_revision', 'attachment_note')
 # Closed metadata contract: only the keys the Baileys adapter stamps on ordinary inbound
 # (``WhatsAppAdapter._build_message_event``) cross native admission; any other key refuses.
 _WHATSAPP_METADATA = frozenset({'whatsapp_native_type', 'whatsapp_native', 'whatsapp_from_owner'})
@@ -36,6 +37,10 @@ _WHATSAPP_NATIVE_KEYS = frozenset({'video', 'audio', 'sticker', 'location', 'con
                                    'reaction', 'poll', 'pollUpdate'})
 _WHATSAPP_NATIVE_MAX_BYTES = 16 * 1024
 _MEDIA_FIELDS = ('media_urls', 'media_types', 'media_text_inlined', 'media_filenames')
+# A Grok Voice hand-off (``gateway/run_voice.py``): the queued turn must still hand its answer back to
+# the voice model, and stay out of the text channel unless mirrored. Written only when set, so every
+# other admission keeps its fingerprint.
+_VOICE_FIELDS = ('voice_consult', 'voice_text_mirror')
 
 
 def _native_metadata(event):
@@ -165,11 +170,14 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
             source.platform, "authorization_is_upstream", runner._adapter_profile_for_source(source))
     if not runner._is_user_authorized_for_source(source, allow_adapter_delegation=delegated):
         _refuse(event, 'permission_denied', 'user_not_authorized')
-    for name in ('channel_prompt', 'channel_context', 'reply_anchor_override'):
+    for name in ('channel_prompt', 'channel_context', 'reply_anchor_override', 'attachment_note'):
         if getattr(event, name) is not None and not isinstance(getattr(event, name), str):
             _refuse(event, 'invalid_params', name)
     if event.reply_expected is not None and type(event.reply_expected) is not bool:
         _refuse(event, 'invalid_params', 'reply_expected')
+    for name in _VOICE_FIELDS:
+        if type(getattr(event, name)) is not bool:
+            _refuse(event, 'invalid_params', name)
     skill = event.auto_skill
     if not (skill is None or isinstance(skill, str)
             or isinstance(skill, list) and all(isinstance(item, str) for item in skill)):
@@ -178,6 +186,8 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
         _refuse(event, 'invalid_params', clause)
     encoded_source = source.to_dict()
     encoded_source['is_bot'] = source.is_bot
+    if source.shared_session_assumed:  # omitted otherwise: a retry keeps its fingerprint
+        encoded_source['shared_session_assumed'] = True
     restored_source = SessionSource.from_dict(encoded_source)
     restored_source.is_bot = source.is_bot
     if provenance is not None:
@@ -276,6 +286,10 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         delivery = snapshot_destination(adapter, adapter._delivery_info.get(event.source.chat_id))
         envelope['webhook_delivery'] = delivery
         envelope['webhook_route'] = route_digest(adapter, event.source.chat_id)
+        # Keyed by this build's delivery identity (``webhook._delivery_id``); an earlier build's row,
+        # keyed by the provider's id header, lacks it (``webhook_ingress._pre_upgrade_retry``).
+        envelope['webhook_identity'] = 1
+    mark_private(runner._adapter_for_source(event.source), event, envelope)
     if event.source.role_authorized:
         envelope['reauthorize'] = 'roles'
     if provenance is not None:
@@ -286,6 +300,9 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
                               if getattr(event, name) is not None})
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
+        if event._goal_round:
+            envelope['event']['_goal_round'] = event._goal_round
+    envelope['event'].update({name: True for name in _VOICE_FIELDS if getattr(event, name) is True})
     if metadata := _native_metadata(event):
         envelope['event']['metadata'] = metadata
     # COMMAND that passed admission is path text (``/Users/x is broken``): replay it as text.
@@ -307,10 +324,11 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         from gateway.session_persistence import authority_persistence
         authority = active_authority(runner)
         entry = runner.session_store.lookup_by_session_key(envelope['route'])
-        if entry is not None:
+        if entry is not None and event.message_id is not None:
             legacy = deepcopy(payload)
             legacy['native_text_v1'].pop('provenance')
-            for row in authority_persistence(authority).admissions.list(session_id=entry.session_id, pending_only=False):
+            for row in authority_persistence(authority).admissions.match(
+                    session_id=entry.session_id, request_id=event.message_id):
                 if row.request_id == event.message_id and row.payload == legacy:
                     return legacy
     return payload
@@ -322,6 +340,7 @@ def restore_native_source(payload, runner=None):
     envelope = payload['native_text_v1']
     source = SessionSource.from_dict(envelope['source'])
     source.is_bot = envelope['source']['is_bot']
+    source.shared_session_assumed = envelope['source'].get('shared_session_assumed') is True
     # Private descriptor requests a fresh check, never supplies the verdict.
     source.role_authorized = envelope.get('reauthorize') == 'roles'
     if 'provenance' in envelope:
@@ -358,6 +377,7 @@ def restore_native(payload, runner=None):
         event.allow_gateway_control = False
         if envelope['automation'].get('heartbeat'):
             event._heartbeat_session_id = envelope['automation']['heartbeat']
+        event._borrowed_sender = bool(envelope['automation'].get('borrowed_sender'))
         event.metadata = {'gateway_session_key': envelope['route'],
                           'gateway_session_id': envelope['automation']['owner']}
         from gateway.session_automation import automation_display_metadata, automation_notification_metadata
@@ -365,6 +385,7 @@ def restore_native(payload, runner=None):
         event.metadata.update(automation_display_metadata(envelope['automation']))
         from gateway.session_automation import restore_origin
         restore_origin(event, envelope['automation'])
+    event._restored_native_input = not event.internal and not event.inherit_channel_pin
     return event
 
 

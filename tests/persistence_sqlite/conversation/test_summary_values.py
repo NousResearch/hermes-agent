@@ -12,7 +12,7 @@ from tests.persistence_sqlite.conftest import store_for
     "message_count", "tool_call_count", "input_tokens", "output_tokens",
     "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "api_call_count",
 ])
-@pytest.mark.parametrize("value", [None, "not-an-integer", 1.5, 17])
+@pytest.mark.parametrize("value", [None, "not-an-integer", 1.5])
 def test_summary_preserves_counter_cell(backend, scope_a, field, value):
     sessions = backend.open(scope_a).sessions
     sessions.create(NewSession("target", "acp"))

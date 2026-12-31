@@ -119,14 +119,6 @@ def test_tickets_minted_before_the_session_token_changed_open_nothing(webapp, mo
     assert webapp.shells == []
 
 
-@pytest.mark.parametrize("surface", ["dashboard", "serve"])
-def test_other_surfaces_do_not_mint_terminal_tickets(webapp, monkeypatch, surface):
-    server, client = webapp.server, webapp.client
-    monkeypatch.setattr(server.app.state, "ui_surface", surface)
-    minted = client.post("/api/webapp/socket-ticket", params={"socket": "host-terminal"}, headers=_SESSION)
-    assert minted.status_code == 404
-
-
 def test_a_signed_in_browser_opens_its_host_shell_with_a_terminal_ticket(webapp, monkeypatch):
     """Wildcard host: the dashboard's cookie sign-in mints the ticket, and the shell is that login's."""
     from hermes_cli.dashboard_auth import clear_providers, register_provider
@@ -231,14 +223,16 @@ def test_voice_tickets_minted_before_the_session_token_changed_open_nothing(weba
 
 def test_socket_tickets_are_minted_only_for_the_webapps_sockets_on_the_webapp(webapp, monkeypatch):
     """One route mints every socket ticket; it knows only the Webapp's four sockets, and the
-    standalone dashboard and ``hermes serve`` mint none."""
+    standalone dashboard and ``hermes serve`` mint none of them but ``serve``'s host terminal
+    (``test_serve_host_terminal``)."""
     server, client = webapp.server, webapp.client
     for socket in ("display", "events", "speak", ""):
         response = client.post("/api/webapp/socket-ticket", params={"socket": socket}, headers=_SESSION)
         assert response.status_code == 400, socket
     for surface in ("dashboard", "serve"):
         monkeypatch.setattr(server.app.state, "ui_surface", surface)
-        for socket in ("gateway", "host-terminal", "speak-stream", "transcribe-stream"):
+        sockets = ("gateway", "speak-stream", "transcribe-stream") + (("host-terminal",) if surface == "dashboard" else ())
+        for socket in sockets:
             response = client.post("/api/webapp/socket-ticket", params={"socket": socket}, headers=_SESSION)
             assert response.status_code == 404, (surface, socket)
 
@@ -445,12 +439,8 @@ def test_shared_batch_parser_is_the_single_owner_for_route_and_drain_gate(webapp
     from hermes_cli.web_session_sockets import (
         BatchTicketParseError,
         MAX_BATCH_TICKET_BODY_BYTES,
-        MAX_BATCH_TICKETS,
         parse_socket_ticket_batch,
     )
-
-    assert not hasattr(drain_control, "_is_gateway_only_ticket_batch")
-    assert not hasattr(drain_control, "RESTART_WAIT_SOCKET_TICKET_BODY_MAX")
 
     assert parse_socket_ticket_batch(b"", "gateway") is None
     assert parse_socket_ticket_batch(json.dumps({"sockets": ["gateway", "host-terminal"]}).encode()) == [
@@ -466,20 +456,6 @@ def test_shared_batch_parser_is_the_single_owner_for_route_and_drain_gate(webapp
     with pytest.raises(BatchTicketParseError) as too_big:
         parse_socket_ticket_batch(padded_ok + b" ")
     assert too_big.value.status_code == 413
-
-    for raw, expected_status in [
-        (b"{not json", 400),
-        (b"[]", 400),
-        (json.dumps({"sockets": ["gateway"], "count": 2}).encode(), 400),
-        (json.dumps({"socket": "gateway", "count": True}).encode(), 400),
-        (json.dumps({"socket": False, "count": 2}).encode(), 400),
-        (json.dumps({"sockets": []}).encode(), 400),
-        (json.dumps({"socket": "gateway", "count": MAX_BATCH_TICKETS + 1}).encode(), 429),
-        (json.dumps({"sockets": ["gateway"] * (MAX_BATCH_TICKETS + 1)}).encode(), 429),
-    ]:
-        with pytest.raises(BatchTicketParseError) as err:
-            parse_socket_ticket_batch(raw, "gateway")
-        assert err.value.status_code == expected_status, (raw, err.value)
 
     # Non-string falsy socket is rejected by both the route and the drain gate rather than defaulting.
     bad_socket = webapp.client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},

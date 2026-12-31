@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui/react'
 import type { ThreadMessageLike } from '@assistant-ui/react'
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { $botMeta } from '@/plugins/hermes-bots/data'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { $activeGatewayProfile, $profiles } from '@/store/profile'
+import { $activeGatewayProfile, $newChatRoute, $profiles } from '@/store/profile'
 import { setConnection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -45,6 +45,8 @@ function ComposerHarness({ profile, scope }: { profile?: null | string; scope: C
               conversation={{
                 active: false,
                 levelStore: atom(0),
+                micLevelStore: atom(0),
+                wordsStore: atom(''),
                 muted: false,
                 onEnd: vi.fn(),
                 onStart: vi.fn(),
@@ -106,6 +108,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $activeGatewayProfile.set('default')
+  $newChatRoute.set(null)
   $profiles.set([])
   $botMeta.set({})
   $fleetRoster.set(null)
@@ -135,23 +138,55 @@ describe('Portal composer agent name (HADESK-586)', () => {
     expect(placeholderText(view.container)).toBe('Ask Profile Two anything')
   })
 
-  it('names the in-place Bot chat from its composer scope, not the active profile', () => {
-    $profiles.set([
-      { is_default: true, name: 'default' },
-      { display_name: 'Research', is_default: false, name: 'research' }
-    ] as typeof $profiles.value)
-
-    const view = renderComposer({ connectionId: 'local', profile: 'research' }, 'default')
-
-    expect(placeholderText(view.container)).toBe('Ask Research anything')
-  })
-
   it('shows a Portal-renamed agent title held in $botMeta', () => {
     $botMeta.set({ 'local::default': { title: 'Nova' } } as never)
 
     const view = renderComposer({}, 'default')
 
     expect(placeholderText(view.container)).toBe('Ask Nova anything')
+  })
+
+  it('does not name a local default chat from another machine, connected or not', () => {
+    const jarvis = [{ bot_title: 'Jarvis', is_default: true, name: 'default' }] as typeof $profiles.value
+
+    // The unscoped record an older single-machine install left behind.
+    $botMeta.set({ default: { title: 'Jarvis' }, 'remote-1::default': { title: 'Jarvis' } })
+    $profiles.set([{ display_name: 'Alan', is_default: true, name: 'default' }] as typeof $profiles.value)
+    $fleetRoster.set({
+      agents: [
+        { connectionId: 'remote-1', profile: 'default', profileMetadata: { title: 'Jarvis' } },
+        { connectionId: 'local', profile: 'default', profileMetadata: { display_name: 'Alan' } }
+      ],
+      primaryConnectionId: 'local',
+      sources: []
+    } as never)
+
+    const view = renderComposer({ connectionId: 'local', profile: 'default' })
+
+    expect(placeholderText(view.container)).toBe('Ask Alan anything')
+
+    act(() => {
+      setConnection({ connectionId: 'remote-1', mode: 'remote' } as never)
+      $profiles.set(jarvis)
+    })
+    expect(placeholderText(view.container)).toBe('Ask Alan anything')
+
+    // A dropped descriptor leaves the remote's list on screen, and an unknown name is the general one.
+    act(() => setConnection(null))
+    expect(placeholderText(view.container)).toBe('Ask Alan anything')
+    act(() => $fleetRoster.set(null))
+    expect(placeholderText(view.container)).toBe('Ask Hermes anything')
+  })
+
+  it('names the machine a new chat was just pinned to when both agents are called default', () => {
+    $botMeta.set({ 'local::default': { title: 'Alan' }, 'remote-1::default': { title: 'Jarvis' } })
+    $newChatRoute.set({ connectionId: 'remote-1', profile: 'default' })
+
+    const view = renderComposer({})
+
+    expect(placeholderText(view.container)).toBe('Ask Jarvis anything')
+    act(() => $newChatRoute.set({ connectionId: 'local', profile: 'default' }))
+    expect(placeholderText(view.container)).toBe('Ask Alan anything')
   })
 
   it('prefers the profile bot_title over its display name', () => {

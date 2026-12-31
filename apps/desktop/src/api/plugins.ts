@@ -1,10 +1,48 @@
-import { isStableOpen, reconnectBackoffDelayMs } from '@hermes/shared'
+import { isStableOpen, pluginSocketPathFor, reconnectBackoffDelayMs } from '@hermes/shared'
+import type { ReadableAtom } from 'nanostores'
 
 import type { HermesConnection } from '@/global'
 import { hostHas } from '@/lib/host-capabilities'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
-import { $apiRequestScope, getApiRequestConnection, getApiRequestProfile, hermesApi, profileScoped } from './client'
+import {
+  $apiRequestScope,
+  getApiRequestConnection,
+  getApiRequestProfile,
+  hermesApi,
+  type OwnerScope
+} from './client'
+
+/** The (connection, profile) a plugin's backend call goes to. */
+export interface PluginRequestScope {
+  connectionId: null | string
+  profile: null | string
+}
+
+// The agent a plugin is used for (`$pluginAgent`), pushed from store/focused-agent — the same
+// no-store-import seam as setSessionOwnerResolver. Unset (no store loaded), calls ride the ambient scope.
+let $pluginOwner: null | ReadableAtom<null | OwnerScope> = null
+
+export function setPluginRequestOwner(owner: null | ReadableAtom<null | OwnerScope>): void {
+  $pluginOwner = owner
+}
+
+/** The agent the plugin is used for. Every plugin door reads it here, so none has a fallback of its own. */
+export function pluginRequestScope(): PluginRequestScope {
+  const owner = $pluginOwner?.get()
+
+  return {
+    connectionId: owner?.connectionId || getApiRequestConnection(),
+    profile: owner?.profile || getApiRequestProfile()
+  }
+}
+
+/** Runs `listener` whenever `pluginRequestScope()` may have moved. Returns the unsubscribe. */
+export function listenPluginRequestScope(listener: () => void): () => void {
+  const unlisten = [$apiRequestScope.listen(listener), ...($pluginOwner ? [$pluginOwner.listen(listener)] : [])]
+
+  return () => unlisten.forEach(stop => stop())
+}
 
 /** Resolve the ACTIVE backend's connection descriptor, (connectionId,
  *  profile)-scoped — mirroring how store/profile resolves $connection: a
@@ -20,10 +58,9 @@ import { $apiRequestScope, getApiRequestConnection, getApiRequestProfile, hermes
  *  openSecondary bounds the same *For/plain pair.
  *
  *  Exported for tests. */
-export async function activeConnection(): Promise<HermesConnection> {
+export async function activeConnection(scope: PluginRequestScope = pluginRequestScope()): Promise<HermesConnection> {
   const getConnectionFor = window.hermesDesktop.getConnectionFor
-  const connectionId = getApiRequestConnection()
-  const profile = getApiRequestProfile()
+  const { connectionId, profile } = scope
 
   if (connectionId && getConnectionFor) {
     return withTimeout(
@@ -67,15 +104,18 @@ function pluginPathSuffix(caller: string, path: string): string {
 /** The plugin REST door. Every call is scoped BY CONSTRUCTION to the plugin's
  *  own backend namespace — `path` is relative to `/api/plugins/<pluginId>`
  *  ('/board' → `/api/plugins/kanban/board`), so a plugin can't address another
- *  plugin's API or a core route through it. Profile-aware like every desktop
- *  REST call. Broader reach (core endpoints, another namespace) is the future
- *  declared-capability seam; today the namespace IS the boundary. */
+ *  plugin's API or a core route through it. It goes to the backend of the agent
+ *  the plugin is used for, captured when the call is made
+ *  (ENGINEERING.md § Plugin scoping). Broader reach (core endpoints, another
+ *  namespace) is the future declared-capability seam; today the namespace IS
+ *  the boundary. */
 export async function pluginRest<T>(pluginId: string, path: string, opts: PluginRestOptions = {}): Promise<T> {
   if (!window.hermesDesktop?.api) {
     throw new Error('Hermes desktop bridge unavailable')
   }
 
   const suffix = pluginPathSuffix('pluginRest', path)
+  const { connectionId, profile } = pluginRequestScope()
 
   return hermesApi<T>({
     path: `/api/plugins/${pluginId}${suffix}`,
@@ -83,7 +123,8 @@ export async function pluginRest<T>(pluginId: string, path: string, opts: Plugin
     body: opts.body,
     upload: opts.upload,
     timeoutMs: opts.timeoutMs,
-    ...profileScoped()
+    ...(profile ? { profile } : {}),
+    ...(connectionId ? { connectionId } : {})
   })
 }
 
@@ -99,7 +140,12 @@ type PluginSocketTarget = null | string | { protocols: string[]; url: string } |
  *  (`authMode: 'native'`) mints a one-use URL whose native grant rides a header; the browser
  *  Webapp (`!hostHas('urlTokenAuth')`) mints a single-use scoped ticket carried via subprotocol
  *  (never in the URL); OAuth remotes in native Electron resolve null (polling fallback). */
-async function pluginSocketUrl(connection: HermesConnection, pluginId: string, suffix: string): Promise<PluginSocketTarget> {
+async function pluginSocketUrl(
+  connection: HermesConnection,
+  pluginId: string,
+  suffix: string,
+  scope: PluginRequestScope
+): Promise<PluginSocketTarget> {
   if (connection.authMode === 'native' || !hostHas('urlTokenAuth')) {
     const mint = window.hermesDesktop.getPluginWsUrl
 
@@ -107,7 +153,7 @@ async function pluginSocketUrl(connection: HermesConnection, pluginId: string, s
     // own, bounded like activeConnection().
     return mint
       ? withTimeout(
-          mint({ connectionId: getApiRequestConnection(), path: suffix, pluginId, profile: getApiRequestProfile() }),
+          mint({ connectionId: scope.connectionId, path: suffix, pluginId, profile: scope.profile }),
           RECONNECT_ATTEMPT_TIMEOUT_MS,
           `Timed out preparing plugin socket "${pluginId}"`
         )
@@ -118,13 +164,18 @@ async function pluginSocketUrl(connection: HermesConnection, pluginId: string, s
     return null
   }
 
-  const base = connection.baseUrl.replace(/^http/, 'ws')
-  const join = suffix.includes('?') ? '&' : '?'
+  // The agent rides as `?profile=` like every other plugin socket's: a token remote serving several
+  // agents otherwise opens this one on its launch profile while `ctx.rest` reaches the focused one.
+  const url = new URL(
+    `${connection.baseUrl.replace(/^http/, 'ws')}${pluginSocketPathFor(`/api/plugins/${pluginId}${suffix}`, scope.profile)}`
+  )
 
-  return `${base}/api/plugins/${pluginId}${suffix}${join}token=${encodeURIComponent(connection.token)}`
+  url.searchParams.set('token', connection.token)
+
+  return url.toString()
 }
 
-const requestScopeKey = () => `${getApiRequestConnection() ?? ''}\n${getApiRequestProfile() ?? ''}`
+const scopeKey = (scope: PluginRequestScope) => `${scope.connectionId ?? ''}\n${scope.profile ?? ''}`
 
 /** The plugin WebSocket door — the live twin of `pluginRest`, scoped the same
  *  way: `path` is relative to `/api/plugins/<pluginId>` ('/events' → the
@@ -149,7 +200,7 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
   let disposed = false
   let attempt = 0
   let refused = 0
-  let scope = requestScopeKey()
+  let scope = scopeKey(pluginRequestScope())
   // Bumped on every connection or profile change. A lookup, backoff timer or socket started under an
   // older generation belongs to another scope: its result is dropped and never counts as a refusal.
   let generation = 0
@@ -186,10 +237,11 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
       return
     }
 
+    const dialScope = pluginRequestScope()
     let connection: HermesConnection
 
     try {
-      connection = await activeConnection()
+      connection = await activeConnection(dialScope)
     } catch {
       // The descriptor can't be resolved yet or the lookup timed out (gateway starting, draining,
       // or re-ensured after a stale ticket): a connection failure, like a dial that never opened.
@@ -203,7 +255,7 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
     let target: PluginSocketTarget
 
     try {
-      target = await pluginSocketUrl(connection, pluginId, suffix)
+      target = await pluginSocketUrl(connection, pluginId, suffix, dialScope)
     } catch {
       // The local mint or ticket request failed or timed out (owner away, re-ensuring): a connection failure.
       return retry(dial, false)
@@ -262,8 +314,8 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
   // Another connection or profile is another gateway or another consent. A socket bound to the
   // old scope would show that profile's stream in this view: close it, and dial for the new scope
   // with a fresh count.
-  const unlisten = $apiRequestScope.listen(() => {
-    const next = requestScopeKey()
+  const rescope = () => {
+    const next = scopeKey(pluginRequestScope())
 
     if (next === scope || disposed) {
       return
@@ -277,7 +329,9 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
     socket = null
     old?.close()
     void connect()
-  })
+  }
+
+  const unlisten = listenPluginRequestScope(rescope)
 
   void connect()
 

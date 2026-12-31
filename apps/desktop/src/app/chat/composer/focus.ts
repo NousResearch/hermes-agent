@@ -12,9 +12,12 @@
 
 import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
-import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
+import { isEditableTarget, overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
+import { composerForDestination, subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
+
+import type { DroppedFile } from '../hooks/use-composer-actions'
 
 import { $floatingComposerOwner } from './floating-state'
 import type { InlineRefInput } from './inline-refs'
@@ -60,10 +63,24 @@ interface AttachImagesDetail {
   target: ComposerTarget
 }
 
+interface AttachTextDetail {
+  handled: boolean
+  target: ComposerTarget
+  text: string
+}
+
+interface FilePasteDetail {
+  files: DroppedFile[]
+  handled: boolean
+  surfaceId: string
+}
+
 const FOCUS_EVENT = 'hermes:composer-focus'
+const FILE_PASTE_EVENT = 'hermes:composer-file-paste'
 const INSERT_EVENT = 'hermes:composer-insert'
 const INSERT_REPLY_EVENT = 'hermes:composer-insert-reply'
 const ATTACH_IMAGES_EVENT = 'hermes:composer-attach-images'
+const ATTACH_TEXT_EVENT = 'hermes:composer-attach-text'
 const INSERT_REFS_EVENT = 'hermes:composer-insert-refs'
 const SUBMIT_EVENT = 'hermes:composer-submit'
 const VOICE_TOGGLE_EVENT = 'hermes:composer-voice-toggle'
@@ -96,6 +113,42 @@ interface SubmitDetail {
 }
 
 let activeTarget: ComposerTarget = 'main'
+
+/** What `'active'` is resolved for. A claim (below) answers only the features
+ *  it covers; every other one keeps going to the chat it took the key from. */
+export type ComposerFeature =
+  | 'approval'
+  | 'attachImages'
+  | 'caret'
+  | 'dictation'
+  | 'draft'
+  | 'escape'
+  | 'focus'
+  | 'hud'
+  | 'insert'
+  | 'insertRefs'
+  | 'modelMenu'
+  | 'screenshot'
+  | 'submit'
+  | 'voice'
+
+interface SurfaceClaim {
+  covers: (feature: ComposerFeature) => boolean
+  /** The chat that held the key before the claim: uncovered features resolve from here. */
+  fallback: ComposerTarget
+  surface: HTMLElement
+}
+
+/** Surfaces outside every ChatView that hold the routing key while the user
+ *  works in them (a plugin's group room). Keyed by target; a claim is live
+ *  while its element is mounted and on screen. */
+const claims = new Map<ComposerTarget, SurfaceClaim>()
+
+const liveClaim = (target: ComposerTarget): SurfaceClaim | null => {
+  const claim = claims.get(target)
+
+  return claim?.surface.isConnected && !isElementInHiddenPane(claim.surface) ? claim : null
+}
 
 /**
  * The chat surface currently on screen (`data-composer-target` hung off each
@@ -154,27 +207,39 @@ const targetIsReachable = (target: ComposerTarget): boolean => {
  * whenever the claim is off-screen or gone, and keep the cache honest so Esc /
  * voice / soft `/` agree with the keyboard path.
  */
-const resolveActive = (): ComposerTarget => {
+const chatTargetFrom = (start: ComposerTarget): ComposerTarget => {
   const owner = $floatingComposerOwner.get()?.target
 
-  if (owner && (activeTarget !== 'edit' || !targetIsReachable('edit'))) {
-    activeTarget = owner
-
+  if (owner && (start !== 'edit' || !targetIsReachable('edit'))) {
     return owner
   }
 
-  if (targetIsReachable(activeTarget)) {
+  return targetIsReachable(start) ? start : (visibleChatTarget() ?? 'main')
+}
+
+const resolveActive = (feature: ComposerFeature): ComposerTarget => {
+  const claim = claims.get(activeTarget)
+
+  if (!claim) {
+    activeTarget = chatTargetFrom(activeTarget)
+
     return activeTarget
   }
 
-  const visible = visibleChatTarget() ?? 'main'
+  // A surface the user clicked or focused outside every chat (a group room) holds the key over the
+  // floating composer's last chat for what it answers, or that chat's Escape stops a turn the user
+  // is not looking at. Anything it does not answer goes on to that chat instead of nowhere.
+  if (liveClaim(activeTarget) && claim.covers(feature)) {
+    return activeTarget
+  }
 
-  activeTarget = visible
+  claim.fallback = chatTargetFrom(claim.fallback)
 
-  return visible
+  return claim.fallback
 }
 
-const resolve = (target: ComposerTarget | 'active') => (target === 'active' ? resolveActive() : target)
+const resolve = (target: ComposerTarget | 'active', feature: ComposerFeature) =>
+  target === 'active' ? resolveActive(feature) : target
 
 const dispatch = <T>(name: string, detail: T) => {
   if (typeof window === 'undefined') {
@@ -184,11 +249,8 @@ const dispatch = <T>(name: string, detail: T) => {
   window.setTimeout(() => window.dispatchEvent(new CustomEvent<T>(name, { detail })), 0)
 }
 
-/** Submit is the one bus mutation that must preserve the chat visible at click
- * time. Deferring it lets a parent click handler/tab reveal switch the active
- * keep-alive pane before subscribers run, so the task is dropped or claimed by
- * another composer. Other bus events intentionally defer for focus restoration.
- */
+/** A submit, file paste or first typed character belongs to the chat visible
+ * at the gesture. Other bus events intentionally defer for focus restoration. */
 const dispatchNow = <T>(name: string, detail: T) => {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent<T>(name, { detail }))
@@ -259,12 +321,39 @@ export const releaseActiveComposer = (target: ComposerTarget) => {
   activeTarget = visibleChatTarget() ?? 'main'
 }
 
+/** Claim the routing key for a surface that is not a ChatView (a plugin's group
+ *  room), the way a composer's focus marks it: while `surface` stays mounted
+ *  and on screen, `'active'` resolves to `target` for every feature `covers`
+ *  accepts (asked at each lookup, so it can follow the surface's state). The
+ *  rest resolve to the chat that held the key before. Returns the release; it
+ *  hands the key back only if the claim is still this one. */
+export const claimActiveComposer = (
+  target: ComposerTarget,
+  surface: HTMLElement,
+  covers: (feature: ComposerFeature) => boolean
+): (() => void) => {
+  const claim = { covers, fallback: claims.get(activeTarget)?.fallback ?? activeTarget, surface }
+
+  claims.set(target, claim)
+  activeTarget = target
+
+  return () => {
+    if (claims.get(target) === claim) {
+      claims.delete(target)
+
+      if (activeTarget === target) {
+        activeTarget = claim.fallback
+      }
+    }
+  }
+}
+
 /** The composer that last held focus — the target `'active'` resolves to.
  *  Used by broadcast listeners (voice, Esc-to-stop) to act on exactly one.
  *  Heals a stale claim the same way {@link requestComposerFocus} does, so Esc
  *  and type-to-focus never disagree after a tab switch left the bus pointing at
  *  a keep-alive-mounted background composer. */
-export const getActiveComposer = (): ComposerTarget => resolveActive()
+export const getActiveComposer = (feature: ComposerFeature): ComposerTarget => resolveActive(feature)
 
 /** Type-to-focus characters typed while no composer subscribed for their
  *  target, bound to the session the pending draft handoff names. */
@@ -300,7 +389,7 @@ export const requestComposerFocus = (
   target: ComposerTarget | 'active' = 'active',
   { typeChar }: { typeChar?: string } = {}
 ) => {
-  const detail: FocusDetail = { target: resolve(target), typeChar }
+  const detail: FocusDetail = { target: resolve(target, 'focus'), typeChar }
   const owner = $floatingComposerOwner.get()
 
   // A first character must land before subsequent native input events, not
@@ -343,7 +432,7 @@ export const requestComposerInsert = (
     return
   }
 
-  dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target), text: trimmed })
+  dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target, 'insert'), text: trimmed })
 }
 
 /** Acked insert for the plugin SDK (`host.composer.insertText`).
@@ -366,7 +455,7 @@ export const requestComposerInsertAcked = (
   }
 
   const token = ++insertToken
-  const resolvedTarget = resolve(target)
+  const resolvedTarget = resolve(target, 'insert')
 
   return new Promise<boolean>(resolve => {
     pending.set(token, resolve)
@@ -428,12 +517,46 @@ export const requestComposerAttachImages = (
   { target = 'active' }: { target?: ComposerTarget | 'active' } = {}
 ) => {
   if (blobs.length) {
-    dispatch<AttachImagesDetail>(ATTACH_IMAGES_EVENT, { blobs, target: resolve(target) })
+    dispatch<AttachImagesDetail>(ATTACH_IMAGES_EVENT, { blobs, target: resolve(target, 'attachImages') })
   }
 }
 
 export const onComposerAttachImagesRequest = (handler: (detail: AttachImagesDetail) => void) =>
   subscribe<AttachImagesDetail>(ATTACH_IMAGES_EVENT, handler)
+
+/** Hand long text to a composer as the attachment a long paste becomes. False when
+ *  no composer on the target takes it; the caller then inserts it as text. */
+export function requestComposerAttachText(text: string): boolean {
+  const detail: AttachTextDetail = { handled: false, target: resolveActive('insert'), text }
+  dispatchNow<AttachTextDetail>(ATTACH_TEXT_EVENT, detail)
+
+  return detail.handled
+}
+
+export const onComposerAttachTextRequest = (handler: (detail: AttachTextDetail) => void) =>
+  subscribe<AttachTextDetail>(ATTACH_TEXT_EVENT, handler)
+
+/** Pin the visible editor before a tab or session change can redirect the batch. */
+export function requestComposerFilePaste(
+  files: DroppedFile[],
+  surfaceId = getVisibleComposerSurfaceId(resolveActive('insert'))
+): boolean {
+  if (!surfaceId) {
+    return false
+  }
+
+  const detail = { files, handled: false, surfaceId }
+  dispatchNow<FilePasteDetail>(FILE_PASTE_EVENT, detail)
+
+  return detail.handled
+}
+
+export const onComposerFilePaste = (surfaceId: string, paste: (files: DroppedFile[]) => boolean) =>
+  subscribe<FilePasteDetail>(FILE_PASTE_EVENT, detail => {
+    if (!detail.handled && detail.surfaceId === surfaceId) {
+      detail.handled = paste(detail.files)
+    }
+  })
 
 /** Insert typed ref chips (carrying a display label) into a composer — the
  * structured cousin of {@link requestComposerInsert}, used for session links. */
@@ -442,7 +565,7 @@ export const requestComposerInsertRefs = (
   { target = 'active' }: { target?: ComposerTarget | 'active' } = {}
 ) => {
   if (refs.length) {
-    dispatch<InsertRefsDetail>(INSERT_REFS_EVENT, { refs, target: resolve(target) })
+    dispatch<InsertRefsDetail>(INSERT_REFS_EVENT, { refs, target: resolve(target, 'insertRefs') })
   }
 }
 
@@ -665,7 +788,7 @@ export const requestComposerSubmit = (
     return false
   }
 
-  const resolvedTarget = resolve(target)
+  const resolvedTarget = resolve(target, 'submit')
 
   const surfaceId = requestedSurfaceId === undefined ? getVisibleComposerSurfaceId(resolvedTarget) : requestedSurfaceId
 
@@ -687,18 +810,16 @@ export const requestComposerSubmit = (
 
 // A popped-out Browser is a separate renderer, so its Comment Mode cannot use
 // this file's window-local CustomEvent bus directly. The source renderer pins
-// an exact target + surface id before opening the pop-out; accept the batch only
-// while that exact surface is still visible. Never fall through to `active`.
+// the exact chat before opening the pop-out; accept the batch only while that chat
+// is on screen, in whichever pane. Never fall through to `active`.
 subscribePreviewAnnotateHandoff(async request => {
   if (request.destination.kind !== 'composer') {
     return null
   }
 
-  const { surfaceId, target } = request.destination
-  const typedTarget = target as ComposerTarget
-  const surface = queryVisible<HTMLElement>(`[data-composer-target="${cssEscape(typedTarget)}"]`)
+  const typedTarget = composerForDestination(request.destination) as ComposerTarget | null
 
-  if (!surface || surface.dataset.composerSurfaceId !== surfaceId) {
+  if (!typedTarget) {
     return { error: 'The original chat composer is no longer visible.', ok: false }
   }
 
@@ -719,7 +840,7 @@ export const onComposerSubmitRequest = (handler: (detail: SubmitDetail) => void)
  *  reaches the composer that owns voice. Defaults to the active
  *  composer so N tiles don't all flip together. */
 export const requestVoiceToggle = (target: ComposerTarget | 'active' = 'active') =>
-  dispatch<{ target: ComposerTarget }>(VOICE_TOGGLE_EVENT, { target: resolve(target) })
+  dispatch<{ target: ComposerTarget }>(VOICE_TOGGLE_EVENT, { target: resolve(target, 'voice') })
 
 export const onComposerVoiceToggleRequest = (handler: (target: ComposerTarget) => void) =>
   subscribe<{ target: ComposerTarget }>(VOICE_TOGGLE_EVENT, ({ target }) => handler(target))
@@ -727,41 +848,53 @@ export const onComposerVoiceToggleRequest = (handler: (target: ComposerTarget) =
 /** Start or stop dictation on one composer. Like voice conversation, the
  * rebindable action targets only the active visible composer. */
 export const requestComposerDictation = (target: ComposerTarget | 'active' = 'active') =>
-  dispatch<{ target: ComposerTarget }>(DICTATION_EVENT, { target: resolve(target) })
+  dispatch<{ target: ComposerTarget }>(DICTATION_EVENT, { target: resolve(target, 'dictation') })
 
 export const onComposerDictationRequest = (handler: (target: ComposerTarget) => void) =>
   subscribe<{ target: ComposerTarget }>(DICTATION_EVENT, ({ target }) => handler(target))
 
-/** The chat surface inside the zone the pointer is over, if any. Mirrors the
- *  tab verbs' hover-first targeting (`tabTargetGroupId`, #74447): the model
- *  hotkey lands in the pane you're pointing at without clicking into it first.
- *  Hidden keep-alive tabs are skipped like every document-wide lookup. */
-const composerTargetInHoveredZone = (): ComposerTarget | null => {
+/** Mounted composer surfaces that are actually visible to the user (neither in an
+ *  inactive keep-alive tab nor hidden beneath a route cover such as Library/Settings). */
+const visibleModelMenuSurfaces = (): HTMLElement[] =>
+  typeof document === 'undefined'
+    ? []
+    : queryAllVisible<HTMLElement>('[data-composer-target]').filter(el => !el.closest('[data-route-covered]'))
+
+/** The chat surface inside the zone the pointer is over, if any.
+ *  Hidden keep-alive tabs and route-covered surfaces are skipped. */
+const composerTargetInHoveredZone = (surfaces: readonly HTMLElement[]): ComposerTarget | null => {
   const zone = $hoveredTreeGroup.get()
 
-  if (!zone || typeof document === 'undefined') {
+  if (!zone) {
     return null
   }
 
-  const surface = queryAllVisible<HTMLElement>('[data-composer-target]').find(
-    el => el.closest<HTMLElement>('[data-tree-group]')?.dataset.treeGroup === zone
-  )
+  const surface = surfaces.find(el => el.closest<HTMLElement>('[data-tree-group]')?.dataset.treeGroup === zone)
 
   return (surface?.dataset.composerTarget as ComposerTarget | undefined) ?? null
 }
 
 /** Toggle ONE composer's model menu — the `composer.modelPicker` hotkey.
- *  Targets the pane under the pointer first (the tab-verb convention), then
- *  the active composer. Returns false when no chat surface is on screen at
- *  all (settings, profiles…), so the caller can fall back to the full
- *  model-picker dialog instead of dispatching into the void. */
-export const requestModelMenuToggle = (): boolean => {
-  if (typeof document !== 'undefined' && !queryVisible('[data-composer-target]')) {
+ *  Targets the chat in use, never another one the pointer rests on; only when
+ *  that chat is off screen does the pointer pick one. Returns false when no visible chat surface is
+ *  on screen (settings, library, profiles…), so the caller can fall back to the
+ *  full model-picker dialog instead of dispatching into a hidden pill. The
+ *  hotkey passes `now`: the next key is already meant for the menu's search. */
+export const requestModelMenuToggle = ({ now = false } = {}): boolean => {
+  const surfaces = visibleModelMenuSurfaces()
+
+  if (typeof document !== 'undefined' && surfaces.length === 0) {
     return false
   }
 
-  dispatch<{ target: ComposerTarget }>(MODEL_MENU_EVENT, {
-    target: composerTargetInHoveredZone() ?? resolveActive()
+  const active = resolveActive('modelMenu')
+  const activeVisible = surfaces.some(el => el.dataset.composerTarget === active)
+  const fallback = (surfaces[0]?.dataset.composerTarget as ComposerTarget | undefined) ?? active
+
+  const send = now ? dispatchNow : dispatch
+
+  send<{ target: ComposerTarget }>(MODEL_MENU_EVENT, {
+    target: activeVisible ? active : (composerTargetInHoveredZone(surfaces) ?? fallback)
   })
 
   return true
@@ -769,6 +902,23 @@ export const requestModelMenuToggle = (): boolean => {
 
 export const onComposerModelMenuRequest = (handler: (target: ComposerTarget) => void) =>
   subscribe<{ target: ComposerTarget }>(MODEL_MENU_EVENT, ({ target }) => handler(target))
+
+/** Synchronous focus for a caller that has already chosen the owning editor. */
+export function focusEditorWithCaret(el: HTMLElement) {
+  // A remounted editor gets its draft painted before its portal host is
+  // attached, so that paint's placeCaretEnd bails on `!isConnected`, and
+  // focus() on a contenteditable with no selection inside it collapses the
+  // caret to offset 0 — the next keystrokes land before the draft (#140142).
+  // Read the selection BEFORE focusing: afterwards it is always inside.
+  const selection = window.getSelection()
+  const hadCaret = Boolean(selection?.rangeCount && el.contains(selection.anchorNode))
+
+  el.focus({ preventScroll: true })
+
+  if (!hadCaret) {
+    placeCaretEnd(el)
+  }
+}
 
 // Bumped whenever a composer gives the keyboard away, so focus retries queued before it stand down.
 let focusYields = 0
@@ -787,6 +937,7 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   }
 
   const yieldsSeen = focusYields
+  const requestedFrom = document.activeElement
 
   // Skip when already focused: focus() runs the full focusing steps (forcing
   // layout) even on the active element, and during a session switch the DOM is
@@ -802,7 +953,7 @@ export const focusComposerInput = (el: HTMLElement | null) => {
       return
     }
 
-    if (!el.isConnected || isElementInHiddenPane(el) || document.activeElement === el) {
+    if (!el.isConnected || isElementInHiddenPane(el) || document.activeElement === el || overlayHoldsFocusFrom(el)) {
       return
     }
 
@@ -817,28 +968,22 @@ export const focusComposerInput = (el: HTMLElement | null) => {
       return
     }
 
-    // A remounted editor gets its draft painted before its portal host is
-    // attached, so that paint's placeCaretEnd bails on `!isConnected`, and
-    // focus() on a contenteditable with no selection inside it collapses the
-    // caret to offset 0 — the next keystrokes land before the draft (#140142).
-    // Read the selection BEFORE focusing: afterwards it is always inside.
-    const selection = window.getSelection()
-    const hadCaret = Boolean(selection?.rangeCount && el.contains(selection.anchorNode))
-
-    el.focus({ preventScroll: true })
-
-    if (!hadCaret) {
-      placeCaretEnd(el)
-    }
+    focusEditorWithCaret(el)
   }
 
   const retry = () => {
-    // Newer native-control or tab navigation, or a composer that gave the
-    // keyboard away since, wins over queued retries. A fresh explicit composer
-    // request still gets the synchronous focus call below.
+    // Newer native-control or tab navigation, a field the user has moved to, or
+    // a composer that gave the keyboard away since, wins over queued retries. A
+    // fresh explicit composer request still gets the synchronous focus call below.
     const active = document.activeElement
+    const movedToField = active !== requestedFrom && isEditableTarget(active)
 
-    if (focusYields !== yieldsSeen || active instanceof HTMLMediaElement || active?.closest('[role="tab"]')) {
+    if (
+      focusYields !== yieldsSeen ||
+      movedToField ||
+      active instanceof HTMLMediaElement ||
+      active?.closest('[role="tab"]')
+    ) {
       return
     }
 
@@ -849,6 +994,11 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   window.requestAnimationFrame(retry)
   window.setTimeout(retry, 0)
 }
+
+/** *target* is a chat's message box. The editor of an earlier message shares its input slot, not its root. */
+export const isMessageBoxInput = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  Boolean(target.closest(`[data-slot="composer-root"] [data-slot="${RICH_INPUT_SLOT}"]`))
 
 /** Take focus off a composer editor on purpose (another surface takes the keyboard): retries queued by
  *  an earlier {@link focusComposerInput} must not hand it back. */

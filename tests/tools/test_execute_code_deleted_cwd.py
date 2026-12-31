@@ -20,7 +20,8 @@ _PRINT_CWD = {"code": "import os; print(os.getcwd())"}
 def _own_terminal_environments(monkeypatch):
     """These tests leave a cached env whose cwd is deleted; keep it from later files in a pooled worker."""
     from terminal_backends.lifecycle import cleanup_vm
-    from tools import file_tools, terminal_tool
+    from tools import terminal_tool
+    from tools.builtin.files import tool as file_tools
 
     environments = {}
     monkeypatch.setattr(terminal_tool, "_active_environments", environments)

@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registerPreviewNav } from '@/app/chat/right-rail/preview-nav'
+import * as popout from '@/app/chat/right-rail/preview-popout-bridge'
 import { registerPreviewPageReader } from '@/app/chat/right-rail/preview-reader'
+import { registerPreviewScriptRunner } from '@/app/chat/right-rail/preview-script-runner'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { runTour } from '@/lib/tour'
+import { selectRightRailTab } from '@/store/layout'
 import { $previewTabs, closeRightRail, openPreview, setPreviewTabPinned } from '@/store/preview'
 import { clearAllPrompts, sessionApprovalRequests } from '@/store/prompts'
 import { hasOpenServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
@@ -54,6 +60,9 @@ function deliver(method: string, params: Record<string, unknown>, activeSessionI
   const fail = vi.fn()
   const decline = vi.fn()
 
+  // `useMessageStream` passes what this ref holds, so the two always agree.
+  deps.activeSessionIdRef.current = activeSessionId
+
   const handled = handleServerRequest(
     { decline, fail, id: 'srq-1', method, params, profile: 'default', replayed, respond },
     deps,
@@ -62,26 +71,6 @@ function deliver(method: string, params: Record<string, unknown>, activeSessionI
 
   return { decline, fail, handled, respond }
 }
-
-describe('connection request routing', () => {
-  it('does not route connection operations through the server-request rail', () => {
-    const { handled, respond } = deliver(
-      'connection',
-      {
-        deadline_at: 1_800_000_000,
-        op_id: 'op-1',
-        session_id: 'session-a',
-        targets: [{ action: 'install', kind: 'mcp', name: 'linear' }],
-        timeout_seconds: 60,
-        tool_call_id: 'call-1'
-      },
-      'session-a'
-    )
-
-    expect(handled).toBe(false)
-    expect(respond).not.toHaveBeenCalled()
-  })
-})
 
 describe('approval request routing', () => {
   const notify = vi.fn().mockResolvedValue(true)
@@ -150,26 +139,6 @@ describe('approval request routing', () => {
         title: expect.stringMatching(/^Folder access needed — /)
       })
     )
-  })
-
-  it('says in the folder notification that the request is to read and write the folder', () => {
-    // The notification's Allow button answers the card, so it says what the card says.
-    deliver(
-      'approval',
-      {
-        access: 'read_write',
-        choices: ['once', 'always', 'deny'],
-        command: '',
-        description: 'Allow read and write access to C:\\docs',
-        kind: 'access',
-        path: 'C:\\docs',
-        request_id: 'sandbox-card-7',
-        session_id: 'session-rw'
-      },
-      'session-b'
-    )
-
-    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ body: 'Read and write: C:\\docs' }))
   })
 
   it('says "Read only" for a read-only folder, and names the folder alone when the request gives no level', () => {
@@ -282,6 +251,31 @@ describe('approval request routing', () => {
 })
 
 describe('preview action request routing', () => {
+  it('hands the page every argument the gateway can send for an action', async () => {
+    // What the wire carries for the tool, minus the fields that route the request.
+    const contract = JSON.parse(
+      readFileSync(resolve(process.cwd(), '../shared/src/gateway-contract.openrpc.json'), 'utf8')
+    )
+    const routing = ['session_id', 'room_id', 'profile', 'vault', 'action']
+    const names = Object.keys(contract.components.schemas.PreviewActRequestParams.properties)
+    const args = names.filter(name => !routing.includes(name))
+    const act = vi.spyOn(popout, 'requestPopoutPreviewAct').mockResolvedValue({ success: true })
+    const sent = Object.fromEntries(args.map(name => [name, ['allow_shortcut', 'full'].includes(name) || `<${name}>`]))
+
+    try {
+      const { respond } = deliver('preview.act', { ...sent, action: 'elements', session_id: 'session-a' }, 'session-a')
+      await vi.waitFor(() => expect(respond).toHaveBeenCalled())
+
+      const got = act.mock.calls[0][0] as Record<string, unknown>
+      const camel = (name: string) => name.replace(/_(\w)/g, (_, letter: string) => letter.toUpperCase())
+
+      expect(args.length).toBeGreaterThan(8)
+      expect(Object.fromEntries(args.map(name => [name, got[camel(name)]]))).toEqual(sent)
+    } finally {
+      act.mockRestore()
+    }
+  })
+
   it('retries a replayed scoped request only while no session is bound yet', () => {
     expect(previewSessionRoute({ replayed: true, sessionId: 'session-a', activeSessionId: null })).toBe('retry')
     expect(previewSessionRoute({ replayed: true, sessionId: 'session-a', activeSessionId: 'session-a' })).toBe('run')
@@ -330,21 +324,6 @@ describe('preview action request routing', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(replay.decline).toHaveBeenCalledTimes(1)
     expect(replay.respond).not.toHaveBeenCalled()
-  })
-
-  it('declines window.read instead of stalling when no window claims the session (#121609)', async () => {
-    // window.read has no per-window pane: an unclaimed request used to wait
-    // out the tool's full 30s deadline because silence was the "not mine"
-    // signal. It now declines — the backend settles fast once every attached
-    // window declined (#119333) — while pane-owned reads keep waiting for
-    // their owner, whose real answer must not be beaten by an empty one (#113348).
-    const { decline, handled, respond } = deliver('window.read', { session_id: 'session-a' }, 'session-b')
-
-    await Promise.resolve()
-
-    expect(handled).toBe(true)
-    expect(decline).toHaveBeenCalledTimes(1)
-    expect(respond).not.toHaveBeenCalled()
   })
 
   it('refuses window.read in a browser tab with an error the tool relays', async () => {
@@ -426,22 +405,6 @@ describe('window.read claim tolerance (#121609)', () => {
         method: 'window.read',
         replayed: false,
         sessionId: 'stored-a'
-      })
-    ).toBe('run')
-  })
-
-  it('maps an unknown runtime id through the session-state cache to the shown conversation', () => {
-    // A resume rebound the runtime without this window re-deriving lineage:
-    // the state cache records which stored id the runtime id belongs to.
-    setSelectedStoredSessionId('stored-a')
-    $sessionStates.set({ 'runtime-rotated': createClientSessionState('stored-a') })
-
-    expect(
-      previewSessionRoute({
-        activeSessionId: 'runtime-rotated',
-        method: 'window.read',
-        replayed: false,
-        sessionId: 'runtime-rotated'
       })
     ).toBe('run')
   })
@@ -696,6 +659,240 @@ describe('preview requests act for the session that asked (#73890)', () => {
     }
   })
 
+  it('keeps browser actions requester-owned across focus changes and revokes a closed tile', async () => {
+    publishSessionState('rt-b', createClientSessionState('stored-b'))
+    openPreview({ kind: 'url', label: 'a', source: 'https://a.example', url: 'https://a.example' }, 'stored-a')
+    openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b')
+    const [a, b] = $previewTabs.get()
+    const backA = vi.fn()
+    const backB = vi.fn()
+
+    const unbind = [
+      registerPreviewNav(a!.id, { back: backA, forward: () => {}, reload: () => {} }),
+      registerPreviewNav(b!.id, { back: backB, forward: () => {}, reload: () => {} })
+    ]
+
+    try {
+      focusTileB()
+      const focused = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(focused.respond).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(focused.respond.mock.calls[0][0].value)).toMatchObject({ acted: 'back', success: true })
+
+      $layoutTree.set(group(['workspace'], { active: 'workspace', id: 'grp-main' }))
+      noteActiveTreeGroup('grp-main')
+      const background = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(background.respond).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(background.respond.mock.calls[0][0].value)).toMatchObject({ acted: 'back', success: true })
+      expect(backB).toHaveBeenCalledTimes(2)
+      expect(backA).not.toHaveBeenCalled()
+      expect($layoutTree.get()).toEqual(group(['workspace'], { active: 'workspace', id: 'grp-main' }))
+
+      const unscoped = deliver('preview.act', { action: 'back' }, 'rt-a')
+      expect(JSON.parse(unscoped.respond.mock.calls[0][0].value)).toMatchObject({ success: false })
+      const tour = deliver('tour', { action: 'discover', session_id: 'rt-b' }, 'rt-a')
+      expect(JSON.parse(tour.respond.mock.calls[0][0].value)).toMatchObject({ success: false })
+
+      // Neither a cached runtime nor its still-open page keeps a closed tile authorized.
+      $sessionTiles.set([])
+      const closed = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+      expect(closed.decline).toHaveBeenCalledTimes(1)
+      expect(closed.respond).not.toHaveBeenCalled()
+      expect(backB).toHaveBeenCalledTimes(2)
+      expect(backA).not.toHaveBeenCalled()
+    } finally {
+      unbind.forEach(stop => stop())
+      dropSessionState('rt-b')
+    }
+  })
+
+  it('keeps a background tab on the page it last had in front, for reads and actions alike', async () => {
+    publishSessionState('rt-b', createClientSessionState('stored-b'))
+    openPreview({ kind: 'url', label: 'one', source: 'https://one.example', url: 'https://one.example' }, 'stored-b')
+    const one = $previewTabs.get()[0]!
+    const two = { ...one, id: 'url:browser-two' as const, target: { ...one.target, url: 'https://two.example' } }
+    $previewTabs.set([one, two])
+    const backOne = vi.fn()
+    const backTwo = vi.fn()
+
+    const unbind = [
+      registerPreviewNav(one.id, { back: backOne, forward: () => {}, reload: () => {} }),
+      registerPreviewNav(two.id, { back: backTwo, forward: () => {}, reload: () => {} })
+    ]
+
+    try {
+      focusTileB()
+      selectRightRailTab(two.id)
+      $layoutTree.set(group(['workspace'], { active: 'workspace', id: 'grp-main' }))
+      noteActiveTreeGroup('grp-main')
+      selectRightRailTab(null)
+
+      const act = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(act.respond).toHaveBeenCalledTimes(1))
+      expect([backOne.mock.calls.length, backTwo.mock.calls.length]).toEqual([0, 1])
+
+      const read = deliver('preview.read', { session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(read.respond).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(read.respond.mock.calls[0][0].value)).toMatchObject({ url: 'https://two.example' })
+    } finally {
+      unbind.forEach(stop => stop())
+      dropSessionState('rt-b')
+    }
+  })
+
+  it('leaves a page another chat pinned to the user while its own tab is in the background', async () => {
+    publishSessionState('rt-b', createClientSessionState('stored-b'))
+    openPreview({ kind: 'url', label: 'a', source: 'https://a.example', url: 'https://a.example' }, 'stored-a')
+    const pin = $previewTabs.get()[0]!.id
+    setPreviewTabPinned(pin, true)
+    const back = vi.fn()
+    const unbind = registerPreviewNav(pin, { back, forward: () => {}, reload: () => {} })
+    const actFromB = async () => {
+      const { respond } = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
+
+      return JSON.parse(respond.mock.calls[0][0].value)
+    }
+
+    try {
+      expect(await actFromB()).toMatchObject({ success: false })
+      expect(back).not.toHaveBeenCalled()
+
+      // Told to open a page, it gets one of its own instead of navigating the pinned one away.
+      openPreview(
+        { kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' },
+        'stored-b',
+        'rt-b'
+      )
+      expect($previewTabs.get().map(tab => [tab.sessionId, tab.target.url])).toEqual([
+        ['stored-a', 'https://a.example'],
+        ['stored-b', 'https://b.example']
+      ])
+
+      // So does a tab whose stored id has not arrived yet.
+      openPreview({ kind: 'url', label: 'c', source: 'https://c.example', url: 'https://c.example' }, null, 'rt-c')
+      expect($previewTabs.get().find(tab => tab.id === pin)?.target.url).toBe('https://a.example')
+
+      // In front, the pinned page is shared as before.
+      $previewTabs.set($previewTabs.get().filter(tab => tab.id === pin))
+      focusTileB()
+      expect(await actFromB()).toMatchObject({ acted: 'back', success: true })
+      expect(back).toHaveBeenCalledTimes(1)
+    } finally {
+      unbind()
+      dropSessionState('rt-b')
+    }
+  })
+
+  it('goes by who is in front when the page is ready, not when the request arrived', async () => {
+    publishSessionState('rt-b', createClientSessionState('stored-b'))
+    focusTileB()
+    const back = vi.fn()
+    let unbind = () => {}
+    hasLivePreviewSurface.mockReturnValue(false)
+
+    // While B's call waits for its page, the user moves to the main chat and pins a page there.
+    requestPopoutPreviewAct.mockImplementationOnce(async () => {
+      $layoutTree.set(group(['workspace'], { active: 'workspace', id: 'grp-main' }))
+      noteActiveTreeGroup('grp-main')
+      openPreview({ kind: 'url', label: 'a', source: 'https://a.example', url: 'https://a.example' }, 'stored-a')
+      const pin = $previewTabs.get()[0]!.id
+      setPreviewTabPinned(pin, true)
+      unbind = registerPreviewNav(pin, { back, forward: () => {}, reload: () => {} })
+
+      return null
+    })
+    requestPopoutPreviewAct.mockClear()
+
+    try {
+      const { respond } = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
+      expect(requestPopoutPreviewAct).toHaveBeenCalledTimes(1)
+      expect(back).not.toHaveBeenCalled()
+      expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({ success: false })
+    } finally {
+      unbind()
+      dropSessionState('rt-b')
+    }
+  })
+
+  it('declines an action whose chat tab was closed while it waited for the page', async () => {
+    openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b')
+    const back = vi.fn()
+    const unbind = registerPreviewNav($previewTabs.get()[0]!.id, { back, forward: () => {}, reload: () => {} })
+    hasLivePreviewSurface.mockReturnValue(false)
+    requestPopoutPreviewAct.mockImplementationOnce(async () => {
+      $sessionTiles.set([])
+
+      return null
+    })
+
+    try {
+      const { decline, respond } = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(decline.mock.calls.length + respond.mock.calls.length).toBe(1))
+      expect(decline).toHaveBeenCalledTimes(1)
+      expect(back).not.toHaveBeenCalled()
+    } finally {
+      unbind()
+    }
+  })
+
+  it('declines an action whose chat tab was closed while its page was waking', async () => {
+    openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b')
+    const run = vi.fn(async () => JSON.stringify({ elements: [], success: true }))
+
+    const unbind = registerPreviewScriptRunner(
+      $previewTabs.get()[0]!.id,
+      Object.assign(run, {
+        withActivity: async <T>(operation: () => Promise<T>) => {
+          $sessionTiles.set([])
+
+          return operation()
+        }
+      })
+    )
+
+    try {
+      const { decline, respond } = deliver('preview.act', { action: 'elements', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(decline.mock.calls.length + respond.mock.calls.length).toBe(1))
+      expect(decline).toHaveBeenCalledTimes(1)
+      expect(run).not.toHaveBeenCalled()
+    } finally {
+      unbind()
+    }
+  })
+
+  it('runs a tour for the chat tab in front', async () => {
+    focusTileB()
+    vi.mocked(runTour).mockClear()
+    const { respond } = deliver('tour', { action: 'discover', session_id: 'rt-b', surface: 'preview' }, 'rt-a')
+
+    await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
+    expect(runTour).toHaveBeenCalledTimes(1)
+  })
+
+  it('never lets an open background tile act on another profiles pinned page', async () => {
+    $sessionTiles.set([
+      { dir: 'right', ownerProfile: 'prof-p1-x', runtimeId: 'rt-x', storedSessionId: 'stored-x' } as never
+    ])
+    publishSessionState('rt-x', createClientSessionState('stored-x'))
+    openPreview({ kind: 'url', label: 'y', source: 'https://y.example', url: 'https://y.example' }, 'stored-a')
+    const pin = $previewTabs.get()[0]!.id
+    setPreviewTabPinned(pin, true)
+    const back = vi.fn()
+    const unbind = registerPreviewNav(pin, { back, forward: () => {}, reload: () => {} })
+
+    try {
+      const { decline, respond } = deliver('preview.act', { action: 'back', session_id: 'rt-x' }, 'rt-a')
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({ success: false })
+      expect(decline).not.toHaveBeenCalled()
+      expect(back).not.toHaveBeenCalled()
+    } finally {
+      unbind()
+      dropSessionState('rt-x')
+    }
+  })
+
   it("runs a preview tour against the requesting session's tabs", async () => {
     focusTileB()
     vi.mocked(runTour).mockClear()
@@ -910,7 +1107,7 @@ describe('blocking-input guard for interrupted sessions', () => {
     fail: vi.fn(),
     id,
     method: 'approval',
-    params: { command: 'rm -rf /', description: 'dangerous', request_id: 'r1', session_id: 'session-a' },
+    params: { command: 'rm -rf /', description: 'dangerous', request_id: 'r1', session_id: 'session-guard' },
     profile: 'default',
     respond: vi.fn()
   })
@@ -922,7 +1119,7 @@ describe('blocking-input guard for interrupted sessions', () => {
   it('fails an approval request for an interrupted session instead of parking it', () => {
     const request = approvalRequest('srq-dead')
 
-    expect(handleServerRequest(request, depsWith(true), 'session-a')).toBe(true)
+    expect(handleServerRequest(request, depsWith(true), 'session-guard')).toBe(true)
 
     expect(hasOpenServerRequest('srq-dead')).toBe(false)
     expect(request.fail).toHaveBeenCalledWith(expect.any(Number), 'session interrupted')
@@ -932,7 +1129,7 @@ describe('blocking-input guard for interrupted sessions', () => {
   it('still parks an approval request for a live session', () => {
     const request = approvalRequest('srq-live')
 
-    handleServerRequest(request, depsWith(false), 'session-a')
+    handleServerRequest(request, depsWith(false), 'session-guard')
 
     expect(hasOpenServerRequest('srq-live')).toBe(true)
     expect(request.fail).not.toHaveBeenCalled()

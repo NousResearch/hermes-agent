@@ -35,16 +35,6 @@ describe('usePointerQuiet', () => {
     scroll()
     expect(result.current).toBe(false)
   })
-
-  it('re-arms for the next overlay (each open mounts a fresh guard)', () => {
-    const first = renderHook(() => usePointerQuiet())
-
-    move()
-    expect(first.result.current).toBe(false)
-    first.unmount()
-
-    expect(renderHook(() => usePointerQuiet()).result.current).toBe(true)
-  })
 })
 
 describe('releaseTypingFocus', () => {

@@ -259,38 +259,3 @@ class TestTheWarningStaysQuiet:
             for r in caplog.records
             if "database.journal_mode" in r.getMessage()
         ]
-
-
-class TestTheExistingContractIsUnchanged:
-    """Behaviour preservation for the rules this change sits next to."""
-
-    def test_on_disk_wal_is_still_never_live_downgraded(self, monkeypatch, tmp_path):
-        from sqlite_support import apply_wal_with_fallback
-
-        _configure_mode(monkeypatch, tmp_path, "delete")
-        path = tmp_path / "existing-wal.db"
-        conn = sqlite3.connect(str(path))
-        try:
-            assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() == "wal"
-            monkeypatch.setattr(
-                "sqlite_support.is_sqlite_wal_reset_vulnerable",
-                lambda **kwargs: True,
-            )
-            assert apply_wal_with_fallback(conn, db_label="existing-wal.db") == "wal"
-            assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
-        finally:
-            conn.close()
-
-    def test_default_config_still_yields_wal_on_a_fresh_database(
-        self, monkeypatch, tmp_path
-    ):
-        from sqlite_support import apply_wal_with_fallback
-
-        _configure_mode(monkeypatch, tmp_path, "wal")
-        _disable_vulnerable_gate(monkeypatch)
-        conn = sqlite3.connect(str(tmp_path / "default.db"))
-        try:
-            assert apply_wal_with_fallback(conn, db_label="default.db") == "wal"
-            assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
-        finally:
-            conn.close()

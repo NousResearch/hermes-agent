@@ -53,4 +53,20 @@ describe('resolveSiblingWsUrl', () => {
     expect(url.searchParams.has('token')).toBe(false)
     expect(url.searchParams.has('ticket')).toBe(false)
   })
+
+  it('preserves message and re-auth flag when getConnectionFor rejects with a preload plain object', async () => {
+    getConnectionFor.mockRejectedValueOnce({
+      message: 'Your remote gateway session has expired.',
+      name: 'GatewayReauthRequiredError',
+      needsOauthLogin: true
+    })
+
+    await expect(
+      resolveSiblingWsUrl({ connectionId: 'gw-tailscale', profile: 'research' }, '/api/display/ws')
+    ).rejects.toMatchObject({
+      message: 'Your remote gateway session has expired.',
+      name: 'GatewayReauthRequiredError',
+      needsOauthLogin: true
+    })
+  })
 })

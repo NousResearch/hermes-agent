@@ -73,3 +73,32 @@ def test_orphan_sweep_spares_the_open_tip_of_a_chat_pinned_before_it_rotated(db,
     assert store.maintenance.sweep_orphaned_sessions(exclude_pinned=True, **sweep) == ()
     assert get_session(db, "keep-2")["ended_at"] is None
     assert store.maintenance.sweep_orphaned_sessions(exclude_pinned=False, **sweep) == ("keep-2",)
+
+
+def test_ghost_sweep_spares_a_pinned_empty_tui_chat_and_its_unpinned_continuation(db, store, tmp_path):
+    """The empty-ghost sweep is bulk housekeeping: a pin keeps its empty chat even before a first
+    message, and the unpinned continuation a pinned segment covers is that chat too."""
+    old = time.time() - 3 * 86400
+    for sid in ("drop-ghost", "keep-ghost", "keep-tail"):
+        create_session(db, sid, source="tui")
+    assert set_session_pinned(db, "keep-ghost", True)
+    db._conn.execute(
+        "UPDATE sessions SET started_at = ?, ended_at = ?, end_reason = ?"
+        " WHERE id IN ('drop-ghost', 'keep-ghost', 'keep-tail')",
+        (old, old + 1, "completed"),
+    )
+    # The pinned segment compressed away; its continuation was published unpinned.
+    db._conn.execute("UPDATE sessions SET end_reason = 'compression' WHERE id = 'keep-ghost'")
+    db._conn.execute(
+        "UPDATE sessions SET parent_session_id = 'keep-ghost', started_at = ?, ended_at = ?"
+        " WHERE id = 'keep-tail'",
+        (old + 2, old + 3),
+    )
+    db._conn.commit()
+
+    removed = store.maintenance.prune_empty_ghost_sessions(media_root=str(tmp_path))
+
+    assert [str(sid) for sid in removed] == ["drop-ghost"]
+    assert get_session(db, "drop-ghost") is None
+    assert get_session(db, "keep-ghost") is not None
+    assert get_session(db, "keep-tail") is not None

@@ -116,6 +116,4 @@ export interface UpdaterStrategy {
   preparedVersion?(): string | undefined
   /** What will keep Hermes closed until it finishes, when this update installs only after that. */
   activeWork?(): Promise<readonly unknown[]>
-  /** Whether `stopActiveWork` can stop that work, so the window may offer it. */
-  canStopActiveWork?(): boolean
 }

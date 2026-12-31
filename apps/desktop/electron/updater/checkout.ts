@@ -30,6 +30,7 @@ import {
 
 import { type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
 import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, runMarkerHelper } from './marker-helper'
+import { runningWorkRefusal } from './running-work'
 
 import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
 
@@ -70,7 +71,7 @@ export interface CheckoutStrategyDeps {
   repairMacUpdaterHelper: (updater: string | null) => void
   preflightStateDb: (hermesHome: string, rememberLog: (chunk: string) => void) => void | Promise<void>
   /** What this device's gateway is running now; empty when none runs. */
-  activeWork?: () => Promise<readonly unknown[]>
+  activeWork?: (updateRoot: string) => Promise<readonly unknown[]>
   runningAppBundle: () => string | null
   markQuittingForHandoff: () => void
   quit: () => void
@@ -444,27 +445,16 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     }
   }
 
-  /** `hermes update` waits for this with the app closed, so it is named first; nothing when there is no update. */
-  async function activeWork(): Promise<readonly unknown[]> {
-    if (!canStopActiveWork()) {
-      return []
-    }
-
-    const work = (await deps.activeWork?.()) ?? []
-
-    return work.length > 0 && (await check()).updateAvailable !== false ? work : []
-  }
-
   async function apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
-    const result: UpdaterApplyResultWire = await applyBody(opts?.stopActiveWork === true && canStopActiveWork())
+    const result: UpdaterApplyResultWire = await applyBody(opts)
     result.mechanism = mechanism
 
     return result
   }
 
-  return { mechanism, check, apply, activeWork, canStopActiveWork }
+  return { mechanism, check, apply }
 
-  async function applyBody(stopActiveWork: boolean): Promise<UpdaterApplyResultWire> {
+  async function applyBody(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     const status: UpdaterStatusWire = await check({ force: true })
 
     if (!status.supported || status.error) {
@@ -509,7 +499,9 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       // script owns swap/relaunch, and the app is DEAD during the update so
       // there is nothing to reap around. Checkouts that predate the script
       // get the manual `hermes update` card once; their next update pulls it.
-      return await applyPosixHandoff(targetArgs, targetLabel, manualCommand, stopActiveWork)
+      return await namingRunningWork(status, opts, stopWork =>
+        applyPosixHandoff(targetArgs, targetLabel, manualCommand, stopWork)
+      )
     }
 
     if (!updater || status.channel) {
@@ -676,6 +668,29 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     )
 
     return { ok: true, handedOff: true, updater }
+  }
+
+  /**
+   * Install, unless running work has to be named to the user first. *status* is the fresh check: work is
+   * named, and stopped, only for an update that is really there.
+   */
+  async function namingRunningWork(
+    status: UpdaterStatusWire,
+    opts: UpdaterApplyOptions | undefined,
+    install: (stopWork: boolean) => Promise<UpdaterApplyResultWire>
+  ): Promise<UpdaterApplyResultWire> {
+    if (status.updateAvailable !== true || !canStopActiveWork()) {
+      return install(false)
+    }
+
+    const activeWork = async () => (await deps.activeWork?.(deps.resolveUpdateRoot())) ?? []
+
+    const refusal = await runningWorkRefusal(
+      { mechanism, activeWork, canStopActiveWork: true },
+      opts?.confirmActiveWork === true
+    )
+
+    return refusal ?? install(opts?.stopActiveWork === true)
   }
 
   async function applyPosixHandoff(

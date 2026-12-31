@@ -34,6 +34,7 @@ import {
   host,
   Input,
   isSubmitEnter,
+  isWebKitEngine,
   KanbanCardBadges,
   Loader,
   SearchField,
@@ -282,6 +283,10 @@ function Card({
         <div
           className={cn(
             'kanban-card group relative flex cursor-grab flex-col gap-2 rounded-md border border-(--ui-stroke-tertiary) border-l-2 bg-(--ui-bg-elevated) p-2.5',
+            // WebKit does not hold the scroll position when a content-visibility: auto
+            // row above the view changes height, so only Chromium gets the skip rule.
+            // `kanban-card` stays on every root as the style/test hook.
+            !isWebKitEngine() && 'kanban-card--cv',
             // Hover matches the provider-picker rows: a quiet primary fill;
             // selected = the theme's focus color (same as a focused input).
             'transition-colors hover:bg-primary/[0.06] active:cursor-grabbing',

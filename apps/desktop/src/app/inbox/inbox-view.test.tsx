@@ -670,3 +670,30 @@ it('empties Unread when everything is marked read at once', async () => {
   expect(listed()).toEqual([])
   expect(screen.getByText("You're all caught up")).toBeTruthy()
 })
+
+it('keeps the keyboard in the list when the result it opened has left Unread', async () => {
+  const undoLayout = layOutRows()
+
+  try {
+    let items = [result('one', true), result('two', true), result('three', true)]
+    vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, __, method) =>
+      method === 'inbox.list' ? { items, unread_count: items.filter(row => row.unread).length } : {}
+    )
+    $inboxUnreadOnly.set(true)
+    await renderInbox(true)
+
+    for (const [opened, next] of [
+      ['two', 'three'],
+      ['three', 'one']
+    ]) {
+      openByKeyboard(new RegExp(`^(?!Actions).*${opened}`))
+      items = items.map(row => (row.job_name === opened ? { ...row, unread: false } : row))
+      cleanup()
+      await renderInbox(true)
+      expect(listed()).not.toContain(opened)
+      expect(screen.getByRole('button', { name: new RegExp(`^(?!Actions).*${next}`) }).matches(':focus')).toBe(true)
+    }
+  } finally {
+    undoLayout()
+  }
+})

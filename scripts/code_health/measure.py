@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import ast
 import io
-import tokenize
 import json
 import re
 import tempfile
+import tokenize
 import warnings
 from pathlib import Path
 
@@ -144,12 +144,13 @@ def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
         code == "PGH004" or not any(fm.code_line(n) for n in range(1, line)))
 
 
-_OTHER_ENCODING = re.compile(r"coding[:=]\s*(?!utf-?8)", re.IGNORECASE)
-
-
 def _declares_encoding(text: str) -> bool:
-    """Whether the first two lines name an encoding other than UTF-8."""
-    return any(map(_OTHER_ENCODING.search, text.split("\n", 2)[:2]))
+    """Whether Python reads this source in an encoding other than UTF-8."""
+    head = "".join(line + "\n" for line in text.split("\n", 2)[:2]).encode("utf-8", "surrogatepass")
+    try:
+        return tokenize.detect_encoding(io.BytesIO(head).readline)[0] not in ("utf-8", "utf-8-sig")
+    except SyntaxError:  # an encoding Python does not know: it rejects the file, and so does the scan
+        return False
 
 
 def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
@@ -158,8 +159,8 @@ def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
     Narrow on purpose, because a tool may fix these unattended. Editing the comment cannot change
     the program, and with no hit in the file no finding loses its waiver. Left alone: a rule that hits
     elsewhere in the file (the comment may only be misplaced), a rule out of scope here, a comment naming
-    several rules, a file that declares another encoding, a reason that reads as a directive once it stands alone (``noqa``), a size metric, and
-    HX002, whose verdict depends on the base revision's names.
+    several rules, a file that declares another encoding, a reason that reads as a directive once it stands
+    alone (``noqa``), a size metric, and HX002, whose verdict depends on the base revision's names.
     """
     if _declares_encoding("\n".join(fm.lines[:2])):
         return []
@@ -195,9 +196,9 @@ class Measurer:
                     contents[path] = text
         if tree is not None:
             return self._measure_copies(contents, applies)
-        # Ruff reads UTF-8 only. A file that declares another encoding is valid Python, so it gets a decoded copy;
-        # one that declares none and still does not decode is broken, and ruff says so.
-        recoded = {path: text for path, text in contents.items() if "\ufffd" in text and _declares_encoding(text)}
+        # Ruff reads UTF-8 only, so a file in another declared encoding gets a decoded copy. One that did not
+        # decode (it holds replacement characters) stays: Python cannot read it either, and ruff says so.
+        recoded = {path: text for path, text in contents.items() if "\ufffd" not in text and _declares_encoding(text)}
         in_place = {path: text for path, text in contents.items() if path not in recoded}
         return {**self._measure_in(self.repo, in_place, applies), **self._measure_copies(recoded, applies)}
 

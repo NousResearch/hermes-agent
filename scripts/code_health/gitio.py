@@ -6,7 +6,9 @@ through the same functions so base and head are measured identically.
 
 from __future__ import annotations
 
+import io
 import subprocess
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -185,10 +187,21 @@ def changed_files(repo: Path, base: str, head: str | None, *diff_args: str) -> l
             if c.new not in generated or (c.status == "M" and c.old not in was_generated)]
 
 
+def _decode(raw: bytes) -> str:
+    """As Python reads source: UTF-8, else the encoding the file declares. What neither can read is replaced."""
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            return raw.decode(tokenize.detect_encoding(io.BytesIO(raw).readline)[0])
+        except (SyntaxError, UnicodeDecodeError):
+            return raw.decode("utf-8-sig", errors="replace")
+
+
 def read_file(repo: Path, tree: str | None, path: str) -> str | None:
     if tree is None:
         try:
-            return (repo / path).read_text(encoding="utf-8-sig", errors="replace")
+            return _decode((repo / path).read_bytes()).replace("\r\n", "\n").replace("\r", "\n")
         except (FileNotFoundError, IsADirectoryError):
             return None
     proc = subprocess.run(
@@ -202,7 +215,7 @@ def read_file(repo: Path, tree: str | None, path: str) -> str | None:
     if proc.returncode != 0:
         return None
     # Same decoding as the working-tree read: a BOM must not make the two sides disagree.
-    return proc.stdout.decode("utf-8-sig", errors="replace")
+    return _decode(proc.stdout)
 
 
 def tracked_files(repo: Path, tree: str | None) -> list[str]:

@@ -273,10 +273,14 @@ def test_a_file_in_a_declared_encoding_is_measured(repo):
     path = repo / "pkg/latin.py"
     path.write_bytes("# coding: latin-1\nX = 'caf\xe9'\n".encode("latin-1"))
     base = _commit(repo, {"pkg/b.py": "B = 1\n"})
-    path.write_bytes(path.read_bytes() + b"# a note\n")
+    path.write_bytes(path.read_bytes() + b"# a note\nK = {'\xe9': 1, '\xe8': 2}\n")  # two keys, not one
     assert _report(repo, "--base", base) == (0, [])
     path.write_bytes(path.read_bytes() + b"D = {1: 1, 1: 2}\n")
-    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", base)[1]] == [("F601", 4)]
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", base)[1]] == [("F601", 5)]
+    # Declared, but not what the bytes are: Python rejects these, so they are not clean.
+    for declared in ("utf-8", "ascii", "no-such-codec"):
+        path.write_bytes(f"# coding: {declared}\nX = 'caf\xe9'\n".encode("latin-1"))
+        assert _pkg_rules(_report(repo, "--base", base)[1]) == {("pkg/latin.py", "MEASURE")}, declared
 
 
 def test_generated_files_are_not_judged(repo):

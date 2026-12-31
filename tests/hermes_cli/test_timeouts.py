@@ -422,14 +422,14 @@ class _SlowStreamHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if "/slow-headers" in self.path:
-            time.sleep(self.header_delay)
+            time.sleep(self.header_delay)  # health: allow HX013 -- the delayed response head is the behavior under test
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.flush()
         if "/slow-body" in self.path:
-            time.sleep(self.body_delay)
+            time.sleep(self.body_delay)  # health: allow HX013 -- the delayed first chunk after headers is the behavior under test
         self.wfile.write(_sse_chunk("ok"))
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
@@ -522,7 +522,7 @@ class _SlowAnthropicHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.flush()
-        time.sleep(self.body_delay)
+        time.sleep(self.body_delay)  # health: allow HX013 -- the delayed first chunk after headers is the behavior under test
         self.wfile.write(_ANTHROPIC_SSE)
         self.wfile.flush()
         self.close_connection = True

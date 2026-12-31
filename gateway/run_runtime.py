@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 import logging
+import os
 from pathlib import Path
 import sys
 import threading
@@ -41,6 +42,44 @@ def reserved_profile_homes(runner):
     return homes
 
 
+def _foreign_store(home, taken):
+    """Why *home* may not be served from the database its ``state.db`` names, else None. That may be a link to another
+    disk, but not to another profile's database, and not to a file one of the *taken* databases already is. Reads no
+    database: a refused one is never opened."""
+    from hermes_constants import get_default_hermes_root
+    from persistence_assembly import profile_scope, store_location
+    location = store_location(profile_scope(home=home))
+    if location is None or not os.path.isfile(location):
+        return None
+    root, hop = get_default_hermes_root().resolve(), Path(location)
+    for _ in range(40):  # the kernel's own limit on a chain of links
+        if not hop.is_symlink():
+            break
+        hop = hop.parent / hop.readlink()
+        folder = hop.parent.resolve()
+        if folder != home and (folder == root or folder.parent == root / 'profiles'):
+            return f'{location} is a link to {hop}, the database of another profile; give this profile a database of its own'
+    own = os.stat(location)
+    for other in taken:
+        with suppress(OSError):  # an unreadable database is its own profile's problem
+            if other is not None and os.path.samestat(own, os.stat(other)):
+                return (f'{location} is the same file as {other}, which another profile already uses; '
+                        'give this profile a database of its own')
+    return None
+
+
+def _refuse_foreign_store(runner, home):
+    from gateway.session_persistence import authority_persistence
+    from persistence_assembly import store_location
+
+    def taken():
+        for other in runner.session_authorities:
+            if (handle := authority_persistence(other)) is not None:
+                yield store_location(handle.scope)
+    if reason := _foreign_store(home, taken()):
+        raise RuntimeError(reason)
+
+
 async def _build_profile_authority(runner, name, home, *, register):
     """One profile's authority against its own ``state.db``; raises when that store is unusable."""
     from gateway.run import _profile_runtime_scope
@@ -49,15 +88,13 @@ async def _build_profile_authority(runner, name, home, *, register):
     instance_id = runner.session_runtime_descriptor['instance_id']
     # Each home's store resolves through the runner's scope-following handle cache, exactly
     # the handle every later scoped read of that profile uses (one writer per state.db).
+    await asyncio.to_thread(_refuse_foreign_store, runner, home)
     persistence = await asyncio.to_thread(open_profile_store, runner, home)
     with _profile_runtime_scope(home, hydrate_secrets=False):
         if persistence is None:
             raise RuntimeError(_store_open_failure(runner, home))
-        from persistence_assembly import open_persistence, store_location
-        location = store_location(persistence.scope)
-        owner = (persistence.scope.profile_dir if location is None
-                 else (await asyncio.to_thread(Path(location).resolve)).parent)
-        if owner != home:
+        from persistence_assembly import open_persistence
+        if persistence.scope.profile_dir != home:
             raise RuntimeError(f'session authority database does not belong to the reserved profile {home}')
         registry.add(home, None, name=name)
         # The authority reads and writes through its own reference on its store, held until it retires: the stop
@@ -111,8 +148,16 @@ async def _prewarm_profile_stores(runner, homes):
     """Open every secondary's store concurrently off the loop before the authorities are built in
     order. A failed open is not reported here: the cache records it and the authority build that
     follows parks that profile with the recorded reason."""
-    await asyncio.gather(*(asyncio.to_thread(open_profile_store, runner, home) for _name, home in homes),
-                         return_exceptions=True)
+    def own_stores():
+        from persistence_assembly import profile_scope, store_location
+        own, taken = [], [store_location(profile_scope())]
+        for _name, home in homes:
+            if _foreign_store(home, taken) is None:
+                own.append(home)
+                taken.append(store_location(profile_scope(home=home)))
+        return own
+    await asyncio.gather(*(asyncio.to_thread(open_profile_store, runner, home)
+                           for home in await asyncio.to_thread(own_stores)), return_exceptions=True)
 
 
 def pin_launch_store():

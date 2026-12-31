@@ -335,7 +335,7 @@ def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list], 
         f"{cred.base_url}/live/sessions", data=body, method="POST",
         headers={"Authorization": f"Bearer {cred.bearer}", "Content-Type": "application/json"})
     with open_credentialed_url(req, timeout=timeout_s) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        return live_auth.read_json_object(resp, "GPT-Live")
 
 
 def _vendor_detail(raw: str) -> str:
@@ -364,7 +364,8 @@ def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list
     """``_open``; a session on Nous credits is remembered with its credential (and its id handed
     back as ``release_id``) so hang-up can end it on the gateway."""
     result = _open(cred, sdp_offer, history, timeout_s)
-    release_id = str((result.get("session") or {}).get("id") or "")
+    session = result.get("session") if isinstance(result, dict) else None
+    release_id = str(session.get("id") or "") if isinstance(session, dict) else ""
     if cred.kind != live_auth.KIND_NOUS or not release_id:
         return result
     with _opened_lock:

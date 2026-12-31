@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-import agent.memory_manager as mm
+import agent.memory_manager.manager as mm
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
 from agent.redact_vault_values import clear_vault_redaction_values, register_vault_redaction_value

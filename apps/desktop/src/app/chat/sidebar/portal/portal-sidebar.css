@@ -469,6 +469,10 @@
   .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']) {
     min-height: 0;
     overflow-y: auto;
+    /* Agents' scroller overhangs the column by the machine pad on each side: take it in here too, or
+       this column scrolls sideways by it. */
+    margin-inline: calc(-1 * var(--portal-sidebar-machine-pad));
+    padding-inline: var(--portal-sidebar-machine-pad);
     --portal-section-floor: calc(
       var(--portal-sidebar-label-top) + var(--portal-touch-target) + var(--portal-sidebar-label-bottom)
     );

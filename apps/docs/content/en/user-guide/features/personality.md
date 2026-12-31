@@ -126,6 +126,12 @@ The content goes through:
 
 If the file is empty, whitespace-only, or cannot be read, Hermes falls back to a built-in default identity ("You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask..."). This fallback also applies when `skip_context_files` is set (e.g., in subagent/delegation contexts).
 
+### How the default SOUL.md reports work
+
+The seeded `SOUL.md` also says how Hermes reports: one line when a background job finishes while other work is still running, then one full report when everything is done. These rules are only in `SOUL.md`, so edit or delete them there to get longer or shorter updates.
+
+An existing `SOUL.md` that was never edited gets these rules once, when you update Hermes. If you delete them, they stay deleted. An edited file is left alone, so copy in the parts you want.
+
 ## Security scanning
 
 `SOUL.md` is scanned like other context-bearing files for prompt injection patterns before inclusion.

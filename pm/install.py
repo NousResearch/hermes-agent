@@ -1138,7 +1138,10 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
 
     refuse_dependency_change()  # before the receipt: nothing of this install is touched
     from pm import receipt
+    from pm.extras import current_name
 
+    if extras:
+        extras = [current_name(extra) for extra in extras]
     token = receipt.begin("sync")
     outcome = "failed"
     try:

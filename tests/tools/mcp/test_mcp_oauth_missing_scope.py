@@ -33,6 +33,17 @@ def _signed_in(home, scope: str | None = "files:read") -> HermesTokenStorage:
     return storage
 
 
+def _approve(url: str) -> None:
+    """Approve on the consent page, again until Hermes' callback listener is up: the page opens before it."""
+    def answered() -> bool:
+        try:
+            urllib.request.urlopen(url, timeout=10).close()
+        except OSError:  # the callback listener is not up yet
+            return False
+        return True
+    wait_until(answered, timeout=15.0, what="the callback listener")
+
+
 def test_missing_scope_names_the_scope_and_keeps_the_sign_in_and_session(hermes_home) -> None:
     storage = _signed_in(hermes_home.path)
     with RunningFakeHttpMcpServer() as srv, suppress_interactive_oauth():
@@ -86,7 +97,7 @@ def test_write_that_runs_after_approval_is_not_reported_as_never_run(hermes_home
     def browser(url: str) -> bool:
         def approve() -> None:
             approved.wait(30.0)
-            urllib.request.urlopen(url, timeout=10).close()
+            _approve(url)
         threading.Thread(target=approve, daemon=True).start()
         return True
 
@@ -125,17 +136,9 @@ def user_present(hermes_home, monkeypatch, oauth):
     page; yields the home, the server and the scopes each page asked for."""
     pages: list[str] = []
 
-    def answered(url: str) -> bool:
-        try:
-            urllib.request.urlopen(url, timeout=10).close()
-        except OSError:  # the callback listener is not up yet
-            return False
-        return True
-
     def browser(url: str) -> bool:
         pages.append(parse_qs(urlsplit(url).query)["scope"][0])
-        threading.Thread(target=wait_until, args=(lambda: answered(url),),
-                         kwargs={"timeout": 15.0, "what": "the callback listener"}, daemon=True).start()
+        threading.Thread(target=_approve, args=(url,), daemon=True).start()
         return True
 
     monkeypatch.setattr(flows, "_can_open_browser", lambda: True)

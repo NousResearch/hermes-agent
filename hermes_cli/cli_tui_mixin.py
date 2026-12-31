@@ -81,6 +81,15 @@ def _term_rows() -> int:
     return shutil.get_terminal_size((100, 24)).lines
 
 
+def clarify_panel_overflows(questions) -> bool:
+    """True when the clarify panel may have to cut these questions to fit the terminal."""
+    from cli import _wrap_panel_text
+    width = max(8, min(60, shutil.get_terminal_size((100, 24)).columns - 8))
+    asked = sum(len(_wrap_panel_text(f"▸ {q['question']}", width)) for q in questions)
+    listed = max(sum(len(_wrap_panel_text(f"    1. {c}", width)) for c in q.get("choices") or []) + 1 for q in questions)
+    return asked + listed > _term_rows() - _PANEL_RESERVED_BELOW - 3
+
+
 def _approval_panel_rows() -> int:
     """Rows the approval panel may take; the callback reads the same budget to decide on scrollback."""
     return max(0, _term_rows() - _PANEL_RESERVED_BELOW)

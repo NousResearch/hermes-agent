@@ -120,14 +120,13 @@ def _failure(exc: Exception) -> str:
 
 def _runtime(provider: str, model: str) -> tuple[dict[str, Any], str]:
     """The live runtime with its key as text, or `({}, why it failed)`. Refreshes a sign-in like any Hermes call."""
-    from hermes_cli.runtime_provider import live_runtime_config, resolve_runtime_provider
+    from hermes_cli.runtime_provider import resolve_runtime_provider
 
     try:
-        with live_runtime_config():
-            runtime = resolve_runtime_provider(requested=provider, target_model=model)
-            key = runtime.get("api_key")
-            if callable(key):  # `key_cmd` and cloud sign-ins mint a token per request
-                key = key()
+        runtime = resolve_runtime_provider(requested=provider, target_model=model)
+        key = runtime.get("api_key")
+        if callable(key):  # `key_cmd` and cloud sign-ins mint a token per request
+            key = key()
     except Exception as exc:  # health: allow BLE001 -- the caller raises plain text, without the frames holding tokens
         return {}, _failure(exc)
     return {**runtime, "api_key": str(key or "").strip()}, ""
@@ -221,16 +220,20 @@ def _endpoint(provider: str, model: str, runtime: Mapping[str, Any]) -> "ModelEn
 
 def plugin_endpoint(ctx: "PluginContext", provider: str, model: str, normalize: Callable[[str], str]) -> "ModelEndpoint":
     """Check *ctx*'s plugin, resolve, and log the hand-over. The caller bound the owning profile and its secrets."""
+    from hermes_cli.runtime_provider import live_runtime_config
+
     asked, model = provider.strip().lower(), model.strip()
     if asked in _NOT_A_PROVIDER or not model:
         raise ValueError("Name one model provider and a model")
-    require_access(ctx, asked, normalize)
-    runtime, failure = _runtime(asked, model)
-    if failure:
-        raise LookupError(f"Model provider {asked!r} cannot be used now: {failure}")
-    account = _account(asked, runtime, normalize)
-    _require_account(ctx, asked, account, normalize)
-    found = _endpoint(asked, model, runtime)
+    # All of it on the live config: a turn's frozen one would pair the live key with the headers of an old account.
+    with live_runtime_config():
+        require_access(ctx, asked, normalize)
+        runtime, failure = _runtime(asked, model)
+        if failure:
+            raise LookupError(f"Model provider {asked!r} cannot be used now: {failure}")
+        account = _account(asked, runtime, normalize)
+        _require_account(ctx, asked, account, normalize)
+        found = _endpoint(asked, model, runtime)
     logger.info("Plugin %s was handed the endpoint and credential of model provider %r (asked for %r)",
                 ctx.plugin_id, account, asked)
     return found

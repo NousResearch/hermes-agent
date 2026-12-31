@@ -377,3 +377,17 @@ def test_messages_headers_are_the_ones_hermes_own_client_sends(home, url, key, e
         assert handed.get(name) == sent.get(name), name
     if "oat01" in key and "Anthropic-Beta" in extra:
         assert {"oauth-2025-04-20", "mine-2026-01-01"} <= set(handed["anthropic-beta"].split(","))
+
+
+def test_a_frozen_turn_never_pairs_the_live_key_with_another_accounts_headers(tmp_path, monkeypatch):
+    def config(account: str, key: str) -> dict:
+        return {"model": {"provider": "custom", "default": "m", "base_url": _LAB, "api_key": key}, "custom_providers": [
+            {"name": account, "base_url": _LAB, "api_key": key, "extra_headers": {"X-Account": account}}]}
+
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config("new", _LATER_KEY)))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    manifest = PluginManifest(name="router", source="bundled", requires_model_endpoints=["custom"])
+    ctx = plugins.PluginContext(manifest, plugins.PluginManager(scope_key=str(tmp_path), owner_home=tmp_path))
+    with rp.frozen_runtime_config(config("old", _KEY)):
+        found = ctx.models.endpoint("custom", "m")
+    assert (found.headers["Authorization"], found.headers["X-Account"]) == (f"Bearer {_LATER_KEY}", "new")

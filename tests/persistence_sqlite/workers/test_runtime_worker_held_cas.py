@@ -84,3 +84,19 @@ def test_a_stale_copy_of_a_shared_uid_is_still_refused(worker):
         store.archive_and_compact('owned', [*held[:3], dict(held[3], content='[pruned]')], held_for_cas=held)
     rows = get_messages_as_conversation(persistence.holder(), 'owned')
     assert [m['content'] for m in rows] == ['steer', 'working', 'summary with steer', 'r' * 1000]
+
+
+def test_a_copy_whose_row_left_the_active_set_refuses_the_prune(worker):
+    """With fewer active rows than held copies of one uid, one copy's own row was archived by another
+    writer: the fence refuses instead of pruning over the surviving row (#180228)."""
+    persistence, store = worker
+    held = _twin_user_rows(store)
+    holder = persistence.holder()
+    archived = holder._read_one(
+        "SELECT id FROM messages WHERE session_id = 'owned' AND active = 1 AND message_uid = 'twin' "
+        "ORDER BY id DESC")[0]
+    holder._execute_write(lambda conn: conn.execute("UPDATE messages SET active = 0 WHERE id = ?", (archived,)))
+    before = [m['content'] for m in get_messages_as_conversation(holder, 'owned')]
+    with pytest.raises(HeldRowRewrittenError):
+        store.archive_and_compact('owned', [*held[:3], dict(held[3], content='[pruned]')], held_for_cas=held)
+    assert [m['content'] for m in get_messages_as_conversation(holder, 'owned')] == before

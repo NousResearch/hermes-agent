@@ -91,6 +91,7 @@ def held_row_mismatches(holder: StoreHolder, conn, session_id: str, held: list[d
             (session_id, *chunk)).fetchall():
             stored[int(row["id"])] = row
     by_uid_row: dict[int, Any] = {}
+    unpaired: dict[int, int] = {}
     for (role, uid), messages in by_uid.items():
         # A logical message_uid can have several active physical rows (a carried or concurrent
         # compaction cloning one back beside its archived twin), and the loader stamps each held
@@ -102,10 +103,22 @@ def held_row_mismatches(holder: StoreHolder, conn, session_id: str, held: list[d
             "SELECT * FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND message_uid = ? "
             "ORDER BY id DESC LIMIT ?",
             (session_id, role, uid, len(messages))).fetchall()
-        for message, row in zip(messages, reversed(rows)):
+        paired = list(zip(messages, reversed(rows)))
+        for message, row in paired:
             by_uid_row[id(message)] = row
+        if rows and len(rows) < len(messages):
+            # Fewer active rows than held copies: a copy whose own row another writer archived has
+            # nothing left to compare, and the generation it holds is gone. Refuse through the
+            # newest surviving row of its group instead of pruning past it (#180228). No rows at
+            # all stays absent, as the activity staleness check owns that case.
+            for message in messages[len(paired):]:
+                unpaired[id(message)] = int(rows[0]["id"])
     mismatches: list[int] = []
     for message, row_id in exact:
+        if row_id is None and id(message) in unpaired:
+            if unpaired[id(message)] not in mismatches:
+                mismatches.append(unpaired[id(message)])
+            continue
         row = stored.get(row_id) if row_id is not None else by_uid_row.get(id(message))
         if row is None or not int(row["active"] or 0):
             continue  # the activity staleness check owns absent/inactive rows

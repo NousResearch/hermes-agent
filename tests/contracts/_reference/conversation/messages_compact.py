@@ -168,7 +168,7 @@ def _tail_originals(covered_active: list[int], tail_count: int, merged_away: set
 
 
 def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessage]) -> list[int]:
-    """Ids of persisted held messages whose active row no longer holds what they hold (``SessionPruneRewriteMixin.held_row_mismatches``): the ownership version when the message carries one, else the load-lens identity; a message without a row id is named by its uid when it carries a version, and paired with its own row when several active rows carry that uid. Absent and inactive rows are not reported."""
+    """Ids of persisted held messages whose active row no longer holds what they hold (``SessionPruneRewriteMixin.held_row_mismatches``): the ownership version when the message carries one, else the load-lens identity; a message without a row id is named by its uid when it carries a version, and paired with its own row while as many active rows as copies carry that uid; a copy whose own row a writer archived refuses through the newest survivor. Absent and inactive rows are not reported."""
     if transcript is None:
         return []
     by_id = {row.id: row for row in transcript.rows}
@@ -180,11 +180,18 @@ def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessag
                 and message.db_row_snapshot is not None and message.message_uid):
             by_uid.setdefault((message.role, message.message_uid), []).append(message)
     by_uid_row: dict[int, _StoredRow] = {}
+    unpaired: dict[int, int] = {}
     for (role, uid), copies in by_uid.items():
         rows = [row for row in transcript.active()
                 if row.message.role == role and row.message.message_uid == uid][-len(copies):]
-        for message, row in zip(copies, rows):
+        paired = list(zip(copies, rows))
+        for message, row in paired:
             by_uid_row[id(message)] = row
+        if rows and len(rows) < len(copies):
+            # A copy whose own row another writer archived has nothing left to compare; the
+            # generation it holds is gone, so it refuses through the newest survivor (#180228).
+            for message in copies[len(paired):]:
+                unpaired[id(message)] = rows[-1].id
     mismatches: list[int] = []
     for message in held:
         if not message.persisted or message.role not in ("user", "assistant", "tool"):
@@ -192,6 +199,10 @@ def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessag
         if message.row_id is not None:
             row = by_id.get(int(message.row_id))
         elif message.db_row_snapshot is not None and message.message_uid:
+            if id(message) in unpaired:
+                if unpaired[id(message)] not in mismatches:
+                    mismatches.append(unpaired[id(message)])
+                continue
             row = by_uid_row.get(id(message))
         else:
             continue

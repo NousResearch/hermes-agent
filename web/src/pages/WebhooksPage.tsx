@@ -71,14 +71,27 @@ const SIGNATURE_OPTIONS: ReadonlyArray<readonly [WebhookSignature, string]> = [
   ["github", "GitHub"],
   ["gitlab", "GitLab"],
   ["linear", "Linear"],
+  ["hmac-sha256", "Custom HMAC-SHA256"],
 ];
 
 function SignatureField({
   value,
   onChange,
+  signatureHeader,
+  onSignatureHeaderChange,
+  signatureEncoding,
+  onSignatureEncodingChange,
+  signaturePrefix,
+  onSignaturePrefixChange,
 }: {
   value: WebhookSignature;
   onChange: (value: WebhookSignature) => void;
+  signatureHeader: string;
+  onSignatureHeaderChange: (value: string) => void;
+  signatureEncoding: "hex" | "base64";
+  onSignatureEncodingChange: (value: "hex" | "base64") => void;
+  signaturePrefix: string;
+  onSignaturePrefixChange: (value: string) => void;
 }) {
   return (
     <div className="grid gap-2">
@@ -93,9 +106,83 @@ function SignatureField({
         ))}
       </Select>
       <p className="text-xs text-muted-foreground">
-        The only signature scheme this route accepts. GitHub, GitLab and Linear
-        deliveries need their own pin.
+        The only signature scheme this route accepts. Use Custom HMAC-SHA256 for
+        providers like Plain, Shopify, Sentry, or Notion that sign the raw body
+        under their own header.
       </p>
+      {value === "hmac-sha256" && (
+        <div className="grid gap-3 pt-1 sm:grid-cols-3">
+          <div className="grid gap-1 sm:col-span-2">
+            <Label htmlFor="webhook-signature-header">Signature header</Label>
+            <Input
+              id="webhook-signature-header"
+              placeholder="e.g. Plain-Request-Signature"
+              value={signatureHeader}
+              onChange={(e) => onSignatureHeaderChange(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-1">
+            <Label htmlFor="webhook-signature-encoding">Encoding</Label>
+            <Select
+              id="webhook-signature-encoding"
+              value={signatureEncoding}
+              onValueChange={(v) => onSignatureEncodingChange(v as "hex" | "base64")}
+            >
+              <SelectOption value="hex">hex</SelectOption>
+              <SelectOption value="base64">base64</SelectOption>
+            </Select>
+          </div>
+          <div className="grid gap-1 sm:col-span-3">
+            <Label htmlFor="webhook-signature-prefix">Prefix (optional)</Label>
+            <Input
+              id="webhook-signature-prefix"
+              placeholder="e.g. sha256= (leave blank for none)"
+              value={signaturePrefix}
+              onChange={(e) => onSignaturePrefixChange(e.target.value)}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const DEFAULT_HMAC_SPEC = { header: "", encoding: "hex" as "hex" | "base64", prefix: "" };
+
+function customHmacCreatePayload(signature: WebhookSignature, spec: typeof DEFAULT_HMAC_SPEC) {
+  if (signature !== "hmac-sha256") return {};
+  return {
+    signature_header: spec.header.trim(),
+    signature_encoding: spec.encoding,
+    signature_prefix: spec.prefix.trim() || undefined,
+  };
+}
+
+function CreatedWebhookResult({ created, onDone }: { created: CreatedWebhook; onDone: () => void }) {
+  return (
+    <div className="p-5 grid gap-4">
+      <p className="text-sm text-muted-foreground">
+        Subscription created. Copy the secret now — it is only shown once.
+      </p>
+      <div className="grid gap-2">
+        <Label>Webhook URL</Label>
+        <div className="flex items-center gap-2 border border-border bg-background/40 px-3 py-2">
+          <span className="flex-1 min-w-0 truncate font-mono text-xs">{created.url}</span>
+          <CopyButton value={created.url} />
+        </div>
+      </div>
+      <div className="grid gap-2">
+        <Label>Secret (shown once)</Label>
+        <div className="flex items-center gap-2 border border-warning/40 bg-warning/10 px-3 py-2">
+          <span className="flex-1 min-w-0 truncate font-mono text-xs">{created.secret}</span>
+          <CopyButton value={created.secret} />
+        </div>
+      </div>
+      <div className="flex justify-end">
+        <Button className="uppercase" size="sm" onClick={onDone}>
+          Done
+        </Button>
+      </div>
     </div>
   );
 }
@@ -119,6 +206,7 @@ export default function WebhooksPage() {
   const [deliver, setDeliver] = useState("log");
   const [deliverOnly, setDeliverOnly] = useState(false);
   const [signature, setSignature] = useState<WebhookSignature>("generic");
+  const [hmacSpec, setHmacSpec] = useState(DEFAULT_HMAC_SPEC);
   const [prompt, setPrompt] = useState("");
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<CreatedWebhook | null>(null);
@@ -226,6 +314,7 @@ export default function WebhooksPage() {
     setDeliver("log");
     setDeliverOnly(false);
     setSignature("generic");
+    setHmacSpec(DEFAULT_HMAC_SPEC);
     setPrompt("");
   }, []);
 
@@ -234,12 +323,13 @@ export default function WebhooksPage() {
       showToast("Name required", "error");
       return;
     }
+    if (signature === "hmac-sha256" && !hmacSpec.header.trim()) {
+      showToast("Signature header required for Custom HMAC-SHA256", "error");
+      return;
+    }
     setCreating(true);
     try {
-      const eventsList = events
-        .split(",")
-        .map((e) => e.trim())
-        .filter(Boolean);
+      const eventsList = events.split(",").map((e) => e.trim()).filter(Boolean);
       const res = await api.createWebhook({
         name: name.trim(),
         description: description.trim() || undefined,
@@ -247,6 +337,7 @@ export default function WebhooksPage() {
         deliver,
         deliver_only: deliverOnly,
         signature,
+        ...customHmacCreatePayload(signature, hmacSpec),
         prompt: prompt.trim() || undefined,
       });
       showToast("Created ✓", "success");
@@ -376,42 +467,7 @@ export default function WebhooksPage() {
             </header>
 
             {created ? (
-              <div className="p-5 grid gap-4">
-                <p className="text-sm text-muted-foreground">
-                  Subscription created. Copy the secret now — it is only shown
-                  once.
-                </p>
-
-                <div className="grid gap-2">
-                  <Label>Webhook URL</Label>
-                  <div className="flex items-center gap-2 border border-border bg-background/40 px-3 py-2">
-                    <span className="flex-1 min-w-0 truncate font-mono text-xs">
-                      {created.url}
-                    </span>
-                    <CopyButton value={created.url} />
-                  </div>
-                </div>
-
-                <div className="grid gap-2">
-                  <Label>Secret (shown once)</Label>
-                  <div className="flex items-center gap-2 border border-warning/40 bg-warning/10 px-3 py-2">
-                    <span className="flex-1 min-w-0 truncate font-mono text-xs">
-                      {created.secret}
-                    </span>
-                    <CopyButton value={created.secret} />
-                  </div>
-                </div>
-
-                <div className="flex justify-end">
-                  <Button
-                    className="uppercase"
-                    size="sm"
-                    onClick={closeCreateModal}
-                  >
-                    Done
-                  </Button>
-                </div>
-              </div>
+              <CreatedWebhookResult created={created} onDone={closeCreateModal} />
             ) : (
               <div className="p-5 grid gap-4">
                 <div className="grid gap-2">
@@ -473,7 +529,16 @@ export default function WebhooksPage() {
                   </div>
                 </div>
 
-                <SignatureField value={signature} onChange={setSignature} />
+                <SignatureField
+                  value={signature}
+                  onChange={setSignature}
+                  signatureHeader={hmacSpec.header}
+                  onSignatureHeaderChange={(header) => setHmacSpec((s) => ({ ...s, header }))}
+                  signatureEncoding={hmacSpec.encoding}
+                  onSignatureEncodingChange={(encoding) => setHmacSpec((s) => ({ ...s, encoding }))}
+                  signaturePrefix={hmacSpec.prefix}
+                  onSignaturePrefixChange={(prefix) => setHmacSpec((s) => ({ ...s, prefix }))}
+                />
 
                 <div className="grid gap-2">
                   <Label htmlFor="webhook-prompt">Prompt</Label>

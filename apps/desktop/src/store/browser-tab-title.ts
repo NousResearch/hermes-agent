@@ -44,8 +44,9 @@ import { $connectionsRegistry } from './connection-registry-state'
 import { $activeConnectionId } from './connections'
 import { $fleetRoster } from './fleet-roster'
 import { $focusedAgentOwner, $focusedAgentProfile } from './focused-agent'
-import { $mainBoundOwner, MAIN_TAB_PANE, openTabChat } from './open-tab-chat'
+import { $mainBoundOwner, MAIN_TAB_PANE, openTabChat, ownsTabChat, shownCopy } from './open-tab-chat'
 import { $activeGatewayProfile, $profiles } from './profile'
+import { agentOwnerKey } from './profile-owner-rename'
 import { $projectTree } from './projects'
 import {
   $connection,
@@ -56,6 +57,7 @@ import {
   $sessions,
   $unlistedSessionOwnerRows
 } from './session'
+import { primaryConnectionId } from './session-copy'
 import { $unreadSessionCount } from './session-dot-state'
 import { $focusedSessionIsTile, $focusedStoredSessionId, $frontContentPane, TILE_PANE_PREFIX } from './session-focus'
 import { $attentionSessionIds, $botChatScopes, $sessionTiles, $workingSessionIds } from './session-states'
@@ -153,24 +155,41 @@ const $focusedChat = computed(
 /** What the chat's tab was opened as. Hidden relationship chats (canonical Bot Chats) are absent
  *  from the list and, when they land in main, have no tile either: their Bot Mode scope is
  *  remembered per stored id in $botChatScopes. Same precedence as sessionTabScope: a legacy tile
- *  without a mode never shadows the remembered scope. */
-const $focusedScope = computed([$shownChatId, $sessionTiles, $botChatScopes], (focused, tiles, scopes) => {
-  const tile = tiles.find(candidate => candidate.storedSessionId === focused)
+ *  without a mode never shadows the remembered scope. Both are kept by id alone, so one that names
+ *  another agent or machine than the chat's own is another copy's and says nothing here. */
+const $focusedScope = computed(
+  [$shownChatId, $focusedChat, $sessionTiles, $botChatScopes],
+  (focused, chat, tiles, scopes) => {
+    if (!focused || !chat?.certain) {
+      return undefined
+    }
 
-  return tile?.workspaceMode ? tile : ((focused ? scopes[focused] : undefined) ?? tile)
-})
+    const tile = tiles.find(candidate => candidate.storedSessionId === focused)
+
+    return [tile?.workspaceMode ? tile : undefined, scopes[focused], tile].find(
+      scope =>
+        scope &&
+        // One remembered without its owner still has it in its key: `bot:<agent>`.
+        ownsTabChat(scope.ownerRoute ?? scope.ownerProfile ?? scope.workspaceOwnerKey?.split(':').at(-1), chat)
+    )
+  }
+)
 
 const $focusedCaption = computed(
   [$shownChatId, $focusedChat, $focusedScope, $groupCaption, $workspaceOwnerLabels, $workspaceOwnerChats],
   (focused, chat, scope, group) => {
-    if (group !== null || !focused) {
+    if (group !== null || !focused || !chat?.certain) {
       return group ?? ''
     }
 
-    const title = chat?.row?.title?.trim() || scope?.workspaceTabTitle || ''
+    const title = chat.row?.title?.trim() || scope?.workspaceTabTitle || ''
+    const { connection_id = primaryConnectionId() ?? '', profile } = shownCopy(chat) ?? {}
+    // Only the shown copy's own agent may claim it as its Bot Chat, not one whose chat has the same id.
+    const claim = profile && { workspaceMode: 'bots' as const, workspaceOwnerKey: agentOwnerKey(connection_id, profile) }
+    const owner = scope?.workspaceMode === 'bots' ? scope : claim || scope
 
     // A tab captioned with its bot's name has nothing to add to the agent's.
-    return workspaceOwnerTitle(title, scope, focused) === title ? title : ''
+    return workspaceOwnerTitle(title, owner, focused) === title ? title : ''
   }
 )
 
@@ -188,7 +207,8 @@ export const $browserTabAgent = computed(
     $workspaceOwnerLabels
   ],
   (pane, group, chat, scope, focusedOwner, focusedProfile, activeConnectionId, windowProfile, ownerLabels) => {
-    if (!pane || group) {
+    // Not known which of two copies is shown: the window's agent rather than the wrong one's.
+    if (!pane || group || chat?.certain === false) {
       return { connectionId: activeConnectionId, ownerLabel: undefined, profile: windowProfile }
     }
 

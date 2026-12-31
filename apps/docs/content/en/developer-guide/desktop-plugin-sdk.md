@@ -1668,6 +1668,8 @@ host.openWorkspace(id, { render, title?, minWidth?, onClose?, approvalScope?, co
                                            //   the statusbar instead of the active profile's mode.
                                            //   conversation: true makes opening it take over as the
                                            //   conversation being worked in, as opening a chat does
+host.setWorkspaceTitle(paneId, title)      // rename the open pane `plugin-workspace:<id>`: its tab
+                                           //   takes the title where it is, nothing is fronted
 host.publishWorkspaceAgent(paneId, { connectionId, profile })
                                            // the agent New chat starts while pane
                                            //   `plugin-workspace:<id>` is in front; returns the

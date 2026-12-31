@@ -293,7 +293,8 @@ _NOTIFIER_BLIND_APPROVAL_PLATFORMS = frozenset({"webhook", "msgraph_webhook"})
 # delegation whose result turn would run it. A person's steer joining the turn clears its origin.
 _UNATTENDED_TURN_STARTERS = {"kanban_wake": "a Kanban notification",
                              "process_notification": "a background process notification",
-                             "delegation_result": "a background delegation's result"}
+                             "delegation_result": "a background delegation's result",
+                             "app_event": "an event in a connected app"}
 
 
 def _unattended_turn_starter() -> str | None:

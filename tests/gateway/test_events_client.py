@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 import websockets
 
-from gateway import app_events, events_client
+from gateway import events_client
 from gateway.app_events import AppEvent, AppMissed, AppNotice, NotChecked
 from gateway.relay.redial_backoff import RedialBackoff
 from gateway.run import GatewayRunner
@@ -247,15 +247,15 @@ async def test_what_waited_comes_in_one_call(machine, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_as_shipped_events_are_confirmed_and_wait(machine, monkeypatch):
+async def test_events_that_nobody_takes_now_are_confirmed_and_wait(machine, monkeypatch):
     offers = []
 
-    async def shipped(runner, waiting):
+    async def not_now(_runner, waiting):
         offers.append(waiting)
-        return await app_events.take_app_items(runner, waiting)
+        return False
 
     service = Service(event(1))
-    async with machine.receiving(service, monkeypatch, take=shipped):
+    async with machine.receiving(service, monkeypatch, take=not_now):
         await async_wait_until(lambda: offers, what="the offer")
         await service.add(event(2))
         await async_wait_until(lambda: service.acks == [1, 2], what="the confirmations")

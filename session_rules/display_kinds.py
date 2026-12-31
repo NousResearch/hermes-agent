@@ -29,7 +29,7 @@ USER_PRESENTATION = "user"
 # admission keeps the declaration with no new descriptor field (which would change the fingerprint of
 # a completion retried across an upgrade). Any other generic internal row is a person's words.
 NOTICE_PRODUCERS = frozenset({"completion", "watch_match", "watch_disabled", "heartbeat", "async_delegation",
-                              "hook_wake", "kanban-wake", "cron"})
+                              "hook_wake", "kanban-wake", "cron", "app-event"})
 
 
 def identity_producer(identity: object) -> str | None:

@@ -408,8 +408,12 @@ def automation_notification_metadata(metadata):
     category = metadata.get('notification_category', 'result')
     if category not in ('result', 'diagnostic') or metadata.get('presentation', 'user') not in ('user', 'notice'):
         raise AuthorityRefusal('invalid_params')
+    data_use = metadata.get('data_use') or []  # what a model that reads the text must promise
+    if not isinstance(data_use, list) or not all(isinstance(promise, str) for promise in data_use):
+        raise AuthorityRefusal('invalid_params')
     return ({'notification_category': category} if category == 'diagnostic' else {}) | (
-        {'presentation': metadata['presentation']} if 'presentation' in metadata else {})
+        {'presentation': metadata['presentation']} if 'presentation' in metadata else {}) | (
+        {'data_use': data_use} if data_use else {})
 
 
 _DISPLAY_TEXT_LIMIT = 2000
@@ -445,7 +449,7 @@ _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', '
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
     'completion_wakes_parent', 'completion_resumes_parent', 'completion_succeeded', 'requester_user_id', 'plugin_card', 'presentation',
-    'private_to', 'borrowed_sender'})
+    'private_to', 'borrowed_sender', 'data_use'})
 
 
 def admission_display(payload):
@@ -622,7 +626,7 @@ def snapshot_automation(authority, adapter, event, identity):
 # process-registry ``producer_identity``, or a Kanban ``route_wake_identity``) names the turn's ``turn_origin()``.
 _IDENTITY_ORIGINS = {'async_delegation': 'delegation_result', 'completion': 'process_notification',
                      'watch_match': 'process_notification', 'watch_disabled': 'process_notification',
-                     'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake'}
+                     'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake', 'app-event': 'app_event'}
 
 
 def _identity_origin(descriptor):
@@ -860,7 +864,7 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
                                after=partial(authority._schedule_admitted, ref), refused=refused)
 
 
-_ROUTE_WAKE_PRODUCERS = frozenset({'kanban-wake', 'loop-tick'})
+_ROUTE_WAKE_PRODUCERS = frozenset({'kanban-wake', 'loop-tick', 'app-event'})
 
 
 def route_owner_lock(runner, session_id):

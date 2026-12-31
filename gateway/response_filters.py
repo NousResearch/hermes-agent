@@ -380,7 +380,8 @@ def display_metadata_for_event(event: Any) -> dict:
     display = admission_display(event)
     preview = display.get("title_preview")
     return {**_producer_card(event), **_presentation(event), **({"title_preview": preview} if preview else {}),
-            **({"reply_to": display["reply_to"]} if display.get("reply_to") else {})}
+            **({"reply_to": display["reply_to"]} if display.get("reply_to") else {}),
+            **({"data_use": data_use} if (data_use := (getattr(event, "metadata", None) or {}).get("data_use")) else {})}
 
 
 def persisted_user_metadata_for_event(event: Any) -> dict:

@@ -86,4 +86,5 @@ async def take_app_items(runner: GatewayRunner, waiting: AppItems) -> bool:
     Runs on the gateway's loop in the scope of ``waiting.profile``, one call at a time for each profile. Save, start
     your own work and return: an exception or 60 seconds count as a failure and are retried. An item can come again
     with the same ``id`` after a crash. ``data_use`` binds every model that reads the event or a text made from it."""
-    return False
+    from gateway.app_events_chat_wake import wake_chats
+    return await wake_chats(runner, waiting)

@@ -9,6 +9,7 @@ import {
   type GatewayEventPayload,
   isTurnPrompt,
   preserveLocalAssistantErrors,
+  preserveLocalSystemNotices,
   textPart,
   toChatMessages
 } from '@/lib/chat-messages'
@@ -217,13 +218,12 @@ export function preserveEquivalentTranscript(current: ChatMessage[], next: ChatM
   return chatMessageArraysEquivalent(current, next) ? current : next
 }
 
-/** Durable history against the local view: role-ordinal pairing, then the
- *  local pending turn and local assistant errors the DB cannot know about. */
+/** Durable history plus what only this window has: pending turn, assistant errors, command and review lines. */
 export function reconcileDurableHistory(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   const reconciled = reconcileResumeMessages(messages, previous)
   const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous)
 
-  return preserveLocalAssistantErrors(withPendingTurn, previous)
+  return preserveLocalSystemNotices(preserveLocalAssistantErrors(withPendingTurn, previous), previous)
 }
 
 export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMessages: ChatMessage[]): ChatMessage[] {

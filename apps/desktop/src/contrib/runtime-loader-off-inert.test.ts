@@ -1673,3 +1673,57 @@ describe('what a plugin file exported is forgotten only when its folder is known
     expect(remembered()).toEqual([elsewhere])
   })
 })
+
+describe('choices are shared by every open window', () => {
+  const stored = () => JSON.parse(window.localStorage.getItem(decisionsKey)!)
+
+  /** Version *n* of package half *id*. */
+  const put = (id: string, n: number) => {
+    folders[id] = { marker: { package: id, version: `${n}` }, source: `${pluginSource(id)}// ${n}` }
+  }
+
+  it('saving one choice here keeps the ones made in another window, on and off, across an update', async () => {
+    const halves = ['on', 'off', 'fresh']
+    folders = { other: { source: pluginSource('other') } }
+    halves.forEach(id => put(id, 1))
+    saveChoices({ off: true })
+    await launch()
+    expect([rows().on.status, rows().off.status]).toEqual(['disabled', 'loaded'])
+
+    // The other window turns one half on and one off; this one still has the choices it read at launch.
+    saveChoices({ off: false, on: true })
+    await store.setPluginEnabled('other', false)
+    expect(stored()).toEqual({ off: false, on: true, other: false })
+
+    g.__topLevel = []
+    halves.forEach(id => put(id, 2))
+    await Promise.all(halves.map(id => saved(fileOf(id))))
+    expect([rows().on.status, rows().off.status, rows().fresh.status]).toEqual(['loaded', 'disabled', 'disabled'])
+    expect(g.__topLevel).toEqual(['on'])
+  })
+
+  it('an update follows a choice another window saved, without this one saving anything', async () => {
+    put('off', 1)
+    saveChoices({ off: true })
+    await launch()
+
+    saveChoices({ off: false })
+    window.dispatchEvent(new StorageEvent('storage', { key: decisionsKey }))
+    g.__topLevel = []
+    put('off', 2)
+    await saved(fileOf('off'))
+    expect(rows().off.status).toBe('disabled')
+    expect(g.__topLevel).toEqual([])
+  })
+
+  it('keeps a choice that storage refused when the next one is saved', async () => {
+    await launch()
+    const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    store.savePluginChoice('first', false)
+    refuse.mockRestore()
+    store.savePluginChoice('second', true)
+    expect(stored()).toEqual({ first: false, second: true })
+  })
+})

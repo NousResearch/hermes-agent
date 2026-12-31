@@ -77,39 +77,49 @@ class TestQuerySessionListingSearch:
 class TestQuerySessionListingOrder:
     """The listing is always ranked by lineage activity, never by start time."""
 
+    @staticmethod
+    def _seed_activity(db, now):
+        """One conversation started days ago but continued recently, plus four that started
+        later and were never touched again.
+
+        The four idle rows are newer *by start time*, so they fill the whole ``limit * 4``
+        fetch window of a ``limit=1`` page on their own; their last activity is older, so only
+        ordering before that window keeps the active session on the page.
+        """
+        from tests.fixtures.storage_holder import raw_holder
+        from tests.fixtures.storage_seed import seed_session
+
+        seed_session(db, "old_but_active", "cli")
+        db.sessions.set_title("old_but_active", "Continued today")
+        stamps = [("old_but_active", now - 5 * 86400, now - 3600)]
+        for index in range(4):
+            session_id = f"new_but_idle_{index}"
+            seed_session(db, session_id, "cli")
+            db.sessions.set_title(session_id, f"Started later, untouched #{index}")
+            stamps.append((session_id, now - 2 * 86400 + index, now - 2 * 86400 - index * 60))
+        raw_holder(db)._execute_write(lambda conn: conn.executemany(
+            "UPDATE sessions SET started_at=?, last_activity_at=? WHERE id=?",
+            [(started, active, session_id) for session_id, started, active in stamps],
+        ))
+
     def test_session_started_days_ago_but_active_today_ranks_first(self, tmp_path):
         """A session started days ago but continued today must not fall to the end of the page —
         nor past the limit applied after ordering (the browse bug this guards)."""
-        import glob
-        import sqlite3
         import time
 
         from persistence_assembly import open_persistence, profile_scope
-        from tests.fixtures.storage_seed import seed_session
 
         db = open_persistence(profile_scope(home=tmp_path))
         try:
-            seed_session(db, "old_but_active", "cli")
-            db.sessions.set_title("old_but_active", "Continued today")
-            seed_session(db, "new_but_idle", "cli")
-            db.sessions.set_title("new_but_idle", "Started later, untouched")
-            now = time.time()
-            path = min(glob.glob(str(tmp_path / "**" / "*.db"), recursive=True))
-            with sqlite3.connect(path) as connection:
-                connection.execute(
-                    "UPDATE sessions SET started_at=?, last_activity_at=? WHERE id='old_but_active'",
-                    (now - 5 * 86400, now - 3600),
-                )
-                connection.execute(
-                    "UPDATE sessions SET started_at=?, last_activity_at=? WHERE id='new_but_idle'",
-                    (now - 2 * 86400, now - 2 * 86400),
-                )
+            self._seed_activity(db, time.time())
+            idle = [f"new_but_idle_{index}" for index in range(4)]
 
             rows = query_session_listing(
                 None, persistence=db, source="cli", include_unnamed=True, limit=10,
             )
-            assert [row["id"] for row in rows] == ["old_but_active", "new_but_idle"]
-            # The limit is applied after ordering: with a single row per page the active one wins.
+            assert [row["id"] for row in rows] == ["old_but_active", *idle]
+            # The limit is applied after ordering, and the fetch window is four rows: under
+            # start-time ordering the newer idle sessions fill it and the active one is gone.
             first = query_session_listing(
                 None, persistence=db, source="cli", include_unnamed=True, limit=1,
             )
@@ -145,6 +155,27 @@ class TestQuerySessionListingRichBranch:
         store = self._RecordingStore([{"id": "sess", "title": "t"}])
         query_session_listing(store, source="cli", include_unnamed=True, order_by_last_active=False)
         assert store.calls[0]["order_by_last_active"] is True
+
+    def test_cli_reader_returns_the_continued_conversation(self, tmp_path):
+        """The real CLI reader — a ``SurfaceLabelReader`` fed to ``_list_recent_sessions`` —
+        returns the conversation that was continued, not the ones that merely started later."""
+        import time
+        from types import SimpleNamespace
+
+        from hermes_cli.cli_session_mixin import CLISessionMixin
+        from hermes_cli.gateway_session_store import SurfaceLabelReader
+        from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+
+        home = tmp_path / "reader"
+        with open_persistence(profile_scope(home=home)) as store:
+            TestQuerySessionListingOrder._seed_activity(store, time.time())
+
+        with open_persistence_reader(home) as store:
+            reader = SurfaceLabelReader(store)
+            rows = CLISessionMixin._list_recent_sessions(
+                SimpleNamespace(_session_db=reader, session_id="other-session"), limit=1,
+            )
+            assert [row["id"] for row in rows] == ["old_but_active"]
 
 
 class TestFormatGatewaySessionListing:

@@ -36,7 +36,9 @@ let socketCaches = new WeakMap<object, Map<string, CacheEntry>>()
 const resolving = new Map<string, { entry: CacheEntry; opened?: Map<string, CacheEntry> }>()
 
 function ownerRoute(owner: NonNullable<SessionOwnerScope>) {
-  return typeof owner === 'string' ? gatewayRouteState(null, owner) : gatewayRouteState(owner.connectionId, owner.profile)
+  return typeof owner === 'string'
+    ? gatewayRouteState(null, owner)
+    : gatewayRouteState(owner.connectionId, owner.profile)
 }
 
 // A tile's owner can ride a different socket from the foreground composer.

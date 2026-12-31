@@ -158,12 +158,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
     const cats = VIEW_CATEGORIES[view]
 
     return Object.entries(vars)
-      .filter(
-        ([key, info]) =>
-          !info.channel_managed &&
-          cats.includes(asText(info.category)) &&
-          isListed(key)
-      )
+      .filter(([key, info]) => !info.channel_managed && cats.includes(asText(info.category)) && isListed(key))
       .sort(([a], [b]) => a.localeCompare(b))
   }, [isListed, vars, view])
 
@@ -171,13 +166,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
 
   // Names the add-key form must refuse: anything currently in the list,
   // including pending rows added this session (they live in `vars`).
-  const existingKeys = useMemo(
-    () =>
-      new Set(
-        Object.keys(vars ?? {}).filter(isListed)
-      ),
-    [isListed, vars]
-  )
+  const existingKeys = useMemo(() => new Set(Object.keys(vars ?? {}).filter(isListed)), [isListed, vars])
 
   const resolveDeepLink = useCallback((key: string) => {
     setOpenKey(key)
@@ -206,11 +195,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
         const label = credentialRowLabel(key, info)
 
         return (
-          <div
-            className={cn('scroll-mt-6', !redesign && 'rounded-[6px]')}
-            id={credentialElementId(key)}
-            key={key}
-          >
+          <div className={cn('scroll-mt-6', !redesign && 'rounded-[6px]')} id={credentialElementId(key)} key={key}>
             <CredentialKeyCard
               expanded={openKey === key}
               info={info}

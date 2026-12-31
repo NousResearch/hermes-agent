@@ -61,11 +61,7 @@ export function useVoiceAcknowledgement(options: VoiceAcknowledgementOptions): V
 // conversation ends. Gated by voice.thinking_sound + the shared sound mute.
 // They wait for the acknowledgement's decision and never follow a spoken one:
 // "Checking that now." then blips would be two fillers for one wait.
-export function useVoiceThinkingSound(
-  $ackPhase: ReadableAtom<VoiceAckPhase>,
-  enabled: boolean,
-  status: string
-): void {
+export function useVoiceThinkingSound($ackPhase: ReadableAtom<VoiceAckPhase>, enabled: boolean, status: string): void {
   useEffect(() => {
     if (!enabled || (status !== 'thinking' && status !== 'speaking')) {
       stopThinkingSound()

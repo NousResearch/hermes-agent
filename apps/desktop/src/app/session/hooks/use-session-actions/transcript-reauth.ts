@@ -242,9 +242,7 @@ export async function prepareResumeGateway(params: {
     })
 
   try {
-    await openResumeGateway(resolvedConnectionId, params.ownerRoute, sessionProfile).finally(
-      params.closeEarlyReadPaint
-    )
+    await openResumeGateway(resolvedConnectionId, params.ownerRoute, sessionProfile).finally(params.closeEarlyReadPaint)
   } catch (dialError) {
     if (offerSignIn(dialError)) {
       return null
@@ -254,7 +252,8 @@ export async function prepareResumeGateway(params: {
   }
 
   return {
-    offerFallbackSignIn: (fallbackError, err) => Boolean(fallbackError && (offerSignIn(fallbackError) || offerSignIn(err))),
+    offerFallbackSignIn: (fallbackError, err) =>
+      Boolean(fallbackError && (offerSignIn(fallbackError) || offerSignIn(err))),
     offerSignIn,
     offerSignInIfEmpty: (error, historyReadError, messageCount) =>
       messageCount === 0 && isHistorySessionRejection(historyReadError) && offerSignIn(error),

@@ -30,7 +30,12 @@ import {
   setUnlistedSessionOwnerRows
 } from './session'
 import { $sessionTiles, clearAllSessionStates } from './session-states'
-import { $unreadWriteGuard, type HiddenChatRead, markSessionUnread, setHiddenChatReadRows } from './session-unread-remote'
+import {
+  $unreadWriteGuard,
+  type HiddenChatRead,
+  markSessionUnread,
+  setHiddenChatReadRows
+} from './session-unread-remote'
 
 // The gateway's `last_read_at` is what the other devices see. Opening a chat stamps it once, so a reply
 // that lands in the chat on screen would show there as unread (#171466).
@@ -39,7 +44,8 @@ watchOpenChatRead()
 
 let chat = 0
 let id = ''
-const row = (over: Partial<SessionInfo> = {}) => makeSessionInfo({ id, last_read_at: 10, message_count: 2, unread: false, ...over })
+const row = (over: Partial<SessionInfo> = {}) =>
+  makeSessionInfo({ id, last_read_at: 10, message_count: 2, unread: false, ...over })
 const settle = () => new Promise(resolve => setTimeout(resolve))
 const PREVIEW = 'preview-tile:file:test'
 
@@ -225,7 +231,7 @@ describe('the chat on screen stays read for the other devices', () => {
     expect(owners()).toEqual([work, work, alpha])
   })
 
-  it("Back reads the agent its address names, not the same-id chat of another agent opened since", () => {
+  it('Back reads the agent its address names, not the same-id chat of another agent opened since', () => {
     const main = mainChat()
 
     for (const covered of [false, true]) {

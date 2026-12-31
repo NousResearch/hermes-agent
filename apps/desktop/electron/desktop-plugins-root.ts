@@ -47,6 +47,8 @@ export interface DesktopHalfMarker {
   catalogName?: string
   /** The package's `plugin.yaml` version when copied, so the app can say which version it runs. */
   version?: string
+  /** The agent on another machine whose updates this copy follows (`desktop-plugin-follow.ts`). */
+  follows?: string
 }
 
 /** Provenance of an installed agent package: catalog sidecar first, then the
@@ -86,7 +88,7 @@ const MANIFEST_FILES = ['plugin.yaml', 'plugin.yml', 'plugin.json'] as const
 /** The version the package's first manifest declares, spelled as written: YAML's failsafe schema keeps
  *  every scalar as text, so `version: 1.10` is `1.10`, as the agent row reads it
  *  (`declared_version` in `hermes_cli/plugins_manifest.py`). JSON is YAML, so `plugin.json` reads the same. */
-async function packageVersion(packageDir: string): Promise<Pick<DesktopHalfMarker, 'version'>> {
+export async function packageVersion(packageDir: string): Promise<Pick<DesktopHalfMarker, 'version'>> {
   for (const name of MANIFEST_FILES) {
     let text: string
 
@@ -252,7 +254,7 @@ async function migrateProfileScoped(
   return moved
 }
 
-async function readMarker(dir: string): Promise<DesktopHalfMarker | null> {
+export async function readMarker(dir: string): Promise<DesktopHalfMarker | null> {
   try {
     const raw = await fs.promises.readFile(path.join(dir, PACKAGE_MARKER), 'utf8')
     const parsed = JSON.parse(raw) as Partial<DesktopHalfMarker>
@@ -595,7 +597,7 @@ export async function publishDesktopTree(
   }
 }
 
-async function isLink(target: string): Promise<boolean> {
+export async function isLink(target: string): Promise<boolean> {
   try {
     return (await fs.promises.lstat(target)).isSymbolicLink()
   } catch {

@@ -374,3 +374,19 @@ describe('promisesWork', () => {
     expect(promisesWork(reply)).toBe(false)
   })
 })
+
+it.each([
+  ['Wie wird das Wetter morgen in Berlin?', 'Ich schaue nach.', 1],
+  ['Wie wird das Wetter morgen in Berlin?', 'Soll ich für dich nachsehen?', 0],
+  ['你有什么能力？', '我会写中文。', 0]
+])('"%s", answered "%s" with no hand-off, goes to Hermes %i time(s)', async (request, reply, times) => {
+  vi.useFakeTimers()
+  const call = await connected()
+
+  call.userSays(request)
+  await vi.advanceTimersByTimeAsync(1_700)
+  call.voiceSays(reply)
+  await vi.advanceTimersByTimeAsync(30_000)
+
+  expect(call.delegations.map(delegation => delegation.prompt)).toEqual(Array(times).fill(request))
+})

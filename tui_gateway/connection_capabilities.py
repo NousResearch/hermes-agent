@@ -113,7 +113,7 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
             "canonical_clarify_batch": True,
             "client_activity": getattr(transport, "client_presence", None) is not None,
             "client_activity_connection": hasattr(getattr(transport, "client_presence", None), "read_client"),
-            "project_sessions_paging": True, "device_bridge": True,
+            "project_sessions_paging": True, "device_bridge": True, "device_bridge_hardware": True,
             # Per-agent Off (``off_profiles``), its saved connection (``connection_id``) and the owner on each
             # request need the session authority; the legacy sidecar's routes have no profile, so the app
             # applies its strictest setting there.

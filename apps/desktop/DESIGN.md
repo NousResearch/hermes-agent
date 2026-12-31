@@ -199,7 +199,8 @@ Auxiliary-model deep links reveal enclosing Advanced disclosures before
 focusing the target or consuming the link. Activating a settings owner preserves
 the requested page rather than redirecting to a new chat.
 Navigation and editor bodies scroll independently; changing section/subpage resets
-only the editor scroll. Instructions use a 322px card including the Save footer.
+only the editor scroll. The Instructions card, Save footer included, fills the height left on its
+page and never drops below 322px; long text scrolls inside it.
 Classic dispatch preserves the same semantic destination and owner. Retained
 instruction revisions and config draft/baseline/save queues live above the
 presentation branch, not in duplicate hidden editors; a pending save cannot erase
@@ -1025,10 +1026,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 
 | Token | Dark | Light | Note |
 |---|---|---|---|
-| `--portal-font-display` | `var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans)` | ″ | H1, panel, dialog and drawer titles, the wordmark. |
-| `--portal-font-body` | `var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans)` | ″ | Every other line of UI. |
+| `--portal-font-display` | `var(--dt-font-chosen, 'Oswald'), var(--portal-font-cjk,) var(--dt-font-sans)` | ″ | H1, panel, dialog and drawer titles, the wordmark. |
+| `--portal-font-body` | `var(--dt-font-chosen, 'Mona Sans'), var(--portal-font-cjk,) var(--dt-font-sans)` | ″ | Every other line of UI. |
 | `--portal-font-mono` | `var(--dt-font-mono)` | ″ | Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. |
-| `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
+| `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--portal-font-cjk,) var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
 | `--portal-type-loading-headline-size` | `clamp(30px, 3.2vw, 34px)` | ″ | The loading screen's headline (HADESK-464): Oswald Regular, 34px at a wide window, down to 30 at a narrow one, on the display tracking step. |
 | `--portal-tracking-loading-headline` | `-1px` | ″ |  |
 | `--portal-type-display-xl-size` | `2.5rem` | ″ | Page H1, agent name (1036:7378). |
@@ -1216,7 +1217,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-motion-tray-wing` | `600ms` | ″ | The notifications tray's wing artwork fades in once, with the tray (HADESK-1076). |
 | `--portal-motion-spin` | `1.2s` | ″ |  |
 | `--portal-motion-orbit` | `2.2s` | ″ |  |
-| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 when a period changes. |
+| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 and aligned with portal-status-glyph.tsx. |
 | `--portal-ease-indicator-orbit` | `steps(53)` | ″ |  |
 | `--portal-motion-type-erase-step` | `14ms` | ″ |  |
 | `--portal-motion-type-out` | `70ms` | ″ |  |
@@ -1243,6 +1244,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | Token | Dark | Light | Note |
 |---|---|---|---|
 | `--portal-layer-tray-veil` | `2` | ″ | The notifications tray's scroll veil, over the list but under its pinned header (HADESK-1076). |
+| `--portal-layer-frame-corners` | `2` | ″ | Layout-tree corner-spandrel masks: over layout-cover's z-index: 1 top highlight without clipping. |
 | `--portal-layer-dock` | `5` | ″ | The docked composer's own top layer (its spectrum edge over the card). |
 | `--portal-layer-stage-overlay` | `20` | ″ | What floats over the transcript inside the stage (the conversation header row). |
 | `--portal-layer-sheet-scrim` | `44` | ″ | Sheets below wide (the chat sidebar, a page panel) and their scrim: over the stage and the band, under menus and popovers (z-50), so a row's menu opens over its sheet. The rail joins a compact sheet from outside the page layer, so it alone sits just over route pages and z-50 surfaces. |
@@ -1501,7 +1503,10 @@ One routine on the stage: the breadcrumb (Routines › agent) at the page top li
 the H1 with its status chip, and three actions, each with a tooltip on hover and keyboard focus: Run now
 (Run routine while paused; Stop while a run is live), a Pause / Resume icon button and an Edit pencil.
 Under it, while the last run went wrong, a danger-tint banner names which run ("Yesterday's run
-failed"), its chip, the reason as one plain sentence (the backend's text behind Details) and Retry. One
+failed"), its chip, the reason as one plain sentence (the backend's text behind Details), Dismiss and Retry.
+Dismiss (also the × on a failed row under NEEDS ATTENTION) hides that one run's alert wherever the app counts
+it; it is kept by machine, agent, routine and run (`routine-dismissal.ts`), never sent to the backend, and the
+next failed run shows again. An overdue routine has no Dismiss: that is a live condition, not a run. One
 card holds the instruction (mono, folding past eight lines) beside Frequency, Last ran, Next run and Send
 results to, read in the app's own moment words; one column on compact. Run history is When · Duration ·
 Outcome; outcome chips only where the backend recorded one (never a guessed success); each row's View
@@ -1584,8 +1589,10 @@ The desktop updater's dialog (`updates-overlay.tsx`, shared with classic) takes 
 language in the redesign only while it pitches or installs an update (E2 18677:29477, E3
 18677:29591, `updates-portal-views.tsx`): the column's width, the title and line, the update's real
 notes (or changelog) as numbered rows, Update now and Maybe later, the release notes link; while
-installing, each updater stage reached as a row, done or under way, over the real progress. Every
-other view of the dialog is classic's.
+installing, each updater stage reached as a row, done or under way, over the real progress. A Windows
+app update stops once to list the running work that will keep Hermes closed (`$updateRunningWork`) in the
+same notice a backend update uses, in both looks. In a window too short for the pitch the body scrolls
+under the pinned actions, and that notice is scrolled into view, since the next press confirms. Every other view of the dialog is classic's.
 
 The **first-time splash** ("Welcome to Hermes", Figma "Prod - Desktop" › Onboarding 18695:17147) is
 the second splash, for a new install (the verdict the rename splash records as `not_applicable`). It
@@ -1815,7 +1822,8 @@ ordinary minimize/close behavior is retained rather than hiding an unreachable a
 Glass defaults to **29% Tint, Sidebar only** in both light and dark appearances.
 Fade defaults to zero so the content column and text stay opaque. Native frost
 keeps its platform/appearance defaults. Explicitly saved settings take precedence;
-changing defaults must not overwrite a user's existing choices. The shared
+changing defaults must not overwrite a user's existing choices. Where the OS has no
+glass material (Windows before 11 22H2) the untouched window is solid. The shared
 `apps/shared/src/translucency.ts` resolver owns these defaults for both the
 renderer and Electron's first window paint.
 
@@ -2107,13 +2115,15 @@ ink beside the brand pixel.
   persists per conversation and owner, not globally. Hidden sections stay
   mounted but inert so their disclosure choices survive; reduced motion is instant.
 - Popping out a composer makes it the window's only visible composer. It keeps
-  its viewport placement while hover or keyboard focus selects a chat pane;
-  moving back into the editor retains that recipient. Drafts, attachments and
+  its viewport placement while a click or keyboard focus selects a chat pane;
+  moving the pointer never does. Drafts, attachments and
   queues stay session-owned. Docking restores the individual pane composers.
-  In either placement, moving into a chat pane gives its editor typing focus
-  immediately and preserves its caret. Layout-only hover events and delayed
-  focus callbacks cannot replace that choice, and a live transcript selection
-  is never cleared by focus-follow. Movement within the same pane
+  In either placement, the pointer over another chat leaves typing focus where it
+  is: a held key, Enter above all, must never reach a chat the pointer merely
+  crossed. Moving within the chat already in use hands typing focus back to its
+  editor with its caret, unless a key is held down. Delayed focus callbacks
+  cannot replace the chosen chat, and a live transcript selection is never
+  cleared. Movement within the same pane
   must not flush React; deliberate Tab navigation and clicked controls still work.
   An inline message edit is a typing target of its own: opening one keeps focus
   in the edit editor, and neither its mount-time focus nor mouse movement while

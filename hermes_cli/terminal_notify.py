@@ -2,7 +2,8 @@
 
 OSC 9 (``ESC ] 9 ; <body> BEL``): Ghostty, iTerm2, Kitty and WezTerm raise an OS notification;
 others drop it. OSC 777 (``ESC ] 777 ; notify ; warp://cli-agent ; <json> BEL``): Warp's
-structured CLI-agent protocol (tab status + notification mailbox). OSC 7501 reports live
+structured CLI-agent protocol (tab status + notification mailbox). Inside tmux both go out wrapped in
+tmux's DCS passthrough, since tmux drops bare OSC notifications. OSC 7501 reports live
 turn/prompt status. OSC 7577 reports an authenticated resume command so supporting terminals
 can bring Hermes back across terminal/server restarts.
 
@@ -228,4 +229,7 @@ def notification_sequence(context: str, *, prompt: bool, session_id: str = "", d
     if warp_supported():
         event = "permission_request" if prompt else "stop"
         seq += warp_osc777(event, detail or context, session_id)
+    if os.environ.get("TMUX"):  # tmux swallows a bare OSC notification instead of forwarding it
+        from hermes_cli.cli_terminal_mixin import _tmux_passthrough
+        seq = _tmux_passthrough(seq)
     return seq

@@ -19,6 +19,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email.parser import BytesHeaderParser
 from email.utils import formatdate, getaddresses, parseaddr
+from html import unescape as _html_unescape
 from email import encoders
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -56,8 +57,8 @@ _CHARSET_ALIASES = {"unknown-8bit": "utf-8", "unknown": "utf-8", "x-unknown": "u
                     "gb2312": "gb18030", "gbk": "gb18030", "ks_c_5601-1987": "cp949"}
 # Ordered (pattern, replacement) substitutions for _strip_html.
 _HTML_SUBS = ((re.compile(r"<br\s*/?>", re.IGNORECASE), "\n"), (re.compile(r"<p[^>]*>", re.IGNORECASE), "\n"),
-              (re.compile(r"</p>", re.IGNORECASE), "\n"), (re.compile(r"<[^>]+>"), ""), (re.compile(r"&nbsp;"), " "),
-              (re.compile(r"&amp;"), "&"), (re.compile(r"&lt;"), "<"), (re.compile(r"&gt;"), ">"), (re.compile(r"\n{3,}"), "\n\n"))
+              (re.compile(r"</p>", re.IGNORECASE), "\n"), (re.compile(r"<[^>]+>"), ""))
+_BLANK_RUN_RE = re.compile(r"\n{3,}")
 # ``display <bracketed>`` split for the _extract_email_address fallback (linear: neither part can match the other's delimiters).
 _SINGLE_BRACKET_FROM_RE = re.compile(r'([^"<>]*)<([^<>\s]+)>\s*')
 # Exactly one addr-spec: a bracketed ``a@x,b@y`` would become a multi-recipient chat_id and reply To:, and a ``:``
@@ -94,8 +95,13 @@ _MISSING_AUTHSERV_HINT = (" Set EMAIL_AUTHSERV_ID (or platforms.email.authserv_i
 # One token of a clause: a property we read (``header.from=x``; the value may be or contain a quoted-string), or
 # any other whitespace-delimited token consumed whole, so text inside quotes or other values is never read as a prop.
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
-_AUTH_PROP_RE = re.compile(rf'(header\.from|header\.d|smtp\.mailfrom|smtp\.from|envelope-from)\s*=\s*((?:{_QUOTED}|[^\s";])+)'
-                           rf'|(?:{_QUOTED}|[^\s"])+', re.IGNORECASE)
+_AUTH_PROP_RE = re.compile(
+    r'(header\.from|header\.d|header\.i|'
+    r'smtp\.mailfrom|smtp\.mail|smtp\.from|'
+    rf'envelope-from|mailfrom|return-path)\s*=\s*((?:{_QUOTED}|[^\s";])+)'
+    rf'|(?:{_QUOTED}|[^\s"])+',
+    re.IGNORECASE,
+)
 
 
 def _esecret_int(name: str, default: int) -> int:
@@ -288,7 +294,10 @@ def _strip_html(html: str) -> str:
     """Naive HTML tag stripper for fallback text extraction."""
     for pattern, repl in _HTML_SUBS:
         html = pattern.sub(repl, html)
-    return html.strip()
+    # One unescape pass after tag removal: each entity layer decodes once (``&amp;lt;`` stays ``&lt;``),
+    # and named/numeric entities (``&#39;``, ``&rsquo;``) reach the agent as text, not markup.
+    html = _html_unescape(html).replace("\xa0", " ")
+    return _BLANK_RUN_RE.sub("\n\n", html).strip()
 
 
 def _extract_email_address(raw: str) -> str:
@@ -382,7 +391,7 @@ def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str
     ``Authentication-Results`` header stamped by the *receiving* server. It prepends, so only the
     FIRST instance is authoritative, and it must match the required, already-normalised *authserv_id* exactly. A matching id is a
     pin, not proof of provenance: the receiving MTA must strip inbound results claiming its id (RFC 8601).
-    True on DMARC pass, aligned SPF pass, or aligned DKIM (``header.d``) pass. No header or no pin → fail-closed
+    True on DMARC pass, aligned SPF pass, or aligned DKIM pass. No header or no pin → fail-closed
     (opt out via ``EmailAdapter._require_authenticated_sender``)."""
     from_domain = _domain_of(from_addr)
     if not from_domain:
@@ -416,12 +425,17 @@ def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str
         return True, "dmarc=pass"
     # one SMTP transaction has one MAIL FROM verdict: a second spf clause means the SPF signal is not trusted
     if len(results["spf"]) == 1 and (spf := results["spf"][0])[0] == "pass" and aligned(
-            spf[1], ("smtp.mailfrom", "smtp.from", "envelope-from")):
+        spf[1], ("smtp.mailfrom", "smtp.mail", "smtp.from", "envelope-from", "mailfrom", "return-path")
+    ):
         return True, "spf=pass aligned"
-    # several dkim clauses are normal (one per signature): any single pass whose own header.d aligns is enough
-    if any(r == "pass" and aligned(props, ("header.d",) if any(p == "header.d" for p, _ in props) else ("header.from",))
-           for r, props in results["dkim"]):
-        return True, "dkim=pass aligned"
+    # Check each signature separately. Use header.i only when header.d is absent.
+    # header.from identifies the visible sender and cannot establish DKIM alignment.
+    for result, props in results["dkim"]:
+        if result != "pass":
+            continue
+        identity = "header.d" if any(p == "header.d" for p, _ in props) else "header.i"
+        if aligned(props, (identity,)):
+            return True, "dkim=pass aligned"
     return False, f"authentication failed ({trusted[:120]})"
 
 

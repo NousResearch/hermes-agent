@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 
@@ -14,6 +15,8 @@ import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/e
 import { CheckCircle2, ExternalLink, Loader2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
+import { otherMachineName } from '@/store/connection-names'
+import { $activeConnectionId } from '@/store/connections'
 import {
   cancelOnboardingFlow,
   type CliLoginFlow,
@@ -144,6 +147,7 @@ export function FlowPanel({
             ? t.onboarding.qwenOAuthDiscontinued
             : t.onboarding.externalPending(title)}
         </p>
+        <RunOnMachine ctx={ctx} />
         <CodeBlock copied={flow.copied} onCopy={() => void copyExternalCommand()} text={flow.provider.cli_command} />
         <FlowFooter
           left={
@@ -213,6 +217,7 @@ function cliSignInStep(
         <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer select-none">{c.runYourself}</summary>
           <div className="mt-2 grid gap-2">
+            <RunOnMachine ctx={ctx} />
             <CodeBlock
               copied={flow.copied}
               onCopy={() => void copyExternalCommand()}
@@ -338,6 +343,19 @@ export function DeviceCode({ code, copied, onCopy }: { code: string; copied: boo
       )}
     </button>
   )
+}
+
+/** The login lives with the agent's machine: a command run on this computer signs in the wrong one. */
+function RunOnMachine({ ctx }: { ctx: OnboardingContext }) {
+  const { t } = useI18n()
+  const activeConnectionId = useStore($activeConnectionId)
+  const machine = otherMachineName(ctx.scope?.connectionId || activeConnectionId)
+
+  return machine ? (
+    <p className="text-sm font-medium" data-slot="run-on-machine">
+      {t.onboarding.runOnMachine(machine)}
+    </p>
+  ) : null
 }
 
 function CodeBlock({ copied, onCopy, text }: { copied: boolean; onCopy: () => void; text: string }) {

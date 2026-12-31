@@ -6,6 +6,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { CatalogAdvancedDialog } from '@/components/assistant-ui/catalog-advanced-dialog'
 import { connectionRequestOwnsPart, useConnectorFocusHandoff } from '@/components/assistant-ui/connector-tool'
 import { ToolFallback } from '@/components/assistant-ui/tool/fallback'
+import { useConnectionOwner } from '@/components/assistant-ui/use-connection-owner'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
 import { Button } from '@/components/ui/button'
 import { PixelIcon } from '@/components/ui/pixel-icon'
@@ -30,6 +31,7 @@ import {
   toolConnectionRequest
 } from '@/store/connection-request'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { profileLabel } from '@/store/profile'
@@ -124,6 +126,25 @@ export function CatalogInstallTool(props: ToolCallMessagePartProps) {
   )
 }
 
+/** The target agent's name on the machine the install runs on, which need not be the one in front:
+ *  every machine has a `default`. Its plain id until that machine is known. */
+function useTargetLabel(request: ConnectionRequest, profile: string): string {
+  const owner = useConnectionOwner(request.sessionId, Boolean(profile))
+  const roster = useStore($fleetRoster)
+
+  const row = owner?.connectionId
+    ? roster?.agents.find(
+        agent => agent.connectionId === owner.connectionId && (agent.targetProfile || agent.profile) === profile
+      )
+    : undefined
+
+  return profileLabel({
+    bot_title: row?.profileMetadata?.title,
+    display_name: row?.profileMetadata?.display_name,
+    name: profile
+  })
+}
+
 export function CatalogInstallCard({ request }: { request: ConnectionRequest }) {
   const { t } = useI18n()
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -132,6 +153,7 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
   // One row already answered: dismissing skips only the rest and never undoes that install.
   const anyResolved = rows.some(target => target.catalog.resolved)
   const profile = rows[0]?.catalog.targetProfile
+  const targetLabel = useTargetLabel(request, profile ?? '')
 
   // A plugin card is the offer. The effect re-runs when the consent gate resolves after mount, so a
   // card drawn before the answer still counts; the module's per-session latch keeps a remount from
@@ -176,7 +198,7 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
         ) : null}
         {profile ? (
           <span className={cn(CAPTION, 'text-(--ui-text-tertiary)')}>
-            {t.assistant.catalogInstall.targetProfile(profileLabel({ name: profile }))}
+            {t.assistant.catalogInstall.targetProfile(targetLabel)}
           </span>
         ) : null}
       </div>

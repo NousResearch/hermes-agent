@@ -7,16 +7,17 @@
  *   launched while an older or newer Stable copy already holds SingletonLock)
  * - In-whenReady guard chain: macOS relocation/upgrade -> Linux AppImage
  *   upgrade/downgrade -> cross-platform source-to-bundle migration
- * - OS process/service helpers (macOS osascript graceful quit, Linux SIGTERM +
+ * - OS process/service helpers (macOS osascript graceful quit, Linux SIGINT +
  *   gateway stop + systemd unit refresh, bundled Python bundle_migration runner)
  */
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import type { App, Dialog, Shell } from 'electron'
+import { type App, type Dialog, ipcMain, type Shell } from 'electron'
 
 import {
+  type BootProgress,
   gatewayUnitDirs,
   payloadCopyKey,
   type PayloadCopyPlan,
@@ -35,12 +36,15 @@ import { provisionCliLinks, shouldProvisionBundledCliLinks, wouldReplaceBundledC
 import { extractDeepLink } from './deep-link-protocol'
 import type { InstallStamp } from './install-stamp'
 import {
+  defaultReplaceAppImageFile,
   detectInstalledLinuxStableBundle,
   guardLinuxAppImageLaunch,
+  isVersionedAppImageFilename,
   type LinuxAppImageGuardDeps,
   type LinuxAppImageGuardResult,
   readChromiumSingletonLockPid,
-  readLinuxProcessAppImage
+  readLinuxProcessInstallStamp,
+  swapPreviousAppImage
 } from './linux-appimage-guard'
 import {
   classifyMacBundleLocation,
@@ -52,15 +56,17 @@ import {
 } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
-import { bundledPayload, type PayloadInfo, payloadPycacheEnv, runnableBundledPayload } from './payload-backend'
+import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
+import { type AppImageSwap, fileId, replaceAppImage, type RunningAppImage, startAppImage } from './previous-appimage'
 import {
+  APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
-  cleanupPendingAppImageRollback,
   markPendingAppImageRollbackRequested,
-  mountFreeEnv,
   ownAppImage,
-  pausePendingAppImageRollbackTimeout
+  pausePendingAppImageRollbackTimeout,
+  releasePendingAppImageRollback,
+  retireAppImageBackup
 } from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
@@ -69,10 +75,10 @@ import {
   type SourceMigrationExecutionResult,
   type SourceMigrationGuardResult
 } from './source-migration-guard'
-import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
+import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
 import {
   checkBundledPayloadStateCompat,
-  checkStateCompat,
+  checkPayloadStateCompat,
   formatStateCompatBlockDetail,
   formatStateCompatBlockSummary,
   STATE_COMPAT_BLOCKED_EXIT,
@@ -103,7 +109,7 @@ export interface SecondaryBundleHandoffCheck {
   exists?: (file: string) => boolean
   readBundleVersion?: (bundlePath: string) => string | null
   readLockPid?: (userDataDir: string) => number | null
-  readProcessAppImage?: (pid: number) => string | null
+  readProcessInstallStamp?: (pid: number) => Readonly<InstallStamp> | null
 }
 
 export interface ProvisionBundledCliLinksOptions {
@@ -113,7 +119,7 @@ export interface ProvisionBundledCliLinksOptions {
 }
 
 export async function maybeProvisionBundledCliLinks(
-  payload: Pick<PayloadInfo, 'root' | 'commands' | 'shim' | 'toolsDir'>,
+  payload: PayloadInfo,
   suppressed: boolean,
   log: (message: string) => void,
   opts?: ProvisionBundledCliLinksOptions
@@ -131,15 +137,7 @@ export async function maybeProvisionBundledCliLinks(
       if (opts?.checkStateCompat) {
         compat = await opts.checkStateCompat()
       } else if (opts?.hermesHome) {
-        compat = await checkStateCompat({
-          command: payload.shim,
-          hermesHome: opts.hermesHome,
-          baseEnv: mountFreeEnv(process.env, payload.shim),
-          extraEnv: {
-            HERMES_RUNTIME_DIR: payload.toolsDir,
-            ...payloadPycacheEnv(process.env, process.platform)
-          }
-        })
+        compat = await checkPayloadStateCompat(payload, { hermesHome: opts.hermesHome })
       } else {
         compat = unverifiedStateCompat('HERMES_HOME is unavailable before replacing bundled CLI links')
       }
@@ -163,7 +161,7 @@ export async function maybeProvisionBundledCliLinks(
 
 /** `maybeProvisionBundledCliLinks` plus throwing a clear D7b refusal when a live link switch is blocked. */
 export async function ensureBundledCliLinks(
-  payload: Pick<PayloadInfo, 'root' | 'commands' | 'shim' | 'toolsDir'>,
+  payload: PayloadInfo,
   suppressed: boolean,
   log: (message: string) => void,
   hermesHome: string
@@ -207,9 +205,7 @@ function shouldHandoffMacSecondary(check: SecondaryBundleHandoffCheck): boolean 
 }
 
 function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: NodeJS.ProcessEnv): boolean {
-  const runningAppImage = ownAppImage(check.execPath, env)
-
-  if (!runningAppImage) {
+  if (!ownAppImage(check.execPath, env)) {
     return false
   }
 
@@ -219,14 +215,17 @@ function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: No
     return false
   }
 
-  const ownerAppImage = (check.readProcessAppImage ?? readLinuxProcessAppImage)(lockPid)
+  // A Desktop built from source holds the same lock; it has no AppImage to update.
+  const owner = (check.readProcessInstallStamp ?? readLinuxProcessInstallStamp)(lockPid)
 
-  return Boolean(ownerAppImage && path.resolve(ownerAppImage) !== path.resolve(runningAppImage))
+  const ownerBuild = isStableBundledStamp(owner) ? payloadCopyKey(owner) : null
+
+  return ownerBuild !== null && ownerBuild !== payloadCopyKey(check.installStamp)
 }
 
 /**
  * Check Stable bundle eligibility before requesting the lock on macOS (different installed
- * version) or after losing it on Linux (different AppImage from the lock owner).
+ * version) or after losing it on Linux (different build from the lock owner's).
  */
 export function shouldAttemptSecondaryBundleHandoff(check: SecondaryBundleHandoffCheck): boolean {
   const env = check.env ?? process.env
@@ -432,15 +431,84 @@ export function isDurablePayloadForPlan(
   return true
 }
 
-async function prepareDurableBundledPayload(opts: {
-  resourcesPath: string
-  installStamp: Readonly<InstallStamp> | null
-  plan: PayloadCopyPlan | null
-  log: (message: string) => void
-  resolveRunnable?: (log: (message: string) => void) => Promise<PayloadInfo | null>
-}): Promise<PayloadInfo | null> {
+type PayloadCopyNoticeDeps = Pick<SecondaryBundleHandoffDeps, 'app' | 'appName' | 'dialog' | 'installStamp' | 'log'>
+
+const STATE_COMPAT_NOTICE_DELAY_MS = 3_000
+
+/**
+ * Unpacking or checking can take a minute, and here no window exists yet to say so. The rollback supervisor stops
+ * watching at about that age too, so its clock waits; it still restores the old image if this launch dies.
+ */
+async function withStartupNotice<T>(
+  deps: PayloadCopyNoticeDeps,
+  text: { message: string; detail: string },
+  work: (show: () => void) => Promise<T>
+): Promise<T> {
+  const notice = new AbortController()
+  const resumeRollbackTimeout = pausePendingAppImageRollbackTimeout(process.execPath, process.env, process.platform)
+
+  const show = async (): Promise<void> => {
+    try {
+      await deps.dialog.showMessageBox({
+        type: 'info',
+        title: deps.appName,
+        ...text,
+        buttons: ['Hide'],
+        noLink: true,
+        signal: notice.signal
+      })
+    } catch (error) {
+      deps.log(`[payload] could not show the startup notice: ${String(error)}`)
+    }
+  }
+
+  try {
+    // Not awaited: the box stays open until the work is done or the user hides it.
+    return await work(() => void show())
+  } finally {
+    notice.abort()
+    resumeRollbackTimeout()
+  }
+}
+
+function withPayloadCopyNotice<T>(
+  deps: PayloadCopyNoticeDeps,
+  copy: (progress: BootProgress) => Promise<T>
+): Promise<T> {
+  return withStartupNotice(
+    deps,
+    {
+      message: `Preparing ${deps.appName} ${bundleStampVersion(deps.installStamp, deps.app.getVersion())}…`,
+      detail: 'This can take a minute. The app opens when it is ready.'
+    },
+    copy
+  )
+}
+
+function withStateCompatNotice<T>(deps: PayloadCopyNoticeDeps, check: () => Promise<T>): Promise<T> {
+  return withStartupNotice(
+    deps,
+    {
+      message: 'Checking your saved chats…',
+      detail: `This can take a few minutes on a slow computer. ${deps.appName} opens when it is done.`
+    },
+    async show => {
+      const timer = setTimeout(show, STATE_COMPAT_NOTICE_DELAY_MS)
+
+      try {
+        return await check()
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  )
+}
+
+async function prepareDurableBundledPayload(
+  opts: PayloadCopyNoticeDeps & { resourcesPath: string; plan: PayloadCopyPlan | null }
+): Promise<PayloadInfo | null> {
   if (process.platform === 'linux' && opts.plan) {
-    const payload = await (opts.resolveRunnable ?? runnableBundledPayload)(opts.log)
+    const payload = await withPayloadCopyNotice(opts, progress => runnableBundledPayload(opts.log, progress))
 
     if (!payload || !isDurablePayloadForPlan(payload.root, opts.plan, 'linux')) {
       opts.log('[install] durable payload copy unavailable (fell back to temporary AppImage mount)')
@@ -467,19 +535,20 @@ async function prepareDurableBundledPayload(opts: {
 }
 
 function buildPayloadStateCompatChecker(
-  deps: Pick<SecondaryBundleHandoffDeps, 'resourcesPath' | 'installStamp' | 'hermesHome' | 'checkStateCompat'>
+  deps: PayloadCopyNoticeDeps & Pick<SecondaryBundleHandoffDeps, 'resourcesPath' | 'hermesHome' | 'checkStateCompat'>
 ): (payloadRoot?: string | null) => Promise<StateCompatCheckResult> {
-  if (deps.checkStateCompat) {
-    return deps.checkStateCompat
-  }
+  const check =
+    deps.checkStateCompat ??
+    ((payloadRoot?: string | null) =>
+      checkBundledPayloadStateCompat({
+        resourcesPath: payloadRoot ? undefined : deps.resourcesPath,
+        payloadRoot: payloadRoot ?? undefined,
+        installStamp: deps.installStamp,
+        hermesHome: deps.hermesHome
+      }))
 
-  return (payloadRoot?: string | null) =>
-    checkBundledPayloadStateCompat({
-      resourcesPath: payloadRoot ? undefined : deps.resourcesPath,
-      payloadRoot: payloadRoot ?? undefined,
-      installStamp: deps.installStamp,
-      hermesHome: deps.hermesHome
-    })
+  // On macOS a box without a parent window blocks the app and ignores its close signal.
+  return process.platform === 'darwin' ? check : payloadRoot => withStateCompatNotice(deps, () => check(payloadRoot))
 }
 
 function createMacGuardOptions(
@@ -526,10 +595,18 @@ function wrapDialogWithRollbackPause(dialog: Pick<Dialog, 'showMessageBox'>): Pi
 
 function createLinuxGuardOptions(
   deps: SecondaryBundleHandoffDeps,
-  opts: { homeDir: string; userDataDir: string; plan: PayloadCopyPlan | null; isSecondaryHandoff: boolean }
+  opts: {
+    homeDir: string
+    userDataDir: string
+    plan: PayloadCopyPlan | null
+    isSecondaryHandoff: boolean
+    /** Collects versioned AppImages to set aside once every start-up check has passed. */
+    superseded?: SupersededAppImage[]
+  }
 ): LinuxAppImageGuardDeps {
   const { homeDir, userDataDir, plan, isSecondaryHandoff } = opts
   const runningBuildKey = plan?.key ?? (deps.installStamp ? payloadCopyKey(deps.installStamp) : null)
+  let installedId: string | null = null
 
   return {
     dialog: wrapDialogWithRollbackPause(deps.dialog),
@@ -542,24 +619,32 @@ function createLinuxGuardOptions(
     ...(isSecondaryHandoff
       ? { isSecondaryHandoff: true }
       : {
-          detectInstalledBundle: () =>
-            detectInstalledLinuxStableBundle({
+          detectInstalledBundle: async () => {
+            const installed = await detectInstalledLinuxStableBundle({
               homeDir,
               env: process.env,
               runningBuildKey,
               runningAppImage: ownAppImage(process.execPath, process.env)
             })
+
+            installedId = installed?.appImagePath ? fileId(installed.appImagePath) : null
+
+            return installed
+          }
         }),
     stopInstalledApp: existing => stopInstalledLinuxApp(userDataDir, existing, deps.log),
     prepareNewPayload: async prepareOpts => {
       if (prepareOpts?.staged && process.platform === 'linux' && plan) {
-        const buildDir = await preparePayloadCopy({
-          plan,
-          binDir: path.join(homeDir, '.local', 'bin'),
-          serviceUnitDirs: gatewayUnitDirs(process.env, homeDir),
-          log: deps.log,
-          staged: true
-        })
+        const buildDir = await withPayloadCopyNotice(deps, progress =>
+          preparePayloadCopy({
+            plan,
+            binDir: path.join(homeDir, '.local', 'bin'),
+            serviceUnitDirs: gatewayUnitDirs(process.env, homeDir),
+            log: deps.log,
+            progress,
+            staged: true
+          })
+        )
 
         if (!buildDir) {
           return null
@@ -574,12 +659,7 @@ function createLinuxGuardOptions(
         return { payloadRoot: payload.root, buildDir }
       }
 
-      const payload = await prepareDurableBundledPayload({
-        resourcesPath: deps.resourcesPath,
-        installStamp: deps.installStamp,
-        plan,
-        log: deps.log
-      })
+      const payload = await prepareDurableBundledPayload({ ...deps, plan })
 
       return payload ? { payloadRoot: payload.root, buildDir: path.dirname(payload.root) } : null
     },
@@ -605,6 +685,19 @@ function createLinuxGuardOptions(
           supersededBuildKey
         )
       }
+    },
+    replaceAppImageFile: (running, old) => {
+      // A versioned file is not replaced in place, so this launch goes on, with checks that can still fail.
+      if (opts.superseded && isVersionedAppImageFilename(old)) {
+        opts.superseded.push({ file: old, id: installedId })
+
+        return { activeAppImage: running, replaced: false }
+      }
+
+      // This ends the updater's automatic rollback. The version it replaced comes first: it is the one that ran last.
+      adoptUpdaterBackup(userDataDir, runningBuildKey)
+
+      return replaceInstalledAppImage({ userDataDir, build: runningBuildKey, running }, old)
     },
     relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
     checkStateCompat: buildPayloadStateCompatChecker(deps),
@@ -742,7 +835,7 @@ async function verifySupervisedCliReplacementCompat(
     runnable = deps.resolveRunnablePayload
       ? await deps.resolveRunnablePayload(deps.log)
       : linuxPlan
-        ? await runnableBundledPayload(deps.log)
+        ? await withPayloadCopyNotice(deps, progress => runnableBundledPayload(deps.log, progress))
         : inspectPayload
   } catch (error) {
     return await refuseSupervisedCliReplacement(
@@ -914,6 +1007,65 @@ async function runSourceShortcutRepair(
   })
 }
 
+/** Take over the old version an in-app update left hidden. */
+export function adoptUpdaterBackup(
+  userDataDir: string,
+  build: string | null,
+  execPath: string = process.execPath,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const running = ownAppImage(execPath, env) ?? execPath
+
+  releasePendingAppImageRollback(
+    backup =>
+      void replaceAppImage({ userDataDir, build, running }, backup, keep => ({
+        activeAppImage: running,
+        replaced: true,
+        previous: retireAppImageBackup(backup, keep)
+      })),
+    execPath,
+    env
+  )
+}
+
+/** An installed AppImage to set aside after the start-up checks, and which file that was when it was found. */
+interface SupersededAppImage {
+  file: string
+  id: string | null
+}
+
+function replaceInstalledAppImage(app: RunningAppImage, installed: string): AppImageSwap {
+  return replaceAppImage(app, installed, keep => defaultReplaceAppImageFile(app.running, installed, keep))
+}
+
+/** The guards let this AppImage start: keep the versions it replaced until a window of this one connects. */
+async function followAppImageStart(
+  deps: BundleLaunchGuardsDeps,
+  userDataDir: string,
+  guard: LinuxAppImageGuardResult | null,
+  superseded: SupersededAppImage[]
+): Promise<void> {
+  const build = payloadCopyKey(deps.installStamp)
+  const moved = guard?.action === 'continue' ? guard.activeAppImage : undefined
+  const running = moved ?? ownAppImage(process.execPath, process.env)
+  adoptUpdaterBackup(userDataDir, build)
+
+  if (running) {
+    const replaceAppImageFile = (file: string, old: string) => replaceInstalledAppImage({ userDataDir, build, running: file }, old)
+
+    for (const { file, id } of superseded) {
+      // The checks can wait for an answer: by now another file can be at that path.
+      if (id && id === fileId(file)) {
+        await swapPreviousAppImage({ ...deps, replaceAppImageFile }, running, file, deps.app.getVersion())
+      } else {
+        deps.log(`[install] left ${file} alone: it cannot be told whether it is still the older version`)
+      }
+    }
+
+    ipcMain.once('hermes:gateway:connected', startAppImage({ userDataDir, build, running }, deps.log))
+  }
+}
+
 /**
  * Full primary-instance startup guard sequence (ordered strictly AFTER macOS relocation
  * and BEFORE ensureLocalGateway / window creation):
@@ -946,6 +1098,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
   // 2. Linux AppImage direct-download upgrade-in-place / downgrade refusal
   let linuxGuardResult: LinuxAppImageGuardResult | null = null
+  const superseded: SupersededAppImage[] = []
   let suppressCliProvision = false
   const linuxPlan =
     process.platform === 'linux'
@@ -954,7 +1107,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
   if (process.platform === 'linux') {
     linuxGuardResult = await guardLinuxAppImageLaunch(
-      createLinuxGuardOptions(deps, { homeDir, userDataDir, plan: linuxPlan, isSecondaryHandoff: false })
+      createLinuxGuardOptions(deps, { homeDir, userDataDir, plan: linuxPlan, isSecondaryHandoff: false, superseded })
     )
 
     if (linuxGuardResult.action === 'relaunching' || linuxGuardResult.action === 'exit') {
@@ -1051,12 +1204,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       }) => {
         // Always execute destructive migration & service re-registration from a durable payload copy
         // (never an ephemeral Linux AppImage FUSE mount under /tmp/.mount_*).
-        const durablePayload = await prepareDurableBundledPayload({
-          resourcesPath: deps.resourcesPath,
-          installStamp: deps.installStamp,
-          plan: linuxPlan,
-          log: deps.log
-        })
+        const durablePayload = await prepareDurableBundledPayload({ ...deps, plan: linuxPlan })
 
         if (!durablePayload) {
           throw new Error(
@@ -1091,12 +1239,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           return
         }
 
-        const runnable = await prepareDurableBundledPayload({
-          resourcesPath: deps.resourcesPath,
-          installStamp: deps.installStamp,
-          plan: linuxPlan,
-          log: deps.log
-        })
+        const runnable = await prepareDurableBundledPayload({ ...deps, plan: linuxPlan })
 
         if (runnable && shouldProvisionBundledCliLinks(runnable.root, deps.log)) {
           provisionCliLinks(runnable.commands, path.join(homeDir, '.local', 'bin'), deps.log)
@@ -1142,7 +1285,8 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       }
     }
 
-    cleanupPendingAppImageRollback()
+    await followAppImageStart(deps, userDataDir, linuxGuardResult, superseded)
+    delete process.env[APPIMAGE_IN_APP_UPDATE_ENV]
   }
 
   void scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)

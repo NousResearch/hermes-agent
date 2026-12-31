@@ -240,6 +240,92 @@ const normalizedPartText = (part: ChatMessagePart): string => {
   return text
 }
 
+const isAsciiSpace = (code: number) => code === 32 || (code >= 9 && code <= 13)
+
+const firstNonSpaceCode = (text: string): number => {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (!isAsciiSpace(code)) {
+      return code
+    }
+  }
+  return -1
+}
+
+const lastNonSpaceCode = (text: string): number => {
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    const code = text.charCodeAt(i)
+    if (!isAsciiSpace(code)) {
+      return code
+    }
+  }
+  return -1
+}
+
+// Reject most mismatched text/reasoning pairs in O(1) before running the full
+// `\s+` regex collapse and allocating normalized strings.
+const sameTrimmedEdges = (a: string, b: string): boolean => {
+  const la = lastNonSpaceCode(a)
+  const lb = lastNonSpaceCode(b)
+  if (la !== lb && la < 128 && lb < 128) {
+    return false
+  }
+  const fa = firstNonSpaceCode(a)
+  const fb = firstNonSpaceCode(b)
+  return !(fa !== fb && fa < 128 && fb < 128)
+}
+
+const partTimingCanImprove = (
+  storedParts: readonly ChatMessagePart[],
+  localParts: readonly ChatMessagePart[],
+  kind: 'reasoning' | 'text'
+): boolean => {
+  let hasLocal = false
+  let minLocalStart: number | undefined
+  let maxLocalEnd: number | undefined
+
+  for (const local of localParts) {
+    if (local.type !== kind) {
+      continue
+    }
+
+    hasLocal = true
+    const start = local.timestamp
+    const end = local.completedAt
+
+    if (validTimelineBoundary(start) && (minLocalStart === undefined || start < minLocalStart)) {
+      minLocalStart = start
+    }
+
+    if (validTimelineBoundary(end) && (maxLocalEnd === undefined || end > maxLocalEnd)) {
+      maxLocalEnd = end
+    }
+  }
+
+  if (!hasLocal) {
+    return false
+  }
+
+  for (const stored of storedParts) {
+    if (stored.type !== kind) {
+      continue
+    }
+
+    const start = stored.timestamp
+    const end = stored.completedAt
+
+    if (start === undefined ? minLocalStart !== undefined : !validTimelineBoundary(start) || (minLocalStart !== undefined && minLocalStart < start)) {
+      return true
+    }
+
+    if (end === undefined ? maxLocalEnd !== undefined : !validTimelineBoundary(end) || (maxLocalEnd !== undefined && maxLocalEnd > end)) {
+      return true
+    }
+  }
+
+  return false
+}
+
 const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
   if (stored.type !== local.type) {
     return false
@@ -256,6 +342,10 @@ const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
       return true
     }
 
+    if (!sameTrimmedEdges(stored.text, local.text)) {
+      return false
+    }
+
     return normalizedPartText(stored) === normalizedPartText(local)
   }
 
@@ -269,6 +359,26 @@ const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
 // Both levels are weak: a streamed tail's view row is the previous snapshot,
 // so a strong reference to it would chain every snapshot of the reply.
 const timelineMergeByStored = new WeakMap<ChatMessage, WeakMap<ChatMessage, ChatMessage>>()
+
+function createTimingImproveChecker(
+  storedParts: readonly ChatMessagePart[],
+  localParts: readonly ChatMessagePart[]
+): (part: ChatMessagePart) => boolean {
+  let textCanImprove: boolean | undefined
+  let reasoningCanImprove: boolean | undefined
+
+  return part => {
+    if (part.type === 'text') {
+      return (textCanImprove ??= partTimingCanImprove(storedParts, localParts, 'text'))
+    }
+
+    if (part.type === 'reasoning') {
+      return (reasoningCanImprove ??= partTimingCanImprove(storedParts, localParts, 'reasoning'))
+    }
+
+    return true
+  }
+}
 
 /** Keep richer live timing when durable hydration has only one timestamp per
  *  row, returning the incoming object for every row the merge leaves alone. */
@@ -318,9 +428,18 @@ export function reconcileLocalAssistantTimeline(
     const unusedLocalParts = new Set(local.parts.map((_, index) => index))
     let parts: ChatMessagePart[] | null = null
     let sameOccurrence: boolean | undefined
+    const canImproveTiming = createTimingImproveChecker(message.parts, local.parts)
 
     for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
       const part = message.parts[partIndex]
+
+      // Text/reasoning parts only receive timing stamps from `local`. When no
+      // local part of the same kind can improve any stored part's timing (the
+      // steady state on every live streaming delta), skip the regex-backed text
+      // comparison against the growing tail.
+      if (!canImproveTiming(part)) {
+        continue
+      }
 
       const localIndex = local.parts.findIndex(
         (candidate, index) => unusedLocalParts.has(index) && timelinePartMatch(part, candidate)
@@ -396,6 +515,48 @@ export function reconcileLocalAssistantTimeline(
 
     return result
   })
+}
+
+/**
+ * Stored rows carry no measured turn length, and the merge above can leave one reply holding times from this
+ * computer's clock and from the gateway's. Subtracting those reads "Worked for 5m 6s" for a 6 second turn when the
+ * clocks differ, so a length this window measured follows its turn onto the stored rows that replace it.
+ */
+function keepMeasuredTurnLengths(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
+  const measured = new Map<number, ChatMessage>()
+
+  for (const message of currentMessages) {
+    if (message.role === 'assistant' && message.durationS !== undefined) {
+      for (const id of [message.rowId, ...(message.persistedTurn?.row_ids ?? [])]) {
+        if (id !== undefined) {
+          measured.set(id, message)
+        }
+      }
+    }
+  }
+
+  if (!measured.size) {
+    return nextMessages
+  }
+
+  // A turn a correction split has several stored replies; its length belongs to the last, as it does live.
+  const placed = new Set<ChatMessage>()
+
+  return nextMessages
+    .toReversed()
+    .map(message => {
+      const source =
+        message.role === 'assistant' && message.rowId !== undefined ? measured.get(message.rowId) : undefined
+
+      if (!source || placed.has(source)) {
+        return message
+      }
+
+      placed.add(source)
+
+      return message.durationS === undefined ? { ...message, durationS: source.durationS } : message
+    })
+    .toReversed()
 }
 
 interface PreservedRun {
@@ -748,7 +909,11 @@ export function preserveLocalAssistantErrors(
   nextMessages: ChatMessage[],
   currentMessages: ChatMessage[]
 ): ChatMessage[] {
-  const reconciled: ChatMessage[] = reconcileLocalAssistantTimeline(nextMessages, currentMessages)
+  const reconciled: ChatMessage[] = keepMeasuredTurnLengths(
+    reconcileLocalAssistantTimeline(nextMessages, currentMessages),
+    currentMessages
+  )
+
   const merged: ChatMessage[] = mergeStoredAssistantErrors(reconciled, currentMessages)
   const preserveIds: Set<string> = localAssistantErrorIdsToPreserve(merged, currentMessages)
 

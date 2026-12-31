@@ -654,16 +654,20 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     print(f"  ⏳ Waiting up to {budget:.0f}s for in-flight turns on {_names(waiting)} to finish before the update...")
     ticks = [drain_progress_reporter(Path(e["home"]) if e.get("home") else None, budget_s=budget) for e in waiting]
     deadline = time.monotonic() + budget
-    while waiting and time.monotonic() < deadline:
-        if is_cancel_requested():
-            _cancel_waiting_gateways(token, waiting, owned_pauses, adopted_restarts, pre_stopping)
-            raise UpdateCancelled("Update cancelled before modifying files")
-        for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
-            waiting.remove(entry)
-            _disarm(entry)
-        for tick in ticks if waiting else ():
-            tick()
-        time.sleep(0.2)
+    pause_record.mark_waiting(token, [e for e in waiting if e["pid"] in drained], deadline)
+    try:
+        while waiting and time.monotonic() < deadline:
+            if is_cancel_requested():
+                _cancel_waiting_gateways(token, waiting, owned_pauses, adopted_restarts, pre_stopping)
+                raise UpdateCancelled("Update cancelled before modifying files")
+            for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
+                waiting.remove(entry)
+                _disarm(entry)
+            for tick in ticks if waiting else ():
+                tick()
+            time.sleep(0.2)
+    finally:
+        pause_record.mark_waiting(token, [], 0)  # before a rollback restarts siblings or files move
     killed = [e for e in waiting if e["pid"] not in drained]  # SIGTERMed (no drain verb): already stopping
     for entry in killed:
         with suppress(ProcessLookupError, PermissionError):
@@ -1003,6 +1007,18 @@ def _pause_targets(force: bool) -> tuple[list[dict], list[dict], list[str]]:
         raise
     finally:
         _DISCOVERED.reset(scope_token)
+
+
+def stoppable_gateway_pids() -> set[int]:
+    """Gateways ``--force`` can stop (:func:`_pause_targets`'s rule), asked without moving or stopping anything.
+    One another supervisor runs, or a system unit without the privilege, finishes its work instead."""
+    from hermes_cli.dashboard_procs import _process_ancestors
+    units, jobs = _discover_systemd(), _discover_launchd()
+    manual, _notices = _discover_bare({entry["pid"] for entry in units + jobs})
+    services = {entry["pid"] for entry in [*(u for u in units if _manage_cmd(u["scope"]) is not None), *jobs]}
+    # A service can run its gateway under a wrapper (the macOS job does): stopping it stops both.
+    return services | {entry["pid"] for entry in manual
+                       if not entry.get("unpausable") or not services.isdisjoint(_process_ancestors(entry["pid"]))}
 
 
 def _rollback_guarded_pause(token: dict) -> None:

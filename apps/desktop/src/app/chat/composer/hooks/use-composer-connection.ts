@@ -6,6 +6,7 @@ import {
   changesBackend,
   transitionProfileKey
 } from '@/store/backend-transition'
+import { $hermesStarting } from '@/store/boot'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
@@ -61,6 +62,7 @@ export function useComposerConnection(
   connectionUnusable = false
 ) {
   const gatewayState = useStore($gatewayState)
+  const starting = useStore($hermesStarting)
   const activeProfile = useStore($activeGatewayProfile)
   const backendTransition = useStore($backendTransitions)[transitionProfileKey(profile || activeProfile)]?.kind ?? null
 
@@ -71,7 +73,7 @@ export function useComposerConnection(
     // thing a retry cannot restore. Only an `open`-vs-disabled disagreement
     // (the connection atoms still converging) fails closed.
     inputDisabled: connectionUnusable ? false : shouldDisableComposerInput(gatewayDisabled, gatewayState),
-    reconnecting: gatewayState !== 'open' || connectionUnusable
+    reconnecting: !starting && (gatewayState !== 'open' || connectionUnusable)
   }
 }
 

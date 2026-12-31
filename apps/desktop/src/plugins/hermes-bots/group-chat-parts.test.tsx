@@ -75,7 +75,7 @@ function typeInto(input: HTMLTextAreaElement, text: string, caret = text.length)
   fireEvent.click(input)
 }
 
-const options = () => screen.queryAllByRole('button').map(button => button.textContent || '')
+const options = () => screen.queryAllByRole('option').map(button => button.textContent || '')
 
 beforeEach(() => {
   vi.resetModules()
@@ -123,11 +123,22 @@ describe('the @-token at the caret', () => {
 })
 
 describe('insertion', () => {
+  it('names the member Enter would insert while the caret stays in the message', async () => {
+    const { input } = await mount()
+
+    typeInto(input, '@al')
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+
+    const row = screen.getByRole('option', { selected: true })
+    expect(row.textContent).toMatch(/^@alpha/)
+    expect(input.getAttribute('aria-activedescendant')).toBe(row.id)
+  })
+
   it('writes exactly "@handle " — the shape parseGroupChatMentions resolves', async () => {
     const { input, onChange } = await mount()
 
     typeInto(input, 'hey @al')
-    const option = screen.getAllByRole('button').find(button => button.textContent?.startsWith('@alpha'))
+    const option = screen.getAllByRole('option').find(button => button.textContent?.startsWith('@alpha'))
     fireEvent.mouseDown(option!)
 
     expect(onChange).toHaveBeenLastCalledWith('hey @alpha ')
@@ -137,7 +148,7 @@ describe('insertion', () => {
     const { input } = await mount()
 
     typeInto(input, 'hey @al')
-    const option = screen.getAllByRole('button').find(button => button.textContent?.startsWith('@alpha'))
+    const option = screen.getAllByRole('option').find(button => button.textContent?.startsWith('@alpha'))
 
     // fireEvent returns false when a handler called preventDefault.
     expect(fireEvent.mouseDown(option!)).toBe(false)
@@ -147,7 +158,7 @@ describe('insertion', () => {
     const { input, onChange } = await mount()
 
     typeInto(input, '@bui and then some', 4)
-    const option = screen.getAllByRole('button').find(button => button.textContent?.startsWith('@builder'))
+    const option = screen.getAllByRole('option').find(button => button.textContent?.startsWith('@builder'))
     fireEvent.mouseDown(option!)
 
     expect(onChange).toHaveBeenLastCalledWith('@builder  and then some')

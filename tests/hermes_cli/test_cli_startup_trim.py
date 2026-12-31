@@ -12,6 +12,26 @@ from argparse import Namespace
 import pytest
 
 
+@pytest.mark.platforms("windows")
+def test_cli_startup_does_not_query_uname_for_windows_detection():
+    # Use a fresh interpreter so an already imported module or a warm uname cache cannot mask a probe.
+    import subprocess
+    from pathlib import Path
+
+    code = """
+import os, platform, sys
+from unittest.mock import patch
+
+sys.path.insert(0, os.getcwd())
+with patch.object(platform, "uname", wraps=platform.uname) as uname:
+    from hermes_cli import main
+    main._set_process_title()
+    uname.assert_not_called()
+"""
+    subprocess.run([sys.executable, "-I", "-c", code], cwd=Path(__file__).resolve().parents[2],
+                   check=True, timeout=60)
+
+
 def _args(command):
     return Namespace(accept_hooks=True, command=command, cron_command=None, gateway_command=None,
                      mcp_action=None, tui=False, yolo=False, safe_mode=False, ignore_user_config=False)

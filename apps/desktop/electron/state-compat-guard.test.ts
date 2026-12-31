@@ -17,6 +17,7 @@ import {
   parseStateCompatOutput,
   STATE_COMPAT_BLOCKED_EXIT,
   type StateCompatRunner,
+  type StateCompatStamp,
   type TreeProbePayload
 } from './state-compat-guard'
 import { explainUpdateStop } from './update-stop-remedy'
@@ -427,6 +428,104 @@ describe('checkStateCompat & parseStateCompatOutput', () => {
       hermesHome: '/home/u/.hermes'
     })
     expect(noRuntime.ok).toBe(false)
+  })
+})
+
+// A payload behind the launcher the bundles ship, whose sources no longer match their compiled files:
+// only a check that loads the shipped bytecode gets an answer.
+function bakedPayload(python: string): { resourcesPath: string; installStamp: StateCompatStamp } {
+  const resourcesPath = makeTempDir('hermes-baked-')
+  const root = path.join(resourcesPath, 'agent-payload')
+  const pkg = path.join(root, 'hermes-agent', 'hermes_cli')
+  const storePython = path.join(root, 'tools', 'python', 'bin', 'python3')
+  fs.mkdirSync(pkg, { recursive: true })
+  fs.mkdirSync(path.join(root, 'venv', 'site-packages'), { recursive: true })
+  fs.mkdirSync(path.dirname(storePython), { recursive: true })
+  fs.writeFileSync(storePython, `#!/bin/sh\nexec "${python}" "$@"\n`, { mode: 0o755 })
+  fs.writeFileSync(path.join(pkg, '__init__.py'), '')
+  fs.writeFileSync(
+    path.join(pkg, 'update_state_compat.py'),
+    `import hermes_cli.uncompiled\ndef run_check_state_compat(args=None):\n    print(${JSON.stringify(validReport())})\n`
+  )
+  fs.writeFileSync(
+    path.join(pkg, 'main.py'),
+    'from hermes_cli.update_state_compat import run_check_state_compat as main\n'
+  )
+  execFileSync(python, ['-m', 'compileall', '-q', '-f', '--invalidation-mode', 'unchecked-hash', pkg])
+
+  fs.writeFileSync(path.join(pkg, 'uncompiled.py'), '')
+
+  for (const module of ['update_state_compat.py', 'main.py']) {
+    fs.writeFileSync(path.join(pkg, module), 'raise RuntimeError("compiled from source")\n')
+  }
+
+  const writeLauncher = [
+    'import sys',
+    'from pathlib import Path',
+    'from scripts.build.launchers import write_launchers',
+    'write_launchers(Path(sys.argv[1]), {"hermes": "hermes_cli.main:main"}, python="tools/python/bin/python3", ' +
+      'repo="hermes-agent", site="venv/site-packages", target="linux-x64")'
+  ].join('; ')
+  execFileSync(python, ['-P', '-c', writeLauncher, root], { env: { ...process.env, PYTHONPATH: REPO_ROOT } })
+
+  return {
+    resourcesPath,
+    installStamp: {
+      payload: 'bundled',
+      runtime: {
+        repoDir: 'hermes-agent',
+        toolsDir: 'tools',
+        storePython: 'tools/python/bin/python3',
+        sitePackages: 'venv/site-packages',
+        commands: { hermes: 'bin/hermes' }
+      }
+    }
+  }
+}
+
+function filesUnder(dir: string): string[] {
+  return (fs.readdirSync(dir, { recursive: true }) as string[]).sort()
+}
+
+describe.skipIf(process.platform === 'win32')('checkBundledPayloadStateCompat on a sealed payload', () => {
+  it.each([false, true])(
+    'loads the shipped bytecode and writes none (inherited cache folder: %s)',
+    async inheritsCacheFolder => {
+      const { resourcesPath, installStamp } = bakedPayload(process.env.HERMES_PYTHON ?? 'python3')
+      const cache = path.join(makeTempDir('hermes-cache-'), 'cache')
+      const baseEnv: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cache }
+      delete baseEnv.PYTHONPYCACHEPREFIX
+
+      if (inheritsCacheFolder) {
+        baseEnv.PYTHONPYCACHEPREFIX = cache
+      }
+
+      const before = filesUnder(resourcesPath)
+      const result = await checkBundledPayloadStateCompat({
+        resourcesPath,
+        installStamp,
+        hermesHome: makeTempDir('hermes-home-'),
+        baseEnv
+      })
+
+      expect(result).toMatchObject({ ok: true, status: 'compatible' })
+      expect(filesUnder(resourcesPath)).toEqual(before)
+      expect(fs.existsSync(cache)).toBe(false)
+    }
+  )
+
+  it('gives a slow computer minutes, not seconds, before it reports no answer', async () => {
+    const { resourcesPath, installStamp } = bakedPayload(process.env.HERMES_PYTHON ?? 'python3')
+    const run = vi.fn<StateCompatRunner>(async () => ({
+      exitCode: 0,
+      signal: null,
+      stdout: validReport(),
+      stderr: ''
+    }))
+
+    await checkBundledPayloadStateCompat({ resourcesPath, installStamp, hermesHome: '/home/u/.hermes', run })
+
+    expect(run.mock.calls[0]![2].timeoutMs).toBeGreaterThanOrEqual(120_000)
   })
 })
 

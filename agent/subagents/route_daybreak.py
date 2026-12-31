@@ -77,6 +77,6 @@ def pin_child_daybreak(child: Any, creds: Mapping[str, Any]) -> None:
         return
     from agent.subagents.routes import route_context
 
-    if error := _chat_error(route_context()):
+    if error := _chat_error(route_context(child)):
         raise DelegationRouteError(error)
     child.daybreak = True

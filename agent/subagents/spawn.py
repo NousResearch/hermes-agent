@@ -61,7 +61,7 @@ from tools.delegate_tool_tasks import (
     continue_route_refusal,
 )
 from agent.inline_tool_executors import share_preview_bridge
-from agent.session_source import turn_daybreak_surface
+from agent.session_source import agent_daybreak_surface
 from agent.subagents.resumable import refused_start
 from agent.subagents.route_daybreak import pin_child_daybreak
 from agent.subagents.tuning import pin_child_service_tier
@@ -440,7 +440,7 @@ def _build_child_agent(
     # Not in another profile: saved logins the chat filled are hidden from page reads per profile.
     if not leaves_profile(profile_home):
         share_preview_bridge(parent_agent, child)
-    child.daybreak_surface = turn_daybreak_surface()  # the child's own subagents answer to the same chat
+    child.daybreak_surface = agent_daybreak_surface(parent_agent)  # the child's own subagents answer to the same chat
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,

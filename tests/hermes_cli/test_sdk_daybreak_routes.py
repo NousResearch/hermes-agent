@@ -17,9 +17,9 @@ from agent import codex_service_tiers as tiers
 from agent import model_metadata as mm
 from agent.fast_mode import effective_request_overrides
 from agent.session_source import turn_daybreak_surface
-from agent.subagent_lifecycle import bind_subagent_parent
+from agent.subagent_lifecycle import bind_subagent_parent, get_active_subagent_parent
 from agent.subagents import spawn
-from agent.subagents.routes import TaskRoute, resolve_task_routes
+from agent.subagents.routes import TaskRoute, resolve_task_routes, route_context
 from hermes_cli import plugins
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tools.calls import handle_function_call
@@ -35,8 +35,11 @@ class Routes(DelegationProvider):
     def task_parameters(self, config):
         return {"route": {"type": "object"}}
 
-    def route_task(self, task, config):
-        return task["route"]
+    def route_task(self, task, config, *, context=None):
+        route = dict(task["route"])
+        if route.pop("echo_owner", None):  # what the backend was told about the chat
+            route["label"] = f"owner_chat={context.owner_chat}"
+        return route
 
 
 plugin = Plugin()
@@ -103,8 +106,8 @@ def _parent(**fields: Any) -> SimpleNamespace:
         "tool_progress_callback": None, "_delegate_spinner": None, "_safe_print": lambda line: None, **fields})
 
 
-def _route(route: dict[str, Any]) -> TaskRoute:
-    routes, error = resolve_task_routes([{"goal": "g", "route": route}], {"backend": "routes"}, _parent())
+def _route(route: dict[str, Any], parent: SimpleNamespace | None = None) -> TaskRoute:
+    routes, error = resolve_task_routes([{"goal": "g", "route": route}], {"backend": "routes"}, parent or _parent())
     assert error is None
     return routes[0]
 
@@ -156,33 +159,44 @@ def test_the_codex_app_server_runtime_is_refused_and_not_offered(home: Path) -> 
 
 
 def test_only_the_owners_own_chat_may_use_a_daybreak_route(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def error(**env: str) -> str:
+    def error(parent: SimpleNamespace | None = None, **env: str) -> str:
         with pytest.MonkeyPatch.context() as patch:
             for name, value in env.items():
                 patch.setenv(name, value)
-            return _route(_SOL).error or ""
+            return _route(_SOL, parent).error or ""
 
     assert error() == error(HERMES_SESSION_PLATFORM="desktop") == ""
     assert "'telegram'" in error(HERMES_SESSION_PLATFORM="telegram")
     assert "scheduled run" in error(HERMES_CRON_SESSION="1")
 
     # The gateway's verdict decides over the source, in both directions.
-    with bind_subagent_parent(_parent(daybreak_surface=False)):
-        assert "not the owner's" in error()
     owner = _parent(daybreak_surface=True)
-    with bind_subagent_parent(owner):
-        assert error(HERMES_SESSION_PLATFORM="local") == ""
-        assert "scheduled run" in error(HERMES_CRON_SESSION="1")
+    assert "not the owner's" in error(_parent(daybreak_surface=False))
+    assert error(owner, HERMES_SESSION_PLATFORM="local") == ""
+    assert "scheduled run" in error(owner, HERMES_CRON_SESSION="1")
 
-    # A child keeps the verdict for its own subagents, and a finished child is checked again when it continues.
-    route = _route(_SOL)
-    stranger = _parent(daybreak_surface=False)
-    with bind_subagent_parent(stranger):
-        (child,), _ = _build(_route({"model": "m"}), stranger, monkeypatch)
-        children, refusal = _build(route, stranger, monkeypatch)
+    # Code with no agent in hand still reads the turn's.
+    with bind_subagent_parent(_parent(daybreak_surface=False)):
+        assert turn_daybreak_surface() is route_context().owner_chat is False
+
+
+def test_a_subagent_started_outside_a_turn_keeps_its_chats_verdict(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gateway runs /review between turns: no agent is bound and the session source reads `cli` again."""
+    stranger, owner = _parent(daybreak_surface=False), _parent(daybreak_surface=True)
+    assert get_active_subagent_parent() is None and route_context().source == "cli"
+
+    assert "not the owner's" in (_route(_SOL, stranger).error or "")
+    assert _route({"model": "m", "echo_owner": True}, stranger).label == "owner_chat=False"
+    # A route checked for the owner is judged again on the child it builds (a continued child reuses its first one).
+    checked = _route(_SOL, owner)
+    children, refusal = _build(checked, stranger, monkeypatch)
     assert children == [] and "not the owner's" in (refusal or "")
-    with bind_subagent_parent(child):
-        assert turn_daybreak_surface() is False and "not the owner's" in error()
+
+    (child,), _ = _build(_route({"model": "m"}, stranger), stranger, monkeypatch)
+    nested = _parent(daybreak_surface=child.daybreak_surface)
+    assert "not the owner's" in (_route(_SOL, nested).error or "")
+    (allowed,), error = _build(checked, owner, monkeypatch)
+    assert error is None and allowed.daybreak is allowed.daybreak_surface is True
 
 
 @pytest.mark.parametrize("catalog", [

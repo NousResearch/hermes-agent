@@ -56,3 +56,11 @@ def test_migration_rewrites_the_search_pick_and_no_other_providers_model():
     assert saved["web"]["xai"]["model"] == DEFAULT_MODEL
     assert saved["auxiliary"]["compression"]["model"] == "grok-build-0.1"
     assert find_retired_xai_refs(saved) == []
+
+
+@pytest.mark.parametrize("own", ["web:\n  xai:\n    model: grok-4.3\n", "web:\n  xai:\n    timeout: 60\n"])
+def test_a_pick_from_a_managed_config_never_changes_the_users_file(own):
+    path = _config(own)
+    issues = find_retired_xai_refs({"web": {"xai": {"model": "grok-build-0.1"}}})  # what the merged config says
+    assert issues and not apply_migration(path, issues).config_changed
+    assert path.read_text(encoding="utf-8") == own

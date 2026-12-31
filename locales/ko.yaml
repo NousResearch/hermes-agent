@@ -1055,6 +1055,7 @@ gateway:
     none_to_clear: "지울 하위 목표가 없어요."
     added: "✓ 하위 목표 {index} 추가됨: {text}"
   loop:
+    paused_chat_too_long: "⏸ 루프 일시 중지됨 — 이 채팅이 현재 모델에 비해 너무 깁니다. 컨텍스트 창이 더 큰 모델로 전환하거나 /compress를 시도한 다음, /loop resume으로 계속하거나 /loop stop으로 종료하세요."
     unavailable: "루프를 사용할 수 없어요."
     no_session: "루프를 사용할 수 없어요 (활성 세션 없음)."
     goal_defers_note: "\n참고: 활성 /goal이 이 세션을 이끌고 있어요 — 루프 깨우기는 목표가 끝나거나, 일시 중지되거나, 보류될 때까지 미뤄져요."

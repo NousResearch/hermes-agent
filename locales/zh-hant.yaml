@@ -1055,6 +1055,7 @@ gateway:
     none_to_clear: "沒有可清除的子目標。"
     added: "✓ 已新增子目標 {index}：{text}"
   loop:
+    paused_chat_too_long: "⏸ 迴圈已暫停——此對話對目前的模型來說太長。請切換到上下文視窗更大的模型或嘗試 /compress，然後使用 /loop resume 繼續，或使用 /loop stop 結束。"
     unavailable: "Loops 無法使用。"
     no_session: "Loops 無法使用（沒有活躍的工作階段）。"
     goal_defers_note: "\n注意：此工作階段目前由活躍的 /goal 驅動 — 迴圈喚醒將延後至目標完成、暫停或停放後。"

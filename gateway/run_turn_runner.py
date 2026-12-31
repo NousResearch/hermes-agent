@@ -1870,6 +1870,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             **({"runtime_reply": True} if result.get("answer_kept") is False else {}),
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
+            # What a person's model switch is judged by (gateway/model_switch_mark.py); a fallback was nobody's switch.
+            **({"exhausted_route": [getattr(agent, key, None) for key in ("model", "provider", "base_url")]}
+               if result.get("compression_exhausted") and not any(
+                   getattr(agent, flag, False) is True for flag in ("_provider_fallback_active", "_pre_agent_fallback")) else {}),
             "compression_deferred": result.get("compression_deferred", False),
             "tools": ctx.tools_holder[0] or [],
             "history_offset": history_offset, "compacted_in_place": compacted_in_place, "session_id": effective_session_id,

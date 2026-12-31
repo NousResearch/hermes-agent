@@ -1055,6 +1055,7 @@ gateway:
     none_to_clear: "Nessun sotto-obiettivo da rimuovere."
     added: "✓ Sotto-obiettivo {index} aggiunto: {text}"
   loop:
+    paused_chat_too_long: "⏸ Loop in pausa — questa chat è troppo lunga per il suo modello. Passa a un modello con una finestra di contesto più grande o prova /compress, poi usa /loop resume per continuare o /loop stop per terminarlo."
     unavailable: "Loop non disponibili."
     no_session: "Loop non disponibili (nessuna sessione attiva)."
     goal_defers_note: "\nNota: un /goal attivo sta guidando questa sessione — i risvegli del loop vengono rimandati finché l'obiettivo non termina, va in pausa o viene parcheggiato."

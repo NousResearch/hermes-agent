@@ -1055,6 +1055,7 @@ gateway:
     none_to_clear: "Geen subdoelwitte om te verwyder nie."
     added: "✓ Subdoelwit {index} bygevoeg: {text}"
   loop:
+    paused_chat_too_long: "⏸ Lus gepouseer — hierdie klets is te lank vir sy model. Skakel oor na 'n model met 'n groter konteksvenster of probeer /compress, en gebruik dan /loop resume om voort te gaan, of /loop stop om dit te beëindig."
     unavailable: "Lusse onbeskikbaar."
     no_session: "Lusse onbeskikbaar (geen aktiewe sessie nie)."
     goal_defers_note: "\nLet wel: 'n aktiewe /goal dryf hierdie sessie — lus-wekkings word uitgestel totdat die doelwit klaar is, pouseer of geparkeer word."

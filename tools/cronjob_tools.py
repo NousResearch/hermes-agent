@@ -112,7 +112,7 @@ def _relay_fronted_delivery_platforms(job: dict[str, Any]) -> set:
 
 def _needs_a_bot(job: dict[str, Any]) -> bool:
     """Whether a run's result goes to a chat platform (not only to local chats, rooms and the Inbox)."""
-    from cron.scheduler_delivery import BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox, _resolve_delivery_targets
+    from cron.scheduler_delivery import BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox, _resolve_delivery_targets  # health: allow PLC0415 -- the scheduler is heavy; only a run during the logins needs it
     return any(target["platform"] not in ("local", BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM)
                for target in _resolve_delivery_targets(job))
 

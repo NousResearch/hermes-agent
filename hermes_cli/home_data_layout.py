@@ -7,7 +7,7 @@ from pathlib import Path
 from hermes_constants import get_default_hermes_root
 
 # Dependency generations, downloaded tools, and partial transfers belong to this machine.
-PM_RUNTIME_ROOT_DIRS = frozenset({"installs", "tools", "cache"})
+PM_RUNTIME_ROOT_DIRS = frozenset({"installs", "tools", "cache", "environments"})
 
 # Owned by the host, not the agent, and only at the Hermes root: Hermes Cloud's recovery state (which the agent
 # may not be able to read) and a volume's lost+found/. Backups and clone-all leave them out; imports skip them.

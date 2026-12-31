@@ -1077,8 +1077,11 @@ class AuthorityConnection:
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
-            display['display_messages'] = display_projection(
-                [row for row in history if not model_only(row)], self.authority.profile_id)
+            from cron.bot_chat_provenance import holds_old_reports
+            shown = [row for row in history if not model_only(row)]
+            display['display_messages'] = (
+                await to_thread(display_projection, shown, self.authority.profile_id) if holds_old_reports(shown)
+                else display_projection(shown, self.authority.profile_id))
         transcript = await _resume_transcript(self.authority, ref, snapshot, history, omit)
         if params.get('source') == 'desktop' and not omit:
             # Desktop paints ``messages`` as it paints a REST history page, so they get that page's display

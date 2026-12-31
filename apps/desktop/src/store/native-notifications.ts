@@ -369,6 +369,26 @@ export function turnDoneNotificationWouldFire(sessionId: string): boolean {
   return nativeNotificationPasses({ kind: 'turnDone', sessionId }) && hostCanNotify()
 }
 
+// Stored chats whose finished turn already sent its own OS notification, and when. A roster refresh sees
+// that reply within seconds; a chat read another way never asks, so an older mark is not about its next message.
+const announcedTurns = new Map<string, number>()
+const ANNOUNCED_TURN_MS = 60_000
+
+function noteAnnouncedTurn({ kind, sessionId }: NativeNotificationInput): void {
+  if (sessionId && TURN_COMPLETION_KINDS.has(kind)) {
+    announcedTurns.set(storedSessionIdForRuntimeId(sessionId) ?? sessionId, Date.now())
+  }
+}
+
+/** Whether the turn that just finished in this stored chat (any of its *ids*) already sent its own OS
+ *  notification. Answers yes once per turn, so a roster poll that sees the same reply later stays quiet. */
+export function takeAnnouncedTurn(ids: (null | string | undefined)[]): boolean {
+  const sent = ids.map(id => announcedTurns.get(id ?? '') ?? 0)
+  ids.forEach(id => announcedTurns.delete(id ?? ''))
+
+  return Date.now() - Math.max(...sent) < ANNOUNCED_TURN_MS
+}
+
 /** Returns true when the notification passed every guard and was handed to the
  *  OS bridge — callers registering per-notification state (plugin handlers)
  *  must only do so on true, or suppressed/throttled notifications leak it. */
@@ -383,6 +403,8 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
   if (throttled(throttleKey, Date.now(), input.coalesceTtlMs)) {
     return false
   }
+
+  noteAnnouncedTurn(input)
 
   const namedKey = input.sessionId ? (input.namedTitleKey ?? NAMED_TITLE_KEYS[input.kind]) : undefined
   const title =
@@ -429,6 +451,9 @@ export interface PluginNativeNotificationInput {
   title: string
   body?: string
   silent?: boolean
+  /** What this notification is about (one message, one job). Different tags never replace each other,
+   *  and one tag is shown once a minute, however many windows send it. */
+  tag?: string
   /** Absolute filesystem path for the notification icon. */
   icon?: string
   /**
@@ -510,6 +535,7 @@ export function dispatchPluginNativeNotification(pluginId: string, input: Plugin
     actions,
     activate,
     body: input.body,
+    ...(input.tag ? { coalesceKey: `plugin:${pluginId}:${input.tag}`, coalesceTtlMs: 60_000 } : {}),
     global: true,
     icon: input.icon,
     kind: 'plugin',

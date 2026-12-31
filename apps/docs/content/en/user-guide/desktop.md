@@ -542,7 +542,7 @@ desktop:
   ozone_platform_hint: x11
 ```
 
-That bridges to `ELECTRON_OZONE_PLATFORM_HINT` at launch (an explicit env var still wins). The trade: X11 cannot restore a window that has ignored the mouse, so the HUD stays a solid window instead of click-through. Some KDE setups also report keyboard breakage with the X11 ozone backend — leave the hint on `auto` unless you need always-on-top.
+It applies however the app is started, and again after a restart or an update. An explicit `--ozone-platform` flag wins, then an `ELECTRON_OZONE_PLATFORM_HINT` you set yourself, then the administrator's managed setting, then yours. On a session without an X server the setting is ignored and Hermes stays on Wayland. The trade: X11 cannot restore a window that has ignored the mouse, so the HUD stays a solid window instead of click-through. Some KDE setups also report keyboard breakage with the X11 ozone backend — leave the hint on `auto` unless you need always-on-top.
 
 #### WSLg (Windows GPU from WSL2)
 

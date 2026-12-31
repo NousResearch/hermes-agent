@@ -261,6 +261,7 @@ class ContextCompressor(
     _compression_working_attempt_generation: Optional[int] = None
     _compression_cancelled_check: Any = None
     _compression_cancelled_check_owner: Optional[int] = None
+    _compression_host_timeout_record: Optional[tuple[int, str, str]] = None
 
     @property
     def name(self) -> str:

@@ -334,6 +334,8 @@ class AttemptOwner(Protocol):
     _compression_working_attempt_generation: Optional[int]
     _compression_cancelled_check: Any
     _compression_cancelled_check_owner: Optional[int]
+    # (generation, error, failure_kind) of the host's last timeout record; see attempt.py.
+    _compression_host_timeout_record: Optional[tuple[int, str, str]]
     _persistence: Any
     _session_db: Any
     _session_id: str

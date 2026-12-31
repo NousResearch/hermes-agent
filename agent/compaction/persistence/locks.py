@@ -1178,7 +1178,8 @@ def _release_cancelled_worker(
     """Free the cancelled worker's durable lease via the holder-qualified hook (no ABA), so a new compressor can
     acquire at once. Total-ceiling only: bounded grace for the worker to exit (#97488; it checks the fence between
     provider phases, an uninterruptible call is orphaned). An idle stall skips the join: the worker is hung, the
-    fallback needs a prompt return (#76354 S3), and the fence guards."""
+    fallback needs a prompt return (#76354 S3), and the fence guards (the host's timeout record survives its late
+    rollback: see attempt.py)."""
     if total_exhausted:
         grace = min(_CANCELLED_WORKER_TEARDOWN_GRACE_SECONDS, ceiling)
         if _join_cancelled_worker(future, grace):

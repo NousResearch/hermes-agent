@@ -26,7 +26,7 @@ def ollama(monkeypatch):
 
 def _agent():
     agent = SimpleNamespace(model="big", base_url="http://localhost:11434/v1", api_key="ollama", _ollama_num_ctx=131072, warnings=[])
-    agent._emit_warning = agent.warnings.append
+    agent._emit_startup_warning = agent.warnings.append
     return agent
 
 

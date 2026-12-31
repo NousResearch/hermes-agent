@@ -20,7 +20,7 @@ _WARNING = (
     "route ignores that request, so it silently cuts longer prompts, which can include your instructions. To fix it, "
     "start Ollama with OLLAMA_CONTEXT_LENGTH={wanted}, or put `PARAMETER num_ctx {wanted}` in a Modelfile."
 )
-_SMALLER_WINDOW = " To keep the smaller window, set model.context_length: {served} in config.yaml."
+_SMALLER_WINDOW = " To keep the smaller window, set model.context_length: {served} in config.yaml, and lower model.ollama_num_ctx if you set it."
 
 
 def query_ollama_served_context(model: str, base_url: str, api_key: Any = "") -> Optional[int]:
@@ -77,4 +77,5 @@ def _warn_if_smaller(agent: Any, model: str, base_url: str, api_key: str, wanted
         return
     logger.warning("Ollama loaded %s with a %d-token window; Hermes asked for %d", model, served, wanted)
     text = _WARNING + (_SMALLER_WINDOW if served >= MINIMUM_CONTEXT_LENGTH else "")
-    agent._emit_warning(text.format(model=model, served=served, wanted=wanted))
+    # The one warning channel every surface draws: Desktop ignores a plain warn status.
+    agent._emit_startup_warning(text.format(model=model, served=served, wanted=wanted))

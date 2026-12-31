@@ -27,6 +27,9 @@ import type { EnvVarInfo } from '@/types/hermes'
 
 // The real rows with made-up contents; e2e/core/webapp-row-alignment.spec.ts measures where they land.
 
+// `?rtl`: in Arabic, which turns the page around.
+const rtl = new URLSearchParams(window.location.search).has('rtl')
+
 installShellAttribute()
 $shellChoice.set(true)
 
@@ -55,10 +58,25 @@ function Note() {
   )
 }
 
-const rowProps = { edits: {}, onClear: noop, onReveal: noop, onSave: noop, revealed: {}, saving: null, setEdits: () => {} }
+const rowProps = {
+  edits: {},
+  onClear: noop,
+  onReveal: noop,
+  onSave: noop,
+  revealed: {},
+  saving: null,
+  setEdits: () => {}
+}
 
 const envVar = (set: boolean) =>
-  ({ category: 'tool', description: '', is_password: true, is_set: set, redacted_value: set ? 'exa…7890' : null, url: null }) as EnvVarInfo
+  ({
+    category: 'tool',
+    description: '',
+    is_password: true,
+    is_set: set,
+    redacted_value: set ? 'exa…7890' : null,
+    url: null
+  }) as EnvVarInfo
 
 /** A picture of one flat colour, or (`clear`) one with nothing drawn on it. */
 function picture(color: string): string {
@@ -75,10 +93,19 @@ function picture(color: string): string {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <I18nProvider configClient={null} initialLocale="en">
+  <I18nProvider configClient={null} initialLocale={rtl ? 'ar' : 'en'}>
     <MemoryRouter>
       <RootTooltipProvider>
-        <main style={{ background: 'rgb(16 16 20)', display: 'grid', gap: '2rem', padding: '1rem', width: '40rem' }}>
+        <main
+          style={{
+            background: 'rgb(16 16 20)',
+            display: 'grid',
+            gap: '2rem',
+            maxWidth: '100%',
+            padding: '1rem',
+            width: '40rem'
+          }}
+        >
           <SwitchCollection
             appWide={{
               description: 'On for every agent',
@@ -108,9 +135,29 @@ createRoot(document.getElementById('root')!).render(
             <div data-slot="portal-system-status">
               <StatusbarControls
                 items={[
-                  { icon: <Zap className="size-3" />, id: 'speed', label: '12 tok/s', toggleLabel: 'Speed', variant: 'text' },
-                  { icon: <Zap className="size-3" />, id: 'menu', label: 'Smart', menuContent: 'menu', toggleLabel: 'Approvals', variant: 'menu' },
-                  { detail: '2:03', id: 'timer', label: 'Focused for', rowIcon: <Zap className="size-3" />, toggleLabel: 'Chat timer', variant: 'text' }
+                  {
+                    icon: <Zap className="size-3" />,
+                    id: 'speed',
+                    label: '12 tok/s',
+                    toggleLabel: 'Speed',
+                    variant: 'text'
+                  },
+                  {
+                    icon: <Zap className="size-3" />,
+                    id: 'menu',
+                    label: 'Smart',
+                    menuContent: 'menu',
+                    toggleLabel: 'Approvals',
+                    variant: 'menu'
+                  },
+                  {
+                    detail: '2:03',
+                    id: 'timer',
+                    label: 'Focused for',
+                    rowIcon: <Zap className="size-3" />,
+                    toggleLabel: 'Chat timer',
+                    variant: 'text'
+                  }
                 ]}
                 sidebar
               />

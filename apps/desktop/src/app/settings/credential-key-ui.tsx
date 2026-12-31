@@ -118,6 +118,7 @@ export function KeyField({
       <Input
         autoFocus={editing}
         className={cn(CREDENTIAL_CONTROL_CLASS, 'min-w-0 flex-1', bare && CRED_BARE)}
+        data-key-field=""
         onChange={update}
         onFocus={() => {
           if (!editing) {
@@ -181,7 +182,8 @@ function StoredKeyValue({
   // field to its click-to-replace mask.
   const stored = (
     <Input
-      className={cn(className, revealable && 'pe-8! @2xl:pe-8!')}
+      className={cn(className, revealable && 'pe-(--key-field-eye-room,2rem)! @2xl:pe-(--key-field-eye-room,2rem)!')}
+      data-key-field=""
       onFocus={revealedValue === undefined ? onEdit : undefined}
       readOnly
       value={revealedValue ?? masked}

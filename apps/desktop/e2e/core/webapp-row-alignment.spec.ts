@@ -56,10 +56,45 @@ test.afterAll(async () => {
   await server?.close()
 })
 
-async function open() {
-  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 1200, width: 1000 } })
-  await page.goto(url)
+/** Where the rows are drawn: a mouse on Desktop, or a finger in the Webapp, whose buttons take the 44px target. */
+interface Screen {
+  name: string
+  rtl?: boolean
+  scale?: number
+  touch?: boolean
+  width: number
+}
+
+const DESKTOP: Screen = { name: 'mouse', width: 1000 }
+
+const SCREENS: Screen[] = [
+  DESKTOP,
+  { name: 'touch Webapp', touch: true, width: 1280 },
+  { name: 'touch Webapp, narrow, right to left, 125%', rtl: true, scale: 1.25, touch: true, width: 390 }
+]
+
+async function open({ rtl, scale = 1, touch = false, width }: Screen = DESKTOP) {
+  const page = await browser.newPage({
+    hasTouch: touch,
+    isMobile: touch,
+    reducedMotion: 'reduce',
+    viewport: { height: 1200, width }
+  })
+
+  await page.goto(rtl ? `${url}?rtl` : url)
+  await page.evaluate(
+    ([host, zoom]) => {
+      if (host) {
+        document.documentElement.dataset.hermesDesktopHost = 'browser'
+      }
+
+      document.documentElement.style.zoom = String(zoom)
+      document.documentElement.style.setProperty('--browser-ui-scale', String(zoom))
+    },
+    [touch, scale] as const
+  )
   await expect(page.locator('.photo-clear img')).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('dir', rtl ? 'rtl' : 'ltr')
   await page.evaluate(() => document.fonts.ready)
 
   return page
@@ -67,27 +102,51 @@ async function open() {
 
 const box = async (page: Page, selector: string, nth = 0) => (await page.locator(selector).nth(nth).boundingBox())!
 
-test('plugin switches stand in one column whether or not a row has the ⋯ menu (#167930)', async () => {
-  const page = await open()
-  const rights = await page
-    .getByRole('switch')
-    .evaluateAll(switches => switches.map(el => Math.round(el.getBoundingClientRect().right)))
+for (const screen of SCREENS) {
+  const target = screen.touch ? 44 * (screen.scale ?? 1) : 0
 
-  expect(rights).toHaveLength(4)
-  expect(new Set(rights).size).toBe(1)
-})
+  test(`plugin switches stand in one column whether or not a row has the ⋯ menu: ${screen.name} (#167930)`, async () => {
+    const page = await open(screen)
+    const lefts = await page
+      .getByRole('switch')
+      .evaluateAll(switches => switches.map(el => el.getBoundingClientRect().left))
+    const menu = (await page.getByRole('button', { name: /Notes/ }).boundingBox())!
 
-test('a saved key keeps its eye button inside a field as wide as an empty one (#167930)', async () => {
-  const page = await open()
-  const empty = await box(page, '[data-testid="keys"] input', 0)
-  const saved = await box(page, '[data-testid="keys"] input', 1)
-  const eye = await box(page, '[data-testid="keys"] button')
+    expect(lefts).toHaveLength(4)
+    expect(Math.max(...lefts) - Math.min(...lefts)).toBeLessThan(1)
+    expect(menu.width).toBeGreaterThanOrEqual(target - 0.5)
+    expect(menu.height).toBeGreaterThanOrEqual(target - 0.5)
+  })
 
-  expect(Math.round(saved.width)).toBe(Math.round(empty.width))
-  expect(eye.x + eye.width).toBeLessThanOrEqual(saved.x + saved.width)
-  expect(eye.y).toBeGreaterThanOrEqual(saved.y)
-  expect(eye.y + eye.height).toBeLessThanOrEqual(saved.y + saved.height)
-})
+  test(`a saved key keeps its eye button inside a field as big as an empty one: ${screen.name} (#167930)`, async () => {
+    const page = await open(screen)
+    const empty = await box(page, '[data-testid="keys"] input', 0)
+    const saved = await box(page, '[data-testid="keys"] input', 1)
+    const eye = await box(page, '[data-testid="keys"] button')
+
+    const text = await page
+      .locator('[data-testid="keys"] input')
+      .nth(1)
+      .evaluate(el => {
+        const { left, right } = el.getBoundingClientRect()
+        const { direction, paddingInlineEnd } = getComputedStyle(el)
+        const room = Number.parseFloat(paddingInlineEnd) * Number(document.documentElement.style.zoom || 1)
+
+        return direction === 'rtl' ? { from: left + room, to: right } : { from: left, to: right - room }
+      })
+
+    expect(Math.abs(saved.width - empty.width)).toBeLessThan(1)
+    expect(Math.abs(saved.height - empty.height)).toBeLessThan(1)
+    expect(eye.width).toBeGreaterThanOrEqual(target - 0.5)
+    expect(eye.height).toBeGreaterThanOrEqual(target - 0.5)
+    expect(eye.x).toBeGreaterThanOrEqual(saved.x - 0.5)
+    expect(eye.x + eye.width).toBeLessThanOrEqual(saved.x + saved.width + 0.5)
+    expect(eye.y).toBeGreaterThanOrEqual(saved.y - 0.5)
+    expect(eye.y + eye.height).toBeLessThanOrEqual(saved.y + saved.height + 0.5)
+    // The value's text ends before the button on either side.
+    expect(screen.rtl ? eye.x + eye.width - text.from : text.to - eye.x).toBeLessThanOrEqual(0.5)
+  })
+}
 
 test('System readouts share one name column, with icon and value on the row’s middle (#167930)', async () => {
   const page = await open()

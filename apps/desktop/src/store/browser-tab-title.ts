@@ -29,7 +29,14 @@ import { $activeConnectionId } from './connections'
 import { $fleetRoster } from './fleet-roster'
 import { $focusedAgentOwner, $focusedAgentProfile } from './focused-agent'
 import { $profiles } from './profile'
-import { $sessions, sessionMatchesStoredId } from './session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  ownerLookupSessionRows,
+  sessionMatchesStoredId
+} from './session'
 import { $unreadSessionCount } from './session-dot-state'
 import { $focusedStoredSessionId } from './session-focus'
 import { $attentionSessionIds, $botChatScopes, $sessionTiles, $workingSessionIds } from './session-states'
@@ -55,17 +62,36 @@ export function browserTabTitle({ agent, caption, needsInput, unread, working }:
   return [unread > 0 ? `(${unread})` : '', mark, name].filter(Boolean).join(' ')
 }
 
+// Every loaded session slice, not just recents: a telegram/signal or cron
+// conversation is listed only in its own slice, and the in-app workspace tab
+// already titles itself from this same lookup (app/contrib/controller.tsx).
+const $ownerLookupRows = computed(
+  [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows],
+  () => ownerLookupSessionRows()
+)
+
 const $focusedCaption = computed(
-  [$focusedStoredSessionId, $sessions, $sessionTiles, $botChatScopes, $workspaceOwnerLabels, $workspaceOwnerChats],
+  [
+    $focusedStoredSessionId,
+    $ownerLookupRows,
+    $sessionTiles,
+    $botChatScopes,
+    $workspaceOwnerLabels,
+    $workspaceOwnerChats
+  ],
   (focused, sessions, tiles, botChatScopes) => {
     if (!focused) {
       return ''
     }
 
     const row = sessions.find(session => sessionMatchesStoredId(session, focused))
-    const scope = tiles.find(candidate => candidate.storedSessionId === focused) ?? botChatScopes[focused]
-    // Hidden relationship chats (canonical Bot Chats) are absent from the list;
-    // their tab or botChatScope keeps a stable title, which the owner label stands in for.
+    const tile = tiles.find(candidate => candidate.storedSessionId === focused)
+    // Hidden relationship chats (canonical Bot Chats) are absent from the list
+    // and, when they land in main, have no tile either: their Bot Mode scope is
+    // remembered per stored id in $botChatScopes, and its stable title is what
+    // the owner label then replaces. Same precedence as sessionTabScope: a
+    // legacy tile without a mode never shadows the remembered scope.
+    const scope = tile?.workspaceMode ? tile : (botChatScopes[focused] ?? tile)
     const title = row?.title?.trim() || scope?.workspaceTabTitle || ''
 
     // A tab captioned with its bot's name has nothing to add to the agent's.

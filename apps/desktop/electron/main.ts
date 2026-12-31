@@ -644,7 +644,7 @@ import {
   SESSION_WINDOW_MIN_HEIGHT,
   SESSION_WINDOW_MIN_WIDTH
 } from './session-windows'
-import { writeSettingFile } from './setting-file'
+import { writeSettingFile, writeSettingFileIfChanged } from './setting-file'
 import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
 import { registerSignInAnnouncements } from './sign-in-announce'
@@ -1533,8 +1533,7 @@ function readPersistedTranslucency() {
 
 function writePersistedTranslucency(state) {
   try {
-    fs.mkdirSync(path.dirname(TRANSLUCENCY_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(TRANSLUCENCY_CONFIG_PATH, JSON.stringify(state, null, 2), 'utf8')
+    writeSettingFileIfChanged(TRANSLUCENCY_CONFIG_PATH, state)
   } catch (error) {
     rememberLog(`[translucency] write failed: ${errorMessage(error)}`)
   }
@@ -15332,8 +15331,7 @@ ipcMain.on('hermes:devtools:disable-f12', (_event, on) => {
   f12Blocked = Boolean(on)
 
   try {
-    fs.mkdirSync(path.dirname(DISABLE_F12_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(DISABLE_F12_CONFIG_PATH, JSON.stringify({ on: f12Blocked }, null, 2), 'utf8')
+    writeSettingFileIfChanged(DISABLE_F12_CONFIG_PATH, { on: f12Blocked })
   } catch (error) {
     rememberLog(`[disable-f12] write failed: ${errorMessage(error)}`)
   }

@@ -302,7 +302,7 @@ def _api_owner():
 @given(reason=st.sampled_from(["context_overflow", "compression_failed", "payload_too_large"]),
        copy=st.text(alphabet="abcxyz ", min_size=1, max_size=12))
 def test_api_session_keeps_its_id_after_compression_exhaustion(reason, copy):
-    """The messaging auto-reset rotates an exhausted route to a fresh id; for an API conversation that
+    """The auto-reset of a bot's DM rotates an exhausted route to a fresh id; for an API conversation that
     would refuse every later request to the id its caller addresses (``admission_conflict``)."""
     from gateway.session_api_turn import admit_api_turn
 
@@ -317,8 +317,9 @@ def test_api_session_keeps_its_id_after_compression_exhaustion(reason, copy):
         assert (response, entry.session_id) == (copy, sid)
         _, ref, row = admit_api_turn(adapter, session_id=sid, user_message="next", conversation_history=[])
         assert ref.session_id == sid and row["status"] == "queued"
-        # Contrast: a messaging route under the same exhaustion does rotate (the reset is real).
-        chat = SessionSource(platform=Platform.TELEGRAM, chat_id=f"c{next(_SEQ)}", chat_type="dm", user_id="42")
+        # Contrast: a bot peer's DM under the same exhaustion does rotate (the reset is real).
+        chat = SessionSource(platform=Platform.TELEGRAM, chat_id=f"c{next(_SEQ)}", chat_type="dm", user_id="42",
+                             is_bot=True)
         before = runner.session_store.get_or_create_session(chat)
         _, after = asyncio.run(runner._hmwa_compression_exhaustion_reset(
             exhausted, copy, before, before.session_key, chat))

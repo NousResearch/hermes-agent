@@ -27,7 +27,7 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent
 from gateway.session import (
-    SessionSource, _session_key_namespace, build_channel_continuity_note,
+    _NON_PERSONAL_CHAT_TYPES, SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
 )
 from gateway.session_detached import detached_route_of
@@ -459,8 +459,9 @@ class GatewayTurnPersistenceMixin:
     async def _hmwa_compression_exhaustion_reset(
         self, agent_result, response, session_entry, session_key, source, event=None,
     ):
-        """Auto-reset a permanently oversized session so the next message starts fresh instead of
-        replaying the oversized context forever. Never on a lock-contended defer — that is the
+        """Settle a turn whose conversation no longer fits its model: the conversation stays where it
+        is (``_keeps_exhausted_session``), or, when nobody can act on it, is reset so the next message
+        starts fresh instead of replaying the oversized context forever. Never on a lock-contended defer — that is the
         OPPOSITE case (a concurrent path holds the lock and is shrinking it). Returns
         ``(response, session_entry)``."""
         # When compression is exhausted, the session is permanently too large to process. (#9893) Never wipe
@@ -475,8 +476,8 @@ class GatewayTurnPersistenceMixin:
             )
         elif agent_result.get("compression_exhausted") and self._keeps_exhausted_session(source, event):
             # Never announce a reset that did not happen: a detached conversation's app viewer gets the
-            # start-fresh guidance a failed overflow turn gives, a local turn's own failure copy already
-            # says how to go on.
+            # start-fresh guidance a failed overflow turn gives, any other turn's own failure copy
+            # already says how to go on.
             logger.info("Keeping session %s after compression exhaustion.",
                         session_entry.session_id if session_entry else "?")
             from gateway.run import _context_overflow_reply
@@ -501,13 +502,19 @@ class GatewayTurnPersistenceMixin:
         An API caller addresses its conversation by id and every API door re-validates that binding
         (``restore_api_session``): a rotated entry would refuse each later request to it
         (``admission_conflict``). A conversation its chat moved past has no route of its own to reset
-        (gateway/session_detached.py). A local chat (Desktop, TUI, CLI) is one its user can carry on with
-        a bigger model, /compress or /new; a reset emptied it under them and dropped its project
-        (#173654, #172717). A bot's DM (``bot:`` identity) lands in a Bot Chat nobody may be watching,
-        so that turn still resets."""
-        if getattr(source, "platform", None) == Platform.LOCAL and not detached_route_of(source):
+        (gateway/session_detached.py). Any other chat (Desktop, TUI, CLI, a messaging app) is one its
+        user can carry on with a bigger model, /compress or /new; a reset emptied it under them
+        (#173654, #172717). Only a conversation nobody can act on still resets, or it would fail the
+        same way forever (#9893): a bot's DM (``bot:`` identity in a Bot Chat, a bot peer's own DM in a
+        messaging app) and a webhook route."""
+        platform = getattr(source, "platform", None)
+        if platform == Platform.API_SERVER or detached_route_of(source):
+            return True
+        if platform == Platform.LOCAL:
             return not str(getattr(event, "message_id", None) or "").startswith("bot:")
-        return getattr(source, "platform", None) == Platform.API_SERVER or bool(detached_route_of(source))
+        chat_type = getattr(source, "chat_type", None)
+        bots_dm = chat_type == "dm" and getattr(source, "is_bot", False) is True
+        return chat_type not in _NON_PERSONAL_CHAT_TYPES and not bots_dm
 
     def _hmwa_replay_exhausted_request(self, event, agent_result, session_entry, session_key, source):
         """Re-run the request whose turn exhausted the context on the fresh session, once (#137565).

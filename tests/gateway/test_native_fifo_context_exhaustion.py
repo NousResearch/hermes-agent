@@ -36,7 +36,8 @@ async def native(monkeypatch):
     runner.adapters = {Platform.DISCORD: adapter}
     authority = await initialize_session_authority(runner, profile_id="default", instance_id="fixture")
     runner._wire_adapter_handlers(adapter)
-    source = adapter.build_source(chat_id="42", chat_type="dm", user_id="42")
+    # A bot peer's DM: the messaging chat whose context exhaustion still resets it (a person's is kept).
+    source = adapter.build_source(chat_id="42", chat_type="dm", user_id="42", is_bot=True)
     try:
         yield SimpleNamespace(runner=runner, adapter=adapter, authority=authority, source=source)
     finally:

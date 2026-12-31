@@ -225,10 +225,11 @@ attempt anyway:
   consecutive overload aborts in one session the overload stops counting as
   terminal and compress() commits the deterministic fallback
   (`failure_class=summary_overload_degraded`) — a bounded middle-window loss
-  instead of letting the transcript grow into `compression_exhausted`, which
-  resets a messaging chat to a fresh session (a Desktop, TUI, CLI or API chat
-  is kept: its user can pick a bigger model, `/compress` or `/new`; only a
-  bot's DM still resets its Bot Chat). A successful summary
+  instead of letting the transcript grow into `compression_exhausted`. A chat
+  that ends there is kept on every surface (Desktop, TUI, CLI, API and
+  messaging apps): its user can pick a bigger model, `/compress` or `/new`.
+  Only a conversation nobody can act on, a bot's DM or a webhook route, is
+  reset to a fresh session. A successful summary
   resets the budget; `abort_on_summary_failure: true` still hard-aborts every
   attempt.
 - **Provider-proven overflow** — when the provider itself rejects the request

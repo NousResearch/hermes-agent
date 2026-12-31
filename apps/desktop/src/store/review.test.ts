@@ -10,6 +10,7 @@ import {
   $reviewCommitMsgBusy,
   $reviewDetectedRepos,
   $reviewDiff,
+  $reviewDiffError,
   $reviewDiffFromTurn,
   $reviewDiffLoading,
   $reviewFallbackMode,
@@ -856,6 +857,24 @@ describe('non-repo detection, repo resolution, smart scope fallback, and turn di
     expect($reviewScopeSource.get()).toBe('session')
     expect($reviewDetectedRepos.get()).toEqual([])
     expect(review.list).toHaveBeenCalledWith('/repo-b', 'uncommitted', null)
+  })
+
+  it('shows what the chat changed, or why a file cannot be read, when the gateway refuses the diff', async () => {
+    const refused = new Error('403: {"detail":"Path is outside the managed read boundary"}')
+    stubReview({
+      diff: vi.fn(async () => Promise.reject(refused)),
+      list: vi.fn(async () => ({ base: null, files: [file('a.ts'), file('older.ts')] }))
+    })
+    $currentCwd.set('/repo')
+
+    await openReviewForPath('/repo/a.ts', null, 'main', { baseCwd: '/repo', turnFiles: [turnFile('/repo/a.ts')] })
+    expect($reviewDiff.get()).toContain('+new')
+    expect($reviewDiffFromTurn.get()).toBe(true)
+    expect($reviewDiffError.get()).toBeNull()
+
+    await selectReviewFile(file('older.ts'))
+    expect($reviewDiffError.get()).toBe(refused)
+    expect($reviewDiffFromTurn.get()).toBe(false)
   })
 
   it('keeps the open diff when switching to another chat in the same repo', async () => {

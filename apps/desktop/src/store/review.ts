@@ -185,6 +185,8 @@ export const $reviewMaxChurn = computed($reviewFiles, files =>
 export const $reviewSelectedPath = persistentAtom<null | string>(SELECTED_KEY, null, Codecs.nullableText)
 export const $reviewDiff = atom<null | string>(null)
 export const $reviewDiffLoading = atom(false)
+/** Why the selected file's diff could not be read, when the chat's own changes do not hold it either. */
+export const $reviewDiffError = atom<unknown>(null)
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).
@@ -674,6 +676,7 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   const seq = (reviewSelectionSeq += 1)
   $reviewSelectedPath.set(file.path)
   $reviewDiffFromTurn.set(false)
+  $reviewDiffError.set(null)
 
   const intentCwd = repoCwd()
   const ctx = reviewCtx()
@@ -687,6 +690,19 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
     }
 
     return
+  }
+
+  const showTurnDiff = (): boolean => {
+    const match = matchTurnFile(
+      turnFilesForRepo($reviewTurnFiles.get(), $reviewTurnRoots.get(), ctx.cwd),
+      file.path,
+      ctx.cwd
+    )
+
+    $reviewDiff.set(match?.diff ?? '')
+    $reviewDiffFromTurn.set(Boolean(match?.diff))
+
+    return Boolean(match?.diff)
   }
 
   $reviewDiffLoading.set(true)
@@ -703,24 +719,12 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       $reviewDiff.set(diff)
       $reviewDiffFromTurn.set(false)
     } else {
-      const turnMatch = matchTurnFile(
-        turnFilesForRepo($reviewTurnFiles.get(), $reviewTurnRoots.get(), ctx.cwd),
-        file.path,
-        ctx.cwd
-      )
-
-      if (turnMatch?.diff) {
-        $reviewDiff.set(turnMatch.diff)
-        $reviewDiffFromTurn.set(true)
-      } else {
-        $reviewDiff.set('')
-        $reviewDiffFromTurn.set(false)
-      }
+      showTurnDiff()
     }
-  } catch {
-    if (ownsSelection()) {
-      $reviewDiff.set('')
-      $reviewDiffFromTurn.set(false)
+  } catch (error) {
+    // The gateway refuses files outside its files folder, and a read can fail: "no diff" would be untrue.
+    if (ownsSelection() && !showTurnDiff()) {
+      $reviewDiffError.set(error)
     }
   } finally {
     if (ownsSelection()) {

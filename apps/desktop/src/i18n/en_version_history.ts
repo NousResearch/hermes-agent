@@ -16,7 +16,8 @@ export const enVersionHistory: VersionHistoryTranslations = {
   noSessionTitle: 'Open the conversation first',
   noSessionBody: 'Open a conversation in the same project folder to see its saved versions.',
   sandboxTitle: 'No versions for this folder',
-  sandboxBody: 'This conversation works in a container or over SSH. Hermes keeps versions only for folders on the computer it runs on.',
+  sandboxBody:
+    'This conversation works in a container or over SSH. Hermes keeps versions only for folders on the computer it runs on.',
   current: 'Current',
   beforeEdit: 'Before a file edit',
   beforeCommand: command => `Before running: ${command}`,
@@ -28,9 +29,11 @@ export const enVersionHistory: VersionHistoryTranslations = {
   restore: 'Restore this version',
   restoring: 'Restoring…',
   confirmTitle: name => `Restore ${name}?`,
-  confirmBody: when => `The file goes back to the version from ${when}. Its current contents are replaced. Other files and this conversation stay as they are.`,
+  confirmBody: when =>
+    `The file goes back to the version from ${when}. Its current contents are replaced. Other files and this conversation stay as they are.`,
   restored: when => `Restored the version from ${when}.`,
-  conflict: 'Nothing was restored, because the file changed after you opened this comparison. The comparison is up to date now: check it, then restore again.',
+  conflict:
+    'Nothing was restored, because the file changed after you opened this comparison. The comparison is up to date now: check it, then restore again.',
   restoreFailed: reason => `The file was not restored. ${reason}`,
   unsaved: 'This file has unsaved edits in its preview. Save or cancel them before you restore a version.',
   saveCopy: 'Save a copy',

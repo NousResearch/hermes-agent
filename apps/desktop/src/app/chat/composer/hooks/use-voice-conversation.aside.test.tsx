@@ -75,7 +75,12 @@ const INTERRUPT_SETTLES_MS = 5_500
 
 /** A chained turn running Hermes' research ("busy"), with its mid-turn speech monitor armed (and, given
  *  `voicePrompts`, their card read aloud). */
-async function runningTurn(said: string, voicePrompts?: VoicePrompts, onStopWord?: () => void, transcribed = async () => {}) {
+async function runningTurn(
+  said: string,
+  voicePrompts?: VoicePrompts,
+  onStopWord?: () => void,
+  transcribed = async () => {}
+) {
   const heard = ['Find the top three stories on Hacker News.', said]
   const parkText = vi.fn()
   const onAside = vi.fn(async (_text: string) => true)
@@ -163,42 +168,52 @@ describe('chained Voice Chat: speech while a turn runs', () => {
     expect(said).toEqual(['Got it.'])
   })
 
-  it.each(['Cancel that.', 'Abbrechen!', '取消。'])('"%s" stops the running turn and is no request of its own', async said => {
-    const { hook, onAside, onInterrupt, onSubmit, parkText } = await runningTurn(said)
+  it.each(['Cancel that.', 'Abbrechen!', '取消。'])(
+    '"%s" stops the running turn and is no request of its own',
+    async said => {
+      const { hook, onAside, onInterrupt, onSubmit, parkText } = await runningTurn(said)
 
-    await waitFor(() => expect(onInterrupt).toHaveBeenCalledOnce())
-    hook.rerender({ busy: false })
-    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
-    expect(onInterrupt).toHaveBeenCalledOnce()
-    expect(onAside).not.toHaveBeenCalled()
-    expect(onSubmit).toHaveBeenCalledOnce()
-    expect(parkText).not.toHaveBeenCalled()
-  })
+      await waitFor(() => expect(onInterrupt).toHaveBeenCalledOnce())
+      hook.rerender({ busy: false })
+      await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+      expect(onInterrupt).toHaveBeenCalledOnce()
+      expect(onAside).not.toHaveBeenCalled()
+      expect(onSubmit).toHaveBeenCalledOnce()
+      expect(parkText).not.toHaveBeenCalled()
+    }
+  )
 
-  it.each(['Cancel that.', 'Abbrechen!'])('"%s" is not left in the message box when the turn is slow to stop', async said => {
-    const { hook, onInterrupt, onSubmit, parkText } = await runningTurn(said)
+  it.each(['Cancel that.', 'Abbrechen!'])(
+    '"%s" is not left in the message box when the turn is slow to stop',
+    async said => {
+      const { hook, onInterrupt, onSubmit, parkText } = await runningTurn(said)
 
-    await waitFor(() => expect(onInterrupt).toHaveBeenCalledOnce())
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, INTERRUPT_SETTLES_MS))
-    })
-    expect(parkText).not.toHaveBeenCalled()
-    hook.rerender({ busy: false })
-    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
-    expect(onSubmit).toHaveBeenCalledOnce()
-  }, 15_000)
+      await waitFor(() => expect(onInterrupt).toHaveBeenCalledOnce())
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, INTERRUPT_SETTLES_MS))
+      })
+      expect(parkText).not.toHaveBeenCalled()
+      hook.rerender({ busy: false })
+      await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+      expect(onSubmit).toHaveBeenCalledOnce()
+    },
+    15_000
+  )
 
-  it.each(['Cancel that.', 'Abbrechen!'])('"%s" transcribed after the turn ended: the call just listens again', async said => {
-    let transcribed: () => void = () => undefined
-    const slow = () => new Promise<void>(resolve => (transcribed = resolve))
-    const { hook, onInterrupt, onSubmit } = await runningTurn(said, undefined, undefined, slow)
+  it.each(['Cancel that.', 'Abbrechen!'])(
+    '"%s" transcribed after the turn ended: the call just listens again',
+    async said => {
+      let transcribed: () => void = () => undefined
+      const slow = () => new Promise<void>(resolve => (transcribed = resolve))
+      const { hook, onInterrupt, onSubmit } = await runningTurn(said, undefined, undefined, slow)
 
-    hook.rerender({ busy: false })
-    await act(async () => transcribed())
-    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
-    expect(onInterrupt).not.toHaveBeenCalled()
-    expect(onSubmit).toHaveBeenCalledOnce()
-  })
+      hook.rerender({ busy: false })
+      await act(async () => transcribed())
+      await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+      expect(onInterrupt).not.toHaveBeenCalled()
+      expect(onSubmit).toHaveBeenCalledOnce()
+    }
+  )
 
   it('hanging up mid-task leaves the turn running: it finishes in the chat', async () => {
     const heard = ['Research the full history of the espresso machine and write me a report.']
@@ -286,7 +301,9 @@ describe('chained Voice Chat: speech while a turn runs', () => {
 
     pending = prompt
     await waitFor(() =>
-      expect(mocks.playSpeechText.mock.calls.map(([text]) => text)).toContain('Hermes wants to run rm -rf build. Say yes or no.')
+      expect(mocks.playSpeechText.mock.calls.map(([text]) => text)).toContain(
+        'Hermes wants to run rm -rf build. Say yes or no.'
+      )
     )
     await act(async () => {
       mocks.barge[0].onSpeech(false)
@@ -334,7 +351,11 @@ describe('chained Voice Chat: speech while a turn runs', () => {
     }
 
     const answer = vi.fn(async () => true)
-    const { hook, onInterrupt } = await runningTurn('Cancel.', { answer, pending: () => prompt, speech: p => p.question })
+    const { hook, onInterrupt } = await runningTurn('Cancel.', {
+      answer,
+      pending: () => prompt,
+      speech: p => p.question
+    })
 
     await waitFor(() => expect(answer).toHaveBeenCalledExactlyOnceWith(prompt, 'Cancel.'))
     expect(onInterrupt).not.toHaveBeenCalled()
@@ -349,53 +370,59 @@ describe('chained Voice Chat: speech while a turn runs', () => {
     sessionId: 's1'
   }
 
-  it.each([[[]], [['Paris', 'Rome']], [['Cancel', 'Send']]])('"Goodbye." to a card with options %j ends the chat', async choices => {
-    const answer = vi.fn(async () => true)
-    const onStopWord = vi.fn()
-    const prompt = { ...cancelOrSend, choices }
-    const voicePrompts = { answer, pending: () => prompt, speech: (p: { question: string }) => p.question }
-    const { hook, onInterrupt } = await runningTurn('Goodbye.', voicePrompts, onStopWord)
+  it.each([[[]], [['Paris', 'Rome']], [['Cancel', 'Send']]])(
+    '"Goodbye." to a card with options %j ends the chat',
+    async choices => {
+      const answer = vi.fn(async () => true)
+      const onStopWord = vi.fn()
+      const prompt = { ...cancelOrSend, choices }
+      const voicePrompts = { answer, pending: () => prompt, speech: (p: { question: string }) => p.question }
+      const { hook, onInterrupt } = await runningTurn('Goodbye.', voicePrompts, onStopWord)
 
-    // It stops the task, then listens once more ("Stop. Actually, ..."): nothing follows.
-    await waitFor(() => expect(onInterrupt).toHaveBeenCalledOnce())
-    hook.rerender({ busy: false })
-    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
-    await act(async () => {
-      hook.result.current.stopTurn()
-    })
+      // It stops the task, then listens once more ("Stop. Actually, ..."): nothing follows.
+      await waitFor(() => expect(onInterrupt).toHaveBeenCalledOnce())
+      hook.rerender({ busy: false })
+      await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+      await act(async () => {
+        hook.result.current.stopTurn()
+      })
 
-    await waitFor(() => expect(onStopWord).toHaveBeenCalledOnce())
-    expect(answer).not.toHaveBeenCalled()
-  })
+      await waitFor(() => expect(onStopWord).toHaveBeenCalledOnce())
+      expect(answer).not.toHaveBeenCalled()
+    }
+  )
 
-  it.each(['Send the invoice to Dana?', '2, Send.'])('a card read over a relayed voice that hears itself (%j) is not read again', async echo => {
-    // The relay plays without saying which text its audio is; it is cut when the microphone hears it.
-    mocks.playSpeechText.mockImplementation((text, options) => {
-      if (text !== cancelOrSend.question) {
-        return Promise.resolve(true)
-      }
+  it.each(['Send the invoice to Dana?', '2, Send.'])(
+    'a card read over a relayed voice that hears itself (%j) is not read again',
+    async echo => {
+      // The relay plays without saying which text its audio is; it is cut when the microphone hears it.
+      mocks.playSpeechText.mockImplementation((text, options) => {
+        if (text !== cancelOrSend.question) {
+          return Promise.resolve(true)
+        }
 
-      options.onFirstAudio?.()
+        options.onFirstAudio?.()
 
-      return new Promise(() => undefined)
-    })
-    const answer = vi.fn(async () => 'again' as const)
+        return new Promise(() => undefined)
+      })
+      const answer = vi.fn(async () => 'again' as const)
 
-    const { onAside, onInterrupt } = await runningTurn(echo, {
-      answer,
-      pending: () => cancelOrSend,
-      speech: p => p.question
-    })
+      const { onAside, onInterrupt } = await runningTurn(echo, {
+        answer,
+        pending: () => cancelOrSend,
+        speech: p => p.question
+      })
 
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 1_000))
-    })
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 1_000))
+      })
 
-    expect(answer).not.toHaveBeenCalled()
-    expect(mocks.playSpeechText.mock.calls.filter(([text]) => text === cancelOrSend.question)).toHaveLength(1)
-    expect(onAside).not.toHaveBeenCalled()
-    expect(onInterrupt).not.toHaveBeenCalled()
-  })
+      expect(answer).not.toHaveBeenCalled()
+      expect(mocks.playSpeechText.mock.calls.filter(([text]) => text === cancelOrSend.question)).toHaveLength(1)
+      expect(onAside).not.toHaveBeenCalled()
+      expect(onInterrupt).not.toHaveBeenCalled()
+    }
+  )
 
   it.each(['Send.', 'Cancel please.'])('%j while the card is read aloud is an answer', async said => {
     const speech = 'Send the invoice to Dana? Your options: 1, Cancel; 2, Send.'

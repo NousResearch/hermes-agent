@@ -5,7 +5,12 @@ import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { findGroupOfPane, group } from '@/components/pane-shell/tree/model'
-import { $layoutTree, declareDefaultTree, moveTreePane, watchContributedPanes } from '@/components/pane-shell/tree/store'
+import {
+  $layoutTree,
+  declareDefaultTree,
+  moveTreePane,
+  watchContributedPanes
+} from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { rememberForward } from '@/lib/preview-origin'
 import { startGuestAt } from '@/lib/preview-reach'
@@ -107,7 +112,13 @@ describe('a page opened in a new chat', () => {
   })
 
   it('stays where the user put it in the layout on the first message', () => {
-    registry.register({ area: 'panes', data: { placement: 'main', uncloseable: true }, id: 'workspace', render: () => null, title: 'w' })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main', uncloseable: true },
+      id: 'workspace',
+      render: () => null,
+      title: 'w'
+    })
     declareDefaultTree(group(['workspace'], { active: 'workspace', id: 'grp-main' }))
     watchContributedPanes()
     watchPreviewTiles()
@@ -190,7 +201,15 @@ it("shows a remote chat the tab an older version stamped with this window's mach
   setSessionOwnerHint('box-chat', { connectionId: 'box', profile: 'default' })
   $selectedStoredSessionId.set('box-chat')
   $activeSessionId.set('box-runtime')
-  $previewTabs.set([{ connectionId: 'local', id: 'url:browser-old', pinned: false, sessionId: 'box-chat', target: url('https://kept.example/') }])
+  $previewTabs.set([
+    {
+      connectionId: 'local',
+      id: 'url:browser-old',
+      pinned: false,
+      sessionId: 'box-chat',
+      target: url('https://kept.example/')
+    }
+  ])
 
   const asker = { connectionId: 'box', profile: 'default', runtimeId: 'box-runtime', sessionId: 'box-chat' }
   expect($visiblePreviewTabs.get()).toHaveLength(1)
@@ -224,7 +243,13 @@ it('keeps the machine of an agent whose identity is resolved twice', () => {
 
 describe('saving where a page went', () => {
   const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Record<string, { id: string }[]>
-  const row = (id: string, address: string) => ({ connectionId: 'local', id, pinned: false, sessionId: id, target: url(address) })
+  const row = (id: string, address: string) => ({
+    connectionId: 'local',
+    id,
+    pinned: false,
+    sessionId: id,
+    target: url(address)
+  })
   beforeEach(() => void vi.useFakeTimers())
   afterEach(() => void vi.useRealTimers())
 
@@ -256,7 +281,8 @@ describe('saving where a page went', () => {
   it('never saves a page that is no place to come back to, nor a temporary forwarded port', () => {
     openPreview(url('https://docs.example/guide'))
     const { id } = lastTab()
-    const address = () => (saved().default as { id: string; target: { url: string } }[]).find(tab => tab.id === id)?.target.url
+    const address = () =>
+      (saved().default as { id: string; target: { url: string } }[]).find(tab => tab.id === id)?.target.url
 
     const go = (to: string) => {
       noteBrowserPage(id, { title: 'T', url: to })
@@ -271,7 +297,12 @@ describe('saving where a page went', () => {
       return moved
     }
 
-    for (const nowhere of ['about:blank', 'chrome-error://chromewebdata/', 'data:text/html,x', 'blob:https://docs.example/1']) {
+    for (const nowhere of [
+      'about:blank',
+      'chrome-error://chromewebdata/',
+      'data:text/html,x',
+      'blob:https://docs.example/1'
+    ]) {
       expect(go(nowhere)).toBe('https://docs.example/guide')
     }
 
@@ -317,7 +348,7 @@ describe('saving where a page went', () => {
     vi.unstubAllGlobals()
   })
 
-  it('pops out a page another window dropped from the saved list, and keeps that window\'s tabs', async () => {
+  it("pops out a page another window dropped from the saved list, and keeps that window's tabs", async () => {
     const openBrowserWindow = vi.fn(async () => ({ ok: true }))
     vi.stubGlobal('hermesDesktop', { openBrowserWindow })
     rememberForward('http://localhost:7007/', 'http://127.0.0.1:47007/')
@@ -345,7 +376,10 @@ describe('saving where a page went', () => {
 
     // Reloading that window finds the same page, with no connection to ask.
     vi.resetModules()
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ default: saved().default.map(tab => ({ ...tab, forward: undefined })) }))
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ default: saved().default.map(tab => ({ ...tab, forward: undefined })) })
+    )
     await import('@/store/preview')
     expect((await import('@/lib/preview-origin')).forwardedPageUrl(target!.url)).toBe('http://127.0.0.1:47007/next')
     window.history.replaceState(null, '', window.location.pathname)

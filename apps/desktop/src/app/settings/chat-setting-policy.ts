@@ -107,7 +107,9 @@ export function settingFromReply(name: string): { key: string; place: SettingPla
   const [group, rest] = name.split('.', 2)
 
   if (rest === undefined) {
-    const meant = keys.filter(key => key.includes('.') && (key.endsWith(`.${name}`) || key.replaceAll('.', '_') === name))
+    const meant = keys.filter(
+      key => key.includes('.') && (key.endsWith(`.${name}`) || key.replaceAll('.', '_') === name)
+    )
 
     return meant.length === 1 ? { key: meant[0]!, place: settingPlace(meant[0]!) } : { key: name, place: null }
   }

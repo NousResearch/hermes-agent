@@ -10,7 +10,8 @@ import sys
 
 import pytest
 
-from gateway.config import PlatformConfig
+from cron import scheduler_delivery
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 
 
 def _ensure_discord_mock():
@@ -206,6 +207,87 @@ async def test_discord_free_response_in_server_channels(adapter, monkeypatch):
     assert event.text == "hello from channel"
     assert event.source.chat_id == "123"
     assert event.source.chat_type == "group"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("free_response", [False, True])
+@pytest.mark.parametrize("after_restart", [False, True])
+async def test_discord_channel_followup_sees_flat_bot_delivery(
+    adapter, monkeypatch, free_response, after_restart,
+):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    if free_response:
+        monkeypatch.setenv("DISCORD_FREE_RESPONSE_CHANNELS", "123")
+
+    bot = adapter._client.user
+    bot.bot = True
+    bot.display_name = "Hermes"
+    brief = "Friday summary: the build is ready for review."
+    post = make_history_message(author=bot, content=brief, msg_id=120)
+    channel = FakeHistoryChannel([post], channel_id=123)
+    channel.send = AsyncMock(return_value=post)
+    adapter._client.get_channel = lambda channel_id: channel if channel_id == 123 else None
+    target = scheduler_delivery._prepare_target_delivery(
+        {"id": "friday-summary", "origin": {"platform": "discord", "chat_id": "123"}},
+        {"platform": "discord", "chat_id": "123"},
+        adapters={Platform.DISCORD: adapter},
+        loop=None, config=GatewayConfig(), notify_delivery=True, mirror_enabled=False,
+        mirror_text=brief, delivery_errors=[],
+    )
+    assert target is not None
+    _, metadata, _ = scheduler_delivery._live_route_metadata(target)
+    assert (await adapter.send("123", brief, metadata=metadata)).success
+
+    if after_restart:
+        client = adapter._client
+        adapter = DiscordAdapter(adapter.config)
+        adapter._client = client
+        adapter.handle_message = AsyncMock()
+        adapter._text_batch_delay_seconds = 0
+
+    mentions = [] if free_response else [bot]
+    text = "Please review it" if free_response else "<@999> Please review it"
+    await adapter._handle_message(make_message(channel=channel, content=text, mentions=mentions))
+
+    adapter.handle_message.assert_awaited_once()
+    event = adapter.handle_message.await_args.args[0]
+    assert brief in (event.channel_context or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("group_sessions_per_user", "followup_author", "sees_reply"),
+    [(True, 43, True), (True, 42, False), (False, 43, False)],
+)
+async def test_discord_free_response_backfill_respects_session_boundary(
+    adapter, monkeypatch, group_sessions_per_user, followup_author, sees_reply,
+):
+    monkeypatch.setenv("DISCORD_FREE_RESPONSE_CHANNELS", "123")
+    adapter.config.extra["group_sessions_per_user"] = group_sessions_per_user
+    adapter._reply_to_mode = "off"  # No wire reference; the adapter still knows the trigger.
+    bot = adapter._client.user
+    bot.bot = True
+    bot.display_name = "Hermes"
+    channel = FakeHistoryChannel([], channel_id=123)
+    first = make_message(channel=channel, content="What should I review?")
+    first.id = 119
+    await adapter._handle_message(first)
+
+    answer = "Review the build report."
+    post = make_history_message(author=bot, content=answer, msg_id=120)
+    channel.send = AsyncMock(return_value=post)
+    adapter._client.get_channel = lambda channel_id: channel if channel_id == 123 else None
+    assert (await adapter.send("123", answer, reply_to=str(first.id))).success
+    channel._history_messages.extend([first, post])
+
+    followup = make_message(channel=channel, content="Which part first?")
+    followup.author.id = followup_author
+    await adapter._handle_message(followup)
+
+    event = adapter.handle_message.await_args.args[0]
+    assert (answer in (event.channel_context or "")) is sees_reply
+    assert first.content not in (event.channel_context or "")
 
 
 @pytest.mark.asyncio
@@ -1056,7 +1138,7 @@ class TestNonConversationalTrackerOffload:
     async def test_mark_many_persist_runs_off_event_loop_thread(self):
         import threading
 
-        tracker = discord_platform._DiscordNonConversationalMessageTracker()
+        tracker = discord_platform._DiscordMessageTracker(discord_platform._DISCORD_NONCONVERSATIONAL_STATE_FILENAME)
         loop_thread = threading.get_ident()
         write_threads = []
 
@@ -1077,7 +1159,7 @@ class TestNonConversationalTrackerOffload:
         import asyncio as _asyncio
         import time
 
-        tracker = discord_platform._DiscordNonConversationalMessageTracker()
+        tracker = discord_platform._DiscordMessageTracker(discord_platform._DISCORD_NONCONVERSATIONAL_STATE_FILENAME)
         tracker._ids = {}
         writes = []
         calls = [0]

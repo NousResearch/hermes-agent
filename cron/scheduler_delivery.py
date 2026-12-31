@@ -1327,6 +1327,9 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         route_metadata["profile"] = media_metadata["profile"] = get_active_profile_name()
     # Name the run's session: a channel keeping a transcript per delivery (mobile push) links it, not a copy.
     route_metadata.update({"session_id": t.run_session_id} if t.run_session_id else {})
+    if (t.platform == Platform.DISCORD and not t.is_dm_target and not thread_id
+            and not t.mirror_this_target and not (t.in_channel_surface and t.inchannel_continuable)):
+        route_metadata["cron_channel_only"] = True
     return route_thread_id, route_metadata, media_metadata
 
 

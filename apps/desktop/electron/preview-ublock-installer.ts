@@ -69,9 +69,9 @@ export interface InstalledUblockMetadata {
   version: string
 }
 
-export const PREVIEW_UBLOCK_VERSION = '2026.825.1619'
+export const PREVIEW_UBLOCK_VERSION = '2026.1228.1533'
 export const PREVIEW_UBLOCK_ARCHIVE_URL = `https://github.com/uBlockOrigin/uBOL-home/releases/download/${PREVIEW_UBLOCK_VERSION}/uBOLite_${PREVIEW_UBLOCK_VERSION}.chromium.zip`
-export const PREVIEW_UBLOCK_ARCHIVE_SHA256 = '9f0acbe3eabd4ba1c1c0629438cfacafbdaf04cd150769932d5d265b2fac117e'
+export const PREVIEW_UBLOCK_ARCHIVE_SHA256 = 'df2da56b58a3322df722771caad81fdf334a482f44254f9f010956d978a7daf0'
 export const PREVIEW_UBLOCK_COMPATIBILITY_REVISION = 'electron-permission-shims-v2'
 export const PREVIEW_UBLOCK_MAX_ARCHIVE_BYTES = 80 * 1024 * 1024
 export const PREVIEW_UBLOCK_MAX_EXPANDED_BYTES = 128 * 1024 * 1024

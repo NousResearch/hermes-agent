@@ -22,12 +22,12 @@ ROOT = Path(__file__).resolve().parents[2]
 class _Tui:
     """One ``tui_gateway`` process: the app as it was started, restarted by building another."""
 
-    def __init__(self, home: Path):
+    def __init__(self, home: Path, entry: tuple[str, ...] = ("-m", "tui_gateway.entry")):
         env = hermes_child_env(("PATH", "LANG", "TZ"))
         user = str(home.parent / "user")
         env.update(HOME=user, USERPROFILE=user, HERMES_HOME=str(home), PYTHONPATH=str(ROOT),
                    PYTHONUNBUFFERED="1")
-        self.proc = subprocess.Popen([sys.executable, "-m", "tui_gateway.entry"], cwd=ROOT, env=env, text=True,
+        self.proc = subprocess.Popen([sys.executable, *entry], cwd=ROOT, env=env, text=True,
                                      encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, bufsize=1)
         self.lines, self.events, self.count = queue.Queue(), [], 0
@@ -82,8 +82,8 @@ def rig(tmp_path):
     (tmp_path / "user").mkdir()
     servers, apps = StandIns(home), []
 
-    def start():
-        apps.append(_Tui(home))
+    def start(*entry):
+        apps.append(_Tui(home, entry) if entry else _Tui(home))
         return apps[-1]
     yield servers, start
     for app in apps:
@@ -311,3 +311,74 @@ def test_a_reopened_local_chat_whose_models_are_all_deleted_is_refused(rig, rout
             assert refused["status"] == "error" and "local model server" in refused["text"], refused
     finally:
         own.close()
+
+
+# The app itself, with the first build of a chat put at one exact point of the pick that is being resolved.
+_PICK_ORDER = """
+import sys, threading
+from hermes_cli import model_switch
+from tui_gateway import server
+order, read, picked = sys.argv.pop(), threading.Event(), threading.Event()
+resolve, kwargs, apply, load = (model_switch.switch_model, server._deferred_build_agent_kwargs,
+                                server._apply_model_switch, server._load_resume_transcript)
+
+def build_kwargs(*args):
+    try:
+        return kwargs(*args)
+    finally:
+        read.set()
+
+def resolve_pick(**kw):
+    result = resolve(**kw)
+    if order in ("started", "finished") and not read.is_set():
+        (sid, session), = server._sessions.items()
+        server._start_agent_build(sid, session)
+        assert (read if order == "started" else session["agent_ready"]).wait(60)
+    return result
+
+def apply_pick(*args, **kw):
+    try:
+        return apply(*args, **kw)
+    finally:
+        picked.set()
+
+def load_history(*args, **kw):
+    assert picked.wait(60)
+    return load(*args, **kw)
+
+model_switch.switch_model = resolve_pick
+server._deferred_build_agent_kwargs, server._apply_model_switch = build_kwargs, apply_pick
+server._schedule_agent_build = lambda *a, **k: None  # else a 50 ms timer picks the order
+if order == "history":
+    server._load_resume_transcript = load_history
+from tui_gateway.entry import main
+main()
+"""
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("chat, order", [
+    ("new", "not started"), ("new", "started"), ("new", "finished"),
+    ("reopened", "not started"), ("reopened", "started"), ("reopened", "finished"), ("reopened", "history")])
+def test_an_accepted_pick_is_what_the_next_message_runs_on_whenever_the_agent_is_built(rig, chat, order):
+    """*order*: how far the chat's first build is when the pick to local is resolved. *history*: Desktop's reopen,
+    whose build starts by itself once the transcript is loaded, here after the pick was answered."""
+    servers, start = rig
+    servers.config("custom:custom")
+    servers.start_local()
+    key = ""
+    if chat == "reopened":
+        app = start()
+        created = app.call("session.create", cols=80)["result"]
+        key = created["stored_session_id"]
+        assert app.turn(created["session_id"], "hello")["text"] == "answered by custom"
+        app.close()
+    app = start("-c", _PICK_ORDER, order)
+    opened = (app.call("session.resume", session_id=key, cols=80, defer_history=order == "history") if key
+              else app.call("session.create", cols=80))
+    sid = opened["result"]["session_id"]
+    picked = app.call("config.set", session_id=sid, key="model", value=f"{SPARK} --provider llamacpp --session")
+    assert picked["result"]["value"] == SPARK and not picked["result"]["confirm_required"], picked
+    for text in ("PRIVATE one", "PRIVATE two"):
+        assert app.turn(sid, text)["text"] == "answered by local"
+    assert "PRIVATE" not in servers.custom_text()

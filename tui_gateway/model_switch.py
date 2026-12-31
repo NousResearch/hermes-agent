@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import threading
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -148,15 +149,6 @@ def _restart_completed_failed_agent_build(sid: str, session: dict, failed_ready:
         if (session.get("agent") is not None or session.get("agent_error") is None
                 or session.get("agent_ready") is not failed_ready or not failed_ready.is_set()):
             return False
-        model_override = session.get("model_override")
-        resume_overrides = session.get("resume_runtime_overrides")
-        if isinstance(model_override, dict) and isinstance(resume_overrides, dict):
-            resume_overrides = {**resume_overrides, "model_override": model_override}
-            if provider := model_override.get("provider"):
-                resume_overrides["provider_override"] = provider
-            else:
-                resume_overrides.pop("provider_override", None)
-            session["resume_runtime_overrides"] = resume_overrides
         session["agent_error"] = None
         session["agent_error_surface"] = None
         session["agent_ready"] = threading.Event()
@@ -290,6 +282,23 @@ def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: 
             session.pop("one_turn_model_restore", None)
 
 
+class AgentBuildOvertookPick(Exception):
+    """The chat's first build started while the pick was being resolved: it may run on the route before the pick."""
+
+
+def _pin_before_build(session: dict, agent, override: dict) -> None:
+    """Store a pick for a chat that had no *agent* when it was made, in one step with the check that its first
+    build has not started (``_start_agent_build`` takes the same lock first, and reads the pin after it)."""
+    if agent:
+        return
+    with session.setdefault("agent_build_lock", threading.Lock()):
+        ready = session.get("agent_ready")
+        if session.get("agent") is not None or (
+                session.get("agent_build_started") and ready is not None and not ready.is_set()):
+            raise AgentBuildOvertookPick
+        session["model_override"] = override
+
+
 def _apply_model_switch(
     sid: str, session: dict, raw_input: str, *, confirm_expensive_model: bool = False,
     pin_session_override: bool = True, parsed_flags: Any | None = None,
@@ -337,6 +346,14 @@ def _apply_model_switch(
         confirm = _expensive_model_confirm(result, current_base_url, current_api_key, agent)
         if confirm is not None:
             return confirm
+    # PER-SESSION override so a rebuild of THIS session (/new, resume) re-derives the model.
+    # Deliberately NOT written to process-global env (HERMES_MODEL & co.): the desktop hosts
+    # every same-profile session in one process, so os.environ would leak the switch to all.
+    override = {
+        "model": result.new_model, "provider": result.target_provider,
+        "base_url": result.base_url, "api_key": result.api_key, "api_mode": result.api_mode,
+        "route_origin": route_origin(result.target_provider, result.target_provider, result.base_url)}
+    _pin_before_build(session, agent, override)
     records_composer_override = (
         pin_session_override and isinstance(session, dict) and not one_turn
         and not persist_global and session.get("follow_profile_config"))
@@ -357,14 +374,8 @@ def _apply_model_switch(
             else:
                 session.pop("composer_override_profile", None)
         raise
-    # PER-SESSION override so a rebuild of THIS session (/new, resume) re-derives the model.
-    # Deliberately NOT written to process-global env (HERMES_MODEL & co.): the desktop hosts
-    # every same-profile session in one process, so os.environ would leak the switch to all.
     if pin_session_override and isinstance(session, dict) and not one_turn:
-        session["model_override"] = {
-            "model": result.new_model, "provider": result.target_provider,
-            "base_url": result.base_url, "api_key": result.api_key, "api_mode": result.api_mode,
-            "route_origin": route_origin(result.target_provider, result.target_provider, result.base_url)}
+        session["model_override"] = override
     if persist_global:
         from hermes_cli.model_switch import persist_model_selection
         persist_model_selection(result)

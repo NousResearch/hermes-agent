@@ -60,6 +60,10 @@ _submitted = 0
 _records_lock = threading.Lock()
 # delegation_id -> record dict; kept for the run plus a short completed tail.
 _records: dict[str, dict[str, Any]] = {}
+# delegation_id -> None for every completion this process published, pruned records included: a wait
+# must not hold on a durable row whose result already reached the queue (oldest dropped first).
+_MAX_PUBLISHED_IDS = 2048
+_published_ids: dict[str, None] = {}
 # A closed session's token -> the (field, value) selectors a new dispatch is refused for (``refuse_for_session``),
 # and each selector -> the tokens refusing it, so a dispatch checks its own selectors, not every fence.
 _refused: dict[Any, frozenset] = {}
@@ -1520,13 +1524,19 @@ def _mark_result_published(delegation_id: Optional[str]) -> None:
     with _records_lock:
         if delegation_id in _records:
             _records[delegation_id]["_result_published"] = True
+        if delegation_id:
+            # Kept outside the record: a pruned record must not resurrect a goal's wait on a row the
+            # completion write left behind (bounded, oldest dropped first).
+            _published_ids[delegation_id] = None
+            while len(_published_ids) > _MAX_PUBLISHED_IDS:
+                _published_ids.pop(next(iter(_published_ids)))
 
 
 def published_delegation_ids() -> frozenset[str]:
-    """Ids whose completion THIS process already delivered. A durable row that still reads running
-    (a failed completion write) must not hold its parent's goal wait once the result reached the queue."""
+    """Ids whose completion THIS process already delivered, records pruned or not. A durable row that
+    still reads running (a failed completion write) must not hold its parent's goal wait."""
     with _records_lock:
-        return frozenset(rid for rid, record in _records.items() if record.get("_result_published"))
+        return frozenset(_published_ids)
 
 
 def _push_completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> None:
@@ -1873,6 +1883,7 @@ def _reset_for_tests() -> None:
         thread.join(timeout=2)
     with _records_lock:
         _records.clear()
+        _published_ids.clear()
         _refused.clear()
         _refused_by.clear()
     with _orphan_lock:

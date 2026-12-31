@@ -641,6 +641,7 @@ class Task:
     block_recurrences: int = 0               # unblock-loop counter, see BLOCK_RECURRENCE_LIMIT
     completion_contract: Optional[str] = None
     scheduled_until: Optional[int] = None    # epoch wake deadline of a ``scheduled`` park
+    max_iterations: Optional[int] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Task:
@@ -672,7 +673,7 @@ _TASK_EPOCH_COLUMNS = ("created_at", "started_at", "completed_at", "claim_expire
 _TASK_OPTIONAL_COLUMNS = (
     "branch_name", "project_id", "tenant", "result", "idempotency_key", "worker_pid",
     "max_runtime_seconds", "current_run_id", "workflow_template_id",
-    "current_step_key", "max_retries", "session_id", "completion_contract",
+    "current_step_key", "max_retries", "max_iterations", "session_id", "completion_contract",
 )
 # Text columns where "" is stored/read as "not set".
 _TASK_EMPTY_IS_NULL_COLUMNS = (
@@ -701,6 +702,7 @@ class Run:
     summary: Optional[str]
     metadata: Optional[dict]
     error: Optional[str]
+    max_iterations: Optional[int] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Run:
@@ -714,6 +716,7 @@ class Run:
             **{col: _to_epoch(row[col]) for col in ("claim_expires", "last_heartbeat_at", "ended_at")},
             id=int(row["id"]), started_at=_to_epoch(row["started_at"]) or 0,
             metadata=_json_or(_lossy_text(row["metadata"])),
+            max_iterations=_row_get(row, "max_iterations"),
         )
 
 
@@ -848,6 +851,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- case) falls through to the dispatcher-level ``kanban.failure_limit``
     -- config and then ``DEFAULT_FAILURE_LIMIT``.
     max_retries          INTEGER,
+    -- Per-task native tool-loop cap. NULL leaves the profile/global setting unchanged.
+    max_iterations       INTEGER,
     -- When 1, the dispatched worker runs in a Ralph-style goal loop: an
     -- auxiliary judge re-evaluates the worker's response against the
     -- card title/body after each turn and feeds a continuation prompt
@@ -929,6 +934,8 @@ CREATE TABLE IF NOT EXISTS task_runs (
     -- still be found and reaped; NULL = legacy row, never signalled.
     worker_started_at   INTEGER,
     max_runtime_seconds INTEGER,
+    -- Snapshot of the task's native tool-loop cap for this exact run.
+    max_iterations       INTEGER,
     last_heartbeat_at   INTEGER,
     started_at          INTEGER NOT NULL,
     ended_at            INTEGER,
@@ -1115,6 +1122,20 @@ def _normalize_task_skills(skills: Optional[Iterable[str]]) -> Optional[list[str
     return cleaned
 
 
+def normalize_task_budget(value: Any, name: str) -> Optional[int]:
+    """Return one positive integer task budget, preserving ``None`` as unset.
+
+    This is intentionally stricter than ``int(value)``: JSON booleans and
+    fractional numbers must fail at every write surface rather than silently
+    turning into a different cap.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer when set")
+    return value
+
+
 def create_task(
     conn: sqlite3.Connection, *, title: str, body: Optional[str] = None,
     assignee: Optional[str] = None, created_by: Optional[str] = None,
@@ -1122,7 +1143,8 @@ def create_task(
     branch_name: Optional[str] = None, tenant: Optional[str] = None, priority: int = 0,
     parents: Iterable[str] = (), triage: bool = False, idempotency_key: Optional[str] = None,
     max_runtime_seconds: Optional[int] = None, skills: Optional[Iterable[str]] = None,
-    max_retries: Optional[int] = None, model_override: Optional[str] = None,
+    max_retries: Optional[int] = None, max_iterations: Optional[int] = None,
+    model_override: Optional[str] = None,
     provider_override: Optional[str] = None, reasoning_effort: Optional[str] = None,
     goal_mode: bool = False, goal_max_turns: Optional[int] = None, initial_status: str = "running",
     session_id: Optional[str] = None, board: Optional[str] = None, project_id: Optional[str] = None,
@@ -1155,6 +1177,8 @@ def create_task(
     assignee = _canonical_assignee(assignee)
     if not title or not title.strip():
         raise ValueError("title is required")
+    max_retries = normalize_task_budget(max_retries, "max_retries")
+    max_iterations = normalize_task_budget(max_iterations, "max_iterations")
     if initial_status not in VALID_INITIAL_STATUSES:
         raise ValueError(f"initial_status must be one of {sorted(VALID_INITIAL_STATUSES)}")
     # A project-scoped board anchors every new task to its project's repo
@@ -1225,10 +1249,10 @@ def create_task(
                         created_by, created_at, workspace_kind, workspace_path,
                         branch_name, project_id, tenant, idempotency_key,
                         max_runtime_seconds,
-                        skills, max_retries, model_override, provider_override,
+                        skills, max_retries, max_iterations, model_override, provider_override,
                         reasoning_effort,
                         goal_mode, goal_max_turns, session_id, completion_contract
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id, title.strip(), body, assignee, task_status, priority,
@@ -1236,7 +1260,7 @@ def create_task(
                         branch_name, project_id, tenant, idempotency_key,
                         _opt_int(max_runtime_seconds),
                         json.dumps(skills_list) if skills_list is not None else None,
-                        _opt_int(max_retries), model_override, provider_override, reasoning_effort,
+                        max_retries, max_iterations, model_override, provider_override, reasoning_effort,
                         1 if goal_mode else 0, _opt_int(goal_max_turns), session_id, completion_contract,
                     ),
                 )
@@ -1477,6 +1501,29 @@ def set_reasoning_effort(conn: sqlite3.Connection, task_id: str, effort: Optiona
     )
 
 
+# An explicit None clears a limit or names an unassigned profile.
+_UNSET: Any = object()
+
+
+def set_task_limits(
+    conn: sqlite3.Connection, task_id: str, *,
+    max_retries: Optional[int] = _UNSET, max_iterations: Optional[int] = _UNSET,
+) -> bool:
+    """Update only supplied limits in one write, preserving concurrent edits to the other."""
+    limits = {
+        name: normalize_task_budget(value, name)
+        for name, value in (("max_retries", max_retries), ("max_iterations", max_iterations))
+        if value is not _UNSET
+    }
+    if not limits:
+        raise ValueError("provide max_retries and/or max_iterations")
+    assignments = ", ".join(f"{name} = ?" for name in limits)
+    return _set_task_override(
+        conn, task_id, f"UPDATE tasks SET {assignments} WHERE id = ?", tuple(limits.values()),
+        "limits_set", limits, tuple(limits), archived_msg="cannot set task limits",
+    )
+
+
 # --- Links ---
 
 def link_tasks(
@@ -1645,7 +1692,7 @@ def _task_rows(conn: sqlite3.Connection, table: str, task_id: str, order: str) -
 
 
 def list_comments(conn: sqlite3.Connection, task_id: str) -> list[Comment]:
-    return [Comment.from_row(r) for r in _task_rows(conn, "task_comments", task_id, "created_at ASC")]
+    return [Comment.from_row(r) for r in _task_rows(conn, "task_comments", task_id, "created_at ASC, id ASC")]
 
 
 def list_comments_after(
@@ -1863,11 +1910,6 @@ def _task_status(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
 def _current_run_id(conn: sqlite3.Connection, task_id: str) -> Optional[int]:
     row = conn.execute("SELECT current_run_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
     return int(row["current_run_id"]) if row and row["current_run_id"] else None
-
-
-# Distinguishes "caller named the acting profile" (which may legitimately be
-# None for an unassigned card) from "read the card's current assignee".
-_UNSET: Any = object()
 
 
 def _end_or_synthesize_run(
@@ -2100,19 +2142,18 @@ def _claim_and_open_run(
     if cur.rowcount != 1:
         return None
     trow = conn.execute(
-        "SELECT assignee, max_runtime_seconds, current_step_key, model_override, provider_override "
+        "SELECT assignee, max_runtime_seconds, max_iterations, current_step_key, model_override, provider_override "
         "FROM tasks WHERE id = ?", (task_id,),
     ).fetchone()
     run_cur = conn.execute(
         "INSERT INTO task_runs (task_id, profile, step_key, status, claim_lock, claim_expires, "
-        "max_runtime_seconds, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)",
-        (task_id, trow["assignee"] if trow else None, trow["current_step_key"] if trow else None,
-         lock, expires, trow["max_runtime_seconds"] if trow else None, now),
+        "max_runtime_seconds, max_iterations, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)",
+        (task_id, trow["assignee"], trow["current_step_key"],
+         lock, expires, trow["max_runtime_seconds"], trow["max_iterations"], now),
     )
     run_id = run_cur.lastrowid
     conn.execute("UPDATE tasks SET current_run_id = ? WHERE id = ?", (run_id, task_id))
-    route = ({"assignee": trow["assignee"], "model_override": trow["model_override"],
-              "provider_override": trow["provider_override"]} if trow else {})
+    route = {key: trow[key] for key in ("assignee", "model_override", "provider_override")}
     _append_event(
         conn, task_id, "claimed",
         {"lock": lock, "expires": expires, "run_id": run_id, **route, **(event_extra or {})}, run_id=run_id,
@@ -3944,96 +3985,6 @@ def known_assignees(conn: sqlite3.Connection) -> list[dict]:
     ]
 
 
-# --- Runs (attempt history on a task) ---
-
-def list_runs(
-    conn: sqlite3.Connection, task_id: str, *, include_active: bool = True,
-    state_type: Optional[str] = None, state_name: Optional[str] = None,
-) -> list[Run]:
-    """Runs in start order; ``include_active=False`` = closed only; ``state_type``
-    (``status``/``outcome``) + ``state_name`` filter together."""
-    if (state_type is None) ^ (state_name is None):
-        raise ValueError("state_type and state_name must both be set or both omitted")
-    if state_type is not None and state_type not in ("status", "outcome"):
-        raise ValueError("state_type must be 'status' or 'outcome'")
-    q = "SELECT * FROM task_runs WHERE task_id = ?"
-    params: list[Any] = [task_id]
-    if not include_active:
-        q += " AND ended_at IS NOT NULL"
-    if state_type is not None:
-        q += f" AND {state_type} = ?"
-        params.append(state_name)
-    q += " ORDER BY started_at ASC, id ASC"
-    rows = conn.execute(q, params).fetchall()
-    return [Run.from_row(r) for r in rows]
-
-
-def get_run(conn: sqlite3.Connection, run_id: int) -> Optional[Run]:
-    row = conn.execute("SELECT * FROM task_runs WHERE id = ?", (int(run_id),)).fetchone()
-    return Run.from_row(row) if row else None
-
-
-def latest_run(conn: sqlite3.Connection, task_id: str) -> Optional[Run]:
-    """Return the most recent run regardless of outcome (active or closed)."""
-    row = conn.execute(
-        "SELECT * FROM task_runs WHERE task_id = ? "
-        "ORDER BY started_at DESC, id DESC LIMIT 1", (task_id,),
-    ).fetchone()
-    return Run.from_row(row) if row else None
-
-
-def latest_summary(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
-    """Newest non-empty run summary, or None. Workers hand off via ``summary`` and
-    leave ``tasks.result`` NULL, so views need this or a done task looks empty."""
-    row = conn.execute(
-        "SELECT summary FROM task_runs "
-        "WHERE task_id = ? AND summary IS NOT NULL AND summary != '' "
-        "ORDER BY COALESCE(ended_at, started_at) DESC, id DESC LIMIT 1", (task_id,),
-    ).fetchone()
-    return row["summary"] if row else None
-
-
-def latest_summaries(conn: sqlite3.Connection, task_ids: Iterable[str]) -> dict[str, str]:
-    """``{task_id: newest non-empty run summary}`` in one query (window function,
-    SQLite >= 3.25); tasks without a summary are omitted."""
-    ids = list(task_ids)
-    if not ids:
-        return {}
-    placeholders = ",".join("?" for _ in ids)
-    rows = conn.execute(
-        f"""
-        SELECT task_id, summary FROM (
-            SELECT task_id, summary,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY task_id
-                       ORDER BY COALESCE(ended_at, started_at) DESC, id DESC
-                   ) AS rn
-              FROM task_runs
-             WHERE task_id IN ({placeholders})
-               AND summary IS NOT NULL AND summary != ''
-        ) WHERE rn = 1
-        """,
-        ids,
-    ).fetchall()
-    return {r["task_id"]: r["summary"] for r in rows}
-
-
-def current_run_started_ats(conn: sqlite3.Connection, task_ids: Iterable[str]) -> dict[str, int]:
-    """``{task_id: started_at of the run ``tasks.current_run_id`` points at}``
-    in one query; tasks with no active run (NULL or dangling pointer) are omitted."""
-    ids = list(task_ids)
-    if not ids:
-        return {}
-    placeholders = ",".join("?" for _ in ids)
-    rows = conn.execute(
-        "SELECT t.id AS task_id, r.started_at AS started_at FROM tasks t "
-        "JOIN task_runs r ON r.id = t.current_run_id "
-        f"WHERE t.id IN ({placeholders})",
-        ids,
-    ).fetchall()
-    return {r["task_id"]: r["started_at"] for r in rows}
-
-
 # --- Split modules (imported at the tail: they import this module as ``_kb``) ---
 from hermes_cli.kanban_db_boards import (
     _default_board_display_name,
@@ -4070,4 +4021,13 @@ from hermes_cli.kanban_db_dispatch import (
     _worker_alive,
     _worker_survived_termination,
     _worker_terminal_timeout_env,
+)
+from hermes_cli.kanban_db_history import (
+    current_run_started_ats,
+    get_run,
+    latest_run,
+    latest_summaries,
+    latest_summary,
+    list_runs,
+    list_task_history_page,
 )

@@ -932,11 +932,14 @@ def _salvage_or_refuse_grown_transcript(
         _rough_in = estimate_messages_tokens_rough(original_messages)
         _rough_out = estimate_messages_tokens_rough(compressed)
         if _rough_out > _rough_in:
-            if not agent._session_db and _rough_out < agent.context_compressor.threshold_tokens:
+            builtin = _builtin_compressor(agent.context_compressor)
+            # Other pre-LLM skips still produce a deterministic fallback summary.
+            prune_only = builtin is not None and builtin._last_feasibility_skip and not builtin._last_summary_fallback_used
+            if not prune_only and not agent._session_db and _rough_out < agent.context_compressor.threshold_tokens:
                 return compressed, tail_tagged_ids  # nothing is stored, and no chat this small is lost to growth
             # Todo refresh and user-turn anchoring can tip a break-even result after the compressor checks it.
             from agent.compaction.context_compressor import salvage_grown_transcript
-            _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in)
+            _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in, prune_only=prune_only)
             if _salvaged is not None:
                 _salv_est = estimate_messages_tokens_rough(_salvaged)
                 if _salv_est < _rough_in:

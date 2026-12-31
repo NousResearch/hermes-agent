@@ -20,7 +20,7 @@ from agent.compaction.stubs import (
     _PRUNED_TOOL_PLACEHOLDER, _PRUNE_MIN_CHARS, _extract_pruned_skill_names, _is_demotable_text,
     _is_protected_skill_row, _is_summary_stub, _skill_pruned_marker, _skill_view_failed, _str_arg, _sum_clarify,
     _summarize_tool_result, _summarize_tool_result_unguarded, _json_dict, _result_failure_suffix, ProactivePruneMixin,
-    shortened_result, unfinished_outcome, fallback_tool_action, tool_calls_by_result_index, tool_output_text,
+    prune_short_transcript, shortened_result, unfinished_outcome, fallback_tool_action, tool_calls_by_result_index, tool_output_text,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.auxiliary_client import (
@@ -1859,11 +1859,7 @@ class ContextCompressor(
         # Only need head + 3 tail messages minimum (token budget decides the real tail size)
         _min_for_compress = self._protect_head_size(messages) + 3 + 1
         if n_messages <= _min_for_compress:
-            self._structural_no_op_result(
-                telemetry, "insufficient_messages", f"only {n_messages} messages (need > {_min_for_compress})",
-                n_messages,
-            )
-            return messages
+            return prune_short_transcript(self, messages, telemetry, _min_for_compress)
         display_tokens = current_tokens if current_tokens else self.last_prompt_tokens or estimate_messages_tokens_rough(messages)
         spare_pending_images = bool(self._spared_pending_tool_round(messages))
         # Unpruned copy for no-op/abort returns (history stays lossless) and finalize; head/tail are

@@ -71,3 +71,14 @@ def test_preflight_lock_skip_does_not_set_blocked_flag():
     # Exactly one pass: the defer stops the loop without arming the blocker.
     assert calls == [1]
     assert ctx.preflight_compression_blocked is False
+    assert ctx.preflight_blocked_at_tokens == 0
+
+
+def test_unproductive_turn_start_pass_records_the_size_it_judged():
+    agent = _make_agent()
+    agent._compress_context = lambda messages, system, **kwargs: (messages, "SYSTEM")
+
+    ctx = _build(agent, conversation_history=list(_HISTORY))
+
+    assert ctx.preflight_compression_blocked
+    assert ctx.preflight_blocked_at_tokens > 0

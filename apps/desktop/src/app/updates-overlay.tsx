@@ -198,7 +198,7 @@ function OverlayBody({
       behind={behind}
       checking={checking}
       commits={status?.commits ?? []}
-      onForceInstall={isBackend ? onForceInstall : undefined}
+      onForceInstall={onForceInstall}
       onInstall={onInstall}
       onLater={onClose}
       onRetryCheck={onCheck}
@@ -296,7 +296,7 @@ export function UpdatesOverlay() {
   }
 
   const handleForceInstall = () => {
-    void forceBackendUpdate()
+    void (isBackend ? forceBackendUpdate() : applyUpdates({ confirmActiveWork: true, stopActiveWork: true }))
   }
 
   const handleCancelWait = () => {

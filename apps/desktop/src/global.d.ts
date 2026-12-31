@@ -1277,12 +1277,15 @@ export interface DesktopUpdateApplyOptions {
   dirtyStrategy?: DesktopUpdateDirtyStrategy
   /** The user has seen the running work an `active-work` refusal named, and installs anyway. */
   confirmActiveWork?: boolean
+  /** macOS and Linux: stop that work now instead of waiting for it. */
+  stopActiveWork?: boolean
 }
 
 export interface DesktopUpdateApplyResult {
   ok: boolean
-  /** With error `active-work`: what this machine is running, which Windows would keep Hermes closed for. */
+  /** With error `active-work`: what this machine is running, which would keep Hermes closed until it ends. */
   activeWork?: UpdateActiveWorkUnit[]
+  mechanism?: UpdaterMechanismClient
   /** False when the apply-time check found nothing to install. */
   updateAvailable?: boolean
   branch?: string
@@ -1702,8 +1705,9 @@ export interface DesktopConnectionUpdateResult {
   reason?: string
   detail?: string
   error?: string
-  /** With reason `active-work`: what this device is running. */
+  /** With reason `active-work`: what this device is running, and which update stopped for it. */
   activeWork?: UpdateActiveWorkUnit[]
+  mechanism?: UpdaterMechanismClient
 }
 
 /** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS

@@ -13,6 +13,9 @@ import * as updaterProcess from '../updater-process'
 import { type CheckoutStrategyDeps, createCheckoutStrategy } from './checkout'
 import type { SourceUpdate } from './checkout-source'
 import { fakeHelperScript } from './marker-helper.test-helpers'
+import { runningWorkRefusal } from './running-work'
+
+import type { UpdaterApplyOptions } from './index'
 
 const IS_WINDOWS: boolean = process.platform === 'win32'
 
@@ -112,6 +115,72 @@ it.each([true, false])(
     }
   }
 )
+
+// `hermes update` waits for running work unless it gets --force (#144796): what the user chose in the dialog decides.
+describe.skipIf(IS_WINDOWS)('an update while this device is working', () => {
+  const chat = { kind: 'chat', title: 'Long report' }
+
+  /** The dialog's press, as main.ts runs it; answers the hand-off script's arguments, if it started. */
+  async function press(opts: UpdaterApplyOptions, work: readonly unknown[], stagedUpdater: string | null = null) {
+    const { root, deps } = handoffFixture(false)
+    const spawned: string[][] = []
+    vi.spyOn(updaterProcess, 'spawnUpdaterProcess').mockImplementation((_command, args, options) => {
+      spawned.push(args)
+      scriptTakesMarker(deps.hermesHome, options)
+
+      return { unref: (): void => {} }
+    })
+
+    try {
+      const strategy = createCheckoutStrategy({
+        ...deps,
+        activeWork: async () => work,
+        resolveUpdaterBinary: () => stagedUpdater
+      })
+
+      const refusal = await runningWorkRefusal(strategy, opts.confirmActiveWork === true)
+      const result = refusal ?? (await strategy.apply(opts))
+
+      return { result, spawned, deps, marker: fs.existsSync(markerPath(deps.hermesHome)) }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  it('asks first and touches nothing', async () => {
+    const { result, spawned, deps, marker } = await press({}, [chat])
+
+    expect(result).toEqual({ ok: false, mechanism: 'posix-handoff', error: 'active-work', activeWork: [chat] })
+    expect(spawned).toEqual([])
+    expect(marker).toBe(false)
+    expect(deps.emitUpdateProgress).not.toHaveBeenCalled()
+    expect(deps.quit).not.toHaveBeenCalled()
+  })
+
+  it('does not ask on an idle device, and does not force', async () => {
+    const { result, spawned } = await press({}, [])
+
+    expect(result).toMatchObject({ ok: true, handedOff: true })
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]).not.toContain('--force')
+  })
+
+  it('"Update when idle" leaves the wait to the updater', async () => {
+    const { result, spawned } = await press({ confirmActiveWork: true }, [chat])
+
+    expect(result).toMatchObject({ ok: true, handedOff: true })
+    expect(spawned[0]).not.toContain('--force')
+  })
+
+  it.each([null, '/staged/hermes-setup'])('"update now" passes --force to the script (staged updater: %s)', async staged => {
+    const { result, spawned } = await press({ confirmActiveWork: true, stopActiveWork: true }, [chat], staged)
+
+    expect(result).toMatchObject({ ok: true, handedOff: true })
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]).toContain('--force')
+    expect(spawned[0]).toContain('--install-root')
+  })
+})
 
 it('cancels the live Windows wrapper tree when a legacy script misses the claim deadline', async () => {
   const { root, deps } = handoffFixture(false)

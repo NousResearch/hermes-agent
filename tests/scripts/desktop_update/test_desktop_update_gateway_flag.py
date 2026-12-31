@@ -115,6 +115,19 @@ def test_no_gateway_flag_omits_gateway_from_update(tmp_path):
 
 
 @requires_posix_handoff
+@pytest.mark.parametrize("update_output", ["", "Desktop build failed"])
+@pytest.mark.parametrize("handoff_args, forced", [([], False), (["--force"], True)])
+def test_only_the_users_choice_to_stop_running_work_forces_the_update(tmp_path, handoff_args, forced, update_output):
+    """`hermes update` waits for running work unless it gets --force, so the flag must arrive exactly when the
+    user chose "Stop active work & update now", and only on the update, never on the legacy rebuild."""
+    calls = [c.split() for c in _run_handoff(tmp_path, handoff_args, update_output)]
+
+    updates = [argv for argv in calls if argv[0] == "update"]
+    assert updates and all(("--force" in argv) is forced for argv in updates)
+    assert not any("--force" in argv for argv in calls if argv[0] != "update")
+
+
+@requires_posix_handoff
 def test_owed_desktop_build_is_a_manual_outcome_even_when_the_followup_is_truncated(tmp_path):
     """Contract C3: the update committed (exit 0) but this app was not rebuilt.
 

@@ -744,7 +744,7 @@ import {
   reportFailedMacUpdate
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
-import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
+import { localGatewayWork, localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { dialedRoute, dialedSource, registerUserDeviceIpc } from './user-device/ipc'
@@ -3410,7 +3410,7 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
     resolveUpdateRoot,
     resolveUpdaterBinary,
     remoteGatewayActive: globalRemoteActive,
-
+    activeWork: () => localGatewayWork(handleHermesApiRequest, rememberLog),
     emitUpdateProgress,
     rememberLog,
     startHermes,
@@ -4134,7 +4134,7 @@ const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =
 //
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
-async function applyUpdates(opts?: { confirmActiveWork?: boolean }): Promise<UpdaterApplyResultWire> {
+async function applyUpdates(opts?: Parameters<UpdaterStrategy['apply']>[0]): Promise<UpdaterApplyResultWire> {
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     const declined = await declinedRestartForUnsavedEdits()
 

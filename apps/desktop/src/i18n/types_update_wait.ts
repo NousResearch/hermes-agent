@@ -4,6 +4,10 @@ export interface UpdateWaitCopy {
   preflightBody: string
   /** Windows app update: Hermes closes, waits up to 10 minutes for the work, then stops it. */
   windowsAppBody: string
+  /** macOS and Linux app update: Hermes closes, and `hermes update` waits for the work (`agent.restart_after_turn_timeout`). */
+  thisDeviceBody: string
+  /** The same with `--force`: what happens to each kind of work. */
+  thisDeviceForceBody: string
   preflightErrorHeading: string
   retryCheck: string
   updateWhenIdle: string

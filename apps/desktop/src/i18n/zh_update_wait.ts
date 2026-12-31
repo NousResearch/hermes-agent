@@ -3,6 +3,10 @@ export const zhUpdateWait = {
   preflightBody: '进行中的工作不会被自动中断。现在开始更新将等待这些任务完成后再重启。',
   windowsAppBody:
     'Hermes 会关闭并等待这些任务完成，最长 10 分钟，然后更新并重新打开。届时仍在运行的任务将被停止。',
+  thisDeviceBody:
+    'Hermes 会关闭，先等这些任务完成（默认最长约 30 分钟），然后更新并重新打开。更新不会停止其中任何任务。',
+  thisDeviceForceBody:
+    '此应用中的聊天回复和定时运行会被中断，且不会重新执行。后台命令会被结束。只有开启 delegation.auto_resume 时，后台子代理才会在重启后继续。',
   preflightErrorHeading: '无法检查活跃任务',
   retryCheck: '重新检查',
   updateWhenIdle: '空闲时更新',

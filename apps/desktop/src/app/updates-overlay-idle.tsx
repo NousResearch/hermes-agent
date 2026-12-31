@@ -30,8 +30,14 @@ import {
 import { shortVersion } from '@/lib/version-label'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
-import { $updateRunningWork, retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
+import {
+  $updateCanStopWork,
+  $updateRunningWork,
+  retryBackendUpdatePreflight,
+  setUpdateOverlayOpen
+} from '@/store/updates'
 import { sourceUpdateChannel } from '@/store/updates-channel'
+import type { UpdateActiveWorkUnit } from '@/types/hermes'
 
 import { ActiveWorkNotice, BackendUpdatePreflightNotice } from './backend-update-wait-panel'
 import { PortalUpdatePitch } from './updates-portal-views'
@@ -150,10 +156,19 @@ function UpdateChangeList({
 
 const THIS_MACHINE = { connectionId: 'local', profile: null }
 
-/** Work on this machine that keeps Hermes closed while Windows waits to install. */
-function RunningWorkNotice({ rows }: { rows?: readonly string[] }) {
+/** Work on this machine that keeps Hermes closed until the update can go on. Windows stops what is left
+ *  by itself; on macOS and Linux the user may stop it now. */
+function RunningWorkNotice({
+  items,
+  onStopWork,
+  rows
+}: {
+  items: readonly UpdateActiveWorkUnit[]
+  onStopWork?: () => void
+  rows?: readonly string[]
+}) {
   const { t } = useI18n()
-  const items = useStore($updateRunningWork)
+  const w = t.updates.wait
   const notice = useRef<HTMLDivElement>(null)
   const shown = items.length > 0
 
@@ -167,7 +182,19 @@ function RunningWorkNotice({ rows }: { rows?: readonly string[] }) {
 
   return shown ? (
     <div ref={notice}>
-      <ActiveWorkNotice body={t.updates.wait.windowsAppBody} items={items} owner={THIS_MACHINE} ownerMode="local" />
+      {onStopWork ? (
+        <BackendUpdatePreflightNotice
+          body={w.thisDeviceBody}
+          forceBody={w.thisDeviceForceBody}
+          forcing={false}
+          items={items}
+          onForceUpdate={onStopWork}
+          owner={THIS_MACHINE}
+          ownerMode="local"
+        />
+      ) : (
+        <ActiveWorkNotice body={w.windowsAppBody} items={items} owner={THIS_MACHINE} ownerMode="local" />
+      )}
     </div>
   ) : null
 }
@@ -175,6 +202,8 @@ function RunningWorkNotice({ rows }: { rows?: readonly string[] }) {
 function buildPreflightPitch(
   target: UpdateTarget,
   backendWait: BackendUpdateWaitState,
+  runningWork: readonly UpdateActiveWorkUnit[],
+  canStopWork: boolean,
   onForceInstall: (() => void) | undefined,
   updateWhenIdleLabel: string,
   rows: readonly string[] | undefined
@@ -183,7 +212,13 @@ function buildPreflightPitch(
   const installDisabled = target === 'backend' && (backendWait.preflightLoading || hasError)
 
   if (target !== 'backend') {
-    return { installDisabled, notice: <RunningWorkNotice rows={rows} /> }
+    const onStopWork = canStopWork ? onForceInstall : undefined
+
+    return {
+      installDisabled,
+      installLabelOverride: runningWork.length > 0 && onStopWork ? updateWhenIdleLabel : undefined,
+      notice: <RunningWorkNotice items={runningWork} onStopWork={onStopWork} rows={rows} />
+    }
   }
 
   if ((!hasError && backendWait.preflightWork.length === 0) || !onForceInstall) {
@@ -372,6 +407,8 @@ export function UpdatesOverlayIdleView({
   const portal = usePortalShell()
   const machine = useWindowMachineLabel()
   const machineCopy = useMachineVersionCopy()
+  const runningWork = useStore($updateRunningWork)
+  const canStopWork = useStore($updateCanStopWork)
 
   if (!status && checking) {
     return (
@@ -517,7 +554,15 @@ export function UpdatesOverlayIdleView({
   )
   const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
-  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle, notes.items)
+  const preflight = buildPreflightPitch(
+    target,
+    backendWait,
+    runningWork,
+    canStopWork,
+    onForceInstall,
+    u.wait.updateWhenIdle,
+    notes.items
+  )
 
   if (portal) {
     return (

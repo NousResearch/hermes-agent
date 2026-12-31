@@ -6,6 +6,10 @@ export const deUpdateWait: UpdateWaitCopy = {
     'Laufende Arbeit wird nie unterbrochen. Ein Update wartet vor dem Neustart, bis diese abgeschlossen sind.',
   windowsAppBody:
     'Hermes wird geschlossen, während diese Arbeit zu Ende läuft (höchstens 10 Minuten), dann aktualisiert und wieder geöffnet. Was danach noch läuft, wird beendet.',
+  thisDeviceBody:
+    'Hermes wird geschlossen und lässt das zuerst zu Ende laufen, standardmäßig bis zu etwa 30 Minuten, dann aktualisiert es sich und öffnet sich wieder. Das Update beendet nichts davon.',
+  thisDeviceForceBody:
+    'Chat-Antworten in dieser App und geplante Läufe werden abgebrochen und nicht wiederholt. Hintergrundbefehle werden beendet. Subagenten im Hintergrund machen nach dem Neustart nur weiter, wenn delegation.auto_resume eingeschaltet ist.',
   preflightErrorHeading: 'Aktive Aufgaben konnten nicht geprüft werden',
   retryCheck: 'Erneut prüfen',
   updateWhenIdle: 'Aktualisieren, wenn im Leerlauf',

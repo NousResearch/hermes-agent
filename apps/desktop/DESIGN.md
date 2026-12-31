@@ -1591,7 +1591,8 @@ language in the redesign only while it pitches or installs an update (E2 18677:2
 notes (or changelog) as numbered rows, Update now and Maybe later, the release notes link; while
 installing, each updater stage reached as a row, done or under way, over the real progress. A Windows
 app update stops once to list the running work that will keep Hermes closed (`$updateRunningWork`) in the
-same notice a backend update uses, in both looks. In a window too short for the pitch the body scrolls
+same notice a backend update uses, in both looks. On macOS and Linux that notice also offers to stop the
+work and update now, behind the same confirm step, and the main button reads Update when idle. In a window too short for the pitch the body scrolls
 under the pinned actions, and that notice is scrolled into view, since the next press confirms. Every other view of the dialog is classic's.
 
 The **first-time splash** ("Welcome to Hermes", Figma "Prod - Desktop" › Onboarding 18695:17147) is

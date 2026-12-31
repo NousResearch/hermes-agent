@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { localUpdateAllRow, runningWorkRefusal } from './running-work'
+import { localGatewayWork, localUpdateAllRow, runningWorkRefusal } from './running-work'
 
 const chat = { kind: 'chat', title: 'Long report' }
 
@@ -36,5 +36,35 @@ describe('an install while this machine is working', () => {
     })
     expect(localUpdateAllRow(base, { ok: false, message: 'no space' })).toEqual({ ...base, ok: false, detail: 'no space' })
     expect(localUpdateAllRow(base, { ok: true })).toEqual({ ...base, ok: true, detail: 'update started' })
+  })
+})
+
+describe("what this device's gateway is doing", () => {
+  it('asks passively, over the connection Hermes already has', async () => {
+    const request = vi.fn(async () => ({ active_work: [chat], count: 1 }))
+
+    await expect(localGatewayWork(request, vi.fn())).resolves.toEqual([chat])
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'local', passive: true, path: '/api/hermes/update/active-work' })
+    )
+  })
+
+  it.each([
+    ['no gateway runs', async () => Promise.reject(new Error('passive'))],
+    ['an older gateway answers something else', async () => ({ detail: 'Not Found' })]
+  ])('does not hold the update when %s', async (_case, request) => {
+    await expect(localGatewayWork(request, vi.fn())).resolves.toEqual([])
+  })
+
+  it('does not hold the update for a gateway that never answers', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const work = localGatewayWork(() => new Promise(() => {}), vi.fn())
+      await vi.advanceTimersByTimeAsync(5_000)
+      await expect(work).resolves.toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

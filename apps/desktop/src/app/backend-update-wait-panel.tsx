@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import type { ResolvedOwner } from '@/api/client'
 import { openSession } from '@/app/open-session'
@@ -181,12 +181,14 @@ function ActiveWorkList({
 }
 
 function ForceConfirmBlock({
+  body,
   count,
   embedded = false,
   forcing,
   onCancel,
   onConfirm
 }: {
+  body?: string
   count: number
   embedded?: boolean
   forcing: boolean
@@ -198,11 +200,15 @@ function ForceConfirmBlock({
   const boxClass = embedded
     ? 'grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 border-t border-destructive/30 pt-2.5 text-left'
     : 'grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-left'
+  const box = useRef<HTMLDivElement>(null)
+
+  // It opens at the end of the notice, where a short window's pinned buttons would cover its own.
+  useEffect(() => box.current?.scrollIntoView({ block: 'nearest' }), [])
 
   return (
-    <div className={boxClass} data-testid="backend-update-force-confirm">
+    <div className={boxClass} data-testid="backend-update-force-confirm" ref={box}>
       <p className="text-xs font-semibold text-foreground">{w.forceConfirmTitle}</p>
-      <p className="text-xs leading-relaxed text-muted-foreground">{w.forceConfirmBody(Math.max(1, count))}</p>
+      <p className="text-xs leading-relaxed text-muted-foreground">{body ?? w.forceConfirmBody(Math.max(1, count))}</p>
       <div className="flex flex-wrap justify-end gap-2">
         <Button disabled={forcing} onClick={onCancel} size="sm" type="button" variant="secondary">
           {w.keepWaiting}
@@ -252,7 +258,9 @@ export function ActiveWorkNotice({
 }
 
 export function BackendUpdatePreflightNotice({
+  body,
   error,
+  forceBody,
   forcing,
   items,
   loading = false,
@@ -261,7 +269,11 @@ export function BackendUpdatePreflightNotice({
   owner,
   ownerMode
 }: {
+  /** What waiting does, when it is not a remote backend's update. */
+  body?: string
   error?: string | null
+  /** What stopping the work does, likewise. */
+  forceBody?: string
   forcing: boolean
   items: readonly UpdateActiveWorkUnit[]
   loading?: boolean
@@ -304,9 +316,10 @@ export function BackendUpdatePreflightNotice({
   }
 
   return (
-    <ActiveWorkNotice body={w.preflightBody} items={items} owner={owner} ownerMode={ownerMode}>
+    <ActiveWorkNotice body={body ?? w.preflightBody} items={items} owner={owner} ownerMode={ownerMode}>
       {confirmForce ? (
         <ForceConfirmBlock
+          body={forceBody}
           count={items.length}
           embedded
           forcing={forcing || loading}

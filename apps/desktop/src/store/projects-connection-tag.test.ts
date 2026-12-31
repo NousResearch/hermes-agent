@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import { hermesApi } from '@/hermes'
 import { $gateway, activeGateway, activeGatewayConnectionId, isActivePrimary } from '@/store/gateway'
+import { $sidebarShowAllSessions } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
+import { $projectScope } from '@/store/project-scope'
 import { $sessions } from '@/store/session'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { deferred } from '@/test/deferred'
@@ -80,6 +82,7 @@ function connect(request = vi.fn()) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  $sidebarShowAllSessions.set(false)
   $activeGatewayProfile.set('default')
   // A real all-profiles window: the hidden single-profile preference never
   // counts as the effective scope (see projects.test.ts).
@@ -160,6 +163,145 @@ describe('project overview refreshes', () => {
     expect($projectTree.get()[0]?.label).toBe('whole connection')
     expect($projectsRpcAvailable.get()).toBe(true)
     expect($projectTreeLoading.get()).toBe(false)
+  })
+
+  it.each([true, false])('stamps a local All profiles result for the current socket (primary %s)', async primary => {
+    selectConnection('local', !primary)
+    connect()
+    setShowAllProfiles(true)
+    const slow = pendingTree()
+    const api = vi.mocked(hermesApi).mockImplementationOnce(slow.read as never)
+    const first = refreshProjectTree()
+    await slow.started
+    $activeGatewayProfile.set(primary ? 'default' : 'coder')
+    selectConnection('local', primary)
+    connect()
+    slow.resolve(tree('whole connection'))
+    await first
+    expect(api).toHaveBeenCalledTimes(1)
+    expect($projectTree.get()[0]?.label).toBe('whole connection')
+    for (const row of rows($projectTree.get()[0])) {
+      expect(row.connection_id).toBe(primary ? undefined : 'local')
+    }
+  })
+
+  it.each(['paged', 'legacy', 'all profiles'])('refreshes a changed preview only when needed for %s', async view => {
+    const slow = pendingTree()
+    const request = connect().mockImplementationOnce(slow.read).mockResolvedValue(tree('expanded'))
+    Object.assign(activeGateway()!, { projectSessionsPaging: view === 'paged' })
+    setShowAllProfiles(view === 'all profiles')
+    vi.mocked(hermesApi).mockImplementation(request as never)
+    const first = refreshProjectTree()
+    await slow.started
+    $sidebarShowAllSessions.set(true)
+    slow.resolve(tree('original'))
+    await first
+    expect(request).toHaveBeenCalledTimes(view === 'paged' ? 1 : 2)
+    expect($projectTree.get()[0]?.label).toBe(view === 'paged' ? 'original' : 'expanded')
+  })
+
+  it('Open Folder joins the replacement preview without creating a duplicate or invalidating the read', async () => {
+    const slow = pendingTree()
+    const next = pendingTree()
+    const request = connect()
+      .mockImplementationOnce(slow.read)
+      .mockImplementationOnce(next.read)
+      .mockResolvedValue(tree('extra'))
+    const opening = openFolderAsProject('/project')
+    await slow.started
+    $sidebarShowAllSessions.set(true)
+    const refresh = refreshProjectTree()
+    slow.resolve(tree('old'))
+    await next.started
+    next.resolve(tree('current'))
+    await Promise.all([opening, refresh])
+    expect(request.mock.calls.filter(([method]) => method === 'projects.tree')).toHaveLength(2)
+    expect(request.mock.calls.some(([method]) => method === 'projects.create')).toBe(false)
+    expect($projectTree.get()[0]?.label).toBe('current')
+    expect($projectScope.get()).toBe('project')
+  })
+
+  it('Open Folder waits for a replacement socket on the same agent without scheduling another read', async () => {
+    $projectScope.set('before')
+    const slow = pendingTree()
+    const next = pendingTree()
+    connect().mockImplementationOnce(slow.read)
+    const opening = openFolderAsProject('/project')
+    await slow.started
+    const request = connect().mockImplementationOnce(next.read)
+    const refresh = refreshProjectTree()
+    await next.started
+    slow.resolve(tree('old socket'))
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    next.resolve(tree('new socket'))
+    await Promise.all([opening, refresh])
+    expect(request).toHaveBeenCalledTimes(1)
+    expect($projectScope.get()).toBe('project')
+    expect($projectTree.get()[0]?.label).toBe('new socket')
+  })
+
+  it('Open Folder never infers an empty project list from a failed read', async () => {
+    const request = connect().mockRejectedValue(new Error('unavailable'))
+    await openFolderAsProject('/project')
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('continuous changes publish rows and release callers before the next background read', async () => {
+    const batch = [pendingTree(), pendingTree(), pendingTree(), pendingTree()]
+    const request = connect()
+    for (const step of batch) {
+      request.mockImplementationOnce(step.read)
+    }
+    const settled = vi.fn()
+    const first = refreshProjectTree().then(settled)
+    const waiting = []
+    for (const [i, step] of batch.slice(0, 3).entries()) {
+      await step.started
+      waiting.push(refreshProjectTree())
+      step.resolve(tree('pass ' + i))
+    }
+    await batch[3].started
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    try {
+      expect(settled).toHaveBeenCalledTimes(1)
+      expect($projectTree.get()[0]?.label).toBe('pass 2')
+      expect($projectTreeLoading.get()).toBe(true)
+    } finally {
+      batch[3].resolve(tree('final'))
+      await Promise.all([first, ...waiting])
+    }
+    await vi.waitFor(() => expect($projectTreeLoading.get()).toBe(false))
+    expect($projectTree.get()[0]?.label).toBe('final')
+    expect(request).toHaveBeenCalledTimes(4)
+  })
+
+  it('recovers another stalled read when the preceding abandoned read has returned', async () => {
+    vi.useFakeTimers()
+    const slow = pendingTree()
+    const second = pendingTree()
+    const request = connect()
+      .mockImplementationOnce(slow.read)
+      .mockImplementationOnce(second.read)
+      .mockResolvedValue(tree('last'))
+    try {
+      const first = refreshProjectTree()
+      await slow.started
+      const next = refreshProjectTree()
+      await vi.advanceTimersByTimeAsync(2100)
+      await second.started
+      const more = refreshProjectTree()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(request).toHaveBeenCalledTimes(2)
+      slow.resolve(tree('abandoned'))
+      await vi.advanceTimersByTimeAsync(1)
+      expect(request).toHaveBeenCalledTimes(3)
+      await Promise.all([first, next, more])
+      expect($projectTree.get()[0]?.label).toBe('last')
+    } finally {
+      slow.resolve(tree('cleanup'))
+      second.resolve(tree('cleanup'))
+      vi.useRealTimers()
+    }
   })
 
   it('does not open a folder on a different agent after a delayed overview', async () => {

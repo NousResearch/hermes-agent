@@ -5,21 +5,28 @@ export const $projectTreeLoading = atom(false)
 // A change during a read needs a fresh result, even if an otherwise open
 // connection dropped the request. Don't retry a slow read without new demand.
 const REFRESH_GRACE_MS = 2000
+const MAX_PASSES = 3
 
 interface ProjectTreeRefresh {
   current: () => boolean
   invalidate?: () => void
-  promise: Promise<void>
+  promise: Promise<boolean>
 }
 
 let active: ProjectTreeRefresh | null = null
 
+// A socket replacement can already be reading the same agent's tree.
+// Open Folder needs that result without invalidating the replacement.
+export function currentProjectTreeRead() {
+  return active?.current() ? active.promise : undefined
+}
+
 export function coalesceProjectTreeRefresh(
   current: () => boolean,
-  refresh: (latest: () => boolean) => Promise<void>
-): Promise<void> {
+  refresh: (latest: () => boolean, canPublish: () => boolean) => Promise<boolean | 'retry'>
+): Promise<boolean> {
   if (!current()) {
-    return Promise.resolve()
+    return Promise.resolve(false)
   }
 
   if (active?.current()) {
@@ -28,8 +35,7 @@ export function coalesceProjectTreeRefresh(
     return active.promise
   }
 
-  // Install the owner before dispatch. All callers in the same turn share
-  // the initial read, and all waiters settle with the last requested result.
+  // Install the owner before dispatch so same-turn callers share the first read.
   const flight: ProjectTreeRefresh = {
     current,
     promise: Promise.resolve().then(run)
@@ -42,46 +48,70 @@ export function coalesceProjectTreeRefresh(
 
   async function run() {
     const ownsView = () => active === flight && current()
-    let recovering = false
+    let outstanding: Promise<unknown> | undefined
+    let followUp = false
 
     try {
-      while (ownsView()) {
+      for (let pass = 1; pass <= MAX_PASSES && ownsView(); pass++) {
+        const last = pass === MAX_PASSES
         const start = performance.now()
-        const retry = Promise.withResolvers<void>()
+        const retry = Promise.withResolvers<'retry'>()
         let invalidated = false
+        let running = true
         let timer: ReturnType<typeof setTimeout> | undefined
 
         flight.invalidate = () => {
           invalidated = true
           flight.invalidate = undefined
-
-          // One replacement can pass a stall. Further notifications still
-          // collapse into a trailing read instead of piling up more requests.
-          if (!recovering) {
-            timer = setTimeout(
-              () => {
-                recovering = true
-                retry.resolve()
-              },
-              Math.max(0, REFRESH_GRACE_MS - (performance.now() - start))
-            )
+          if (last) {
+            return
           }
+
+          // One spare read can pass a stall. Once the abandoned read
+          // settles the slot is available again, even during another stall.
+          timer = setTimeout(
+            async () => {
+              await outstanding
+              if (running && ownsView()) {
+                outstanding = read
+                retry.resolve('retry')
+              }
+            },
+            Math.max(0, REFRESH_GRACE_MS - (performance.now() - start))
+          )
         }
 
+        const latest = () => !invalidated && ownsView()
+        const read = refresh(latest, last ? ownsView : latest)
+        let result: boolean | 'retry'
         try {
-          await Promise.race([refresh(() => !invalidated && ownsView()), retry.promise])
+          result = await Promise.race([read, retry.promise])
         } finally {
+          running = false
           clearTimeout(timer)
         }
 
-        if (!invalidated) {
-          return
+        if (!invalidated && result !== 'retry') {
+          return result
+        }
+        if (last) {
+          // Steady notifications cannot hold Open Folder or a repo scan
+          // forever. Publish a valid snapshot, then catch up separately.
+          followUp = true
+
+          return result === true
         }
       }
+
+      return false
     } finally {
       if (active === flight) {
         active = null
-        $projectTreeLoading.set(false)
+        if (followUp && current()) {
+          void coalesceProjectTreeRefresh(current, refresh)
+        } else {
+          $projectTreeLoading.set(false)
+        }
       }
     }
   }

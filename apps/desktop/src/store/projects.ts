@@ -76,7 +76,7 @@ export const $projects = atom<ProjectInfo[]>([])
 // existing import path keeps working — projects.ts remains its only writer.
 import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
-import { coalesceProjectTreeRefresh } from './project-tree-refresh'
+import { coalesceProjectTreeRefresh, currentProjectTreeRead } from './project-tree-refresh'
 import { confirmLowDiskRetry, worktreeLowDiskOf } from './worktree-low-disk'
 export { $projectTree }
 export { $projectTreeLoading } from './project-tree-refresh'
@@ -569,7 +569,8 @@ function applyProjectTreePayload(
   }
 }
 
-async function requestProjectTree(context: ActiveProjectsContext | null, previewLimit: number, latest: () => boolean) {
+async function requestProjectTree(context: ActiveProjectsContext | null, latest: () => boolean) {
+  const previewLimit = projectTreePreviewLimit()
   // All profiles uses the REST fan-out. One gateway's projects.tree would
   // only describe its own slice of that view.
   if (!context) {
@@ -579,7 +580,7 @@ async function requestProjectTree(context: ActiveProjectsContext | null, preview
       timeoutMs: PROJECT_TREE_REQUEST_TIMEOUT_MS
     })
 
-    return { fetchStartedAt, res }
+    return { fetchStartedAt, res, previewLimit }
   }
 
   const { gateway, profile } = context
@@ -615,42 +616,57 @@ async function requestProjectTree(context: ActiveProjectsContext | null, preview
     res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
   }
 
-  return { fetchStartedAt, res }
+  return { fetchStartedAt, res, previewLimit: paged ? null : previewLimit }
 }
 
-function refreshProjectTreeOn(context: ActiveProjectsContext | null): Promise<void> {
+function refreshProjectTreeOn(context: ActiveProjectsContext | null): Promise<boolean> {
   const owner = context ?? projectRowOwner()
-  const previewLimit = projectTreePreviewLimit()
   const current = () => {
     const active = projectRowOwner()
 
     return (
-      (!context || activeGateway() === context.gateway) &&
       active.connectionId === owner.connectionId &&
-      active.stampLocal === owner.stampLocal &&
-      projectTreePreviewLimit() === previewLimit &&
-      (context ? projectProfile() === context.profile : viewingAllProfiles())
+      (context
+        ? activeGateway() === context.gateway &&
+          active.stampLocal === owner.stampLocal &&
+          projectProfile() === context.profile
+        : viewingAllProfiles())
     )
   }
 
-  return coalesceProjectTreeRefresh(current, async latest => {
+  return coalesceProjectTreeRefresh(current, async (latest, canPublish) => {
     try {
-      const result = await requestProjectTree(context, previewLimit, latest)
+      const result = await requestProjectTree(context, canPublish)
 
-      if (result && latest()) {
-        applyProjectTreePayload(result.res, owner, result.fetchStartedAt, context?.profile ?? 'all')
-        markProjectsRpcSuccess()
+      if (!result || !canPublish()) {
+        return false
       }
+
+      // Paged gateways always return the same page size. A legacy or
+      // whole-connection response must match the requested preview size.
+      if (result.previewLimit !== null && result.previewLimit !== projectTreePreviewLimit()) {
+        return 'retry'
+      }
+      applyProjectTreePayload(
+        result.res,
+        context ?? projectRowOwner(),
+        result.fetchStartedAt,
+        context?.profile ?? 'all'
+      )
+      markProjectsRpcSuccess()
+
+      return true
     } catch (err) {
       if (latest()) {
         markProjectsRpcFailure(err)
       }
+
+      return false
     }
   })
 }
 
-// Best-effort: a failure leaves the cached tree intact so the sidebar doesn't flicker.
-export async function refreshProjectTree(): Promise<void> {
+async function loadProjectTree(): Promise<boolean> {
   dropOtherAgentsProjectTree()
 
   if (viewingAllProfiles()) {
@@ -665,10 +681,15 @@ export async function refreshProjectTree(): Promise<void> {
         ? { ...projectRowOwner(), gateway, profile }
         : await activeProjectsContext()
 
-    await refreshProjectTreeOn(context)
+    return await refreshProjectTreeOn(context)
   } catch {
     // Backend may not be ready; keep the last known tree.
+    return false
   }
+}
+
+export async function refreshProjectTree(): Promise<void> {
+  await loadProjectTree()
 }
 
 // Fully hydrated lanes (repo -> lane -> session rows) for one project, fetched
@@ -1142,7 +1163,9 @@ async function scanAndRecordRemoteRepos(force: boolean): Promise<void> {
     signature: 'remote',
     showsProgress: true,
     scan: () => scanRemoteReposOnHost(context),
-    refresh: () => refreshProjectTreeOn(context),
+    refresh: async () => {
+      await refreshProjectTreeOn(context)
+    },
     onError: markProjectsRpcFailure
   })
 }
@@ -1921,17 +1944,22 @@ export async function openFolderAsProject(dir?: string): Promise<void> {
 
   // Refresh first so the membership check runs against live truth — a repo
   // cloned since the last scan should enter its auto project, not double-create.
-  await refreshProjectTree()
+  let loaded = await loadProjectTree()
+  if (!loaded && owner === activeAgentKey()) {
+    loaded = (await currentProjectTreeRead()) ?? false
+  }
   if (owner !== activeAgentKey()) {
     return
   }
 
+  // An unavailable overview is not evidence that the folder is new.
+  // Preserve the plain workspace fallback without creating a duplicate.
   const existing = projectIdForCwd(target)
 
   if (existing) {
     setSidebarAgentsGrouped(true)
     enterProject(existing)
-  } else {
+  } else if (loaded) {
     const name =
       target
         .replace(/[/\\]+$/, '')

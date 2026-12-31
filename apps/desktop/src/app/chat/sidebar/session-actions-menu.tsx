@@ -210,6 +210,8 @@ interface SessionActions {
   archived?: boolean
   profile?: string
   ownerRoute?: SessionOwnerRoute
+  /** Two machines hold this chat and the tab cannot say whose it shows, so no move is offered. */
+  ownerUnknown?: boolean
   onPin?: () => void
   /** Toggle the persisted read-state watermark for this row. */
   onToggleUnread?: () => void
@@ -564,6 +566,7 @@ function useSessionActions({
   archived = false,
   profile,
   ownerRoute,
+  ownerUnknown = false,
   onPin,
   onToggleUnread,
   onBranch,
@@ -899,7 +902,7 @@ function useSessionActions({
         <kit.Separator />
         {workItems.map(item => renderActionItem(kit, item))}
         <kit.Sub>
-          <kit.SubTrigger disabled={!sessionId || (!portal && !actionScope.ambient)}>
+          <kit.SubTrigger disabled={!sessionId || ownerUnknown || (!portal && !actionScope.ambient)}>
             <Codicon name="folder" size="0.875rem" />
             <span>{t.sidebar.projects.moveToProject}</span>
           </kit.SubTrigger>

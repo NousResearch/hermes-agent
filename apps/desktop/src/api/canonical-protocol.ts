@@ -193,6 +193,7 @@ export function splitRewindSubmit(params: Record<string, unknown>): { rewind: Re
 // The manage_connections card's calls the owner serves for a session-owned operation (gateway/session_connections.py); any other session-owned connector call stays refused.
 const OWNER_CONNECTION_VERBS = new Set([
   'connection.respond',
+  'connection.sign_in',
   'connectors.operation.status',
   'connectors.operation.wake',
   'connectors.connect'

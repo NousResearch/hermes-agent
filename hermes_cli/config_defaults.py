@@ -1103,9 +1103,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,
         # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
         "echo_transcripts": True,
-        # No seeded "provider" (stored = explicit pick; unset = Nous if signed in, else local): local | groq |
+        # No seeded "provider" (stored = explicit pick; unset = local): local | groq |
         # openai | mistral | elevenlabs | deepinfra | xai | gemini. Global language hint unless a per-provider one
-        # overrides it; "en" because Whisper auto-detect misreads short clips; "" = auto; "es", ...
+        # overrides it; "en" because Whisper misreads short clips (TinyASR detects anyway); "" = auto; "es", ...
         "language": "en",
         "streaming": False,  # live partial text while speaking (openai/xai/elevenlabs); failure = file path
         # Pre-upload ffmpeg silence trim (local whisper uses VAD); failure = raw upload.
@@ -1113,10 +1113,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cloud_trim_threshold_db": -40,  # quieter than this counts as silence
         "cloud_trim_keep_ms": 300,  # how much of each pause survives (natural pacing)
         "local": {
-            "model": "base",  # tiny, base, small, medium, large-v3, turbo
-            "language": "",  # blank = inherit stt.language; set "en", "es", ... to force
-            "initial_prompt": "",
-            # Anti-hallucination (faster-whisper decodes junk from silence). vad: Silero filter
+            "model": "tinyasr",  # or a Whisper size: tiny, base, small, medium, large-v3, turbo
+            "language": "",  # blank = detect (Whisper: inherit stt.language); set "en", "es", ... to force
+            "initial_prompt": "",  # names and terms to expect
+            # Whisper only, as is everything below. Anti-hallucination (it decodes junk from silence). vad: Silero filter
             # (false = raw audio, for music/ambient). A segment is dropped only if no_speech_prob
             # ABOVE no_speech_prob_threshold AND avg_logprob BELOW logprob_threshold.
             "vad": True,
@@ -2619,7 +2619,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
     },
-    "_config_version": 66,  # Config schema version - bump this when adding new required fields
+    "_config_version": 67,  # Config schema version - bump this when adding new required fields
 }
 
 

@@ -82,7 +82,8 @@ def _git_write(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tup
     Repository filters stay active: staging or checking out with an emptied clean/smudge filter
     would store or write unconverted content (encrypted files, large-file pointers).
     """
-    return _git_in(cwd, args, timeout, noninteractive_git_env())
+    # worktree_add matches git's stderr by an English phrase, so a translated git must answer in English.
+    return _git_in(cwd, args, timeout, {**noninteractive_git_env(), "LANGUAGE": "C"})
 
 
 _GitRunner = Callable[..., tuple[int, str, str]]

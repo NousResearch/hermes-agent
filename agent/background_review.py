@@ -986,6 +986,7 @@ def _same_model_parity_kwargs(agent: Any, voice: Optional[dict[str, Any]] = None
         "reasoning_config": copy.deepcopy(voice["reasoning_config"]) if voice else getattr(agent, "reasoning_config", None),
         "ephemeral_system_prompt": getattr(agent, "ephemeral_system_prompt", None),
         **{attr: val for attr in _PROVIDER_PIN_ATTRS if (val := getattr(agent, attr, None))},
+        "openrouter_min_coding_score": getattr(agent, "openrouter_min_coding_score", None),  # 0.0 is a real floor
     }
     # Prefill sits right after the system message, so a parent with prefill would diverge at
     # index 1. Deep copy: unicode-error recovery sanitizes prefill entries IN PLACE and must not

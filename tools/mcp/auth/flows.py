@@ -942,10 +942,12 @@ def _build_client_metadata(cfg: dict) -> OAuthClientMetadata:
         return metadata_cls.model_validate(metadata_kwargs)
 
 
-def _client_identity_changed(existing: Any, new_client_id: str, new_client_secret: str | None) -> bool:
+def _client_identity_changed(existing: Any, new_client_id: str) -> bool:
+    """Whether the config names another client than the stored record *existing*. The secret does not count:
+    a refresh token belongs to the client it was issued to (RFC 6749 §6), so it survives a rotated one."""
     if not isinstance(existing, dict) or not existing.get("client_id"):
         return False
-    return existing["client_id"] != new_client_id or (existing.get("client_secret") or None) != (new_client_secret or None)
+    return existing["client_id"] != new_client_id
 
 
 def unset_client_refs(cfg: dict) -> list[str]:
@@ -962,8 +964,8 @@ def drop_unset_client(cfg: dict, server_name: str) -> dict:
 
     A process that never loaded the profile's ``.env`` still sees the literal ``${VAR}``. That is not a
     client: storing it would replace the registered one and discard its sign-in, and a login would send it
-    to the authorization server (#108253). Both keys go, because an id without its secret reads as a
-    changed client. A stored client keeps working; a new login takes the unconfigured path."""
+    to the authorization server (#108253). Both keys go, because an id without its secret would be stored
+    as a client that has none. A stored client keeps working; a new login takes the unconfigured path."""
     if refs := unset_client_refs(cfg):
         logger.warning("MCP OAuth '%s': oauth.client_id/client_secret reference %s, which is not set in this profile's "
                        ".env or secret source; ignoring the configured client. A stored sign-in is kept.",
@@ -980,15 +982,14 @@ def configured_client_drops_sign_in(storage: HermesTokenStorage, cfg: dict) -> b
     client (``_maybe_preregister_client``), so the stored sign-in is not one the user can keep using."""
     client_id = cfg.get("client_id")
     existing = _read_json(storage._client_info_path())
-    if not client_id or existing is None or unset_client_refs(cfg) or not _client_identity_changed(existing, client_id, cfg.get("client_secret")):
+    if not client_id or existing is None or unset_client_refs(cfg) or not _client_identity_changed(existing, client_id):
         return False
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     issuer = existing.get("issuer") if existing.get("client_id") != client_id else None
     return not (issuer and configured_client_owner_elsewhere(storage, client_id, issuer))
 
 
-def _invalidate_tokens_on_client_change(
-    storage: HermesTokenStorage, new_client_id: str, new_client_secret: str | None) -> None:
+def _invalidate_tokens_on_client_change(storage: HermesTokenStorage, new_client_id: str) -> None:
     """Drop cached tokens when the configured client identity changes: tokens minted under the old
     ``client_id`` fail refresh with ``invalid_client``, and pre-registered clients are exempt from
     auto-poison, so stale tokens would wedge every request until a manual wipe. Compares on-disk
@@ -998,7 +999,7 @@ def _invalidate_tokens_on_client_change(
     cline/cline#12983's "invalidate tokens when OAuth client changes" invariant.
     """
     existing = _read_json(storage._client_info_path())
-    if existing is None or not _client_identity_changed(existing, new_client_id, new_client_secret):
+    if existing is None or not _client_identity_changed(existing, new_client_id):
         return
     old_client_id = existing["client_id"]
     removed = False
@@ -1034,7 +1035,7 @@ def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_met
         return
     if not bound:  # signed in before bindings existed: keep its tokens' issuer before the rewrite below
         storage.record_configured_client_evidence()
-    _invalidate_tokens_on_client_change(storage, client_id, cfg.get("client_secret"))
+    _invalidate_tokens_on_client_change(storage, client_id)
     info_dict: dict[str, Any] = {
         "client_id": client_id,
         "redirect_uris": [_resolve_redirect_uri(cfg, cfg["_resolved_port"])],
@@ -1126,10 +1127,12 @@ def refresh_metadata(response) -> Any:
 
 
 async def _discover(client, provider):
+    """Fill in the resource and server metadata, and note the scope the server's 401 asks for."""
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import (  # health: allow PLC0415 -- keep mcp SDK lazy on startup
         build_protected_resource_metadata_discovery_urls,
         extract_resource_metadata_from_www_auth,
+        extract_scope_from_www_auth,
         handle_protected_resource_response,
     )
     from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- coordinator imports flows
@@ -1137,6 +1140,7 @@ async def _discover(client, provider):
     context = provider.context
     response = await client.get(context.server_url)
     challenge = extract_resource_metadata_from_www_auth(response)
+    provider._hermes_challenge_scope = extract_scope_from_www_auth(response) if response.status_code == 401 else None
     prm = None
     prm_urls = build_protected_resource_metadata_discovery_urls(challenge, context.server_url)
     httpx = sdk_httpx()
@@ -1333,6 +1337,9 @@ async def _register(client, provider, cfg):
                 + (f" -- the configured client is bound to {bound}" if bound else "")
             )
         response = await client.post(str(endpoint), json=metadata)
+        # RFC 7591 has no invalid_scope: a server that follows it refuses the scope as invalid metadata.
+        if _drop_added_scope(context, cfg, metadata, response, "invalid_scope", "invalid_client_metadata"):
+            response = await client.post(str(endpoint), json=metadata)
         data = _payload(response, "Client registration")
     data["issuer"] = str(context.auth_server_url or context.oauth_metadata.issuer)
     context.client_info = OAuthClientInformationFull.model_validate(data)
@@ -1350,6 +1357,48 @@ def _positive_seconds(value, label):
     return value
 
 
+def _device_request_scope(provider) -> str | None:
+    """Scope for the device grant. A scope the user listed is requested exactly as written, as the browser flow
+    does. Without one, ``offline_access`` is asked for when the authorization server lists it and does not
+    exclude the refresh_token grant: a server that gates refresh tokens behind it otherwise needs a new device
+    visit every access-token lifetime. It joins what the browser flow would ask this server for (the 401
+    challenge, else the resource's own scopes); when neither names a scope the request stays unscoped, because
+    the authorization server's list covers every permission it knows.
+    """
+    from mcp.client.auth.utils import get_client_metadata_scopes  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    context = provider.context
+    scope, metadata = context.client_metadata.scope, context.oauth_metadata
+    grants = metadata.grant_types_supported
+    if ("offline_access" not in (metadata.scopes_supported or [])
+            or (grants is not None and "refresh_token" not in grants)):
+        return scope
+    if scope:
+        if "offline_access" not in scope.split():
+            print("  This server renews sign-ins only with the offline_access scope. Add it to oauth.scope to stay "
+                  "signed in after the first access token expires.", file=sys.stderr, flush=True)
+        return scope
+    base = (get_client_metadata_scopes(provider._hermes_challenge_scope, context.protected_resource_metadata) or "").split()
+    return " ".join(dict.fromkeys([*base, "offline_access"])) if base else None
+
+
+def _drop_added_scope(context, cfg, body: dict, response, *errors: str) -> bool:
+    """Whether to send *body* once more without the scope Hermes chose.
+
+    Server metadata says what the server knows, not what this client may ask for: a scope Hermes added must not
+    break a sign-in that works without it. The context keeps the scope really sent, which is what gets saved.
+    """
+    if response.status_code != 400 or context.client_metadata.scope == cfg["_user_scope"]:
+        return False
+    try:
+        if response.json().get("error") not in errors:
+            return False
+    except (ValueError, AttributeError):
+        return False
+    context.client_metadata.scope = None  # only an unset scope is ever filled in
+    body.pop("scope", None)
+    return True
+
+
 async def _authorize(client, provider, cfg):
     from mcp.shared.auth import OAuthToken  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
@@ -1362,7 +1411,10 @@ async def _authorize(client, provider, cfg):
         data["scope"] = context.client_metadata.scope
     data.update(google_offline_access_params(context))
     data, headers = context.prepare_token_auth(data, {"Accept": "application/json"})  # GitHub: form-encoded otherwise
-    response = await client.post(str(context.oauth_metadata.device_authorization_endpoint), data=data, headers=headers)
+    endpoint = str(context.oauth_metadata.device_authorization_endpoint)
+    response = await client.post(endpoint, data=data, headers=headers)
+    if _drop_added_scope(context, cfg, data, response, "invalid_scope"):
+        response = await client.post(endpoint, data=data, headers=headers)
     authorization = _payload(response, "Device authorization")
     for key in ("device_code", "user_code", "verification_uri"):
         if not isinstance(authorization.get(key), str) or not authorization[key]:
@@ -1420,8 +1472,11 @@ async def _authorize(client, provider, cfg):
         raise RuntimeError(f"Device authorization failed: {safe_error}")
 
 
-async def login_device(name, server_url, oauth_config):
+async def login_device(name, server_url, oauth_config, headers=None):
+    """Device-flow sign-in. ``headers`` are the server's resolved configured headers, sent on requests to
+    its own origin (an auth proxy in front of the MCP host turns away requests without them)."""
     from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.request_headers import forwarding_configured_headers  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
@@ -1434,8 +1489,13 @@ async def login_device(name, server_url, oauth_config):
     )
     httpx = sdk_httpx()
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with forwarding_configured_headers(
+                httpx.AsyncClient(timeout=10, follow_redirects=False), headers, server_url) as client:
             await _discover(client, provider)
+            # Bound before registration, as the SDK does: a token response without ``scope`` was granted
+            # what was requested (RFC 6749 5.1), so registration, request and saved token must agree.
+            cfg["_user_scope"] = provider.context.client_metadata.scope
+            provider.context.client_metadata.scope = _device_request_scope(provider)
             await _register(client, provider, cfg)
             tokens = await _authorize(client, provider, cfg)
     except (ValueError, TypeError, KeyError):

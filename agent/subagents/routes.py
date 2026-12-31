@@ -401,7 +401,7 @@ class _ChildStart:
             provider, route.configured_provider or endpoint.requested_provider, endpoint.base_url, model)
         return cls(provider, names, identities, endpoint.base_url,
                    child_api_mode(parent_agent, endpoint.provider, configured, creds.get("api_mode")),
-                   str(model or ""), model != startup_spelling(configured, provider))
+                   str(model or ""), model != startup_spelling(configured, provider, endpoint.base_url))
 
     def runs_on(self, name: str, value: Any) -> bool:
         """Whether *value* names this start's ``model``/``provider``. Another spelling startup resolves to the same one
@@ -413,7 +413,7 @@ class _ChildStart:
             from hermes_cli.runtime_provider_custom import startup_provider_identity  # health: allow PLC0415 -- keep model_tools startup lazy
             return (asked.lower() in self.provider_names
                     or startup_provider_identity(asked, self.base_url, self.model) in self.provider_identities)
-        respelled = str(startup_spelling(asked, self.provider))
+        respelled = str(startup_spelling(asked, self.provider, self.base_url))
         return (self.model.lower() in (asked.lower(), respelled.lower())
                 or self._request_model(self.model).lower() == self._request_model(respelled).lower())
 

@@ -326,8 +326,8 @@ export function sttTimeoutSeconds(stt: Pick<DirectSttConfig, 'timeout_s'>): numb
 /**
  * The relay path's Whisper-silence filter (`is_whisper_hallucination`,
  * speech/voice_mode_transcript.py): empty, an exact known hallucination
- * (lowercased, trailing `.!` stripped), or repetitive filler like
- * "Thank you. Thank you." A client-direct transcript must agree with a
+ * (lowercased, trailing `.!` and emoji stripped), only fillers and sign-offs
+ * ("Thank you. Thank you."), or only a sound caption ("**BEEP**"). A client-direct transcript must agree with a
  * relayed one instead of submitting "thank you" on silence as a real turn.
  * No filter on the config (older backend) → the transcript passes through.
  */
@@ -345,10 +345,10 @@ export function isSttSilenceHallucination(
     return true
   }
 
-  // Trailing `.!` only — the relay strips `cleaned.rstrip('.!')`, so an
+  // Trailing `.!` and emoji only, like the relay's `_TRAILING_MARKS_RE`, so an
   // internal period (`thank. you`) stays internal and the transcript stays
   // a real turn on both paths, never just one.
-  if (filter.phrases.includes(cleaned.replace(/[.!]+$/, ''))) {
+  if (filter.phrases.includes(cleaned.replace(/(?:[.!\s\u2600-\u27bf\u{1f300}-\u{1faff}]|\ufe0f)+$/u, ''))) {
     return true
   }
 

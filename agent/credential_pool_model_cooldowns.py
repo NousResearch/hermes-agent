@@ -160,6 +160,24 @@ def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optio
     return max(active) if active else None
 
 
+def model_hold_is_local(entry: PooledCredential, until: float) -> bool:
+    """Whether the cooldown ending at *until* is a local retry estimate, not a provider window.
+
+    A model-less route has several cooldowns and takes the maximum; one recorded provider window
+    among those attaining *until* makes it a reset. A kindless or ``window`` hold is recorded;
+    transient, quota and entitlement benches are local backoff.
+    """
+    kinds = entry.model_cooldown_kinds or {}
+    now = time.time()
+    winners = [
+        scoped for scoped, value in (entry.model_cooldowns or {}).items()
+        if isinstance(value, (int, float)) and float(value) == until
+        and not is_entitlement_bench(entry, scoped, value, now)
+    ]
+    return bool(winners) and all(
+        kinds.get(scoped) not in (None, COOLDOWN_KIND_WINDOW) for scoped in winners)
+
+
 def merge_model_cooldowns(*maps: Any) -> dict[str, float]:
     """Latest reset per model across snapshots — each writer only observed its own model."""
     merged: dict[str, float] = {}

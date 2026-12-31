@@ -166,8 +166,33 @@ class TestNextAvailableAt:
         ])
         assert pool.next_available_at() is not None
         assert pool.next_available_at(recorded_only=True) is None
+        deadline, local = pool.next_available_deadline()
+        assert deadline is not None and deadline > now and local
         pool.entries()[0].last_error_reset_at = now + 3600
         assert pool.next_available_at(recorded_only=True) == now + 3600
+        assert pool.next_available_deadline() == (now + 3600, False)
+
+    def test_earliest_deadline_reports_a_local_retry_estimate(self):
+        """A 30s local throttle ahead of a 6h window is the same shape as a real route recovery;
+        the deadline's source tells them apart."""
+        now = time.time()
+        pool = CredentialPool("anthropic", [
+            _entry("anthropic", "local", STATUS_EXHAUSTED, status_at=now, error_code=429),
+            _entry("anthropic", "window", STATUS_EXHAUSTED, reset_at=now + 21600, error_code=429),
+        ])
+        assert pool.next_available_deadline() == (now + 3600, True)
+        assert pool.next_available_at(recorded_only=True) is None
+
+    def test_model_less_deadline_reads_the_winning_models_kind(self):
+        """A model-less route must not read an untyped ``.get(None)`` as a recorded window."""
+        now = time.time()
+        entry = _entry(id="a", status=STATUS_OK)
+        entry.model_cooldowns = {"m": now + 30}
+        pool = CredentialPool("anthropic", [entry])
+        for kind, is_local in (("transient", True), ("quota", True), ("window", False), (None, False)):
+            entry.model_cooldown_kinds = None if kind is None else {"m": kind}
+            assert pool.next_available_deadline() == (now + 30, is_local), kind
+            assert pool.next_available_at(recorded_only=True) == (None if is_local else now + 30)
 
     def test_available_entry_returns_none(self):
         now = time.time()

@@ -303,23 +303,27 @@ def _quota_reset(agent, provider, model, last_reset):
     import logging
     import math
     import time
-    from agent.credential_pool.providers import credential_pool_matches_provider
+    from agent.custom_entry_pool import pool_matches_runtime
     pool = getattr(agent, '_credential_pool', None)
     endpoint = getattr(agent, 'base_url', None)
     if pool is None or not model or not endpoint:
         return last_reset
     try:
-        if not credential_pool_matches_provider(pool, provider, base_url=endpoint):
+        requested = getattr(agent, 'requested_provider', None)
+        if not pool_matches_runtime(pool, provider, requested, base_url=endpoint):
             return last_reset
-        now = time.time()
-        first = pool.next_available_at(model=model, endpoint_url=endpoint, recorded_only=True)
-        if first is None or not math.isfinite(first) or first <= now:
-            return last_reset
+        first, local = pool.next_available_deadline(model=model, endpoint_url=endpoint)
     except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
         # Never log credential data from a pool adapter.
         logging.getLogger(__name__).warning('Kanban: pool reset unavailable; keeping worker estimate')
         return last_reset
-    return last_reset if last_reset is not None and now < last_reset < first else first
+    now = time.time()
+    if first is None or not math.isfinite(first) or first <= now:
+        return last_reset
+    if last_reset is not None and now < last_reset < first:
+        return last_reset
+    # A local retry timer is not a provider reset: leave the card undated for the short backoff.
+    return None if local else first
 
 
 def _run_worker_turns(agent, frame, history):

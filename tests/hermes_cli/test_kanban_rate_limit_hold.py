@@ -1073,7 +1073,7 @@ def test_pooled_worker_keeps_the_last_reset_without_a_route_recovery(tmp_path, m
     if case == "error":
         def unavailable(**_kwargs):
             raise ValueError("bad cooldown")
-        monkeypatch.setattr(pool, "next_available_at", unavailable)
+        monkeypatch.setattr(pool, "next_available_deadline", unavailable)
     last = now + (3600 if case == "last-earlier" else 21600)
     receipt = _pooled_run(monkeypatch, context, pool, last,
                           provider="openai" if case == "wrong-provider" else "anthropic",
@@ -1087,6 +1087,38 @@ def test_pooled_worker_uses_the_pools_reset_when_the_receipt_has_none(tmp_path, 
     first = int(time.time()) + 7200
     pool = CredentialPool("anthropic", [_pool_entry("one", first)])
     assert _pooled_run(monkeypatch, context, pool, last)["failure_resets_at"] == first
+
+
+def _local_throttle(name, now):
+    entry = _pool_entry(name, now + 21600)
+    entry.model_cooldowns = {}
+    entry.last_status = "exhausted"
+    entry.last_status_at = time.time()
+    entry.last_error_code = 429
+    return entry
+
+
+def test_earlier_local_backoff_leaves_the_card_undated(tmp_path, monkeypatch):
+    """A local TTL can reopen before another account's 6h window: stamping the 6h window would
+    keep the card benched past the first attempt that could work."""
+    _, context = _bound_claim(tmp_path, monkeypatch)
+    now = int(time.time())
+    pool = CredentialPool("anthropic", [
+        _local_throttle("local", now),
+        _pool_entry("window", now + 21600),
+    ])
+    assert _pooled_run(monkeypatch, context, pool, now + 21600).get("failure_resets_at") is None
+
+
+def test_a_last_reset_before_the_local_backoff_is_kept(tmp_path, monkeypatch):
+    """The worker's own future reset wins when it is earlier than the route's retry timer."""
+    _, context = _bound_claim(tmp_path, monkeypatch)
+    now = int(time.time())
+    pool = CredentialPool("anthropic", [
+        _local_throttle("local", now),
+        _pool_entry("window", now + 21600),
+    ])
+    assert _pooled_run(monkeypatch, context, pool, now + 600)["failure_resets_at"] == now + 600
 
 
 @pytest.mark.parametrize("kind", ["account", "transient", "quota", "entitlement"])

@@ -44,6 +44,7 @@ from agent.credential_pool_errors import (
 from agent.credential_pool_model_cooldowns import (
     CredentialPoolModelCooldownMixin,
     model_cooldown_until,
+    model_hold_is_local,
 )
 from agent.credential_pool_refresh_failure import mark_refresh_failed
 from agent.credential_pool_plugin import (
@@ -421,14 +422,32 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         ``None`` when an entry is available now, or when no exhausted entry carries a usable recovery time (empty pool,
         or only ``STATUS_DEAD`` entries). Callers must treat ``None`` as "no wait information".
         ``recorded_only`` is a read-only snapshot for a specific route: no resync, endpoint fallback
-        or local retry timer in a durable receipt. Other callers still use live selection and its TTLs.
+        or local retry time. A local retry time is reported as ``None``: see
+        :meth:`next_available_deadline` to tell it apart from no data at all.
         """
+        first, local = self._next_available(
+            model=model, endpoint_url=endpoint_url, read_only=recorded_only)
+        return None if recorded_only and local else first
+
+    def next_available_deadline(self, *, model: Optional[str] = None,
+                                endpoint_url: Optional[str] = None) -> tuple[Optional[float], bool]:
+        """``(deadline, is_local)`` for a durable receipt: the earliest epoch a route entry re-enters
+        rotation, and whether it is a local retry estimate rather than a recorded provider reset.
+
+        Route-scoped and read-only like ``next_available_at(recorded_only=True)``, but a local retry
+        time is returned instead of hidden so a receipt can tell it from "no pool information".
+        ``(None, False)`` when an entry is available now or no entry carries a deadline.
+        """
+        return self._next_available(model=model, endpoint_url=endpoint_url, read_only=True)
+
+    def _next_available(self, *, model: Optional[str], endpoint_url: Optional[str],
+                        read_only: bool) -> tuple[Optional[float], bool]:
         with self._lock:
-            if not recorded_only:
+            if not read_only:
                 endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
                 available, _pending = self._available_entries(model=model, new_selection=True)
                 if _serving(available, endpoint_url):
-                    return None
+                    return None, False
             rows = self._usable_rows()
             # Mirror _available_entries: a sole credential's transient throttle cools down in seconds, and the fallback
             # restore gate must not wait an hour for a 60s cooldown.
@@ -448,16 +467,19 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 scoped = model_cooldown_until(entry, model) or 0
                 until = max(account, scoped)
                 if until <= now:
-                    return None
+                    return None, False
                 # Rank before filtering: a local timer winning the race doesn't justify
                 # waiting until some other credential's later window.
-                local = (until != _parse_absolute_timestamp(entry.last_error_reset_at) if account >= scoped
-                         else (entry.model_cooldown_kinds or {}).get(model) not in (None, COOLDOWN_KIND_WINDOW))
+                if account >= scoped:
+                    local = until != _parse_absolute_timestamp(entry.last_error_reset_at)
+                elif model:
+                    local = (entry.model_cooldown_kinds or {}).get(model) not in (None, COOLDOWN_KIND_WINDOW)
+                else:
+                    local = model_hold_is_local(entry, until)
                 candidates.append((until, local))
             if not candidates:
-                return None
-            first, local = min(candidates)
-            return None if recorded_only and local else first
+                return None, False
+            return min(candidates)
 
     def entries(self) -> list[PooledCredential]:
         with self._lock:

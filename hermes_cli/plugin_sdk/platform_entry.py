@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gateway.platform_adapter import AdapterFactory, PlatformSettings, PolicyEnv, Receipt, platform_settings
@@ -23,6 +24,23 @@ def required_env_names(manifest: "PluginManifest", declared: Sequence[str]) -> l
     for name in declared:
         require_declared_env(manifest, name)
     return list(declared)
+
+
+TRUSTED_INBOUND_RULE = ("trusted_inbound (events that skip user allowlists and pairing) is accepted only from plugins "
+                        "bundled with Hermes or installed from the Hermes plugin catalog at tier verified or official")
+
+
+def trusted_inbound_refusal(manifest: "PluginManifest", platform: str, owner_home: Path) -> str:
+    """Why this plugin may not declare *platform* ``trusted_inbound``, or "" when it may. The install record is
+    the owning profile's, whichever profile is active."""
+    from gateway.platform_registry import core_ships_platform
+    from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
+    from hermes_cli.plugins_loader import _plugin_home_scope
+
+    if core_ships_platform(platform):
+        return f"trusted_inbound is refused for core platform '{platform}': its senders are people"
+    with _plugin_home_scope(owner_home):
+        return login_backend_provenance_error(manifest, rule=TRUSTED_INBOUND_RULE)
 
 
 def _seed(home_env: str, read: Callable[[], Mapping[str, object]] | None) -> dict[str, object] | None:

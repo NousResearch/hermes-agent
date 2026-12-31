@@ -396,6 +396,11 @@ class RecordingContext:
             recorded["trusted_inbound"].append(str(name))
         return _registration("register_platform", name)
 
+    def register_sdk_platform(self, name, *args, **kwargs):
+        if kwargs.get("trusted_inbound"):
+            recorded["trusted_inbound"].append(str(name))
+        return _registration("register_sdk_platform", name)
+
     def get_config(self, key, default=None):
         # Mirrors PluginContext.get_config with no config on disk: the DEFAULT, never None —
         # plugins do `int(ctx.get_config("timeout", 180))` in register().

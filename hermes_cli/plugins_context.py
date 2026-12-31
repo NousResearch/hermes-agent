@@ -977,14 +977,18 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def register_sdk_platform(
         self, name: str, label: str, *, available: Callable[[], bool],
         create: Callable[[PlatformSettings], PlatformAdapter], required_env: Sequence[str] = (),
-        **declared: Any,
+        trusted_inbound: bool = False, **declared: Any,
     ) -> PluginRegistration | None:
         """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy.
-        ``required_env`` names must be in the manifest. ``declared`` is the rest of the declaration
-        (``hermes_cli.plugin_sdk.platform_entry``)."""
-        from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names
+        ``required_env`` names must be in the manifest. ``trusted_inbound`` needs a bundled or reviewed
+        catalog plugin, unlike the ungated ``register_platform`` field. ``declared`` is the rest of the
+        declaration (``hermes_cli.plugin_sdk.platform_entry``)."""
+        from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names, trusted_inbound_refusal
 
+        if trusted_inbound and (why := trusted_inbound_refusal(self.manifest, name, self._manager.owner_home)):
+            raise self._refuse(f"platform '{name}': {why}")
         factory, fields = platform_entry(name, label, create, **declared)
+        fields["trusted_inbound"] = trusted_inbound
         fields["required_env"] = required_env_names(self.manifest, required_env)
         return self.register_platform(name, label, factory, available, **fields)
 

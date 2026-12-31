@@ -203,6 +203,7 @@ def bind_platform(ctx: "Registrar", platform: Platform, services: "Services",
             )
         },
         allowlist_suppresses_pairing=platform.allowlist_suppresses_pairing,
+        trusted_inbound=platform.trusted_inbound,
         send_policy=platform.send_policy,
         traits=platform.traits,
         required_env=platform.required_env,

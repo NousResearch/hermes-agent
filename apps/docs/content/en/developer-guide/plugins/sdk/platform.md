@@ -492,6 +492,14 @@ policy needs `GATEWAY_ALLOW_ALL_USERS` or `allow_all_env`, which defaults to
 `<NAME>_ALLOW_ALL_USERS`, or the gateway refuses to start. `access_policy_case_insensitive`
 ignores case when it looks up an ID in those lists, and `access_policy_wildcard` lets the entry
 `*` match every ID.
+
+`trusted_inbound` is for a platform whose messages all come from one service that the transport
+has authenticated, such as an event bus or a signed webhook. User allowlists and pairing then do not
+apply. Never set it for a chat platform: anyone who can write there would reach the agent. Hermes
+accepts it only from bundled plugins and from official or verified catalog plugins installed at the
+reviewed version; any other plugin that sets it fails to load. It cannot name a platform that ships
+with Hermes, and it cannot be combined with `access_policy` or the allowlist fields above.
+
 `streaming_voice` plays spoken replies while they are generated; `create` must then
 return a `VoiceTransport`.
 
@@ -541,6 +549,7 @@ class Platform:
     dm_policy_env: str = ''
     group_policy_env: str = ''
     allowlist_suppresses_pairing: bool = False
+    trusted_inbound: bool = False
     credential: Callable[[Services], str | None] | Callable[[Services, PlatformSettings], str | None] | None = None
     standalone_send: Callable[[Services, Outbound], Receipt | Awaitable[Receipt]] | Callable[[Services, Outbound, PlatformSettings], Receipt | Awaitable[Receipt]] | None = None
     send_policy: SendPolicy | None = None

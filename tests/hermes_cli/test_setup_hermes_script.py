@@ -109,14 +109,13 @@ def test_staging_replaces_existing_entry_without_leftovers(tmp_path: Path) -> No
     assert list(store.glob(".bootstrap-*")) == []
 
 
-def test_failed_swap_restores_previous_entry(tmp_path: Path) -> None:
-    checkout, shims, store = _fixture(tmp_path)
-    entry = store / f"uv-0.0.0-{TARGET}"
-    entry.mkdir(parents=True)
-    keep = entry / "keep.txt"
-    keep.write_text("previous install", encoding="utf-8")
+def _install_failing_mv(shims: Path) -> None:
+    """A mv that fails (and records the attempt) for sources named in HERMES_TEST_FAIL_SRC.
 
-    # Fail only the staged-entry move; the move-aside/restore pair must still work.
+    Only moves whose destination is ``HERMES_TEST_SWAP_DEST`` are considered, so
+    the move-aside still works while the injected failure can be aimed at the
+    staged-entry swap, the restore, or both.
+    """
     real_mv = shutil.which("mv")
     assert real_mv
     mv = shims / "mv"
@@ -124,7 +123,11 @@ def test_failed_swap_restores_previous_entry(tmp_path: Path) -> None:
         "#!/bin/sh\nprev=\n"
         'for a in "$@"; do\n'
         '  if [ "$a" = "$HERMES_TEST_SWAP_DEST" ]; then\n'
-        '    case "$prev" in */entry) exit 1 ;; esac\n'
+        '    for src in $HERMES_TEST_FAIL_SRC; do\n'
+        '      case "$prev" in\n'
+        '        */"$src") printf \'%s\\n\' "$prev" >> "$HERMES_TEST_SWAP_MARKER"; exit 1 ;;\n'
+        "      esac\n"
+        "    done\n"
         "  fi\n"
         "  prev=$a\n"
         "done\n"
@@ -133,9 +136,50 @@ def test_failed_swap_restores_previous_entry(tmp_path: Path) -> None:
     )
     mv.chmod(0o755)
 
-    result = _run(checkout, shims, store, tmp_path, {"HERMES_TEST_SWAP_DEST": str(entry)})
 
+def test_failed_swap_restores_previous_entry(tmp_path: Path) -> None:
+    checkout, shims, store = _fixture(tmp_path)
+    entry = store / f"uv-0.0.0-{TARGET}"
+    entry.mkdir(parents=True)
+    keep = entry / "keep.txt"
+    keep.write_text("previous install", encoding="utf-8")
+    marker = tmp_path / "swap-failed"
+    _install_failing_mv(shims)
+
+    result = _run(checkout, shims, store, tmp_path, {
+        "HERMES_TEST_SWAP_DEST": str(entry),
+        "HERMES_TEST_FAIL_SRC": "entry",
+        "HERMES_TEST_SWAP_MARKER": str(marker),
+    })
+
+    assert marker.is_file(), "the shim never reached the staged-entry swap"
+    assert marker.read_text(encoding="utf-8").splitlines()[-1].endswith("/entry")
     assert result.returncode != 0, result.stdout + result.stderr
     assert keep.read_text(encoding="utf-8") == "previous install"
     assert not (entry / "uv").exists()
     assert list(store.glob(".bootstrap-*")) == []
+
+
+def test_failed_restore_keeps_the_moved_aside_entry(tmp_path: Path) -> None:
+    checkout, shims, store = _fixture(tmp_path)
+    entry = store / f"uv-0.0.0-{TARGET}"
+    entry.mkdir(parents=True)
+    (entry / "keep.txt").write_text("previous install", encoding="utf-8")
+    marker = tmp_path / "swap-failed"
+    _install_failing_mv(shims)
+
+    # Both the staged-entry swap and the restore fail: the backup must survive.
+    result = _run(checkout, shims, store, tmp_path, {
+        "HERMES_TEST_SWAP_DEST": str(entry),
+        "HERMES_TEST_FAIL_SRC": "entry old",
+        "HERMES_TEST_SWAP_MARKER": str(marker),
+    })
+
+    attempts = marker.read_text(encoding="utf-8").splitlines()
+    assert any(path.endswith("/entry") for path in attempts), attempts
+    assert any(path.endswith("/old") for path in attempts), attempts
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert not entry.exists()
+    staging = list(store.glob(".bootstrap-*"))
+    assert len(staging) == 1, staging
+    assert (staging[0] / "old" / "keep.txt").read_text(encoding="utf-8") == "previous install"

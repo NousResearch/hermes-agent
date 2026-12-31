@@ -48,13 +48,23 @@ if (Test-Path $uv) {
     Write-Host ("pinned uv found: " + (& $uv --version)) -ForegroundColor Green
 } else {
     Write-Host "Staging pinned uv $($uvPin.version) ($target) into the pm store..." -ForegroundColor Cyan
-    # Stage inside the store so the swap is a same-volume rename, and never
-    # delete the installed entry before its replacement exists: move it aside
-    # and put it back if the replacement move fails or the script aborts.
+    # Stage inside the store so every swap below is a rename on one volume.
+    # Move-Item copies a directory file by file when one is held open and can
+    # leave it half moved, so use [IO.Directory]::Move (one all-or-nothing
+    # rename) like scripts/install.ps1 does. Never delete the installed entry
+    # first: move it aside and put it back on failure, keeping the backup when
+    # even that restore fails.
     New-Item -ItemType Directory -Force -Path $store | Out-Null
     $tmp = Join-Path $store ('.bootstrap-' + [guid]::NewGuid().ToString('n'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
     $old = Join-Path $tmp 'old'
+    # $entry is normally the uv store directory; a stray file there moves too.
+    $moveAside = {
+        param($from, $to)
+        if (Test-Path -LiteralPath $from -PathType Container) { [IO.Directory]::Move($from, $to) }
+        else { [IO.File]::Move($from, $to) }
+    }
+    $keepStaging = $false
     try {
         $archive = Join-Path $tmp ([uri]$artifact.url).Segments[-1]
         Invoke-WebRequest -Uri $artifact.url -OutFile $archive
@@ -67,13 +77,17 @@ if (Test-Path $uv) {
         # flatten a single wrapping dir
         $inner = @(Get-ChildItem $tree)
         $src = if ($inner.Count -eq 1 -and $inner[0].PSIsContainer) { $inner[0].FullName } else { $tree }
-        if (Test-Path $entry) { Move-Item $entry $old }
-        Move-Item $src $entry
+        if (Test-Path -LiteralPath $entry) { & $moveAside $entry $old }
+        [IO.Directory]::Move($src, $entry)
     } finally {
-        if ((Test-Path $old) -and -not (Test-Path $entry)) {
-            Move-Item $old $entry -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $entry) -and (Test-Path -LiteralPath $old)) {
+            try { & $moveAside $old $entry }
+            catch {
+                $keepStaging = $true
+                Write-Warning "Could not restore $entry; the previous uv is kept at $old"
+            }
         }
-        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+        if (-not $keepStaging) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
     }
     Write-Host ("uv installed: " + (& $uv --version)) -ForegroundColor Green
 }

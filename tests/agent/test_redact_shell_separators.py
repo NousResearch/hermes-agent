@@ -387,8 +387,12 @@ def test_assignment_argument_keeps_the_plain_text_mask(command):
 
 
 # A quoted word is one word: the ``;`` and spaces inside it neither end it nor start a command, so the
-# ``API_KEY=`` after it is an argument of ``echo`` and the program after that stays visible.
-@pytest.mark.parametrize("prefix", ["env ", "sudo ", "MODE=test ", "echo ok && ", 'MSG="a; echo b" '])
+# ``API_KEY=`` after it is an argument of ``echo`` and the program after that stays visible. A wrapper's
+# option value (``sudo -u root``, ``env -u OLD_VAR``) is not the program either.
+@pytest.mark.parametrize("prefix", [
+    "env ", "sudo ", "MODE=test ", "echo ok && ", 'MSG="a; echo b" ',
+    "sudo -u root ", "sudo --user root ", "env -u OLD_VAR ", "env -i ",
+])
 def test_wrapper_or_separator_keeps_the_program_visible(prefix):
     command = f"{prefix}API_KEY= rm -rf build"
     assert redact_approval_display(command, force=True, is_command=True) == command

@@ -80,6 +80,14 @@ def env_sub(pattern: "re.Pattern[str]", text: str, mask, *, command: bool) -> st
 _SEPARATORS = "\n;&|()"
 _WORD_END = " \t" + _SEPARATORS
 _WRAPPERS = frozenset({"command", "builtin", "env", "sudo"})
+# Wrapper options whose next word is their value, not the program: ``sudo -u root``, ``env -u OLD_VAR``.
+# An attached value (``--user=root``) is one word, so it needs no entry; ``--`` ends the wrapper's options.
+_WRAPPER_VALUE_OPTS = {
+    "sudo": frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-r", "--role",
+                       "-t", "--type", "-U", "--other-user", "-C", "--close-from", "-T", "--command-timeout",
+                       "-D", "--chdir", "-R", "--chroot", "-a", "--auth-type"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"}),
+}
 
 
 def _mark_data_arguments(text: str, mask: list[str]) -> None:
@@ -88,7 +96,7 @@ def _mark_data_arguments(text: str, mask: list[str]) -> None:
     value``). Those words are data the command writes out or passes on, not variables set for the program
     it runs, so their value reads as text. Only the source decides where words end: an unquoted space or
     ``\\n;&|()``, never a character of a quoted string (``MSG="a; echo b"`` is one word) or a comment."""
-    at_start, wrapper, start, eq, n = True, False, -1, -1, len(text)
+    at_start, wrapper, skip_value, options_end, start, eq, n = True, "", False, False, -1, -1, len(text)
     i = 0
     while i <= n:
         if i == n:  # the last word ends with the text
@@ -101,20 +109,27 @@ def _mark_data_arguments(text: str, mask: list[str]) -> None:
         if start < 0:
             if code and c in _WORD_END:
                 if c in _SEPARATORS:
-                    at_start, wrapper = True, False
+                    at_start, wrapper, skip_value, options_end = True, "", False, False
             else:
                 start = i
         elif code and c in _WORD_END:
-            if not at_start:
+            word = text[start:i]
+            if skip_value:  # the value of a wrapper's option: neither an assignment nor the program
+                skip_value = False
+            elif not at_start:
                 if eq > start:
                     mask[eq] = "argument"
-            elif eq < 0:  # the program word, or a wrapper and the flags it takes
-                if text[start:i] in _WRAPPERS:
-                    wrapper = True
-                elif not (wrapper and text[start] == "-"):
-                    at_start = False
+            elif eq < 0:  # the program word, or a wrapper and the words it takes before it
+                if wrapper and not options_end and word == "--":
+                    options_end = True
+                elif word in _WRAPPERS:
+                    wrapper, options_end = word, False
+                elif wrapper and not options_end and word in _WRAPPER_VALUE_OPTS.get(wrapper, ()):
+                    skip_value = True
+                elif not (wrapper and not options_end and word.startswith("-")):
+                    at_start, wrapper, options_end = False, "", False
             if c in _SEPARATORS:
-                at_start, wrapper = True, False
+                at_start, wrapper, skip_value, options_end = True, "", False, False
             start, eq = -1, -1
         elif code and c == "=" and eq < 0 and i > start:
             eq = i

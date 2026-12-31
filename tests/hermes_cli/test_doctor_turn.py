@@ -50,3 +50,17 @@ def test_turn_check_never_runs_without_the_flag(monkeypatch):
     monkeypatch.setattr(doctor_turn, "_build_agent", _boom)
     for args in (SimpleNamespace(fix=False, ack=None), SimpleNamespace(turn=False, live=True)):
         assert doctor_turn.maybe_run_turn_check(args, []) is None
+
+
+def test_default_alias_runs_on_the_alias_route(monkeypatch):
+    """A default model that names an alias is sent to the alias's model, endpoint and key, as in a chat."""
+    import run_agent
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(
+        "model:\n  provider: custom\n  base_url: http://127.0.0.1:9/base/v1\n  api_key: base-key\n  default: fast\n"
+        "model_aliases:\n  fast:\n    model: real-model\n    provider: custom\n"
+        "    base_url: http://127.0.0.1:9/alias/v1\n    api_key: alias-key\n", encoding="utf-8")
+    monkeypatch.setattr(run_agent, "AIAgent", lambda **kwargs: SimpleNamespace(**kwargs))
+    agent = doctor_turn._build_agent()
+    assert (agent.model, agent.base_url, agent.api_key) == ("real-model", "http://127.0.0.1:9/alias/v1", "alias-key")

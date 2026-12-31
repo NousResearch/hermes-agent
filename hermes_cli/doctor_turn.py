@@ -41,6 +41,7 @@ def _build_agent():
     """Primary route only: the resolution a gateway chat turn uses, minus the fallback chain."""
     from gateway.run import _runtime_agent_kwargs
     from hermes_cli.config import load_config
+    from hermes_cli.model_switch_providers import default_alias_request
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from hermes_constants import resolve_reasoning_config
     from run_agent import AIAgent
@@ -49,10 +50,12 @@ def _build_agent():
     model = cfg.get("model") or ""
     if isinstance(model, dict):
         model = model.get("default") or model.get("model") or ""
-    model = str(model).strip()
-    runtime = resolve_runtime_provider(target_model=model or None)
+    # A default that names an alias runs the alias's own model, endpoint and key, as in a chat.
+    request = default_alias_request(cfg) or {"target_model": str(model).strip() or None}
+    runtime = resolve_runtime_provider(**request)
+    model = request["target_model"] or runtime.get("model") or ""
     agent: Any = AIAgent(
-        **_runtime_agent_kwargs(runtime), model=model or runtime.get("model") or "",
+        **_runtime_agent_kwargs(runtime), model=model,
         enabled_toolsets=["todo"], quiet_mode=True, platform="cli", max_iterations=6,
         reasoning_config=resolve_reasoning_config(cfg, model),
         skip_context_files=True, skip_memory=True, skip_background_review=True,
@@ -70,6 +73,11 @@ def run_turn_check(issues: list[str]) -> str:
     try:
         agent = _build_agent()
         label = f"Turn: {agent.provider or 'auto'}/{agent.model} ({agent.api_mode})"
+        # Such a runtime ignores our toolset and hides its tool results, so a verdict would be wrong.
+        from agent.background_review import _parent_can_emit_tool_calls
+        if agent.api_mode == "codex_app_server" or not _parent_can_emit_tool_calls(agent):
+            check_warn(label, "(skipped: this runtime runs its own tools, so the turn check cannot judge it)")
+            return "warn"
         result = agent.run_conversation(_PROMPT)
     except Exception as exc:  # any failure to build or run the turn IS the diagnosis
         logger.debug("doctor --turn could not run", exc_info=True)

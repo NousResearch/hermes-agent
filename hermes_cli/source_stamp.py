@@ -48,6 +48,17 @@ def write_source_stamp(root: Path, *, adopted: bool = False) -> dict | None:
     if adopted:
         stamp["adoptedAt"] = stamp["builtAt"]
     stamp_path = root / "install-stamp.json"
+    if stamp_path.is_file():
+        try:
+            previous_stamp = json.loads(stamp_path.read_text(encoding="utf-8-sig"))
+            if isinstance(previous_stamp, dict):
+                prev_val = previous_stamp.get("runtimeDir")
+                if prev_val and isinstance(prev_val, str):
+                    resolved_runtime = Path(prev_val).resolve()
+                    if resolved_runtime.is_dir():
+                        stamp["runtimeDir"] = str(resolved_runtime)
+        except (OSError, ValueError):
+            pass
     fd, tmp_name = tempfile.mkstemp(dir=root, prefix=".install-stamp.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

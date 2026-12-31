@@ -37,15 +37,18 @@ def test_a_chat_switched_to_a_model_too_small_for_it_goes_on_after_switching_bac
     gw = GatewayUnderTest(tmp_path / "rig", llm_base_url=llm.base_url, config={**drv.gateway_config(), **routes},
                           env=drv.gateway_env(), ready=drv.connected)
 
+    def replies(answer):
+        return sum(answer in (v.text or "").replace("\\", "") for v in drv.standin.visible(drv.user_id))
+
     def say(text, answer, timeout=60):
+        before = replies(answer)
         drv.dm(text)
-        wait_until(lambda: any(answer in (v.text or "").replace("\\", "") for v in drv.standin.visible(drv.user_id)),
-                   f"{answer!r} after {text!r}", timeout=timeout, on_timeout=gw.tail)
+        wait_until(lambda: replies(answer) > before, f"{answer!r} after {text!r}", timeout=timeout, on_timeout=gw.tail)
         gw.wait_idle()
 
     try:
         gw.start()
-        say("/model big-model --provider custom:big", "big-model")
+        say("/model big-model --provider custom:big", "Provider: big")
         say("warm [in:warm]", "reply to warm")
         say(f"/model {small_model} --provider custom:small", "Provider: small")
         gw.stop()

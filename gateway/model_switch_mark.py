@@ -15,7 +15,7 @@ logger = logging.getLogger("gateway.run")
 _KEY = "person_model_switch"
 
 
-def _last_answer(store: Any, session_key: str) -> Optional[list]:
+def _last_answer(store: Any, session_key: Any) -> Optional[list]:
     """``[model, provider, address, calls]`` of the route that answered this chat last, as the agent ran it."""
     entry = store.lookup_by_session_key(session_key)
     usage = entry and store._persistence_for_session_id(entry.session_id).usage.recent_route(entry.session_id)

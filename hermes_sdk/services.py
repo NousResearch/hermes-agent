@@ -907,6 +907,27 @@ class SessionReader(Protocol):
         """
         ...
 
+    def record_delivery(
+        self, text: str, *, title: str | None = None, scheduled: bool = False, platform: str | None = None
+    ) -> SessionInfo:
+        """Save a delivered notice as a new session holding one assistant message, and return it.
+
+        For a notification channel that keeps a transcript per delivery: send a preview, and link the
+        full text by `session_id`. Skip it when the message names a session already
+        (`Outbound.metadata["session_id"]`). Hermes picks the ID (`<platform>_delivery_<hex>`) and the
+        source: your platform, or `cron` when `scheduled`. A title is cut to 80 characters and numbered
+        when taken. `platform` is needed only by a plugin that registered several.
+
+        The gateway serving the profile writes it, so this works from its process, `hermes send` and
+        standalone cron alike. It can wait several seconds: in async code, call it from a thread.
+
+        Raises `PermissionError` unless the plugin is bundled or a verified or official catalog install
+        and registered the platform, `ValueError` for empty text or text over 1 MiB, and
+        `SessionStoreError` when no gateway serves the profile or it did not confirm the save. After an
+        unconfirmed save the session can still appear, so do not repeat the call.
+        """
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class CronJob:

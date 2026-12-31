@@ -260,6 +260,23 @@ def test_primary_available_now_clears_the_fallback_window(tmp_path, monkeypatch)
     assert "failure_resets_at" not in receipt
 
 
+def test_primary_availability_is_endpoint_scoped_in_the_receipt(tmp_path, monkeypatch):
+    """A healthy entry for another endpoint must not make this route look available."""
+    from agent import custom_entry_pool
+    _, context = _bound_claim(tmp_path, monkeypatch)
+    now = int(time.time())
+    fallback = CredentialPool("anthropic", [_pool_entry("fallback", now + 21600)])
+    elsewhere = PooledCredential(provider="anthropic", id="other", label="other", auth_type="api_key",
+                                 priority=0, source="manual", access_token="fixture-other",
+                                 base_url=POOL_THERE)
+    primary = CredentialPool("anthropic", [elsewhere])
+    monkeypatch.setattr(custom_entry_pool, "load_runtime_pool", lambda *_a, **_k: primary)
+    receipt = _pooled_run(monkeypatch, context, fallback, now + 21600,
+                          fallback=True, primary_runtime=_primary_runtime())
+    assert receipt["failure_resets_at"] == now + 21600
+    assert "failure_resets_at_cleared" not in receipt
+
+
 @pytest.mark.parametrize("kind", ["account", "transient", "quota", "entitlement"])
 def test_pooled_worker_does_not_turn_a_local_backoff_into_a_reset(tmp_path, monkeypatch, kind):
     """A local retry timer is not a provider reset: leave the undated receipt to backoff."""

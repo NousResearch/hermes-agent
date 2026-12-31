@@ -57,6 +57,7 @@ from agent.credential_pool_selection import (
     _serving,
     active_exhaustion,
     borrowed_pool_root,
+    eligible_pool_entries,
     persisted_row,
     sole_credential,
 )
@@ -393,15 +394,25 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     def has_available(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
         """True if at least one entry is not currently in exhaustion cooldown (with ``endpoint_url``: one serving it).
 
-        ``_available_entries`` is not read-only (it prunes aged-out DEAD
-        manual entries and persists), so it must run under ``self._lock``
-        like every other caller or a probe can race a concurrent rotation.
+        ``endpoint_url`` strictly filters, matching ``select()``: an endpoint no entry serves is not
+        available, never "every entry". ``_available_entries`` is not read-only (it prunes aged-out
+        DEAD manual entries and persists), so it must run under ``self._lock`` like every other
+        caller or a probe can race a concurrent rotation.
         """
         with self._lock:
-            if endpoint_url is not None:
-                endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
             available, _pending = self._available_entries(model=model, new_selection=True)
             return bool(_serving(available, endpoint_url))
+
+    def has_available_now(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
+        """Read-only ``has_available``: the selector's predicate on hydrated rows, never pruning or persisting.
+
+        ``endpoint_url`` strictly filters (no all-endpoints fallback), for callers that must not
+        mutate the pool — a worker receipt's route check.
+        """
+        with self._lock:
+            rows = _serving(self._usable_rows(), endpoint_url)
+        return any(not claude_code_row_off(self.provider, entry)
+                   for entry in eligible_pool_entries(rows, model=model))
 
     def lift_reopened_cooldowns(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
         """Clear cooldowns that have elapsed or (Codex) reopened early, then report availability (with ``endpoint_url``:

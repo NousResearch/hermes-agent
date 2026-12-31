@@ -332,7 +332,7 @@ def _primary_recovery(agent):
             return deadline[0], deadline[1], False
         # No future deadline and no serving entry (fail closed) is different from "can serve now":
         # an available primary keeps the retry short instead of waiting out the fallback's window.
-        return (None, False, True) if pool.has_available(model=model, endpoint_url=base_url) else None
+        return (None, False, True) if pool.has_available_now(model=model, endpoint_url=base_url) else None
     except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
         logging.getLogger(__name__).warning('Kanban: primary route recovery unavailable')
         return None

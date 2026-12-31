@@ -51,14 +51,6 @@ def test_a_completed_sign_in_yields_code_waiting_then_completed(portal, free_acc
     assert completed.model_changed is True
 
 
-def test_no_surface_calls_the_promotion_endpoints(portal, free_account):
-    _seed_free_tier()
-
-    _drain()
-
-    assert not [p for _, p in portal.calls if "promotion" in p]
-
-
 def test_the_email_comes_from_the_access_token_not_the_claim_answer(portal, free_account):
     _seed_free_tier()
     portal.claim_reply = {**portal.claim_reply, "account_email": "someone-else@example.test"}

@@ -7,6 +7,7 @@ only sessions created after the edit (andrexibiza N1). Plugins, MCP and hooks st
 import asyncio
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -109,6 +110,72 @@ def test_existing_session_keeps_frozen_mcp_transport_after_profile_edit(tmp_path
             fresh = await create(ws, 'fresh')
             assert await tools_seen(ws, existing, 'existing-turn') == ['echo_FROZEN_A']
             assert await tools_seen(ws, fresh, 'fresh-turn') == ['echo_LIVE_B']
+    try:
+        with daemon(root, home, env, barrier=False) as (_owner, desc):
+            asyncio.run(exercise(desc))
+    finally:
+        peer.shutdown()
+        peer.server_close()
+
+
+class RouteModel(Model):
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers['Content-Length']))
+        body, self.rfile = json.loads(raw), io.BytesIO(raw)
+        if body.get('messages'):  # not an endpoint probe
+            key = self.headers.get('Authorization', '').removeprefix('Bearer ')
+            self.server.routes.append((body['model'], self.path.split('/')[1], key))
+        super().do_POST()
+        self.close_connection = True  # rfile is spent
+
+
+@pytest.mark.platforms("linux")
+def test_following_worker_moves_model_endpoint_and_key_together_while_a_frozen_one_stays(tmp_path):
+    """Real gateway and worker processes: after the profile moves to another model, endpoint and key, a
+    ``follow_profile_config`` session's next turn sends all three; a frozen session's sends none of them."""
+    root = Path(__file__).resolve().parents[2]
+    home, user = tmp_path / 'state', tmp_path / 'user'
+    home.mkdir(mode=0o700)
+    user.mkdir()
+    peer = ThreadingHTTPServer(('127.0.0.1', 0), RouteModel)
+    peer.requests, peer.routes = [], []
+    threading.Thread(target=peer.serve_forever, daemon=True).start()
+    host = f'http://127.0.0.1:{peer.server_port}'
+
+    def profile(name):
+        (home / 'config.yaml').write_text(json.dumps({
+            'gateway': {'multiplex_profiles': False, 'managed_workers': True},
+            'model': {'provider': 'custom', 'default': f'model-{name}', 'base_url': f'{host}/{name}/v1',
+                      'api_key': f'key-{name}'},
+            'auxiliary': {'title_generation': {'enabled': False}}, 'platform_toolsets': {'cli': []}}))
+    profile('a')
+    env = {**child_env(), **{k: os.environ[k] for k in ('TIRITH_ENABLED',) if k in os.environ}}
+    env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root))
+
+    async def turn(ws, sid, request_id):
+        peer.routes.clear()
+        submitted = await rpc(ws, 'prompt.submit', session_id=sid, input_id=request_id, text='HELLO')
+        assert 'result' in submitted, submitted
+
+        def settled():
+            with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
+                return db.execute('SELECT status FROM session_admissions WHERE request_id=?',
+                                  (request_id,)).fetchall() == [('terminal',)]
+        await async_wait_until(settled, timeout=120, interval=.05, what=f'{request_id} to settle')
+        return set(peer.routes)
+
+    async def exercise(desc):
+        async with websocket(home, desc) as ws:
+            sids = {}
+            for name, extra in (('follow', {'follow_profile_config': True}), ('frozen', {'model': 'model-a'})):
+                created = await rpc(ws, 'session.create', request_id=name, source='cli', cwd=str(home),
+                                    provider='custom', base_url=f'{host}/a/v1', **extra)
+                assert 'result' in created, created
+                sids[name] = created['result']['session_id']
+                assert await turn(ws, sids[name], f'{name}-1') == {('model-a', 'a', 'key-a')}
+            profile('b')
+            assert await turn(ws, sids['follow'], 'follow-2') == {('model-b', 'b', 'key-b')}
+            assert await turn(ws, sids['frozen'], 'frozen-2') == {('model-a', 'a', 'key-a')}
     try:
         with daemon(root, home, env, barrier=False) as (_owner, desc):
             asyncio.run(exercise(desc))

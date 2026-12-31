@@ -5,17 +5,19 @@ import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
+import { openItemPreview } from '@/app/chat/items/open-item-preview'
 import { useChatItems } from '@/app/chat/items/use-chat-items'
 import { OverviewAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useSimplifiedAgents } from '@/app/chat/sidebar/use-simplified-agents'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
 import { mutateAndRefreshCronJobs, refreshCronJobs } from '@/app/cron/cron-actions'
+import { ShowItemInFolder } from '@/app/library/show-item-in-folder'
 import { CRON_ROUTE } from '@/app/routes'
+import { onOtherMachine, readMachineRoutines, reconnectMachineRoutines } from '@/app/routines/routine-machines'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
-import { normalizeRoutineConnectionId } from '@/app/routines/routine-source'
 import { useAgentRoutinesState } from '@/app/routines/routines-by-agent'
-import { openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
+import { normalizeRoutineConnectionId, openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
 import { useRoutinesLoadRetry } from '@/app/routines/use-routines-load-retry'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
@@ -28,15 +30,19 @@ import { type CronJob, pauseCronJob, resumeCronJob, type SessionInfo } from '@/h
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { Plus } from '@/lib/icons'
-import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
+import { $cloudDialFailures } from '@/store/cloud-dial-failure'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $connectionSockets } from '@/store/connection-sockets'
+import { $activeConnectionId } from '@/store/connections'
 import { getCronJobsSnapshotScope } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { machineReachable, machineRowFactsNow } from '@/store/machine-status'
 import { notifyError } from '@/store/notifications'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { machineOrderKey } from '@/store/portal-agent-order'
@@ -149,9 +155,10 @@ function useNeedsItems(runtimeId: null | string, focusedId: null | string): Need
 
 function reachesAgent(roster: DesktopAgentRoster | null, connectionId: null | string | undefined): boolean {
   const target = connectionId ?? roster?.primaryConnectionId
-  const source = target ? roster?.sources.find(candidate => candidate.connectionId === target) : undefined
+  // The window's own machine reads its live gateway, not a pooled side socket to it (named profiles).
+  const own = target && machineOrderKey(target) === machineOrderKey($activeConnectionId.get() ?? roster?.primaryConnectionId)
 
-  return source ? source.reachable : true
+  return target ? machineReachable(target, roster, machineRowFactsNow(target), own ? $gatewayState.get() : undefined) : true
 }
 
 function resolveSessionState(
@@ -187,7 +194,10 @@ function useAgentStatus(
   needsInput: boolean
 ) {
   const gatewayOpen = useStoreSelector($gatewayState, state => state === 'open')
-  const reachable = useStoreSelector($fleetRoster, roster => reachesAgent(roster, connectionId))
+  const reachable = useStoresSelector(
+    [$fleetRoster, $connectionSockets, $connectionsRegistry, $cloudDialFailures, $activeConnectionId, $gatewayState],
+    () => reachesAgent($fleetRoster.get(), connectionId)
+  )
   const stateNeedsInput = useStoreSelector($sessionStates, states => Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput))
 
   const stateBusy = useStoreSelector($sessionStates, states => {
@@ -274,7 +284,12 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
     const targetProfile = job.profile ?? profile ?? 'default'
     const key = `${targetProfile}\u0000${job.id}`
     const paused = routinePaused(job)
-    const scope = { connectionId: connectionId ?? null, profile: targetProfile }
+    const scope = {
+      connectionId: connectionId ?? null,
+      listed: true as const,
+      profile: targetProfile
+    }
+    const change = () => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope))
     // Re-read the same list the pane was built from, not just this agent's slice, or a toggle
     // would drop every other agent's routines from the shared snapshot.
     const listProfile = getCronJobsSnapshotScope().split('\u0000')[1] || 'all'
@@ -282,9 +297,12 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
     mark(key, true)
 
     try {
-      await mutateAndRefreshCronJobs(listProfile, () =>
-        paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)
-      )
+      if (connectionId && onOtherMachine(connectionId)) {
+        await change()
+        await readMachineRoutines(connectionId)
+      } else {
+        await mutateAndRefreshCronJobs(listProfile, change)
+      }
     } catch (error) {
       notifyError(error, t.cron.failedUpdate)
     } finally {
@@ -339,6 +357,7 @@ interface OverviewRoutinesSectionProps {
   canCreate: boolean
   connectionId: null | string
   failed: boolean
+  loading: boolean
   onCreate: () => void
   onOpen: (job: CronJob) => void
   onOpenPage: () => void
@@ -353,6 +372,7 @@ function OverviewRoutinesSection({
   canCreate,
   connectionId,
   failed,
+  loading,
   onCreate,
   onOpen,
   onOpenPage,
@@ -365,6 +385,10 @@ function OverviewRoutinesSection({
   const ownerKey = `${normalizeRoutineConnectionId(connectionId) ?? ''}\u0000${profile ?? ''}`
 
   const { retry, retrying: retryingHere } = useRoutinesLoadRetry(ownerKey, async () => {
+    if (connectionId && onOtherMachine(connectionId)) {
+      return reconnectMachineRoutines(connectionId)
+    }
+
     const { refreshError, stale } = await refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
 
     if (!stale && refreshError) {
@@ -415,7 +439,7 @@ function OverviewRoutinesSection({
               </button>
             </div>
           ) : (
-            <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
+            <p className="portal-overview-empty">{loading ? t.common.loading : t.cron.emptyTitleNew}</p>
           )
         ) : (
           routines.map(job => {
@@ -453,7 +477,7 @@ function OverviewPaneContent() {
   const runtimeId = useStore($activeSessionId)
   const ambientProfile = useStore($activeGatewayProfile)
   const owner = useChatOwner(focusedId)
-  const { authFailed: routinesAuthFailed, failed: routinesFailed, jobs: routines } = useAgentRoutinesState(owner)
+  const { authFailed: routinesAuthFailed, failed: routinesFailed, jobs: routines, loading: routinesLoading = false } = useAgentRoutinesState(owner)
   const items = useChatItems(focusedId, owner)
   const needs = useNeedsItems(runtimeId, focusedId)
   const status = useAgentStatus(owner.connectionId, runtimeId, focusedId, needs.length > 0)
@@ -463,7 +487,7 @@ function OverviewPaneContent() {
   const [itemFilter, setItemFilter] = useState<'all' | 'artifacts' | 'files' | 'links'>('all')
 
   const openRoutine = (job: (typeof routines)[number]) => {
-    selectRoutine(refOf({ ...job, profile: job.profile ?? profile ?? 'default' }))
+    selectRoutine(refOf({ ...job, connection_id: owner.connectionId, profile: job.profile ?? profile ?? 'default' }))
     navigate(CRON_ROUTE)
   }
 
@@ -478,14 +502,6 @@ function OverviewPaneContent() {
     void navigate(CRON_ROUTE)
   }
 
-  const openItem = (item: { value: string }) => {
-    const target = localPreviewTarget(item.value)
-
-    if (target) {
-      openPreview(target)
-    }
-  }
-
   const itemRows = [
     ...items.artifacts.map(artifact => ({
       icon: ARTIFACT_ICONS[artifact.kind],
@@ -493,6 +509,7 @@ function OverviewPaneContent() {
       kind: 'artifacts' as const,
       meta: `${artifact.kind} · v${artifact.versions.length}`,
       onOpen: () => openPreview(artifactPreviewTarget(artifact)),
+      reveal: null,
       title: artifact.title
     })),
     ...items.files.map(item => ({
@@ -500,7 +517,8 @@ function OverviewPaneContent() {
       key: `item:${item.id}`,
       kind: 'files' as const,
       meta: itemType(item),
-      onOpen: () => openItem(item),
+      onOpen: () => void openItemPreview(item),
+      reveal: <ShowItemInFolder chat={items.chat} item={item} />,
       title: item.label
     })),
     ...items.links.map(item => ({
@@ -509,6 +527,7 @@ function OverviewPaneContent() {
       kind: 'links' as const,
       meta: itemType(item),
       onOpen: () => openExternalLink(item.href),
+      reveal: null,
       title: item.label
     }))
   ]
@@ -573,6 +592,7 @@ function OverviewPaneContent() {
           canCreate={canCreateRoutine}
           connectionId={owner.connectionId ?? null}
           failed={routinesFailed}
+          loading={routinesLoading}
           onCreate={createRoutine}
           onOpen={openRoutine}
           onOpenPage={() => navigate(CRON_ROUTE)}
@@ -615,11 +635,14 @@ function OverviewPaneContent() {
               <p className="portal-overview-empty">Files from this chat show up here</p>
             ) : (
               visibleItems.map(row => (
-                <button className="portal-overview-row" key={row.key} onClick={row.onOpen} type="button">
-                  <PixelIcon className="portal-overview-row-icon" name={row.icon} />
-                  <span className="portal-overview-row-title">{row.title}</span>
-                  <span className="portal-overview-row-meta">{row.meta}</span>
-                </button>
+                <div className="flex items-center" key={row.key}>
+                  <button className="portal-overview-row min-w-0 flex-1" onClick={row.onOpen} type="button">
+                    <PixelIcon className="portal-overview-row-icon" name={row.icon} />
+                    <span className="portal-overview-row-title">{row.title}</span>
+                    <span className="portal-overview-row-meta">{row.meta}</span>
+                  </button>
+                  {row.reveal}
+                </div>
               ))
             )}
           </div>

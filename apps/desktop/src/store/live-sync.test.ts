@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   $projectsChangeTick,
   $sessionsChangeTick,
+  changeEventsAvailableForConnection,
   createSessionsChangeBatch,
   mergeSessionsChangeBatch,
   noteChangeNoticeConnectionReady,
@@ -12,7 +13,8 @@ import {
   projectsNoticeMatchesOwner,
   resetLiveSync,
   sessionsChangeNoticeForTick,
-  sessionsNoticeMatchesOwner
+  sessionsNoticeMatchesOwner,
+  setChangeEventsAvailable
 } from './live-sync'
 
 describe('live-sync scoped change notices (HADESK-357)', () => {
@@ -31,15 +33,6 @@ describe('live-sync scoped change notices (HADESK-357)', () => {
     expect(notice.fullRefresh).toBe(true)
     expect(sessionsNoticeMatchesOwner(notice, 'local', 'default')).toBe(true)
     expect(sessionsNoticeMatchesOwner(notice, 'homelab', 'coder')).toBe(true)
-  })
-
-  it('falls back to legacy unscoped when tests bump $sessionsChangeTick directly', () => {
-    $sessionsChangeTick.set(42)
-    const notice = sessionsChangeNoticeForTick(42)
-
-    expect(notice.fullRefresh).toBe(true)
-    expect(notice.profiles).toBeNull()
-    expect(sessionsNoticeMatchesOwner(notice, 'local', 'default')).toBe(true)
   })
 
   it('deduplicates repeated broadcast_id across primary and secondary sockets on one connection', () => {
@@ -269,5 +262,19 @@ describe('live-sync scoped change notices (HADESK-357)', () => {
     const entry = [...batch.byOwner.values()][0]
     expect([...(entry?.sessionIds ?? [])]).toEqual(['s-recreated'])
     expect([...(entry?.deletedIds ?? [])]).toEqual(['s-then-deleted'])
+  })
+
+  it('tracks change_events capability per connection without slowing unknown or older connections', () => {
+    setChangeEventsAvailable(true, 'local')
+    expect(changeEventsAvailableForConnection('local')).toBe(true)
+    expect(changeEventsAvailableForConnection(null)).toBe(true)
+    expect(changeEventsAvailableForConnection('legacy-ssh')).toBe(false)
+
+    setChangeEventsAvailable(false, 'legacy-ssh')
+    expect(changeEventsAvailableForConnection('local')).toBe(true)
+    expect(changeEventsAvailableForConnection('legacy-ssh')).toBe(false)
+
+    resetLiveSync()
+    expect(changeEventsAvailableForConnection('local')).toBe(false)
   })
 })

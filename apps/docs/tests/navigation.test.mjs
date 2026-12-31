@@ -1,28 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildNavigationTree } from '../src/lib/navigation-tree.ts';
+import { flattenTree } from 'fumadocs-core/page-tree';
+import { loader } from 'fumadocs-core/source';
+import { i18n } from '../src/lib/i18n.ts';
+import { navigation } from '../src/lib/navigation.ts';
 
-const pages = [
-  { path: 'getting-started/quickstart.md', url: '/getting-started/quickstart', data: { title: 'Quickstart', sidebar_label: 'First conversation' } },
-  { path: 'developer-guide/plugins/index.md', url: '/developer-guide/plugins', data: { title: 'Plugins' } },
-];
+function tree(pages) {
+  return loader({ baseUrl: '/', i18n, pageTree: navigation, source: { files: [
+    { type: 'meta', path: 'en/meta.json', data: { pages } },
+    { type: 'meta', path: 'en/(group)/meta.json', data: { title: 'Features', pages: ['../catalog'] } },
+    { type: 'page', path: 'en/catalog.md', data: { title: 'Catalog', sidebar_label: 'Skills' } },
+    { type: 'page', path: 'zh-Hans/catalog.md', data: { title: '目录', sidebar_label: '技能' } },
+  ] } }).getPageTree('zh-Hans');
+}
 
-test('curated virtual groups retain order, labels, index and stable keys', () => {
-  const tree = buildNavigationTree([
-    { type: 'link', label: 'Browse Skills', href: 'https://hermesagent.com/marketplace?kind=skills' },
-    { type: 'category', label: 'Start here', key: 'start', collapsed: false, items: ['getting-started/quickstart'] },
-    { type: 'category', label: 'Extensions', items: [], link: { type: 'doc', id: 'developer-guide/plugins/index' } },
-  ], pages, 'zh-Hans');
-  // Off-site links are not localized and open as external links.
-  assert.equal(tree.children[0].url, 'https://hermesagent.com/marketplace?kind=skills');
-  assert.equal(tree.children[0].external, true);
-  assert.equal(tree.children[1].name, 'Start here');
-  assert.equal(tree.children[1].$id, 'start');
-  assert.equal(tree.children[1].defaultOpen, true);
-  assert.equal(tree.children[1].children[0].name, 'First conversation');
-  assert.equal(tree.children[2].index.url, '/developer-guide/plugins');
+test('both placements use the localized sidebar label and URL, even in a virtual folder', () => {
+  const { children } = tree(['(group)', '[Catalog](/catalog)', 'external:[Browse the Marketplace](https://hermesagent.com/marketplace)']);
+  assert.equal(children[0].name, '功能');
+  assert.deepEqual(flattenTree(children).map(({ name, url }) => [name, url]), [
+    ['技能', '/zh-Hans/catalog'], ['技能', '/zh-Hans/catalog'], ['浏览应用市场', 'https://hermesagent.com/marketplace'],
+  ]);
+  assert.equal(children[2].external, true);
 });
 
 test('a missing curated reference fails rather than silently disappearing', () => {
-  assert.throws(() => buildNavigationTree(['missing-page'], pages, 'en'), /missing-page/);
+  assert.throws(() => tree(['missing-page']), /missing-page/);
 });

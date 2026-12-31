@@ -19,6 +19,9 @@ from hermes_cli.plugins_cmd_toggle import _discover_context_engines
 from plugins.context_engine import configured_engine, is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
 from speech.transcription.settings import STT_MODEL_CATALOG
+from speech.voice.elevenlabs_live import ELEVENLABS_LIVE_MODELS
+from speech.voice.live_engines import VOICE_CHAT_MODES
+from speech.voice.live_auth import AUTH_MODES
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
 from utils import same_base_url_origin
 
@@ -120,6 +123,14 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "category": "security",
     },
+    "auth.inherit_default_logins": {
+        "type": "boolean",
+        "description": (
+            "In a named profile, use the default profile's logins and stored API keys for a provider the profile "
+            "has none for. Off: only the profile's own logins. No effect in the default profile."
+        ),
+        "category": "security",
+    },
     "wake_word.provider": _select(
         "Wake engine. Auto selects a platform-supported engine; Porcupine requires PORCUPINE_ACCESS_KEY.",
         "auto", *_PROVIDER_PREFERENCE,
@@ -127,10 +138,11 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "tts.provider": _select(
         "Text-to-speech provider",
         "edge", "elevenlabs", "openai", "xai", "minimax", "mistral", "gemini", "neutts", "kittentts", "piper",
+        "deepinfra",
     ),
     "stt.provider": _select(
-        "Speech-to-text provider", "local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra"),
-    "stt.local.model": _select("Local faster-whisper model size", *STT_MODEL_CATALOG["local"]),
+        "Speech-to-text provider", "local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra", "gemini"),
+    "stt.local.model": _select("Local speech-to-text model", *STT_MODEL_CATALOG["local"]),
     "stt.groq.model": _select("Groq Whisper model", *STT_MODEL_CATALOG["groq"]),
     "stt.openai.model": _select("OpenAI transcription model", *STT_MODEL_CATALOG["openai"]),
     "stt.openai.streaming_model": _select("OpenAI live transcription model (stt.streaming)", "gpt-live-transcribe",
@@ -138,6 +150,74 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "stt.mistral.model": _select("Mistral Voxtral transcription model", *STT_MODEL_CATALOG["mistral"]),
     "stt.xai.model": _select("xAI transcription model", *STT_MODEL_CATALOG["xai"]),
     "stt.elevenlabs.model_id": _select("ElevenLabs Scribe model", *STT_MODEL_CATALOG["elevenlabs"]),
+    "voice.voice_chat_mode": _select("Desktop voice conversation engine", *VOICE_CHAT_MODES),
+    "voice.greeting": {
+        "type": "boolean",
+        "description": "The live voice greets you when a call connects",
+    },
+    "voice.gpt_live.auth": _select(
+        "GPT-Live runs on: auto (ChatGPT sign-in first, then the OpenAI API key), subscription, or api_key",
+        *AUTH_MODES),
+    "voice.gpt_live.model": {
+        "type": "string",
+        "description": ("OpenAI GPT-Live voice model (unset: gpt-live-1.2 on Nous credits, gpt-live-1.1 on an "
+                        "OpenAI key; a ChatGPT sign-in always runs gpt-live-1.1-codex)"),
+    },
+    "voice.gpt_live.voice": {
+        "type": "string",
+        "description": "OpenAI GPT-Live voice name",
+    },
+    "voice.gpt_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for GPT-Live",
+    },
+    "voice.grok_live.auth": _select(
+        "Grok Voice runs on: auto (SuperGrok / X Premium+ sign-in first, then the xAI API key), subscription, "
+        "or api_key", *AUTH_MODES),
+    "voice.grok_live.model": {
+        "type": "string",
+        "description": "xAI Grok Voice realtime model",
+    },
+    "voice.grok_live.voice": {
+        "type": "string",
+        "description": "xAI Grok Voice voice name",
+    },
+    "voice.grok_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for Grok Voice",
+    },
+    "voice.gemini_live.model": {
+        "type": "string",
+        "description": "Google Gemini Live voice model",
+    },
+    "voice.gemini_live.voice": {
+        "type": "string",
+        "description": "Google Gemini Live prebuilt voice name",
+    },
+    "voice.gemini_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for Gemini Live",
+    },
+    "voice.gemini_live.google_search": {
+        "type": "boolean",
+        "description": "Allow Gemini Live built-in Google Search grounding",
+    },
+    "voice.elevenlabs_live.model": _select("ElevenLabs Realtime voice model", *ELEVENLABS_LIVE_MODELS),
+    "voice.elevenlabs_live.voice": {
+        "type": "string",
+        "description": "ElevenLabs Realtime voice name",
+    },
+    "voice.elevenlabs_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for ElevenLabs Realtime",
+    },
+    "voice.gemini_live.turn_detection": _select(
+        "Gemini Live end-of-speech turn detection sensitivity",
+        "patient", "balanced", "snappy",
+    ),
+    "stt.gemini.model": _select("Gemini transcription model", *STT_MODEL_CATALOG["gemini"]),
+    "stt.gemini.mode": _select("Gemini transcription mode (smart drops fillers and applies spoken corrections)",
+                               "verbatim", "smart"),
     "display.skin": _select("CLI visual theme", "default", "ares", "mono", "slate"),
     "dashboard.theme": _select(
         "Web dashboard visual theme", "default", "midnight", "ember", "mono", "cyberpunk", "rose"
@@ -225,10 +305,11 @@ _CATEGORY_MERGE: dict[str, str] = {
     # agent tab rather than spawning a one-field orphan category.
     "runtime": "agent",
     "session": "general",
+    "session_search": "general",
     "nous": "agent",
     "connections": "agent",
     "auth": "security",
-    # `fallback.min_switch_reset_seconds` is the only schema-surfaced fallback field.
+    # `fallback.min_switch_reset_seconds` and `fallback.on_usage_window` are the schema-surfaced fallback fields.
     "fallback": "agent",
 }
 
@@ -435,13 +516,13 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
 
 def _validated_main_model_selection(
     cfg: dict, provider: str, model: str, base_url: str = "", api_key: str = "",
-    explicit_endpoint: Optional[bool] = None,
+    explicit_endpoint: Optional[bool] = None, saving_endpoint: bool = False,
 ) -> "ModelSwitchResult":
     """:func:`hermes_cli.model_assignment.validated_main_model_selection` for a dashboard route: a
     rejected pick is a 400 with the switch's reason."""
     from hermes_cli.model_assignment import ModelAssignmentRejected, validated_main_model_selection
     try:
-        return validated_main_model_selection(cfg, provider, model, base_url, api_key, explicit_endpoint)
+        return validated_main_model_selection(cfg, provider, model, base_url, api_key, explicit_endpoint, saving_endpoint)
     except ModelAssignmentRejected as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

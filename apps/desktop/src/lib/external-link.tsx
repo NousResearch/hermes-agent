@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { hostHas } from '@/lib/host-capabilities'
 import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
+import { noteUserOpen } from '@/lib/preview-touch'
 import { $alwaysExternalLinks } from '@/store/external-links'
 
 import { resolveBrandIcon } from './brand-icon'
@@ -188,7 +189,11 @@ export function fetchLinkTitle(url: string): Promise<string> {
   return promise
 }
 
+/** Bulk browsing can reuse known titles without contacting every site in the result set. */
+export const CachedLinkTitlesOnly = createContext(false)
+
 export function useLinkTitle(url?: null | string): string {
+  const cacheOnly = useContext(CachedLinkTitlesOnly)
   const normalizedUrl = useMemo(() => (url ? normalizeExternalUrl(url) : ''), [url])
   const key = useMemo(() => (normalizedUrl ? titleCacheKey(normalizedUrl) : ''), [normalizedUrl])
   const [title, setTitle] = useState(() => (key ? (titleCache.get(key) ?? '') : ''))
@@ -196,15 +201,20 @@ export function useLinkTitle(url?: null | string): string {
   useEffect(() => {
     setTitle(key ? (titleCache.get(key) ?? '') : '')
 
-    if (!key || !isTitleFetchable(normalizedUrl)) {
+    if (!key) {
       return
     }
 
+    // Cache-only skips the fetch, not the subscription: a lookup started before
+    // this subtree went cache-only still lands here, so the list updates with it.
     const subs = titleSubs.get(key) ?? new Set<(value: string) => void>()
 
     subs.add(setTitle)
     titleSubs.set(key, subs)
-    void fetchLinkTitle(normalizedUrl)
+
+    if (!cacheOnly && isTitleFetchable(normalizedUrl)) {
+      void fetchLinkTitle(normalizedUrl)
+    }
 
     return () => {
       subs.delete(setTitle)
@@ -213,7 +223,7 @@ export function useLinkTitle(url?: null | string): string {
         titleSubs.delete(key)
       }
     }
-  }, [key, normalizedUrl])
+  }, [cacheOnly, key, normalizedUrl])
 
   return title
 }
@@ -255,6 +265,7 @@ export function hudForcesNativeLinks(search = typeof window === 'undefined' ? ''
  * where you go for anything needing your logged-in session or a password.
  * Webapp links open in a browser tab by default because sites often reject
  * embedded pages. Keep that handoff synchronous so it retains the click gesture.
+ * Shift-click (`newTab`) keeps the page already open and adds a tab beside it.
  *
  * The pane lives beside the chat, so a link clicked on any other page (Plugins,
  * Connections, Settings) opens in the OS browser, where the user can see it. The
@@ -266,7 +277,10 @@ export function hudForcesNativeLinks(search = typeof window === 'undefined' ? ''
  * browser pane, so it always takes the OS path. The "Always open links in
  * external browser" setting (`$alwaysExternalLinks`) sends every click there.
  */
-export function openLink(href: string, options: { native?: boolean; pane?: LinkPane | null } = {}): void {
+export function openLink(
+  href: string,
+  options: { native?: boolean; newTab?: boolean; pane?: LinkPane | null } = {}
+): void {
   const target = normalizeExternalUrl(href)
 
   if (!target) {
@@ -290,7 +304,7 @@ export function openLink(href: string, options: { native?: boolean; pane?: LinkP
   // pulls the layout/session graph behind it. A static edge would make one
   // link helper drag that whole tree into anything that renders a link. The
   // tab lands a microtask later, which is invisible.
-  void Promise.all([import('@/store/preview'), import('@/app/routes')]).then(([{ openPreview }, { appViewForPath }]) => {
+  void Promise.all([import('@/store/preview'), import('@/app/routes')]).then(([{ openPreview, openUrlInNewBrowserTab }, { appViewForPath }]) => {
     // The in-app browser is the chat's side pane. From any other page
     // (Plugins, Connections, Settings) it would load out of sight, so the
     // click looked dead: hand those links to the OS browser instead.
@@ -303,7 +317,13 @@ export function openLink(href: string, options: { native?: boolean; pane?: LinkP
       return
     }
 
-    openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
+    noteUserOpen(target)
+
+    if (options.newTab) {
+      openUrlInNewBrowserTab(target, hostPathLabel(target))
+    } else {
+      openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
+    }
   })
 }
 
@@ -383,7 +403,7 @@ export function ExternalLink({
         }
 
         event.preventDefault()
-        openLink(target, { native: native || wantsNativeBrowser(event.nativeEvent), pane })
+        openLink(target, { native: native || wantsNativeBrowser(event.nativeEvent), newTab: event.shiftKey, pane })
       }}
       rel="noopener noreferrer"
       target="_blank"

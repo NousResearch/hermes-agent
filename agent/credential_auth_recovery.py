@@ -16,16 +16,22 @@ between turns where nothing may print into the chat.
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
 from agent.error_classifier import FailoverReason
 
+logger = logging.getLogger("run_agent")
+
 # Waits before each retry of an unexpired Nous key that keeps answering 401 (~50 s in total).
 TRANSIENT_AUTH_BACKOFF_S = (5.0, 15.0, 30.0)
 # Cap same-entry OAuth refreshes on a persistent auth failure, else a single-entry pool re-mints forever.
 _MAX_AUTH_REFRESH_ATTEMPTS = 2
+# Immediate retries with a peer-rotated key per Nous 401 episode; past it, the bounded backoff.
+_MAX_FAST_ADOPTIONS = 2
 _ACTIVITY_TOUCH_S = 30.0
 # A 401 this long after the episode's last one starts a new episode (one more refresh allowed):
 # hour-long turns must still recover from a key revoked later in the same turn.
@@ -44,9 +50,17 @@ class AuthRefresh:
 
 def key_was_judged(classified: Any) -> bool:
     """Whether a rejected request's classified error judged the credential at all: a 401 relaying a
-    connect failure is classified ``timeout`` (the proxy never reached its upstream, #154682), so no
-    refresh is due for it."""
-    return classified.reason is not FailoverReason.timeout
+    connect failure (``timeout``, #154682) or an auth edge's wrapped upstream 429/5xx (``rate_limit``,
+    ``overloaded``, ``server_error``) never tested the key, and one naming a limit gets a 429 verdict,
+    so no refresh is due for any of them; a forced one would redeem a single-use refresh token for a
+    failure the credential never had."""
+    return classified.reason not in _NOT_A_CREDENTIAL_VERDICT
+
+
+_NOT_A_CREDENTIAL_VERDICT = frozenset({
+    FailoverReason.timeout, FailoverReason.rate_limit, FailoverReason.overloaded, FailoverReason.server_error,
+    FailoverReason.upstream_rate_limit, FailoverReason.billing,
+})
 
 
 def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
@@ -101,11 +115,6 @@ def _refresh_after_401(agent: Any, retry: Any, status_code: Optional[int]) -> Au
     return AuthRefresh(False, tuple(notes))
 
 
-def _ra():
-    import run_agent
-    return run_agent
-
-
 def _episode(agent: Any, provider: str, entry_id: Optional[str]) -> dict[str, Any]:
     """Per-turn auth-failure state for one pool entry (the turn loop resets the map)."""
     if getattr(agent, "_auth_pool_refresh_counts", None) is None:
@@ -155,20 +164,69 @@ def _entry_for(pool: Any, credential_id: Optional[str], api_key_hint: Optional[s
     return next((e for e in entries if api_key_hint and e.runtime_api_key == api_key_hint), None)
 
 
+def _key_fp(key: Optional[str]) -> str:
+    return hashlib.sha256((key or "").encode()).hexdigest()[:16]
+
+
+def _adopt_peer_rotated_key(agent: Any, pool: Any, episode: dict[str, Any], *, failed_key: Optional[str],
+                            entry_id: Optional[str]) -> bool:
+    """Re-read the store (under its lock); when it holds a key this episode has not seen fail, a peer
+    process rotated the grant: swap it in so the retry goes out at once (no refresh POST, no
+    backoff). At most ``_MAX_FAST_ADOPTIONS`` per episode, never after a stop request, never back to
+    a key that already failed, never onto an unapproved route; otherwise False (the bounded backoff
+    takes over). A store that keeps changing is not proof of a newer key."""
+    failed = episode.setdefault("failed_keys", set())
+    if failed_key:
+        failed.add(_key_fp(failed_key))
+    if (getattr(agent, "_interrupt_requested", False) or not failed_key
+            or episode.get("adoptions", 0) >= _MAX_FAST_ADOPTIONS):
+        return False
+    entry = _entry_for(pool, entry_id, failed_key)
+    if entry is None:
+        return False
+    synced = pool._sync_nous_entry_from_auth_store(entry)
+    key = getattr(synced, "runtime_api_key", None)
+    if not key or _key_fp(key) in failed or not _approved_nous_route(agent, synced):
+        return False
+    episode["adoptions"] = episode.get("adoptions", 0) + 1
+    logger.info("Credential auth failure — pool entry %s: adopted the key a peer process rotated in", entry_id)
+    return agent._swap_credential(synced) is not False
+
+
+def _approved_nous_route(agent: Any, entry: Any) -> bool:
+    """A synchronized row may carry a stored inference URL; a retry may only move the key onto the
+    route the agent already uses, the user's ``NOUS_INFERENCE_BASE_URL`` override, or an allowlisted
+    Nous host. Any other URL keeps the current route (the swap is refused)."""
+    from hermes_cli.auth_nous import _nous_inference_env_override, _validate_nous_inference_url_from_network
+    from hermes_cli.route_identity import normalize_route_base_url
+    url = getattr(entry, "runtime_base_url", None)
+    if not url:
+        return True  # no stored URL: _swap_credential keeps the agent's own route
+    target = normalize_route_base_url(url)
+    current, override = getattr(agent, "base_url", None), _nous_inference_env_override()
+    if (current and normalize_route_base_url(current) == target) or (
+            override and normalize_route_base_url(override) == target):
+        return True
+    if _validate_nous_inference_url_from_network(url):
+        return True
+    logger.warning("Credential auth failure — not moving the Nous key to the stored route %s (not an "
+                         "approved Nous inference host); keeping the current route", url)
+    return False
+
+
 def _retry_after_backoff(agent: Any, pool: Any, episode: dict[str, Any], *, failed_key: Optional[str],
                          entry_id: Optional[str], credential_id: Optional[str], has_retried_429: bool):
     """Wait out a server-side 401 on an unexpired key, then retry with the store's current key."""
-    log = _ra().logger
     step = episode["waits"]
     if step >= len(TRANSIENT_AUTH_BACKOFF_S):
-        log.warning(
+        logger.warning(
             "Credential auth failure persists for pool entry %s after one refresh and %s "
             "backoff retries — treating as unrecoverable and allowing fallback to activate.",
             entry_id, step)
         return False, has_retried_429
     wait = TRANSIENT_AUTH_BACKOFF_S[step]
     episode["waits"] = step + 1
-    log.info(
+    logger.info(
         "Credential auth failure on an unexpired key for pool entry %s — transient 401, "
         "retrying in %.0fs (backoff %s/%s, no further refresh)",
         entry_id, wait, step + 1, len(TRANSIENT_AUTH_BACKOFF_S))
@@ -182,7 +240,9 @@ def _retry_after_backoff(agent: Any, pool: Any, episode: dict[str, Any], *, fail
     # A peer process may have rotated meanwhile: adopt what the store holds now (no POST).
     entry = _entry_for(pool, credential_id or entry_id, failed_key)
     if entry is not None:
-        if agent._swap_credential(pool._sync_nous_entry_from_auth_store(entry)) is False:
+        synced = pool._sync_nous_entry_from_auth_store(entry)
+        # An unapproved stored route is not taken: the retry keeps the agent's current key and route.
+        if _approved_nous_route(agent, synced) and agent._swap_credential(synced) is False:
             return False, has_retried_429
     return True, has_retried_429
 
@@ -190,9 +250,8 @@ def _retry_after_backoff(agent: Any, pool: Any, episode: dict[str, Any], *, fail
 def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_context, api_key_hint,
                          credential_id, rotate_and_swap):
     from agent.agent_runtime_helpers import _is_entitlement_403
-    log = _ra().logger
     if _is_entitlement_403(agent, status_code, error_context):
-        log.info(
+        logger.info(
             "Credential %s — entitlement-shaped 403 from %s; "
             "skipping pool refresh (account lacks subscription, "
             "not a transient auth failure).", status_code if status_code is not None else "auth",
@@ -210,6 +269,12 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
         episode = _episode(agent, provider, entry_id)
         if episode["refreshes"] >= 1:
             # The one forced refresh of this episode already happened: never re-redeem the grant.
+            # A key a peer rotated in meanwhile is retried at once (bounded); a stop request ends it.
+            if getattr(agent, "_interrupt_requested", False):
+                return False, has_retried_429
+            if _adopt_peer_rotated_key(agent, pool, episode, failed_key=api_key_hint,
+                                       entry_id=entry_id or credential_id):
+                return True, has_retried_429
             return _retry_after_backoff(
                 agent, pool, episode, failed_key=api_key_hint, entry_id=entry_id,
                 credential_id=credential_id, has_retried_429=has_retried_429)
@@ -226,7 +291,7 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
     refreshed = pool.try_refresh_matching(**refresh_kwargs)
     if refreshed is None:
         if capped:
-            log.warning(
+            logger.warning(
                 "Credential auth failure persists after %s refreshes for pool entry %s — "
                 "rotating to another entry, or allowing fallback to activate.",
                 _MAX_AUTH_REFRESH_ATTEMPTS, entry_id or credential_id)
@@ -248,7 +313,7 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
         state["refreshes"] += 1
         if not target and state["refreshes"] > _MAX_AUTH_REFRESH_ATTEMPTS:
             return False, has_retried_429
-    log.info("Credential auth failure — refreshed pool entry %s", refreshed_id or "?")
+    logger.info("Credential auth failure — refreshed pool entry %s", refreshed_id or "?")
     if agent._swap_credential(refreshed) is False:
         return False, has_retried_429
     return True, has_retried_429

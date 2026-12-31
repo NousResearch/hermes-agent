@@ -4,6 +4,7 @@ import { atom } from 'nanostores'
 import type { HermesStagedUpload } from '@/global'
 import { deriveDraftTitle } from '@/lib/draft-title'
 import { triggerHaptic } from '@/lib/haptics'
+import { forgetSentImageSource } from '@/lib/sent-image-sources'
 import { persistString, storedString } from '@/lib/storage'
 
 import {
@@ -21,10 +22,12 @@ import {
   writeDraftStash
 } from './composer-draft-stash'
 import { recordDislike, recordFriction } from './desktop-metrics'
+import { trackUnsentInput } from './unsent-input'
 
 /** Release blob: chip previews created for OS image drops (see #63682). */
 export function revokeAttachmentPreviewUrl(url?: string | null) {
   if (url?.startsWith('blob:')) {
+    forgetSentImageSource(url)
     try {
       URL.revokeObjectURL(url)
     } catch {
@@ -76,7 +79,7 @@ export interface ComposerAttachment {
    * which is content/path-derived, this survives draft cloning but changes
    * when the user removes and re-adds the same attachment. */
   occurrenceId?: string
-  kind: 'file' | 'folder' | 'image' | 'terminal' | 'url'
+  kind: 'audio' | 'file' | 'folder' | 'image' | 'terminal' | 'url' | 'video'
   label: string
   detail?: string
   refText?: string
@@ -97,6 +100,17 @@ export interface ComposerAttachment {
    * workspace (remote upload or local stage), and 'error' if that failed.
    * Drives the spinner / error state on the composer attachment card. */
   uploadState?: 'uploading' | 'error'
+  /** A Library file's revision when it was attached (`detail` is its gateway path): the send
+   *  rechecks it on the owner and stops if the file has changed since. */
+  libraryRevision?: LibraryRevision
+}
+
+export interface LibraryRevision {
+  size?: number
+  owner: { connectionId: string; profile: string }
+  sessionId: string
+  /** The owner's `/api/fs/stat` change stamp. */
+  stamp: string
 }
 
 export type ComposerAttachmentPatch = Partial<Omit<ComposerAttachment, 'id' | 'occurrenceId'>>
@@ -250,6 +264,13 @@ export function createComposerAttachmentScope($attachments = atom<ComposerAttach
 
 /** The main chat's scope — the module-level atom, so every existing
  *  `$composerAttachments` reader/writer IS this scope. */
+// The main attachment store survives draft switches. Invalidate pending
+// clipboard reads on both mount and cleanup, including A → B → A.
+export let mainDraftGeneration = 0
+export function advanceMainDraftGeneration() {
+  mainDraftGeneration++
+}
+
 export const mainComposerScope = createComposerAttachmentScope($composerAttachments)
 
 // Per-thread draft stash for the decoupled composer. Session lifecycle never
@@ -340,6 +361,9 @@ const draftsBySession = new Map<string, SessionDraft>(
     .filter((entry): entry is [string, StashEntry & { text: string }] => entry[1].text !== null)
     .map(([key, { text }]) => [key, { attachments: [], text }])
 )
+
+// Drafts of chats that are not on screen; each mounted composer reports its own.
+trackUnsentInput(() => [...draftsBySession.values()].some(draft => draft.attachments.length > 0))
 
 /**
  * Patch one asynchronous attachment occurrence wherever the main composer owns
@@ -515,20 +539,30 @@ export type ComposerDraftSyncMode = 'flush' | 'reload'
 interface ComposerDraftSyncDetail {
   mode: ComposerDraftSyncMode
   target: string
+  scope?: string | null
 }
 
-export function requestComposerDraftSync(mode: ComposerDraftSyncMode, target = 'main'): void {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent<ComposerDraftSyncDetail>(DRAFT_SYNC_EVENT, { detail: { mode, target } }))
+/** A scoped request only touches the named draft. False means its editor is busy editing a queued row. */
+export function requestComposerDraftSync(mode: ComposerDraftSyncMode, target = 'main', scope?: string | null): boolean {
+  if (typeof window === 'undefined') {
+    return true
   }
+
+  return window.dispatchEvent(
+    new CustomEvent<ComposerDraftSyncDetail>(DRAFT_SYNC_EVENT, { cancelable: true, detail: { mode, scope, target } })
+  )
 }
 
-export function onComposerDraftSyncRequest(handler: (detail: ComposerDraftSyncDetail) => void): () => void {
+export function onComposerDraftSyncRequest(handler: (detail: ComposerDraftSyncDetail) => boolean | void): () => void {
   if (typeof window === 'undefined') {
     return () => undefined
   }
 
-  const listener = (event: Event) => handler((event as CustomEvent<ComposerDraftSyncDetail>).detail)
+  const listener = (event: Event) => {
+    if (handler((event as CustomEvent<ComposerDraftSyncDetail>).detail) === false) {
+      event.preventDefault()
+    }
+  }
   window.addEventListener(DRAFT_SYNC_EVENT, listener)
 
   return () => window.removeEventListener(DRAFT_SYNC_EVENT, listener)
@@ -618,8 +652,8 @@ export function migrateSessionDraft(fromKey: string | null | undefined, toKey: s
 
 /**
  * The stored id the pre-session chat is about to be re-homed onto, announced
- * by the site that assigns it (first-send `session.create`, cold-start
- * resume-last-session) and consumed by the composer's scope swap.
+ * by the site that assigns it (first-send `session.create`) and consumed by the
+ * composer's scope swap. Reopening an existing chat is not an assignment.
  *
  * The swap cannot tell an assignment apart from the user opening another
  * session from a new chat — both flip the scope from the `__new__` bucket to

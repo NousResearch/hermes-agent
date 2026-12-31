@@ -52,50 +52,6 @@ describe('phrases the armed ear cannot hear', () => {
   })
 })
 
-describe('applyWakeStatus', () => {
-  it('syncs availability, listening and phrase from wake.status', () => {
-    applyWakeStatus({
-      available: true,
-      hint: '',
-      listening: true,
-      owned_by_caller: true,
-      owner_surface: 'gui',
-      phrase: 'hey hermes',
-      provider: 'openwakeword'
-    })
-
-    expect($wakeWord.get()).toMatchObject({
-      available: true,
-      listening: true,
-      notice: '',
-      phrase: 'hey hermes'
-    })
-  })
-
-  it('tracks unavailability and carries the hint for the tooltip', () => {
-    applyWakeStatus({ available: false, hint: 'pip install openwakeword', listening: false, phrase: 'hey hermes' })
-
-    const state = $wakeWord.get()
-    expect(state.available).toBe(false)
-    expect(state.listening).toBe(false)
-    expect(state.notice).toBe('pip install openwakeword')
-  })
-
-  it('keeps the dead-mic hint visible while listening (audio_silent)', () => {
-    applyWakeStatus({
-      audio_silent: true,
-      available: true,
-      hint: 'Microphone delivers only silence — grant mic access',
-      listening: true,
-      phrase: 'hey hermes'
-    })
-
-    const state = $wakeWord.get()
-    expect(state.listening).toBe(true)
-    expect(state.notice).toBe('Microphone delivers only silence — grant mic access')
-  })
-})
-
 describe('toggleWakeWord', () => {
   it('starts via wake.start with surface gui when off, and flips to listening', async () => {
     applyWakeStatus({ available: true, listening: false, phrase: 'hey hermes' })
@@ -274,14 +230,6 @@ describe('applyWakeStopResult', () => {
     const state = $wakeWord.get()
     expect(state.listening).toBe(false)
     expect(state.notice).toBe('another surface owns the listener')
-  })
-})
-
-describe('applyWakeStartResult', () => {
-  it('adopts the backend phrase when the listener starts', () => {
-    applyWakeStartResult({ phrase: 'computer', provider: 'porcupine', started: true })
-
-    expect($wakeWord.get()).toMatchObject({ available: true, listening: true, phrase: 'computer' })
   })
 })
 

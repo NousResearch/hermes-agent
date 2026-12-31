@@ -149,6 +149,11 @@
   },
   {
     "path": "hermes_cli/doctor_platform.py",
+    "symbol": "_check_windows_profile_home_leftovers",
+    "kind": "bare_which"
+  },
+  {
+    "path": "hermes_cli/doctor_platform.py",
     "symbol": "_macos_desktop_dr",
     "kind": "bare_which"
   },
@@ -407,11 +412,6 @@
   {
     "path": "pm/shell.py",
     "symbol": "bash",
-    "kind": "bare_which"
-  },
-  {
-    "path": "pm/workspace.py",
-    "symbol": "install_node_sidecar",
     "kind": "bare_which"
   },
   {

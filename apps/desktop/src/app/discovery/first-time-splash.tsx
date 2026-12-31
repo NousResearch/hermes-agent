@@ -164,9 +164,6 @@ function Places({ nextRef, onNext, subtitleId, titleId }: PlacesProps) {
         <p className="discovery-welcome-lead-line">{copy.style.line}</p>
       </div>
       <div className="discovery-welcome-actions">
-        <Button className="discovery-welcome-action" onClick={onNext} ref={nextRef}>
-          {copy.style.action}
-        </Button>
         {PORTAL_SHELL_RELEASE_ENABLED && (
           <Button
             className="discovery-welcome-action"
@@ -179,6 +176,9 @@ function Places({ nextRef, onNext, subtitleId, titleId }: PlacesProps) {
             {t.simplifiedAgents.switchBackToClassic}
           </Button>
         )}
+        <Button className="discovery-welcome-action" onClick={onNext} ref={nextRef}>
+          {copy.style.action}
+        </Button>
       </div>
       <WebAppNudge />
       {place && (
@@ -231,23 +231,9 @@ function Style({ onBack, reopened, subtitleId, titleId, titleRef }: StyleProps) 
         <p className="discovery-welcome-lead-line">{copy.footnote}</p>
       </div>
       <div className="discovery-welcome-actions">
-        {signUpRequired ? (
-          <>
-            <Button className="discovery-welcome-action" onClick={() => leave('signup', reopened)}>
-              {copy.signUp}
-            </Button>
-            <Button className="discovery-welcome-action" onClick={() => leave('close', reopened)} variant="secondary">
-              {copy.lookAround}
-            </Button>
-          </>
-        ) : (
-          <Button className="discovery-welcome-action" onClick={() => leave('close', reopened)}>
-            {copy.start}
-          </Button>
-        )}
         {PORTAL_SHELL_RELEASE_ENABLED && (
           <Button
-            className="discovery-welcome-action"
+            className={signUpRequired ? 'discovery-welcome-action me-auto' : 'discovery-welcome-action'}
             onClick={() => {
               closeFirstTimeSplash('close')
               setPortalPreferred(false)
@@ -255,6 +241,20 @@ function Style({ onBack, reopened, subtitleId, titleId, titleRef }: StyleProps) 
             variant="ghost"
           >
             {t.simplifiedAgents.switchBackToClassic}
+          </Button>
+        )}
+        {signUpRequired ? (
+          <>
+            <Button className="discovery-welcome-action" onClick={() => leave('close', reopened)} variant="secondary">
+              {copy.lookAround}
+            </Button>
+            <Button className="discovery-welcome-action" onClick={() => leave('signup', reopened)}>
+              {copy.signUp}
+            </Button>
+          </>
+        ) : (
+          <Button className="discovery-welcome-action" onClick={() => leave('close', reopened)}>
+            {copy.start}
           </Button>
         )}
       </div>

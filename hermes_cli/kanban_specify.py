@@ -2,9 +2,9 @@
 
 ``hermes kanban specify [task_id | --all]`` asks the auxiliary LLM for a
 tightened title + concrete body for a Triage task, then flips it
-``triage -> todo`` via ``kanban_db.specify_triage_task``.
+``triage -> todo`` via ``kanban_triage.promote.specify_triage_task``.
 
-Mirrors ``hermes_cli/goals.py``: same aux-client pattern, same "empty config
+Mirrors ``hermes_cli/goals/``: same aux-client pattern, same "empty config
 => skip, don't crash" tolerance. One shot, no retry loop. JSON mode is not
 requested (works on providers without it); the parse is lenient and falls
 back to "whole reply is the body" so a malformed reply never strands a task.
@@ -19,8 +19,12 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from agent.compaction.stubs import elide_middle
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked, list_automatic_triage_ids
+from hermes_cli.kanban_triage.promote import specify_triage_task
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, head_tail_split
 
 from utils import env_int
 
@@ -89,20 +93,23 @@ _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
 
 
 def _extract_json_blob(raw: str, fence_re: re.Pattern = _FENCE_RE) -> Optional[dict]:
-    """Lenient JSON object extraction: strip code fences, take the first ``{``
-    to the last ``}``. None if nothing parses to a dict."""
+    """Lenient JSON object extraction: strip code fences, take the first ``{`` to the last ``}``,
+    or the one complete object when the prose around it has braces too. None if nothing parses
+    to a dict."""
     if not raw:
         return None
+    from agent.subagents.output_schema import cut_from_array, sole_json_value
+
     stripped = fence_re.sub("", raw.strip())
     first = stripped.find("{")
     last = stripped.rfind("}")
-    if first == -1 or last == -1 or last <= first:
-        return None
     try:
-        val = json.loads(stripped[first : last + 1])
-    except (ValueError, json.JSONDecodeError):
-        return None
-    return val if isinstance(val, dict) else None
+        if first >= 0 and not cut_from_array(stripped, first, last + 1):
+            return json.loads(stripped[first : last + 1])
+    except ValueError:
+        pass
+    span = sole_json_value(stripped, openers="{")
+    return json.loads(span) if span else None
 
 
 def _nonblank(v) -> Optional[str]:
@@ -123,23 +130,25 @@ def _profile_author(default: str = "specifier") -> str:
     return current_profile_name() or os.environ.get("USER") or default
 
 
-def _load_triage_task(task_id: str) -> tuple[Optional[kb.Task], str]:
-    """``(task, "")`` when the task exists and is in triage, else ``(None, reason)``."""
+def _load_triage_task(task_id: str, *, allow_loop_parked: bool) -> tuple[Optional[kb.Task], str]:
+    """``(task, "")`` when the task is in triage and the caller may take it, else ``(None, reason)``."""
     with kbc.connect_closing() as conn:
         task = kb.get_task(conn, task_id)
+        held = not allow_loop_parked and is_loop_parked(conn, task_id)
     if task is None:
         return None, "unknown task id"
     if task.status != "triage":
         return None, f"task is not in triage (status={task.status!r})"
-    return task, ""
+    return (None, HELD_REASON) if held else (task, "")
 
 
 def _task_prompt_fields(task: kb.Task) -> dict[str, str]:
-    """Bounded ``task_id``/``title``/``body`` for the user prompt templates."""
+    """Bounded ``task_id``/``title``/``body`` for the user prompt templates. An oversized body keeps both
+    ends (acceptance criteria sit last); this model has no tools, so no file is named."""
     return {
         "task_id": task.id,
         "title": _truncate(task.title or "", 400),
-        "body": _truncate(task.body or "(no body)", 4000),
+        "body": elide_middle(task.body or "(no body)", *head_tail_split(DEFAULT_RESULT_SIZE_CHARS)),
     }
 
 
@@ -192,11 +201,13 @@ def specify_task(
     *,
     author: Optional[str] = None,
     timeout: Optional[int] = None,
+    allow_loop_parked: bool = False,
 ) -> SpecifyOutcome:
     """Specify one triage task and promote it to ``todo``. Expected failures
     (not in triage, no aux client, API error, malformed reply) surface as
-    ``ok=False`` so an ``--all`` sweep continues."""
-    task, reason = _load_triage_task(task_id)
+    ``ok=False`` so an ``--all`` sweep continues. ``allow_loop_parked``: a person named
+    this card, so it may also be one held for them."""
+    task, reason = _load_triage_task(task_id, allow_loop_parked=allow_loop_parked)
     if task is None:
         return SpecifyOutcome(task_id, False, reason)
 
@@ -221,21 +232,21 @@ def specify_task(
             return SpecifyOutcome(task_id, False, "LLM response missing title and body")
 
     with kbc.connect_closing() as conn:
-        ok = kb.specify_triage_task(
+        ok = specify_triage_task(
             conn,
             task_id,
             title=new_title,
             body=new_body,
             author=author or _profile_author(),
+            allow_loop_parked=allow_loop_parked,
         )
     if not ok:
-        # Race: promoted/archived between our read and the write.
+        # Race: promoted/archived/held between our read and the write.
         return SpecifyOutcome(task_id, False, "task moved out of triage before promotion")
     return SpecifyOutcome(task_id, True, "specified", new_title=new_title)
 
 
 def list_triage_ids(*, tenant: Optional[str] = None) -> list[str]:
-    """Task ids in the triage column; ``tenant`` narrows the sweep."""
+    """Triage cards a sweep may take; ``tenant`` narrows it."""
     with kbc.connect_closing() as conn:
-        tasks = kb.list_tasks(conn, status="triage", tenant=tenant, include_archived=False)
-    return [t.id for t in tasks]
+        return list_automatic_triage_ids(conn, tenant=tenant)

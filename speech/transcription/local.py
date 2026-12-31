@@ -21,8 +21,8 @@ from typing import Any, Dict, Optional
 
 from speech.transcription.audio import _find_whisper_binary, _prepare_local_audio, _run_quiet
 from speech.transcription.settings import (
-    DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_STT_LANGUAGE, GROQ_MODELS, LOCAL_STT_COMMAND_ENV, RETIRED_GROQ_MODELS,
-    OPENAI_MODELS, STT_MODEL_CATALOG, _config_number, _error_result, _log_prompt_unsupported, _ok_result,
+    DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_STT_LANGUAGE, DEFAULT_WHISPER_MODEL, GROQ_MODELS, LOCAL_STT_COMMAND_ENV, RETIRED_GROQ_MODELS,
+    OPENAI_MODELS, STT_MODEL_CATALOG, TINYASR_MODEL, _config_number, _error_result, _log_prompt_unsupported, _ok_result,
     _process_error_detail)
 
 # Log-record parity with the origin module.
@@ -78,17 +78,23 @@ def _has_local_command() -> bool:
 
 
 def _normalize_local_model(model_name: Optional[str]) -> str:
-    """Return a valid faster-whisper size; cloud-only names (``whisper-1`` …) fall back to the default with a warning."""
+    """Return a valid local model; cloud-only names (``whisper-1`` …) fall back to the default with a warning."""
     if not model_name:
         return DEFAULT_LOCAL_MODEL
     if model_name in OPENAI_MODELS | GROQ_MODELS | RETIRED_GROQ_MODELS:
         logger.warning(
             "STT model '%s' is a cloud-only name and cannot be used with the local "
             "provider. Falling back to '%s'. Set stt.local.model to a valid "
-            "faster-whisper size (%s).",
+            "local model (%s).",
             model_name, DEFAULT_LOCAL_MODEL, ", ".join(STT_MODEL_CATALOG["local"]))
         return DEFAULT_LOCAL_MODEL
     return model_name
+
+
+def _whisper_model(model_name: Optional[str]) -> str:
+    """The Whisper size to run for a local model name: TinyASR's own name is not one."""
+    name = _normalize_local_model(model_name)
+    return DEFAULT_WHISPER_MODEL if name == TINYASR_MODEL else name
 
 
 # A failed on-demand install is not retried for this long: one dictation's warm-up (recording start)
@@ -126,10 +132,10 @@ def _try_lazy_install_stt() -> bool:
         # pm installs are gated by security.allow_lazy_installs; never a blocking
         # prompt mid-session. See #40490.
         import pm
-        pm.ensure_import("stt-whisper")
+        pm.ensure_import("whisper")
         if _ilu.find_spec("faster_whisper"):
             # Resolution reads the transcriber's import-time flag: once installed, status probes
-            # and the next transcription see Local Whisper without a restart.
+            # and the next transcription see it without a restart.
             from speech.transcription import transcriber  # health: allow PLC0415 -- transcriber imports this module
             transcriber._HAS_FASTER_WHISPER = True
             _install_failure = None
@@ -143,7 +149,7 @@ def _try_lazy_install_stt() -> bool:
             "When the message names a restart, this process selected its dependency generation at "
             "boot and a new one cannot take effect in-flight; otherwise the Hermes process user "
             "may not be able to write to the dependency environment. Run `hermes tools` as the "
-            "Hermes installation owner and select Local Whisper under Speech-to-Text.",
+            "Hermes installation owner and pick a Whisper model under Speech-to-Text.",
             exc)
     _install_failure = (time.monotonic(), reason)
     return False
@@ -154,7 +160,8 @@ def _try_lazy_install_stt() -> bool:
 # narrow (library names + dlopen phrasing) so legitimate runtime failures like "CUDA
 # out of memory" surface to the user instead of silently running on CPU.
 _CUDA_LIB_ERROR_MARKERS = (
-    "libcublas", "libcudnn", "libcudart", "cannot be loaded", "cannot open shared object",
+    # Lowercase library stems match Linux (libcublas.so.12) and Windows (cublas64_12.dll) names.
+    "cublas", "cudnn", "cudart", "cannot be loaded", "cannot open shared object",
     "no kernel image is available", "CUBLAS_STATUS_NOT_SUPPORTED", "no CUDA-capable device",
     "CUDA driver version is insufficient")
 
@@ -162,6 +169,21 @@ _CUDA_LIB_ERROR_MARKERS = (
 def _looks_like_cuda_lib_error(exc: BaseException) -> bool:
     """Heuristic: is this a missing/broken CUDA runtime library (not a legitimate runtime failure)?"""
     return any(marker in str(exc) for marker in _CUDA_LIB_ERROR_MARKERS)
+
+
+# Why CUDA proved unusable in this process (first missing-library failure), or None. Once set,
+# every later model load goes straight to CPU: CUDA is an opportunistic choice, never a retry loop.
+_cuda_unusable: Optional[str] = None
+
+
+def mark_cuda_unusable(exc: BaseException) -> None:
+    """Remember a CUDA library failure for the process; log it once."""
+    global _cuda_unusable
+    if _cuda_unusable is not None:
+        return
+    _cuda_unusable = str(exc)
+    logger.warning("faster-whisper can't use CUDA here (%s); using CPU (int8) for the rest of this "
+                   "process. Install the NVIDIA CUDA runtime (cuBLAS/cuDNN) to use the GPU.", exc)
 
 
 def _sysctl_value(name: str) -> str:
@@ -249,13 +271,14 @@ def _load_local_whisper_model(model_name: str, device: str = "auto", compute_typ
         logger.info("Apple Silicon/Rosetta detected — loading faster-whisper on CPU "
                     "(int8) to avoid native device autodetection crashes")
         return _create_whisper_model(model_name, device="cpu", compute_type="int8")
+    if device != "cpu" and _cuda_unusable is not None:
+        return _create_whisper_model(model_name, device="cpu", compute_type="int8")
     try:
         return _create_whisper_model(model_name, device=device, compute_type=compute_type)
     except Exception as exc:
         if not _looks_like_cuda_lib_error(exc):
             raise
-        logger.warning("faster-whisper CUDA load failed (%s) — falling back to CPU (int8). "
-                       "Install the NVIDIA CUDA runtime (libcublas/libcudnn) to use GPU.", exc)
+        mark_cuda_unusable(exc)
         return _create_whisper_model(model_name, device="cpu", compute_type="int8")
 
 
@@ -342,7 +365,7 @@ def _transcribe_local_command(
     # Language: hook override > stt.local.language > stt.language > env > "en".
     configured_language = language or _resolve_stt_language("local")
     language = _normalize_local_stt_language(configured_language) or DEFAULT_LOCAL_STT_LANGUAGE
-    normalized_model = _normalize_local_model(model_name)
+    normalized_model = _whisper_model(model_name)
     try:
         if not os.getenv(LOCAL_STT_COMMAND_ENV, "").strip():
             from speech.transcription.whisper_cpp import ensure_whisper_cpp_models, whisper_cpp_command

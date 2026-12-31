@@ -1,7 +1,6 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { Input } from '@/components/ui/input'
-import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
@@ -34,7 +33,6 @@ export interface ConfigFieldProps {
   descriptionOverride?: string
   /** Page-specific title (agent settings name rows as the Figma page draws them). */
   labelOverride?: string
-  segmented?: boolean
 }
 
 export function parseListFieldDraft(raw: string): string[] {
@@ -64,8 +62,7 @@ export function ConfigField({
   onChange,
   descriptionExtra,
   descriptionOverride,
-  labelOverride,
-  segmented = false
+  labelOverride
 }: ConfigFieldProps) {
   const { t } = useI18n()
   const value = fieldDisplayValue(schemaKey, storedValue)
@@ -194,7 +191,6 @@ export function ConfigField({
         optionLabels={optionLabels}
         options={selectOptions}
         schemaKey={schemaKey}
-        segmented={segmented}
         value={value}
       />
     )
@@ -268,12 +264,19 @@ function ListField({
   placeholder
 }: {
   value: unknown
-  onChange: (value: unknown) => void
+  /** The page's onChange may return whether it accepted the edit, when it has to ask first. */
+  onChange: (value: unknown) => void | Promise<boolean>
   placeholder: string
 }) {
   const normalizedValue = Array.isArray(value) ? value.join(', ') : String(value ?? '')
   const [draft, setDraft] = useState(normalizedValue)
   const focusedRef = useRef(false)
+  // The saved value can change while a confirmation is open.
+  const savedRef = useRef(normalizedValue)
+
+  useLayoutEffect(() => {
+    savedRef.current = normalizedValue
+  }, [normalizedValue])
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -284,8 +287,30 @@ function ListField({
   const commitDraft = () => {
     const parsed = parseListFieldDraft(draft)
     setDraft(parsed.join(', '))
-    onChange(parsed)
+
+    // A refused edit (the user cancelled a confirmation) leaves the saved value unchanged, so
+    // nothing re-syncs the draft: put it back here instead of showing a value that was never kept.
+    void onChange(parsed)?.then(accepted => {
+      if (!accepted) {
+        setDraft(savedRef.current)
+      }
+    })
   }
+
+  // Leaving by keyboard never blurs the field: hand over what was typed.
+  const leaveRef = useRef<() => void>(() => {})
+
+  useLayoutEffect(() => {
+    leaveRef.current = () => {
+      if (focusedRef.current && draft !== normalizedValue) {
+        commitDraft()
+      }
+    }
+  })
+
+  // A layout cleanup, so the edit reaches the page before the page's own save-on-leave
+  // (use-save-on-leave.ts, a passive cleanup) runs.
+  useLayoutEffect(() => () => leaveRef.current(), [])
 
   return (
     <Input
@@ -300,6 +325,9 @@ function ListField({
       }}
       onKeyDown={e => {
         if (e.key === 'Enter') {
+          // The blur can open a dialog that takes focus; without this the same keypress then
+          // lands on its default button and answers the question.
+          e.preventDefault()
           e.currentTarget.blur()
         }
       }}
@@ -320,7 +348,6 @@ interface EnumControlProps {
   optionLabels?: Record<string, string>
   optionHints?: Record<string, string>
   onChange: (value: unknown) => void
-  segmented: boolean
 }
 
 function EnumControl({
@@ -330,8 +357,7 @@ function EnumControl({
   disabledOptions,
   optionLabels,
   optionHints,
-  onChange,
-  segmented
+  onChange
 }: EnumControlProps) {
   const { t } = useI18n()
   const c = t.settings.config
@@ -346,17 +372,6 @@ function EnumControl({
     option
       ? (optionLabels?.[option] ?? (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : prettyName(option)))
       : emptyLabel()
-
-  if (segmented) {
-    return (
-      <SegmentedControl
-        onChange={change}
-        options={options.map(option => ({ id: option || EMPTY_SELECT_VALUE, label: label(option) }))}
-        sizing="content"
-        value={selected}
-      />
-    )
-  }
 
   return (
     <Select onValueChange={change} value={selected}>

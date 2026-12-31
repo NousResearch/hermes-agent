@@ -69,6 +69,30 @@ def format_config_parse_failure(config_path: Path, exc: Exception, *, fallback: 
     return f"Your settings file ({config_path}) has a formatting error{at}. {fallback_msg} {repair}"
 
 
+def unreadable_config_issue():
+    """One :class:`ConfigIssue` while the active config.yaml exists but cannot be read, else None. Every
+    reader falls back, so nothing else tells a client that the file is not in use. It names the line and
+    never what is on it."""
+    from hermes_cli.config import read_raw_config_readonly
+    from hermes_cli.config_issues import ConfigIssue
+    from hermes_constants import display_hermes_home
+
+    config = read_raw_config_readonly()
+    if not isinstance(config, FailedConfigRead):
+        return None
+    exc = config.read_error
+    if not isinstance(exc, Exception):  # a SystemExit: the config server did not answer, no file to fix
+        return None
+    name = f"{display_hermes_home()}/config.yaml"
+    unused = "Hermes is not using the settings in it until it is fixed."
+    if isinstance(exc, OSError):
+        return ConfigIssue("error", f"{name} could not be read. {unused}", _read_error_fix(exc))
+    where = _yaml_error_location(exc)
+    return ConfigIssue(
+        "error", f"{name} has a formatting error{f' at {where}' if where else ''}. {unused}",
+        _PARSE_FAILURE_REPAIR_MSG.format(where=where or "the problem"))
+
+
 def _warn_config_parse_failure(
     config_path: Path, exc: Exception, *, fallback: str = "defaults") -> None:
     """Surface a config.yaml parse failure to log and stderr (once per file signature).
@@ -134,10 +158,14 @@ def get_active_config_parse_failure() -> Optional[str]:
     """Return the recorded parse error while the ACTIVE config.yaml is still byte-identical
     (``file_cache_version`` with its content digest) to the file that failed to parse; else None."""
     from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import versioned_cache_value
+
     try:
-        record = _CONFIG_PARSE_FAILURES[str(path := get_config_path())]
-        sig = _failure_version(path)
-        return record[len(sig)] if sig == record[:len(sig)] else None
+        path = get_config_path()
+        path_key = str(path)
+        if path_key not in _CONFIG_PARSE_FAILURES:
+            return None
+        return versioned_cache_value(_CONFIG_PARSE_FAILURES, path_key, _failure_version(path))
     except Exception:
         return None
 

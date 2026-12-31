@@ -780,6 +780,20 @@ function Invoke-Logged {
         $logPath = Join-Path (Join-Path $HermesHome 'logs') 'install.log'
         try {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $logPath) | Out-Null
+            # Restrict both new and existing logs before appending any child output.
+            $logPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($logPath)
+            if (-not (Test-Path -LiteralPath $logPath)) {
+                [IO.File]::Open($logPath, 'CreateNew', 'Write').Dispose()
+            }
+            $item = Get-Item -LiteralPath $logPath -Force
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Expected a regular install log'
+            }
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl = [Security.AccessControl.FileSecurity]::new()
+            $acl.SetAccessRuleProtection($true, $false)
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+            Set-Acl -LiteralPath $logPath -AclObject $acl -ErrorAction Stop
             $logWriter = New-Object System.IO.StreamWriter($logPath, $true, (New-Object System.Text.UTF8Encoding($false)))
         } catch {
             # An unwritable log must not stop the install: stream instead.
@@ -1067,6 +1081,53 @@ function Get-RealDirectoryPath([string]$Path) {
     return $real
 }
 
+# A blobless clone's checkout lazy-fetches the files from the promisor remote; some networks and
+# GitHub edges refuse that request (HTTP 400, #153258) while an ordinary clone works. Clone again
+# without a filter into the same unpublished $Tree, with full history: a shallow checkout fails a
+# pinned rerun's ancestry check, and `hermes update` deepens it with the same filtered requests
+# this network refuses. Keep it only when it resolves to the commit the partial clone named for the
+# pin or release tag ($Target, or '' for the branch tip). Returns whether $Tree now holds that checkout; removes it otherwise.
+function Receive-UnfilteredClone([string]$Tree, [string]$Target, [string[]]$Progress, [string[]]$LongPaths) {
+    $want = $null
+    if ($Target) {
+        $want = (Invoke-Native { git -C $Tree rev-parse --verify --quiet "$Target^{commit}" 2>$null })
+        if ($LASTEXITCODE -or -not $want) { return $false }
+        $want = "$want".Trim()
+    }
+    $what = if ($Target) { $Target } else { $Branch }
+    Write-Warn "checkout of the partial clone failed; downloading $what again without a filter"
+    Remove-Item -LiteralPath $Tree -Recurse -Force -ErrorAction SilentlyContinue
+    Invoke-Logged -MayFail "Cloning $RepoUrl ($Branch) without a filter" { git clone @Progress @LongPaths --no-checkout --branch $Branch $RepoUrl $Tree }
+    $ok = -not $LASTEXITCODE
+    $checkoutAt = $Target
+    if ($ok -and $Target -and $Commit) {
+        Invoke-Logged -MayFail "Fetching $Commit" { git -C $Tree fetch origin $want }
+        $ok = -not $LASTEXITCODE
+        $checkoutAt = $want
+    } elseif ($ok -and $Target) {
+        Invoke-Logged -MayFail "Fetching $Target" { git -C $Tree fetch origin "+refs/tags/${Target}:refs/tags/${Target}" }
+        $ok = -not $LASTEXITCODE
+    }
+    if ($ok) {
+        # Revalidate: the tag (or pin) must still name the commit the partial clone resolved.
+        $probe = if ($checkoutAt) { $checkoutAt } else { 'HEAD' }
+        $got = (Invoke-Native { git -C $Tree rev-parse --verify --quiet "$probe^{commit}" 2>$null })
+        $got = if ($LASTEXITCODE) { '' } else { "$got".Trim() }
+        if (-not $got -or ($want -and $got -cne $want)) {
+            Write-Warn "the unfiltered clone resolves $probe to $(if ($got) { $got } else { 'nothing' }), not $want; not publishing it"
+            $ok = $false
+        }
+    }
+    if ($ok) {
+        Invoke-Logged -MayFail "Checking out $what" {
+            if ($checkoutAt) { git -C $Tree checkout --force --detach $checkoutAt } else { git -C $Tree reset --hard HEAD }
+        }
+        $ok = -not $LASTEXITCODE
+    }
+    if (-not $ok) { Remove-Item -LiteralPath $Tree -Recurse -Force -ErrorAction SilentlyContinue }
+    return $ok
+}
+
 function Stage-Repository {
     $pinned = $false
     # Not $channel: variables are case-insensitive, and the helpers below read the -Channel
@@ -1121,7 +1182,7 @@ function Stage-Repository {
         # just the first clone.
         if ($env:HERMES_REPO_URL) {
             Invoke-Native { git -C $InstallDir remote set-url origin $RepoUrl }
-            if ($LASTEXITCODE) { Fail "cannot point origin at $RepoUrl" git_fetch_failed }
+            if ($LASTEXITCODE) { Fail "cannot update origin URL" git_fetch_failed }
         }
         # No recorded choice: an official checkout tracks stable, as `hermes update` does.
         if (-not $chosen) {
@@ -1299,7 +1360,7 @@ function Stage-Repository {
                 # still resolve), file contents fetched on demand. Not treeless:
                 # a long-lived treeless checkout re-downloads whole trees on every
                 # checkout and history walk (#129712).
-                $cloneLabel = "Cloning $RepoUrl ($Branch) into $InstallDir"
+                $cloneLabel = "Cloning repository ($Branch) into $InstallDir"
                 if ($attempt -gt 1) { $cloneLabel += " (attempt $attempt of 3)" }
                 Invoke-Logged $cloneLabel { git clone @progress @longPaths --filter=blob:none @checkout --branch $Branch $RepoUrl $tree }
                 if (-not $LASTEXITCODE) { $cloned = $true; break }
@@ -1334,6 +1395,11 @@ function Stage-Repository {
                     }
                     if (-not $LASTEXITCODE) { $materialized = $true; break }
                     if ($attempt -lt 2) { Start-Sleep -Seconds 5 }
+                }
+                if (-not $materialized) {
+                    $checkoutError = $script:NativeError
+                    $materialized = Receive-UnfilteredClone $tree $detachAt $progress $longPaths
+                    if (-not $materialized) { $script:NativeError = $checkoutError }
                 }
                 if (-not $materialized) {
                     $what = if ($Commit) { $Commit } else { "the cloned tree" }

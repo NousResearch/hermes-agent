@@ -39,8 +39,13 @@ def _paged(message: dict[str, Any], position: int, durable: int) -> PagedMessage
 class StoredReadsMixin(MessageBase):
     """The reads ``session.transcript`` and the picker make without attaching; none changes a stored row."""
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        return self._snapshot()
+    def read_snapshot(self, *, pinned_only: bool = False) -> ContextManager[ReadCheck]:
+        return self._unpinned() if pinned_only else self._snapshot()
+
+    @contextmanager
+    def _unpinned(self) -> Iterator[ReadCheck]:
+        # Nothing here can be pinned, so a pinned-only snapshot never claims one generation.
+        yield ReadCheck(lambda: False, pinned=False)
 
     @contextmanager
     def _snapshot(self) -> Iterator[ReadCheck]:

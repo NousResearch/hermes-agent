@@ -23,6 +23,29 @@ ERROR_BODY_LIMIT_BYTES = 8 * 1024  # a refusal (429 included) is read only this 
 _bucket_open_at: dict[str, float] = {}  # url -> monotonic time its bucket refills
 
 
+def attachment_warnings(message: dict[str, Any], expected: int) -> list[str]:
+    """A caption alone must not suppress the long-reply text fallback."""
+    attachments = message.get("attachments")
+    if expected and (not isinstance(attachments, list) or len(attachments) < expected
+                     or not all(isinstance(item, dict) and item.get("id") for item in attachments)):
+        return ["Discord did not confirm all attachments"]
+    return []
+
+
+def forum_result(data: dict[str, Any], chat_id: str, expected: int, warnings: list[str]) -> dict[str, Any]:
+    """Discord returns the starter message inside the newly created thread."""
+    thread_id = data.get("id")
+    starter = data.get("message") or {}
+    warnings = warnings + attachment_warnings(starter, expected)
+    result = {
+        "success": True, "platform": "discord", "chat_id": chat_id,
+        "thread_id": thread_id, "message_id": starter.get("id", thread_id),
+    }
+    if warnings:
+        result["warnings"] = warnings
+    return result
+
+
 def api_url(path: str) -> str:
     """``https://discord.com/api/v10/<path>``, from discord.py's ``Route.BASE`` when installed."""
     try:

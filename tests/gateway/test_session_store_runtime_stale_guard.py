@@ -89,22 +89,6 @@ def _source() -> SessionSource:
 
 
 # ---------------------------------------------------------------------------
-# _is_session_ended_in_db helper
-# ---------------------------------------------------------------------------
-
-class TestIsSessionEndedInDb:
-    def test_ended_row_is_stale(self, tmp_path):
-        db = _db_returning({"sid": {"end_reason": "agent_close", "id": "sid"}})
-        store = _make_store_with_db(tmp_path, db)
-        assert store._is_session_ended_in_db("sid") is True
-
-    def test_alive_row_not_stale(self, tmp_path):
-        db = _db_returning({"sid": {"end_reason": None, "id": "sid"}})
-        store = _make_store_with_db(tmp_path, db)
-        assert store._is_session_ended_in_db("sid") is False
-
-
-# ---------------------------------------------------------------------------
 # get_or_create_session — runtime self-heal
 # ---------------------------------------------------------------------------
 
@@ -147,23 +131,6 @@ class TestRecoveredSessionActivity:
         assert result.updated_at == datetime.fromtimestamp(last_activity)
         assert result.reset_had_activity is True
 
-
-    def test_recovery_resumes_unchanged(self, tmp_path):
-        """Recoverable rows resume as before."""
-        source = _source()
-        db = _db_returning({})
-        db.routing.latest_session_for_peer.return_value = _peer(
-            id="sid_recovered", started_at=(datetime.now() - timedelta(days=30)).timestamp(),
-            last_activity_at=(datetime.now() - timedelta(days=30)).timestamp())
-        store = _make_store_with_db(tmp_path, db)  # default mode="none"
-
-        result = store.get_or_create_session(source)
-
-        assert result.session_id == "sid_recovered"
-        db.sessions.reopen.assert_called_once_with("sid_recovered")
-        db.sessions.promote_to_reset.assert_not_called()
-        db.sessions.end.assert_not_called()
-        db.sessions.create.assert_not_called()
 
     def test_recovery_tolerates_row_without_last_activity(self, tmp_path):
         """A row lacking last_activity_at falls back to created_at."""

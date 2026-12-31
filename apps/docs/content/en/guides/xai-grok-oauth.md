@@ -112,7 +112,7 @@ After login, `~/.hermes/config.yaml` will contain:
 model:
   default: grok-4.6
   provider: xai-oauth
-  base_url: https://api.x.ai/v1
+  base_url: https://cli-chat-proxy.grok.com/v1
 ```
 
 ### Provider aliases
@@ -120,10 +120,10 @@ model:
 All of the following resolve to `xai-oauth`:
 
 ```bash
-hermes --provider xai-oauth        # canonical
-hermes --provider grok-oauth       # alias
-hermes --provider x-ai-oauth       # alias
-hermes --provider xai-grok-oauth   # alias
+hermes chat --provider xai-oauth        # canonical
+hermes chat --provider grok-oauth       # alias
+hermes chat --provider x-ai-oauth       # alias
+hermes chat --provider xai-grok-oauth   # alias
 ```
 
 ## Direct-to-xAI Tools (TTS / Image / Video / Transcription / X Search)
@@ -148,6 +148,10 @@ The `video_gen` toolset is disabled by default. Enable it in `hermes tools` → 
 
 :::note[X search auto-enables when xAI credentials are present]
 The `x_search` toolset auto-enables whenever xAI credentials (a SuperGrok / X Premium+ OAuth token or `XAI_API_KEY`) are configured. Disable explicitly via `hermes tools` → `🐦 X (Twitter) Search` (press space) if you don't want this. The tool routes through xAI's built-in `x_search` Responses API — it works with **either** your SuperGrok / X Premium+ OAuth login or a paid `XAI_API_KEY`, and prefers OAuth when both are configured (uses your subscription quota instead of API spend). The tool schema is hidden from the model when no xAI credentials are configured, regardless of whether the toolset is enabled.
+:::
+
+:::note[Grok Voice in the desktop voice chat]
+The desktop's Grok Voice engine (`voice.voice_chat_mode: grok-live`) mints its short-lived realtime token with your SuperGrok / X Premium+ sign-in, so no API key is needed. With both a sign-in and an xAI API key (`XAI_API_KEY` or `voice.grok_live.api_key`), `voice.grok_live.auth: auto` (the default) uses the sign-in first and the key only when xAI refuses the sign-in or its allowance is used up; `subscription` and `api_key` pin one of them. See [Subscription or API key](../user-guide/features/voice-mode.md#subscription-or-api-key).
 :::
 
 ### Models

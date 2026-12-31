@@ -117,9 +117,11 @@ class FetchResult:
 
     @property
     def ok(self) -> bool:
+        """Whether the fetch finished without an error."""
         return self.error is None
 
     def fail(self, error: str, kind: ErrorKind) -> FetchResult:
+        """Record an error and return this result."""
         self.error, self.error_kind = error, kind
         return self
 
@@ -165,6 +167,7 @@ class SecretSource(ABC):
         raw ``secrets.<name>`` section and may be malformed."""
 
     def is_enabled(self, cfg: dict) -> bool:
+        """Whether the source's config section turns it on."""
         return bool(isinstance(cfg, dict) and cfg.get("enabled"))
 
     def override_existing(self, cfg: dict) -> bool:
@@ -271,6 +274,9 @@ def run_secret_cli(argv: Sequence[str], *, allow_env: Sequence[str] = (), extra_
     and ``extra_env``. ``NO_COLOR=1`` + ANSI-scrubbed stderr; stdin is /dev/null so
     a prompting helper fails fast. Pass user refs AFTER a ``--`` terminator."""
     env = build_minimal_provider_env(os.environ, allow_env=allow_env, extra_env=extra_env)
+    if "PATH" in env:  # a plugin's manager CLI may be an npm launcher too (``bw.cmd``)
+        from pm.user_facing import user_cli_path
+        env["PATH"] = user_cli_path(env["PATH"])
 
     name = Path(str(argv[0])).name
     proc = run_cli(argv, env=env, timeout=timeout, label=name,

@@ -3,15 +3,16 @@ import { atom } from 'nanostores'
 import { useMemo } from 'react'
 
 import { $workspaceIsPage } from '@/app/routes'
-import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { runtimeTranslations } from '@/i18n/runtime'
 import { sessionTitle } from '@/lib/chat-runtime'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { frontPane } from '@/store/fronted-chat'
+import { $newChatShown } from '@/store/launch-restore'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -27,7 +28,6 @@ import {
   $cronSessions,
   $currentCwd,
   $freshDraftKey,
-  $freshDraftReady,
   $messagingSessions,
   $newChatWorkspaceTarget,
   $selectedStoredSessionId,
@@ -73,7 +73,7 @@ interface ProvisionalChatInput {
   stubs: readonly SessionInfo[]
   /** The folder the client last asked each tab to use, by runtime id (`$draftTabFolders`). */
   tabFolders: Readonly<Record<string, string>>
-  tiles: readonly SessionTile[]
+  tiles: readonly Pick<SessionTile, 'runtimeId' | 'storedSessionId'>[]
   /** The localized "Untitled chat" copy for this shell. */
   untitledLabel: string
 }
@@ -170,7 +170,7 @@ export function collectProvisionalChats(input: ProvisionalChatInput): SessionInf
  *  `resolveNewChatOwnerRoute`). Null when main is not showing a fresh draft. */
 export function mainDraftOwner(): MainDraft | null {
   if (
-    !$freshDraftReady.get() ||
+    !$newChatShown.get() ||
     $selectedStoredSessionId.get() ||
     $activeSessionId.get() ||
     $workspaceIsPage.get() ||
@@ -202,7 +202,7 @@ export function collectCurrentProvisionalChats(untitledLabel: string): SessionIn
 /** The current draft owner, subscribed to every input `resolveNewChatOwnerRoute`
  *  reads: the explicit agent route, the profile pick, the source captured with
  *  that pick (`$newChatConnectionId`), and the ambient gateway/profile. */
-function useDraftOwner(): DraftOwner {
+export function useDraftOwner(): DraftOwner {
   const route = useStore($newChatRoute)
   const newChatProfile = useStore($newChatProfile)
   const newChatConnection = useStore($newChatConnectionId)
@@ -223,7 +223,7 @@ function useDraftOwner(): DraftOwner {
 /** The main draft's folder, computed FROM the subscribed values: the React
  *  Compiler memoizes an atom read whose inputs it cannot see, so a bare
  *  `resolveFreshDraftCwd()` here would keep the first folder forever. */
-function useFreshDraftCwd(): string {
+export function useFreshDraftCwd(): string {
   const target = useStore($newChatWorkspaceTarget)
   const cwd = useStore($currentCwd)
   const scope = useStore($projectScope)
@@ -245,29 +245,41 @@ export function useProvisionalChats(): SessionInfo[] {
   const draftCwd = useFreshDraftCwd()
   const stubs = useStore($unlistedSessionOwnerRows)
   const tabFolders = useStore($draftTabFolders)
-  const tiles = useStore($sessionTiles)
+  // Only the unsent drafts' own tabs: opening, moving or binding any other tab moves no row here.
+  const draftTiles = useStoreSelector($sessionTiles, tiles =>
+    JSON.stringify(
+      tiles
+        .filter(tile => stubs.some(stub => stub.id === tile.storedSessionId))
+        .map(({ runtimeId, storedSessionId }) => ({ runtimeId, storedSessionId }))
+    )
+  )
   const sessions = useStore($sessions)
   const cron = useStore($cronSessions)
   const messaging = useStore($messagingSessions)
   const removed = useStore($removedSessionIds)
-  const freshDraftReady = useStore($freshDraftReady)
-  const selectedStoredSessionId = useStore($selectedStoredSessionId)
-  const activeSessionId = useStore($activeSessionId)
-  const workspaceIsPage = useStore($workspaceIsPage)
-  const freshDraftKey = useStore($freshDraftKey)
-  const dismissedMainDraftKey = useStore($dismissedMainDraftKey)
+  // One flag, not the selection itself: moving from one chat to another must not rebuild the
+  // sidebar's rows (and with them every agent card) when the draft row stays closed either way.
+  const mainDraftOpen = useStoresSelector(
+    [
+      $newChatShown,
+      $selectedStoredSessionId,
+      $activeSessionId,
+      $workspaceIsPage,
+      $freshDraftKey,
+      $dismissedMainDraftKey
+    ],
+    () =>
+      $newChatShown.get() &&
+      !$selectedStoredSessionId.get() &&
+      !$activeSessionId.get() &&
+      !$workspaceIsPage.get() &&
+      !mainDraftDismissed($dismissedMainDraftKey.get(), $freshDraftKey.get())
+  )
 
   return useMemo(() => {
     // The envelope (fresh draft, page, pin) lives in the same atoms the hook
     // subscribes to, so a session picked mid-render already closes the row.
-    const mainDraft =
-      freshDraftReady &&
-      !selectedStoredSessionId &&
-      !activeSessionId &&
-      !workspaceIsPage &&
-      !mainDraftDismissed(dismissedMainDraftKey, freshDraftKey)
-        ? { ...draftOwner, cwd: draftCwd }
-        : null
+    const mainDraft = mainDraftOpen ? { ...draftOwner, cwd: draftCwd } : null
 
     return collectProvisionalChats({
       mainDraft,
@@ -275,26 +287,21 @@ export function useProvisionalChats(): SessionInfo[] {
       removed,
       stubs,
       tabFolders,
-      tiles,
+      tiles: JSON.parse(draftTiles) as ProvisionalChatInput['tiles'],
       untitledLabel
     })
   }, [
-    activeSessionId,
     cron,
-    dismissedMainDraftKey,
     draftCwd,
     draftOwner,
-    freshDraftKey,
-    freshDraftReady,
+    draftTiles,
+    mainDraftOpen,
     messaging,
     removed,
-    selectedStoredSessionId,
     sessions,
     stubs,
     tabFolders,
-    tiles,
-    untitledLabel,
-    workspaceIsPage
+    untitledLabel
   ])
 }
 
@@ -360,23 +367,14 @@ export function deleteProvisionalChat(
  *  workspace for the fresh draft that has no session yet. */
 export function openProvisionalChat(id: string): void {
   if (id === NEW_SESSION_DRAFT_ID) {
-    revealTreePane('workspace')
-    noteActiveTreeGroup(null)
+    frontPane('workspace')
+
     return
   }
 
   const tile = $sessionTiles.get().find(entry => entry.storedSessionId === id)
 
-  if (!tile) {
-    return
-  }
-
-  const paneId = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
-  revealTreePane(paneId)
-  const tree = $layoutTree.get()
-  const group = tree ? findGroupOfPane(tree, paneId) : null
-
-  if (group) {
-    noteActiveTreeGroup(group.id)
+  if (tile) {
+    frontPane(`${TILE_PANE_PREFIX}${tile.storedSessionId}`)
   }
 }

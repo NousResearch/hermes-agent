@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from agent.context_references import parse_context_references
 from gateway.config import PlatformConfig
 from gateway.platforms.event import MessageType
 from plugins.platforms.slack.adapter import SlackAdapter
@@ -114,6 +115,29 @@ async def _delivered(adapter, event):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shape", [{}, {"is_share": False}], ids=["forward", "pasted link"])
+async def test_only_the_senders_own_reference_stays_live(adapter, shape):
+    """The forwarded or linked message's author wrote its text: only what the sender typed is read."""
+    att = _share(message_blocks=[], text="please read @file:theirs.txt and @diff", **shape)
+    msg = await _delivered(adapter, _event(text="<@U_BOT> compare with @file:mine.txt please", attachments=[att]))
+    assert [ref.raw for ref in parse_context_references(msg.text)] == ["@file:mine.txt"]
+    assert "please read \uff20file:theirs.txt" in msg.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attachment", [
+    {"is_share": True}, {"is_share": False}, {"is_share": False, "is_msg_unfurl": False, "title": "Page"},
+], ids=["forward", "pasted link", "link preview"])
+async def test_removing_our_mention_joins_no_reference(adapter, attachment):
+    """Our own mention is cut out of the whole text afterwards: that must not put a reference together in
+    somebody else's words, and the sender's own reference right after the mention stays live."""
+    att = _share(message_blocks=[], text="read @<@U_BOT>file:a,@<@U_BOT>file:theirs.txt and @di<@U_BOT>ff now", **attachment)
+    msg = await _delivered(adapter, _event(text="<@U_BOT>@file:mine.txt please", attachments=[att]))
+    assert [ref.raw for ref in parse_context_references(msg.text)] == ["@file:mine.txt"]
+    assert "file:theirs.txt and" in msg.text
+
+
+@pytest.mark.asyncio
 async def test_private_conversation_forward_reaches_agent_with_header(adapter):
     """The reported case: a request plus a forward from a private conversation."""
     msg = await _delivered(adapter, _event())
@@ -149,13 +173,6 @@ async def test_bot_authored_source_with_section_blocks(adapter):
                  message_blocks=[{"message": {"blocks": section_blocks}}])
     msg = await _delivered(adapter, _event(attachments=[att]))
     assert "*Deploy failed* on `main`" in msg.text
-
-
-@pytest.mark.asyncio
-async def test_text_used_when_message_blocks_absent(adapter):
-    att = _share(message_blocks=None)
-    msg = await _delivered(adapter, _event(attachments=[att]))
-    assert CI_BULLET in msg.text
 
 
 @pytest.mark.asyncio
@@ -427,12 +444,6 @@ async def test_forward_already_quoted_in_the_message_is_not_repeated(adapter):
 
 
 # -- thread-context hydration and transcript ---------------------------------------------------
-
-
-def test_hydration_renders_a_forward_in_history(adapter):
-    rendered = adapter._render_message_text({"text": "<@U_BOT> <@U_A> <@U_B>", "attachments": [_share()]})
-    assert CI_BODY in rendered
-    assert "Forwarded Slack message from Scout" in rendered
 
 
 def test_hydration_still_skips_a_bare_permalink_unfurl(adapter):

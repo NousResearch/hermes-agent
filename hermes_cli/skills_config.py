@@ -114,9 +114,19 @@ def skills_command(args=None):
     """Entry point for `hermes skills`."""
     from hermes_cli.curses_ui import curses_checklist
     config = load_config()
-    skills = _list_all_skills()
+    all_skills = _list_all_skills()
+    revoked = list(dict.fromkeys(s["revoked"] for s in all_skills if s.get("revoked")))
+    skills = [s for s in all_skills if not s.get("revoked")]
+    if revoked:
+        print()
+        for notice in revoked:
+            print(color(f"  {notice}", Colors.RED))
     if not skills:
-        print(color("  No skills installed.", Colors.DIM))
+        if revoked:
+            print()
+            print(color("  No configurable skills installed.", Colors.DIM))
+        else:
+            print(color("  No skills installed.", Colors.DIM))
         return
 
     platform = _select_platform()
@@ -133,6 +143,7 @@ def skills_command(args=None):
         return
 
     disabled = get_disabled_skills(config, platform)
+    visible_names = {s["name"] for s in skills}
     if mode == "2":
         new_disabled = _toggle_by_category(skills, disabled)
     else:
@@ -142,12 +153,14 @@ def skills_command(args=None):
         pre_selected = {i for i, s in enumerate(skills) if s["name"] not in disabled}
         chosen = curses_checklist(f"Skills for {platform_label}",
                                   labels, pre_selected, cancel_returns=pre_selected)
-        new_disabled = {skills[i]["name"] for i in range(len(skills)) if i not in chosen}
+        new_disabled = (disabled - visible_names) | {
+            skills[i]["name"] for i in range(len(skills)) if i not in chosen}
 
     if new_disabled == disabled:
         print(color("  No changes.", Colors.DIM))
         return
 
     save_disabled_skills(config, new_disabled, platform)
-    enabled_count = len(skills) - len(new_disabled)
-    print(color(f"✓ Saved: {enabled_count} enabled, {len(new_disabled)} disabled ({platform_label}).", Colors.GREEN))
+    disabled_count = sum(1 for s in skills if s["name"] in new_disabled)
+    enabled_count = len(skills) - disabled_count
+    print(color(f"✓ Saved: {enabled_count} enabled, {disabled_count} disabled ({platform_label}).", Colors.GREEN))

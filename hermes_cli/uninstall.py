@@ -8,8 +8,10 @@ import sys
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
-from pm.filesystem import is_junction
+from pm.filesystem import is_junction, long_root
+from pm.uninstall import RuntimeRemoval, plan_removal, remove as remove_runtime
 
+from hermes_cli._launchers import _launcher_of_another_checkout
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.colors import Colors, color
 
@@ -112,7 +114,11 @@ def find_shell_configs() -> list:
         home / ".zprofile",
     ]
     
-    for config in candidates:
+    zdotdir = os.environ.get("ZDOTDIR")  # zsh reads its rc files there, and install.sh writes them there
+    if zdotdir:
+        candidates += [Path(zdotdir).expanduser() / ".zshrc", Path(zdotdir).expanduser() / ".zprofile"]
+
+    for config in dict.fromkeys(candidates):
         if config.exists():
             configs.append(config)
     
@@ -502,13 +508,11 @@ def _remove_path_or_tree(path: Path) -> bool:
 
 
 def remove_legacy_runtime_trees(hermes_home: Path) -> list[Path]:
-    """Delete managed-runtime trees a PRE-SPLIT install left in HERMES_HOME.
+    """Delete managed-runtime trees an install from before PM left in HERMES_HOME.
 
-    Runtime artifacts are install-scoped now, so the current locations go
-    away with ``rmtree(project_root)``. But a checkout OUTSIDE the home
-    (the common case: ``~/src/hermes-agent``) used to put its node/uv
-    under ``$HERMES_HOME`` — that tree survives removing the checkout and
-    survives "keep my data" uninstalls, because it is not data.
+    Moving a source install to a bundle calls this too, so what PM keeps for
+    every install under the data root (``tools/``, ``cache/uv``) does not
+    belong here: ``pm.uninstall`` decides about those.
 
     Only the exact managed layout is removed: ``node/`` (a tree the
     installer owned wholesale) and ``bin/uv`` (the single binary, NOT the
@@ -537,7 +541,9 @@ def remove_legacy_runtime_trees(hermes_home: Path) -> list[Path]:
     return removed
 
 
-def remove_windows_bin_launchers(*, windows: bool | None = None) -> list[Path]:
+def remove_windows_bin_launchers(
+    project_root: Path, *, windows: bool | None = None
+) -> list[Path]:
     """Delete the managed binary dir (the default Hermes root's ``bin``).
 
     The dir holds only hermes-owned launcher copies (the relocatable venv's
@@ -551,6 +557,11 @@ def remove_windows_bin_launchers(*, windows: bool | None = None) -> list[Path]:
     against deletion but not rename, so removal falls back to renaming it
     aside with a non-executable suffix.
 
+    Any checkout publishes here (``install.ps1 -InstallDir`` and
+    ``_launchers.expose_cli`` alike) unless a live launcher already starts
+    another checkout; that same publication gate decides removal, so a dev
+    checkout never deletes a managed install's working launchers.
+
     *windows* is an injectable platform verdict for tests (same pattern as
     ``_install_repair.ensure_windows_bin_launchers``).
     """
@@ -560,11 +571,16 @@ def remove_windows_bin_launchers(*, windows: bool | None = None) -> list[Path]:
         return []
     try:
         from hermes_constants import get_default_hermes_root
-        bin_dir = get_default_hermes_root() / "bin"
+
+        bin_dir = Path(get_default_hermes_root()) / "bin"
     except Exception as e:
         log_warn(f"Could not locate the managed binary dir: {e}")
         return []
     if not bin_dir.is_dir():
+        return []
+    other = _launcher_of_another_checkout(bin_dir, Path(project_root).resolve())
+    if other is not None:
+        log_info(f"Skipping Windows launcher cleanup: {other} starts another checkout")
         return []
 
     removed: list[Path] = []
@@ -893,7 +909,7 @@ def run_uninstall(args):
     # Ask for confirmation
     print(color("Uninstall Options:", Colors.YELLOW, Colors.BOLD))
     print()
-    print("  1) " + color("Keep data", Colors.GREEN) + " - Remove code only, keep configs/sessions/logs")
+    print("  1) " + color("Keep data", Colors.GREEN) + " - Remove code and downloaded tools, keep configs/sessions/logs")
     print("     (Recommended - you can reinstall later with your settings intact)")
     print()
     print("  2) " + color("Full uninstall", Colors.RED) + " - Remove everything including all data")
@@ -937,7 +953,7 @@ def run_uninstall(args):
         if remove_profiles:
             print(color(f"   Plus {n_profiles} profile(s): {profile_names}", Colors.RED))
     else:
-        print("This will remove the Hermes code but keep your configuration and data.")
+        print("This will remove the Hermes code and downloaded tools but keep your configuration and data.")
 
     print()
     if not _confirm_yes("to confirm"):
@@ -972,6 +988,11 @@ def _print_uninstall_dry_run(*, project_root: Path, hermes_home: Path, full_unin
     print(f"  • Code checkout: {project_root}")
     from hermes_cli.gui_uninstall import desktop_userdata_dir
     userdata = desktop_userdata_dir()
+    if plan := _runtime_removal_plan(project_root, hermes_home, full_uninstall):
+        for path in plan.remove:
+            print(f"  • Downloaded tools and environments: {path}")
+        for note in plan.keep:
+            print(f"  • Keep {note}")
     if not full_uninstall:
         print(f"  • Keep Hermes config/data: {hermes_home}")
         if userdata.exists():
@@ -1008,7 +1029,7 @@ def _rmtree(path: Path) -> None:
     """
     if _is_windows():
         from hermes_cli.fs_utils import rmtree_force
-        rmtree_force(path)
+        rmtree_force(long_root(path))  # node_modules nests past MAX_PATH
     else:
         shutil.rmtree(path)
 
@@ -1072,6 +1093,28 @@ def _remove_default_data_preserving_profiles(hermes_home: Path) -> bool:
         log_success(f"Removed default-profile data from {hermes_home}")
     log_info(f"Preserved named profiles in {profiles_root}")
     return not failed
+
+
+def _runtime_removal_plan(project_root: Path, hermes_home: Path, full_uninstall: bool) -> RuntimeRemoval | None:
+    """The downloaded tools and environments to remove; None when the whole data root goes anyway."""
+    if full_uninstall and _is_default_hermes_home(hermes_home):
+        return None
+    return plan_removal(project_root)
+
+
+def _remove_runtime_step(plan: RuntimeRemoval) -> None:
+    log_info("Removing downloaded tools and environments...")
+    try:
+        removed, kept = remove_runtime(plan)
+    except OSError as e:
+        log_warn(f"Could not remove all downloaded tools and environments from {plan.root}: {e}")
+        return
+    for path in removed:
+        log_success(f"Removed Hermes files from {path}" if path.exists() else f"Removed {path}")
+    for note in kept:
+        log_info(f"Kept {note}")
+    if not removed and not kept:
+        log_info("No downloaded tools or environments found")
 
 
 def _remove_home(hermes_home: Path, *, remove_profiles: bool) -> None:
@@ -1181,7 +1224,9 @@ def _perform_uninstall(
     named_profiles: list) -> None:
     """The uninstall steps shared by the interactive and ``--yes`` paths: stop gateway -> strip PATH
     (rc files + Windows registry) -> wrapper/launchers/node symlinks -> Chat GUI artifacts -> delete
-    the checkout -> (Windows) PortableGit/Node -> optionally ``$HERMES_HOME`` and named profiles."""
+    the checkout -> (Windows) PortableGit/Node -> optionally ``$HERMES_HOME`` and named profiles ->
+    downloaded tools and environments."""
+    runtime_plan = _runtime_removal_plan(project_root, hermes_home, full_uninstall)
     print()
     print(color("Uninstalling...", Colors.CYAN, Colors.BOLD))
     print()
@@ -1208,7 +1253,8 @@ def _perform_uninstall(
          remove_hermes_env_vars_windows, "Removed User env var: {}", "No Hermes-set User env vars to remove"),
         (True, "Removing hermes command...", remove_wrapper_script, "Removed {}", "No wrapper script found"),
         (windows, "Removing Windows hermes launchers...",
-         remove_windows_bin_launchers, "Removed {}", "No Windows hermes launchers found"),
+         lambda: remove_windows_bin_launchers(project_root),
+         "Removed {}", "No owned Windows hermes launchers removed"),
         (True, "Removing Hermes-managed node/npm/npx symlinks...",
          lambda: remove_node_symlinks(hermes_home), "Removed {}", "No Hermes-managed node/npm/npx symlinks found"),
     ):
@@ -1249,13 +1295,8 @@ def _perform_uninstall(
             lambda: remove_portable_tooling_windows(hermes_home), "Removed {}",
             "No Windows installer artifacts to remove")
 
-    # 4c. Remove managed-runtime trees a PRE-SPLIT install left in
-    #     HERMES_HOME. Current installs keep these inside the checkout, so
-    #     step 4 already removed them — but a checkout outside the home
-    #     (~/src/hermes-agent) used to leave its node/uv behind, surviving
-    #     both the checkout removal and a "keep my data" uninstall. They
-    #     are install tooling, not data, so removing them is correct in
-    #     either mode.
+    # 4c. Managed-runtime trees an install from before PM left in HERMES_HOME.
+    #     They are install tooling, not data, so they go in either mode.
     log_info("Removing managed runtime trees...")
     removed_runtimes = remove_legacy_runtime_trees(hermes_home)
     if removed_runtimes:
@@ -1288,6 +1329,10 @@ def _perform_uninstall(
         _remove_home(hermes_home, remove_profiles=remove_profiles)
     else:
         log_info(f"Keeping configuration and data in {hermes_home}")
+
+    # 6. Last: this process may be running on the interpreter these folders hold.
+    if runtime_plan is not None:
+        _remove_runtime_step(runtime_plan)
 
     print()
     _print_box("│              ✓ Uninstall Complete!                      │", Colors.GREEN)

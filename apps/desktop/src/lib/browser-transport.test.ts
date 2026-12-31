@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
+import { TransferTargetChanged } from './agent-transfer'
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
 import {
   browserApi,
@@ -62,6 +63,19 @@ afterEach(() => {
 })
 
 describe('browser transport typed errors', () => {
+  it('pins a transfer only on its relay and recognizes the relay refusal', async () => {
+    const request = { connectionId: 'one', expectedTransferUrl: 'https://one.example/', method: 'POST' as const, path: '/api/ops/import' }
+    const send = vi.fn().mockResolvedValue(new Response('{}', {
+      headers: { 'X-Hermes-Relay-Refusal': 'transfer_target_changed' }, status: 409
+    }))
+    vi.stubGlobal('fetch', send)
+    const relay = { ...gatedBootstrap, basePath: '/prefix/api/relay/one' }
+    await expect(browserApi(relay, request)).rejects.toBeInstanceOf(TransferTargetChanged)
+    expect(new Headers(send.mock.calls[0][1].headers).get('X-Hermes-Transfer-Url')).toBe(request.expectedTransferUrl)
+    await expect(browserApi(gatedBootstrap, request)).rejects.toBeInstanceOf(TransferTargetChanged)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it('throws BrowserApiError carrying numeric status while preserving "${status}: ..." text', async () => {
     vi.stubGlobal(
       'fetch',

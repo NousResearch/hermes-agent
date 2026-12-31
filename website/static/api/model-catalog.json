@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-11T19:38:20Z",
+  "updated_at": "2026-12-30T22:42:16Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -17,11 +17,11 @@
           "description": ""
         },
         {
-          "id": "anthropic/claude-opus-5.5",
+          "id": "anthropic/claude-opus-5.6",
           "description": ""
         },
         {
-          "id": "anthropic/claude-sonnet-5.5",
+          "id": "anthropic/claude-sonnet-5.6",
           "description": ""
         },
         {
@@ -30,10 +30,6 @@
         },
         {
           "id": "openai/gpt-6.3-astra",
-          "description": ""
-        },
-        {
-          "id": "openai/gpt-6.2-astra",
           "description": ""
         },
         {
@@ -77,6 +73,10 @@
           "description": ""
         },
         {
+          "id": "google/gemini-helium",
+          "description": ""
+        },
+        {
           "id": "google/gemini-4-hydrogen",
           "description": ""
         },
@@ -109,6 +109,10 @@
           "description": ""
         },
         {
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "description": "dated snapshot of v4.1-flash"
+        },
+        {
           "id": "deepseek/deepseek-v4.1-flash-1017",
           "description": "dated snapshot of v4.1-flash"
         },
@@ -123,6 +127,10 @@
         {
           "id": "moonshotai/kimi-k3",
           "description": "recommended"
+        },
+        {
+          "id": "moonshotai/kimi-k3.2-flash",
+          "description": ""
         },
         {
           "id": "minimax/minimax-m3",
@@ -154,10 +162,6 @@
           "description": ""
         },
         {
-          "id": "tencent/hy4-preview",
-          "description": ""
-        },
-        {
           "id": "stepfun/step-3.7-flash",
           "description": ""
         },
@@ -167,10 +171,6 @@
         },
         {
           "id": "meta/muse-spark-1.3",
-          "description": ""
-        },
-        {
-          "id": "meta/muse-spark-1.3-contributor",
           "description": ""
         },
         {
@@ -209,19 +209,16 @@
           "id": "anthropic/claude-fable-5.2"
         },
         {
-          "id": "anthropic/claude-opus-5.5"
+          "id": "anthropic/claude-opus-5.6"
         },
         {
-          "id": "anthropic/claude-sonnet-5.5"
+          "id": "anthropic/claude-sonnet-5.6"
         },
         {
           "id": "anthropic/claude-haiku-5.5"
         },
         {
           "id": "openai/gpt-6.3-astra"
-        },
-        {
-          "id": "openai/gpt-6.2-astra"
         },
         {
           "id": "openai/gpt-6.2-astra-pro"
@@ -254,6 +251,9 @@
           "id": "google/gemini-4-neon"
         },
         {
+          "id": "google/gemini-helium"
+        },
+        {
           "id": "google/gemini-4-hydrogen"
         },
         {
@@ -278,6 +278,9 @@
           "id": "deepseek/deepseek-v4.1-flash"
         },
         {
+          "id": "deepseek/deepseek-v4.1-flash-1214"
+        },
+        {
           "id": "deepseek/deepseek-v4.1-flash-1017"
         },
         {
@@ -288,6 +291,9 @@
         },
         {
           "id": "moonshotai/kimi-k3"
+        },
+        {
+          "id": "moonshotai/kimi-k3.2-flash"
         },
         {
           "id": "minimax/minimax-m3"
@@ -310,9 +316,6 @@
         },
         {
           "id": "xiaomi/mimo-v2.6-pro-ultraspeed"
-        },
-        {
-          "id": "tencent/hy4-preview"
         },
         {
           "id": "stepfun/step-3.7-flash"

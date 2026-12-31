@@ -53,9 +53,10 @@ def _post_setup_lightpanda() -> None:
             _print_info("    Lightpanda has no native Windows build; run Hermes under WSL2.")
 
 
-def _post_setup_chromium() -> None:
+def _post_setup_chromium() -> bool:
     """Local Browser row: browser_exec launches pm's Chromium. Termux (system Chromium) and the Hermes
-    Docker image (its baked build) own their payloads, so a miss there is a hint, never a download."""
+    Docker image (its baked build) own their payloads, so a miss there is a failure to report, not a
+    silent success."""
     import pm
     from hermes_cli.browser_runtime import baked_marker_present, chromium_executable, chromium_missing_hint
     from hermes_constants import is_termux
@@ -67,11 +68,11 @@ def _post_setup_chromium() -> None:
         except (RuntimeError, OSError) as exc:  # pm.InstallError, a download or worker failure
             _print_warning(f"    Chromium install failed: {exc}")
             _info_lines("Retry with: hermes tools post-setup chromium")
-            return
+            return False
     found = chromium_executable()
     if found is None:
         _print_warning(f"    {chromium_missing_hint()}")
-        return
+        return False
     _print_success(f"    Chromium ready: {found}")
 
     # OS libraries are host-owned. Never download another package manager to install them.
@@ -83,6 +84,7 @@ def _post_setup_chromium() -> None:
         else:
             _info_lines("System dependency installation guide:",
                         "  https://playwright.dev/python/docs/browsers#install-system-dependencies")
+    return True
 
 
 # The hook key is the UI provider identifier; extra names belong to pyproject.toml.
@@ -92,10 +94,6 @@ def _python_hook(module, extra, label, installing, on_install=(), always=()) -> 
 
 
 _PYTHON_POST_SETUP_HOOKS: dict = {
-    "faster_whisper": _python_hook(
-        "faster_whisper", "stt-whisper", "faster-whisper", "Installing faster-whisper (model ~150MB downloads on first use)...",
-        on_install=(f"Model sizes: {_LOCAL_STT_MODEL_SUMMARY}",
-                    "Change via stt.local.model in config.yaml")),
     "kittentts": _python_hook(
         "kittentts", "kittentts", "kittentts", "Installing kittentts (~25-80MB model, CPU-only)...",
         on_install=("Voices: Jasper, Bella, Luna, Bruno, Rosie, Hugo, Kiki, Leo",
@@ -111,7 +109,7 @@ _PYTHON_POST_SETUP_HOOKS: dict = {
                 "Pair with an extract provider if you also need web_extract."))}
 
 
-def _post_setup_python(spec: dict) -> None:
+def _post_setup_python(spec: dict) -> bool:
     """Enable one Python provider through the application dependency transaction."""
     import pm
 
@@ -122,10 +120,42 @@ def _post_setup_python(spec: dict) -> None:
     except (pm.InstallError, OSError, ValueError) as exc:
         _print_warning(f"    {label} install failed: {exc}")
         _info_lines("Retry with: hermes tools")
-        return
+        return False
     _print_success(f"    {label} dependencies ready. Restart Hermes to use them.")
     _info_lines(*spec["on_install"], *spec["always"])
+    return True
 
+
+
+def _post_setup_local_stt(stt_config: dict | None = None) -> bool:
+    """Fetch what local speech-to-text runs on: TinyASR's engine and models, or Whisper's packages for a
+    config that needs Whisper. ``stt_config`` is a pick not saved yet; None reads the saved one."""
+    from speech.transcription import tinyasr, transcriber, whisper_cpp
+
+    config = transcriber._load_stt_config() if stt_config is None else stt_config
+    if not transcriber._uses_tinyasr(config) and not whisper_cpp.supported():
+        return _post_setup_python(_python_hook(
+            "faster_whisper", "whisper", "faster-whisper", "Installing Whisper (its model downloads on first use)...",
+            on_install=("Change the model via stt.local.model in config.yaml",)))
+    _print_info("    Preparing local speech-to-text (about 40 MB, once)...")
+    try:
+        if transcriber._uses_tinyasr(config):
+            tinyasr.warm(config, explicit=True)
+        else:
+            import pm
+            pm.ensure("whispercpp-cpu", explicit=True)
+    except Exception as exc:  # health: allow BLE001 -- any download failure is reported with its retry
+        _print_warning(f"    Local speech-to-text is not ready: {getattr(exc, 'cause', None) or exc}")
+        _info_lines("Retry with: hermes tools")
+        return False
+    _print_success("    Local speech-to-text is ready.")
+    _info_lines(f"Models: {_LOCAL_STT_MODEL_SUMMARY}", "Change via stt.local.model in config.yaml")
+    return True
+
+
+def _local_stt_ready() -> bool:
+    from hermes_cli.nous_subscription import _local_stt_backend_available
+    return _local_stt_backend_available()
 
 
 def _post_setup_xai_grok() -> None:
@@ -279,6 +309,7 @@ _POST_SETUP_HOOKS: dict = {
     # Cloud browser rows (plugins.browser.*): the vendor hosts Chromium; browser_exec attaches over CDP.
     "browserbase": lambda: _ensure_browser_use_cli(),
     "cua_driver": lambda: install_cua_driver(upgrade=False),
+    "local_stt": _post_setup_local_stt,
     "xai_grok": _post_setup_xai_grok,
     "xai_oauth": _post_setup_xai_oauth,
     "openai_codex": _post_setup_openai_codex,
@@ -286,9 +317,15 @@ _POST_SETUP_HOOKS: dict = {
 }
 
 
-def _run_post_setup(post_setup_key: str):
-    """Run post-setup hooks for tools that need extra installation steps."""
-    _POST_SETUP_HOOKS.get(post_setup_key, lambda: None)()
+def _run_post_setup(post_setup_key: str) -> bool:
+    """Run post-setup hooks for tools that need extra installation steps.
+
+    Hooks report completion through their return value: ``False`` means the install/login
+    did not finish, so the desktop runner must surface a failure instead of "complete"."""
+    hook = _POST_SETUP_HOOKS.get(post_setup_key)
+    if hook is None:
+        return True
+    return hook() is not False
 
 
 def valid_post_setup_keys() -> set[str]:
@@ -296,14 +333,14 @@ def valid_post_setup_keys() -> set[str]:
     plugin-registered providers). This is the allowlist ``post-setup`` and the dashboard endpoint
     validate against, so a caller cannot drive ``_run_post_setup`` with an arbitrary key."""
     from hermes_cli.tools_config import (
-        TOOL_CATEGORIES, _plugin_browser_providers, _plugin_image_gen_providers,
+        TOOL_CATEGORIES, _plugin_browser_providers, _plugin_image_gen_providers, _plugin_tts_providers,
         _plugin_video_gen_providers, _plugin_web_search_providers)
 
     keys: set[str] = set()
     for cat in TOOL_CATEGORIES.values():
         keys.update(ps for prov in cat.get("providers", []) if (ps := prov.get("post_setup")))
     for builder in (_plugin_web_search_providers, _plugin_image_gen_providers,
-                    _plugin_video_gen_providers, _plugin_browser_providers):
+                    _plugin_video_gen_providers, _plugin_browser_providers, _plugin_tts_providers):
         try:
             keys.update(ps for prov in builder() if (ps := prov.get("post_setup")))
         except Exception:  # pragma: no cover — defensive; plugins optional
@@ -313,7 +350,7 @@ def valid_post_setup_keys() -> set[str]:
 
 def run_post_setup_command(args) -> int:
     """``hermes tools post-setup <key>`` — non-interactive runner the dashboard spawns so the GUI can drive
-    backend setup without re-implementing install logic. Exit code: 0 ok, 2 unknown key."""
+    backend setup without re-implementing install logic. Exit code: 0 ok, 1 hook failed, 2 unknown key."""
     key = getattr(args, "post_setup_key", None)
     if not key:
         _print_error("Usage: hermes tools post-setup <key>")
@@ -324,9 +361,12 @@ def run_post_setup_command(args) -> int:
         return 2
     _print_info(f"Running post-setup hook: {key}")
     try:
-        _run_post_setup(key)
+        ok = _run_post_setup(key)
     except Exception as exc:  # pragma: no cover — defensive
         _print_error(f"Post-setup failed: {exc}")
+        return 1
+    if ok is False:
+        _print_error(f"Post-setup '{key}' did not complete — see the log above")
         return 1
     _print_success(f"Post-setup '{key}' complete")
     return 0
@@ -389,6 +429,7 @@ def _lightpanda_installed() -> bool:
 _POST_SETUP_READY: dict = {
     **{key: (lambda m=spec["module"]: _module_installed(m)) for key, spec in _PYTHON_POST_SETUP_HOOKS.items()},
     "chromium": lambda: _chromium_installed(),
+    "local_stt": lambda: _local_stt_ready(),
     "browserbase": lambda: _browser_harness_installed(),
     "lightpanda": lambda: _lightpanda_installed(),
     "cua_driver": lambda: _cua_driver_install_ready()}

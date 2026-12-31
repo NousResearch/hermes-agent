@@ -389,6 +389,38 @@ def test_create_send_drive_publish_and_replay_without_client_transport(tmp_path:
     assert service.status("room-1")["working"] is False
 
 
+def test_idle_publication_reads_do_not_grow_with_retained_tasks(store):
+    from unittest.mock import patch
+    from tests.fixtures.storage_holder import raw_holder
+
+    service = HostedRoomService(_server(), store=store, placement="profile")
+    service.local_profiles = lambda: ("default", "ops")
+    created = service.create_room(room_id="room-1", name="Idle", members=[
+        {"member_id": name, "profile": name, "handle": name} for name in service.local_profiles()])
+    holder = raw_holder(store)
+
+    def idle_reads():
+        room = service._room("room-1")
+        service._policy_snapshot(room)
+        with patch.object(holder, "_read_ctx_with_timeout", wraps=holder._read_ctx_with_timeout) as reads:
+            assert not service._publish_terminal_tasks(room)
+        return reads.call_count
+
+    for _setup in range(2):  # the first two passes create a new room's tables and check them once
+        idle_reads()
+    baseline = idle_reads()
+    assert baseline == 1
+    for n in range(1, 9):
+        task = HostedTaskIdentity("room-1", f"task-{n}", "thread", f"turn-{n}")
+        store.hosted_room_driver.admit_task(task, placement="profile",
+            payload={"target_profile": "ops", "prompt": "hello", "source_event_seq": n})
+        store.hosted_room_driver.cancel_task(task, placement="profile", cancel_id=f"cancel-{n}", expected_cancel_generation=0)
+        _append_room_event(store, room_id="room-1", event_id=f"outcome-{n}", kind="turn.cancelled",
+            actor={"kind": "gateway", "id": created["authority_gateway_id"]}, payload={"task_id": task.task_id, "thread_id": "thread"},
+            authority_gateway_id=created["authority_gateway_id"], authority_epoch=created["authority_epoch"])
+    assert idle_reads() == baseline
+
+
 def test_restart_republishes_terminal_task_before_admitting_more(tmp_path: Path, store):
     service = HostedRoomService(_server(), store=store, placement="profile")
     service.local_profiles = lambda: ("default", "ops")
@@ -657,6 +689,36 @@ def test_active_same_thread_followup_waits_for_current_task(tmp_path: Path, stor
     )
     assert service.stop(timeout=5.0)
     assert "User (user): @hermes follow up" in service.rpc.prompts[1][1]
+
+
+@pytest.mark.parametrize(("count", "read_first", "notices"), [(24, False, 0), (25, False, 1), (25, True, 0)])
+def test_checkpoint_prompt_only_marks_omitted_unread_messages(store, count, read_first, notices):
+    service = HostedRoomService(_server(), store=store, placement="profile")
+    service.local_profiles = lambda: ("default", "ops")
+    service.create_room(room_id="room-1", name="Bounded room", members=[
+        {"member_id": name, "profile": name, "handle": name} for name in service.local_profiles()])
+    for index in range(count):
+        event = _append_room_event(
+            store, room_id="room-1", event_id=f"user-{index}", kind="message.user",
+            actor={"kind": "user", "id": "desktop"},
+            payload={"text": f"Message {index}.", "thread_id": "thread-1"})
+        if index == 0 and read_first:
+            room = service._room("room-1")
+            task = discussion.plan_next_task(room, [event], local_profiles=service.local_profiles()).task
+            publication = discussion.plan_publication(
+                room, [event], task, status="settled", result={"text": "(pass)"},
+                local_profiles=service.local_profiles())
+            for receipt in publication.events:
+                _append_room_event(store, **receipt.append_kwargs("room-1"))
+
+    service.prepare_room(service.bindings()[0])
+    queued, = driver.list_tasks(store, placement="profile", room_id="room-1", status="queued")
+    prompt = queued["payload"]["prompt"]
+    assert prompt.count("Earlier content omitted") == notices
+    assert prompt.count("User (user):") == 24
+    assert ("Message 0." in prompt) == (count == 24)
+    assert f"Message {count - 1}." in prompt
+    assert len(queued["payload"]["input_context"]["event_seqs"]) == 24
 
 
 def test_thread_transcript_prunes_committed_message_and_settlement_together(

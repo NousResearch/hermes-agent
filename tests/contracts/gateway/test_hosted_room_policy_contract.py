@@ -55,6 +55,21 @@ def test_snapshot_projects_the_oldest_active_discussion_with_its_transcript(back
     assert _snapshot(store, 4) == PolicySnapshot(through_seq=4, stopped_through_seq=0, events=_logged(store, 3), watermarks={})
 
 
+def test_snapshot_reports_only_the_last_excluded_message_of_its_thread(backend, scope_a):
+    store = backend.open(scope_a)
+    _room(store)
+    first = _user(store, "first")
+    _user(store, "other", thread_id="other")
+    _append(store, "closed", "room.activity", {"thread_id": "other", "discussion_event_id": "other"})
+    tail = [_user(store, f"u{n}") for n in range(23)]
+    assert _snapshot(store, tail[-1]).omitted_through_seq == 0
+    for excluded in (first, tail[0]):
+        tail.append(_user(store, f"u{len(tail)}"))
+        snapshot = _snapshot(store, tail[-1])
+        assert snapshot.omitted_through_seq == excluded
+        assert snapshot.events == _logged(store, *tail[-24:])
+
+
 def test_snapshot_projects_the_leads_assignment_into_its_discussion(backend, scope_a):
     store = backend.open(scope_a)
     _room(store)

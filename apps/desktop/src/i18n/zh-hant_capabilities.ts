@@ -41,6 +41,15 @@ export const zhHantCapabilities = {
         refusedProtected: (name: string) =>
           `${name} 不能使用該資料夾：其中包含 Hermes 的設定、金鑰或外掛資料。請選擇不包含它們的資料夾。`,
         loadFailed: (name: string) => `無法載入與 ${name} 共用的資料夾。`
+      },
+      leftoverAccess: {
+        title: '仍有已儲存的存取權限',
+        message: (name: string, ids: string) =>
+          `${name} 已移除，但仍儲存著以下外掛 ID 的資料夾或頁面存取權限：${ids}。沒有已知的已安裝外掛在使用它。`,
+        uncertain: '它可能屬於其他外掛。',
+        clear: '清除存取權限',
+        cleared: '已清除儲存的存取權限。',
+        clearFailed: '無法清除已儲存的存取權限'
       }
     },
     hub: {
@@ -150,6 +159,9 @@ export const zhHantCapabilities = {
     steerQueued: '已排隊，等待下一個檢查點',
     stopRequested: '已請求停止',
     requestRejected: '子代理未接受請求',
+    requestUnconfirmed: '無法確認是否送達。請先查看子代理的進度，再決定是否重新傳送。',
+    steerUnavailable: '執行此對話的 Hermes 無法引導子代理。請在此對話執行的位置更新它。',
+    stopUnavailable: '執行此對話的 Hermes 無法單獨停止子代理。請在此對話執行的位置更新它，或停止整個回合。',
     delegation: index => `派發 ${index}`,
     workers: count => `${count} 個工作單元`,
     workersActive: count => `${count} 個活躍`,

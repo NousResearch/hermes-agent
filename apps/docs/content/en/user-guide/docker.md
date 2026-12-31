@@ -1087,6 +1087,24 @@ The first boot with a new `PUID` re-owns the files UID 10000 left in the data di
 
 `docker exec hermes <cmd>` automatically drops to UID 10000 too — see [`docker exec` automatically drops to the `hermes` user](#docker-exec-automatically-drops-to-the-hermes-user) for details and the per-invocation opt-out.
 
+### Starting the container non-root (`--user`, Kubernetes `runAsNonRoot`)
+
+Root is the default start because it lets the boot hook remap the `hermes` user (`PUID`/`PGID`) and fix the owner of the data volume. The container also starts as **UID 10000**, the `hermes` user, and then runs the same boot steps (settings upgrade, dependency refresh, default plugins, skills sync) without root:
+
+```yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10000
+  runAsGroup: 10000
+  fsGroup: 10000
+```
+
+With Docker, run `chown -R 10000:10000 ./data` once (use a folder that holds only Hermes data), then `docker run --user 10000:10000 -v ./data:/opt/data …`.
+
+- The data volume must already be writable by UID 10000; nothing in the container can change its owner. Any other UID is refused at boot.
+- Bot Screen also needs a private runtime directory. The one in the image belongs to root on this start, so set `XDG_RUNTIME_DIR=/opt/data/run`; Hermes creates it.
+- Dropping all capabilities or setting `allowPrivilegeEscalation: false` stops the container before Hermes starts, unless `/run` is also a volume UID 10000 can write.
+
 ### Shared data directory keeps resetting to `0700`
 
 Outside a container Hermes locks `HERMES_HOME` (and its `cron/`, `sessions/`, `logs/`, `memories/` subdirectories) to owner-only `0700` on every start. Inside a container it leaves directory modes alone, so a bind mount shared with a sibling container running as a different UID (a web UI, a permissions fixer) keeps whatever mode and ACLs you set on the host. To force a specific directory mode anyway, set `HERMES_HOME_MODE` (octal, e.g. `HERMES_HOME_MODE=0755`); it is applied in containers too.

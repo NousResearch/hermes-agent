@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from './catalog'
+import { TEST_CATALOGS } from './catalogs.test-util'
 import { DEFAULT_LOCALE, isLocale, isSupportedLocaleValue, LOCALE_OPTIONS, normalizeLocale } from './languages'
 
 describe('desktop i18n languages', () => {
@@ -35,9 +35,9 @@ describe('desktop i18n languages', () => {
   it('round-trips every picker option through its display.language value to a registered catalog', () => {
     for (const option of LOCALE_OPTIONS) {
       expect(normalizeLocale(option.configValue)).toBe(option.id)
-      expect(TRANSLATIONS[option.id]).toBeDefined()
+      expect(TEST_CATALOGS[option.id]).toBeDefined()
     }
 
-    expect(Object.keys(TRANSLATIONS).sort()).toEqual(LOCALE_OPTIONS.map(option => option.id).sort())
+    expect(Object.keys(TEST_CATALOGS).sort()).toEqual(LOCALE_OPTIONS.map(option => option.id).sort())
   })
 })

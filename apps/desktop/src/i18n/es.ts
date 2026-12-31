@@ -31,10 +31,12 @@ import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
 import { esPromptCache } from './es_prompt_cache'
 import { esReportExport } from './es_report_export'
+import { esReviewContext } from './es_review_context'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
 import { esUpdateWait } from './es_update_wait'
+import { esVersionHistory } from './es_version_history'
 import { introEs } from './intro-es'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -145,7 +147,7 @@ export const esOverrides = {
       reason: {
         finishSignIn: 'Termina de iniciar sesión en tu navegador.',
         reconnect: 'Vuelve a conectar para que esta app siga funcionando.',
-        serverError: 'El servidor rechazó la conexión.',
+        serverError: 'Hermes no pudo conectarse a este servidor.',
         serverNeedsAuth: 'Inicia sesión para que este servidor pueda responder.'
       }
     },
@@ -543,6 +545,7 @@ export const esOverrides = {
       microphoneStartFailed: 'No se pudo iniciar la grabación del micrófono.',
       microphoneUnsupported: 'Este runtime no admite grabación de micrófono.',
       noMicrophone: 'No se encontró ningún micrófono.',
+      chosenMicrophoneMissing: name => `«${name}» no está conectado. Se usa tu micrófono predeterminado.`,
       noSpeechDetected: 'No se detectó voz',
       playbackFailed: 'Falló la reproducción de voz',
       ackCode: 'Estoy en ello.',
@@ -551,6 +554,7 @@ export const esOverrides = {
       ackWeb: 'Lo compruebo ahora.',
       promptApproval: what => `Hermes quiere ${what}. ¿Sigue adelante? Di sí o no.`,
       promptChoices: list => `Tus opciones: ${list}.`,
+      promptNotChosen: 'No he elegido nada.',
       fullAnswerInChat: 'La respuesta completa está en el chat.',
       progressCode: 'Sigo en ello, revisando los detalles.',
       progressCodeLater: 'Sigo trabajando, juntándolo todo.',
@@ -595,6 +599,8 @@ export const esOverrides = {
       scheduleTitleNamed: session => `Hermes quiere programar una tarea — ${session}`,
       scheduleEditTitle: 'Hermes quiere cambiar una tarea programada',
       scheduleEditTitleNamed: session => `Hermes quiere cambiar una tarea programada — ${session}`,
+      spendTitle: 'Hermes quiere iniciar un vídeo de pago',
+      spendTitleNamed: session => `Hermes quiere iniciar un vídeo de pago — ${session}`,
       allowAction: 'Permitir',
       denyAction: 'Denegar',
       inputTitle: 'Se necesita información',
@@ -666,7 +672,8 @@ export const esOverrides = {
       profiles: 'Perfiles',
       session: 'Sesión',
       navigation: 'Navegación',
-      view: 'Vista'
+      view: 'Vista',
+      editor: 'Editor de archivos (teclas fijas)'
     },
     actions: {
       'keybinds.openPanel': 'Abrir atajos de teclado',
@@ -733,6 +740,7 @@ export const esOverrides = {
       'view.findInPage': 'Buscar en la página',
       'view.findNext': 'Siguiente coincidencia',
       'view.findPrevious': 'Coincidencia anterior',
+      'view.editPreview': 'Editar el archivo de la vista previa',
       'view.tabSlot.1': 'Cambiar a la pestaña 1',
       'view.tabSlot.2': 'Cambiar a la pestaña 2',
       'view.tabSlot.3': 'Cambiar a la pestaña 3',
@@ -776,7 +784,20 @@ export const esOverrides = {
       'composer.slash': 'Paleta de comandos slash',
       'composer.help': 'Ayuda rápida',
       'composer.history': 'Recorrer popover / historial',
-      'composer.cancel': 'Cerrar popover · cancelar ejecución'
+      'composer.cancel': 'Cerrar popover · cancelar ejecución',
+      'browser.reload': 'Página del navegador: recargar',
+      'browser.hardReload': 'Página del navegador: recargar sin caché',
+      'browser.address': 'Página del navegador: ir a la dirección',
+      'browser.print': 'Página del navegador: imprimir en PDF',
+      'editor.save': 'Guardar archivo',
+      'editor.comment': 'Comentar o descomentar líneas',
+      'editor.indent': 'Aumentar sangría',
+      'editor.outdent': 'Reducir sangría',
+      'editor.moveLine': 'Mover línea arriba / abajo',
+      'editor.deleteLine': 'Eliminar línea',
+      'editor.undo': 'Deshacer',
+      'editor.redo': 'Rehacer',
+      'editor.cancel': 'Cancelar edición'
     }
   },
   findInPage: {
@@ -1540,7 +1561,9 @@ export const esOverrides = {
       },
       memory: {
         memoryEnabled: 'Guarda memorias duraderas que pueden ayudar en sesiones futuras.',
-        userProfileEnabled: 'Mantiene un perfil compacto de preferencias del usuario.'
+        userProfileEnabled: 'Mantiene un perfil compacto de preferencias del usuario.',
+        memoryCharLimit: 'Lo que Hermes anota sobre su trabajo y tu entorno. Se cuenta en caracteres.',
+        userCharLimit: 'Lo que Hermes sabe de ti. Se cuenta en caracteres.'
       },
       context: {
         engine: 'Estrategia para gestionar conversaciones largas cerca del límite de contexto.'
@@ -1687,7 +1710,8 @@ export const esOverrides = {
       deleteFailed: 'Error al eliminar',
       title: 'Endpoints personalizados',
       deleteEndpoint: 'Eliminar endpoint',
-      emptyDescription: 'Añade abajo un endpoint compatible con OpenAI.',
+      emptyDescription:
+        'Cada agente tiene sus propios endpoints personalizados. Añade abajo un endpoint compatible con OpenAI.',
       emptyTitle: 'No hay endpoints personalizados',
       namePlaceholder: 'Axet Proxy',
       contextPlaceholder: 'Auto'
@@ -1873,6 +1897,7 @@ export const esOverrides = {
       updateAllConfirmDesc:
         'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
+      updateSkippedRunningWork: 'Aún no se actualizó: todavía hay trabajo en curso aquí',
       updateSkippedTargetChanged: 'No actualizado: ahora apunta a una dirección distinta de la que confirmaste',
       updateUpToDate: 'Al día',
       updateAvailableShort: 'Actualización disponible',
@@ -2107,6 +2132,9 @@ export const esOverrides = {
       authenticatedTitle: 'Autenticado',
       authenticatedMessage: (server, count) => `${server}: ${count} herramientas`,
       authenticate: 'Autenticar',
+      signInKept: server => `Tu sesión anterior en ${server} sigue en uso.`,
+      keepSignIn: 'Mantener',
+      signedOut: server => `Sesión cerrada en ${server}.`,
       noOutput: 'Aún no hay salida.',
       deepLinkTitle: '¿Añadir servidor MCP?',
       deepLinkDescription:
@@ -2430,6 +2458,7 @@ export const esOverrides = {
     },
     providers: {
       connectAccount: 'Conectar una cuenta',
+      signInCheckFailed: 'No se pudo comprobar este inicio de sesión',
       haveApiKey: '¿Tienes una clave API?',
       intro:
         'Inicia sesión con una suscripción, sin copiar claves API. Hermes ejecuta el inicio de sesión del navegador por ti, aquí mismo en la app.',
@@ -2955,6 +2984,9 @@ export const esOverrides = {
     steerQueued: 'En cola para el siguiente punto de control',
     stopRequested: 'Detención solicitada',
     requestRejected: 'El subagente no aceptó la solicitud',
+    requestUnconfirmed: 'Entrega sin confirmar. Revisa el progreso del subagente antes de volver a enviar la solicitud.',
+    steerUnavailable: 'El Hermes que ejecuta este chat no puede guiar subagentes. Actualízalo donde se ejecuta este chat.',
+    stopUnavailable: 'El Hermes que ejecuta este chat no puede detener un solo subagente. Actualízalo donde se ejecuta este chat o detén todo el turno.',
     delegation: index => `Delegación ${index}`,
     workers: count => `${count} ${count === 1 ? 'trabajador' : 'trabajadores'}`,
     workersActive: count => `${count} activos`,
@@ -3100,7 +3132,7 @@ export const esOverrides = {
       },
       usage: {
         title: 'Panel de uso',
-        detail: 'Actividad de tokens, coste y skills'
+        detail: 'Actividad de tokens y skills'
       }
     },
     providerNavigate: 'Navegar',
@@ -3138,8 +3170,6 @@ export const esOverrides = {
     statSessions: 'Sesiones',
     statApiCalls: 'Llamadas API',
     statTokens: 'Tokens entrada/salida',
-    statCost: 'Coste est.',
-    actualCost: cost => `real ${cost}`,
     loadingUsage: 'Cargando uso...',
     noUsage: period => `Sin uso en los últimos ${period} días.`,
     retry: 'Reintentar',
@@ -3599,6 +3629,7 @@ export const esOverrides = {
     importProfile: 'Importar perfil…',
     exportProfile: 'Exportar perfil…',
     imported: 'Perfil importado',
+    importLeftOut: 'No se copió del config.yaml compartido (configúralo tú si lo necesitas)',
     exported: 'Perfil exportado',
     failedImport: 'No se pudo importar el perfil',
     failedExport: 'No se pudo exportar el perfil',
@@ -3975,7 +4006,6 @@ export const esOverrides = {
       updated: 'Actualizado',
       created: 'Creado',
       tokens: 'Tokens',
-      cost: 'Coste',
       manual: 'Manual',
       preview: 'Vista previa',
       pr: 'PR',
@@ -4057,6 +4087,8 @@ export const esOverrides = {
     row: {
       pin: 'Fijar',
       unpin: 'Desfijar',
+      pinFailed: 'No se pudo fijar la sesión',
+      unpinFailed: 'No se pudo desfijar la sesión',
       markUnread: 'Marcar como no leído',
       markRead: 'Marcar como leído',
       unreadFailed: 'No se pudo actualizar el estado de no leído',
@@ -4141,6 +4173,7 @@ export const esOverrides = {
     switchProfileFailed: profile => `No se pudo cambiar a ${profile}`,
     willSendTo: profile => `Se enviará a ${profile}`,
     placeholderStarting: 'Iniciando Hermes...',
+    placeholderPreparingPlugins: 'Preparando plugins tras actualizar (unos minutos)…',
     placeholderReconnecting: 'Reconectando con Hermes…',
     placeholderFollowUp: 'Enviar seguimiento',
     useSuggestion: 'Usar sugerencia',
@@ -4304,7 +4337,7 @@ export const esOverrides = {
       '/hatch': 'Generar una mascota nueva (abre el generador)',
       '/learn': 'Aprender una skill reutilizable a partir de lo que describas (carpetas, URL, este chat, notas)',
       '/init': 'Generar o actualizar las instrucciones de proyecto AGENTS.md a partir de un análisis del repositorio',
-      '/suggestions': 'Revisar las automatizaciones sugeridas (aceptar/descartar)',
+      '/suggestions': 'Revisar las automatizaciones sugeridas',
       '/blueprint': 'Configurar una automatización a partir de una plantilla',
       '/browser': 'Gestionar el navegador del agente [connect|disconnect|status]',
       '/palette': 'Abrir la paleta de comandos aproximada (también Ctrl+P)',
@@ -4332,6 +4365,9 @@ export const esOverrides = {
     attach: 'Adjuntar',
     queued: count => `${count} en cola`,
     queuedPaused: count => `${count} en cola — en pausa`,
+    queuedOffline: count => `${count} en cola — esperando la reconexión`,
+    queueUnconfirmedNote: 'Puede que ya se haya ejecutado. Revisa el chat antes de volver a enviarlo.',
+    queueNotSentNote: 'No se pudo enviar. Vuelve a enviarlo.',
     queuedAutomatic: count => `${count} ${count === 1 ? 'automático' : 'automáticos'}`,
     queueAutomaticNote: 'Automático, no es tuyo',
     attachmentOnly: 'Turno solo con adjunto',
@@ -4378,6 +4414,9 @@ export const esOverrides = {
       'El gateway se reinició a mitad del turno y no puede terminarlo. Descártalo para que se ejecuten los turnos en cola que esperan detrás.',
     queueStuckTitle: 'Mensaje en cola no enviado',
     queueStuckBody: 'Un turno en cola no llegó a enviarse. Sigue en la cola; vuelve a intentarlo.',
+    queueUnsavedTitle: 'Mensaje en cola no guardado',
+    queueUnsavedBody:
+      'Hermes no pudo guardar tu mensaje en cola en este dispositivo. Se enviará igualmente, pero mantén Hermes abierto hasta entonces o el mensaje se perderá.',
     queueDroppedTitle: 'Entrada en cola descartada',
     queueDroppedBody:
       'Se descartó esta entrada en segundo plano porque su sesión no se pudo reanudar tras varios intentos. El resto de la cola no se ha visto afectado.',
@@ -4425,6 +4464,7 @@ export const esOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Actualizaciones de subagentes retrasadas · ${seconds} s`,
     hideStack: 'Ocultar la pila de estado',
     showStack: 'Mostrar la pila de estado',
     agents: 'Agentes',
@@ -4564,8 +4604,14 @@ export const esOverrides = {
       revertAll: 'Revertir todo',
       revertConfirm:
         '¿Descartar los cambios en este archivo y restaurarlo al estado comprometido? Esto no se puede deshacer.',
+      revertFolderConfirm:
+        'Toda esta carpeta es nueva. ¿Eliminarla con todo su contenido? Esto no se puede deshacer.',
       revertAllConfirm:
         '¿Descartar todos los cambios y restaurar archivos al estado comprometido? Esto no se puede deshacer.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Cambios que se descartan: ${count}${newFolders > 0 ? `, incluidas carpetas nuevas con todo su contenido: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Se muestran ${shown} de ${total} cambios. «Preparar todo», «Revertir todo» y «Hacer commit» también alcanzan a los que no se muestran.`,
       staged: 'Preparados',
       noChanges: 'Sin cambios',
       notRepo: 'No es un repositorio Git',
@@ -4575,6 +4621,7 @@ export const esOverrides = {
       scopeLastTurn: 'Último turno',
       pinnedTo: title => `Fijado a ${title}`,
       pinnedToOtherChat: 'Fijado a otro chat',
+      ...esReviewContext,
       commit: 'Hacer commit',
       commitAndPush: 'Hacer commit y enviar',
       commitPlaceholder: (shortcut: string) => `Mensaje (${shortcut} para hacer commit)`,
@@ -4855,7 +4902,7 @@ export const esOverrides = {
   pageDescriptions: {
     library: 'Imágenes, archivos y enlaces que tus agentes crearon o guardaron, todo en un solo lugar.',
     agent: 'Lo que este agente puede hacer, lo que sabe y cuándo trabaja por su cuenta.',
-    providers: 'Los servicios de IA en los que se ejecutan tus agentes. Inicia sesión con una cuenta o añade una clave.',
+    providers: 'Los servicios de IA en los que se ejecuta este agente. Inicia sesión con una cuenta o añade una clave.',
     toolsKeys: 'Claves que permiten a tus agentes usar herramientas externas, como la búsqueda web o la voz.',
     mainModel: 'El modelo con el que empiezan los chats nuevos y cuánto piensa antes de responder.',
     behavior: 'Cómo te hablan tus agentes y qué muestran en un chat.',
@@ -5068,7 +5115,14 @@ export const esOverrides = {
       off: 'Desactivado',
       offDescription: 'Ejecutar sin solicitudes de aprobación',
       unread: 'Desconocido',
-      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.'
+      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.',
+      managedDescription: 'Lo define tu administrador o el gestor de paquetes que instaló Hermes, así que no se puede cambiar aquí.',
+      notSaved: 'No se pudo guardar el nuevo modo en los ajustes de este agente.',
+      yoloDescription:
+        'YOLO está activado en este chat, así que se ejecuta sin pedir aprobación. Escribe /yolo en el chat para desactivarlo. El modo de abajo es para los demás chats de este agente.',
+      unchangedTitle: 'El modo de aprobación no cambió',
+      unchangedMessage: mode => `El modo de aprobación sigue en ${mode}; el cambio solicitado no surtió efecto.`,
+      updateFailed: mode => `El modo de aprobación sigue en ${mode}`
     },
     statusbar: {
       unknown: 'desconocido',
@@ -5246,6 +5300,8 @@ export const esOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus gateways guardados, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.',
     terminalDisconnectedBody:
       'Terminal desconectada. Pulsa Intro para iniciar una nueva shell; el historial se conserva.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `La shell terminó (${code ? `código de salida ${code}` : `señal ${signal}`}). Pulsa Intro para iniciar una nueva shell; el historial se conserva.`,
     addToChat: 'Añadir al chat'
   },
   preview: {
@@ -5285,6 +5341,9 @@ export const esOverrides = {
     diskChangedTitle: 'Archivo cambiado en el disco',
     diskChangedBody:
       'Este archivo cambió desde que lo abriste. ¿Quieres sobrescribirlo con tu versión o descartar tus cambios y recargar?',
+    diskChangedKeepBoth:
+      'Hermes u otro programa cambió este archivo mientras lo editabas. Los cambios están en lugares distintos, así que puedes conservar ambos.',
+    keepBoth: 'Conservar ambos',
     overwrite: 'Sobrescribir',
     discardReload: 'Descartar y recargar',
     console: {
@@ -5309,7 +5368,8 @@ export const esOverrides = {
         `${count} ${count === 1 ? 'entrada de registro añadida' : 'entradas de registro añadidas'} al compositor`
     },
     web: esPreviewWeb,
-    reportExport: esReportExport
+    reportExport: esReportExport,
+    versionHistory: esVersionHistory
   },
   interfaceMode: {
     title: 'Modo de interfaz',
@@ -5406,6 +5466,8 @@ export const esOverrides = {
     },
     page: {
       copyPageUrl: 'Copiar URL de la página',
+      print: 'Imprimir en PDF…',
+      saveAs: 'Guardar página como…',
       inspectElement: 'Inspeccionar elemento'
     }
   },
@@ -5419,12 +5481,14 @@ export const esOverrides = {
       processingPrompt: 'Procesando el prompt',
       waitingForModel: model => `Esperando a ${model}`,
       waitingForResponse: 'Esperando respuesta',
-      waitingFirstToken: model => `Esperando a ${model} · primer token`,
+      waitingForNetwork: host =>
+        `Esperando la red: no se puede conectar con ${host}. Hermes sigue solo cuando vuelva. Pulsa Detener para terminar.`,
       waitingSlowModel: model => `Esperando a ${model} · tarda más de lo habitual`,
       waitingSlowResponse: 'Tarda más de lo habitual',
       stillThinking: 'Sigue pensando',
       reviewingToolOutput: 'Revisando resultado de la herramienta',
       continuingWithModel: model => `Continuando con ${model}`,
+      finishingUp: 'Terminando',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Se reanudará cuando termine la tarea en segundo plano.'
@@ -5643,6 +5707,11 @@ export const esOverrides = {
       errorRetryScheduledCancel: 'Cancelar',
       errorStartNewSession: 'Iniciar sesión nueva',
       errorSwitchProvider: 'Cambiar proveedor',
+      errorProviderMissing: {
+        title: 'Aún no hay ningún proveedor de IA conectado',
+        body: 'Conecta uno y vuelve a enviar el mensaje.',
+        action: 'Conectar un proveedor'
+      },
       errorConnectProvider: 'Usar otro proveedor',
       errorChooseModel: 'Elegir un modelo',
       errorCompressConversation: 'Comprimir conversación',
@@ -5726,6 +5795,10 @@ export const esOverrides = {
       credentialsHeading: 'Credenciales'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes en el otro equipo es demasiado antiguo para completar este inicio de sesión desde aquí. Actualízalo e inténtalo de nuevo.',
+      signInNoAddress: 'El equipo que ejecuta Hermes no tiene una dirección web pública, así que la página de inicio de sesión no puede volver a este navegador. Configura allí webapp.public_url o inicia sesión desde Hermes Desktop.',
+      signInDeclined: 'El inicio de sesión se rechazó en el navegador.',
+      signInTimedOut: 'El inicio de sesión no se completó a tiempo.',
       installTitle: 'Añadir servidores MCP',
       enableTitle: 'Activar servidores MCP',
       authorizeTitle: 'Autorizar servidores MCP',
@@ -5770,6 +5843,16 @@ export const esOverrides = {
       failedCalls: (count: number) =>
         `${count} ${count === 1 ? 'llamada a herramienta falló' : 'llamadas a herramientas fallaron'}`,
       notRecordedCalls: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta más no registrada' : 'llamadas a herramientas más no registradas'}`,
+      drafting: {
+        browser: 'Preparando acción del navegador…',
+        command: 'Escribiendo comando…',
+        delegate: 'Preparando tarea…',
+        edit: 'Preparando edición…',
+        lookup: 'Preparando consulta de archivos…',
+        other: 'Preparando llamada a herramienta…',
+        page: 'Preparando la apertura de la página…',
+        search: 'Preparando búsqueda…'
+      },
       skillActivity: {
         loading: 'Cargando skill',
         loaded: 'Skill cargada',
@@ -5810,6 +5893,40 @@ export const esOverrides = {
       loadingFullOutput: 'Cargando…',
       loadFullOutputFailed: 'No se pudo cargar la salida completa',
       retryLoadFullOutput: 'Reintentar',
+      inputLabel: 'Entrada',
+      outputLabel: 'Salida',
+      noOutput: 'Sin salida.',
+      copyInput: 'Copiar entrada',
+      inputTruncated: (shown, total) =>
+        `… (se muestran ${shown} de ${total} caracteres — usa Copiar entrada para el valor completo)`,
+      usingIntegration: service => `Usando ${service}`,
+      usedIntegration: service => `Usó ${service}`,
+      usedIntegrationsTwo: (first, second) => `Usó ${first} y ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `Usó ${first}, ${second} y ${extra} más`,
+      nativeTitles: {
+        delegate_task: { done: 'Delegó una tarea', pending: 'Delegando una tarea' },
+        desktop_project: { done: 'Actualizó el espacio de trabajo', pending: 'Actualizando el espacio de trabajo' },
+        kanban_attach: { done: 'Adjuntó un archivo a una tarea', pending: 'Adjuntando un archivo a una tarea' },
+        kanban_attach_url: { done: 'Adjuntó un enlace a una tarea', pending: 'Adjuntando un enlace a una tarea' },
+        kanban_attachments: { done: 'Revisó adjuntos de la tarea', pending: 'Revisando adjuntos de la tarea' },
+        kanban_block: { done: 'Bloqueó una tarea', pending: 'Bloqueando una tarea' },
+        kanban_comment: { done: 'Comentó en una tarea', pending: 'Comentando en una tarea' },
+        kanban_complete: { done: 'Completó una tarea', pending: 'Completando una tarea' },
+        kanban_create: { done: 'Creó una tarea', pending: 'Creando una tarea' },
+        kanban_heartbeat: { done: 'Actualizó el progreso de la tarea', pending: 'Actualizando el progreso de la tarea' },
+        kanban_link: { done: 'Vinculó tareas', pending: 'Vinculando tareas' },
+        kanban_list: { done: 'Revisó tareas', pending: 'Revisando tareas' },
+        kanban_request_changes: { done: 'Solicitó cambios en la tarea', pending: 'Solicitando cambios en la tarea' },
+        kanban_request_review: { done: 'Solicitó revisión de la tarea', pending: 'Solicitando revisión de la tarea' },
+        kanban_schedule: { done: 'Programó una tarea', pending: 'Programando una tarea' },
+        kanban_show: { done: 'Abrió una tarea', pending: 'Abriendo una tarea' },
+        kanban_unblock: { done: 'Desbloqueó una tarea', pending: 'Desbloqueando una tarea' },
+        manage_connections: { done: 'Revisó conexiones', pending: 'Revisando conexiones' },
+        session_search: { done: 'Buscó en chats anteriores', pending: 'Buscando en chats anteriores' },
+        skill_manage: { done: 'Actualizó una skill', pending: 'Actualizando una skill' },
+        skill_view: { done: 'Cargó una skill', pending: 'Cargando una skill' },
+        skills_list: { done: 'Revisó skills', pending: 'Revisando skills' }
+      },
       actions: {
         read: 'Leyó',
         reading: 'Leyendo',
@@ -5821,7 +5938,8 @@ export const esOverrides = {
         ran: 'Ejecutó',
         running: 'Ejecutando',
         ranCode: 'Ejecutó código',
-        runningCode: 'Ejecutando código'
+        runningCode: 'Ejecutando código',
+        blocked: 'Bloqueado'
       },
       prefixes: {
         browser: 'Navegador',
@@ -5910,6 +6028,7 @@ export const esOverrides = {
         },
         image_generate: {
           done: 'Imagen generada',
+          failed: 'No se pudo generar la imagen',
           pending: 'Generar imagen',
           pendingAction: 'Generando'
         },

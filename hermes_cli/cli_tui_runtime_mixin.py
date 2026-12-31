@@ -79,7 +79,12 @@ class CLITuiRuntimeMixin:
             self._drain_process_notifications("cli-idle")  # adopts the admission on its message.start
         item = hold.take_gateway_turn(self._pending_input)
         if item is not None:
-            return hold, item
+            from hermes_cli.cli_loops_mixin import AutomaticPrompt
+            if isinstance(hold.item, AutomaticPrompt):
+                return hold, item
+            # Back in line while that turn runs: what the user queues meanwhile must land behind it.
+            self._mutate_pending_input(lambda items: [hold.item, *items])  # ty: ignore[missing-attribute]
+            return None, item
         if hold.done():
             return None, hold.item
         time.sleep(0.05)
@@ -116,13 +121,18 @@ class CLITuiRuntimeMixin:
         from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         from agent.completion_notices.rendering import TimelineNotification
         from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+        from hermes_cli.gateway_queue import join_queued_prompts
+        user_input = join_queued_prompts(self, user_input)
         original = user_input[0] if isinstance(user_input, tuple) else user_input
         original = getattr(original, "text", original)
         automatic = original if isinstance(original, AutomaticPrompt) else None
+        typed = automatic is None or automatic.typed
         self._tui_dock_drop_dequeued()
         user_input, is_voice_input, is_seeded_query = self._tui_unwrap_input(user_input)
         if not user_input:
             return
+        literal = isinstance(original, SubmittedPrompt) and original.literal
+        is_seeded_query = is_seeded_query or literal
         notification_preview = user_input if isinstance(user_input, TimelineNotification) else None
         self._status_bar_suppressed_after_resize = False  # input ends post-resize suppression
 
@@ -172,13 +182,25 @@ class CLITuiRuntimeMixin:
                     return
                 if _looks_like_slash_command(user_input):
                     from hermes_cli.cli_loops_mixin import queued_text
-                    user_input = self._tui_run_slash_input(queued_text(user_input, original))
-                    automatic = AutomaticPrompt(user_input or "")  # generated command seed
-                    if user_input is None:
+                    # A turn-queuing command (/goal, /plan, a skill) takes the composer images via
+                    # queue_slash_turn; a returned seed carries what is left; otherwise they go back
+                    # on the composer instead of vanishing with the command.
+                    self._slash_submit_images, seed = list(submit_images), None
+                    try:
+                        seed = self._tui_run_slash_input(queued_text(user_input, original))
+                    finally:  # a command that raises gives them back too
+                        submit_images, self._slash_submit_images = list(self._slash_submit_images or ()), None
+                        if seed is None and submit_images:
+                            self._attached_images[:0] = submit_images  # ty: ignore[missing-attribute]
+                            self._app.invalidate()  # ty: ignore[missing-attribute]
+                    if seed is None:
                         return
+                    user_input, automatic = seed, AutomaticPrompt(seed)  # generated command seed
 
         if isinstance(user_input, str) and _PASTE_REF_RE.search(user_input):
             user_input = self._expand_paste_references(user_input)
+        if literal:  # chat() may put it back in line: it must come back as text
+            user_input = SubmittedPrompt(user_input, submitted_at=original.submitted_at, literal=True)
         _cprint("")
         self._print_user_message_preview(notification_preview or user_input)
 
@@ -198,9 +220,11 @@ class CLITuiRuntimeMixin:
         self._pet_turn_error = self._pet_reasoning = False
         self._turn_summary_begin()
         self._app.invalidate()
+        self._typed_turn = typed and notification_preview is None
         try:
             self.chat(notification_preview or user_input, images=submit_images or None, voice_input=is_voice_input)
         finally:
+            self._typed_turn = False
             reply = automatic.human_text if automatic else ("" if notification_preview else user_input)
             if isinstance(original, SubmittedPrompt):
                 reply = SubmittedPrompt(reply, submitted_at=original.submitted_at)
@@ -354,7 +378,8 @@ class CLITuiRuntimeMixin:
             raise SystemExit(130) from None
         except GatewayClientError as exc:
             # A refused open (a changed launch flag on --resume) is a startup error, not a traceback.
-            print(f"Error: {exc}", file=sys.stderr)
+            from hermes_cli.cli_chat_error_copy import refusal_text
+            print(f"Error: {refusal_text(exc)}", file=sys.stderr)
             raise SystemExit(2) from None
         self.show_banner()
         self._show_security_advisories()
@@ -572,6 +597,9 @@ class CLITuiRuntimeMixin:
         """Teardown after the app exits: interrupt agent, stop voice/pet, persist + close session, cleanup, exit summary."""
         from cli import _DIM, _RST, _cprint, _invoke_interrupted_session_end, _run_cleanup, set_approval_callback, set_secret_capture_callback, set_sudo_password_callback
         user_exit, self._should_exit = self._should_exit, True
+        with suppress(Exception):
+            from hermes_cli.gateway_queue import hand_over_waiting_prompts
+            hand_over_waiting_prompts(self)
         # First, before anything that can hang or be cut short by the exit watchdog: a pane back at its
         # shell must not keep listing Hermes as an agent (OSC 7501 idle/done outlive the process).
         self._clear_program_status()

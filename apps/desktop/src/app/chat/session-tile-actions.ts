@@ -21,7 +21,7 @@ import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { isGatewayStagedKind } from '@/lib/media-attachments'
 import type { VoiceAside } from '@/lib/voice-aside'
-import type { ComposerAttachment } from '@/store/composer'
+import type { ComposerAttachment, ComposerAttachmentPatch } from '@/store/composer'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
@@ -47,7 +47,7 @@ import { clearSessionTodos } from '@/store/todos'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { GatewayRequester } from '../contrib/types'
-import { uploadComposerAttachment } from '../session/hooks/use-prompt-actions'
+import { needsStaging, uploadComposerAttachment } from '../session/hooks/use-prompt-actions'
 import { isStaleTargetError } from '../session/hooks/use-prompt-actions'
 import {
   applyBranchVisibility,
@@ -238,7 +238,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   }, [])
 
   // Tile-side attachment staging: same upload rules as the primary submit
-  // (skip synced/pathless, byte-upload files+images), against the tile scope.
+  // (`needsStaging`, byte-upload files+images), against the tile scope.
   const syncAttachmentsForSubmit = useCallback(
     async (
       sessionId: string,
@@ -257,7 +257,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       }
 
       for (const attachment of attachments) {
-        if (!attachment.path || attachment.attachedSessionId === liveSessionId) {
+        if (!needsStaging(attachment, liveSessionId)) {
           synced.push(attachment)
 
           continue
@@ -307,35 +307,48 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
   // The REAL submit pipeline with tile seams: session always exists, and the
   // scope's writers replace the global view/attachment writes.
+  // One set of seams per bound session: the pipeline's callback is keyed on every one of them, so
+  // inline ones made a new `submitText` on each render and redrew a hidden tab's whole chat.
+  const seams = useMemo(
+    () => ({
+      createBackendSessionForSend: async () => runtimeIdRef.current,
+      getRoutedStoredSessionId: () => storedIdRef.current,
+      getRuntimeIdForStoredSession: (storedId: string) =>
+        storedId === storedIdRef.current ? runtimeIdRef.current : null,
+      // A tile IS its session — no route to abandon, so the create-abort guard's
+      // token is a stable constant (the guard never trips for a tile).
+      getRouteToken: () => runtimeId,
+      // Tile ids are always bound before this hook mounts, so routed recovery is
+      // unreachable here; keep the shared submit contract explicit.
+      resumeStoredSession: () => undefined,
+      updateSessionState: (sessionId: string, updater: (state: ClientSessionState) => ClientSessionState) =>
+        sessionTileDelegate()!.updateSession(sessionId, updater),
+      scope: {
+        removeAttachments: (attachments: readonly ComposerAttachment[]) =>
+          scope.attachments.removeOccurrences(attachments),
+        patchAttachment: (expected: ComposerAttachment, patch: ComposerAttachmentPatch) =>
+          void scope.attachments.updateIfCurrent(expected, patch),
+        readAttachments: () => scope.attachments.$attachments.get(),
+        // Busy/messages flow through updateSession -> the tile's state slice;
+        // the primary view atoms must never see a tile turn.
+        setAwaitingResponse: () => undefined,
+        setBusy: () => undefined,
+        setMessages: () => undefined
+      }
+    }),
+    [runtimeId, scope.attachments]
+  )
+
   const submitPromptText = useSubmitPrompt({
+    ...seams,
     activeSessionIdRef: runtimeIdRef,
     busyRef,
     copy,
-    createBackendSessionForSend: async () => runtimeIdRef.current,
-    getRoutedStoredSessionId: () => storedIdRef.current,
-    getRuntimeIdForStoredSession: storedId => (storedId === storedIdRef.current ? runtimeIdRef.current : null),
-    // A tile IS its session — no route to abandon, so the create-abort guard's
-    // token is a stable constant (the guard never trips for a tile).
-    getRouteToken: () => runtimeId,
     onRuntimeRecovered: bindRecoveredRuntime,
     requestGateway: requestSessionGateway,
     runtimeIdByStoredSessionIdRef,
-    // Tile ids are always bound before this hook mounts, so routed recovery is
-    // unreachable here; keep the shared submit contract explicit.
-    resumeStoredSession: () => undefined,
     selectedStoredSessionIdRef: storedIdRef,
-    syncAttachmentsForSubmit,
-    updateSessionState: (sessionId, updater) => sessionTileDelegate()!.updateSession(sessionId, updater),
-    scope: {
-      removeAttachments: attachments => scope.attachments.removeOccurrences(attachments),
-      patchAttachment: (expected, patch) => void scope.attachments.updateIfCurrent(expected, patch),
-      readAttachments: () => scope.attachments.$attachments.get(),
-      // Busy/messages flow through updateSession -> the tile's state slice;
-      // the primary view atoms must never see a tile turn.
-      setAwaitingResponse: () => undefined,
-      setBusy: () => undefined,
-      setMessages: () => undefined
-    }
+    syncAttachmentsForSubmit
   })
 
   const submitText = useCallback(
@@ -404,7 +417,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       )
 
       if (stopHoldNotStored(reply)) {
-        notify({ kind: 'warning', message: copy.stopHoldNotStored })
+        notify({ kind: 'warning', durationMs: 0, message: copy.stopHoldNotStored })
       }
 
       // A new send while the Stop was pending owns the tile now: leave its panels.
@@ -818,7 +831,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
       if (!plan) {
         // The edited turn moved while the confirm was open: nothing was sent.
-        notify({ kind: 'warning', message: copy.editFailed })
+        notify({ kind: 'warning', durationMs: 0, message: copy.editFailed })
 
         return
       }
@@ -862,7 +875,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         }))
 
         if (!isDeepTruncateRefusal(err) || plan.confirmDeepTruncate) {
-          notifyError(err, copy.editFailed)
+          notifyError(err, copy.editFailed, { durationMs: 0 })
         } else if ((await confirmDeep()) && runtimeIdRef.current === sessionId) {
           // Re-run from the top: the session is re-read and re-validated after this wait. The answer
           // belongs to this runtime: a rebind during the dialog drops it.

@@ -21,7 +21,7 @@ from typing import Any, Callable
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import HostedPlacement, PolicyProjectionError, PolicySnapshot, RoomNotFoundError
 from session_rules.hosted_rooms import MAX_LOG_LIMIT, compact_json
-from session_rules.hosted_tasks import validate_task_input
+from session_rules.hosted_tasks import seen_through, validate_task_input
 
 from .._backend import SQLiteStore, register_repository, translated
 from ._hosted_rooms_common import fenced_update
@@ -36,7 +36,7 @@ MAX_ACTIVE_POLICY_EVENTS = 64
 # budget, so they are bounded on their own: sizing the reply budget exactly must leave room.
 MAX_ACTIVE_RETRY_RECEIPTS = 64
 MAX_THREAD_TRANSCRIPT_EVENTS = 24
-_TRANSCRIPT_SCHEMA_VERSION = 5  # 5: rebuild threads an old settle closed under a newer message
+_TRANSCRIPT_SCHEMA_VERSION = 6  # Rebuild the reference just outside each thread's retained tail.
 _TERMINAL_KINDS = frozenset({"turn.settled", "turn.failed", "turn.cancelled", "turn.deferred"})
 # What a Continue restores into a reopened discussion's active projection (the cap's activity is not one).
 _REOPENED_KINDS = (*sorted(_TERMINAL_KINDS), "message.member", "room.assignment", "room.routed", "room.continued")
@@ -84,10 +84,10 @@ _PREPARED_LOCK = threading.Lock()
 _ROOM_EVENT_COLUMNS = "room_id, seq, event_id, kind, actor_json, authority_epoch, payload_json, created_at"
 _DELETE_ACTIVE_EVENTS_SQL = ("DELETE FROM hosted_room_policy_events WHERE room_id=? AND discussion_event_id=?")
 _TRANSCRIPT_EVENTS_SQL = f"""WITH transcript_events(seq) AS (
-        SELECT seq FROM hosted_room_policy_transcript WHERE room_id=? AND thread_id=?
+        SELECT seq FROM hosted_room_policy_transcript WHERE room_id=? AND thread_id=? AND seq>?
         UNION ALL
         SELECT settled_seq FROM hosted_room_policy_transcript
-         WHERE room_id=? AND thread_id=? AND settled_seq IS NOT NULL)
+         WHERE room_id=? AND thread_id=? AND seq>? AND settled_seq IS NOT NULL)
     SELECT {", ".join("events." + column for column in _ROOM_EVENT_COLUMNS.split(", "))}
     FROM transcript_events
     JOIN hosted_room_events AS events ON events.room_id=? AND events.seq=transcript_events.seq
@@ -181,14 +181,16 @@ def _store_transcript_event(
                settled_seq=COALESCE(excluded.settled_seq, hosted_room_policy_transcript.settled_seq)""",
         (event["room_id"], thread_id, int(event["seq"]), str(event["kind"]), settled_seq))
     if event["kind"] in {"message.user", "message.member"}:
-        cutoff = conn.execute("""SELECT seq FROM hosted_room_policy_transcript
+        # Keep one extra message reference, never its payload or intervening receipts.
+        boundary = conn.execute("""SELECT seq FROM hosted_room_policy_transcript
                WHERE room_id=? AND thread_id=? AND kind IN ('message.user', 'message.member')
-               ORDER BY seq DESC LIMIT 1 OFFSET ?""",
-            (event["room_id"], thread_id, MAX_THREAD_TRANSCRIPT_EVENTS - 1)).fetchone()
-        if cutoff is not None:
+               ORDER BY seq DESC LIMIT 2 OFFSET ?""",
+            (event["room_id"], thread_id, MAX_THREAD_TRANSCRIPT_EVENTS - 1)).fetchall()
+        if boundary:
+            omitted = boundary[1]["seq"] if len(boundary) == 2 else 0
             conn.execute(
-                "DELETE FROM hosted_room_policy_transcript WHERE room_id=? AND thread_id=? AND seq<?",
-                (event["room_id"], thread_id, int(cutoff["seq"])))
+                "DELETE FROM hosted_room_policy_transcript WHERE room_id=? AND thread_id=? AND seq<? AND seq<>?",
+                (event["room_id"], thread_id, boundary[0]["seq"], omitted))
 
 
 def _with_historical_rosters(
@@ -213,8 +215,8 @@ def _with_historical_rosters(
 def _discussion_events(
     conn: sqlite3.Connection, *, room_id: str, thread_id: str, discussion_event_id: str, bound_error: str,
     max_active_events: int,
-) -> list[dict[str, Any]]:
-    """Merge the thread transcript with the active projection, ordered by seq."""
+) -> tuple[list[dict[str, Any]], int]:
+    """Merge the retained transcript with the active projection, and report its omission boundary."""
     active_rows = []
     for receipts, bound in ((0, max_active_events), (1, MAX_ACTIVE_RETRY_RECEIPTS)):
         rows = conn.execute("""SELECT event_json FROM hosted_room_policy_events
@@ -228,8 +230,12 @@ def _discussion_events(
     # LIMIT also reads one overflow sentinel; keep its parameter inside SQLite's integer range.
     max_transcript_policy_events = min(
         2**63 - 2, MAX_THREAD_TRANSCRIPT_EVENTS * (max_active_events + MAX_ACTIVE_RETRY_RECEIPTS + 2))
+    boundary = conn.execute("""SELECT seq FROM hosted_room_policy_transcript
+        WHERE room_id=? AND thread_id=? AND kind IN ('message.user', 'message.member')
+        ORDER BY seq DESC LIMIT 1 OFFSET ?""", (room_id, thread_id, MAX_THREAD_TRANSCRIPT_EVENTS)).fetchone()
+    omitted = int(boundary["seq"]) if boundary else 0
     rows = conn.execute(_TRANSCRIPT_EVENTS_SQL,
-                        (room_id, thread_id, room_id, thread_id, room_id,
+                        (room_id, thread_id, omitted, room_id, thread_id, omitted, room_id,
                          max_transcript_policy_events + 1)).fetchall()
     if len(rows) > max_transcript_policy_events:
         raise PolicyProjectionError("thread policy transcript exceeded its bound")
@@ -238,7 +244,8 @@ def _discussion_events(
         for event in (*map(_event_from_room_row, rows), *(json.loads(row["event_json"]) for row in active_rows))}
     for event in _settled_source_users(conn, room_id=room_id, thread_id=thread_id, events=events_by_seq):
         events_by_seq[int(event["seq"])] = event
-    return _with_historical_rosters(conn, room_id, [events_by_seq[seq] for seq in sorted(events_by_seq)])
+    events = _with_historical_rosters(conn, room_id, [events_by_seq[seq] for seq in sorted(events_by_seq)])
+    return events, omitted
 
 
 # -- per-kind projection handlers (dispatched by _apply_event) -----------
@@ -280,7 +287,7 @@ def _apply_discussion_event(conn: sqlite3.Connection, event: Mapping[str, Any], 
                ) VALUES (?, ?, ?, ?, ?)""",
             (room_id, task_id, kind, execution_generation, seq))
     member_id = _text(payload, "member_id")
-    seen_through_seq = int(payload.get("seen_through_seq") or 0)
+    seen_through_seq = seen_through(str(kind), payload)
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(conn, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:
@@ -488,13 +495,14 @@ class SQLiteHostedRoomPolicyRepository:
                 return PolicySnapshot(
                     through_seq=through_seq, stopped_through_seq=stopped_through_seq, events=(), watermarks={})
             thread_id = str(thread["thread_id"])
-            events = _discussion_events(
+            events, omitted = _discussion_events(
                 conn, room_id=room_id, thread_id=thread_id, discussion_event_id=str(thread["discussion_event_id"]),
                 bound_error="active room policy projection exceeded its bound", max_active_events=capacity)
             watermark_rows = conn.execute("""SELECT member_id, seen_through_seq FROM hosted_room_policy_watermarks
                    WHERE room_id=? AND thread_id=?""", (room_id, thread_id)).fetchall()
             return PolicySnapshot(
                 through_seq=through_seq, stopped_through_seq=stopped_through_seq, events=tuple(events),
+                omitted_through_seq=omitted,
                 watermarks={(thread_id, str(row["member_id"])): int(row["seen_through_seq"]) for row in watermark_rows})
         with translated():
             capacity = self._prepare(placement, max_active_events)
@@ -539,11 +547,11 @@ class SQLiteHostedRoomPolicyRepository:
                 if source_event["kind"] != "message.user" or not thread_id:
                     raise PolicyProjectionError("admitted task source is not a user discussion")
                 # Supersession remains authoritative after the display projection compacts.
-                latest = conn.execute("""SELECT * FROM hosted_room_events
-                    WHERE room_id=? AND kind='message.user' AND json_extract(payload_json, '$.thread_id')=?
-                    ORDER BY seq DESC LIMIT 1""", (room_id, thread_id)).fetchone()
-                if latest is not None:
-                    events[int(latest["seq"])] = _event_from_room_row(latest)
+                # Each may be for another member, so the latest alone cannot say.
+                for later in conn.execute("""SELECT * FROM hosted_room_events
+                        WHERE room_id=? AND kind='message.user' AND json_extract(payload_json, '$.thread_id')=?
+                        AND seq>=? ORDER BY seq DESC LIMIT ?""", (room_id, thread_id, source_event_seq, capacity)):
+                    events[int(later["seq"])] = _event_from_room_row(later)
                 for event in published:
                     events[int(event["seq"])] = event
                 return _with_historical_rosters(conn, room_id, [events[seq] for seq in sorted(events)])
@@ -553,7 +561,7 @@ class SQLiteHostedRoomPolicyRepository:
             if row is None or row["kind"] != "message.user":
                 return published
             source = _event_from_room_row(row)
-            events = _discussion_events(
+            events, _ = _discussion_events(
                 conn, room_id=room_id, thread_id=_text(source["payload"], "thread_id"),
                 discussion_event_id=str(source["event_id"]),
                 bound_error="task policy projection exceeded its bound", max_active_events=capacity)

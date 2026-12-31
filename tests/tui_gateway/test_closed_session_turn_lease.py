@@ -136,7 +136,7 @@ def test_closing_refusal_keeps_a_lease_the_session_already_held(turn_env):
     held = session["active_session_lease"]
     session["_closing"] = True
 
-    assert server._admit_prompt_turn(SID, session, "hello", None, None, None, None) is None
+    assert server._admit_prompt_turn(SID, session, "hello", None, None, None) is None
 
     assert session.get("active_session_lease") is held
     assert _registry_session_ids() == ["closing-session-key"]

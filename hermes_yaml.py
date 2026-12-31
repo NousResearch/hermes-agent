@@ -4,6 +4,10 @@ Ruamel's native schema includes bare y/n booleans and rejects duplicate keys.
 Every operation owns its parser/emitter; instances must not be shared by threads.
 """
 
+import copy
+import hashlib
+import threading
+from collections import OrderedDict
 from contextlib import suppress
 from io import StringIO
 from typing import Any, IO, overload
@@ -87,17 +91,43 @@ def text_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
         _release_loader(yaml)
 
 
+# Digest of a document -> its parsed value, least recently read first. A gateway start reads the same settings,
+# language and manifest text dozens of times per served profile. Keyed by content, never by path or time, so an
+# edit is always parsed. The held value is never handed out: every reader gets a copy.
+_PARSED: OrderedDict[bytes, Any] = OrderedDict()
+_PARSED_MAX = 512
+_PARSED_MAX_DOCUMENT = 1024 * 1024
+_parsed_lock = threading.Lock()
+
+
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
-    """Read standard YAML data; existing configs use YAML 1.1 booleans.
+    """Read standard YAML data; existing configs use YAML 1.1 booleans. The value is always the caller's own.
 
     The pure parser defines what parses: Windows ARM64 has no C extension, and libyaml rejects
     documents the pure parser accepts (``[{url: http://h}]``), so a C rejection is re-read pure.
     """
     document = stream if isinstance(stream, (str, bytes)) else stream.read()
+    raw = document if isinstance(document, bytes) else document.encode("utf-8", "surrogatepass")
+    # Bytes pick their own encoding (a byte order mark), so they never share an entry with text.
+    key = hashlib.sha256(raw, usedforsecurity=False).digest() + (b"b" if raw is document else b"t")
+    with _parsed_lock:
+        known = key in _PARSED
+        held = _PARSED[key] if known else None  # an empty document parses to None
+        if known:
+            _PARSED.move_to_end(key)
+    if known:
+        return copy.deepcopy(held)
     try:
-        return _load(document, pure=False)
+        value = _load(document, pure=False)
     except YAMLError:
-        return _load(document, pure=True)
+        value = _load(document, pure=True)
+    if len(raw) <= _PARSED_MAX_DOCUMENT:
+        held = copy.deepcopy(value)
+        with _parsed_lock:
+            _PARSED[key] = held
+            while len(_PARSED) > _PARSED_MAX:
+                _PARSED.popitem(last=False)
+    return value
 
 
 @overload

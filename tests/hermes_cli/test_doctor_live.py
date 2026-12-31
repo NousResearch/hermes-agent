@@ -6,15 +6,18 @@ All probes are mocked at the HTTP/client layer; no real network calls are made.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import ModuleType, SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
 from hermes_cli import doctor_live
+from hermes_cli.config import get_config_path, load_config_readonly
 from hermes_cli.doctor_live import (
     maybe_run_live_checks,
     run_live_checks,
@@ -52,13 +55,25 @@ def _args(live: bool = True) -> argparse.Namespace:
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     """Strip backend credentials so each test opts in explicitly."""
-    for var in ("FIRECRAWL_API_KEY", "FAL_KEY", "OPENAI_API_KEY",
-                "ELEVENLABS_API_KEY", "GROQ_API_KEY"):
+    for var in ("FIRECRAWL_API_KEY", "FIRECRAWL_API_URL", "FAL_KEY", "OPENAI_API_KEY",
+                "ELEVENLABS_API_KEY", "GROQ_API_KEY", "STT_OPENAI_BASE_URL", "GROQ_BASE_URL",
+                "ELEVENLABS_STT_BASE_URL", "OPENAI_BASE_URL", "VOICE_TOOLS_OPENAI_KEY"):
         monkeypatch.delenv(var, raising=False)
     # Default: empty config, no MCP servers, local tts/stt.
     monkeypatch.setattr("hermes_cli.config.load_config_readonly", dict)
     # Default: browser not installed.
     monkeypatch.setattr(doctor_live, "_browser_available", lambda: False)
+
+
+def _audio_result(monkeypatch, kind, provider, section) -> doctor_live.ProbeResult:
+    """The *kind* check with a real config.yaml, which speech's own key lookup reads too."""
+    get_config_path().write_text(json.dumps({kind: {"provider": provider, provider: section}}))
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", load_config_readonly)
+    return {r.name: r for r in run_live_checks([])}[kind.upper()]
+
+
+def _audio_status(monkeypatch, kind, provider, section) -> str:
+    return _audio_result(monkeypatch, kind, provider, section).status
 
 
 class TestLiveFlagGating:
@@ -117,6 +132,105 @@ class TestConfiguredOnlySelection:
         assert results["Firecrawl"].status == "fail"
         assert any("FIRECRAWL" in i or "Firecrawl" in i for i in issues)
 
+    def test_self_hosted_firecrawl_skips_cloud_credit_probe(self, monkeypatch):
+        monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-local")
+        monkeypatch.setenv("FIRECRAWL_API_URL", "http://127.0.0.1:3002")
+
+        def _no_net(*a, **k):
+            raise AssertionError("HTTP call made for self-hosted Firecrawl")
+
+        monkeypatch.setattr(doctor_live, "_http_get", _no_net)
+        issues: list[str] = []
+        results = {r.name: r for r in run_live_checks(issues)}
+        assert results["Firecrawl"].status == "skip"
+        assert "self-hosted" in results["Firecrawl"].detail
+        assert issues == []
+
+    def test_firecrawl_cloud_url_is_still_probed(self, monkeypatch):
+        monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-test")
+        monkeypatch.setenv("FIRECRAWL_API_URL", "https://api.firecrawl.dev/")
+        monkeypatch.setattr(doctor_live, "_http_get", lambda *a, **k: SimpleNamespace(status_code=200))
+        assert {r.name: r.status for r in run_live_checks([])}["Firecrawl"] == "pass"
+
+    @pytest.mark.parametrize("kind, provider, key_env, url_env", [
+        ("tts", "openai", "OPENAI_API_KEY", "OPENAI_BASE_URL"),
+        ("tts", "elevenlabs", "ELEVENLABS_API_KEY", None),
+        ("stt", "openai", "OPENAI_API_KEY", "STT_OPENAI_BASE_URL"),
+        ("stt", "groq", "GROQ_API_KEY", "GROQ_BASE_URL"),
+        ("stt", "elevenlabs", "ELEVENLABS_API_KEY", "ELEVENLABS_STT_BASE_URL"),
+    ])
+    def test_audio_key_of_a_self_hosted_server_is_not_sent_to_the_vendor(
+            self, monkeypatch, kind, provider, key_env, url_env):
+        monkeypatch.setenv(key_env, "tok-TEST")
+        sent = []
+        monkeypatch.setattr(doctor_live, "_http_get",
+                            lambda url, **_: sent.append(url) or SimpleNamespace(status_code=200))
+
+        def status(section):
+            return _audio_status(monkeypatch, kind, provider, section)
+
+        if provider != "groq":  # transcription ignores stt.groq.base_url
+            assert status({"base_url": "http://127.0.0.1:8880/v1"}) == "skip"
+        if url_env:
+            monkeypatch.setenv(url_env, "http://127.0.0.1:8880/v1")
+            assert status({}) == status({"base_url": "  "}) == "skip"
+            monkeypatch.delenv(url_env)
+        assert sent == []
+        assert status({}) == "pass"
+        assert len(sent) == 1
+
+    @pytest.mark.parametrize("kind, provider, url_env", [
+        ("tts", "openai", None), ("tts", "elevenlabs", None), ("stt", "openai", None),
+        ("stt", "elevenlabs", None), ("stt", "groq", "GROQ_BASE_URL"),
+    ])
+    def test_self_hosted_speech_without_a_key_still_warns(self, monkeypatch, kind, provider, url_env):
+        url = "https://speech.example.com/v1"
+        if url_env:
+            monkeypatch.setenv(url_env, url)
+        assert _audio_status(monkeypatch, kind, provider, {} if url_env else {"base_url": url}) == "warn"
+
+    def test_self_hosted_speech_key_is_found_where_speech_finds_it(self, monkeypatch):
+        remote, local = "https://speech.example.com/v1", "http://127.0.0.1:8880/v1"
+        # Transcription needs no key for a local OpenAI-compatible server; text-to-speech does.
+        assert _audio_status(monkeypatch, "stt", "openai", {"base_url": local}) == "skip"
+        assert _audio_status(monkeypatch, "tts", "openai", {"base_url": local}) == "warn"
+        for kind in ("tts", "stt"):
+            assert _audio_status(monkeypatch, kind, "openai", {"base_url": remote, "api_key": "tok-TEST"}) == "skip"
+        monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "tok-TEST")
+        for kind in ("tts", "stt"):
+            assert _audio_status(monkeypatch, kind, "openai", {"base_url": remote}) == "skip"
+
+    def test_openai_base_url_skip_says_it_covers_streamed_speech_only(self, monkeypatch):
+        from speech.synthesis.openai_compatible import _resolve_openai_audio_client_config
+
+        monkeypatch.setenv("OPENAI_API_KEY", "tok-TEST")
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example.com/v1")
+        monkeypatch.setattr(doctor_live, "_http_get", lambda *a, **k: pytest.fail("vendor probed"))
+
+        only_env = _audio_result(monkeypatch, "tts", "openai", {})
+        assert only_env.status == "skip"
+        assert "streamed speech only" in only_env.detail and "tts.openai.base_url" in only_env.detail
+        # The host the message names is the one non-streamed speech really calls.
+        assert urlsplit(_resolve_openai_audio_client_config()[1]).hostname in only_env.detail
+
+        explicit = _audio_result(monkeypatch, "tts", "openai", {"base_url": "https://speech.example.com/v1"})
+        monkeypatch.setenv("STT_OPENAI_BASE_URL", "https://speech.example.com/v1")
+        stt = _audio_result(monkeypatch, "stt", "openai", {})
+        for result in (explicit, stt):
+            assert result.status == "skip" and "streamed" not in result.detail
+
+    def test_groq_endpoint_is_the_one_transcription_uses(self, monkeypatch):
+        monkeypatch.setenv("GROQ_API_KEY", "tok-TEST")
+        monkeypatch.setattr(doctor_live, "_http_get", lambda *a, **k: SimpleNamespace(status_code=200))
+
+        def status(base_url):
+            monkeypatch.setattr("hermes_cli.config.load_config_readonly",
+                                lambda: {"stt": {"provider": "groq", "groq": {"base_url": base_url}}})
+            return {r.name: r.status for r in run_live_checks([])}["STT"]
+
+        assert status("http://127.0.0.1:8880/v1") == "pass"
+        monkeypatch.setenv("GROQ_BASE_URL", "http://127.0.0.1:8880/v1")
+        assert status("https://api.groq.com/openai/v1") == "skip"
 
     def test_mcp_servers_probed_per_configured_server(self, monkeypatch):
         monkeypatch.setattr(

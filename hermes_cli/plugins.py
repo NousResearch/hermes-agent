@@ -11,6 +11,7 @@ and an ``__init__.py`` exposing ``register(ctx)``. Plugins register callbacks fo
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib.metadata
 import json
 import logging
@@ -29,6 +30,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, 
 from hermes_constants import (
     PROFILE_ID_RE, get_hermes_home, get_process_hermes_home, hermes_home_key, named_profile_is_deleted,
 )
+from home_retirement import on_retire, retire
 from registration_lifecycle import replacement_coordinator
 from utils import env_var_enabled
 from hermes_cli.commands import registered_command_key
@@ -37,6 +39,7 @@ from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
 from hermes_cli.plugin_capabilities import plugin_capability_granted
 from hermes_cli.plugin_sdk import LegacyNotices
+from hermes_cli.plugin_sdk.delivery import asked_args
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_relay_plugin_keys
 # Sibling modules' names are re-exported here (origin) so plugins and tests keep one import path.
 from hermes_cli.plugins_manifest import (
@@ -50,7 +53,7 @@ from hermes_cli.plugins_discovery import (
 )
 from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
-    _plugin_home_scope, _serialized_replacement, in_plugin_load_worker,
+    _plugin_home_scope, _serialized_replacement, evict_home_modules, in_plugin_load_worker,
 )
 from hermes_cli.plugins_dispatch import (
     HERMES_EVENT_NAMESPACE, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
@@ -99,7 +102,8 @@ def _install_plugin_debug_handler(force: bool = False) -> None:
         return
     handler = logging.StreamHandler(sys.stderr)
     handler.setLevel(logging.DEBUG)
-    handler.setFormatter(logging.Formatter("[plugins] %(levelname)s %(message)s"))
+    from agent.redact import RedactingFormatter  # only when debugging: plugins.py is on the start path
+    handler.setFormatter(RedactingFormatter("[plugins] %(levelname)s %(message)s"))
     logger.addHandler(handler)
     logger.setLevel(logging.DEBUG)
     logger.propagate = True
@@ -507,7 +511,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # deadline worker that cannot re-acquire the sweep's RLock; the flag is already set for the
             # whole sweep, so return where the locked re-entry used to. Every other caller still waits.
             return
-        with self._discovery_lock, _plugin_home_scope(self.owner_home):
+        with self._discovery_lock, _plugin_home_scope(self.owner_home), self._callbacks_kept_during_sweep(force):
             if self._discovered and not force:
                 return
             # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before
@@ -534,6 +538,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 # not come back (disabled, removed, or omitted from this discovery pass) so e.g. a disabled
                 # auth plugin's provider does not stay live process-wide until restart. See #91701.
                 self._evict_stale_persistent_registrations()
+                self._drop_stopped_hosted_objects()
                 # load_hermes_dotenv() ran at import, before plugin secret sources existed: re-pull.
                 # Plugin secret sources register during discover; the initial load_hermes_dotenv() already
                 # ran at import time. Re-pull so the first process sees plugin backends (tracking #64177).
@@ -996,6 +1001,45 @@ def get_plugin_manager() -> PluginManager:
     return manager
 
 
+def shutdown_plugin_host_for_home(home: Path) -> int:
+    """Stop the plugin host process of ``home``'s plugin manager in this process; returns how many stopped.
+
+    The host runs with the profile home as its working directory (``PluginHost.ensure_started``), and
+    Windows cannot remove a directory that is some process's working directory, so deleting a profile
+    stops it first (#159497). Its manager keeps its plugins; the host only comes back on the next call
+    into a hosted plugin.
+    """
+    key = hermes_home_key(home)
+    stopped = 0
+    for manager in _known_plugin_managers():
+        host = getattr(manager, "_plugin_host_instance", None)
+        if getattr(manager, "scope_key", None) == key and host is not None and host.pid is not None:
+            host.shutdown()
+            stopped += 1
+    return stopped
+
+
+@on_retire
+def _drop_plugin_manager(home_key: str) -> None:
+    """A retired home's manager: out of the cache first, so whoever asks next gets a new one, then torn down."""
+    global _plugin_manager
+    with _plugin_process.manager_lock:
+        manager = _plugin_managers_by_home.pop(home_key, None)
+        if _plugin_manager is not None and _plugin_manager is manager:
+            _plugin_manager = None
+    if manager is not None:
+        manager.finalize()
+    evict_home_modules(home_key)
+
+
+def retire_removed_homes() -> None:
+    """Retire the homes whose directory is gone and that nobody served, so no unserve told us: the Kanban
+    dispatcher, a profile picker or a cron tick for another gateway's profile loaded their plugins."""
+    for manager in _known_plugin_managers():
+        if manager._saw_home and not os.path.isdir(manager.home_path):
+            retire(manager.scope_key)
+
+
 def _reset_plugin_managers_for_tests() -> None:
     """Test-only: drop every cached manager and its submodules for a fully clean slate."""
     global _plugin_manager, _published_gateway_message_injector, _published_tui_message_injector
@@ -1178,20 +1222,32 @@ _delivery_join_abandoned = False
 _DELIVERY_SWEEP_WAIT_SECONDS = 5.0
 
 
+def _kept_callbacks_serve(manager: PluginManager) -> bool:
+    """A forced sweep is rebuilding the tables and delivery reads the kept copy: there is nothing to wait for."""
+    return getattr(manager, "_sweep_view", (0, None))[1] is not None
+
+
 def _delivery_manager() -> PluginManager:
     """Active manager, lazily discovering if it never ran — delivery must not depend on WHICH
     surface imported us (dashboards/TUI/cron never import model_tools: #50776, #64178).
     ``getattr`` default ``True`` leaves test doubles untouched."""
     global _delivery_join_abandoned
     manager = get_plugin_manager()
+    if _kept_callbacks_serve(manager):
+        return manager
     # ``_discovered`` flips when a scan STARTS (re-entrancy guard), so an in-flight background scan
     # must be joined first or a hook fired during startup sees a half-loaded registry. A scan still
     # running after one full join is hung (a plugin's register() blocked): later hooks stop waiting.
     if not _delivery_join_abandoned:
         _delivery_join_abandoned = _join_background_discovery()
-    if not getattr(manager, "_discovered", True):
+    # Both flags are read before the last look at the kept copy: a forced sweep that starts after that look
+    # clears them, and this call would wait for a reload whose kept callbacks serve it.
+    discovered, finished = getattr(manager, "_discovered", True), getattr(manager, "_sweep_finished", True)
+    if _kept_callbacks_serve(manager):
+        return manager  # that sweep started during the join above
+    if not discovered:
         manager.discover_and_load()
-    elif not (getattr(manager, "_sweep_finished", True) or manager._sweep_wait_abandoned or in_plugin_load_worker()):
+    elif not (finished or manager._sweep_wait_abandoned or in_plugin_load_worker()):
         # A sweep another thread's hook started is still in flight: wait for its lock instead of reading the
         # half-loaded registry and dropping this delivery. Bounded, and given up for good on THIS manager after
         # one miss (each profile has its own): a register() that never returns costs one wait, not every hook.
@@ -1201,6 +1257,8 @@ def _delivery_manager() -> PluginManager:
             manager._discovery_lock.release()
             if not manager._discovered:  # that sweep failed and un-cached itself: run our own
                 manager.discover_and_load()
+    from agent.shell_hooks import arm_routed_home  # lazy: avoids import cycle
+    arm_routed_home()
     return manager
 
 
@@ -1222,7 +1280,8 @@ async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     """:func:`invoke_hook` for callers on an event loop: ``async def`` callbacks are awaited
     there instead of bridged through a helper thread (see ``PluginManager.ainvoke_hook``)."""
     # A first sweep still in flight is waited for off the loop: the wait is a blocking lock acquire.
-    settled = getattr(get_plugin_manager(), "_sweep_finished", True)
+    manager = get_plugin_manager()
+    settled = getattr(manager, "_sweep_finished", True) or _kept_callbacks_serve(manager)
     manager = _delivery_manager() if settled else await asyncio.to_thread(_delivery_manager)
     return await manager.ainvoke_hook(hook_name, **kwargs)
 
@@ -1448,12 +1507,37 @@ def _connector_effect(tool_name: str, details: _PreToolCallDirective, args: Opti
     return effect_summary(tool_name, details.modified_args if details.modified_args is not None else args)
 
 
+def _changed_call(tool_name: str, seen_args: Optional[list[Any]], final_args: Any) -> str:
+    """The arguments hooks changed, redacted, with the values that will run; "" when none changed. One line
+    each, shortest first, so a long value cannot push another change past the display limit. Type coercion is
+    not a change: the handler gets the coerced value either way. ``seen_args`` holds the arguments from before
+    the hooks ran and, when a hook that shares them asked, as that hook left them: a value changed and put
+    back in between differs from the second only. None: the caller kept none."""
+    if seen_args is None:
+        return ""
+    from approval.tool_policy import _format_invocation, _mask_secret_fields
+    from tools.arg_coercion import coerce_tool_args
+
+    *earlier, final = (coerce_tool_args(tool_name, copy.deepcopy(args)) if isinstance(args, dict) else {}
+                       for args in (*seen_args, final_args))
+
+    def text(args: dict[str, Any], name: str) -> Optional[str]:  # JSON: Python takes True and 1 for the same value
+        return json.dumps(args[name], sort_keys=True, default=repr) if name in args else None
+
+    changed = [name for name in dict.fromkeys(name for seen in (*earlier, final) for name in seen)
+               if any(text(seen, name) != text(final, name) for seen in earlier)]
+    masked = _mask_secret_fields(final)  # the whole call: a ``name`` argument can mark the ``value`` beside it
+    return "\n".join(sorted((_format_invocation(tool_name, {name: masked[name]}) if name in final
+                             else f"{tool_name} without {name}" for name in changed), key=len))
+
+
 def _resolve_block_from_details(
     details: _PreToolCallDirective, tool_name: str, *, turn_id: str = "", tool_call_id: str = "",
-    session_id: str = "", args: Optional[dict[str, Any]] = None,
+    session_id: str = "", args: Optional[dict[str, Any]] = None, seen_args: Optional[list[Any]] = None,
 ) -> Optional[str]:
     """The ONE place for the fail-closed approval logic: ``block`` blocks with its message; an
-    ``approve`` whose gate errors, denies, or times out is blocked; anything else proceeds."""
+    ``approve`` whose gate errors, denies, or times out is blocked; anything else proceeds. ``seen_args``
+    holds copies of the arguments the asking hook may describe (:func:`_changed_call`)."""
     if details.action == "block":
         return details.message
     if details.action != "approve":
@@ -1467,8 +1551,10 @@ def _resolve_block_from_details(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
         try:
+            changed_call = _changed_call(
+                tool_name, seen_args, details.modified_args if details.modified_args is not None else args)
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
-                                           effect=effect)
+                                           effect=effect, changed_call=changed_call)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1491,9 +1577,17 @@ def _dispatch_pre_tool_call_hooks(
 ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
     """Invoke ``pre_tool_call`` hooks once; return ``(block_message, modified_args)`` — the resolved
     block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
-    details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
+    seen_args: dict[str, Any] = {}
+    with suppress(Exception):  # must not stop the hooks from running; {} then reads as changed
+        seen_args = copy.deepcopy(args or {})  # a hook may edit ``args`` in place
+    asked: list[Any] = []
+    token = asked_args.set(asked)
+    try:
+        details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
+    finally:
+        asked_args.reset(token)
     block_msg = _resolve_block_from_details(
-        details, tool_name, args=args,
+        details, tool_name, args=args, seen_args=[seen_args, *asked],
         **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
     return (block_msg, details.modified_args)
 

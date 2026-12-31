@@ -13,7 +13,7 @@ from typing import Any
 
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import HostedPlacement, PolicyProjectionError, PolicySnapshot, RoomNotFoundError
-from session_rules.hosted_tasks import compact_json, validate_task_input
+from session_rules.hosted_tasks import compact_json, seen_through, validate_task_input
 
 from ..backend import register_repository
 from .hosted_room_tables import HostedTables, event_from_row, find_event, read_tables, room_events, write_tables
@@ -25,7 +25,7 @@ MAX_ACTIVE_POLICY_EVENTS = 64
 # Retry receipts (``turn.deferred``) are bounded apart from the discussion's other events.
 MAX_ACTIVE_RETRY_RECEIPTS = 64
 MAX_THREAD_TRANSCRIPT_EVENTS = 24
-_TRANSCRIPT_SCHEMA_VERSION = 5
+_TRANSCRIPT_SCHEMA_VERSION = 6
 _TERMINAL_KINDS = frozenset({"turn.settled", "turn.failed", "turn.cancelled", "turn.deferred"})
 # What a Continue restores into a reopened discussion's active projection (the cap's activity is not one).
 _REOPENED_KINDS = frozenset({*_TERMINAL_KINDS, "message.member", "room.assignment", "room.routed", "room.continued"})
@@ -66,7 +66,7 @@ def _store_active_event(tables: HostedTables, *, event: Mapping[str, Any], threa
 
 
 def _store_transcript_event(tables: HostedTables, *, event: Mapping[str, Any], thread_id: str, settled_seq: int | None = None) -> None:
-    """Upsert the reference (keeping a stored ``settled_seq`` when none is given), then keep only the thread's newest 24 messages and what follows the oldest of them."""
+    """Keep the latest 24 messages and their trailing receipts, plus the preceding message reference."""
     rows = tables.rows("hosted_room_policy_transcript", event["room_id"])
     key = (thread_id, int(event["seq"]))
     stored = rows.get(key)
@@ -79,11 +79,13 @@ def _store_transcript_event(tables: HostedTables, *, event: Mapping[str, Any], t
     messages = sorted((row["seq"] for row in rows.values() if row["thread_id"] == thread_id and row["kind"] in _MESSAGE_KINDS), reverse=True)
     if len(messages) >= MAX_THREAD_TRANSCRIPT_EVENTS:
         cutoff = messages[MAX_THREAD_TRANSCRIPT_EVENTS - 1]
-        for stale in [key for key, row in rows.items() if row["thread_id"] == thread_id and row["seq"] < cutoff]:
+        omitted = messages[MAX_THREAD_TRANSCRIPT_EVENTS] if len(messages) > MAX_THREAD_TRANSCRIPT_EVENTS else 0
+        for stale in [key for key, row in rows.items()
+                      if row["thread_id"] == thread_id and row["seq"] < cutoff and row["seq"] != omitted]:
             del rows[stale]
 
 
-def _discussion_events(tables: HostedTables, *, room_id: str, thread_id: str, discussion_event_id: str, bound_error: str, capacity: int) -> list[dict[str, Any]]:
+def _discussion_events(tables: HostedTables, *, room_id: str, thread_id: str, discussion_event_id: str, bound_error: str, capacity: int) -> tuple[list[dict[str, Any]], int]:
     """The thread transcript's room events merged with the active projection, by seq, each bounded; ``capacity`` bounds the active events other than retry receipts."""
     active = sorted((row for row in tables["hosted_room_policy_events"].get(room_id, {}).values() if row["discussion_event_id"] == discussion_event_id), key=lambda row: row["seq"])
     receipts = [row for row in active if json.loads(row["event_json"]).get("kind") == "turn.deferred"]
@@ -91,6 +93,9 @@ def _discussion_events(tables: HostedTables, *, room_id: str, thread_id: str, di
         raise PolicyProjectionError(bound_error)
     transcript_bound = min(2**63 - 2, MAX_THREAD_TRANSCRIPT_EVENTS * (capacity + MAX_ACTIVE_RETRY_RECEIPTS + 2))
     transcript = [row for row in tables["hosted_room_policy_transcript"].get(room_id, {}).values() if row["thread_id"] == thread_id]
+    messages = sorted(row["seq"] for row in transcript if row["kind"] in _MESSAGE_KINDS)
+    omitted = messages[-MAX_THREAD_TRANSCRIPT_EVENTS - 1] if len(messages) > MAX_THREAD_TRANSCRIPT_EVENTS else 0
+    transcript = [row for row in transcript if row["seq"] > omitted]
     seqs = [row["seq"] for row in transcript] + [row["settled_seq"] for row in transcript if row["settled_seq"] is not None]
     log = tables["hosted_room_events"].get(room_id, {})
     joined = sorted((log[seq] for seq in seqs if seq in log), key=lambda row: row["seq"])[:transcript_bound + 1]
@@ -99,7 +104,7 @@ def _discussion_events(tables: HostedTables, *, room_id: str, thread_id: str, di
     by_seq = {int(event["seq"]): event for event in (*map(event_from_row, joined), *(json.loads(row["event_json"]) for row in active))}
     for event in _settled_source_users(tables, room_id=room_id, thread_id=thread_id, events=by_seq):
         by_seq[int(event["seq"])] = event
-    return [by_seq[seq] for seq in sorted(by_seq)]
+    return [by_seq[seq] for seq in sorted(by_seq)], omitted
 
 
 def _settled_source_users(tables: HostedTables, *, room_id: str, thread_id: str, events: Mapping[int, Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -136,7 +141,7 @@ def _apply_discussion_event(tables: HostedTables, event: Mapping[str, Any], payl
         tables.rows("hosted_room_policy_publications", room_id).setdefault((task_id, kind, execution_generation), {
             "room_id": room_id, "task_id": task_id, "kind": kind, "execution_generation": execution_generation, "seq": seq})
     member_id = _text(payload, "member_id")
-    seen_through_seq = int(payload.get("seen_through_seq") or 0)
+    seen_through_seq = seen_through(str(kind), payload)
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(tables, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:
@@ -232,12 +237,6 @@ def _published_task_events(tables: HostedTables, *, room_id: str, task_id: str |
     return events
 
 
-def _latest_user_message(tables: HostedTables, room_id: str, thread_id: str) -> Row | None:
-    """The newest ``message.user`` row whose payload ``thread_id`` is ``thread_id``."""
-    rows = [row for row in room_events(tables, room_id) if row["kind"] == "message.user"]
-    return next((row for row in reversed(rows) if (payload := json.loads(row["payload_json"])) and isinstance(payload, dict) and payload.get("thread_id") == thread_id), None)
-
-
 class InMemoryHostedRoomPolicyRepository:
     """The room policy checkpoint on either placement."""
 
@@ -298,12 +297,13 @@ class InMemoryHostedRoomPolicyRepository:
             return PolicySnapshot(through_seq=through_seq, stopped_through_seq=stopped_through_seq, events=(), watermarks={})
         thread = min(pending, key=lambda row: (row["latest_user_seq"], row["thread_id"]))
         thread_id = str(thread["thread_id"])
-        events = _discussion_events(
+        events, omitted = _discussion_events(
             tables, room_id=room_id, thread_id=thread_id, discussion_event_id=str(thread["discussion_event_id"]),
             bound_error="active room policy projection exceeded its bound", capacity=capacity)
         watermarks = {(thread_id, str(row["member_id"])): int(row["seen_through_seq"])
                       for row in tables["hosted_room_policy_watermarks"].get(room_id, {}).values() if row["thread_id"] == thread_id}
-        return PolicySnapshot(through_seq=through_seq, stopped_through_seq=stopped_through_seq, events=tuple(events), watermarks=watermarks)
+        return PolicySnapshot(through_seq=through_seq, stopped_through_seq=stopped_through_seq,
+                              events=tuple(events), watermarks=watermarks, omitted_through_seq=omitted)
 
     def compact_completed(self, *, placement: HostedPlacement, room_id: str, max_active_events: int = MAX_ACTIVE_POLICY_EVENTS) -> None:
         self._capacity(placement, max_active_events)
@@ -340,9 +340,11 @@ class InMemoryHostedRoomPolicyRepository:
             thread_id = _text(source["payload"], "thread_id")
             if source["kind"] != "message.user" or not thread_id:
                 raise PolicyProjectionError("admitted task source is not a user discussion")
-            latest = _latest_user_message(tables, room_id, thread_id)
-            if latest is not None:
-                events[int(latest["seq"])] = event_from_row(latest)
+            for row in room_events(tables, room_id):
+                if row["kind"] == "message.user" and int(row["seq"]) >= source_event_seq:
+                    later = event_from_row(row)
+                    if later["payload"].get("thread_id") == thread_id:
+                        events[int(later["seq"])] = later
             for event in published:
                 events[int(event["seq"])] = event
             return tuple(events[seq] for seq in sorted(events))
@@ -350,7 +352,7 @@ class InMemoryHostedRoomPolicyRepository:
         if row is None or row["kind"] != "message.user":
             return tuple(published)
         source = event_from_row(row)
-        discussion = _discussion_events(
+        discussion, _ = _discussion_events(
             tables, room_id=room_id, thread_id=_text(source["payload"], "thread_id"), discussion_event_id=str(source["event_id"]),
             bound_error="task policy projection exceeded its bound", capacity=capacity)
         by_seq = {event["seq"]: event for event in (*discussion, *published)}

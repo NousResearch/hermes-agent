@@ -145,12 +145,13 @@ interface ModelEditSubmenuProps {
   /** This row's model id. */
   model: string
   /** Switch to a specific model id (used to swap base ⇄ -fast variant). */
-  onSelectModel: (model: string) => Promise<boolean | void> | void
+  onSelectModel: (model: string, awaitOutcome?: boolean) => Promise<boolean | void> | void
   /** Report an option change. This submenu is PURE: it never writes to a
    *  session, a preset store, or the gateway itself — the owning surface's
    *  controller decides what an edit means. That's what lets the same submenu
-   *  drive a live chat session and a detached per-task override. */
-  onSetOptions: (patch: { effort?: string; fast?: boolean; serviceTier?: string }) => void
+   *  drive a live chat session and a detached per-task override.
+   *  `rememberOnly`: keep it for the next pick of this model, write nothing to the chat. */
+  onSetOptions: (patch: { effort?: string; fast?: boolean; serviceTier?: string }, rememberOnly?: boolean) => void
   /** Whether this model/route offers Persistent reasoning mode (#168388). */
   persistentSupported?: boolean
   /** The profile's default effort: what Thinking turns on to when the row's own default is Off. */
@@ -206,16 +207,17 @@ export function ModelOptionsContent({
   const effortChoices = declaredEffortChoices(effortLevels, persistentSupported)
   const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
 
-  const setFast = (enabled: boolean) => {
+  const setFast = async (enabled: boolean) => {
     if (fastControl.kind === 'variant') {
-      // Fast is a separate model id. Report the choice so the controller can
-      // record it against the base model, and only swap models now if this is
-      // the active row — inactive edits stay preference-only.
-      onSetOptions({ fast: enabled })
-
-      if (isActive) {
-        void onSelectModel(enabled ? fastControl.fastId : fastControl.baseId)
+      // Fast is a separate model id, so the swap IS the setting: these routes refuse a speed
+      // setting (`fast_unavailable`). An inactive row only remembers the choice; a swap that was
+      // declined, failed or replaced remembers nothing. The answer can come from a dialog after this
+      // menu closed.
+      if (isActive && (await onSelectModel(enabled ? fastControl.fastId : fastControl.baseId, true)) === false) {
+        return
       }
+
+      onSetOptions({ fast: enabled }, true)
 
       return
     }
@@ -267,7 +269,7 @@ export function ModelOptionsContent({
       ) : hasFast ? (
         <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
           {copy.fast}
-          <Switch aria-label={copy.fast} checked={fastOn} className="ml-auto" onCheckedChange={setFast} size="xs" />
+          <Switch aria-label={copy.fast} checked={fastOn} className="ml-auto" onCheckedChange={checked => void setFast(checked)} size="xs" />
         </DropdownMenuItem>
       ) : null}
       {ultrafastSupported ? (

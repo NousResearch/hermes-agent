@@ -1125,7 +1125,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "undo": ("_cmd_undo", True), "save": ("save_conversation", True), "skills": ("_cmd_skills", True),
         "platforms": ("_cmd_platforms", True), "status": ("_show_session_status", False),
         "context": ("_show_context_breakdown", True),
-        "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
+        "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_cmd_yolo", True),
         "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
         "plugins": ("_cmd_plugins", True), "mcp": ("_cmd_mcp", False), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
@@ -1136,6 +1136,15 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def _cmd_backup(self, cmd: str) -> None:
         from hermes_cli.cli_backup_command import run_backup_command
         run_backup_command(self, cmd)
+
+    def _cmd_yolo(self, cmd: str) -> None:
+        from approval.yolo import parse_yolo_arg
+        try:
+            enabled = parse_yolo_arg(cmd.partition(" ")[2])
+        except ValueError as usage:
+            _cprint(f"  {usage}")
+            return
+        self._toggle_yolo(*(() if enabled is None else (enabled,)))
 
     def _cmd_mcp(self) -> None:
         load_tools = load_server_tools

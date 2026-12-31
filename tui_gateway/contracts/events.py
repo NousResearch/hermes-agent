@@ -695,11 +695,13 @@ event("billing.step_up.verification", BillingStepUpVerificationPayload,
 
 
 class SideAgentCompletePayload(Payload):
-    """``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``."""
+    """``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``.
+    ``silent``: a ``/bg`` task tagged its answer as not for the chat (its own session keeps it)."""
 
     task_id: str
     text: str
     question: str | None = None
+    silent: bool | None = None
 
 
 event("background.complete", SideAgentCompletePayload, doc="A /background side agent finished.")

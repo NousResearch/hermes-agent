@@ -15,6 +15,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.dsml_markup import strip_dsml_markup
 from agent.error_classifier import FailoverReason
 from agent.interrupt_control import note_model_response
 from agent.message_metadata import append_message
@@ -344,6 +345,9 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     if not _interim_content and not st.is_stub:
         # Thinking-only truncation: continuing with thinking ON re-burns the budget.
         agent._ephemeral_reasoning_off = True
+    if isinstance(_interim_content, str):
+        # Cut inside a leaked call: joined raw, its open tag would swallow the next piece.
+        _interim_content = strip_dsml_markup(_interim_content)
     if _interim_content:
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
         # A loose seam (_join_truncated_parts): the next piece won't resume at the cut. The row carries it

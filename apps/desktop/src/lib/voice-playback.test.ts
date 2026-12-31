@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $voicePlayback } from '@/store/voice-playback'
 
+import { fakeGainParam } from './pcm-player.fixture'
 import { audibleSpeechBetween } from './voice-audible-speech'
 import {
   isVoicePlaybackSilenced,
@@ -118,14 +119,18 @@ class FakeAudioContext {
     duration: length / rate,
     getChannelData: () => new Float32Array(length)
   }))
-  createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }))
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: fakeGainParam() }))
   createBufferSource = vi.fn(() => ({
     buffer: null as unknown,
     connect: vi.fn(),
-    start: vi.fn()
+    start: vi.fn(),
+    stop: vi.fn()
   }))
 
-  constructor() {
+  sampleRate: number
+
+  constructor(options?: { sampleRate?: number }) {
+    this.sampleRate = options?.sampleRate ?? 48_000
     FakeAudioContext.instances.push(this)
   }
 }
@@ -222,7 +227,7 @@ describe('voice-playback teardown (#91991)', () => {
     stopVoicePlayback()
 
     expect(ws.close).toHaveBeenCalled()
-    expect(FakeAudioContext.instances[0]?.closed).toBe(true)
+    await vi.waitFor(() => expect(FakeAudioContext.instances[0]?.closed).toBe(true))
     expect($voicePlayback.get().status).toBe('idle')
     await expect(session.done).resolves.toBe('done')
 
@@ -343,13 +348,13 @@ describe('voice-playback teardown (#91991)', () => {
     // Starting B drained A: both its socket and its AudioContext are gone.
     await expect(first.done).resolves.toBe('done')
     expect(firstWs.close).toHaveBeenCalled()
-    expect(FakeAudioContext.instances[0]?.closed).toBe(true)
+    await vi.waitFor(() => expect(FakeAudioContext.instances[0]?.closed).toBe(true))
 
     stopVoicePlayback()
 
     await expect(second.done).resolves.toBe('done')
     expect(secondWs.close).toHaveBeenCalled()
-    expect(FakeAudioContext.instances[1]?.closed).toBe(true)
+    await vi.waitFor(() => expect(FakeAudioContext.instances[1]?.closed).toBe(true))
     expect($voicePlayback.get().status).toBe('idle')
   })
 

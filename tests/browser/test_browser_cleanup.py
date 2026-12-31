@@ -107,7 +107,8 @@ class TestBrowserCleanup:
 
     def test_enter_code_prompt_pins_the_standalone_supervisor(self, monkeypatch):
         """A user can take 150 s to find a code while the janitor runs: the pin keeps the bare task's
-        supervisor out of the sweep, and the idle clock restarts from the prompt's release."""
+        supervisor and the records it owns (``<task>@<home>``) out of the sweep, and both clocks restart
+        from the prompt's release — atomically with the unpin, so nothing is reapable in between."""
         import json
 
         from agent.vault_backends import unlock as unlock_mod
@@ -125,7 +126,7 @@ class TestBrowserCleanup:
         monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
         monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
         monkeypatch.setattr(bs, "_active_sessions", {})
-        monkeypatch.setattr(bs, "_session_last_activity", {"t": 1_000.0})
+        monkeypatch.setattr(bs, "_session_last_activity", {"t": 1_000.0, "t@profile": 1_000.0})
         monkeypatch.setattr(bs, "_session_owner_homes", {})
         monkeypatch.setattr(bs, "_cleanup_failures", {})
         monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
@@ -139,6 +140,7 @@ class TestBrowserCleanup:
             clock.now += 150  # the user searches for the code while the janitor runs
             lifecycle.cleanup_inactive_sessions()
             during["alive"] = SUPERVISOR_REGISTRY.get("t") is sup
+            during["owned_alive"] = "t@profile" in bs._session_last_activity
             return "246810"
 
         controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code", "autocomplete": "one-time-code"}]
@@ -155,12 +157,16 @@ class TestBrowserCleanup:
         finally:
             unlock_mod.set_code_prompt_callback(None)
 
-        assert out["success"] and during["alive"], out
-        bs._session_owner_homes.pop("t", None)  # the final sweep must not re-enter a profile scope
-        clock.now += 121  # idle past the timeout counted from the prompt's release
+        assert out["success"] and during == {"alive": True, "owned_alive": True}, out
+        assert bs._session_last_activity == {"t": 1_150.0, "t@profile": 1_150.0}
+        bs._session_owner_homes.pop("t", None)  # the sweeps must not re-enter a profile scope
+        clock.now += 60  # 60 s after the release is not idle yet
+        lifecycle.cleanup_inactive_sessions()
+        assert stopped == [] and "t" in bs._session_last_activity
+        clock.now += 61  # 121 s after the release: genuinely idle
         lifecycle.cleanup_inactive_sessions()
         assert stopped == [True]
-        assert "t" not in bs._session_last_activity
+        assert "t" not in bs._session_last_activity and "t@profile" not in bs._session_last_activity
 
     def test_emergency_cleanup_clears_all_tracking_state(self):
         bs._cleanup_done = False

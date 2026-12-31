@@ -125,9 +125,10 @@ def update_session_activity(cache_key: str) -> None:
 
 @contextlib.contextmanager
 def pin_session_activity(cache_key: str):
-    """Hold ``cache_key`` out of the idle reaper while a prompt blocks on the user (ref-counted, so nested
-    pins release only on the last exit). The clock restarts on exit: genuine idle expiry resumes from when
-    the prompt finished, never from when it began."""
+    """Hold ``cache_key`` (and every session record it owns: ``<task>@<home>`` / ``<task>::local`` /
+    ``<task>::rp``) out of the idle reaper while a prompt blocks on the user (ref-counted, so nested pins
+    release only on the last exit). The clock restarts on exit: genuine idle expiry resumes from when the
+    prompt finished, never from when it began."""
     bs = _bs()
     with bs._cleanup_lock:
         bs._pinned_activity_tasks[cache_key] = bs._pinned_activity_tasks.get(cache_key, 0) + 1
@@ -135,12 +136,18 @@ def pin_session_activity(cache_key: str):
         yield
     finally:
         with bs._cleanup_lock:
+            # Refresh BEFORE the pin lifts, in the same critical section: a sweep between the refresh and
+            # the unpin would see a just-finished prompt as stale and reap it.
+            now = time.time()
+            bs._session_last_activity[cache_key] = now
+            bs._session_owner_homes.setdefault(cache_key, str(get_hermes_home()))
+            for owned_key in [k for k in bs._session_last_activity if bs.owner_task_id(k) == cache_key]:
+                bs._session_last_activity[owned_key] = now
             remaining = bs._pinned_activity_tasks.get(cache_key, 0) - 1
             if remaining > 0:
                 bs._pinned_activity_tasks[cache_key] = remaining
             else:
                 bs._pinned_activity_tasks.pop(cache_key, None)
-        update_session_activity(cache_key)
 
 
 @contextlib.contextmanager
@@ -781,8 +788,11 @@ def cleanup_inactive_sessions() -> None:
     bs = _bs()
     now = time.time()
     with bs._cleanup_lock:
+        pinned = bs._pinned_activity_tasks
+        # A pinned task also protects the records it owns: the prompt waits on the task, not on one key.
         idle = [(key, int(now - last)) for key, last in bs._session_last_activity.items()
-                if key not in bs._pinned_activity_tasks and now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
+                if key not in pinned and bs.owner_task_id(key) not in pinned
+                and now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
     for key, elapsed in idle:
         with _session_owner_scope(key):
             if _human_holds_shared_browser(key):

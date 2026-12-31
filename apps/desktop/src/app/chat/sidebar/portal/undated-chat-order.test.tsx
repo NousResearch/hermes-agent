@@ -74,9 +74,8 @@ describe('an arrangement an earlier version stamped NaN', () => {
     const { $portalAgentChatOrder } = await import('@/store/agent-sidebar-preferences')
 
     expect($portalAgentChatOrder.get()).toEqual({ other: healthy })
-    expect(ids(orderAgentChats([chat('new', 400), chat('old', 300)], $portalAgentChatOrder.get()[agentSidebarKey(owner)]))).toEqual([
-      'new',
-      'old'
-    ])
+    expect(
+      ids(orderAgentChats([chat('new', 400), chat('old', 300)], $portalAgentChatOrder.get()[agentSidebarKey(owner)]))
+    ).toEqual(['new', 'old'])
   })
 })

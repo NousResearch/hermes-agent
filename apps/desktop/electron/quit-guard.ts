@@ -178,7 +178,11 @@ export interface BackendOwnershipInput {
  * backend all outlive it; but any server the app itself manages (another
  * window's SSH connection) might be where the turn is running, so it counts.
  */
-export function backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached = false }: BackendOwnershipInput): boolean {
+export function backendOwnedByApp({
+  ownedBackendCount,
+  primaryRouteKind,
+  primarySshAttached = false
+}: BackendOwnershipInput): boolean {
   return (primaryRouteKind === 'ssh' && !primarySshAttached) || ownedBackendCount > 0
 }
 
@@ -260,7 +264,12 @@ export function shouldGuardWindowClose(
   isMac: boolean,
   hasOtherChatWindows: boolean
 ): boolean {
-  if (isMac || quittingForHandoff || hasOtherChatWindows || (work.count < 1 && !work.unsavedFiles?.length && !work.unsavedPages?.length)) {
+  if (
+    isMac ||
+    quittingForHandoff ||
+    hasOtherChatWindows ||
+    (work.count < 1 && !work.unsavedFiles?.length && !work.unsavedPages?.length)
+  ) {
     return false
   }
 

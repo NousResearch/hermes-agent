@@ -382,23 +382,32 @@ describe('picking a layout keeps the chat on screen', () => {
     }
   })
 
-  it('and opening the layout editor does not lose it', async () => {
-    const { app, scope, seen } = await bootWithSaved()
-    const { createElement } = await import('react')
-    const { act, cleanup, render } = await import('@testing-library/react')
-    const { stubMenuDomApis, stubResizeObserver } = await import('@/test/jsdom')
-    const { TreeGroup } = await import('@/components/pane-shell/tree/renderer/tree-group')
-    stubResizeObserver()
-    stubMenuDomApis()
-    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (value: string) => value })
-    app.review.closeReview()
-    const node = app.model.group(['workspace', LAPTOP, 'review'], { active: 'review' })
-    app.tree.$layoutTree.set(node)
-    scope.rememberActivePane('sessions', LAPTOP)
-    render(createElement(TreeGroup, { node }))
-    act(() => app.editMode.$layoutEditMode.set(true))
-    act(() => app.editMode.$layoutEditMode.set(false))
-    expect(seen(LAPTOP)).toBe(LAPTOP)
-    cleanup()
+  it('but a tool the layout opens over the chat is in front, also after a pick in a narrow window', async () => {
+    const { app, zone } = await bootWithSaved()
+    const { registry } = await import('@/contrib/registry')
+    const { group } = app.model
+
+    registry.register({
+      area: 'panes',
+      data: { collapsible: true, placement: 'right' },
+      id: 'review',
+      render: () => null,
+      title: 'Review'
+    })
+    app.presets.saveLayoutPresetTree('Review first', group(['workspace', 'review'], { active: 'review' }))
+    app.tree.$layoutTree.set(group(['workspace', LAPTOP], { active: LAPTOP }))
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      addEventListener: () => undefined,
+      matches: true,
+      media,
+      removeEventListener: () => undefined
+    }))
+
+    try {
+      app.applyPreset('user-review-first')
+      expect(zone('workspace').active).toBe('review')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

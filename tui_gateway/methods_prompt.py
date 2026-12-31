@@ -6,6 +6,7 @@ method_ctx.bind_module), so they reference server.py globals bare.
 
 from typing import TYPE_CHECKING, Any
 import contextlib
+import re
 
 from tui_gateway import user_device_sidecar
 
@@ -291,6 +292,8 @@ def _legacy_group_fence_error(rid, session, params):
     second renderer driver)."""
     title = str(session.get("title") or "")
     room_id = title.removeprefix("Group: ").strip() if title.startswith("Group: ") else ""
+    if session.get("source") == "bot_room":
+        room_id = re.sub(r" \(standalone(?: (?:[2-9]|[1-9]\d+))?\)$", "", room_id).strip()
     if not room_id:
         return None
     try:

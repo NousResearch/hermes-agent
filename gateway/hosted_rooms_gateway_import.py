@@ -36,12 +36,16 @@ after ``ready`` (:func:`import_after_ready`), covering a room written in between
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 from pathlib import Path
+import threading
 
 logger = logging.getLogger(__name__)
 
 SOURCE_NAME = "shared-state.db"
+_IMPORT_SWEEP_LOCK = threading.RLock()
 
 
 def handoff_gateway_id() -> str:
@@ -86,6 +90,52 @@ def handed_room_ids(source: Path) -> set[str]:
         return set(store.hosted_rooms.handed_room_ids(handoff_gateway_id=handoff_gateway_id()))
 
 
+def _import_standalone_rooms_detailed(
+    target_db: Path | None, *, runtime_epoch: int | None = None, hold_rooms=None
+) -> tuple[int, frozenset[str], bool]:
+    """Move standalone rooms into ``target_db`` and return ``(copied, newly_claimed, failed)``."""
+    from gateway.hosted_rooms import local_authority_gateway_id
+    from persistence.gateway.hosted_rooms import HostedRoomError
+    from gateway.hosted_rooms_common import clock
+    from gateway.owner_identity import host_owner_subject
+    from persistence import PersistenceError
+
+    source = source_for(target_db) if target_db is not None else None
+    if target_db is None or source is None:
+        return 0, frozenset(), False
+    try:
+        with _IMPORT_SWEEP_LOCK, _store(target_db) as store:
+            local_id, handoff_id = local_authority_gateway_id(), handoff_gateway_id()
+            _fence_source(store, local_id, handoff_id)
+            fenced = store.hosted_rooms.fenced_room_ids(handoff_gateway_id=handoff_id)
+            if not fenced:
+                if store.hosted_rooms.locally_claimed_room_ids(local_gateway_id=local_id):
+                    moved_aside = store.hosted_rooms.move_aside_standalone_member_rows(
+                        epoch=runtime_epoch, room_ids=(), local_gateway_id=local_id)
+                    if moved_aside:
+                        logger.info("hosted rooms: moved %d standalone-era member session row(s) out of the "
+                                    "Group Chat title namespace", moved_aside)
+                return 0, frozenset(), False
+            before_claimed = store.hosted_rooms.locally_claimed_room_ids(local_gateway_id=local_id)
+            candidates = fenced - before_claimed
+            if hold_rooms is not None and candidates:
+                hold_rooms(candidates)
+            owner, now = host_owner_subject(), clock(None)
+            copied = store.hosted_rooms.import_fenced_rooms(
+                epoch=runtime_epoch, room_ids=fenced, owner=owner, local_gateway_id=local_id,
+                handoff_gateway_id=handoff_id, now=now)
+            store.hosted_rooms.record_room_handoff(room_ids=fenced, now=now)
+            after_claimed = store.hosted_rooms.locally_claimed_room_ids(local_gateway_id=local_id)
+            newly_claimed = (after_claimed - before_claimed) & fenced
+    except (OSError, PersistenceError, HostedRoomError) as exc:
+        logger.warning("hosted rooms: could not import the standalone Group Chats from %s (%s); "
+                       "will retry on the next start", source, exc)
+        return 0, frozenset(), True
+    if copied:
+        logger.info("hosted rooms: imported %d standalone Group Chat(s) from %s", copied, source)
+    return copied, frozenset(newly_claimed), False
+
+
 def import_standalone_rooms(target_db: Path | None, *, runtime_epoch: int | None = None) -> int:
     """Move the standalone backend's live rooms into ``target_db`` once; returns rooms copied. A store with no file
     (``target_db`` None) has no standalone file beside it, so there is nothing to move.
@@ -94,34 +144,280 @@ def import_standalone_rooms(target_db: Path | None, *, runtime_epoch: int | None
     superseded gateway process never writes the store. Never raises: a locked or unreadable source
     leaves both stores as they were and is retried on the next start.
     """
+    copied, _, _ = _import_standalone_rooms_detailed(target_db, runtime_epoch=runtime_epoch)
+    return copied
+
+
+def _read_established_live_claims(authority, local_id: str) -> frozenset[str]:
+    from gateway.session_authorities import owner_scope
+    from gateway.session_persistence import authority_persistence
+    from persistence_assembly import store_location
+
+    with owner_scope(authority):
+        store = authority_persistence(authority)
+        claim_db = store_location(store.scope)
+        if claim_db is not None and not claim_db.is_file():
+            raise OSError(f"claim store unavailable: {claim_db}")
+        return store.hosted_rooms.locally_claimed_room_ids(local_gateway_id=local_id)
+
+
+def _read_source_live_claims(authority, local_id: str) -> frozenset[str]:
+    if getattr(authority, "epoch", None) is not None:
+        return _read_established_live_claims(authority, local_id)
+    from gateway.session_authorities import owner_scope
+    from gateway.session_persistence import authority_persistence
+
+    with owner_scope(authority):
+        return authority_persistence(authority).hosted_rooms.locally_claimed_room_ids(
+            local_gateway_id=local_id)
+
+
+def _claim_locks(claim_sources) -> tuple:
+    seen: set[int] = set()
+    locks = []
+    for source_authority, _ in claim_sources:
+        claim_service = getattr(source_authority, "hosted_room_service", None)
+        lock = getattr(claim_service, "peer_route_lock", None)
+        if lock is not None and id(lock) not in seen:
+            seen.add(id(lock))
+            locks.append(lock)
+    locks.sort(key=id)
+    return tuple(locks)
+
+
+def _sweep_target_with_claim_check(
+    authority, rooms: frozenset[str], claim_authority, local_id: str
+) -> tuple[int, frozenset[str]]:
+    from gateway.session_authorities import owner_scope
+    from gateway.session_persistence import authority_persistence
+
+    claim_service = getattr(claim_authority, "hosted_room_service", None)
+    lock = getattr(claim_service, "peer_route_lock", None) or contextlib.nullcontext()
+    with lock:
+        active = rooms
+        deferred: frozenset[str] = frozenset()
+        if claim_authority is not None:
+            fresh = _read_established_live_claims(claim_authority, local_id)
+            live = rooms & fresh
+            disbanding = frozenset(getattr(claim_service, "_disbanding_rooms", ()))
+            deferred = live & disbanding
+            active = live - deferred
+            if not active:
+                return 0, deferred
+        with owner_scope(authority):
+            store = authority_persistence(authority)
+            epoch = getattr(authority, "epoch", None)
+            return store.hosted_rooms.move_aside_standalone_member_rows(
+                epoch=epoch, room_ids=active, local_gateway_id=None), deferred
+
+
+def _sweep_room_ids_in_targets(targets, room_ids, *, claim_authority=None) -> tuple[set[int], set[str]]:
+    """Move standalone rows aside for ``room_ids`` across ``targets``; return ``(failed_ids, deferred_rooms)``."""
     from gateway.hosted_rooms import local_authority_gateway_id
-    from persistence.gateway.hosted_rooms import HostedRoomError
-    from gateway.hosted_rooms_common import clock
-    from gateway.owner_identity import host_owner_subject
     from persistence import PersistenceError
 
-    source = source_for(target_db) if target_db is not None else None
-    if source is None:
-        return 0
-    try:
-        with _store(target_db) as store:
-            local_id, handoff_id = local_authority_gateway_id(), handoff_gateway_id()
-            _fence_source(store, local_id, handoff_id)
-            fenced = store.hosted_rooms.fenced_room_ids(handoff_gateway_id=handoff_id)
-            if not fenced:
-                return 0
-            owner, now = host_owner_subject(), clock(None)
-            copied = store.hosted_rooms.import_fenced_rooms(
-                epoch=runtime_epoch, room_ids=fenced, owner=owner, local_gateway_id=local_id,
-                handoff_gateway_id=handoff_id, now=now)
-            store.hosted_rooms.record_room_handoff(room_ids=fenced, now=now)
-    except (OSError, PersistenceError, HostedRoomError) as exc:
-        logger.warning("hosted rooms: could not import the standalone Group Chats from %s (%s); "
-                       "will retry on the next start", source, exc)
-        return 0
-    if copied:
-        logger.info("hosted rooms: imported %d standalone Group Chat(s) from %s", copied, source)
-    return copied
+    rooms = frozenset(room_ids)
+    if not rooms:
+        return set(), set()
+    local_id = local_authority_gateway_id() if claim_authority is not None else ""
+    failed: set[int] = set()
+    deferred_rooms: set[str] = set()
+    moved = 0
+    for authority in targets:
+        try:
+            target_moved, target_deferred = _sweep_target_with_claim_check(
+                authority, rooms, claim_authority, local_id)
+        except (OSError, PersistenceError) as exc:
+            failed.add(id(authority))
+            logger.warning("hosted rooms: standalone member-row sweep deferred for %s (%s)",
+                           getattr(authority, "profile_id", authority), exc)
+        else:
+            moved += target_moved
+            deferred_rooms |= target_deferred
+    if moved:
+        logger.info("hosted rooms: swept %d standalone-era member session row(s) across profile stores", moved)
+    return failed, deferred_rooms
+
+
+def _sweep_standalone_member_rows_checked(authorities, *, targets=None) -> tuple[int, set[int]]:
+    """Sweep standalone member rows and return ``(moved, failed_authority_ids)``."""
+    with _IMPORT_SWEEP_LOCK:
+        return _sweep_standalone_member_rows_locked(authorities, targets=targets)
+
+
+def _sweep_authorities_for_service(served, unswept) -> tuple[set[int], bool]:
+    """Sweep ``unswept``, or all of ``served`` whenever any unswept authority owns live rooms.
+
+    Returns ``(failed_authority_ids, swept_all)`` under ``_IMPORT_SWEEP_LOCK``."""
+    from gateway.hosted_rooms import local_authority_gateway_id
+    from persistence import PersistenceError
+
+    served_tuple = tuple(served)
+    unswept_tuple = tuple(unswept)
+    if not unswept_tuple:
+        return set(), False
+    with _IMPORT_SWEEP_LOCK:
+        local_id = local_authority_gateway_id()
+        unswept_has_claims = False
+        for authority in unswept_tuple:
+            try:
+                if _read_source_live_claims(authority, local_id):
+                    unswept_has_claims = True
+                    break
+            except (OSError, PersistenceError):
+                return {id(a) for a in unswept_tuple}, False
+        targets = served_tuple if unswept_has_claims else unswept_tuple
+        _, failed = _sweep_standalone_member_rows_checked(served_tuple, targets=targets)
+        return failed, unswept_has_claims
+
+
+def _sweep_standalone_member_rows_locked(authorities, *, targets=None) -> tuple[int, set[int]]:
+    from gateway.hosted_rooms import local_authority_gateway_id
+    from gateway.session_authorities import owner_scope
+    from gateway.session_persistence import authority_persistence
+    from persistence import PersistenceError
+
+    source_list = tuple(authorities)
+    target_list = source_list if targets is None else tuple(targets)
+    local_id = local_authority_gateway_id()
+    claim_sources: list = []
+    source_read_failed = False
+    for authority in source_list:
+        try:
+            rooms = _read_source_live_claims(authority, local_id)
+            if rooms:
+                claim_sources.append((authority, rooms))
+        except (OSError, PersistenceError):
+            source_read_failed = True
+    if not claim_sources:
+        return 0, {id(a) for a in target_list} if source_read_failed else set()
+    claimed = set().union(*(rooms for _, rooms in claim_sources))
+    locks = _claim_locks(claim_sources)
+
+    def fresh_claims() -> tuple[set[str], bool, bool]:
+        fresh: set[str] = set()
+        had_error = False
+        had_deferred = False
+        for source_authority, source_rooms in claim_sources:
+            try:
+                source_fresh = _read_established_live_claims(source_authority, local_id)
+            except (OSError, PersistenceError):
+                had_error = True
+                continue
+            claim_service = getattr(source_authority, "hosted_room_service", None)
+            disbanding = frozenset(getattr(claim_service, "_disbanding_rooms", ()))
+            live = set(source_rooms) & set(source_fresh)
+            deferred = live & disbanding
+            if deferred:
+                had_deferred = True
+            fresh |= live - deferred
+        return fresh, had_error, had_deferred
+
+    moved = 0
+    failed: set[int] = set()
+    for authority in target_list:
+        try:
+            with contextlib.ExitStack() as stack:
+                for lock in locks:
+                    stack.enter_context(lock)
+                fresh, fresh_failed, deferred = fresh_claims()
+                active = claimed & fresh
+                if active:
+                    with owner_scope(authority):
+                        store = authority_persistence(authority)
+                        epoch = getattr(authority, "epoch", None)
+                        moved += store.hosted_rooms.move_aside_standalone_member_rows(
+                            epoch=epoch, room_ids=active, local_gateway_id=None)
+        except (OSError, PersistenceError) as exc:
+            failed.add(id(authority))
+            logger.warning("hosted rooms: standalone member-row sweep skipped for %s (%s)",
+                           getattr(authority, "profile_id", authority), exc)
+        else:
+            if source_read_failed or fresh_failed or deferred:
+                failed.add(id(authority))
+    if moved:
+        logger.info("hosted rooms: swept %d standalone-era member session row(s) across profile stores", moved)
+    return moved, failed
+
+
+def sweep_standalone_member_rows(authorities, *, targets=None) -> int:
+    """Move pre-migration member rows aside in every served profile store (#149682).
+
+    The standalone import is only visible beside the launch profile's store, so
+    ``import_standalone_rooms`` repairs that store; members seated on named profiles
+    keep their titled rows in their own stores, which have no import source of their
+    own. Claims are read per source store and revalidated immediately before each write
+    so a demotion committed before a store's write stops that room's sweep everywhere.
+    Idempotent: an already-suffixed row no longer matches its room's title.
+    """
+    moved, _ = _sweep_standalone_member_rows_checked(authorities, targets=targets)
+    return moved
+
+
+def _other_served_targets(authority, served):
+    from gateway.session_authorities import serving_authorities
+    runner = getattr(authority, "runner", None)
+    current = serving_authorities(runner) if runner is not None else ()
+    seen = {id(authority)}
+    result = []
+    for candidate in (*served, *current):
+        cid = id(candidate)
+        if cid not in seen:
+            seen.add(cid)
+            result.append(candidate)
+    return result
+
+
+def _run_ready_import_one(authority, service, target: Path | None, epoch: int | None, served) -> None:
+    from gateway.hosted_rooms import local_authority_gateway_id
+    from gateway.session_authorities import owner_scope
+    from persistence import PersistenceError
+
+    hold = getattr(service, "_hold_imported_rooms", None)
+    release = getattr(service, "_release_imported_rooms", None)
+    held_snapshot = getattr(service, "_held_imported_rooms_snapshot", None)
+    should_wake = False
+    with _IMPORT_SWEEP_LOCK:
+        with owner_scope(authority):  # a new thread holds the launch profile's scope otherwise
+            copied, newly_claimed, import_failed = _import_standalone_rooms_detailed(
+                target, runtime_epoch=epoch, hold_rooms=hold if callable(hold) else None)
+        if import_failed:
+            service._ready_import_started = False
+            return
+        prior_held = held_snapshot() if callable(held_snapshot) else frozenset()
+        if not prior_held and not newly_claimed:
+            should_wake = bool(copied)
+        else:
+            local_id = local_authority_gateway_id()
+            try:
+                live_claimed = _read_established_live_claims(authority, local_id)
+            except (OSError, PersistenceError) as exc:
+                logger.warning("hosted rooms: live-claim check deferred for %s (%s)",
+                               getattr(authority, "profile_id", authority), exc)
+                service._ready_import_started = False
+                return
+            to_sweep = (newly_claimed | prior_held) & live_claimed
+            stale_held = prior_held - to_sweep
+            if callable(release) and stale_held:
+                release(stale_held)
+            if to_sweep:
+                failed, deferred_rooms = _sweep_room_ids_in_targets(
+                    _other_served_targets(authority, served), to_sweep, claim_authority=authority)
+                if failed:
+                    service._ready_import_started = False
+                    return
+                completed = to_sweep - deferred_rooms
+                if callable(release) and completed:
+                    release(completed)
+                if deferred_rooms:
+                    service._ready_import_started = False
+                    should_wake = bool(completed)
+                else:
+                    should_wake = bool(copied or (completed and prior_held))
+            else:
+                should_wake = bool(copied)
+    if should_wake:
+        service.wakeup()
 
 
 def import_after_ready(authorities) -> None:
@@ -130,20 +426,32 @@ def import_after_ready(authorities) -> None:
     The start-up import runs before readiness; a standalone backend that saw no gateway yet may
     still write a room in between. Once ready, that backend forwards every call (or waits while
     the gateway is starting), so this second pass leaves nothing stranded until the next restart.
-    The service's driver re-reads its bindings each tick and is woken for the claimed rooms."""
-    import threading
-    for authority in authorities:
+    Late-imported rooms stay held out of ``bindings()`` while other served profiles are swept
+    under ``_IMPORT_SWEEP_LOCK``; only rooms newly claimed by ``import_fenced_rooms`` are swept.
+    An import failure, unavailable claim store, active disband fence, or sweep failure retains the
+    affected holds and resets ``_ready_import_started`` for retry."""
+    from gateway.session_persistence import authority_persistence
+    from persistence_assembly import store_location
+
+    served = tuple(authorities)
+    pending = []
+    for authority in served:
         service = getattr(authority, "hosted_room_service", None)
         if service is None or getattr(service, "_ready_import_started", False):
             continue
+        target = store_location(authority_persistence(authority).scope)
+        held_snapshot = getattr(service, "_held_imported_rooms_snapshot", None)
+        has_held = bool(held_snapshot()) if callable(held_snapshot) else False
+        if (target is None or source_for(target) is None) and not has_held:
+            continue
         service._ready_import_started = True
-        from gateway.session_persistence import authority_persistence
-        from persistence_assembly import store_location
-        target, epoch = store_location(authority_persistence(authority).scope), authority.epoch
+        pending.append((authority, service, target, getattr(authority, "epoch", None)))
+    if not pending:
+        return
 
-        def run(target=target, epoch=epoch, service=service, authority=authority):
-            from gateway.session_authorities import owner_scope
-            with owner_scope(authority):  # a new thread holds the launch profile's scope otherwise
-                if import_standalone_rooms(target, runtime_epoch=epoch):
-                    service.wakeup()
-        threading.Thread(target=run, name="hosted-rooms-ready-import", daemon=True).start()
+    def run(pending=tuple(pending), served=served):
+        for authority, service, target, epoch in pending:
+            _run_ready_import_one(authority, service, target, epoch, served)
+
+    ctx = contextvars.copy_context()
+    threading.Thread(target=ctx.run, args=(run,), name="hosted-rooms-ready-import", daemon=True).start()

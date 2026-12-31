@@ -5,16 +5,22 @@ each write one transaction."""
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
 import time
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from persistence import AuthorityRefusal, JsonValue, PermanentStoreError, SessionId
+from persistence import (
+    AuthorityRefusal, DeletedWalGeneration, FenceStale, JsonValue, PermanentStoreError, SessionId, StoreReplaced,
+    StoreUnavailable,
+)
 from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import TitleConflict, sanitize_title
+from persistence.core.errors import StaleFenceKind
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, AuthoritySupersededError, EventConflictError, EventCursorConflictError, GroupChatRoom,
     GroupChatRooms, HostedMemberGuard,
@@ -33,7 +39,8 @@ from session_rules.hosted_rooms import (
 from session_rules.legacy_local import same_owner
 
 from .._backend import SQLiteStore, register_repository, translated
-from .._state.common import key_prefix_range
+from .._state.common import key_prefix_range, stat_db_file_identity
+from .._state.dbfile import _read_sqlite_application_id
 from ._hosted_rooms_common import _epoch, fenced_update as _fenced_update, table_exists
 from ._hosted_rooms_legacy_import import _copy_rows
 from ._hosted_rooms_schema import ROOMS_STEP, _RETIRE_FROM_ROOMS
@@ -536,6 +543,58 @@ def _claim(conn: sqlite3.Connection, room_id: str, local_id: str, handoff_id: st
     conn.execute("INSERT OR IGNORE INTO state_meta(key, value) VALUES (?, ?)", (OWNER_PREFIX + room_id, owner))
 
 
+_STANDALONE_MEMBER_ROW_WHERE = (
+    "title=? AND source='bot_room' AND (session_key IS NULL OR session_key='') "
+    "AND ifnull(title_source,'')!='user'"
+)
+
+
+def _live_claimed_room_ids(conn: sqlite3.Connection, local_gateway_id: str) -> set[str]:
+    if not table_exists(conn, "hosted_rooms"):
+        return set()
+    return {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT room_id FROM hosted_rooms WHERE authority_gateway_id=? AND disbanded_at IS NULL",
+            (local_gateway_id,),
+        )
+    }
+
+
+def _has_standalone_member_rows(conn: sqlite3.Connection, room_ids: Collection[str]) -> bool:
+    if not room_ids or not table_exists(conn, "sessions"):
+        return False
+    return any(
+        conn.execute(f"SELECT 1 FROM sessions WHERE {_STANDALONE_MEMBER_ROW_WHERE} LIMIT 1", (f"Group: {room_id}",)).fetchone() is not None
+        for room_id in room_ids
+    )
+
+
+def _move_aside_standalone_member_rows(conn: sqlite3.Connection, room_ids: Collection[str]) -> int:
+    """Retitle each handed-over room's standalone-era member rows out of ``Group: <room_id>`` (#149682)."""
+    if not room_ids or not table_exists(conn, "sessions"):
+        return 0
+    moved = 0
+    for room_id in sorted(set(room_ids)):
+        room_title = f"Group: {room_id}"
+        legacy = conn.execute(f"SELECT id FROM sessions WHERE {_STANDALONE_MEMBER_ROW_WHERE}", (room_title,)).fetchall()
+        if not legacy:
+            continue
+        suffix = " (standalone)"
+        n = 1
+        ids = [str(row[0]) for row in legacy]
+        placeholders = ",".join("?" * len(ids))
+        while conn.execute(
+            f"SELECT 1 FROM sessions WHERE title=? AND id NOT IN ({placeholders})",
+            (room_title + suffix, *ids),
+        ).fetchone():
+            n += 1
+            suffix = f" (standalone {n})"
+        conn.execute(f"UPDATE sessions SET title=title||? WHERE id IN ({placeholders})", (suffix, *ids))
+        moved += len(ids)
+    return moved
+
+
 def _import_fenced_rooms(conn: sqlite3.Connection, source: Path, *, epoch: int | None, room_ids: Collection[str],
                          owner: str, local_gateway_id: str, handoff_gateway_id: str, now: float) -> int:
     """Copy the fenced rooms this store has never known from ``source``, then claim them; returns rooms copied."""
@@ -548,7 +607,81 @@ def _import_fenced_rooms(conn: sqlite3.Connection, source: Path, *, epoch: int |
     copied = _copy_rows(conn, source, only=missing) if missing else 0
     for room_id in sorted(missing):
         _claim(conn, room_id, local_gateway_id, handoff_gateway_id, owner, now)
+    _move_aside_standalone_member_rows(conn, set(room_ids) & _live_claimed_room_ids(conn, local_gateway_id))
     return copied
+
+
+def _probe_profile_store_file(path: Path) -> bool:
+    """Return True when ``path`` is a regular file, False when cleanly absent, or raise ``StoreUnavailable``."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        if os.path.lexists(path) or any(
+            os.path.lexists(path.with_name(path.name + suffix)) for suffix in ("-wal", "-shm")
+        ):
+            raise StoreUnavailable(f"claim store unavailable: {path}") from None
+        return False
+    except OSError as exc:
+        raise StoreUnavailable(f"claim store unavailable: {path} ({exc})") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise StoreUnavailable(f"claim store is not a regular file: {path}")
+    return True
+
+
+def _has_opened_holder(store: Any) -> bool:
+    """Whether ``store`` (or its backend) already acquired a holder for this profile's database file."""
+    if store._held is not None:
+        return True
+    backend = store._backend
+    with backend._lock:
+        return store.scope.hermes_home_key in backend._holders
+
+
+def _connection_application_id(conn: sqlite3.Connection) -> int:
+    row = conn.execute("PRAGMA application_id").fetchone()
+    return int(row[0]) if row and row[0] else 0
+
+
+def _check_holder_generation(holder: Any, *, read_app: int = 0) -> None:
+    """Fail closed when ``holder``'s database file is absent or its DB/WAL generation changed.
+
+    Strictly observational: never latches sticky ``_db_replaced``, mutates ``_db_sidecar_identity``,
+    captures WAL artifacts, or caches raw header-probe descriptors for read-only holders."""
+    if holder._db_replaced:
+        raise StoreReplaced(f"{holder.db_path} was replaced after open")
+    if holder._db_wal_generation_lost:
+        raise DeletedWalGeneration(f"{holder.db_path} WAL generation was lost after open")
+    try:
+        st = os.stat(holder.db_path)
+    except OSError as exc:
+        raise StoreUnavailable(f"claim store unavailable: {holder.db_path} ({exc})") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise StoreUnavailable(f"claim store is not a regular file: {holder.db_path}")
+    current_ident = (st.st_dev, st.st_ino) if st.st_dev and st.st_ino else None
+    recorded = holder._db_file_identity
+    if recorded is not None and current_ident != recorded:
+        raise StoreReplaced(f"{holder.db_path} was replaced after open")
+    recorded_app = int(holder._db_file_application_id or 0)
+    if recorded_app:
+        if holder.read_only:
+            if read_app and read_app != recorded_app:
+                raise StoreReplaced(f"{holder.db_path} was replaced after open")
+        else:
+            disk_app = _read_sqlite_application_id(holder.db_path)
+            if disk_app is None and not holder.db_path.is_file():
+                raise StoreUnavailable(f"claim store unavailable: {holder.db_path}")
+            if disk_app and disk_app != recorded_app:
+                raise StoreReplaced(f"{holder.db_path} was replaced after open")
+    recorded_sidecars = holder._db_sidecar_identity or {}
+    if recorded_sidecars:
+        base = os.fspath(holder.db_path)
+        if any(
+            stat_db_file_identity(Path(base + suffix)) != ident
+            for suffix, ident in recorded_sidecars.items()
+        ):
+            if not holder.db_path.is_file():
+                raise StoreUnavailable(f"claim store unavailable: {holder.db_path}")
+            raise DeletedWalGeneration(f"{holder.db_path} WAL generation was lost after open")
 
 
 class SQLiteHostedRoomRepository:
@@ -601,6 +734,36 @@ class SQLiteHostedRoomRepository:
                 raise TitleConflict(title, SessionId(holder[0])) from exc
         with translated():
             self._store.holder()._execute_write(label)
+
+    # Compare-and-set repair for a room session committed without its title/hidden label (#149682).
+    def repair_unlabeled_room_session(
+        self, *, epoch: int, room_id: str, session_id: str, title: str, local_gateway_id: str | None = None
+    ) -> bool:
+        def repair(conn: sqlite3.Connection) -> bool:
+            _epoch(conn, epoch)
+            if local_gateway_id is not None:
+                if not table_exists(conn, "hosted_rooms"):
+                    return False
+                claimed = conn.execute(
+                    "SELECT 1 FROM hosted_rooms WHERE room_id=? AND authority_gateway_id=? AND disbanded_at IS NULL",
+                    (room_id, local_gateway_id),
+                ).fetchone()
+                if claimed is None:
+                    return False
+            try:
+                cur = conn.execute(
+                    "UPDATE sessions SET title=?, hidden=1 WHERE id=? AND ifnull(title,'')=''",
+                    (title, session_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                holder = conn.execute("SELECT id FROM sessions WHERE title=? AND id!=?", (title, session_id)).fetchone()
+                if holder is None:
+                    raise
+                raise TitleConflict(title, SessionId(holder[0])) from exc
+            return cur.rowcount > 0
+
+        with translated():
+            return self._store.holder()._execute_write(repair)
 
     # Creates the hidden ``bot_room`` session of a room member, or accepts the one there with the same title.
     def ensure_room_member_session(self, *, session_id: str, title: str) -> str:
@@ -1070,6 +1233,54 @@ class SQLiteHostedRoomRepository:
             return self._files._hosted_write("profile", lambda conn: _import_fenced_rooms(
                 conn, source, epoch=epoch, room_ids=room_ids, owner=owner, local_gateway_id=local_gateway_id,
                 handoff_gateway_id=handoff_gateway_id, now=timestamp), immediate=True)
+
+    def locally_claimed_room_ids(self, *, local_gateway_id: str) -> frozenset[str]:
+        path = self._files.path("profile")
+        if not _probe_profile_store_file(path):
+            if self._store.read_only or _has_opened_holder(self._store):
+                raise StoreUnavailable(f"claim store unavailable: {path}")
+            return frozenset()
+        with translated():
+            holder = self._store.holder()
+            _check_holder_generation(holder)
+            with holder._read_ctx() as conn:
+                rooms = frozenset(_live_claimed_room_ids(conn, local_gateway_id))
+                read_app = _connection_application_id(conn) if holder.read_only else 0
+            _check_holder_generation(holder, read_app=read_app)
+            return rooms
+
+    def move_aside_standalone_member_rows(
+        self, *, epoch: int | None, room_ids: Collection[str], local_gateway_id: str | None = None
+    ) -> int:
+        def targets(conn: sqlite3.Connection) -> set[str]:
+            if epoch is not None:
+                _epoch(conn, epoch)
+            wanted = set(room_ids)
+            if local_gateway_id is not None:
+                wanted |= _live_claimed_room_ids(conn, local_gateway_id)
+            return wanted
+
+        def sweep(conn: sqlite3.Connection) -> int:
+            return _move_aside_standalone_member_rows(conn, targets(conn))
+
+        with translated():
+            path = self._files.path("profile")
+            if not _probe_profile_store_file(path):
+                if epoch is not None:
+                    raise FenceStale(StaleFenceKind.STALE_EPOCH, "runtime_epoch", "singleton")
+                if self._store.read_only or _has_opened_holder(self._store):
+                    raise StoreUnavailable(f"target store unavailable: {path}")
+                return 0
+            holder = self._store.holder()
+            _check_holder_generation(holder)
+            with holder._read_ctx() as conn:
+                has_rows = _has_standalone_member_rows(conn, targets(conn))
+                read_app = _connection_application_id(conn) if holder.read_only else 0
+            _check_holder_generation(holder, read_app=read_app)
+            if not has_rows:
+                return 0
+            self._files.refuse_read_only()
+            return holder._execute_write(sweep)
 
 
 register_repository("hosted_rooms", SQLiteHostedRoomRepository)

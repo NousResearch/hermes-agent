@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 from contextlib import nullcontext
 from pathlib import Path
+import threading
 
 from gateway.session_contract import SessionActor
 from gateway.session_authorities import active_authority, all_authorities, async_owner_scope, serving_authorities
@@ -68,6 +69,9 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         self.authority, self.loop = authority, loop
         self.member_rpcs = {}
         self._transport_installed = False
+        self._standalone_swept = False
+        self._held_lock = threading.Lock()
+        self._held_imported_rooms: set[str] = set()
         super().__init__(None, store=authority_persistence(authority), placement='profile')
 
     def _make_rpc(self, server):
@@ -192,11 +196,24 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         return result
 
 
+    def _hold_imported_rooms(self, room_ids) -> None:
+        with self._held_lock:
+            self._held_imported_rooms.update(room_ids)
+
+    def _release_imported_rooms(self, room_ids) -> None:
+        with self._held_lock:
+            self._held_imported_rooms.difference_update(room_ids)
+
+    def _held_imported_rooms_snapshot(self) -> frozenset[str]:
+        with self._held_lock:
+            return frozenset(self._held_imported_rooms)
+
     def bindings(self):
         owned = authority_persistence(self.authority).hosted_rooms.owned_rooms()
         if not owned:
             return ()  # no owned room: skip the shared room-store read on this idle tick
-        return tuple(b for b in super().bindings() if b.room_id in owned)
+        held = self._held_imported_rooms_snapshot()
+        return tuple(b for b in super().bindings() if b.room_id in owned and b.room_id not in held)
 
     def _turn_lock(self, profile):
         return nullcontext()
@@ -363,25 +380,61 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         return rpc.approve(session_id=session_id, request_id=request_id, choice=choice)
 
 
+def _apply_sweep_result(served, unswept, failed: set[int], swept_all: bool) -> bool:
+    affected = served if swept_all else unswept
+    for candidate in affected:
+        svc = getattr(candidate, 'hosted_room_service', None)
+        if svc is not None and id(candidate) in failed:
+            svc._standalone_swept = False
+    if swept_all and failed:
+        return False
+    for candidate in affected:
+        svc = getattr(candidate, 'hosted_room_service', None)
+        if svc is not None and id(candidate) not in failed:
+            svc._standalone_swept = True
+    return not failed
+
+
+def _sweep_hot_served(runner, authority) -> bool:
+    from gateway.hosted_rooms_gateway_import import _IMPORT_SWEEP_LOCK, _sweep_authorities_for_service
+
+    with _IMPORT_SWEEP_LOCK:
+        served_by_id: dict[int, object] = {}
+        for candidate in (*serving_authorities(runner), authority):
+            served_by_id.setdefault(id(candidate), candidate)
+        served = tuple(served_by_id.values())
+        failed, swept_all = _sweep_authorities_for_service(served, (authority,))
+        return _apply_sweep_result(served, (authority,), failed, swept_all)
+
+
 async def ensure_hosted_service(runner):
     """Prepare every transport before readiness can release any coordinator."""
     active = active_authority(runner)
     if active is None:
         raise AuthorityRefusal('profile_mismatch')
-    for authority in serving_authorities(runner):
-        await _ensure_hosted_service(runner, authority)
+    served = serving_authorities(runner)
+    for authority in served:
+        await _ensure_hosted_service(runner, authority, _sweep_hot=False)
+    unswept = [a for a in served if not getattr(a.hosted_room_service, '_standalone_swept', False)]
+    if unswept:
+        from gateway.hosted_rooms_gateway_import import _sweep_authorities_for_service
+        failed, swept_all = await asyncio.to_thread(_sweep_authorities_for_service, served, unswept)
+        _apply_sweep_result(served, unswept, failed, swept_all)
     start_ready_hosted_services(runner)
     return active.hosted_room_service
 
 
-async def _ensure_hosted_service(runner, authority):
+async def _ensure_hosted_service(runner, authority, *, _sweep_hot: bool = True):
     # Fast path: _hosted_room_worker_watcher calls this every second for every serving profile.
     # Entering owner_scope re-reads the profile's .env and terminal scope synchronously on the
     # event loop, so with a few hundred multiplexed profiles the loop spends most of its time here
-    # and managed workers miss their receipt budget. An installed service needs no work.
+    # and managed workers miss their receipt budget. An installed (and swept, when ready) service
+    # needs no work.
     existing = getattr(authority, 'hosted_room_service', None)
+    ready = getattr(runner, 'session_runtime_descriptor', {}).get('state') == 'ready'
     if existing is not None and getattr(existing, '_transport_installed', False):
-        return
+        if not _sweep_hot or not ready or getattr(existing, '_standalone_swept', False):
+            return
     # First install (boot, hot-serve) still needs the owner's scope: build it in a worker thread.
     async with async_owner_scope(authority):
         service = getattr(authority, 'hosted_room_service', None)
@@ -398,6 +451,9 @@ async def _ensure_hosted_service(runner, authority):
             install_hosted_transport(runner.session_control_server, authority, asyncio.get_running_loop(),
                                      attest=service.attest)
             service._transport_installed = True
+        if _sweep_hot and ready and not getattr(service, '_standalone_swept', False):
+            if await asyncio.to_thread(_sweep_hot_served, runner, authority):
+                service._standalone_swept = True
 
 
 def start_ready_hosted_services(runner):
@@ -406,7 +462,12 @@ def start_ready_hosted_services(runner):
             or getattr(runner, '_draining', False)):
         return
     services = [getattr(authority, 'hosted_room_service', None) for authority in serving_authorities(runner)]
-    if any(service is None or not getattr(service, '_transport_installed', False) for service in services):
+    if any(
+        service is None
+        or not getattr(service, '_transport_installed', False)
+        or not getattr(service, '_standalone_swept', False)
+        for service in services
+    ):
         return
     for service in services:
         # start() only releases its thread; preparation and disk access happened above.

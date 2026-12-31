@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from persistence import FenceStale, ProfileScope
+from persistence import FenceStale, ProfileScope, SessionId
+from persistence.conversation.sessions import NewSession, TitleSource
 from persistence.core.errors import PermanentStoreError
 from persistence.gateway.hosted_rooms import RoomLinkRecord
 
@@ -166,3 +167,86 @@ def test_import_copies_only_the_named_rooms(backend, scope_a):
     assert _import(store, {"desk", "unknown"}, epoch=None) == 1
     # CONTRACT: an id shared-state.db does not hold copies nothing; a room not named stays behind.
     assert [room["room_id"] for room in store.hosted_rooms.list_rooms(placement="profile")] == ["desk"]
+
+
+# ── standalone member-row cleanup (#149682) ───────────────────────────────────
+
+
+def test_import_moves_standalone_bot_room_rows_and_preserves_user_and_routed_rows(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _epoch(backend, scope_a)
+    for room_id in ("desk", "user-title", "routed", "user-source"):
+        _standalone(store, room_id)
+        _fence(store, room_id)
+
+    store.sessions.create(NewSession(session_id=SessionId("legacy-desk"), source="bot_room"))
+    store.sessions.set_auto_title(SessionId("legacy-desk"), "Group: desk", source=TitleSource.DERIVED)
+    store.sessions.create(NewSession(session_id=SessionId("squatter"), source="cli"))
+    store.sessions.set_title(SessionId("squatter"), "Group: desk (standalone)")
+
+    store.sessions.create(NewSession(session_id=SessionId("renamed-bot"), source="bot_room"))
+    store.sessions.set_title(SessionId("renamed-bot"), "Group: user-title")
+
+    store.sessions.create(NewSession(session_id=SessionId("routed-bot"), source="bot_room", session_key="route:1"))
+    store.sessions.set_auto_title(SessionId("routed-bot"), "Group: routed", source=TitleSource.DERIVED)
+
+    store.sessions.create(NewSession(session_id=SessionId("cli-room"), source="cli"))
+    store.sessions.set_auto_title(SessionId("cli-room"), "Group: user-source", source=TitleSource.DERIVED)
+
+    assert _import(store, {"desk", "user-title", "routed", "user-source"}, epoch=epoch) == 4
+
+    assert store.sessions.get(SessionId("legacy-desk")).title == "Group: desk (standalone 2)"
+    assert store.sessions.get(SessionId("squatter")).title == "Group: desk (standalone)"
+    assert store.sessions.get(SessionId("renamed-bot")).title == "Group: user-title"
+    assert store.sessions.get(SessionId("routed-bot")).title == "Group: routed"
+    assert store.sessions.get(SessionId("cli-room")).title == "Group: user-source"
+    # CONTRACT: idempotent re-sweep leaves already-suffixed titles unchanged.
+    assert store.hosted_rooms.move_aside_standalone_member_rows(
+        epoch=epoch, room_ids=(), local_gateway_id=LOCAL) == 0
+    assert store.sessions.get(SessionId("legacy-desk")).title == "Group: desk (standalone 2)"
+
+
+def test_locally_claimed_room_ids_and_sweep_respect_disband_and_epoch(backend, scope_a):
+    store = backend.open(scope_a)
+    stale = _epoch(backend, scope_a)
+    epoch = _epoch(backend, scope_a)
+    for room_id in ("live", "gone"):
+        _standalone(store, room_id)
+        _fence(store, room_id)
+    assert _import(store, {"live", "gone"}, epoch=epoch) == 2
+    store.hosted_rooms.disband_room(
+        placement="profile", room_id="gone", expected_gateway_id=LOCAL, expected_epoch=3, now=210.0)
+    assert store.hosted_rooms.locally_claimed_room_ids(local_gateway_id=LOCAL) == frozenset({"live"})
+
+    store.sessions.create(NewSession(session_id=SessionId("late-live"), source="bot_room"))
+    store.sessions.set_auto_title(SessionId("late-live"), "Group: live", source=TitleSource.DERIVED)
+    store.sessions.create(NewSession(session_id=SessionId("late-gone"), source="bot_room"))
+    store.sessions.set_auto_title(SessionId("late-gone"), "Group: gone", source=TitleSource.DERIVED)
+
+    with pytest.raises(FenceStale):
+        store.hosted_rooms.move_aside_standalone_member_rows(epoch=stale, room_ids=(), local_gateway_id=LOCAL)
+    assert store.sessions.get(SessionId("late-live")).title == "Group: live"
+
+    assert store.hosted_rooms.move_aside_standalone_member_rows(
+        epoch=epoch, room_ids=(), local_gateway_id=LOCAL) == 1
+    assert store.sessions.get(SessionId("late-live")).title == "Group: live (standalone)"
+    assert store.sessions.get(SessionId("late-gone")).title == "Group: gone"
+
+
+def test_import_fenced_rooms_moves_aside_only_imported_rooms(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _epoch(backend, scope_a)
+    for room_id in ("room-existing", "room-new"):
+        _standalone(store, room_id)
+        _fence(store, room_id)
+    assert _import(store, {"room-existing"}, epoch=epoch) == 1
+
+    store.sessions.create(NewSession(session_id=SessionId("existing-bot"), source="bot_room"))
+    store.sessions.set_auto_title(SessionId("existing-bot"), "Group: room-existing", source=TitleSource.DERIVED)
+    store.sessions.create(NewSession(session_id=SessionId("new-bot"), source="bot_room"))
+    store.sessions.set_auto_title(SessionId("new-bot"), "Group: room-new", source=TitleSource.DERIVED)
+
+    assert _import(store, {"room-new"}, epoch=epoch) == 1
+    # CONTRACT: import_fenced_rooms only moves aside rows for the rooms named in room_ids.
+    assert store.sessions.get(SessionId("new-bot")).title == "Group: room-new (standalone)"
+    assert store.sessions.get(SessionId("existing-bot")).title == "Group: room-existing"

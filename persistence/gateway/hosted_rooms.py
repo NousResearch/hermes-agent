@@ -525,6 +525,10 @@ class HostedRoomRepository(Protocol):
         """One write: the epoch fence, then the session row's title becomes ``title`` verbatim and the row is hidden; a missing row writes nothing; a title another session holds refuses :class:`persistence.TitleConflict`."""
         ...
 
+    def repair_unlabeled_room_session(self, *, epoch: int, room_id: str, session_id: str, title: str, local_gateway_id: str | None = None) -> bool:
+        """One write: the epoch fence, then when ``local_gateway_id`` is given require a live ``room_id`` row under ``local_gateway_id`` in this store's ``hosted_rooms`` table; a missing or already-titled session row writes nothing and answers False; a title another session holds refuses :class:`persistence.TitleConflict`; otherwise ``title`` is set verbatim with ``hidden=True`` and True is returned."""
+        ...
+
     def ensure_room_member_session(self, *, session_id: str, title: str) -> str:
         """One write: an existing row must carry ``title`` and source ``bot_room``, else :class:`HostedRoomRefusal`; otherwise the sanitized title held by another session refuses :class:`HostedRoomRefusal`, else a hidden ``bot_room`` row is inserted. Returns ``session_id``."""
         ...
@@ -656,8 +660,16 @@ class HostedRoomRepository(Protocol):
     def import_fenced_rooms(self, *, epoch: int | None, room_ids: Collection[str], owner: str, local_gateway_id: str, handoff_gateway_id: str, now: float | None = None) -> int:
         """Copy the ``room_ids`` the bound profile's store has never known from the install-wide store and claim them, in one write on the profile's store; returns the rooms copied.
 
-        Order: with ``epoch``, the epoch fence (``FenceStale``); the ids with neither a room row nor a retired id in the profile's store are copied with every row of theirs the install-wide store holds, except driver leases and rows of no room (a row the profile's store already holds fails the whole write with ``PermanentStoreError``); then each copied room is claimed: an ``authority.claimed`` event at the room's next sequence and epoch + 1, naming ``handoff_gateway_id`` as the previous and ``local_gateway_id`` as the new authority, the room moves to that authority and epoch with its sequence and revision advanced and ``updated_at`` at ``now``, and its owner key becomes ``owner`` unless one is stored. The install-wide store is only read.
+        Order: with ``epoch``, the epoch fence (``FenceStale``); the ids with neither a room row nor a retired id in the profile's store are copied with every row of theirs the install-wide store holds, except driver leases and rows of no room (a row the profile's store already holds fails the whole write with ``PermanentStoreError``); then each copied room is claimed: an ``authority.claimed`` event at the room's next sequence and epoch + 1, naming ``handoff_gateway_id`` as the previous and ``local_gateway_id`` as the new authority, the room moves to that authority and epoch with its sequence and revision advanced and ``updated_at`` at ``now``, and its owner key becomes ``owner`` unless one is stored; then standalone-era ``bot_room`` session rows (no ``session_key``, ``title_source != 'user'``) holding ``Group: <room_id>`` for the locally claimed rooms in ``room_ids`` are retitled aside to ``Group: <room_id> (standalone)`` (suffix-bumped on collision). The install-wide store is only read.
         """
+        ...
+
+    def locally_claimed_room_ids(self, *, local_gateway_id: str) -> frozenset[str]:
+        """Live room ids this profile store's ``hosted_rooms`` table holds under ``local_gateway_id``. One read that runs none of the hosted-room setup: empty when an uninitialized writable store or its room table does not exist; raises ``StoreUnavailable`` when a read-only, established, or damaged store path cannot be read, and ``StoreReplaced`` / ``DeletedWalGeneration`` when an opened store's database or WAL generation changed."""
+        ...
+
+    def move_aside_standalone_member_rows(self, *, epoch: int | None, room_ids: Collection[str], local_gateway_id: str | None = None) -> int:
+        """With ``epoch``, the epoch fence on the bound profile's store; then retitle pre-migration ``bot_room`` session rows (no ``session_key``, ``title_source != 'user'``) holding ``Group: <room_id>`` aside to ``Group: <room_id> (standalone)`` (suffix-bumped on collision) for ``room_ids`` and, when ``local_gateway_id`` is given, live rooms this store holds under ``local_gateway_id``. Takes no write transaction and runs no hosted-room setup when no matching session rows exist. Returns rows moved."""
         ...
 
 

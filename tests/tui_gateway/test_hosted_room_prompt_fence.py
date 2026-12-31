@@ -210,3 +210,90 @@ def test_contended_ownership_probe_fails_quickly_without_blocking_socket(
 
     assert time.monotonic() - started < 0.5
     assert result["error"]["code"] == 5122
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    (" (standalone)", " (standalone 2)", " (standalone 10)"),
+)
+def test_direct_prompt_to_retitled_standalone_bot_room_is_fenced_without_hud_mutation(
+    tmp_path, monkeypatch, suffix
+):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    hosted_rooms.create_room(
+        storage_handle(get_hermes_home()), placement="shared",
+        room_id="room-hosted",
+        name="Hosted room",
+        members=[
+            {"member_id": "one", "profile": "one", "handle": "one"},
+            {"member_id": "two", "profile": "two", "handle": "two"},
+        ],
+        authority_gateway_id=hosted_rooms.local_authority_gateway_id(),
+    )
+
+    bot_session = {
+        "id": "session-bot",
+        "title": f"Group: room-hosted{suffix}",
+        "source": "bot_room",
+        "profile_home": None,
+        "client_surface": "",
+        "hud_turn": False,
+    }
+    monkeypatch.setattr(server, "_sess_nowait", lambda _params, _rid: (bot_session, None))
+    rejected = server._methods["prompt.submit"](
+        "request-standalone-bot",
+        {"session_id": "session-bot", "text": "continue", "surface": "hud"},
+    )
+    assert rejected["error"]["code"] == 4122
+    assert bot_session["client_surface"] == ""
+    assert bot_session["hud_turn"] is False
+
+    cli_session = {
+        "id": "session-cli",
+        "title": f"Group: room-hosted{suffix}",
+        "source": "cli",
+        "profile_home": None,
+    }
+    monkeypatch.setattr(server, "_sess_nowait", lambda _params, _rid: (cli_session, None))
+    monkeypatch.setattr(
+        server,
+        "_ensure_active_session_slot",
+        lambda _sid, _session: "normal admission reached",
+    )
+    admitted = server._methods["prompt.submit"](
+        "request-standalone-cli",
+        {"session_id": "session-cli", "text": "continue"},
+    )
+    assert admitted["error"] == {"code": 4090, "message": "normal admission reached"}
+
+
+def test_direct_prompt_does_not_strip_standalone_one_suffix(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    hosted_rooms.create_room(
+        storage_handle(get_hermes_home()), placement="shared",
+        room_id="room-hosted",
+        name="Hosted room",
+        members=[{"member_id": "one", "profile": "one", "handle": "one"}],
+        authority_gateway_id=hosted_rooms.local_authority_gateway_id(),
+    )
+    bot_session = {
+        "id": "session-bot-1",
+        "title": "Group: room-hosted (standalone 1)",
+        "source": "bot_room",
+        "profile_home": None,
+    }
+    monkeypatch.setattr(server, "_sess_nowait", lambda _params, _rid: (bot_session, None))
+    monkeypatch.setattr(
+        server,
+        "_ensure_active_session_slot",
+        lambda _sid, _session: "normal admission reached",
+    )
+    admitted = server._methods["prompt.submit"](
+        "request-standalone-1",
+        {"session_id": "session-bot-1", "text": "continue"},
+    )
+    assert admitted["error"] == {"code": 4090, "message": "normal admission reached"}

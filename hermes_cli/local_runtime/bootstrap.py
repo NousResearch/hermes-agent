@@ -415,9 +415,9 @@ def _cross_process_boot_lock(timeout_s: float = 130.0):
         os.close(fd)
 
 
-def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
+def ensure_local_runtime(config: dict, force: bool = False, *, models_max: int | None = None) -> object | None:
     """Idempotent boot of the managed runtime. Returns the supervisor (or None when
-    disabled/unavailable). Never raises into a session start — failures log and return None; chat
+    disabled/unavailable). ``models_max`` is a residency cap an earlier boot already worked out. Never raises into a session start — failures log and return None; chat
     falls back to configured providers."""
     global _SUPERVISOR, _SERVING_ENGINE
     section = (config or {}).get("local_runtime") or {}
@@ -469,7 +469,8 @@ def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
 
             mdir = models_dir()
             mdir.mkdir(parents=True, exist_ok=True)
-            models_max = _admitted_models_max(mdir, int(section.get("models_max", 4)), engine.tag)
+            if models_max is None:
+                models_max = _admitted_models_max(mdir, int(section.get("models_max", 4)), engine.tag)
             preset_path = _generate_presets(mdir, runtimes_root() / "presets.ini", models_max,
                                             engine_tag=engine.tag)
 

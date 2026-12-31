@@ -37,9 +37,11 @@ from hermes_cli.web_routers.files import _is_local_sensitive_path
 from hermes_cli.web_server_files import _managed_files_policy, _path_is_under
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
-    load_progress, presets, sideload, supervisor,
+    load_progress, presets, recovery, sideload, supervisor,
 )
+from agent.i18n import t
 from agent.memory_provider import spawn_context_thread
+import pm
 from pm.downloader import Download, DownloadPaused, Source
 from pm.filesystem import lock_path
 from utils import atomic_write_text
@@ -199,6 +201,7 @@ def _record_rate(job: dict[str, Any], done: int) -> None:
 def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     out = dict(job)
     out.pop("_stop_generation", None)
+    out.pop("_served", None)
     running = _RUNNING.get(job["job_id"], {})
     pause = running.get("pause")
     out["pause_requested"] = bool(pause is not None and pause.is_set() and out["status"] == "running")
@@ -762,6 +765,8 @@ def _runtime_progress_hook(job: dict[str, Any]):
 
 
 def _install_engine_job(job: dict[str, Any], backend: str):
+    if binaries.installed_engine(backend, allow_outdated=False) is None:
+        _server_in_target(backend)  # refuse before the download, not after it
     _step(job, "installing-runtime", "Preparing the pinned local engine")
     progress = _runtime_progress_hook(job)
     with _server_off_its_folder(job, backend) as release:
@@ -777,41 +782,76 @@ def _install_engine_job(job: dict[str, Any], backend: str):
         )
 
 
+def _server_in_target(backend: str) -> dict[str, Any] | None:
+    """How to start the server again when it runs from the folder PM is about to replace, else None.
+
+    Raises when another live Hermes runs it: only that process may stop its server.
+    """
+    package = pm.get_package(binaries.BACKEND_PACKAGES[backend])
+    entry = package.store_entry(binaries.pinned_tag(backend).removeprefix("b"), pm.current_target())
+    folder = (pm.paths.writable_store_root() / entry).resolve()
+    own = bootstrap.get_supervisor()
+    if own is not None and own.binary.resolve().is_relative_to(folder):
+        return {"backend": backend, "port": own.port, "models_max": own.models_max}
+    state = recovery.read_state()
+    proc = recovery.recorded_process(state)
+    if proc is None or not Path(state["executable"]).resolve().is_relative_to(folder):
+        return None
+    if not recovery._owner_is_dead(state):
+        raise RuntimeError(t("local_models.engine_in_use"))
+    argv = proc.cmdline()
+    return {"backend": backend, "port": urllib.parse.urlsplit(state["base_url"]).port,
+            "models_max": int(argv[argv.index("--models-max") + 1])}
+
+
+def _start_as_before(served: dict[str, Any]) -> None:
+    """Start the server with the settings it ran with, not this profile's; raises unless it answers."""
+    config = {"local_runtime": {"backend": served["backend"], "port": served["port"]}}
+    if bootstrap.ensure_local_runtime(config, force=True, models_max=served["models_max"]) is not None:
+        return
+    endpoint = _state_endpoint()  # another Hermes may have started it on the same address meanwhile
+    if (endpoint is None or urllib.parse.urlsplit(endpoint["base_url"]).port != served["port"]
+            or _quiet(lambda: _router_request(endpoint, "/health", timeout=5), None) is None):
+        raise RuntimeError(t("local_models.restart_failed"))
+
+
 @contextlib.contextmanager
 def _server_off_its_folder(job: dict[str, Any], backend: str):
     """Yield ``release()``, which stops a server running from the very folder the install replaces.
 
     The same llama.cpp version gets a new pin when its archives do (signed copies, an added
     library), and PM swaps it in under the same folder name. Windows refuses to move a folder a
-    process runs from (WinError 32, #178198), and turning the engine off hid the update button. The
-    download still happens with the server up. Afterwards it starts again, also when the install
-    failed, unless the user turned it off meanwhile.
+    process runs from (WinError 32, #178198). The download still happens with the server up.
+    Afterwards it starts again, also when the install failed, unless the user turned it off meanwhile.
     """
     stopped: list[str] = []
 
     def release() -> None:
-        running = bootstrap.get_supervisor() is not None
-        if stopped or not (running or _state_endpoint() is not None):
-            return
-        engine = bootstrap.serving_engine() or binaries.installed_engine(backend)
-        if engine is None or (engine.backend, engine.tag) != (backend, binaries.pinned_tag(backend)):
-            return  # another version or build: its folder stays where it is
         with _server_control():
-            if running:
+            served = None if stopped else _server_in_target(backend)
+            if served is None:
+                return
+            stopped.append(_stop_generation())
+            job["_served"] = served
+            if bootstrap.get_supervisor() is not None:
                 bootstrap.shutdown_local_runtime()
             else:
-                bootstrap._stop_state_server()  # an orphan; a live owner keeps its server
-            if running or _state_endpoint() is None:
-                stopped.append(_stop_generation())
+                bootstrap._stop_state_server()
+
+    def restart() -> None:
+        with _server_control():
+            if stopped and stopped[0] == _stop_generation() and bootstrap.get_supervisor() is None:
+                _start_as_before(job["_served"])
 
     try:
         yield release
-    finally:
-        if stopped:
-            with _server_control():
-                if stopped[0] == _stop_generation() and bootstrap.get_supervisor() is None:
-                    bootstrap.ensure_local_runtime(config_mod.load_config_readonly(), force=True)
-                    job["_server_switched"] = True
+    except Exception as exc:
+        try:
+            restart()
+        except (RuntimeError, OSError) as failed:
+            raise RuntimeError(f"{exc}\n{failed}") from exc
+        raise
+    restart()
 
 
 @contextlib.contextmanager
@@ -870,7 +910,8 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
 
     def update(engine: binaries.Engine):
         # The install already started the server on the new build when both share a folder.
-        replaced = not job.pop("_server_switched", False) and (previous != engine or not was_current)
+        served = job.get("_served")
+        replaced = served is None and (previous != engine or not was_current)
         if replaced:
             owed["restart"] = True
         drafts = _missing_drafts(engine.tag)
@@ -886,7 +927,11 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
             if running is not None and (stale or owed["restart"]):
                 _step(job, "restarting", "Switching the running server to the pinned build"
                       if stale else "Restarting the local server")
-                bootstrap.refresh_local_runtime()
+                if served is None:
+                    bootstrap.refresh_local_runtime()
+                else:
+                    bootstrap.shutdown_local_runtime()
+                    _start_as_before(served)
                 owed["restart"] = False
 
     def run():

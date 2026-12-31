@@ -4169,3 +4169,6 @@ commands:
   platforms_messaging_only: "`/platforms {action}` 作用於執行中閘道的轉接器：請從訊息聊天中傳送。"
   backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 設定／狀態快照\n/backup export [profile] [-o output.tar.gz] — 將設定檔匯出為可分享的封存檔\n/backup import <archive.tar.gz> [--name <name>] — 將分享的設定檔封存匯入為新設定檔"
   reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 從設定重新載入 MCP 伺服器\n/reload skills — 重新掃描 ~/.hermes/skills/ 以偵測新安裝或已移除的技能"
+local_models:
+  engine_in_use: "這台電腦上的另一個 Hermes 正在執行本地模型，因此現在無法更新引擎。請關閉那個 Hermes（例如某個終端機），然後重試。"
+  restart_failed: "無法重新啟動本地伺服器。請在「本地模型」中將其開啟。"

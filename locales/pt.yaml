@@ -4169,3 +4169,6 @@ commands:
   platforms_messaging_only: "`/platforms {action}` atua no adaptador de um gateway em execução: envie-o a partir de um chat de mensagens."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — snapshots do estado e da configuração do Hermes\n/backup export [profile] [-o output.tar.gz] — exportar um perfil para um arquivo compartilhável\n/backup import <archive.tar.gz> [--name <name>] — importar um arquivo de perfil compartilhado como novo perfil"
   reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Recarregar os servidores MCP a partir da configuração\n/reload skills — Verificar novamente ~/.hermes/skills/ em busca de skills instaladas ou removidas"
+local_models:
+  engine_in_use: "Outro Hermes neste computador está a executar o modelo local, por isso o motor não pode ser atualizado agora. Feche esse Hermes (um terminal, por exemplo) e tente novamente."
+  restart_failed: "Não foi possível voltar a iniciar o servidor local. Ative-o nos modelos locais."

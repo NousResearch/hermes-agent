@@ -4169,3 +4169,6 @@ commands:
   platforms_messaging_only: "`/platforms {action}` は実行中のゲートウェイのアダプターに作用します。メッセージングのチャットから送信してください。"
   backup_usage: "使い方: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes の設定と状態のスナップショット\n/backup export [profile] [-o output.tar.gz] — プロファイルを共有可能なアーカイブにエクスポート\n/backup import <archive.tar.gz> [--name <name>] — 共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
   reload_usage: "使い方: /reload <mcp|skills>\n/reload mcp — 設定から MCP サーバーを再読み込み\n/reload skills — ~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"
+local_models:
+  engine_in_use: "このコンピューターの別の Hermes がローカルモデルを実行しているため、今はエンジンを更新できません。その Hermes（ターミナルなど）を閉じてから、もう一度お試しください。"
+  restart_failed: "ローカルサーバーを再起動できませんでした。「ローカルモデル」でオンにしてください。"

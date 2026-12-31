@@ -4169,3 +4169,6 @@ commands:
   platforms_messaging_only: "Oibríonn `/platforms {action}` ar oiriúnaitheoir geata atá ag rith: seol é ó chomhrá teachtaireachtaí."
   backup_usage: "Úsáid: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — pictiúir staide de chumraíocht Hermes\n/backup export [profile] [-o output.tar.gz] — easpórtáil próifíl go cartlann inroinnte\n/backup import <archive.tar.gz> [--name <name>] — iompórtáil cartlann próifíle roinnte mar phróifíl nua"
   reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp — Athlódáil freastalaithe MCP ón gcumraíocht\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"
+local_models:
+  engine_in_use: "Tá Hermes eile ar an ríomhaire seo ag rith an mhúnla áitiúil, mar sin ní féidir an t-inneall a nuashonrú anois. Dún an Hermes sin (teirminéal, mar shampla) agus bain triail eile as."
+  restart_failed: "Níorbh fhéidir an freastalaí áitiúil a thosú arís. Cas air é sna múnlaí áitiúla."

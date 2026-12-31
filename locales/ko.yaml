@@ -4169,3 +4169,6 @@ commands:
   platforms_messaging_only: "`/platforms {action}`은(는) 실행 중인 게이트웨이의 어댑터에 적용됩니다. 메시징 채팅에서 보내세요."
   backup_usage: "사용법: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 설정/상태 스냅샷\n/backup export [profile] [-o output.tar.gz] — 프로필을 공유 가능한 아카이브로 내보내기\n/backup import <archive.tar.gz> [--name <name>] — 공유된 프로필 아카이브를 새 프로필로 가져오기"
   reload_usage: "사용법: /reload <mcp|skills>\n/reload mcp — 설정에서 MCP 서버 다시 불러오기\n/reload skills — ~/.hermes/skills/를 다시 스캔해 새로 설치되거나 제거된 스킬 반영"
+local_models:
+  engine_in_use: "이 컴퓨터의 다른 Hermes가 로컬 모델을 실행 중이라 지금은 엔진을 업데이트할 수 없습니다. 해당 Hermes(예: 터미널)를 닫고 다시 시도하세요."
+  restart_failed: "로컬 서버를 다시 시작하지 못했습니다. 로컬 모델에서 서버를 켜세요."

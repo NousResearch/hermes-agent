@@ -163,7 +163,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
     def _active_work_count(self) -> int:
         """All agent work the gateway must expose and drain as one total."""
         return (
-            self._running_agent_count()
+            self._running_agent_count() + self._active_background_agent_count()
             + managed_turn_count(self)
             + self._active_cron_job_count()
             + self._active_api_run_count()
@@ -752,7 +752,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             if getattr(self, "_restart_requested", False):  # a fire being claimed has no worker yet
                 cron = sum(not run["restart_safe"] for run in get_running_job_details()) + self._cron_fire_admissions()
         return (
-            self._running_agent_count() + managed_turn_count(self), cron,
+            self._running_agent_count() + managed_turn_count(self) + self._active_background_agent_count(), cron,
             self._active_api_run_count(), self._active_deferred_agent_worker_count(),
             _active_async_delegation_count(),
         )
@@ -1413,7 +1413,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         excluded run must not hide the other.
         """
         non_cron = (
-            self._running_agent_count()
+            self._running_agent_count() + self._active_background_agent_count()
             + managed_turn_count(self)
             + self._active_api_run_count()
             + self._active_deferred_agent_worker_count()
@@ -1425,12 +1425,11 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         )
 
     def _describe_active_work(self) -> list:
-        """One dict per in-flight work unit the restart wait is holding for, so an observer
-        (``hermes update``, ``hermes gateway status``) can name it instead of printing a bare count.
+        """One dict per in-flight work unit for the restart wait in ``hermes update`` and gateway status.
 
         ``kind`` ∈ ``chat`` (session turn), ``cron`` (job id + external worker pid when the run was handed to a
         restart-safe scope), ``managed`` (session + worker pid when a worker holds it), ``api`` / ``deferred``
-        (count only). Best-effort: a source that can't be read is omitted, never raises."""
+        / ``background`` (counts). Sources that cannot be read are omitted."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         now = time.time()
         units: list = []
@@ -1459,7 +1458,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                               "wedged": job["job_id"] in wedged,
                               "restart_safe": bool(job.get("restart_safe")), "profile_home": job["profile_home"]})
         units.extend(uncounted_runtime_work_units(self))
-        for kind, count in (("api", self._active_api_run_count()), ("deferred", self._active_deferred_agent_worker_count())):
+        for kind, count in (("api", self._active_api_run_count()), ("deferred", self._active_deferred_agent_worker_count()),
+                            ("background", self._active_background_agent_count())):
             units.extend({"kind": kind, "pid": os.getpid()} for _ in range(count))
         with suppress(Exception):
             from gateway.restart_when_idle import background_units

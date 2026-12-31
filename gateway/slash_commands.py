@@ -1228,6 +1228,10 @@ class GatewaySlashCommandsMixin(
     async def _handle_background_command(self, event: MessageEvent) -> str:
         """Handle /bg <prompt> — run a prompt in a background thread with its own session; the
         result is sent to the same chat without touching the active session's history."""
+        if self._draining:
+            return t("gateway.busy.drain_rejected", action=self._status_action_gerund())
+        if self._external_drain_active:
+            return t("gateway.busy.draining_maintenance")
         prompt = event.get_command_args().strip()
         if not prompt:
             return t("gateway.background.usage")
@@ -1236,6 +1240,8 @@ class GatewaySlashCommandsMixin(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
             # Forward image/audio attachments so the background agent can see them.
             media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
+        self._background_agent_tasks.add(task)
+        task.add_done_callback(self._background_agent_tasks.discard)
         record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return t("gateway.background.started", preview=_preview(event.source.platform, prompt), task_id=task_id)
 

@@ -58,6 +58,20 @@ def _make_runner():
 # _run_background_task
 # ---------------------------------------------------------------------------
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drain", ["_draining", "_external_drain_active"])
+async def test_bg_rejects_new_work_before_starting_during_drain(drain):
+    from tests.gateway.restart_test_helpers import make_restart_runner
+
+    runner, _ = make_restart_runner()
+    setattr(runner, drain, True)
+    runner._run_background_task = AsyncMock()
+    reply = await runner._handle_message(_make_event(text="/bg summarize the incident"))
+    assert "not accepting" in reply or "maintenance" in reply
+    runner._run_background_task.assert_not_called()
+    assert not runner._background_agent_tasks
+
+
 class TestRunBackgroundTask:
     """Tests for GatewayRunner._run_background_task (the actual execution)."""
 

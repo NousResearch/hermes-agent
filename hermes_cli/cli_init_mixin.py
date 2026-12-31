@@ -160,6 +160,7 @@ class CLIInitMixin:
         )
         from hermes_cli.cli_modern_layout import busy_input_mode_from_config, layout_from_config, set_active
         self._modern_layout = layout_from_config(display)  # display.cli_layout: modern | classic
+        self._cli_separate_status = display.get("cli_separate_status") is True
         set_active(self._modern_layout)
         # display.answer_wrap: "word" wraps prose rows to the terminal width (reads better in a
         # terminal that cuts at the last cell) at the cost of hard newlines in copied text. Never

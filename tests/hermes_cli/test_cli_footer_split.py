@@ -6,6 +6,7 @@ any terminal size.
 """
 import asyncio
 
+import pytest
 from prompt_toolkit.application import Application
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
@@ -97,3 +98,29 @@ def test_footer_split_clips_from_the_top_when_minimums_overflow():
 
     # ``_all_children`` interleaves zero-height padding windows between the three children.
     assert sizes == [0, 0, 1, 0, 1], "composer-side rows keep their height; the late top row is clipped"
+
+
+@pytest.mark.parametrize("separate, columns", [(None, 80), (False, 80), (True, 80), (True, 30)])
+def test_modern_composer_status_position(monkeypatch, separate, columns):
+    import cli as cli_module
+    from hermes_cli.cli_modern_layout import modern_input_rules
+    from hermes_constants import get_hermes_home
+
+    if separate is not None:
+        (get_hermes_home() / "config.yaml").write_text(f"display:\n  cli_separate_status: {separate}\n")
+    monkeypatch.setattr(cli_module, "CLI_CONFIG", cli_module.load_cli_config())
+    cli = cli_module.HermesCLI.__new__(cli_module.HermesCLI)
+    cli._init_display_options(verbose=None, compact=None)
+    cli._agent_running = True
+    cli._spinner_text = "Waiting for the provider to respond"
+    cli._pending_title = "Session title"
+    kb, tty = KeyBindings(), _Tty()
+    top, _ = modern_input_rules(cli, kb)
+    _render_once(Layout(top), kb, None, tty, columns=columns)
+
+    lines = tty.text.splitlines()
+    row = next(i for i, line in enumerate(lines) if "Waiting for" in line)
+    assert ("Session title" in lines[row]) == (columns == 80)
+    assert ("─" in lines[row]) == (not separate)
+    if separate:
+        assert "─" * (columns - 1) in lines[row + 1]

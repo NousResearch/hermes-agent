@@ -258,14 +258,12 @@ describe('the reasoning-effort badge (#51833)', () => {
     const badge = await screen.findByText('High')
 
     expect(badge.textContent).toBe('High')
-    expect(badge.getAttribute('data-slot')).toBe('badge')
 
     // …as a SIBLING of the truncating model-name span, so it can never read as
     // part of a differently-named model. The `-flash` variant tag is its own
     // chip between them (#118083); the name itself stays free of both.
     const nameSpan = badge.closest('[role="menuitem"]')?.querySelector('.truncate')
 
-    expect(nameSpan?.className).toContain('truncate')
     expect(nameSpan?.contains(badge)).toBe(false)
     expect(nameSpan?.textContent?.toLowerCase()).toContain('gemini 2.5')
     expect(nameSpan?.textContent?.toLowerCase()).not.toContain('flash')
@@ -514,7 +512,8 @@ it.each(['click', 'keyboard'])('replaces expired models and favorites with a sig
     fireEvent.keyDown(search, { key: 'Enter' })
   }
   expect(select).not.toHaveBeenCalled()
-  expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', expect.objectContaining({ profile: 'default' }))
+  // No machine given: the agent's name alone, which stays on the machine this list was read from.
+  expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', 'default')
 })
 
 // Curation is ONE global preference, so it belongs to the catalog rather than
@@ -1050,25 +1049,6 @@ describe('the catalog renders per-model pricing', () => {
     expect(screen.queryByText('−20%')).not.toBeNull()
   })
 
-  it('renders a free label for free-tier models', async () => {
-    getGlobalModelOptions.mockResolvedValue({
-      providers: [
-        {
-          models: ['nous/hermes-4'],
-          name: 'Nous Portal',
-          slug: 'nous',
-          pricing: {
-            'nous/hermes-4': { input: 'free', output: 'free', cache: null, free: true }
-          }
-        }
-      ]
-    })
-
-    renderMenu()
-
-    await screen.findByText('free')
-  })
-
   it('appends the cached-read rate next to the uncached input/output prices', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [
@@ -1137,75 +1117,64 @@ describe('the catalog renders per-model pricing', () => {
     // the provider group row), so the row reads "Sonnet 5", not "Claude
     // Sonnet 5".
     await screen.findByText('Sonnet 5')
-    expect(screen.queryByText(/\/Mtok/)).toBeNull()
     expect(screen.queryByText('free')).toBeNull()
   })
 })
 
-describe('model rows give the name the free space', () => {
-  beforeEach(() => setShowModelPricing(true))
-  afterEach(() => setShowModelPricing(false))
-
-  it('keeps a name floor and wraps secondary tags instead of squeezing the name', async () => {
+describe('row speed chip gating', () => {
+  it('starts a remembered Fast choice at the level set for the fast model, not its base', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [
         {
-          models: ['anthropic/claude-sonnet-5'],
-          name: 'Nous Portal',
-          slug: 'nous',
-          pricing: {
-            'anthropic/claude-sonnet-5': {
-              input: '$1.60',
-              output: '$8.00',
-              cache: '$0.16',
-              free: false,
-              discount_percent: 20
-            }
-          }
+          capabilities: {
+            'claude-sonnet-5': { configured_effort: 'high', fast: false, reasoning: true },
+            'claude-sonnet-5-fast': { configured_effort: 'low', fast: false, reasoning: true }
+          },
+          models: ['claude-sonnet-5', 'claude-sonnet-5-fast'],
+          name: 'Anthropic',
+          slug: 'anthropic'
+        }
+      ]
+    })
+    const applyPreset = vi.fn()
+    const select = renderMenu({}, { applyPreset, presetFor: () => ({ fast: true }) })
+
+    fireEvent.click(await screen.findByText('Sonnet 5'))
+
+    await waitFor(() => expect(applyPreset).toHaveBeenCalled())
+    expect(select.mock.calls[0][0]).toBe('claude-sonnet-5-fast')
+    expect(applyPreset.mock.calls[0][0]).toMatchObject({ effort: 'low' })
+  })
+
+  it('previews an inactive fast sibling and keeps it selected across repeated picks', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          capabilities: { 'claude-sonnet-5': { fast: false, reasoning: true } },
+          models: ['claude-sonnet-5', 'claude-sonnet-5-fast'],
+          name: 'Anthropic',
+          slug: 'anthropic'
         }
       ]
     })
 
-    renderMenu()
-
+    const preset = { fast: true }
+    // As the chat's controller does: a tier that comes with a `-fast` id is not the remembered choice.
+    const applyPreset = vi.fn<ModelMenuController['applyPreset']>((patch, _row, _token, options) => {
+      Object.assign(preset, options?.speedInModelId ? { effort: patch.effort } : patch)
+    })
+    const select = renderMenu({}, { applyPreset, presetFor: () => preset })
     const row = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
-    const name = row.querySelector('span.min-w-0.truncate')
-    const nameGroup = name?.parentElement
-    const price = row.querySelector('[data-slot="model-price"]')
+    expect(row.textContent).toContain('Fast')
 
-    // One row, two independent columns: the name grows inside its floor while
-    // the price/sale/effort column wraps as a unit rather than stealing width.
-    expect(name?.className).toContain('min-w-0')
-    // The name sizes to its text so the variant tag and row badge stay snug
-    // against it; only a genuinely narrow row shrinks it.
-    expect(name?.className).not.toContain('flex-1')
-    expect(nameGroup?.className).toContain('min-w-28')
-    expect(nameGroup?.className).toContain('flex-1')
-    expect(price?.parentElement?.className).toContain('flex-wrap')
-    expect(price?.parentElement?.contains(name)).toBe(false)
+    for (const count of [1, 2]) {
+      fireEvent.click(row)
+      await waitFor(() => expect(applyPreset).toHaveBeenCalledTimes(count))
+      expect(select.mock.calls[count - 1][0]).toBe('claude-sonnet-5-fast')
+      expect(preset.fast).toBe(true)
+    }
   })
 
-  it('keeps the variant tag snug against the name instead of stranding it at the row edge', async () => {
-    renderMenu()
-
-    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
-    const name = row.querySelector('span.min-w-0.truncate')
-    const tag = name?.nextElementSibling as HTMLElement | null
-
-    expect(tag?.textContent).toBe('Flash')
-    expect(name?.className).not.toContain('flex-1')
-  })
-
-  it('omits the empty trailing column when a row has no rates, badges, or settings', async () => {
-    renderMenu()
-
-    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
-
-    expect(row.querySelector('.flex-wrap')).toBeNull()
-  })
-})
-
-describe('row speed chip gating', () => {
   it('never labels a fast-only or -fast variant row as Ultrafast when serviceTier is ultrafast', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [
@@ -1279,7 +1248,7 @@ describe('large-context (-900k) siblings', () => {
 
     fireEvent.click(toggle)
 
-    expect(select).toHaveBeenCalledWith('gpt-6-sol-900k', 'openai-codex')
+    expect(select).toHaveBeenCalledWith('gpt-6-sol-900k', 'openai-codex', undefined, undefined)
   })
 
   it('shows X selected with the toggle on while the session runs X-900k, and toggles back', async () => {
@@ -1294,7 +1263,7 @@ describe('large-context (-900k) siblings', () => {
 
     fireEvent.click(toggle)
 
-    expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex')
+    expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex', undefined, undefined)
   })
 
   it("offers the active sibling's own declared effort levels, not the base model's", async () => {

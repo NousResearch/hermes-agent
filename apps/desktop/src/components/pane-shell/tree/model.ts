@@ -304,6 +304,13 @@ export function normalize(node: LayoutNode): LayoutNode | null {
   return { ...node, children, weights }
 }
 
+/** Give a pane a new id in place: same group, same slot, same active state. */
+export function renamePane(node: LayoutNode, from: string, to: string): LayoutNode {
+  const rename = (id: string) => (id === from ? to : id)
+
+  return mapGroups(node, g => (g.panes.includes(from) ? { ...g, active: rename(g.active), panes: g.panes.map(rename) } : g))
+}
+
 /** Remove a pane wherever it lives. Closing the ACTIVE tab leaves selection on
  *  the neighbor that fills its slot (right; left when it was last) — same rule
  *  as terminals and the preview rail. */
@@ -469,8 +476,13 @@ export function movePanes(
   target: { groupId: string; pos: DropPosition; before?: null | string },
   activeId: string = paneIds[0] ?? ''
 ): LayoutNode {
-  if (paneIds.length <= 1) {
-    return paneIds.length === 1 ? movePane(root, paneIds[0], target) : root
+  if (!paneIds.length) {
+    return root
+  }
+
+  // Closing a split keeps the destination's active tab, even for a one-tab source.
+  if (paneIds.length === 1 && activeId === paneIds[0]) {
+    return movePane(root, paneIds[0], target)
   }
 
   let without: LayoutNode | null = root

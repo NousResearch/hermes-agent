@@ -668,10 +668,10 @@ class SystemHost:
         on a cache miss)."""
         import copy
         from hermes_cli.config import (
-            DEFAULT_CONFIG, _canonicalize_config, _deep_merge, _expand_env_vars, _merge_managed_overlay,
+            DEFAULT_CONFIG, _canonicalize_config, _deep_merge, _merge_managed_overlay, expand_config_refs,
         )
         merged = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), self.read_config() if user is None else user)
-        return _merge_managed_overlay(_expand_env_vars(_canonicalize_config(merged)))[0]
+        return _merge_managed_overlay(expand_config_refs(_canonicalize_config(merged)))[0]
 
     def migrated_webapp_settings(self, values: dict):
         """The gateway's ``webapp_settings`` once *values* are written to ``config.yaml``, with the managed

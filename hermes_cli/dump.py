@@ -132,7 +132,7 @@ def _cron_summary(hermes_home: Path) -> str:
 _PLATFORM_ENV_VARS = {
     "telegram": "TELEGRAM_BOT_TOKEN", "discord": "DISCORD_BOT_TOKEN", "slack": "SLACK_BOT_TOKEN",
     "whatsapp": "WHATSAPP_ENABLED", "signal": "SIGNAL_HTTP_URL", "email": "EMAIL_ADDRESS",
-    "sms": "TWILIO_ACCOUNT_SID", "matrix": "MATRIX_HOMESERVER_URL", "mattermost": "MATTERMOST_URL",
+    "matrix": "MATRIX_HOMESERVER_URL", "mattermost": "MATTERMOST_URL",
 }
 
 
@@ -150,7 +150,7 @@ _INTERESTING_PATHS = (
     ("agent", "sanitizer_heal_escalation_threshold"), ("agent", "tool_use_enforcement"),
     ("agent", "execution_guidance"), ("terminal", "backend"), ("terminal", "docker_image"),
     ("terminal", "persistent_shell"), ("browser", "allow_private_urls"), ("compression", "enabled"),
-    ("compression", "threshold"), ("compression", "in_place"), ("display", "streaming"),
+    ("compression", "threshold"), ("display", "streaming"),
     ("display", "skin"), ("display", "show_reasoning"), ("privacy", "redact_pii"), ("tts", "provider"),
 )
 

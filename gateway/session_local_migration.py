@@ -16,6 +16,7 @@ from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence, owner_rule
+from hermes_cli.runtime_provider import is_foreign_provider_endpoint
 from persistence.core.errors import AuthorityRefusal, MUTATION_GUARD_REFUSALS
 from persistence.conversation.sessions import parse_model_config
 
@@ -64,6 +65,36 @@ def resolve_local_target(authority, actor, sid):
     return adopt_legacy_session(authority, actor, row)
 
 
+def local_segment_owner(authority, actor, ref):
+    """The logical owner ref of a physical local segment *ref*, or *ref* unchanged.
+
+    A session list or history picker can hand a client the physical id of a compression or reset
+    segment; its creation receipt lives on the logical owner (``row.chat_id``), so a read by the
+    segment id resolves the owner first (the mapping ``session.resume`` applies) instead of
+    restoring the segment. Reads only: an unbound legacy row that is not a ``local-`` session stays
+    *ref* and is never adopted. A row outside the owner's receipt lineage is still refused by name
+    (``storage_unavailable``) inside :func:`resolve_local_target`.
+    """
+    from gateway.config import Platform
+    from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
+    store = authority_persistence(authority)
+    sid = store.lineage.tip(ref.session_id)
+    row = store.sessions.get(sid)
+    if row is None:
+        return ref
+    chat_id = str(row.chat_id or '')
+    if not (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value} or chat_id.startswith('local-')):
+        return ref
+    if chat_id and ref.session_id == chat_id:
+        # The caller already names the owner: a compression tip outside its receipt's lineage is still
+        # the read's own business (``transcript_target``/``_context_id``), as before this mapping.
+        return ref
+    marks = store.bindings.binding_marks(row.chat_id or sid, lineage_of=sid if row.chat_id else None)
+    if not (marks.policy or marks.legacy or chat_id.startswith('local-')):
+        return ref  # an unbound legacy row: read paths never adopt it
+    return resolve_local_target(authority, actor, sid)
+
+
 def _adoptable_cwd(row, value):
     """The row's saved workspace when this host can still launch there, else None.
 
@@ -109,6 +140,12 @@ def legacy_launch_params(row):
         # an endpoint left without a provider is a custom route, never one to pair with the
         # profile's provider.
         route.setdefault('provider', 'custom')
+    if route.get('provider', '').lower() == 'nous' and is_foreign_provider_endpoint('nous', route.get('base_url')):
+        # Copied from the pool row before a stored URL was checked. Only nous: other vendors' regional
+        # endpoints are registered as providers of their own (minimax and minimax-cn) and stay.
+        # Before the scheme test below, which raises on a saved URL that does not parse.
+        route.pop('base_url')
+        route.pop('api_mode', None)
     if (route.get('provider', 'custom') != 'custom'
             and urlsplit(route.get('base_url', '')).scheme not in ('', 'http', 'https')):
         # A provider's own pseudo-address (process://, moa://) is not an endpoint the session picked,
@@ -279,6 +316,22 @@ def follow_bot_chat(authority, session_id, policy, live, picked=()):
     return replace(policy, config_json=json.dumps({**config, FOLLOW_ADOPTED: True}))
 
 
+def trial_chat(authority, session_id, policy):
+    """Whether *policy* carries ``FOLLOW_ADOPTED`` because the chat was created on the welcome trial and has
+    not left it, not because it is a Bot Chat an earlier build froze (``follow_bot_chat``) or a branch of one."""
+    from gateway.session_policy import FOLLOW_ADOPTED
+    if (not policy.follows_profile or json.loads(policy.config_json).get(FOLLOW_ADOPTED) is not True
+            or 'follow_profile_config' in json.loads(policy.request_json)):
+        return False
+    store, seen = authority_persistence(authority), set()
+    while session_id and session_id not in seen and (row := store.sessions.get(session_id)) is not None:
+        if bot_chat_row(row) or canonical_bot_chat(store, session_id, row):
+            return False
+        seen.add(session_id)
+        session_id = row.parent_session_id
+    return True
+
+
 def _route_is_usage_stamp(row):
     """True when the row's only route record is the ``billing_provider='custom'`` + ``billing_base_url``
     usage stamp: no ``gateway_runtime`` and no top-level ``provider``/``base_url`` in ``model_config``.
@@ -404,6 +457,9 @@ def adopt_legacy_session(authority, actor, row):
             # the policy, where every turn retries it until the cycle gives up.
             params.pop('provider', None)
             params.pop('base_url', None)
+            from hermes_cli.model_switch_providers import is_default_alias_model
+            if is_default_alias_model(config, params.get('model')):
+                params.pop('model')  # stamped by the profile's default alias: no pick
         else:
             # Another route than the profile's: its endpoint, wire mode, context pin and credential
             # (inline key, key_env pointer, api_key_from) stay with the profile, never paired with the
@@ -413,6 +469,10 @@ def adopt_legacy_session(authority, actor, row):
             config['model'] = {k: v for k, v in model_cfg.items() if k not in dropped}
             if saved['base_url']:
                 params['provider'] = _endpoint_owner(saved, config)
+    if not {'provider', 'base_url'} & set(params) and params.get('model') == _profile_default(model_cfg):
+        from hermes_cli.model_switch_providers import expand_default_alias
+        if expand_default_alias(config) is not config:
+            params.pop('model')  # the bare alias of the profile's default is no pick: the policy expands it
     policy = build_policy(params, config, private_secrets=private)
     if api_mode:
         config = json.loads(policy.config_json)

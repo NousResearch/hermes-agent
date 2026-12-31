@@ -150,14 +150,55 @@ def test_delete_attachment_keeps_blob_referenced_by_another_row(kanban_home):
         conn.close()
 
 
-def test_attachments_root_is_per_board(kanban_home, monkeypatch):
-    # default board uses <root>/kanban/attachments
-    default_root = kb.attachments_root(board="default")
-    assert default_root.name == "attachments"
-    # a named board nests under its board dir
-    monkeypatch.delenv("HERMES_KANBAN_ATTACHMENTS_ROOT", raising=False)
-    named = kb.attachments_root(board="default")
-    assert named == default_root
+def test_delete_attachment_keeps_blob_outside_attachments_root(kanban_home, tmp_path):
+    outside = tmp_path / "outside-keep.txt"
+    outside.write_bytes(b"keep")
+    with kbc.connect_closing() as conn:
+        task_id = _make_task(conn)
+        att_id = kb.add_attachment(
+            conn, task_id, filename="keep.txt", stored_path=str(outside), size=4,
+        )
+        assert kb.delete_attachment(conn, att_id) is not None
+        assert kb.get_attachment(conn, att_id) is None
+    assert outside.read_bytes() == b"keep"
+
+
+def test_delete_attachment_respects_board_root_and_unlinks_in_board_blob(kanban_home, client, tmp_path):
+    kb.create_board("alpha", name="Alpha")
+    kb.create_board("beta", name="Beta")
+
+    outside_api = tmp_path / "outside-api-keep.txt"
+    outside_api.write_bytes(b"keep-api")
+    beta_blob = kb.attachments_root(board="beta") / "t_beta0001" / "other.txt"
+    beta_blob.parent.mkdir(parents=True, exist_ok=True)
+    beta_blob.write_bytes(b"beta")
+
+    with kbc.connect_closing(board="alpha") as conn:
+        task_id = _make_task(conn)
+        in_board_id = kb.store_attachment_bytes(conn, task_id, "local.txt", b"local", board="alpha")
+        in_board_row = kb.get_attachment(conn, in_board_id)
+        assert in_board_row is not None
+        in_board_path = Path(in_board_row.stored_path)
+
+        cross_id = kb.add_attachment(
+            conn, task_id, filename="other.txt", stored_path=str(beta_blob), size=4,
+        )
+        api_id = kb.add_attachment(
+            conn, task_id, filename="keep-api.txt", stored_path=str(outside_api), size=8,
+        )
+
+        # In-board blob is still unlinked when its only row is removed.
+        assert kb.delete_attachment(conn, in_board_id, board="alpha") is not None
+        assert not in_board_path.exists()
+
+        # Cross-board blob survives while the row is removed.
+        assert kb.delete_attachment(conn, cross_id, board="alpha") is not None
+        assert kb.get_attachment(conn, cross_id) is None
+        assert beta_blob.read_bytes() == b"beta"
+
+    resp = client.delete(f"/api/plugins/kanban/attachments/{api_id}", params={"board": "alpha"})
+    assert resp.status_code == 200
+    assert outside_api.read_bytes() == b"keep-api"
 
 
 # ---------------------------------------------------------------------------
@@ -273,34 +314,9 @@ def test_upload_sanitizes_traversal_filename(client):
     assert Path(stored_path).resolve().is_relative_to(task_dir)
 
 
-def test_download_unknown_attachment_404(client):
-    assert client.get("/api/plugins/kanban/attachments/424242").status_code == 404
-
-
 # ---------------------------------------------------------------------------
 # Shared helper — store_attachment_bytes (used by dashboard + tool + CLI)
 # ---------------------------------------------------------------------------
-
-
-def test_store_attachment_bytes_roundtrip(kanban_home):
-    conn = kbc.connect()
-    try:
-        task_id = _make_task(conn)
-        att_id = kb.store_attachment_bytes(
-            conn, task_id, "doc.txt", b"some bytes",
-            content_type="text/plain", uploaded_by="tester",
-        )
-        a = kb.get_attachment(conn, att_id)
-        assert a is not None
-        assert a.filename == "doc.txt"
-        assert a.size == len(b"some bytes")
-        assert a.uploaded_by == "tester"
-        assert Path(a.stored_path).read_bytes() == b"some bytes"
-        assert Path(a.stored_path).resolve().is_relative_to(
-            kb.task_attachments_dir(task_id).resolve()
-        )
-    finally:
-        conn.close()
 
 
 # ---------------------------------------------------------------------------

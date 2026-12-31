@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearNotifications, notify } from '@/store/notifications'
 import { stubResizeObserver } from '@/test/jsdom'
@@ -35,4 +35,15 @@ describe('toast titles', () => {
       await waitFor(() => expect(screen.queryByText('Notice 6')).toBeNull())
     }
   )
+
+  it('keeps Details collapsed and an action click dismissing its own toast by default', async () => {
+    const onClick = vi.fn()
+    notify({ action: { label: 'Retry', onClick }, detail: 'stack trace', kind: 'error', message: 'It failed' })
+    render(<NotificationStack />)
+
+    expect(screen.getByText('Details').closest('details')?.open).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText('It failed')).toBeNull())
+    expect(onClick).toHaveBeenCalledOnce()
+  })
 })

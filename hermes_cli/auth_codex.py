@@ -511,7 +511,10 @@ def _codex_refresh_failure_error(response: httpx.Response) -> AuthError:
     relogin_required = (
         code in {"invalid_grant", "invalid_token", "invalid_request", "refresh_token_reused"}
         or response.status_code in {401, 403})
-    return _codex_err(message, code, relogin=relogin_required)
+    error = _codex_err(message, code, relogin=relogin_required)
+    # A 5xx is the token endpoint failing, not a verdict on the grant: a later refresh can succeed.
+    error.retryable = response.status_code >= 500 and not relogin_required
+    return error
 
 
 def refresh_codex_oauth_pure(
@@ -644,7 +647,7 @@ def _resolve_rejected_grant(
 def resolve_codex_runtime_credentials(
     *, force_refresh: bool = False, refresh_if_expiring: bool = True,
     refresh_skew_seconds: int = CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
-    read_only: bool = False) -> dict[str, Any]:
+    read_only: bool = False, expected_access_token: Optional[str] = None) -> dict[str, Any]:
     """Resolve runtime credentials from Hermes's own Codex token store.
 
     ``read_only=True`` (status / doctor / pickers) reports the stored state as-is: no Codex CLI
@@ -756,6 +759,11 @@ def resolve_codex_runtime_credentials(
         with _auth_store_lock(timeout_seconds=lock_timeout):
             data = _read_codex_tokens(_lock=False)
             tokens = dict(data["tokens"])
+            if expected_access_token and _stripped(tokens.get("access_token")) != _stripped(expected_access_token):
+                raise _codex_err(
+                    "Codex OAuth singleton changed before refresh; refusing cross-account swap.",
+                    "account_changed", relogin=False,
+                )
             if _should_refresh(_stripped(tokens.get("access_token"))):
                 dead_access = _stripped(tokens.get("access_token"))
                 grant = _refresh_grant_fingerprint(tokens.get("refresh_token"))

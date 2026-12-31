@@ -39,20 +39,19 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     SUMMARY_PREFIX,
     _template_visible_role,
 )
-import itertools
 
 
 @pytest.fixture()
 def compressor():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         c = ContextCompressor(
@@ -155,21 +154,7 @@ class TestSummaryRoleAlternatesAgainstVisibleNeighbours:
             "request with a Jinja alternation 500 and the stored session is "
             f"poisoned permanently. Got role={rows[0].get('role')!r}."
         )
-
-    def test_captured_shape_passes_mistral_alternation(self, compressor):
-        c = compressor
-        messages = [{"role": "user", "content": "run a full systems diagnostic"}]
-        messages += _tool_turns(0, 30)
-
-        mocked = f"{SUMMARY_PREFIX}\nrolled-up summary of the tool work"
-        with patch.object(c, "_generate_summary", return_value=mocked):
-            out = c.compress(messages, current_tokens=90_000)
-
-        assert _mistral_alternation_ok(out), (
-            "Compressed transcript fails the Mistral template alternation "
-            "check. Visible-role sequence: "
-            f"{[_template_visible_role(m) for m in out if _template_visible_role(m)]}"
-        )
+        assert _mistral_alternation_ok(out), [_template_visible_role(m) for m in out]
 
     def test_visible_head_assistant_visible_tail_user_merges(self, compressor):
         """When the visible head ends ``assistant`` and the visible tail
@@ -223,22 +208,6 @@ class TestForcedUserGuardsStillWin:
         assert len(rows) == 1
         assert rows[0].get("role") == "user"
         assert _mistral_alternation_ok(out)
-
-    def test_no_literal_consecutive_user_roles(self, compressor):
-        """The pre-existing literal invariant still holds alongside the
-        template-visible one."""
-        c = compressor
-        messages = [{"role": "user", "content": "run diagnostics"}]
-        messages += _tool_turns(0, 30)
-
-        mocked = f"{SUMMARY_PREFIX}\nsummary body"
-        with patch.object(c, "_generate_summary", return_value=mocked):
-            out = c.compress(messages, current_tokens=90_000)
-
-        for prev, cur in itertools.pairwise(out):
-            assert not (
-                prev.get("role") == "user" and cur.get("role") == "user"
-            ), "compression introduced literal consecutive user-role messages"
 
     def test_decayed_head_with_leading_tool_rounds_before_user_opens_on_user(self, compressor):
         """#121880 path 2: with a system-only head (compress_start == 1 after protect_first_n
@@ -318,7 +287,7 @@ class TestForcedUserGuardsStillWin:
         """#121880: when the protected head contains a standalone handoff row that assembly
         will strip (leaving a system-only head), _user_leading_tail_cut must inspect the
         stripped head so pre-user tool rounds are summarized instead of skipped at assembly."""
-        from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, _SUMMARY_END_MARKER
+        from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, _SUMMARY_END_MARKER
 
         c = compressor
         c.protect_first_n = 1

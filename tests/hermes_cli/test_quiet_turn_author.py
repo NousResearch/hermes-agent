@@ -14,6 +14,7 @@ import pytest
 
 import cli
 from agent.turn_author import TURN_AUTHOR_ENV
+from tests.module_clock import install_tick_clock
 
 AUTHOR = {"id": "bot:coder", "name": "coder", "is_bot": True}
 
@@ -160,8 +161,7 @@ def test_quiet_notify_loop_shares_one_linger_budget(monkeypatch):
     def fake_drain(*a, **k):
         return rounds.pop(0) if rounds else []
 
-    clock = iter([100.0, 100.0, 400.0, 400.0])
-    monkeypatch.setattr(qsq.time, "monotonic", lambda: next(clock))
+    install_tick_clock(monkeypatch, qsq, (100.0, 100.0, 400.0, 400.0))
     monkeypatch.setattr(pr.process_registry, "wait_for_pending_completions", fake_wait)
     monkeypatch.setattr(pr.process_registry, "drain_notifications", fake_drain)
 
@@ -211,8 +211,6 @@ def test_finalize_linger_skipped_after_quiet_notify_loop(monkeypatch):
                         lambda *a, **k: waited.append(1) or {"waited": [], "completed": [], "timed_out": []})
 
     cli = SimpleNamespace(_quiet_notify_linger_done=True)
-    cli._wait_for_oneshot_background_completions(cli) if hasattr(cli, "_wait_for_oneshot_background_completions") else None
-    # The real entrypoint is the module function; call it through the CLI module.
     import cli as cli_mod
 
     cli_mod._wait_for_oneshot_background_completions(cli)

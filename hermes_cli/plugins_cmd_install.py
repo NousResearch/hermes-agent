@@ -13,6 +13,7 @@ import sys
 import tempfile
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -109,6 +110,16 @@ def _ask_yes_no(key: tuple, prompt: str, console) -> bool:
     if answers is not None:
         answers[key] = accepted
     return accepted
+
+
+def _one_pm_worker(install: Callable) -> Callable:
+    """*install* sends PM two requests (publish the plugin, then enable it): serve both from one worker."""
+    @wraps(install)
+    def run(*args, **kwargs):
+        from pm.client import one_worker
+        with one_worker():
+            return install(*args, **kwargs)
+    return run
 
 
 def _pc():
@@ -282,7 +293,8 @@ def _display_after_install(plugin_dir: Path, identifier: str, *, brief: bool = F
     if after_install.exists():
         body, title = Markdown(after_install.read_text(encoding="utf-8-sig")), None
     else:
-        body = f"[green bold]Plugin installed:[/] {identifier}\n[dim]Location:[/] {plugin_dir}"
+        from agent.redaction.url_display import mask_url_credentials
+        body = f"[green bold]Plugin installed:[/] {mask_url_credentials(identifier)}\n[dim]Location:[/] {plugin_dir}"
         title = "✓ Installed"
     console.print()
     console.print(Panel(body, border_style="green", title=title, expand=False))
@@ -468,6 +480,19 @@ def _clone_at_reviewed_commit(tmp_clone: Path, git_url: str, requested_revision:
     return head
 
 
+def _reviewed_link_pin(catalog: Optional[dict], record: dict, clone: Path) -> dict:
+    """``{"reviewed_pin": <pin>}`` for a pinned repo-link clone of a catalog entry checked out AT that
+    entry's reviewed pin (an annotated tag peeled in *clone*), else ``{}``. The link itself is computed on
+    every read; this one installer-recorded fact keeps the install following the catalog after its pin
+    moves, as ``install <name> --ref <pin>`` does, instead of reading as a deliberate off-pin hold."""
+    from hermes_cli.plugins_cmd_catalog import same_source_catalog
+    same = None if catalog or not record["pinned"] else same_source_catalog(str(record["source"]))
+    pin = str((same or {}).get("pin") or "")
+    git_exe = _pc()._resolve_git_executable() if pin else None
+    peeled = _pc()._git_resolve_commit(clone, git_exe, pin) if git_exe else pin
+    return {"reviewed_pin": pin} if pin and record["revision"] in (pin, peeled) else {}
+
+
 def _install_plugin_core(
     identifier: str,
     *,
@@ -617,6 +642,7 @@ def _install_plugin_core(
             "revision": installed_revision,
             "source": source,
         }
+        record.update(_reviewed_link_pin(catalog, record, tmp_clone))
         # Saved update_url tag (settled: claims vs provenance): the
         # manifest's update_url is COPIED into the row at install. Check
         # time compares manifest vs tag; a mismatch is needs-fixing and
@@ -760,6 +786,28 @@ def _say_not_enabled(console, target: Path, name: str, enableable: bool) -> None
         console.print(_not_enabled_notice(target, name))
 
 
+def _clear_replaced_update_notice(target: Path, *, entry, replaced: bool) -> None:
+    """A forced reinstall (*replaced*) put a new tree in place: the update the tick left for review is moot
+    when it landed on the reviewed catalog pin, or is an unpinned replacement. An off-pin ``--ref`` hold is
+    the user's own choice and keeps its notice."""
+    from hermes_cli.plugins_auto_update import held_with_ref
+    from hermes_cli.plugins_cadence import clear_update_notices
+    from hermes_cli.plugins_cmd_catalog import at_catalog_pin
+
+    if not replaced:
+        return
+    record = _pc()._read_install_metadata().get(target.name)
+    if not isinstance(record, dict) or held_with_ref(record):
+        return
+    if entry is not None:
+        block = record.get("catalog")
+        if not isinstance(block, dict) or not at_catalog_pin(block, entry.sha):
+            return
+    elif record.get("pinned") is True:
+        return
+    clear_update_notices(target.name)
+
+
 def _announce_source(identifier: str, console, *, brief: bool) -> tuple[Optional[Any], str]:
     """``(catalog entry or None, install identifier)``, printing where the install comes from: the
     catalog pin (plus the entry's description unless *brief*) or the custom-source warning."""
@@ -786,6 +834,7 @@ def _not_enabled_notice(target: Path, installed_name: str) -> str:
             f"Run `hermes plugins enable {installed_name}` to activate.[/dim]")
 
 
+@_one_pm_worker
 def cmd_install(
     identifier: str,
     force: bool = False,
@@ -831,7 +880,8 @@ def cmd_install(
             "Consider using https:// or git@ for production installs.")
 
     if not brief:
-        console.print(f"[dim]Cloning {git_url}{f' (subdir: {_subdir})' if _subdir else ''}...[/dim]")
+        from agent.redaction.url_display import mask_url_credentials
+        console.print(f"[dim]Cloning {mask_url_credentials(git_url)}{f' (subdir: {_subdir})' if _subdir else ''}...[/dim]")
     _interactive_scan_decision = interactive_scan_decision(console, "Install")
 
     def _install() -> tuple:
@@ -856,6 +906,7 @@ def cmd_install(
         # The message quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
         _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
                              f"{e.as_markup()}", emoji=False)
+    _clear_replaced_update_notice(target, entry=entry, replaced=force)
     target, installed_manifest, installed_name, enable, enableable = _settle_installed_plugin(
         console, target, installed_manifest, installed_name, enable, (git_url, _subdir))
     _prompt_plugin_env_vars(installed_manifest, console)
@@ -1022,6 +1073,8 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
         if entry is None:
             return None, identifier, warnings, {"ok": False, "error": f"'{catalog_name}' is not in the Hermes plugin catalog."}
         warnings.extend(_known_issue_warnings(entry))
+        if note := catalog.shipped_name_note(entry):
+            warnings.append(note)
         identifier = entry.install_identifier
     else:
         warnings.append("Custom (unreviewed) source — not from the Hermes catalog.")
@@ -1082,7 +1135,7 @@ _ENABLE_RACE_ATTEMPTS = 3
 
 
 def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], None], *,
-                   unless_disabled: bool) -> dict:
+                   unless_disabled: bool, arrived: Callable[[], None] = lambda: None) -> dict:
     """``{"enabled": bool}`` (False: *unless_disabled* and ``plugins.disabled`` names it when the enable
     writes), else the refusal result (``"ok": False``). Enabling admits the plugin, and admission resolves
     its Python dependencies."""
@@ -1097,7 +1150,8 @@ def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], Non
         # races it is reported.
         for attempt in range(_ENABLE_RACE_ATTEMPTS):
             try:
-                enabled = _pc()._set_plugin_enabled(installed_name, enable=True, unless_disabled=unless_disabled)
+                enabled = _pc()._set_plugin_enabled(installed_name, enable=True, unless_disabled=unless_disabled,
+                                                    together=arrived if deps else None)
                 break
             except SelectionRaced:
                 if attempt == _ENABLE_RACE_ATTEMPTS - 1:
@@ -1106,9 +1160,11 @@ def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], Non
         # raced: other writers kept changing the selection; a later attempt has nothing to wait out.
         return {"ok": False, "error": f"enable refused: {exc}", "plugin_name": installed_name, "enabled": False,
                 **({"raced": True} if isinstance(exc, SelectionRaced) else {})}
+    arrived()
     return {"enabled": enabled}
 
 
+@_one_pm_worker
 def dashboard_install_plugin(
     identifier: str, *, force: bool, enable: bool, catalog_name: Optional[str] = None,
     ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,
@@ -1138,19 +1194,24 @@ def dashboard_install_plugin(
     if error is not None:
         return error
     from hermes_cli.observability.shared_metrics.install_origin import install_origin
+    from hermes_cli.plugins_admission import enable_queue
 
     # A click (dashboard, Desktop, TUI) is a user's install; an unattended one is named by its caller.
-    with nullcontext() if unattended else install_origin("user"):
-        placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
-                             step=step, inspected_sha=inspected_sha, scan_notes=warnings,
-                             capability_consent=capability_consent)
-    if isinstance(placed, dict):
-        return placed
-    target, _, _ = placed
-    from hermes_cli.plugins_auto_update import plugin_update_lock
-    with plugin_update_lock(target) if capability_consent is not None else nullcontext():
-        return _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step,
-                                         enable=enable, unattended=unattended, capability_consent=capability_consent)
+    with enable_queue().arriving() if enable and not unattended else nullcontext(lambda: None) as arrived:
+        with nullcontext() if unattended else install_origin("user"):
+            placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
+                                 step=step, inspected_sha=inspected_sha, scan_notes=warnings,
+                                 capability_consent=capability_consent)
+        if isinstance(placed, dict):
+            return placed
+        target, _, _ = placed
+        from hermes_cli.plugins_auto_update import plugin_update_lock
+        with plugin_update_lock(target) if capability_consent is not None else nullcontext():
+            result = _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step, enable=enable,
+                                               unattended=unattended, capability_consent=capability_consent,
+                                               arrived=arrived)
+        _clear_replaced_update_notice(target, entry=entry, replaced=bool(force and result.get("ok")))
+        return result
 
 
 def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
@@ -1175,7 +1236,8 @@ def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
 
 
 def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, enable: bool,
-                              unattended: bool, capability_consent: Optional[dict]) -> dict[str, Any]:
+                              unattended: bool, capability_consent: Optional[dict],
+                              arrived: Callable[[], None] = lambda: None) -> dict[str, Any]:
     """Re-read the published tree under the existing update lock through consent and activation."""
     target, installed_manifest, installed_name = placed
     if capability_consent is not None:
@@ -1203,7 +1265,8 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
             needs_python_sync = True
     kept_disabled = False
     if enable:
-        outcome = _enable_placed(installed_name, needs_python_sync, step, unless_disabled=unattended)
+        outcome = _enable_placed(installed_name, needs_python_sync, step, unless_disabled=unattended,
+                                 arrived=arrived)
         if outcome.get("ok") is False:
             return outcome
         kept_disabled, enable = not outcome["enabled"], outcome["enabled"]

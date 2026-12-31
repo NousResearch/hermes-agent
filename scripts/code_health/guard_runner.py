@@ -390,6 +390,7 @@ SCOPED_PY_GUARD_SCRIPTS: dict[str, str] = {
     "packaged-imports": "scripts/check_packaged_imports.py",
     "backend-imports": "scripts/ci/check_backend_imports.py",
     "lazy-deps": "scripts/ci/check_lazy_deps_imports.py",
+    "shims": "scripts/move/generate_shims.py",
 }
 
 
@@ -460,6 +461,13 @@ def _run_scoped_lazy_deps(root: Path, index: RepoIndex, files: list[str]) -> tup
     return mod.run_check(root, paths=files, read_text=index.file_text_strict, parse_ast=index.parse_ast_strict)
 
 
+def _run_scoped_shims(root: Path, index: RepoIndex, files: list[str]) -> tuple[int, str]:
+    # The generated files, strays and startup list are still judged whole; only the old-name
+    # import scan (most of the cost) is limited to the changed files.
+    mod = _load_script(root, "_hermes_guard_shims", SCOPED_PY_GUARD_SCRIPTS["shims"])
+    return mod.run_check(tracked=files, read_text=index.file_text_lossy, parse_ast=index.parse_ast)
+
+
 _SCOPED_PY_GUARDS: dict[str, Callable[[Path, RepoIndex, list[str]], tuple[int, str]]] = {
     "config-writers": _run_scoped_config_writers,
     "config-readers": _run_scoped_config_readers,
@@ -468,6 +476,7 @@ _SCOPED_PY_GUARDS: dict[str, Callable[[Path, RepoIndex, list[str]], tuple[int, s
     "packaged-imports": _run_scoped_packaged_imports,
     "backend-imports": _run_scoped_backend_imports,
     "lazy-deps": _run_scoped_lazy_deps,
+    "shims": _run_scoped_shims,
 }
 
 
@@ -479,13 +488,15 @@ def run_scoped_py_guards(
     """Run path-scoped Python guards on ``files`` with one shared ``RepoIndex``."""
     root = root.resolve()
     existing = sorted({f.replace("\\", "/") for f in files if (root / f).is_file()})
-    if not existing or not names:
-        return {name: (0, "") for name in names}
     index = RepoIndex(root)
     results: dict[str, tuple[int, str]] = {}
     for name in names:
         fn = _SCOPED_PY_GUARDS.get(name)
         script_rel = SCOPED_PY_GUARD_SCRIPTS.get(name)
+        # shims judges its generated files and strays whatever changed (a deletion, an asset).
+        if not existing and name != "shims":
+            results[name] = (0, "")
+            continue
         if fn is None or script_rel is None or not (root / script_rel).is_file():
             results[name] = (0, "")
             continue

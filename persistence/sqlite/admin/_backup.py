@@ -19,6 +19,7 @@ from persistence.sqlite._state.holders import foreign_state_db_holders, read_onl
 from hermes_cli.sqlite_safe_read import connect_tracked, read_header_bytes_preopen
 
 from .._backend import _store_error, translated
+from ..authority.state_compat import read_state_compat_facts
 
 from . import _recovery
 from ._base import AdminFile
@@ -473,7 +474,14 @@ def _restore_db_pages(src: Path, dst: Path, before_publish: Optional[Callable[[]
     from hermes_cli.sqlite_safe_read import connect_tracked
 
     dst_conn: Optional[sqlite3.Connection] = None
+    widest_mode = 0o700  # of the restored file: a new one is owner-only, an existing one keeps its group bits
     try:
+        if dst.exists():
+            widest_mode = dst.stat().st_mode & 0o770
+        else:
+            # SQLite would create it with the umask's mode, and an interrupted restore would leave it that way.
+            # The resolved path: O_EXCL refuses a link, and SQLite creates the file a dangling link names.
+            os.close(os.open(os.path.realpath(dst), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         dst_conn = connect_tracked(str(dst), tracking_path=dst)
         if before_publish is None:
             try:
@@ -492,9 +500,10 @@ def _restore_db_pages(src: Path, dst: Path, before_publish: Optional[Callable[[]
         finally:
             src_conn.close()
         dst_conn.close()
-        # Restore original file permissions from the snapshot
+        # Restore original file permissions from the snapshot, never wider than the live file's: snapshots
+        # written by older releases are 0644 and would open up a live 0600 database.
         try:
-            mode = src.stat().st_mode
+            mode = src.stat().st_mode & widest_mode
             dst.chmod(mode)
         except OSError as exc:
             # The data is restored; only the snapshot's file mode could not be carried over.
@@ -514,7 +523,7 @@ def _restore_db_pages(src: Path, dst: Path, before_publish: Optional[Callable[[]
                 dst_conn.close()
             except sqlite3.Error as close_exc:
                 logger.debug("Closing %s before the fallback restore failed: %s", dst, close_exc)
-        return _replace_db_file(src, dst, before_publish)
+        return _replace_db_file(src, dst, before_publish, widest_mode)
 
 
 class _PrePublishFailed(Exception):
@@ -548,7 +557,7 @@ def _backup_with_writers_held_off(src_conn: sqlite3.Connection, dst_conn: sqlite
     src_conn.backup(dst_conn, pages=1, progress=_progress)
 
 
-def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[], None]]) -> bool:
+def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[], None]], widest_mode: int) -> bool:
     """The unlink+move fallback of ``_restore_db_pages``; ``False`` (logged) when refused or failed."""
     from hermes_cli.sqlite_safe_read import (
         LiveConnectionError,
@@ -601,7 +610,7 @@ def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[],
                 logger.error("Refusing unlink+move restore of %s: the staged copy did not verify (%s)",
                              dst, staged["message"])
                 return False
-            tmp.chmod(src.stat().st_mode)
+            tmp.chmod(src.stat().st_mode & widest_mode)
             if before_publish is not None:
                 try:
                     before_publish()
@@ -786,6 +795,18 @@ class BackupAdmin(AdminFile):
         waiting at most ``timeout_s`` for a lock; an unreadable file raises the store error."""
         with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
             return frozenset(row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+
+    @staticmethod
+    def state_compat_facts(path: Path, *, timeout_s: float = 5.0) -> dict[str, Any]:
+        """Read ``declared``, ``schema_version``, ``writer_raw`` and ``runtime_epoch`` from ``path`` on one
+        ``mode=ro`` snapshot transaction waiting at most ``timeout_s`` for a lock; never creates or migrates it."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            conn.execute("BEGIN DEFERRED")
+            try:
+                return read_state_compat_facts(conn)
+            finally:
+                with suppress(sqlite3.Error):
+                    conn.rollback()
 
     @staticmethod
     def recover_transcripts(

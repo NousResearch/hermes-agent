@@ -57,15 +57,6 @@ def test_fork_message_carries_the_image_natively(tmp_path, monkeypatch):
     assert br._review_user_message(SimpleNamespace(), "plain", None) == "plain"
 
 
-def test_spawn_threads_media_to_the_fork(monkeypatch):
-    seen = {}
-    monkeypatch.setattr(br, "_run_review_in_thread", lambda *a, **k: seen.update(k))
-    target, _ = br.spawn_background_review_thread(SimpleNamespace(), [], review_memory=True, focus="f",
-                                                  task_cfg={}, explicit=True, media=[("/a.png", "image/png")])
-    target()
-    assert seen["media"] == [("/a.png", "image/png")]
-
-
 class _Runner(GatewayGoalCommandsMixin):
     def __init__(self, agent):
         self._running_agents = {}

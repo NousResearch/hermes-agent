@@ -307,9 +307,12 @@ def test_list_row_is_the_picker_columns_of_the_row(backend, scope_a):
     # CONTRACT: the picker columns read what the full row reads, hidden and ended rows included; a missing row reads None.
     assert store_a.sessions.list_row(sid) == SessionListRow(
         session_id=sid, source="telegram", title="Picker", started_at=row.started_at, ended_at=row.ended_at,
-        message_count=2, model="m1", hidden=True, archived=False,
+        end_reason="cli_close", parent_session_id=None, message_count=2, model="m1", hidden=True, archived=False,
     )
     assert store_a.sessions.list_row(SessionId("lr-missing")) is None
+    # CONTRACT: a child row reads its parent; the Bot Chat check walks lineage only from a row that has one.
+    store_a.sessions.create(_new("lr-child", parent_session_id=sid))
+    assert store_a.sessions.list_row(SessionId("lr-child")).parent_session_id == sid
 
 
 # ── the live listing ──────────────────────────────────────────────────────────
@@ -385,6 +388,7 @@ def test_roster_reads_the_canonical_chat_its_tip_and_the_freshest_worker(backend
     canonical = roster.canonical_session
     # CONTRACT: the canonical Bot Chat is read through its compression tip: the tip's title and counters, the root's title, the tip's latest dialogue line cut at 80 characters.
     assert (canonical.id, canonical.resolved_id, canonical.title, canonical.root_title) == ("ro-bot", "ro-bot-tip", "Tip title", CANONICAL_BOT_CHAT_TITLE)
+    assert canonical.earlier_ids == ()
     assert canonical.preview == " ".join(long_line.split())[:80] + "..." and canonical.message_count == 3
     # CONTRACT: the freshest visible worker, any owner.
     assert (roster.worker_session.id, roster.worker_session.source, roster.worker_session.title) == ("ro-worker", "tool", "Job")
@@ -404,6 +408,36 @@ def test_roster_reads_the_canonical_chats_owner_through_the_owner_rule(backend, 
     assert roster.canonical_session.id == "ro-login" and roster.last_session is None
     assert store_a.sessions.roster_sessions(owner_user_id=STRANGER, owner=RULE).canonical_session is None
     assert store_a.sessions.roster_sessions(owner_user_id=OWNER, owner=None).canonical_session is None
+
+
+
+def test_roster_canonical_chat_carries_its_tips_read_state(backend, scope_a):
+    store_a = backend.open(scope_a)
+    root = _canonical(backend, scope_a, "ro-read")
+    store_a.sessions.end(root, "compression")
+    tip = SessionId("ro-read-tip")
+    store_a.sessions.create(_new(str(tip), parent_session_id=root))
+    store_a.messages.append(tip, _msg("user", "hi"))
+
+    def read_state():
+        canonical = store_a.sessions.roster_sessions(owner_user_id="u1", owner=None).canonical_session
+        assert canonical.resolved_id == tip
+        return canonical.unread, canonical.last_read_at
+
+    # CONTRACT: a Bot Chat no client has read yet is never tracked: read, with no watermark.
+    assert read_state() == (False, None)
+    # CONTRACT: marked unread reads unread, with the zero watermark.
+    assert store_a.sessions.set_read(root, False)
+    assert read_state() == (True, 0.0)
+    assert store_a.sessions.set_read(root)
+    read_at = store_a.sessions.get(tip).last_read_at
+    assert read_at
+    # CONTRACT: the tip's watermark is the read; a heartbeat after it keeps the chat read.
+    store_a.sessions.touch_activity(tip, read_at + 60, provenance="agent.compression")
+    assert read_state() == (False, read_at)
+    # CONTRACT: a message newer than the read makes it unread for every client.
+    store_a.messages.append(tip, NewMessage(role="assistant", content="reply", timestamp=read_at + 30))
+    assert read_state() == (True, read_at)
 
 
 # ── the bounded search ────────────────────────────────────────────────────────

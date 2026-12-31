@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { agentUserDeviceMode, userDeviceAgentKey, userDeviceDeclaration, type UserDeviceState } from './user-device'
+import {
+  agentUserDeviceMode,
+  savesUserDeviceAnswer,
+  userDeviceAgentKey,
+  userDeviceDeclaration,
+  type UserDeviceState
+} from './user-device'
 
 const descriptor: UserDeviceState['descriptor'] = {
   arch: 'arm64',
@@ -20,11 +26,24 @@ const reviews = { connectionId: 'cloud-reviews', profile: 'default' }
 const spark = { connectionId: 'spark', profile: 'coder' }
 
 describe('per-agent execution on this computer', () => {
-  it('is not asked yet for an agent nobody answered for, and its answer is kept either way', () => {
-    expect(agentUserDeviceMode({ agents: {} }, spark)).toBe('unset')
-    expect(agentUserDeviceMode({ agents: { [userDeviceAgentKey(spark)]: 'on' } }, spark)).toBe('on')
-    // An agent not asked yet is still offered the computer: only Off ones are named.
-    expect(userDeviceDeclaration({ agents: {}, descriptor }, 'spark')).toMatchObject({ off_profiles: [] })
+  it('offers an unanswered agent the computer but asks on first use', () => {
+    const state: UserDeviceState = { agents: {}, descriptor }
+
+    expect(agentUserDeviceMode(state, spark)).toBe('unset')
+    expect(userDeviceDeclaration(state, 'spark')).toMatchObject({ off_profiles: [] })
+    state.agents[userDeviceAgentKey(spark)] = 'on'
+    expect(agentUserDeviceMode(state, spark)).toBe('on')
+    expect(agentUserDeviceMode(state, { ...spark, profile: null })).toBe('unset')
+  })
+
+  it('keeps an answer only for a named agent, and in Light only on a saved gateway', () => {
+    const unsaved = { ...spark, connectionId: null }
+
+    expect(savesUserDeviceAnswer({}, spark)).toBe(true)
+    expect(savesUserDeviceAnswer({}, unsaved)).toBe(true)
+    expect(savesUserDeviceAnswer({}, { ...spark, profile: null })).toBe(false)
+    expect(savesUserDeviceAnswer({ boundToGateway: true }, spark)).toBe(true)
+    expect(savesUserDeviceAnswer({ boundToGateway: true }, unsaved)).toBe(false)
   })
 
   it('keys one agent across the spellings of the local machine and default profile', () => {

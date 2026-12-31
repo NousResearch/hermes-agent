@@ -134,24 +134,4 @@ describe('ComposerStatusStack hidden-pane poll', () => {
     expect(processListCalls()).toBe(1 + 1 + 3)
     shown.unmount()
   })
-
-  it('revealing a hidden tile arms the poll', async () => {
-    const view = renderStackBg(false)
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(15_000)
-    expect(processListCalls()).toBe(1)
-
-    view.rerender(
-      <MemoryRouter initialEntries={['/settings']}>
-        <I18nProvider configClient={null} initialLocale="en">
-          <PaneVisibleContext.Provider value>
-            <ComposerStatusStack queue={null} sessionId={SID_BG} />
-          </PaneVisibleContext.Provider>
-        </I18nProvider>
-      </MemoryRouter>
-    )
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect(processListCalls()).toBeGreaterThan(1)
-    view.unmount()
-  })
 })

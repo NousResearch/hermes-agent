@@ -1,8 +1,8 @@
 """Voice Mode -- push-to-talk recording and playback for the CLI.
 
 Capture via sounddevice, WAV via stdlib wave, STT via speech.transcription.transcriber,
-playback via sounddevice or system players. Optional deps: the ``audio-io`` / ``stt-whisper``
-extras, installed through PM (``hermes tools`` configures speech-to-text).
+playback via sounddevice or system players. Optional deps: the ``audio-io`` extra,
+installed through PM (``hermes tools`` configures speech-to-text).
 """
 
 import logging
@@ -26,9 +26,10 @@ from typing import Any, Callable, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 from agent.memory_provider import spawn_context_thread
-from hermes_constants import is_termux as _is_termux_environment
+from hermes_constants import apply_secure_dir_policy, get_hermes_home, is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from hermes_platform.resolver import locate_command
+from speech.transcription import speech_check
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
 # ── Recording parameters ──
@@ -38,7 +39,19 @@ DTYPE = "int16"
 SAMPLE_WIDTH = 2  # bytes per sample (int16)
 SILENCE_RMS_THRESHOLD = 200  # RMS below this = silence (int16 range 0-32767)
 SILENCE_DURATION_SECONDS = 3.0  # continuous silence before auto-stop
-_TEMP_DIR = os.path.join(tempfile.gettempdir(), "hermes_voice")
+
+
+def _recordings_dir() -> str:
+    """``<HERMES_HOME>/cache/hermes_voice``, created owner-only and resolved per call.
+
+    Not the temp dir: a user-exported ``TMPDIR`` is often the shared ``/tmp``, where a
+    fixed-name directory may already exist and belong to another account. Resolved per
+    call so a long-lived TUI/Desktop backend follows the active profile (#98749)."""
+    path = get_hermes_home() / "cache" / "hermes_voice"
+    path.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        apply_secure_dir_policy(path)
+    return str(path)
 
 
 # ── Lazy audio imports ──
@@ -571,9 +584,8 @@ def stop_thinking_sound() -> None:
 
 # ── Recorders ──
 def _new_recording_path(ext: str) -> str:
-    """Timestamped ``recording_*.<ext>`` path under _TEMP_DIR (created on demand)."""
-    os.makedirs(_TEMP_DIR, exist_ok=True)
-    return os.path.join(_TEMP_DIR, f"recording_{time.strftime('%Y%m%d_%H%M%S')}.{ext}")
+    """Timestamped ``recording_*.<ext>`` path under :func:`_recordings_dir`."""
+    return os.path.join(_recordings_dir(), f"recording_{time.strftime('%Y%m%d_%H%M%S')}.{ext}")
 
 
 # WAV path -> live STT session that heard the same take (``stt.streaming``). transcribe_recording
@@ -996,7 +1008,7 @@ def create_audio_recorder() -> AudioRecorder | TermuxAudioRecorder:
 
 
 # ── STT dispatch ──
-def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
+def _live_result(wav_path: str, hands_free: bool) -> Optional[dict[str, Any]]:
     """The live session's transcript for this take, or None to transcribe the WAV instead.
 
     A failed or empty live result falls back to the file: an empty live transcript over a take the
@@ -1004,6 +1016,9 @@ def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
     session = _take_live_session(wav_path)
     if session is None:
         return None
+    if hands_free and speech_check.speech_in(wav_path) is False:
+        session.cancel()
+        return {"success": False, "transcript": "", "error": "No speech in the recording", "no_speech": True}
     result = session.finalize()
     if result.get("success") and (result.get("transcript") or "").strip():
         return result
@@ -1012,20 +1027,21 @@ def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def transcribe_recording(wav_path: str, model: Optional[str] = None) -> dict[str, Any]:
+def transcribe_recording(
+    wav_path: str, model: Optional[str] = None, *, hands_free: bool = False) -> dict[str, Any]:
     """Transcribe a WAV via ``transcribe_audio()``, filtering Whisper hallucinations;
-    returns ``{success, transcript[, error]}``."""
+    returns ``{success, transcript[, error]}``. ``hands_free``: see ``transcribe_audio()``."""
     from speech.transcription.transcriber import transcribe_audio
 
-    result = _live_result(wav_path)
+    result = _live_result(wav_path, hands_free)
     if result is None:
         # transcribe_audio fits oversized recordings under the provider's upload cap itself.
-        result = transcribe_audio(wav_path, model=model, source="voice_mode")
+        result = transcribe_audio(wav_path, model=model, source="voice_mode", hands_free=hands_free)
     # A configured stop phrase always survives: "bye"/"okay" overlap the
     # hallucination blocklist, and swallowing them would make "bye" fail to end the chat.
     if result.get("success"):
         raw_transcript = result.get("transcript", "")
-        if is_whisper_hallucination(raw_transcript) and not is_voice_stop_phrase(raw_transcript):
+        if is_whisper_hallucination(raw_transcript, result.get("model")) and not is_voice_stop_phrase(raw_transcript):
             logger.info("Filtered Whisper hallucination: %r", result["transcript"])
             return {"success": True, "transcript": "", "filtered": True}
     # no_speech = heard no words, not a failure: re-listen quietly instead of
@@ -1162,7 +1178,7 @@ def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
             return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                            timeout=3).decode(errors="replace").strip()
 
-        win_tmp_wsl = _out(["wslpath", "-u", _out(["cmd.exe", "/c", "echo %TEMP%"])])
+        win_tmp_wsl = _out(["wslpath", "-u", _out(["cmd.exe", "/c", "echo %TEMP%"])])  # windows-footgun: ok — WSL interop
         if not win_tmp_wsl:
             return None
         wsl_wav = os.path.join(win_tmp_wsl, f"hermes-tts-{uuid.uuid4().hex[:8]}.wav")
@@ -1173,7 +1189,7 @@ def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
         ps_script = f"(New-Object Media.SoundPlayer '{win_wav_safe}').PlaySync()"
         ps_cmd = " && ".join([
             shlex.join(["ffmpeg", "-i", file_path, "-f", "wav", wsl_wav, "-loglevel", "quiet", "-y"]),
-            shlex.join(["powershell.exe", "-NoProfile", "-Command", ps_script])])
+            shlex.join(["powershell.exe", "-NoProfile", "-Command", ps_script])])  # windows-footgun: ok — WSL interop
         # /bin/sh full path so the which(cmd[0]) check in the player loop passes.
         return ["/bin/sh", "-c", f"( {ps_cmd} ); rc=$?; {shlex.join(['rm', '-f', wsl_wav])}; exit $rc"]
     except Exception:
@@ -1604,7 +1620,7 @@ def _check_plugin_stt_provider(provider: str) -> bool:
 
 # STT providers handled natively by speech.transcription.transcriber -> status label.
 _NATIVE_STT_LABELS = {
-    "local": "local faster-whisper",
+    "local": "on this machine",
     "local_command": "local command",
     "groq": "Groq",
     "openai": "OpenAI",
@@ -1621,10 +1637,10 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     missing_packages, details, environment}``. ``list_devices`` (``/voice status`` only, never the
     record path) appends the configured input/output device and the PortAudio device list."""
     from speech.transcription.transcriber import (
-        _get_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
+        _action_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
     stt_config = _load_stt_config()
     stt_enabled = is_stt_enabled(stt_config)
-    stt_provider = _get_provider(stt_config)
+    stt_provider = _action_provider(stt_config)  # a local engine may still install on first use
     stt_label = None  # "OK (...)" once a native / command / plugin provider resolves
     if stt_provider in _NATIVE_STT_LABELS:
         stt_label = f"OK ({_NATIVE_STT_LABELS[stt_provider]})"
@@ -1644,7 +1660,7 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
         "STT provider: DISABLED in config (stt.enabled: false)" if not stt_enabled
         else f"STT provider: {stt_label}" if stt_label
         else ("STT provider: MISSING (run `hermes tools` and configure "
-              "Speech-to-Text: Local Whisper or a cloud provider)"),
+              "Speech-to-Text: Local transcription or a cloud provider)"),
     ]
     details += [f"Environment: {w}" for w in env_check["warnings"]]
     details += [f"Environment: {n}" for n in env_check.get("notices", [])]
@@ -1665,7 +1681,7 @@ def cleanup_temp_recordings(max_age_seconds: int = 3600) -> int:
     """Remove ``recording_*.wav`` temp files older than *max_age_seconds*; returns the count."""
     from utils import unlink_files_older_than
 
-    deleted = unlink_files_older_than(_TEMP_DIR, "recording_*.wav", max_age_seconds)
+    deleted = unlink_files_older_than(_recordings_dir(), "recording_*.wav", max_age_seconds)
     if deleted:
         logger.debug("Cleaned up %d old voice recordings", deleted)
     return deleted

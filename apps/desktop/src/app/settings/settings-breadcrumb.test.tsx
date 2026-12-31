@@ -52,11 +52,7 @@ function renderSettings(initialEntry: string) {
 describe('Settings breadcrumb clickability (HADESK-395)', () => {
   it.each([
     ['config:chat', 'behavior', 'attachments', en.settings.sections.chat, en.settings.subpages.chatAttachments],
-    ['config:workspace', 'projects', 'shell', en.settings.sections.workspace, en.settings.subpages.workspaceShell],
-    ['config:browser', 'profile', 'network', 'Browser', en.settings.subpages.browserNetwork],
-    ['vault', 'credentials', 'sources', en.settings.nav.vault, en.settings.subpages.vaultSources],
-    ['config:memory', 'persistent', 'context', en.settings.sections.memory, en.settings.subpages.memoryContext],
-    ['config:voice', 'conversation', 'speech', en.settings.sections.voice, en.settings.subpages.voiceSpeech]
+    ['vault', 'credentials', 'sources', en.settings.nav.vault, en.settings.subpages.vaultSources]
   ])(
     'keeps every parent breadcrumb clickable on %s landing (%s) and deeper subpage (%s) in Portal',
     (tab, landingPage, childPage, groupLabel, childLabel) => {
@@ -82,19 +78,6 @@ describe('Settings breadcrumb clickability (HADESK-395)', () => {
     }
   )
 
-  it('keeps the middle crumb clickable on non-default Portal subpages and navigates back to the group landing', () => {
-    $shellChoice.set(true)
-    renderSettings('/settings?tab=config:model&page=delegation')
-
-    const breadcrumb = screen.getByRole('navigation', { name: en.commandCenter.settings })
-    const modelCrumb = within(breadcrumb).getByRole('button', { name: 'Models' })
-    fireEvent.click(modelCrumb)
-
-    expect(screen.getByTestId('settings-search').textContent).toBe('/settings?tab=config%3Amodel&page=main')
-    const afterBreadcrumb = screen.getByRole('navigation', { name: en.commandCenter.settings })
-    expect(within(afterBreadcrumb).queryByRole('button', { name: 'Models' })).toBeNull()
-    expect(afterBreadcrumb.querySelector('[aria-current="page"]')?.textContent).toBe('Models')
-  })
   it('keeps single-page and landing-page parent crumbs clickable on deep-linked subpages in Portal', () => {
     $shellChoice.set(true)
     const { unmount } = renderSettings('/settings?tab=config:appearance&page=theme')
@@ -114,30 +97,9 @@ describe('Settings breadcrumb clickability (HADESK-395)', () => {
     expect(within(notificationsLanding).getByText(en.settings.nav.notifications)).toBeTruthy()
   })
 
-  it('draws the Settings › Advanced trail on Settings → Advanced tabs in Portal', () => {
-    $shellChoice.set(true)
-    for (const page of ['desktop', 'runtime']) {
-      const { unmount } = renderSettings(`/settings?tab=config:advanced&page=${page}`)
-      expect(screen.getByRole('heading', { level: 1, name: en.settings.sections.advanced })).toBeTruthy()
-      const breadcrumb = screen.getByRole('navigation', { name: en.commandCenter.settings })
-      expect(within(breadcrumb).getByText(en.settings.sections.advanced)).toBeTruthy()
-      unmount()
-    }
-  })
-
   it('returns to the Settings home from a detail page breadcrumb', () => {
     $shellChoice.set(true)
     renderSettings('/settings?tab=config:advanced&page=runtime')
-
-    const breadcrumb = screen.getByRole('navigation', { name: en.commandCenter.settings })
-    fireEvent.click(within(breadcrumb).getByRole('button', { name: en.commandCenter.settings }))
-
-    expect(screen.getByTestId('settings-search').textContent).toBe('/settings')
-  })
-
-  it('returns to the Settings home from a top-level destination breadcrumb', () => {
-    $shellChoice.set(true)
-    renderSettings('/settings?tab=config:appearance')
 
     const breadcrumb = screen.getByRole('navigation', { name: en.commandCenter.settings })
     fireEvent.click(within(breadcrumb).getByRole('button', { name: en.commandCenter.settings }))

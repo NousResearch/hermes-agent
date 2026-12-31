@@ -6,10 +6,13 @@ Calls go through the adapter's ``_record_delivery_obligation`` / ``_finalize_del
 methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
+import functools
 import logging
+import weakref
 from typing import Any, Awaitable, Callable, Optional
 
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
+from persistence.authority.coordination import is_peer_wait
 
 logger = logging.getLogger("gateway.platforms.base")
 
@@ -129,15 +132,17 @@ async def finalize_final_obligation(adapter: Any, obligation_id: str, result: An
     replacement adapter live, trigger another redelivery sweep (the watcher's may have run
     before this failure landed; atomic claiming keeps it idempotent). On any other rejection arm
     the runner's timed redelivery, so the reply goes out once the flood penalty or the retry
-    backoff has passed instead of waiting for the next restart (#91653)."""
+    backoff has passed instead of waiting for the next restart (#91653). A send the platform refused
+    for good is settled: nothing is armed and no sweep picks it up."""
     try:
         from gateway.dead_targets import classify_dead_error
-        from gateway.delivery_ledger import is_reconnect_only, mark_delivered, mark_failed
+        from gateway.delivery_ledger import is_reconnect_only, mark_delivered, mark_refused
         if getattr(result, "success", False):
             await asyncio.to_thread(mark_delivered, obligation_id)
             return
         error = str(getattr(result, "error", "") or "")
-        await asyncio.to_thread(mark_failed, obligation_id, error)
+        if await asyncio.to_thread(mark_refused, obligation_id, result, error):
+            return
         if is_reconnect_only(error):
             redeliver = getattr(
                 adapter.gateway_runner, "_redeliver_failed_obligations_for_platform", None)
@@ -152,3 +157,36 @@ async def finalize_final_obligation(adapter: Any, obligation_id: str, result: An
                          profile=getattr(delivery_adapter, "_owner_profile", None))
     except Exception:
         logger.debug("delivery ledger update failed", exc_info=True)
+
+
+# One release at a time per chat, so a cancelled one only ever gives back its own claim.
+_PEER_LOCKS: weakref.WeakValueDictionary[tuple, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+async def redeliver_after_peer_wrote(adapter: Any, chat_id: str, text: str) -> None:
+    """Send what the platform refused until *chat_id*'s peer wrote again (``PEER_WAIT_ERROR`` rows), unless its
+    conversation is over: oldest first, until one is not taken. An adapter method: such a platform calls it once
+    per accepted inbound message with its *text*, after storing what the message renewed. A slash command releases
+    nothing: ``/new`` has not ended the conversation yet at that point, so the rows wait for the next message."""
+    from gateway.delivery_ledger import claim_after_peer_wrote
+    runner = adapter.gateway_runner
+    if runner is None or text.lstrip().startswith("/"):
+        return
+    if runner._early_peer_writes is not None:
+        runner._early_peer_writes.append((adapter, chat_id, text))  # the previous process's rows are not this one's yet
+        return
+    store, profile = runner.session_store, getattr(adapter, "_owner_profile", None)
+
+    def still_wanted(session_key: str, held_at: float) -> bool:
+        if store is None or session_key.startswith("cron:"):  # a cron run has no conversation to end
+            return True
+        entry = store.lookup_by_session_key(session_key)
+        if entry is None or entry.created_at.timestamp() > held_at:  # /new since then
+            return False
+        answered, row = store._owned_row(entry.session_id, session_key)
+        return not answered or row is not None  # deleted from another surface
+
+    claim = functools.partial(claim_after_peer_wrote, adapter.platform.value, chat_id, profile=profile, still_wanted=still_wanted)
+    async with _PEER_LOCKS.setdefault((id(runner), adapter.platform.value, profile, str(chat_id)), asyncio.Lock()):
+        while await runner._redeliver_failed_obligations_for_platform(adapter.platform, profile=profile, claim_rows=claim):
+            pass

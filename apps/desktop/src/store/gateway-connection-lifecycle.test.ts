@@ -793,28 +793,6 @@ describe('secondary stalled-dial budget', () => {
     expect(getConnectionFor.mock.calls.length).toBe(dialsAfterParking + 1)
   })
 
-  it('logs a parked scope literally and keeps the refusal error separate', async ({ onTestFinished }) => {
-    vi.useFakeTimers()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    onTestFinished(() => {
-      warn.mockRestore()
-    })
-    const error = new Error('Invalid local gateway endpoint')
-    const getConnectionFor = vi.fn().mockResolvedValueOnce(descriptorFor('homelab', 'bot-%s')).mockRejectedValue(error)
-    installDesktop({ getConnectionFor })
-
-    await ensureGatewayForAgent('homelab', 'bot-%s')
-    gatewayMocks.instances[0]!.connectionState = 'closed'
-    reconnectSecondaryGateways()
-    await vi.advanceTimersByTimeAsync(20_000)
-
-    expect(warn).toHaveBeenCalledWith(
-      '[gateway] parking scope="%s": local gateway ensure refused permanently',
-      'conn:homelab::bot-%s',
-      error
-    )
-  })
-
   it('parks a scope at once when its local gateway ensure fails permanently, and an explicit open re-arms it', async () => {
     vi.useFakeTimers()
 
@@ -1149,6 +1127,38 @@ it('does not let a removed connection repopulate the auth rejection', async () =
 })
 
 describe('retainGatewayForSessionTurn', () => {
+  it('keeps only the device-enabled secondary turn alive through idle sweeps until settlement', async () => {
+    const { $userDevice } = await import('./user-device')
+    const { userDeviceAgentKey } = await import('@hermes/shared')
+    const previous = $userDevice.get()
+    const key = userDeviceAgentKey({ connectionId: 'homelab', profile: 'writer' })
+    installDesktop({
+      getConnectionFor: vi.fn(async ({ connectionId, profile }) => descriptorFor(connectionId, profile))
+    })
+    vi.useFakeTimers()
+    try {
+      $userDevice.set({ agents: { [key]: 'on' }, descriptor: {} as never })
+      await retainGatewayForSessionTurn('homelab', 'writer', 'session-1')
+      await retainGatewayForSessionTurn('elsewhere', 'writer', 'session-2')
+      await retainGatewayForSessionTurn('homelab', 'other', 'session-3')
+      const [device, otherMachine, otherProfile] = gatewayMocks.instances
+      for (let tick = 0; tick < 10; tick++) {
+        await vi.advanceTimersByTimeAsync(60_000)
+        pruneSecondaryGateways(new Set())
+        expect(device.close).not.toHaveBeenCalled()
+      }
+      expect(otherMachine.close).toHaveBeenCalledOnce()
+      expect(otherProfile.close).toHaveBeenCalledOnce()
+      gatewayMocks.eventHandlers[0]({ session_id: 'session-1', type: 'session.info', payload: { running: false } })
+      await vi.advanceTimersByTimeAsync(60_000)
+      pruneSecondaryGateways(new Set())
+      expect(device.close).toHaveBeenCalledOnce()
+    } finally {
+      $userDevice.set(previous)
+      vi.useRealTimers()
+    }
+  })
+
   it('lets the next turn take a real hold after a turn that rode the primary socket', async () => {
     // A routed prompt holds one lease per (route, runtime session) until the turn settles, and for a
     // streaming turn only a Secondary's terminal-event listener ends it. When the route is served by

@@ -11,8 +11,10 @@
 
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, test } from '@playwright/test'
+import { type Browser, expect, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -56,7 +58,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-composer-alignment-test`
-  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {
@@ -142,6 +144,126 @@ test('single-row composer: every control shares one centre at every chat-text sc
       timeout: 10_000
     })
     expect(await attachTop()).toBeCloseTo(before, 0)
+  } finally {
+    await page.close()
+  }
+})
+
+// jsdom has no layout, so "the buttons stay on screen" can only be checked here (#176477).
+test('failed image prompt: a long text never pushes its buttons out of the chat column', async () => {
+  test.setTimeout(180_000)
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await expect(page.locator('[data-portal-composer] [data-slot="composer-surface"]')).toBeVisible({ timeout: 120_000 })
+    await page.evaluate(async () => {
+      const hooks = '/src/app/session/hooks/use-prompt-actions'
+      const { captureSubmissionDestination } = await import(/* @vite-ignore */ `${hooks}/submission-destination.ts`)
+      const { preparedSubmissionKey, writePreparedSubmission } = await import(/* @vite-ignore */ `${hooks}/prepared-submissions.ts`)
+      const session = 'portal-composer-alignment'
+      const destination = captureSubmissionDestination(session, async () => undefined)
+      const attachments = [{ id: 'photo', kind: 'image', label: 'photo.png' }]
+      const text = 'Use these real photos to create the characters. '.repeat(20)
+
+      await writePreparedSubmission(preparedSubmissionKey(session, destination, text, attachments), {
+        id: 'failed', owner: destination.owner, text, attachments, params: {}
+      })
+    })
+    await page.reload()
+
+    const column = page.locator('[data-slot="composer-above"]')
+
+    for (const width of [1280, 480]) {
+      await page.setViewportSize({ width, height: 840 })
+
+      for (const name of ['Restore image draft', 'Discard']) {
+        await expect(column.getByRole('button', { name })).toBeInViewport({ ratio: 1, timeout: 60_000 })
+      }
+
+      expect(await column.evaluate(el => el.scrollWidth - el.clientWidth), `width ${width}`).toBeLessThanOrEqual(0)
+    }
+  } finally {
+    await page.close()
+  }
+})
+
+test('project tab: the label is cut only once the folder path has given up its room', async () => {
+  test.setTimeout(180_000)
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, reducedMotion: 'reduce' })
+
+  const read = () =>
+    page.locator('.portal-project-tab-trigger').evaluate(tab => {
+      const name = tab.querySelector<HTMLElement>('.portal-project-tab-name')!
+      const path = tab.querySelector<HTMLElement>('.portal-project-tab-path')
+      const text = document.createRange()
+      const edges = tab.getBoundingClientRect()
+      const card = document.querySelector('[data-portal-composer] [data-slot="composer-surface"]')!.getBoundingClientRect()
+
+      text.selectNodeContents(name)
+
+      return {
+        // scrollWidth rounds away a sub-pixel cut; an ellipsis splits the text into two boxes.
+        cut: text.getClientRects().length > 1,
+        iconWidth: tab.querySelector<HTMLElement>('.codicon')!.getBoundingClientRect().width,
+        overhang: Math.max(edges.right - card.right, card.left - edges.left),
+        pathWidth: path?.getBoundingClientRect().width ?? 0
+      }
+    })
+
+  const openIn = (cwd: string) =>
+    page.evaluate(async folder => {
+      const { setNewChatWorkspaceTarget } = await import(/* @vite-ignore */ `${'/src/store'}/session.ts`)
+
+      setNewChatWorkspaceTarget(folder || null)
+    }, cwd)
+
+  try {
+    await page.goto(url)
+
+    const name = page.locator('.portal-project-tab-name')
+
+    await expect(name).toHaveText('Choose a project', { timeout: 120_000 })
+    await page.evaluate(async () => {
+      // A new chat's composer is narrower than a running conversation's.
+      document.querySelector<HTMLElement>('[data-chat-surface]')!.dataset.chatLanding = 'true'
+      await document.fonts.ready
+    })
+
+    for (const width of [1280, 640, 390]) {
+      await page.setViewportSize({ width, height: 840 })
+
+      for (const scale of [0.9, 1, 1.1, 1.25, 1.5, 1.75]) {
+        await page.evaluate(value => {
+          document.documentElement.style.setProperty('zoom', String(value))
+          document.documentElement.style.setProperty('--browser-ui-scale', String(value))
+        }, scale)
+
+        const label = `width ${width}, UI scale ${scale}`
+
+        await openIn('')
+        await expect(name).toHaveText('Choose a project')
+        const empty = await read()
+
+        expect(empty.cut, `${label}: Choose a project`).toBe(false)
+        expect(empty.overhang, `${label}: the empty tab stays on the composer`).toBeLessThanOrEqual(0)
+
+        await openIn('/work/a-really-long-folder-name-for-the-storefront-rewrite-project')
+        await expect(name).toHaveText(/^a-really-long/)
+        const long = await read()
+
+        if (width === 1280 && scale === 1) {
+          expect(long.cut, `${label}: a long name fits`).toBe(false)
+          expect(long.pathWidth, `${label}: its path shows too`).toBeGreaterThan(1)
+        }
+
+        expect(long.cut && long.pathWidth > 1, `${label}: the path gives way before the name`).toBe(false)
+        expect(long.iconWidth, `${label}: the folder icon keeps its size`).toBeCloseTo(empty.iconWidth, 0)
+        expect(long.overhang, `${label}: the tab stays on the composer`).toBeLessThanOrEqual(0)
+      }
+    }
   } finally {
     await page.close()
   }

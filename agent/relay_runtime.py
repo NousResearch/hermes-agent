@@ -8,9 +8,12 @@ import contextlib
 import contextvars
 import functools
 import importlib
+import importlib.util
 import inspect
 import logging
 import os
+import subprocess
+import sys
 import threading
 import tomllib
 import uuid
@@ -20,7 +23,9 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, TypedDict, cast
 
+from home_retirement import per_home
 from hermes_constants import get_hermes_home
+from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.relay_plugin_cutover import (RELAY_PLUGINS_CONFIG_ENV, configured_legacy_relay_env_vars)
 
 if TYPE_CHECKING:
@@ -901,13 +906,15 @@ class RelayHostRegistry:
     def shutdown_all(self) -> tuple[threading.Event, ...]:
         """Start closing every host and expose completion for callers about to hard-exit."""
         with self._lock:
-            hosts, self._hosts = list(self._hosts.values()), {}
+            hosts = list(self._hosts.values())
+            self._hosts.clear()
         for host in hosts:
             host.shutdown()
         return tuple(host._shutdown_complete for host in hosts if isinstance(host, RelayRuntime))
 
 
 HOST_REGISTRY = RelayHostRegistry()
+per_home(HOST_REGISTRY._hosts, HOST_REGISTRY._lock, lambda host: host.shutdown())
 
 
 @dataclass
@@ -1349,8 +1356,34 @@ def current_profile_key() -> str:
     return _PROFILE_KEY_CACHE.get(str(home)) or _PROFILE_KEY_CACHE.setdefault(str(home), str(home.resolve()))
 
 
+@functools.cache
+def _nemo_relay_crash_code() -> int | None:
+    """Exit code of a child that importing the native binding killed, else ``None``.
+
+    A native crash cannot be caught in-process, so a child imports first (#176141). Only a crash counts:
+    after an ordinary error, or no answer in time, the real import runs and reports for itself.
+    """
+    code = "import sys; sys.path[:] = sys.argv[1:]; import nemo_relay"
+    try:
+        returncode = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code, *(os.path.abspath(entry) for entry in sys.path)],
+            stdin=subprocess.DEVNULL, capture_output=True,  # waiting on a pipe avoids wait()'s 50 ms polling
+            timeout=15, check=False, creationflags=windows_hide_flags(),
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # Killed by a signal, or a Windows NTSTATUS error such as 0xC000001D (illegal instruction).
+    return returncode if returncode < 0 or returncode >= 0xC0000000 else None
+
+
 def _load_nemo_relay() -> Any:
     """Load the binding only when a producer or consumer needs Relay."""
+    if "nemo_relay" not in sys.modules and importlib.util.find_spec("nemo_relay"):
+        if (code := _nemo_relay_crash_code()) is not None:
+            raise ModuleNotFoundError(
+                f"nemo_relay cannot run on this machine: importing it crashed a test process (exit {code})",
+                name="nemo_relay",
+            )
     return importlib.import_module("nemo_relay")
 
 

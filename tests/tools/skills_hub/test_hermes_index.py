@@ -3,11 +3,14 @@
 import json
 import os
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
+from tools import skills_hub as hub
+from tools import skills_hub_search as search
 from tools.skills_hub_search import HERMES_INDEX_TTL, _load_hermes_index
 
 
@@ -124,3 +127,73 @@ class TestLoadHermesIndex:
 
         assert _load_hermes_index() == {"skills": [{"name": "stale"}]}
         assert len(waits) == 2 and sum(waits) <= 15.0
+
+
+MIRROR, DOCS = search.HERMES_INDEX_URLS
+
+
+@pytest.fixture
+def hosts(monkeypatch, public_dns):
+    """Both index hosts, each with its own body and ETag; a host answers 304 only to its own ETag."""
+    sites = {url: SimpleNamespace(name=name, etag=etag, up=True) for url, name, etag in
+             ((MIRROR, "first", 'W/"1"'), (DOCS, "docs", '"d1"'))}
+    requests = []
+
+    def get(url, *, headers, **kwargs):
+        site, sent = sites[url], headers.get("If-None-Match")
+        requests.append((url, sent))
+        if not site.up:
+            return httpx.Response(503)
+        if sent == site.etag:
+            return httpx.Response(304)
+        return httpx.Response(200, json={"skills": [{"name": site.name}]}, headers={"ETag": site.etag})
+
+    monkeypatch.setattr(hub, "_ssrf_safe_http_get", get)
+    return SimpleNamespace(mirror=sites[MIRROR], docs=sites[DOCS], requests=requests)
+
+
+def _browse():
+    return [skill.name for skill in search.HermesIndexSource(auth=search.GitHubAuth()).search("")]
+
+
+def _advance(monkeypatch, seconds=HERMES_INDEX_TTL + 1):
+    now = time.time() + seconds
+    monkeypatch.setattr(time, "time", lambda: now)
+
+
+def test_304_keeps_the_index_fresh_for_another_ttl(hosts, monkeypatch):
+    assert _browse() == ["first"]
+    _advance(monkeypatch)
+    assert _browse() == ["first"]
+    _advance(monkeypatch, HERMES_INDEX_TTL - 1)
+    assert _browse() == ["first"]
+    assert hosts.requests == [(MIRROR, None), (MIRROR, 'W/"1"')]
+
+
+def test_new_etag_only_validates_the_matching_body(hosts, monkeypatch):
+    assert _browse() == ["first"]
+    hosts.mirror.name, hosts.mirror.etag = "second", '"2"'
+    _advance(monkeypatch)
+    assert _browse() == ["second"]
+    _advance(monkeypatch)
+    assert _browse() == ["second"]
+    search._hermes_index_cache_file().write_bytes(b'{"skills":[{"name":"other!"}]}')
+    _advance(monkeypatch)
+    assert _browse() == ["second"]
+    assert [sent for _, sent in hosts.requests] == [None, 'W/"1"', '"2"', None]
+
+
+def test_an_etag_goes_back_only_to_the_host_that_issued_it(hosts, monkeypatch):
+    hosts.mirror.up = False
+    assert _browse() == ["docs"]
+    _advance(monkeypatch)
+    assert _browse() == ["docs"]
+    # The mirror comes back carrying the same ETag value: the docs validator must not confirm its body.
+    hosts.mirror.up, hosts.mirror.etag = True, hosts.docs.etag
+    _advance(monkeypatch)
+    assert _browse() == ["first"]
+    assert hosts.requests == [
+        (MIRROR, None), (DOCS, None),
+        (MIRROR, None), (DOCS, '"d1"'),
+        (MIRROR, None),
+    ]

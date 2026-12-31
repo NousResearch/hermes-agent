@@ -45,7 +45,7 @@ import { composerServiceTier } from '@/lib/model-status-label'
 import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
-import { setMainModelAssignment } from '@/store/model-assignment'
+import { followNewMainModel, setMainModelAssignment } from '@/store/model-assignment'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { startManualLocalEndpoint, startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { usePortalShell } from '@/store/shell-variant'
@@ -55,6 +55,7 @@ import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-co
 import { agentSettingsSearch } from '../agent-settings/settings-routes'
 import { hermesConfigCacheWriter, invalidateHermesConfig, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
+import { useSaveOnLeave } from '../hooks/use-save-on-leave'
 import { PanelEmpty } from '../overlays/panel'
 import { SETTINGS_ROUTE } from '../routes'
 
@@ -439,6 +440,7 @@ interface ModelSettingsProps {
 }
 
 interface MainModelDefaultsProps {
+  agentLayout?: boolean
   config: HermesConfigRecord
   extraRows?: ReactNode
   mainModel: { model: string; provider: string }
@@ -455,7 +457,15 @@ function mainEffortSelection(raw: string, persistentOffered: boolean) {
   return raw === 'false' || raw === 'disabled' ? 'none' : raw || DEFAULT_REASONING_EFFORT
 }
 
-function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, unifiedLayout }: MainModelDefaultsProps) {
+function MainModelDefaults({
+  agentLayout,
+  config,
+  extraRows,
+  mainModel,
+  onChange,
+  providers,
+  unifiedLayout
+}: MainModelDefaultsProps) {
   const { t } = useI18n()
   const m = t.settings.model
 
@@ -556,6 +566,15 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     return (
       <SettingsGroup title={m.defaultsLabel}>
         <SettingsCard data-slot="unified-model-defaults-card">{rows}</SettingsCard>
+      </SettingsGroup>
+    )
+  }
+
+  // The agent page keeps the everyday main-model tuning visible above Advanced.
+  if (agentLayout) {
+    return (
+      <SettingsGroup title={m.defaultsLabel}>
+        <SettingsCard>{rows}</SettingsCard>
       </SettingsGroup>
     )
   }
@@ -1038,14 +1057,15 @@ export function ModelSettings({
 
   const moaSaveTimer = useRef<number | null>(null)
 
-  useEffect(
-    () => () => {
-      if (moaSaveTimer.current) {
-        window.clearTimeout(moaSaveTimer.current)
-      }
-    },
-    []
-  )
+  const mounted = useRef(true)
+  useSaveOnLeave(() => moaPendingSave.current?.())
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- mount flag, not an atom mirror
+  useEffect(() => {
+    mounted.current = true
+
+    return () => void (mounted.current = false)
+  }, [])
 
   // Guard against stale save responses overwriting newer state.
   const moaSaveGeneration = useRef(0)
@@ -1087,8 +1107,15 @@ export function ModelSettings({
             }
           })
           .catch(err => {
-            if (moaSaveGeneration.current === generation) {
+            if (moaSaveGeneration.current !== generation) {
+              return
+            }
+
+            // The inline error is gone with the page: tell the user where they are now.
+            if (mounted.current) {
               setCaughtError(err, m.loadFailed)
+            } else {
+              notifyError(err, t.settings.config.autosaveFailed, { durationMs: 0 })
             }
           })
       }
@@ -1096,7 +1123,7 @@ export function ModelSettings({
       moaPendingSave.current = save
       moaSaveTimer.current = window.setTimeout(save, 600)
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [m.loadFailed, scopeProfile, setCaughtError, t.settings.config.autosaveFailed]
   )
 
   const updateMoaPreset = useCallback(
@@ -1332,6 +1359,8 @@ export function ModelSettings({
       // profile or machine must not repaint them.
       if (editsActiveAgent) {
         onMainModelChanged?.(provider, model)
+      } else {
+        followNewMainModel(scopeProfile, provider, model)
       }
 
       await refresh()
@@ -1506,6 +1535,7 @@ export function ModelSettings({
   )
 
   const mainDefaults = renderMainModelDefaults({
+    agentLayout,
     config,
     defaultsExtra,
     defaultsLabel: m.defaultsLabel,
@@ -1548,10 +1578,9 @@ export function ModelSettings({
         />
       )}
       {mainFooter}
-      {unifiedLayout && mainDefaults}
+      {(unifiedLayout || agentLayout) && mainDefaults}
       {shouldShowMoreModelSettings(unifiedLayout, agentLayout, advancedOpen) && moreModelSettings}
       <ModelAdvanced enabled={agentLayout} open={advancedOpen} title={t.settings.sections.advanced}>
-        {agentLayout && mainDefaults}
         {advancedChildren}
 
         {showAuxiliary && (
@@ -1880,6 +1909,7 @@ function shouldShowMoreModelSettings(
 }
 
 function renderMainModelDefaults({
+  agentLayout,
   config,
   defaultsExtra,
   defaultsLabel,
@@ -1888,6 +1918,7 @@ function renderMainModelDefaults({
   providers,
   unifiedLayout
 }: {
+  agentLayout?: boolean
   config: HermesConfigRecord | undefined
   defaultsExtra: ReactNode
   defaultsLabel: string
@@ -1899,8 +1930,9 @@ function renderMainModelDefaults({
   if (config && mainModel) {
     return (
       <MainModelDefaults
+        agentLayout={agentLayout}
         config={config}
-        extraRows={unifiedLayout ? defaultsExtra : undefined}
+        extraRows={unifiedLayout || agentLayout ? defaultsExtra : undefined}
         mainModel={mainModel}
         onChange={onChange}
         providers={providers}
@@ -1909,10 +1941,12 @@ function renderMainModelDefaults({
     )
   }
 
-  if (unifiedLayout && defaultsExtra) {
+  if ((unifiedLayout || agentLayout) && defaultsExtra) {
     return (
       <SettingsGroup title={defaultsLabel}>
-        <SettingsCard data-slot="unified-model-defaults-card">{defaultsExtra}</SettingsCard>
+        <SettingsCard data-slot={unifiedLayout ? 'unified-model-defaults-card' : undefined}>
+          {defaultsExtra}
+        </SettingsCard>
       </SettingsGroup>
     )
   }

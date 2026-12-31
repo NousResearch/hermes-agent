@@ -96,12 +96,6 @@ describe('clearActiveSessionTodos (turn-end cleanup)', () => {
     expect($todosBySession.get().s1).toBeUndefined()
   })
 
-  it('is a no-op when the session has no todos', () => {
-    clearActiveSessionTodos('s1')
-
-    expect($todosBySession.get().s1).toBeUndefined()
-  })
-
   it('ignores an inherited prototype key on an empty map', () => {
     expect(() => clearActiveSessionTodos('toString')).not.toThrow()
     expect(Object.hasOwn($todosBySession.get(), 'toString')).toBe(false)

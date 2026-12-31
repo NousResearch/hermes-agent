@@ -1,13 +1,14 @@
 import { atom, computed } from 'nanostores'
 
 import { togglePaneReveal } from '@/components/pane-shell'
-import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { $shownOverlayPane } from '@/components/pane-shell/narrow-overlay-state'
 import {
   allPaneIds,
   group as createGroup,
   split as createSplit,
   findGroupOfPane,
   type GroupNode,
+  insertAtGroup,
   isOutsideChatRow,
   type LayoutNode,
   normalize,
@@ -15,6 +16,7 @@ import {
   rowHoldingChat,
   type SplitNode
 } from '@/components/pane-shell/tree/model'
+import { registerPresetSizeSource } from '@/components/pane-shell/tree/presets'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $activePresetId,
@@ -46,6 +48,7 @@ import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-c
 import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { registry } from '@/contrib/registry'
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -127,11 +130,21 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
     }
   })
 
+  // A saved deck keeps the dragged panel width as its first tool's override;
+  // applying it writes that override back, which `absorb` folds in again.
+  const stopPresetSizes = registerPresetSizeSource(tree => {
+    const width = $developerToolPanelWidth.get()
+    const tool = allPaneIds(tree).find(isTool)
+
+    return $portalShell.get() && width !== null && tool ? { [tool]: { width } } : {}
+  })
+
   return () => {
     stopWidth()
     stopStates()
     stopShell()
     stopReset()
+    stopPresetSizes()
   }
 }
 
@@ -169,10 +182,11 @@ function toolPanel(tree: LayoutNode): GroupNode | null {
 const panelDocked = () => $portalShell.get() && !$narrowViewport.get()
 
 /** Where a preview docks in the redesign: the side panel's own tabs (fronted one first), else a
- *  built-in tool standing in the tree, which the next gather turns into that panel. Null in
- *  classic, below wide (where previews are sheets), or before a tree exists. */
+ *  built-in tool standing in the tree, which the next gather turns into that panel. The same below
+ *  wide, where the sheet shows it: a zone split off the chat there stood in the wide layout after.
+ *  Null in classic, or before a tree exists. */
 export function portalPreviewHostPane(): null | string {
-  if (!panelDocked()) {
+  if (!$portalShell.get()) {
     return null
   }
 
@@ -387,6 +401,19 @@ export function prepareDeveloperToolPanel(paneId: string): void {
   dockPanesInRootPanel(panes, paneId)
 }
 
+/** Below wide nothing is gathered, so a tool that left the layout (its tab's Close) is put back here, as
+ *  a tab where a preview would dock. Adoption would split a zone for it. */
+export function dockMissingTool(paneId: string): void {
+  const tree = $portalShell.get() && $narrowViewport.get() ? $layoutTree.get() : null
+  const host = portalPreviewHostPane()
+  const zone = tree && host ? findGroupOfPane(tree, host) : null
+
+  if (tree && zone && !findGroupOfPane(tree, paneId)) {
+    $layoutTree.set(insertAtGroup(tree, zone.id, paneId, 'center'))
+    persistTree()
+  }
+}
+
 /** Hide the panel's tools, not a shell or a tab that would expose a sibling tool. Only the built-in
  *  tools hide: a plugin pane someone stacked into the panel has no tool tile to bring it back, so
  *  it stays, fronted, and keeps the panel on screen until it leaves. */
@@ -547,9 +574,59 @@ export function hiddenByPanelToggle(paneId: string): boolean {
   return $portalShell.get() && Boolean(hidden?.tools.includes(paneId))
 }
 
+// Chats whose side panel was shut when a Browser page opened it: closing the page shuts it again.
+// Memory-only. The user opening the panel makes it theirs, and it stays.
+const openedByPage = new Set<null | string>()
+
+/** Call before a Browser page opens. */
+export function noteSideBeforePage(): void {
+  if (panelDocked() && !$developerToolShown.get()) {
+    openedByPage.add($focusedStoredSessionId.get())
+  }
+}
+
+export const sideOpenedByPage = (): boolean => $portalShell.get() && openedByPage.has($focusedStoredSessionId.get())
+
+/** The last page left the panel: shut the side it opened, unless another tool was opened there since.
+ *  `wasInFront` false = the user was on another tab, which stays. */
+export function shutSideOpenedByPage(wasInFront: boolean): void {
+  if (!sideOpenedByPage()) {
+    return
+  }
+
+  openedByPage.delete($focusedStoredSessionId.get())
+  const tree = $layoutTree.get()
+  const panel = tree && findGroupOfPane(tree, OVERVIEW_PANE_ID)
+  const hidden = $hiddenTreePanes.get()
+
+  if (!wasInFront || !panel?.panes.every(id => id === OVERVIEW_PANE_ID || !isTool(id) || hidden.has(id))) {
+    return
+  }
+
+  const staying = panel.panes.find(id => !isTool(id) && !hidden.has(id))
+
+  if (!staying) {
+    hideDeveloperToolPanel(OVERVIEW_PANE_ID)
+
+    return
+  }
+
+  // Another pane (a plugin's) was there before the page: only Overview, which came with the page,
+  // goes. Hiding the whole panel folds the side.
+  if (isTool(panel.active ?? '')) {
+    activateTreePane(panel.id, staying)
+  }
+
+  hideTool(OVERVIEW_PANE_ID)
+}
+
 /** A chat's stored id changed (a new chat's first send, or a compression rotation): what the toggle
  *  hid there goes with it, and the old key no longer holds it. */
 export function moveHiddenPanel(from: null | string, to: string): void {
+  if (openedByPage.delete(from)) {
+    openedByPage.add(to)
+  }
+
   const panel = hiddenByToggle.get(from)
 
   if (!panel) {
@@ -563,12 +640,16 @@ export function moveHiddenPanel(from: null | string, to: string): void {
 $developerToolShown.listen(shown => {
   if (shown) {
     hiddenByToggle.delete($focusedStoredSessionId.get())
+  } else {
+    // Hidden since the page opened it: whatever shows it next is the user's.
+    openedByPage.delete($focusedStoredSessionId.get())
   }
 })
 
 // Show: what the toggle hid in this chat comes back with the same tab in front; with nothing recorded,
 // Overview (or an open Browser tab in Engineer mode).
 function showSidePanel(): void {
+  openedByPage.delete($focusedStoredSessionId.get())
   // A tool the toggle hid may have left the tree since (its Browser tab closed).
   const current = $layoutTree.get()
   const inTree = new Set(current ? allPaneIds(current) : [])
@@ -662,7 +743,7 @@ export function toggleDeveloperToolPanel(): boolean {
   const shown = shownTools()
 
   if (shown.length === 0) {
-    showSidePanel()
+    asPanelRestore(showSidePanel)
   } else {
     hideSidePanel(shown)
   }
@@ -672,9 +753,9 @@ export function toggleDeveloperToolPanel(): boolean {
 
 /** Whether the Portal Overview tab is currently visible in the right side panel (or narrow sheet). */
 export const $overviewPaneVisible = computed(
-  [$portalShell, $paneVisible(OVERVIEW_PANE_ID), $narrowViewport, $narrowOverlayPaneIds],
-  (portal, dockedVisible, narrow, overlays) =>
-    portal && (narrow ? overlays.has(OVERVIEW_PANE_ID) : dockedVisible)
+  [$portalShell, $paneVisible(OVERVIEW_PANE_ID), $narrowViewport, $shownOverlayPane],
+  (portal, dockedVisible, narrow, shownPane) =>
+    portal && (narrow ? shownPane === OVERVIEW_PANE_ID : dockedVisible)
 )
 
 /** Key of the contribution currently displayed in the open Overview pane, or null when Overview is
@@ -712,7 +793,7 @@ export function toggleOverviewPane(targetPaneId?: string): boolean {
   }
 
   if ($narrowViewport.get()) {
-    const open = $narrowOverlayPaneIds.get().has(OVERVIEW_PANE_ID)
+    const open = $shownOverlayPane.get() === OVERVIEW_PANE_ID
 
     if (!open || switchingTarget) {
       openOverviewPane()
@@ -736,6 +817,7 @@ export function toggleOverviewPane(targetPaneId?: string): boolean {
     return true
   }
 
+  openedByPage.delete($focusedStoredSessionId.get())
   openOverviewPane()
   setTreeSideCollapsed('right', false)
   prepareDeveloperToolPanel(OVERVIEW_PANE_ID)

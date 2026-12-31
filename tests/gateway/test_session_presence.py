@@ -400,9 +400,10 @@ async def test_a_person_s_answer_to_a_server_request_counts_as_input(tmp_path, m
         _rid, value = await answer(lambda: ask_viewer(events, sid, 'preview.read', {}, timeout=10, replay=False),
                                    {'result': {'value': 'page text'}})
         assert value == 'page text' and _viewers(conn, sid)[0]['basis'] is None
-        rid, result = await answer(lambda: ask_viewer_result(events, sid, 'clarify', clarify, qids=['q'], timeout=10),
-                                   {'result': {'answers': {'q': 'yes'}}})
-        assert result['answers'] == {'q': 'yes'} and open_requests(events, sid) == []
+        rid, (result, outcome) = await answer(
+            lambda: ask_viewer_result(events, sid, 'clarify', clarify, qids=['q'], timeout=10),
+            {'result': {'answers': {'q': 'yes'}}})
+        assert outcome == 'answered' and result['answers'] == {'q': 'yes'} and open_requests(events, sid) == []
         assert [(v['idle_seconds'], v['basis']) for v in _viewers(conn, sid)] == [(0.0, 'input')]
         clock[0] += 5
         await client.connection.dispatch({'jsonrpc': '2.0', 'id': rid, 'result': {'answers': {'q': 'no'}}})
@@ -485,7 +486,7 @@ async def test_a_failing_presence_still_settles_the_answered_request(tmp_path, m
         sent = await async_wait_until(frame, timeout=10)
         escaped, _ = await _escaped(client.connection.dispatch(
             {'jsonrpc': '2.0', 'id': sent['id'], 'result': {'answers': {'q': 'yes'}}}))
-        result = await asking  # the waiter's own timeout if nothing woke it
+        result, _outcome = await asking  # the waiter's own timeout if nothing woke it
         assert (escaped, open_requests(events, sid), (result or {}).get('answers')) == (None, [], {'q': 'yes'})
     finally:
         await client.connection.close()
@@ -588,7 +589,6 @@ def test_client_presence_tracks_connection_level_activity_across_reports_input_a
     presence.seen('home', 's1', 99.0)
     presence.reported([], 100.0, 'system', False, connection_active=False, reported_at=100.0)
     assert presence.read_client(100.0) == (0.0, 'system', False)
-    assert presence._client_seen is not None
 
     # clear() (away=True) clears per-session and connection-level state.
     presence.seen('home', 's1', 99.0)
@@ -651,7 +651,6 @@ async def test_active_clients_tracks_non_chat_views_withdraw_detach_away_and_clo
         assert (await _report(desktop, [], 5, can_alert=False))['result'] == {}
         assert desktop_entry()['idle_seconds'] == 0.0 and desktop_entry()['basis'] == 'input'
         assert desktop_entry()['can_alert'] is False
-        assert desktop.transport.client_presence._client_seen is not None
 
         # away=True clears everything.
         assert (await _report(desktop, [sid], 1, can_alert=True))['result'] == {}

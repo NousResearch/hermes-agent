@@ -11,17 +11,21 @@
 import {
   ackStoredSessionId,
   atom,
+  chatInView,
   DEFAULT_SESSION_HYDRATION_TIMEOUT_MS,
   haptic,
   host,
+  listenChatInView,
   markSessionUnreadFinished,
   setBotChatUnreadOwners,
+  setHiddenChatReadRows,
   waitForBotChatReply
 } from '@hermes/plugin-sdk'
+import type { HiddenChatRead } from '@hermes/plugin-sdk'
 
 import { $openBotChat, $pendingBotOpen, $selectedBot, lastToastedPreview, saveSelectedRosterBot } from './bot-state'
 import { isStaleBotChatTile, notifyBotOpenFailure, openBotCanonicalChat, prepareBotSource } from './canonical-chat'
-import type { BotChatOpenIntent } from './canonical-chat'
+import type { BotChatOpenIntent, OpenWatch } from './canonical-chat'
 import { $botMeta, $lastRoster, botActivitySession, botRosterKey, botSelectionKey } from './data'
 import { $groupChats, $groupChatWorkspace } from './group-chat'
 import { openGroupChat } from './group-chat-view'
@@ -41,7 +45,7 @@ import {
 import type { RosterWatermark } from './remote-roster'
 import { botRosterMeta, botWorkspaceOwnerKey, setBotsWorkspaceOwner } from './routing'
 import { botCanonicalSessionId, hydrateRosterBot } from './row-helpers'
-import { bumpBotOpenGeneration, getBotOpenGeneration, getPluginCtx } from './shared'
+import { bumpBotOpenGeneration, getBotOpenGeneration, getPluginCtx, ID } from './shared'
 import type { CanonicalSession, RosterRow } from './types'
 
 /** User pref: toast on every new bot activity. Default OFF — a busy roster
@@ -169,6 +173,84 @@ async function observeLiveRead(bot: RosterRow, chat: CanonicalSession) {
   }
 }
 
+// The last backend read state applied per bot, with the revision of the page that
+// carried it. Each new state is applied once, and never from a page issued before
+// the one already applied or before this window's last live turn edge, so an
+// out-of-date page can neither clear a dot lit since nor light one read since.
+const backendReads = new Map<string, { revision: number; state: string }>()
+const turnEdges = new Map<string, number>()
+
+function predatesBackendRead(bot: RosterRow, key = botUnreadKey(bot)) {
+  const floor = Math.max(backendReads.get(key)?.revision ?? 0, turnEdges.get(key) ?? 0)
+
+  return bot.rosterRevision != null && bot.rosterRevision < floor
+}
+
+/** The gateway already counts this page's Bot Chat as read: its watermark covers the newest message. */
+function readOnBackend(bot: RosterRow) {
+  const chat = bot.canonical_session
+
+  return chat?.unread === false && (chat.last_read_at ?? 0) > 0 && !predatesBackendRead(bot)
+}
+
+/** The focused chat's transcript is in front of the user (core's rule); legacy hosts have no such signal. */
+const focusedChatInView = () => !host.state.focusedStoredSessionId || chatInView(host.state.focusedStoredSessionId.get())
+
+/** Backend read state is shared by every device. A new read that covers the tip
+ *  retires this window's dot (read elsewhere); a new unread lights it unless the
+ *  chat is in view (a reply landed while this device was away, or behind a page).
+ *  Older gateways send no watermark and are left to the activity poll. Returns
+ *  false for a page too old to apply. */
+function reconcileBackendRead(bot: RosterRow, chat: CanonicalSession): boolean {
+  const key = botUnreadKey(bot)
+  if (!chat.id || predatesBackendRead(bot, key)) {
+    return false
+  }
+
+  const seen = backendReads.get(key)
+  const state = JSON.stringify([chat.resolved_id || chat.id, chat.last_read_at, chat.unread === true, chat.message_count])
+  backendReads.set(key, { revision: bot.rosterRevision ?? seen?.revision ?? 0, state })
+  if (seen?.state === state) {
+    return true
+  }
+
+  if (chat.unread === true) {
+    if (!(isActivityOnScreen(bot, chat, true) && focusedChatInView())) {
+      // Keyed like the activity poll's mark (notifyActivity), so one ack clears both.
+      const connection = botUnreadConnection(bot)
+      if (connection) {
+        markSessionUnreadFinished(chat.id, botUnreadProfile(bot), connection)
+      } else {
+        markSessionUnreadFinished(chat.resolved_id || chat.id, botUnreadProfile(bot))
+      }
+    }
+  } else if ((chat.last_read_at ?? 0) > 0) {
+    ackBotCanonicalIds(bot, [chat.id, chat.resolved_id])
+  }
+
+  return true
+}
+
+/** The Bot Chat as core's open-chat read sees it, so opening it here (or a reply landing while it
+ *  shows) moves the watermark the other devices read. Older gateways send none and are skipped. */
+function hiddenChatRead(bot: RosterRow, chat: CanonicalSession): HiddenChatRead | undefined {
+  if (!chat.id || chat.last_read_at === undefined) {
+    return undefined
+  }
+
+  const id = chat.resolved_id || chat.id
+
+  return {
+    id,
+    otherIds: [chat.id, ...(chat.earlier_ids ?? [])].filter(other => other !== id),
+    profile: botUnreadProfile(bot),
+    connectionId: botUnreadConnection(bot),
+    unread: chat.unread === true,
+    lastReadAt: chat.last_read_at,
+    messageCount: chat.message_count ?? 0
+  }
+}
+
 /** A tab can focus the resolved tip without a roster click. Retire the
  * stable root marker only when both the session and its owner match. */
 export function bindRosterReads() {
@@ -186,18 +268,22 @@ export function bindRosterReads() {
       }
 
       const profile = botUnreadProfile(bot)
-      const focused = isActivitySessionFocused(bot, chat)
+      // Seen only while its transcript is in front of the user, as core's reads require.
+      const focused = isActivitySessionFocused(bot, chat) && focusedChatInView()
       const onRead = () => void observeLiveRead(bot, chat)
       const root = chat.id
       const onStart = () => {
         if (rosterWatermarks.get(key)?.pending?.read) {
           observePending(key, undefined)
         }
-        liveTurns.set(key, { root, revision: advanceRosterRevision(), polled: false })
+        const revision = advanceRosterRevision()
+        liveTurns.set(key, { root, revision, polled: false })
+        turnEdges.set(key, revision)
       }
       const consumePolledFinish = () => {
         const turn = liveTurns.get(key)
         liveTurns.delete(key)
+        turnEdges.set(key, advanceRosterRevision())
 
         return turn?.root === root && turn.polled
       }
@@ -230,21 +316,45 @@ export function bindRosterReads() {
     connectionRevision = advanceRosterRevision()
   })
   const stopOwner = host.state.focusedSessionOwner?.listen?.(acknowledge)
+  // Covering the chat or leaving the window changes what counts as seen, between roster pages too.
+  const stopView = listenChatInView(acknowledge)
+  // The last read state published per bot. A page too old to apply, or a source
+  // that did not answer, keeps it, so the chat's read can still be recorded.
+  const published = new Map<string, HiddenChatRead>()
   const stopRoster = $lastRoster.subscribe(rows => {
+    const listed = new Set<string>()
     for (const bot of rows) {
+      const key = botUnreadKey(bot)
+      listed.add(key)
       if (unavailableSource(bot) || predatesRead(bot)) {
         continue
       }
 
-      const key = botUnreadKey(bot)
       if (bot.canonical_session === null) {
         known.delete(key)
         liveTurns.delete(key)
+        backendReads.delete(key)
+        turnEdges.delete(key)
+        published.delete(key)
       } else if (bot.canonical_session?.id) {
         const { id, resolved_id } = bot.canonical_session
         known.set(key, { id, resolved_id })
+        if (reconcileBackendRead(bot, bot.canonical_session)) {
+          const read = hiddenChatRead(bot, bot.canonical_session)
+          if (read) {
+            published.set(key, read)
+          } else {
+            published.delete(key)
+          }
+        }
       }
     }
+    for (const key of published.keys()) {
+      if (!listed.has(key)) {
+        published.delete(key)
+      }
+    }
+    setHiddenChatReadRows(ID, [...published.values()])
     acknowledge()
   })
   const stopOpen = $openBotChat.listen(open => {
@@ -260,13 +370,17 @@ export function bindRosterReads() {
     stopConnection()
     connectionRevision = 0
     stopOwner?.()
+    stopView()
     stopRoster()
     stopOpen()
     reading.clear()
     confirming.clear()
     liveTurns.clear()
     readRevision.clear()
+    backendReads.clear()
+    turnEdges.clear()
     setBotChatUnreadOwners([])
+    setHiddenChatReadRows(ID, [])
   }
 }
 
@@ -604,6 +718,14 @@ function notifyActivity(bot: RosterRow, key: string, activity: NonNullable<Retur
       void refreshOpenBotChat(bot)
     }
 
+    // Focused behind a page or in a window left alone is not seen: the dot stays for it.
+    if (!canonical || focusedChatInView()) {
+      return
+    }
+  }
+
+  // Read on another device before this page: the activity is not new to the user.
+  if (canonical && readOnBackend(bot)) {
     return
   }
 
@@ -650,7 +772,12 @@ async function frontedReplyVisible(bot: RosterRow, chat: CanonicalSession, openi
 
 // session.list proves identity but carries no last_active. A reply can
 // finish between polls, so sample before reopening the transcript.
-async function openAndObserve(bot: RosterRow, generation: number, intent: BotChatOpenIntent | 'fronted') {
+async function openAndObserve(
+  bot: RosterRow,
+  generation: number,
+  intent: BotChatOpenIntent | 'fronted',
+  watch?: OpenWatch
+) {
   const openingStillCurrent = () => generation === getBotOpenGeneration()
   const key = botUnreadKey(bot)
   const turn = liveTurns.get(key)
@@ -661,7 +788,7 @@ async function openAndObserve(bot: RosterRow, generation: number, intent: BotCha
 
   const opened = await openBotCanonicalChat(
     bot,
-    intent === 'fronted' ? { background: true, openingStillCurrent } : { intent, openingStillCurrent }
+    intent === 'fronted' ? { background: true, openingStillCurrent } : { intent, openingStillCurrent, watch }
   )
   if (
     opened &&
@@ -877,11 +1004,12 @@ export async function openRosterBot(
   // backend start so the row can acknowledge it in this same turn (#120277).
   // Highlight, routing, drafts, and running turns are unchanged.
   $pendingBotOpen.set({ generation, key })
+  let watch: OpenWatch
 
   try {
     // The click is the user's own open: a parked window machine (a Cloud primary waiting on its
     // Sign in again prompt) is redialed first, as Reconnect would.
-    await host.prepareUserOpen(bot.connectionId ?? null)
+    watch = await host.prepareUserOpen(bot.connectionId ?? null)
     // Activation selects this row's source only. Canonical identity is resolved
     // after that by the owner profile's "Bot Chat" title registry.
     await prepareBotSource(bot)
@@ -904,7 +1032,7 @@ export async function openRosterBot(
   }
 
   try {
-    const opened = await openAndObserve(bot, generation, intent)
+    const opened = await openAndObserve(bot, generation, intent, watch)
 
     if (generation !== getBotOpenGeneration()) {
       settlePendingBotOpen(generation)

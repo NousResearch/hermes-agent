@@ -36,6 +36,15 @@ def _enabled_refs(refs):
     return [{**slot, "enabled": True} for slot in refs]
 
 
+@pytest.mark.parametrize("value", [[], {}])
+def test_empty_collections_do_not_enable_moa_or_an_advisor(value):
+    slot = {"provider": "local", "model": "one", "enabled": value}
+    preset = {"enabled": value, "reference_models": [slot]}
+    config = {"presets": {"local": preset}}
+    assert exact_moa_preset_name(config, "local") is None
+    assert resolve_moa_preset(config, "local")["reference_models"][0]["enabled"] is False
+
+
 def test_normalize_moa_config_uses_default_named_preset():
     cfg = normalize_moa_config({})
 
@@ -152,6 +161,14 @@ def test_validate_moa_payload_agrees_with_clean_slot():
     # provider/model swap, no defaults substitution.
     assert cfg["presets"]["p"]["reference_models"] == _enabled_refs(payload["presets"]["p"]["reference_models"])
     assert cfg["presets"]["p"]["aggregator"] == payload["presets"]["p"]["aggregator"]
+
+
+def test_config_key_aggregator_fields_are_the_slot_fields_clean_slot_keeps():
+    """``config set`` recognizes exactly the aggregator fields the normalizer keeps (no drift)."""
+    from hermes_cli.moa_config import _AGGREGATOR_SLOT_FIELDS, _clean_slot
+
+    slot = {"provider": "p", "model": "m", "reasoning_effort": "high", "extra": "dropped"}
+    assert set(_clean_slot(slot)) == _AGGREGATOR_SLOT_FIELDS
 
 
 def test_print_config_marks_aggregator_as_billed_and_warns_on_provider_mismatch(capsys):

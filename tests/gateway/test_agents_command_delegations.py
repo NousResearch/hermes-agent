@@ -11,8 +11,9 @@ import time
 
 import pytest
 
-from tools import async_delegation as ad
-from tools.process_registry import process_registry
+from agent.subagents import background as ad
+from gateway.platforms.event import MessageEvent
+from terminal_backends.process_registry import process_registry
 
 
 @pytest.fixture(autouse=True)
@@ -34,14 +35,10 @@ def _make_runner():
 
     runner = object.__new__(GatewayRunner)
     runner._running_agents = {}
-    runner._running_agents_ts = {}
+    runner._resolve_profile_home_for_source = lambda source: None  # the active one
     runner._background_tasks = set()
     runner._session_key_for_source = lambda source: "agent:main:test:dm:1"
     return runner
-
-
-class _Event:
-    source = None
 
 
 @pytest.mark.asyncio
@@ -71,7 +68,7 @@ async def test_agents_command_marks_stalling_delegation(monkeypatch):
         assert stalling.wait(30.0), "delegation never reached stalling state"
 
         runner = _make_runner()
-        out = await runner._handle_agents_command(_Event())
+        out = await runner._handle_agents_command(MessageEvent(text="/agents"))
     finally:
         gate.set()
 

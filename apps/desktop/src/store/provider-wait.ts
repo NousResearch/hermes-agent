@@ -32,12 +32,50 @@ export function setSessionProviderWait(sessionId: string | null | undefined, tex
   $providerWaitSessions.set({ ...sessions, [key]: nextText })
 }
 
+/** Sessions whose model has opened a thinking block and put nothing on screen since. Providers often send the block's
+ * text only once the thinking is over, so without this a model at work reads as one that has not answered yet. */
+export const $thinkingSessions = atom<Record<string, true>>({})
+
+export function sessionModelThinking(sessionId: null | string) {
+  return computed($thinkingSessions, sessions => sessions[keyFor(sessionId)] ?? false)
+}
+
+export function setSessionModelThinking(sessionId: string | null | undefined, thinking: boolean): void {
+  const key = keyFor(sessionId)
+  const { [key]: current, ...rest } = $thinkingSessions.get()
+
+  if (Boolean(current) !== thinking) {
+    $thinkingSessions.set(thinking ? { ...rest, [key]: true } : rest)
+  }
+}
+
+/** Sessions whose model has answered while the gateway still runs end-of-turn work. The turn is not over: this only
+ * words the wait. An older gateway never says so, and its wait reads as before. */
+export const $finishingSessions = atom<Record<string, true>>({})
+
+export function sessionFinishing(sessionId: null | string) {
+  return computed($finishingSessions, sessions => sessions[keyFor(sessionId)] ?? false)
+}
+
+export function setSessionFinishing(sessionId: string | null | undefined, finishing: boolean): void {
+  const key = keyFor(sessionId)
+  const { [key]: current, ...rest } = $finishingSessions.get()
+
+  if (Boolean(current) !== finishing) {
+    $finishingSessions.set(finishing ? { ...rest, [key]: true } : rest)
+  }
+}
+
 export function clearSessionProviderWait(sessionId: string | null | undefined): void {
   setSessionProviderWait(sessionId, '')
+  setSessionModelThinking(sessionId, false)
+  setSessionFinishing(sessionId, false)
 }
 
 export function clearAllProviderWaits(): void {
   $providerWaitSessions.set({})
+  $thinkingSessions.set({})
+  $finishingSessions.set({})
 }
 
 /** Only the core's explained wait/reconnect frames belong in Desktop's status

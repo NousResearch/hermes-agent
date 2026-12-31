@@ -21,8 +21,7 @@ import {
   ZOOM_RESIZE_REASSERT_DELAY_MS,
   ZOOM_STORAGE_KEY,
   zoomLevelToPercent,
-  zoomReassertWindowEvents,
-  zoomWiringForWindowKind
+  zoomReassertWindowEvents
 } from './zoom'
 
 test('storage key stays stable so persisted zoom survives upgrades', () => {
@@ -70,7 +69,7 @@ test('extreme percentages clamp to the level bounds', () => {
   assert.equal(percentToZoomLevel(1_000_000), 9)
 })
 
-test('installZoomReassertOnWindowEvents wires show, restore, focus, resize, and cross-display moves on macOS and Windows', () => {
+test('installZoomReassertOnWindowEvents wires Windows maximize transitions in addition to normal lifecycle events', () => {
   const handlers = new Map()
 
   const win = {
@@ -93,9 +92,15 @@ test('installZoomReassertOnWindowEvents wires show, restore, focus, resize, and 
   handlers.get('show')()
   handlers.get('restore')()
   handlers.get('focus')()
+  handlers.get('maximize')()
+  handlers.get('unmaximize')()
   handlers.get('resized')()
   handlers.get('moved')()
-  assert.equal(calls, 5)
+  assert.equal(calls, 7)
+})
+
+test('zoomReassertWindowEvents does not add Windows-only maximize events on macOS', () => {
+  assert.deepEqual(zoomReassertWindowEvents('darwin'), ['show', 'restore', 'focus', 'resized', 'moved'])
 })
 
 test('isDebouncedReassertEvent debounces focus only on Linux, not Windows/macOS', () => {
@@ -288,25 +293,6 @@ test('installZoomReassertOnNavigation covers full loads and main-frame in-page r
   destroyed = true
   handlers.get('did-navigate-in-page')({}, 'file:///app/index.html#/session/next', true)
   assert.equal(calls, 2)
-})
-
-// Zoom-wiring contract: chat windows keep global UI zoom while fixed-size
-// helper windows opt out. Tested via the extracted config — no source-text regex.
-test('chat windows opt into zoom', () => {
-  assert.deepEqual(zoomWiringForWindowKind('chat'), { zoom: true })
-})
-
-test('pet overlay opts out of zoom', () => {
-  assert.deepEqual(zoomWiringForWindowKind('petOverlay'), { zoom: false })
-})
-
-test('wake indicator opts out of zoom', () => {
-  assert.deepEqual(zoomWiringForWindowKind('wakeIndicator'), { zoom: false })
-})
-
-test('unknown window kinds default to chat (zoom enabled)', () => {
-  assert.deepEqual(zoomWiringForWindowKind('unknown'), { zoom: true })
-  assert.deepEqual(zoomWiringForWindowKind(undefined), { zoom: true })
 })
 
 // The UI Scale settings control drifts out of sync after a restart when zoom

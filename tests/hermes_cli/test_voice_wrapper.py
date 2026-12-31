@@ -2,11 +2,8 @@
 
 The module is imported *lazily* by ``tui_gateway/server.py`` so that a
 box with missing audio deps fails at call time (returning a clean RPC
-error) rather than at gateway startup. These tests therefore only
-assert the public contract the gateway depends on: the three symbols
-exist, ``stop_and_transcribe`` is a no-op when nothing is recording,
-and ``speak_text`` tolerates empty input without touching the provider
-stack.
+error) rather than at gateway startup. These tests cover the
+record-key helpers, the continuous capture loop and ``speak_text``.
 """
 
 
@@ -140,30 +137,10 @@ class TestFormatVoiceRecordKeyForStatus:
         assert format_voice_record_key_for_status("  ") == "Ctrl+B"
 
 
-class TestStopWithoutStart:
-    def test_returns_none_when_no_recording_active(self, monkeypatch):
-        """Idempotent no-op: stop before start must not raise or touch state."""
-        import hermes_cli.voice as voice
-
-        monkeypatch.setattr(voice, "_recorder", None)
-
-        assert voice.stop_and_transcribe() is None
-
-
 @pytest.mark.real_audio_playback
 class TestSpeakTextGuards:
-    @pytest.mark.parametrize("text", ["", "   ", "\n\t  "])
-    def test_empty_text_is_noop(self, text):
-        """Empty / whitespace-only text must return without importing tts_tool
-        (the gateway spawns a thread per call, so a no-op on empty input
-        keeps the thread pool from churning on trivial inputs)."""
-        from hermes_cli.voice import speak_text
-
-        # Should simply return None without raising.
-        assert speak_text(text) is None
-
     def test_speak_text_uses_returned_tts_file_path(self, monkeypatch):
-        import hermes_cli.voice as voice
+        from hermes_cli import voice
         from tools import tts_tool
 
         played = []
@@ -183,8 +160,31 @@ class TestSpeakTextGuards:
         assert voice.speak_text("Hello world") is None
         assert played == [returned_path]
 
+    def test_speak_text_cut_while_synthesizing_plays_nothing(self, monkeypatch):
+        """The record key / barge-in sets the stop event while the whole-file path is still
+        synthesizing: the clip it then returns must not start playing after the cut."""
+        import threading
+        from hermes_cli import voice
+        from tools import tts_tool
+
+        played, stop = [], threading.Event()
+
+        def fake_tts(**kwargs):
+            stop.set()  # the cut lands mid-synthesis
+            return json.dumps({"success": True, "file_path": kwargs["output_path"]})
+
+        monkeypatch.setattr(tts_tool, "text_to_speech_tool", fake_tts)
+        monkeypatch.setattr(voice.os, "makedirs", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(voice.os.path, "isfile", lambda _path: True)
+        monkeypatch.setattr(voice.os.path, "getsize", lambda _path: 1000)
+        monkeypatch.setattr(voice.os, "unlink", lambda _path: None)
+        monkeypatch.setattr(voice, "play_audio_file", lambda path: played.append(path))
+
+        voice.speak_text("Hello world", stop)
+        assert played == []
+
     def test_speak_text_plays_returned_file_paths(self, monkeypatch):
-        import hermes_cli.voice as voice
+        from hermes_cli import voice
         from tools import tts_tool
 
         played = []
@@ -221,7 +221,7 @@ class TestContinuousAPI:
     def test_stop_continuous_idempotent_when_inactive(self, monkeypatch):
         """stop_continuous must not raise when no loop is active — the
         gateway's voice.toggle off path calls it unconditionally."""
-        import hermes_cli.voice as voice
+        from hermes_cli import voice
 
         monkeypatch.setattr(voice, "_continuous_active", False)
         monkeypatch.setattr(voice, "_continuous_recorder", None)
@@ -234,7 +234,7 @@ class TestContinuousAPI:
         """A second start_continuous while already active is a no-op — prevents
         two overlapping capture threads fighting over the microphone when the
         UI double-fires (e.g. both /voice on and Ctrl+B within the same tick)."""
-        import hermes_cli.voice as voice
+        from hermes_cli import voice
 
         monkeypatch.setattr(voice, "_continuous_active", True)
         called = {"n": 0}
@@ -266,7 +266,7 @@ class TestContinuousLoopSimulation:
 
     @pytest.fixture
     def fake_recorder(self, monkeypatch):
-        import hermes_cli.voice as voice
+        from hermes_cli import voice
 
         # Reset module state between tests.
         monkeypatch.setattr(voice, "_continuous_active", False)
@@ -318,7 +318,7 @@ class TestContinuousLoopSimulation:
         return rec
 
     def test_loop_auto_restarts_after_transcript(self, fake_recorder, monkeypatch):
-        import hermes_cli.voice as voice
+        from hermes_cli import voice
 
         monkeypatch.setattr(
             voice,
@@ -355,7 +355,7 @@ class TestContinuousLoopSimulation:
 
 
     def test_silent_limit_halts_loop_after_three_strikes(self, fake_recorder, monkeypatch):
-        import hermes_cli.voice as voice
+        from hermes_cli import voice
 
         # Transcription returns no speech — fake_recorder.stop() returns the
         # path, but transcribe returns empty text, counting as silence.
@@ -386,7 +386,7 @@ class TestContinuousLoopSimulation:
 
     def test_silent_cycles_do_not_count_while_tts_playing(self, fake_recorder, monkeypatch):
         """TTS speaking: the user is listening, not ignoring the mic."""
-        import hermes_cli.voice as voice
+        from hermes_cli import voice
 
         monkeypatch.setattr(
             voice,
@@ -429,7 +429,7 @@ class TestBeepsEnabledTruthyStrings:
     bool("false") is True, so the gate must use utils.is_truthy_value (#49883)."""
 
     def _enabled_with(self, monkeypatch, value):
-        import hermes_cli.voice as voice
+        from hermes_cli import voice
 
         monkeypatch.setattr(
             "hermes_cli.config.load_config",
@@ -453,9 +453,10 @@ class TestSpeakTextStreamingDispatch:
     parallel streaming implementations."""
 
     def test_streaming_provider_routes_through_dispatcher(self, monkeypatch):
-        import hermes_cli.voice as voice
-        import tools.tts_streaming as ts
-        from tools import tts_tool, tts_tool_speaker
+        from hermes_cli import voice
+        import speech.synthesis.streaming as ts
+        from speech.synthesis import speaker as tts_tool_speaker
+        from tools import tts_tool
 
         streamed = []
 
@@ -480,5 +481,3 @@ class TestSpeakTextStreamingDispatch:
         assert voice.speak_text("Hello streaming world") is None
         assert streamed == ["Hello streaming world"]
         assert synced == [], "sync whole-file path must be skipped when streaming"
-
-

@@ -1,0 +1,28 @@
+name: hermes-prompt-flags
+repo: https://github.com/Doniraya/hermes-prompt-flags
+sha: 6f2e9ee5a23c733c6cc8cb5f56119d73a8df9a8f
+title: "Hermes Prompt Flags"
+version: "0.1.1"
+description: "Per-message CLI-style flags (--xhigh, --notools, --model=..., and custom presets) to override reasoning effort, tools, or model for a single turn across Telegram/gateway, CLI, Web, and Desktop, with mobile dash normalization and a /flags help command. Disclosure - pure Python stdlib with zero pip dependencies, zero network calls, zero telemetry, zero secret or credential access, and no disk persistence (bounded in-memory per-turn state with TTL); no self-updating code. Cache cost - changing reasoning effort or switching models mid-conversation invalidates the provider's prompt cache on that turn. Disclosure — changes reasoning effort, tool availability or the model for a single turn when a message carries a flag; every effort or model change loses the provider prompt cache for that turn. By default any user allowed to talk to the gateway can pick any model id with `--model=` (set `allow_model_override: false` or `allowed_models` to restrict it). Pure Python, no network, no credential or file access."
+maintainer: Doniraya
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/Doniraya/hermes-prompt-flags#readme
+image: https://raw.githubusercontent.com/Doniraya/hermes-prompt-flags/6f2e9ee5a23c733c6cc8cb5f56119d73a8df9a8f/assets/banner.png
+readme: true
+platforms: []
+known_issues:
+  - "Changing reasoning effort or switching models mid-conversation invalidates the provider's prompt cache for that turn, causing full input-token pricing on that turn."
+  - "On non-gateway surfaces (CLI, Web, Desktop), flag-only messages without prompt text or media pass through untouched instead of returning an intercepted help reply."
+  - "Under plugins.isolation: host, pre_gateway_dispatch does not receive the live session_store and falls back to platform plus cleaned-text matching for pending overrides."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_gateway_dispatch
+    - post_gateway_admission
+    - pre_tool_call
+    - transform_llm_output
+  provides_middleware:
+    - llm_request
+  requires_env: []

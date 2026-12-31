@@ -25,6 +25,13 @@ from approval.gate import check_all_command_guards, detect_dangerous_command
     "python3 -c \"import pymongo; pymongo.MongoClient().drop_database('shop')\"",
     "python3 -c \"import pymongo; pymongo.MongoClient().shop.drop_collection('users')\"",
     "python3 <<'EOF'\nfrom pymongo import MongoClient\nMongoClient().shop.users.delete_many({})\nEOF",
+    "mongosh shop --eval 'db.runCommand({dropDatabase: 1})'",
+    "mongosh shop --eval 'db.runCommand( { \"drop\": \"users\" } )'",
+    "python3 -c \"import pymongo; pymongo.MongoClient().shop.command('dropDatabase')\"",
+    "python3 -c 'import pymongo; pymongo.MongoClient().shop.command(\"drop\", \"users\")'",
+    "python3 -c \"import os; from motor.motor_asyncio import AsyncIOMotorClient as C; "
+    "C(os.environ['DB_URL']).shop.users.drop()\"",
+    "python3 -c \"import motor; motor.MotorClient().drop_database('shop')\"",
     "python3 -c \"from pymongo import MongoClient; MongoClient().shop.users.drop(session=None)\"",
     "python3 -c \"from pymongo import MongoClient; MongoClient().shop.users.drop( comment = 'old')\"",
     "python3 -c \"from pymongo import MongoClient; MongoClient().shop.users.drop(encrypted_fields=None)\"",
@@ -97,6 +104,8 @@ def test_a_saved_answer_for_the_drop_and_for_another_rule_do_not_cover_each_othe
     "mongosh shop --eval 'db.users.countDocuments()'",
     "mongosh shop --eval 'db.users.deleteMany({status: \"old\"})'",
     "mongosh shop --eval 'db.users.dropIndex(\"a_1\")'",
+    "mongosh shop --eval 'db.runCommand({dropIndexes: \"users\", index: \"a_1\"})'",
+    "mongosh shop --eval 'db.runCommand({count: \"drop\"})'",
     "mongodump --db shop",
     "cat frame.drop() notes.txt",
     "grep -rn 'df.drop()' src",
@@ -109,10 +118,16 @@ def test_reads_targeted_deletes_and_other_drop_methods_stay_quiet(command):
     "pd.DataFrame(MongoClient().shop.users.find()).drop(columns=['_id'])",
     "pd.DataFrame(MongoClient().shop.users.find()).drop('_id', axis=1)",
     "MongoClient().shop.users.delete_many(filter={'status': 'old'})",
+    "MongoClient().shop.command('dropIndexes', 'users', index='a_1')",
     "MongoClient().shop.users.delete_many({'status': 'old'}, comment='filter')",
 ])
 def test_pymongo_code_without_a_full_delete_keeps_the_script_prompt(call):
     dangerous, _, description = detect_dangerous_command(f'python3 -c "from pymongo import MongoClient; {call}"')
+    assert dangerous and description == "script execution via -e/-c flag"
+
+
+def test_a_motor_that_is_no_database_driver_stays_quiet():
+    dangerous, _, description = detect_dangerous_command('python3 -c "import motor; motor.arm.drop()"')
     assert dangerous and description == "script execution via -e/-c flag"
 
 
@@ -126,6 +141,7 @@ def test_repeated_words_are_scanned_in_linear_time():
     start = time.process_time()
     for text in ("mongo .drop( x " * 20000, "." * 100000 + "mongo", "mongo.drop(" + " " * 100000 + "x",
                  "mongo.delete_many(" + " " * 100000 + "x", "mongo.delete_many(" + "filter = " * 20000,
-                 "mongo" + ".delete_many(filter" * 20000):
+                 "mongo" + ".delete_many(filter" * 20000, "mongo.command(" + " " * 100000 + "x",
+                 "mongo.command({" + " " * 100000 + "x", "motor_" * 20000 + ".drop()"):
         assert re.search(MONGODB_DROP_PATTERN, text, re.IGNORECASE) is None
     assert time.process_time() - start < 5

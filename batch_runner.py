@@ -869,11 +869,10 @@ class BatchRunner:
 
 def _split_csv(value: Optional[str | List[str] | Tuple[str, ...]]) -> Optional[List[str]]:
     """Normalize Fire's CSV argument into a stripped list; None when empty."""
-    if not value:
+    if value is None:
         return None
-    if isinstance(value, (list, tuple)):
-        return [str(p).strip() for p in value if str(p).strip()]
-    return [p.strip() for p in value.split(",") if p.strip()]
+    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    return [item for item in (str(part).strip() for part in items) if item] or None
 
 
 def main(
@@ -966,7 +965,7 @@ def main(
     for invalid, message in (
         (not dataset_file, "--dataset_file is required"),
         (not batch_size or batch_size < 1, "--batch_size must be a positive integer"),
-        (not run_name, "--run_name is required"),
+        (run_name is None or run_name == "", "--run_name is required"),
     ):
         if invalid:
             print(f"❌ Error: {message}")

@@ -10,10 +10,12 @@ import { $contextMenu } from '@/app/context-menu/store'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { ConfirmHost } from '@/components/confirm-host'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import type { HermesApiRequest } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { completeDesktopBoot } from '@/store/boot'
+import { _resetCodingStatusForTests } from '@/store/coding-status'
 import { $confirmRequest } from '@/store/confirm'
 import type * as GatewayStore from '@/store/gateway'
 import { previewInterfaceMode } from '@/store/interface-mode'
@@ -36,7 +38,13 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
-import { $activeProjectId, $projectTree, $startWorkSessionRequest, setActiveProject } from '@/store/projects'
+import {
+  $activeProjectId,
+  $projectTree,
+  $startWorkSessionRequest,
+  $worktreeDialog,
+  setActiveProject
+} from '@/store/projects'
 import type * as ProjectsStore from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $userSessionOpenRevision, _resetUserSessionOpenForTests } from '@/store/session-open-intent'
@@ -44,6 +52,7 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import type { SidebarSessionGroup } from '../projects/workspace-groups'
+import { WorktreeDialog } from '../projects/worktree-dialog'
 import { SimplifiedSessionList } from '../simplified-session-list'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
@@ -213,6 +222,128 @@ afterEach(() => {
   $startWorkSessionRequest.set(null)
   $confirmRequest.set(null)
   _resetUserSessionOpenForTests()
+  $worktreeDialog.set(null)
+  _resetCodingStatusForTests()
+  vi.unstubAllGlobals()
+})
+
+describe('PortalAgentProjects New worktree', () => {
+  function seedProjects(owner: { connectionId: string; profile: string }) {
+    mergeBackendPortalProjects(owner, [
+      { created_at: 100, folders: [], id: 'p_alpha', name: 'Alpha', primary_path: '/srv/alpha' },
+      { created_at: 100, folders: [], id: 'p_plain', name: 'Plain', primary_path: '/srv/plain' }
+    ])
+    createPortalProject(owner, 'Chat folder')
+  }
+
+  it('puts the focusable Git action between New chat and the project menu and pins the row owner', async () => {
+    const owner = { connectionId: 'ham', profile: 'research' }
+    seedProjects(owner)
+    const repoStatus = vi.fn(async (path: string) => (path === '/srv/alpha' ? { branch: 'main', files: [] } : null))
+    vi.stubGlobal('hermesDesktop', { git: { repoStatus } })
+    const onNewSessionSplit = vi.fn()
+    $selectedStoredSessionId.set('chat-in-a-different-project')
+    renderProjectList({
+      agent: { ...remoteAgent, profile: 'research', targetProfile: 'research-target' },
+      onNewSessionSplit,
+      owner
+    })
+
+    const row = screen.getByRole('button', { name: /^Alpha/ })
+    const actions = within(row.closest('.portal-project-item') as HTMLElement)
+    // Reaching for a row is what asks Git: a sidebar full of projects probes none of them on its own.
+    expect(repoStatus).not.toHaveBeenCalled()
+    fireEvent.pointerEnter(row.closest('.portal-project-item') as HTMLElement)
+    fireEvent.focus(screen.getByRole('button', { name: /^Plain/ }))
+    const worktree = await actions.findByRole('button', { name: 'New worktree' })
+    expect(actions.getAllByRole('button')).toEqual([
+      row,
+      actions.getByRole('button', { name: 'New chat in Alpha' }),
+      worktree,
+      actions.getByRole('button', { name: 'Project actions: Alpha' })
+    ])
+    await waitFor(() => expect(repoStatus).toHaveBeenCalledWith('/srv/plain'))
+    expect(screen.getAllByRole('button', { name: 'New worktree' })).toEqual([worktree])
+
+    expect(worktree.tabIndex).toBe(0)
+    act(() => worktree.focus())
+    expect(worktree.ownerDocument.activeElement).toBe(worktree)
+    fireEvent.click(worktree)
+
+    expect($worktreeDialog.get()).toMatchObject({
+      owner: undefined,
+      repoPath: '/srv/alpha',
+      sessionOwner: { ...owner, targetProfile: 'research-target' }
+    })
+    expect($selectedStoredSessionId.get()).toBe('chat-in-a-different-project')
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(onNewSessionSplit).not.toHaveBeenCalled()
+    expect($startWorkSessionRequest.get()).toBeNull()
+  })
+
+  it('lists and creates from the clicked project’s remote repo only after confirmation', async () => {
+    const owner = { connectionId: 'studio', profile: 'research' }
+    seedProjects(owner)
+    const repoStatus = vi.fn()
+    const api = vi.fn(async (request: HermesApiRequest) => {
+      const url = new URL(request.path, 'http://localhost')
+      if (url.pathname === '/api/git/status') {
+        return url.searchParams.get('path') === '/srv/alpha' ? { branch: 'main', files: [] } : null
+      }
+      if (url.pathname === '/api/git/base-branches') {
+        return {
+          branches: [
+            { isDefault: true, isRemote: false, name: 'main' },
+            { isRemote: true, name: 'origin/main' }
+          ]
+        }
+      }
+      if (url.pathname === '/api/git/worktree/add') {
+        return { branch: 'my-work', path: '/srv/alpha/.worktrees/my-work' }
+      }
+      throw new Error(`Unexpected request ${url.pathname}`)
+    })
+    vi.stubGlobal('hermesDesktop', { api, git: { repoStatus } })
+    $selectedStoredSessionId.set('chat-on-another-agent')
+    const list = renderProjectList({ agent: { ...remoteAgent, ...owner }, owner })
+    render(<WorktreeDialog />)
+    fireEvent.pointerEnter(
+      within(list.container)
+        .getByRole('button', { name: /^Alpha/ })
+        .closest('.portal-project-item') as HTMLElement
+    )
+    const worktree = await within(list.container).findByRole('button', { name: 'New worktree' })
+    const adds = () => api.mock.calls.filter(([request]) => request.path === '/api/git/worktree/add')
+
+    fireEvent.click(worktree)
+    let dialog = within(await screen.findByRole('dialog', { name: 'New worktree' }))
+    expect(((await dialog.findByRole('button', { name: 'New worktree' })) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(await dialog.findByPlaceholderText('e.g. my-feature'), { target: { value: 'cancel-me' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect($worktreeDialog.get()).toBeNull()
+    expect(adds()).toHaveLength(0)
+    expect($startWorkSessionRequest.get()).toBeNull()
+
+    fireEvent.click(worktree)
+    dialog = within(await screen.findByRole('dialog', { name: 'New worktree' }))
+    await dialog.findByText('main')
+    fireEvent.click(dialog.getByRole('button', { name: /branch off/i }))
+    expect(screen.getByRole('option', { name: /^main/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('option', { name: 'origin/main' }))
+    fireEvent.change(dialog.getByPlaceholderText('e.g. my-feature'), { target: { value: 'my-work' } })
+    expect(adds()).toHaveLength(0)
+    fireEvent.click(dialog.getByRole('button', { name: 'New worktree' }))
+
+    await waitFor(() =>
+      expect($startWorkSessionRequest.get()).toMatchObject({ owner, path: '/srv/alpha/.worktrees/my-work' })
+    )
+    expect(adds()).toHaveLength(1)
+    expect(adds()[0][0]).toMatchObject({
+      ...owner,
+      body: { base: 'origin/main', branch: 'my-work', path: '/srv/alpha' }
+    })
+    expect(repoStatus).not.toHaveBeenCalled()
+  })
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -361,9 +492,30 @@ describe('PortalAgentProjects (HADESK-230)', () => {
 
   it('draws the default folder for a stored icon it cannot render (HADESK-811)', () => {
     mergeBackendPortalProjects(remoteOwner, [
-      { created_at: 1, folders: [{ path: '/srv/t' }], icon: '🎯', id: 'p_emoji', name: 'Target', primary_path: '/srv/t' },
-      { created_at: 2, folders: [{ path: '/srv/u' }], icon: 'not-a-codicon', id: 'p_unknown', name: 'Unknown', primary_path: '/srv/u' },
-      { created_at: 3, folders: [{ path: '/srv/s' }], icon: 'squirrel', id: 'p_cli', name: 'Squirrel', primary_path: '/srv/s' }
+      {
+        created_at: 1,
+        folders: [{ path: '/srv/t' }],
+        icon: '🎯',
+        id: 'p_emoji',
+        name: 'Target',
+        primary_path: '/srv/t'
+      },
+      {
+        created_at: 2,
+        folders: [{ path: '/srv/u' }],
+        icon: 'not-a-codicon',
+        id: 'p_unknown',
+        name: 'Unknown',
+        primary_path: '/srv/u'
+      },
+      {
+        created_at: 3,
+        folders: [{ path: '/srv/s' }],
+        icon: 'squirrel',
+        id: 'p_cli',
+        name: 'Squirrel',
+        primary_path: '/srv/s'
+      }
     ])
 
     renderProjectList({})

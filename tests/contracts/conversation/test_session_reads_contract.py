@@ -388,6 +388,7 @@ def test_roster_reads_the_canonical_chat_its_tip_and_the_freshest_worker(backend
     canonical = roster.canonical_session
     # CONTRACT: the canonical Bot Chat is read through its compression tip: the tip's title and counters, the root's title, the tip's latest dialogue line cut at 80 characters.
     assert (canonical.id, canonical.resolved_id, canonical.title, canonical.root_title) == ("ro-bot", "ro-bot-tip", "Tip title", CANONICAL_BOT_CHAT_TITLE)
+    assert canonical.earlier_ids == ()
     assert canonical.preview == " ".join(long_line.split())[:80] + "..." and canonical.message_count == 3
     # CONTRACT: the freshest visible worker, any owner.
     assert (roster.worker_session.id, roster.worker_session.source, roster.worker_session.title) == ("ro-worker", "tool", "Job")

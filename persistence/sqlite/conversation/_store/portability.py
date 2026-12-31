@@ -10,11 +10,11 @@ from persistence.sqlite._state.keys import (
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _parse_schema_columns
-from persistence.sqlite._schema_ddl import SCHEMA_SQL
+from persistence.sqlite._schema_ddl import declared_columns
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.sql_common import (
-    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_preview_raw, _sql_session_last_active, absent_optional_columns,
+    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
+    absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
 from persistence.sqlite.conversation._store.rules import (
@@ -34,6 +34,7 @@ def _rich_select(
     return f"""
             SELECT {select_cols}{prompt_select or ""},
                 {preview_expr},
+                {_sql_last_message_at()} AS _last_message_at,
                 {_sql_session_last_active("s")} AS last_active
             FROM sessions s
             {prompt_join}
@@ -75,8 +76,8 @@ def _compact_session_cols(holder) -> str:
     from persistence.sqlite.conversation._store.sessions import _SESSION_COMPACT_EXCLUDED
     global _session_compact_col_names
     if _session_compact_col_names is None:
-        declared = _parse_schema_columns(SCHEMA_SQL, holder.db_path.parent)["sessions"]
-        _session_compact_col_names = tuple(name for name in declared if name not in _SESSION_COMPACT_EXCLUDED)
+        _session_compact_col_names = tuple(
+            name for name in declared_columns()["sessions"] if name not in _SESSION_COMPACT_EXCLUDED)
     missing = absent_optional_columns(holder, "sessions")
     return ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}" for name in _session_compact_col_names)
 

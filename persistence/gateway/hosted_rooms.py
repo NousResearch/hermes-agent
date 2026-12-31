@@ -355,6 +355,7 @@ class RoomLinkRecord:
     transport_security: str
     status: str
     updated_at: float
+    connection_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,8 +665,8 @@ class HostedRoomRepository(Protocol):
 class HostedRoomPeerRepository(Protocol):
     """Peer room links, grant revocations, peer reservations and remote-run receipts. The caller validates identifiers, grant scopes and link records before the call."""
 
-    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False) -> None:
-        """Insert or replace the ``(room_id, member_id)`` link in one write; a new key when ``max_links`` links are stored refuses ``HostedRoomError('too many stored room links')``. With ``hold_replaced``, a replaced grant whose :func:`room_grant_hard_expiry` is later than the new grant's is kept, in the same write, as a held owed revoke at that expiry (``owe_room_grant_revoke``'s bounds; a full member refuses ``HostedRoomError('too many held group chat grant revokes')``). Then a held owed revoke of the new grant, if any, is dropped. The link carries a grant, so on POSIX the placement's file is then made owner-only (``0600``); a failed mode change is ignored."""
+    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False, repin_member: bool = False) -> None:
+        """Insert or replace the ``(room_id, member_id)`` link in one write; a new key when ``max_links`` links are stored refuses ``HostedRoomError('too many stored room links')``. With ``hold_replaced``, a replaced grant whose :func:`room_grant_hard_expiry` is later than the new grant's is kept, in the same write, as a held owed revoke at that expiry (``owe_room_grant_revoke``'s bounds; a full member refuses ``HostedRoomError('too many held group chat grant revokes')``). Then a held owed revoke of the new grant, if any, is dropped. With ``repin_member``, the same write moves the room's peer member record to the link catalog's ``catalog_digest`` (:func:`repin_peer_member`) and, when that changed it, its ``revision``: a live room without that peer member refuses ``RoomNotFoundError`` and nothing is written. The link carries a grant, so on POSIX the placement's file is then made owner-only (``0600``); a failed mode change is ignored."""
         ...
 
     def retire_room_link_records(self, *, placement: HostedPlacement, room_id: str, owe_routes: bool = False, revoked_digests: Collection[str] | None = None, now: float | None = None) -> int:

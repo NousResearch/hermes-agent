@@ -77,3 +77,39 @@ it('explains a missing SOUL.md and saves it to the gateway and profile that own 
   expect(updateProfileSoul).toHaveBeenCalledExactlyOnceWith('scout', '# Scout', owner)
   expect(screen.queryByRole('dialog')).toBeNull()
 })
+
+it('locks a SOUL.md it could not read until Retry loads it', async () => {
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { getAgentRoster: async () => roster }
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'gateway-a', kind: 'remote', label: 'Gateway A', url: 'https://gateway-a.example.com' }
+    ],
+    lastUsed: 'local',
+    launchMode: 'primary',
+    primary: 'local',
+    version: 2
+  } as DesktopConnectionsRegistry)
+  vi.mocked(updateProfileSoul).mockClear()
+  vi.mocked(getProfileSoul).mockReset().mockRejectedValueOnce(new Error('Could not read SOUL.md: EACCES'))
+
+  render(
+    <MemoryRouter>
+      <ProfileRail />
+    </MemoryRouter>
+  )
+  fireEvent.contextMenu(await screen.findByRole('button', { name: 'scout · Gateway A' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: en.profiles.editSoul }))
+
+  expect(await screen.findByText('Could not read SOUL.md: EACCES')).toBeTruthy()
+  expect(screen.queryByLabelText('SOUL.md')).toBeNull()
+  const saveButton = screen.getByRole('button', { name: en.profiles.saveSoul }) as HTMLButtonElement
+  expect(saveButton.disabled).toBe(true)
+
+  vi.mocked(getProfileSoul).mockResolvedValue({ content: '# Persona', exists: true })
+  fireEvent.click(screen.getByRole('button', { name: en.common.retry }))
+
+  expect(((await screen.findByLabelText('SOUL.md')) as HTMLTextAreaElement).value).toBe('# Persona')
+  expect(saveButton.disabled).toBe(false)
+  expect(updateProfileSoul).not.toHaveBeenCalled()
+})

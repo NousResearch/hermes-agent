@@ -118,6 +118,25 @@ test('a gated gateway with an interactive provider still probes as oauth', async
   assert.deepEqual(probe.providers, [{ displayName: 'Nous Research', name: 'nous', supportsPassword: false }])
 })
 
+test.each([
+  ['0.22.6', false],
+  ['0.23.0', false],
+  ['0.23.1', true],
+  ['1.1.1', true],
+  ['0.0.0', true],
+  ['unknown', true]
+])('a sign-in gateway on %s offers its token only when REST takes one: %s', async (version, expected) => {
+  const probe = await probeRemoteAuthMode('https://nous.example', async () => ({
+    auth_flows: ['cookie', 'native_pkce'],
+    auth_providers: ['nous', 'session-token'],
+    auth_required: true,
+    version
+  }))
+
+  assert.equal(probe.authMode, 'oauth')
+  assert.equal(probe.acceptsSessionToken, expected)
+})
+
 test('a sign-in gateway without the session-token provider does not offer a token', async () => {
   const probe = await probeRemoteAuthMode('https://nous.example', async () => ({
     auth_flows: ['cookie', 'native_pkce'],

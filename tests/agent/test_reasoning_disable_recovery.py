@@ -68,7 +68,7 @@ def _settle(disable_drop_attempted, spent_on=None):
         restart_with_redirected_messages=False,
     )
     with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), patch(
-        "agent.conversation_loop._arm_fallback_restart", lambda agent, msgs, prompt, retry: prompt
+        "agent.conversation_loop._arm_fallback_restart", lambda agent, retry: None
     ), patch("agent.turn_api_error.compute_error_backoff", lambda *a, **k: 0), patch(
         "agent.turn_api_error.interruptible_backoff_sleep", lambda *a, **k: None
     ):

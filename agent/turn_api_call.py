@@ -241,6 +241,10 @@ def handle_api_interrupt(
             "display_metadata": {"interrupted": True},
         })
         final_response = _partial
+        # The endpoint answered and the transcript keeps the reply: the Codex Persistent updates it carried stay
+        # (a discarded reply, above or on a redirect, leaves them to be taken back on a refusal).
+        from agent.codex_persistent_turn import request_accepted
+        request_accepted(agent)
     else:
         final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{api_elapsed:.1f}s elapsed)."
     agent._persist_session(messages, conversation_history)
@@ -253,15 +257,14 @@ class NousRateGuardVerdict:
     (fallback armed on ``_retry``) or ``"return"`` (``result``: no fallback available)."""
 
     action: str
-    active_system_prompt: Any
     retry_count: Any
     compression_attempts: Any
     result: Optional[dict[str, Any]] = None
 
 
 def nous_rate_limit_guard(
-    agent: Any, *, _retry: Any, api_messages: Any, messages: Any, conversation_history: Any,
-    active_system_prompt: Any, retry_count: Any, compression_attempts: Any, api_call_count: Any,
+    agent: Any, *, _retry: Any, messages: Any, conversation_history: Any,
+    retry_count: Any, compression_attempts: Any, api_call_count: Any,
 ) -> NousRateGuardVerdict:
     """Skip the call if another session recorded a Nous Portal rate limit: every attempt (incl.
     SDK retries) counts against RPH. Never lets the guard itself break the agent loop."""
@@ -269,8 +272,7 @@ def nous_rate_limit_guard(
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> NousRateGuardVerdict:
         return NousRateGuardVerdict(
-            action=action, active_system_prompt=active_system_prompt, retry_count=retry_count,
-            compression_attempts=compression_attempts, result=result,
+            action=action, retry_count=retry_count, compression_attempts=compression_attempts, result=result,
         )
 
     if agent.provider == "nous":
@@ -303,8 +305,7 @@ def nous_rate_limit_guard(
                 agent._buffer_diagnostic_status(f"⏳ {_nous_msg}")
                 if agent._try_activate_fallback():
                     logger.warning("%sNous rate limit recorded (resets in %s) — switched to fallback", agent.log_prefix, reset)
-                    active_system_prompt = _arm_fallback_restart(
-                        agent, api_messages, active_system_prompt, _retry)
+                    _arm_fallback_restart(agent, _retry)
                     retry_count = 0
                     compression_attempts = 0
                     return _verdict("break")

@@ -20,6 +20,7 @@ import {
   resumeFailedToastId,
   resumeRetryDelayMs
 } from './use-session-actions/resume-latches'
+import { $historySignIn } from './use-session-actions/transcript-reauth'
 
 interface ResumeReattachOptions {
   activeSessionId: string | null
@@ -176,6 +177,7 @@ export function useResumeStallReattach({
   selectedStoredSessionIdRef
 }: ResumeReattachOptions & { resumeExhaustedSessionId: null | string; resumeFailedSessionId: null | string }): void {
   const reattachSessionId = useStore($resumeReattachSessionId)
+  const signInSessionId = useStore($historySignIn)?.storedSessionId ?? null
   const manualRetry = useStore($manualResumeRetry)
   const handledManualRetryRef = useRef(manualRetry.sequence)
   const [tick, setTick] = useState(0)
@@ -203,8 +205,9 @@ export function useResumeStallReattach({
       setResumeExhaustedSessionId(null)
     }
 
-    // Another self-heal (failed / detached / exhausted) already owns this chat.
-    const latched = [failedSessionId, reattachSessionId, exhaustedSessionId].includes(routedSessionId)
+    // Another self-heal (failed / detached / exhausted) already owns this chat, or only a sign-in can
+    // help it: a resume now would withdraw that offer, even with its sign-in window open.
+    const latched = [failedSessionId, reattachSessionId, exhaustedSessionId, signInSessionId].includes(routedSessionId)
 
     if (currentView !== 'chat' || ownerState !== 'open' || !routedSessionId || activeSessionId || latched) {
       return
@@ -246,6 +249,7 @@ export function useResumeStallReattach({
     resumeSession,
     routedSessionId,
     selectedStoredSessionIdRef,
+    signInSessionId,
     tick
   ])
 }

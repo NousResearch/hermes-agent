@@ -859,6 +859,48 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     ).toBe(true)
   })
 
+  it('sends an arrow key as a key, never as text', async () => {
+    const send = withPressedPane('INPUT')
+
+    expect((await actOnActivePreview({ key: 'ArrowDown', kind: 'press', ref: 'inp-name' })).success).toBe(true)
+    expect(keyEvents(send)).toEqual([
+      { keyCode: 'Down', type: 'keyDown' },
+      { keyCode: 'Down', type: 'keyUp' }
+    ])
+
+    // These do enter a character (a form submits on Enter), in any case.
+    for (const key of ['Enter', 'enter', 'space', 'Plus', 'num1', 'numdec']) {
+      send.mockClear()
+      await actOnActivePreview({ key, kind: 'press', ref: 'inp-name' })
+      expect(keyEvents(send)).toEqual(['keyDown', 'char', 'keyUp'].map(type => ({ keyCode: key, type })))
+    }
+  })
+
+  it('chooses a dropdown option without clicking or typing at its menu', async () => {
+    const tabId = openBrowserTab()
+    const send = vi.fn()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code =>
+        code.includes('"kind":"type"')
+          ? JSON.stringify({ acted: 'chose "Canada" in select "Country"', success: true })
+          : JSON.stringify({
+              acted: 'looking at select "Country"',
+              point: { x: 8, y: 8 },
+              success: true,
+              tag: 'SELECT',
+              typable: false
+            })
+      )
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    const result = await actOnActivePreview({ kind: 'type', ref: 'sel-country', text: 'Canada' })
+
+    expect(result).toMatchObject({ acted: 'chose "Canada" in select "Country"', success: true })
+    expect(sentTypes(send).every(type => type === 'mouseMove')).toBe(true)
+  })
+
   it('still presses a named key on body', async () => {
     const send = withPressedPane('BODY')
 

@@ -91,6 +91,9 @@ class _StubAgent(StatusOutputMixin):
         pass
 
     # --- harmless no-ops ------------------------------------------------
+    def _fire_turn_finishing(self):
+        pass
+
     def _emit_status(self, *a, **k):
         pass
 

@@ -5,7 +5,7 @@ import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, t
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { sameCronSignature } from '@/lib/session-signatures'
 import {
-  allMessagingSessionSourceIds,
+  chatExcludedSessionSourceIds,
   isMessagingSource,
   LOCAL_SESSION_SOURCE_IDS,
   normalizeSessionSource
@@ -51,7 +51,7 @@ import {
   stampMessagingRowsWithListServer
 } from '@/store/session'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
-import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
+import { distinctChatCount, messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
 import { keepUnchangedRows } from '@/store/session-row-identity'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
@@ -84,20 +84,6 @@ import {
   reconcileCoveredSlicePage,
   recordListSliceRefreshCommit
 } from './session-list-refresh-coverage'
-
-// The recents list is local-only: cron rows have their own section, kanban
-// dispatcher workers are read on the board, finite one-shot runs (`hermes -z`,
-// `chat -q`) are not conversations, and each messaging platform
-// (telegram, discord, …) is fetched separately into its own self-managed
-// sidebar section (refreshMessagingSessions). Excluding them here keeps
-// "Load more" paging through interactive local chats instead of
-// interleaving gateway threads that bury them. ACP rows are editor-driven
-// conversations: every editor wake mints an auto-titled row, so they would
-// bury local chats — and they were never ended before #118216, which also
-// kept prune/archive away from them.
-function sidebarExcludedSources(): string[] {
-  return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', ...allMessagingSessionSourceIds()]
-}
 
 // The messaging slice is the inverse: drop cron + every local source so only
 // external-platform conversations remain, then split per platform in the UI.
@@ -380,7 +366,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
-        excludeSources: MESSAGING_EXCLUDED_SOURCES
+        excludeSources: MESSAGING_EXCLUDED_SOURCES,
+        perConnection: true
       })
     }
 
@@ -470,7 +457,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         displayProfile === 'all' || normalizeProfileKey(s.profile) === displayProfile
 
       const inPlatform = (s: SessionInfo) => normalizeSessionSource(s.source) === platform && inProfile(s)
-      const loaded = $messagingSessions.get().filter(inPlatform).length
+      const loaded = distinctChatCount($messagingSessions.get().filter(inPlatform))
 
       // Same removal-race guard as the recents refresh: this page was read
       // before an archive could commit and can outlive the tombstone prune.
@@ -489,7 +476,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
-          source: platform
+          source: platform,
+          perConnection: true
         })
       }
 
@@ -538,7 +526,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         ])
       })
 
-      const total = result.total ?? incoming.length
+      const incomingCount = distinctChatCount(incoming)
+      const total = result.total ?? incomingCount
 
       // The all-profiles total spans every profile; each profile's share, stored under the key a
       // concrete scope reads, says whose agent the unloaded chats page into (HADESK-268).
@@ -553,7 +542,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingPlatformTotals(prev => ({
         ...prev,
         ...Object.fromEntries(shares),
-        [requestKey]: Math.max(total, incoming.length)
+        [requestKey]: Math.max(total, incomingCount)
       }))
     },
     [profileScope]
@@ -654,7 +643,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           return listSidebarSessions({
             recentsProfile: sessionProfile,
             recentsLimit: limit,
-            recentsExclude: sidebarExcludedSources(),
+            recentsExclude: chatExcludedSessionSourceIds(),
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingExclude: MESSAGING_EXCLUDED_SOURCES

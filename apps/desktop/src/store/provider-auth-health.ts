@@ -19,7 +19,9 @@ import {
 } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { loginOwnerName } from '@/store/connection-names'
 import { dismissNotification, notify } from '@/store/notifications'
+import { $connection } from '@/store/session'
 
 export const $providerAuthHealth = atom<ProviderAuthHealthState>(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
 
@@ -67,6 +69,13 @@ function withdrawToast(id: string): void {
   }
 }
 
+/** The alert's heading with whose login it is, so the same provider on two agents or machines reads apart. */
+function withOwner(heading: string, entry: Pick<ProviderAuthHealthEntry, 'connectionId' | 'profile'>): string {
+  const owner = loginOwnerName(entry.connectionId || ($connection.get()?.connectionId ?? null), entry.profile)
+
+  return owner ? `${heading} · ${owner}` : heading
+}
+
 function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = false): void {
   const label = entry.provider_label || entry.provider
   const profile = entry.profile ?? undefined
@@ -110,7 +119,7 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
         void refreshProviderAuth(entry.provider, profile, connectionId)
       }
     },
-    title: unreachable ? `${label} verification unavailable` : `${label} sign-in expired`
+    title: withOwner(unreachable ? `${label} verification unavailable` : `${label} sign-in expired`, entry)
   })
 }
 
@@ -135,7 +144,7 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
     notify({
       id: `${id}:restored`,
       kind: 'success',
-      message: `${restored.provider_label || restored.provider} reconnected.`,
+      message: withOwner(`${restored.provider_label || restored.provider} reconnected`, entry),
       placement: 'bottom-right'
     })
 
@@ -155,7 +164,7 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
         dispatchNativeNotification({
           body: entry.detail?.trim() || `${entry.provider_label || entry.provider} OAuth expired. Click to sign in.`,
           kind: 'credits',
-          title: `${entry.provider_label || entry.provider} sign-in expired`
+          title: withOwner(`${entry.provider_label || entry.provider} sign-in expired`, entry)
         })
       })
     }

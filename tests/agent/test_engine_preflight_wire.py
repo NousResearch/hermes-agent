@@ -146,7 +146,7 @@ def test_builtin_compressor_default_sub_threshold_path_unchanged(tmp_path):
     sub-threshold behavior at all: no compress call, no status emission,
     no blocking flag.
     """
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.context_engine import ContextEngine
 
     # The default really is False (the dead-code premise of #20316).
@@ -155,7 +155,7 @@ def test_builtin_compressor_default_sub_threshold_path_unchanged(tmp_path):
     ) is False
 
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=1_000_000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000
     ):
         compressor = ContextCompressor(
             model="test/model",

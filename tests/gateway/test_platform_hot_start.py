@@ -1132,6 +1132,78 @@ def test_a_value_edited_while_the_gateway_boots_restarts_the_adapter_built_befor
     assert retired == [Platform.SLACK] and started == [Platform.SLACK]
 
 
+def test_a_user_env_edit_leaves_managed_env_pins_alone_in_a_running_gateway(tmp_path, monkeypatch):
+    """The watcher reads the user's ``.env`` again after an edit. A name the managed ``.env`` pins keeps its
+    value, whether the user's line differs, is new, is deleted, or was read before the name was pinned, and no
+    adapter restarts over it; an edit to any other name still applies and restarts its platform."""
+    from gateway.config import load_gateway_config
+    from gateway.run import GatewayRunner
+    from gateway.run_platform_reconcile import _credential_print, boot_platform_baseline
+    from hermes_cli import env_loader, managed_scope
+
+    home, managed = tmp_path / "hermes", tmp_path / "managed"
+    home.mkdir()
+    managed.mkdir()
+    for name in ("HERMES_CONFIG_BACKEND", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SAME_VALUE",
+                 "PINNED_LATER", "SLACK_PINNED_LATER", "SLACK_NEW_LINE"):
+        monkeypatch.setenv(name, "")  # restored after the test, whatever the loads below publish
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(env_loader, "_MANAGED_DOTENV_KEYS", set())
+    monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    pins = "HERMES_CONFIG_BACKEND=file\nSLACK_APP_TOKEN=xapp-org\nSAME_VALUE=org\nSLACK_NEW_LINE=org\n"
+    (managed / ".env").write_text(pins, encoding="utf-8")
+    (managed / "config.yaml").write_text("model:\n  default: org/pinned\n", encoding="utf-8")
+    (home / "config.yaml").write_text("platforms: {}\n", encoding="utf-8")
+    managed_scope.invalidate_managed_cache()
+
+    def _user_env(text):
+        (home / ".env").write_text(text, encoding="utf-8")
+        invalidate_env_file_cache(home / ".env")
+
+    _user_env("SLACK_BOT_TOKEN=xoxb-1\nSLACK_APP_TOKEN=xapp-1\nSAME_VALUE=org\nPINNED_LATER=org\n"
+              "SLACK_PINNED_LATER=user\n")
+    env_loader.load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
+    baseline = boot_platform_baseline(home)
+    runner = GatewayRunner(load_gateway_config())
+    runner._boot_platform_baseline = baseline
+    asyncio.run(runner._note_boot_platform_signature())
+    settings = runner.config.platforms[Platform.SLACK]
+    runner.adapters[Platform.SLACK] = types.SimpleNamespace(config=settings)
+    runner._primary_build_prints = {Platform.SLACK: runner._primary_build_print(Platform.SLACK, settings)}
+    runner._running = True
+    restarted = []
+
+    async def _retire(platform):
+        restarted.append(platform)
+
+    async def _hot_start(items):
+        runner._primary_build_prints.update({platform: build_print for platform, _config, build_print in items})
+
+    runner._retire_primary_platform = _retire
+    runner._hot_start_primary_platforms = _hot_start
+
+    def _edit(text):
+        _user_env(text)
+        runner._primary_credential_print = _credential_print(home)  # no plugin recovery
+        asyncio.run(runner._reconcile_primary_platforms_if_changed(reason="watcher"))
+
+    (managed / ".env").write_text(pins + "PINNED_LATER=org\nSLACK_PINNED_LATER=org\n", encoding="utf-8")
+    env_loader.load_hermes_dotenv(hermes_home=home, load_external_secrets=False)  # as the next turn does
+    _edit("HERMES_CONFIG_BACKEND=remote\nSLACK_BOT_TOKEN=xoxb-1\nSLACK_APP_TOKEN=xapp-2\n"
+          "SLACK_NEW_LINE=user\n")
+    assert os.environ["HERMES_CONFIG_BACKEND"] == "file"
+    assert managed_scope.load_managed_config() == {"model": {"default": "org/pinned"}}
+    assert os.environ["SLACK_APP_TOKEN"] == "xapp-org"
+    assert os.environ.get("SAME_VALUE") == "org" and os.environ.get("PINNED_LATER") == "org"
+    assert os.environ["SLACK_PINNED_LATER"] == "org"
+    assert restarted == []
+
+    _edit("SLACK_BOT_TOKEN=xoxb-2\nSLACK_APP_TOKEN=xapp-2\n")
+    assert os.environ["SLACK_BOT_TOKEN"] == "xoxb-2" and restarted == [Platform.SLACK]
+
+
 def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_path, monkeypatch):
     """A default-plugins pass finishing in the background installs a platform plugin after boot read its
     config but before the runner subscribed to plugin loads: the boot config has no entry for it and its

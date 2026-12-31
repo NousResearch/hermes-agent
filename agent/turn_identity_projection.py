@@ -84,3 +84,17 @@ def publish_selected_candidate(messages: list, selected: Any, in_place: bool) ->
         return selected
     messages[:] = selected
     return messages
+
+
+def request_context_row(agent: Any, messages: list, has_context: Any) -> Any:
+    """The row that carries this turn's ephemeral context on the wire when no row proves the turn: the request's
+    final user message when first chosen, kept for every later iteration while that row is still in the
+    projection (a replaced projection chooses again). Request-only: it is never bound, stamped or persisted."""
+    row = agent._request_context_row
+    if not (has_context and agent._current_turn_message_uid):
+        return None
+    if not any(m is row for m in messages):
+        last = messages[-1] if messages else None
+        row = last if isinstance(last, dict) and last.get("role") == "user" else None
+    agent._request_context_row = row
+    return row

@@ -6,6 +6,7 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 import logging
 import re
 import threading
+from collections.abc import Callable
 from typing import Any, Dict, List
 
 from agent.memory_context import fence_recalled_context
@@ -514,6 +515,33 @@ class StreamDeliveryMixin:
             self._stream_reasoning_hooks_enabled = enabled
         if enabled:
             self._enqueue_stream_hook("on_stream_delta", label="reasoning on_stream_delta", delta=text, kind="reasoning")
+
+    reasoning_started_callback: Callable[[], object] | None = None
+
+    def _fire_reasoning_started(self) -> None:
+        """The provider opened a thinking block. Its text can come seconds later in one piece (Claude's summaries)
+        or never, so this is the only live proof that the model is working. Not output: no first-token stamp."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_reasoning_started")
+            return
+        self._call_quietly(self.reasoning_started_callback)
+
+    turn_finishing_callback: Callable[[], object] | None = None
+
+    def _fire_turn_finishing(self) -> None:
+        """The model loop is over and its answer is final; hooks and saving may still take seconds."""
+        self._call_quietly(self.turn_finishing_callback)
+
+    def _note_reasoning_start(self, chunk) -> None:
+        """Announce the thinking block ``chunk`` opens: a Messages API event, or a chat chunk carrying a process
+        provider's ``reasoning_started`` mark (the chat wire has no block events of its own)."""
+        if getattr(chunk, "type", None) == "content_block_start":
+            opened = getattr(getattr(chunk, "content_block", None), "type", None) in ("thinking", "redacted_thinking")
+        else:
+            choices = getattr(chunk, "choices", None)
+            opened = bool(choices) and getattr(choices[0].delta, "reasoning_started", None) is True
+        if opened:
+            self._fire_reasoning_started()
 
     def _fire_tool_gen_started(self, tool_name: str) -> None:
         """Notify the display layer that the model is generating tool call arguments (spinner for large payloads)."""

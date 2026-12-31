@@ -144,7 +144,8 @@ test.skipIf(process.platform === 'win32').each([0o700, 0o750, 0o701])('native HT
       ['/api/profiles', 'POST', 'native-profile-create'],
       ['/api/profiles?unused=1', 'post', 'native-profile-create'],
       ['/api/profiles', 'GET', 'native-http'],
-      ['/api/profiles/import', 'POST', 'native-http'],
+      ['/api/profiles/import', 'POST', 'native-profile-create'],
+      ['/api/profiles/import?profile=default', 'POST', 'native-profile-create'],
       ['/api/config', 'POST', 'native-http'],
       // Rename/delete of the launch profile ride the registry grant (#140345); its SOUL stays native-http.
       ['/api/profiles/default', 'PATCH', 'native-profile-registry'],

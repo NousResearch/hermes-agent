@@ -816,9 +816,12 @@ class TestEntryPointMemoryProviderDiscovery:
             ]),
         )
 
-        providers = discover_memory_providers()
+        assert ("entrymem", "", False) in discover_memory_providers()  # listed, not loaded
 
-        assert ("entrymem", "", True) in providers
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+        (tmp_path / "home").mkdir()
+        (tmp_path / "home" / "config.yaml").write_text("plugins:\n  enabled: [entrymem]\n")
+        assert ("entrymem", "", True) in discover_memory_providers()
 
     @pytest.mark.parametrize("exposure", ["register", "Provider", "make_provider"])
     def test_load_entry_point_provider(self, tmp_path, monkeypatch, exposure):

@@ -698,7 +698,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             self._session_db.reopen_session(target_id)
         _sync_agent_to_session(self, target_id, parent_session_id=old_session_id, reason="resume")
         title_part = f" \"{session_meta['title']}\"" if session_meta.get("title") else ""
-        from agent.context_compressor import is_user_originated_turn
+        from agent.compaction.context_compressor import is_user_originated_turn
         # Count only user-originated turns: legacy compaction handoffs are durable role=user rows
         # without display_kind.
         msg_count = len([m for m in self._resume_display_history if is_user_originated_turn(m)])
@@ -1185,7 +1185,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if connection is not None:
             # The gateway runs the side agent on this session's route (prompt.background); this
             # process never builds one.
-            task_id, wait = gateway_side.start(connection, self.session_id, "background", prompt)
+            from hermes_cli.gateway_client import GatewayRPCError, command_refusal
+            try:
+                task_id, wait = gateway_side.start(connection, self.session_id, "background", prompt)
+            except GatewayRPCError as exc:  # nothing started: say why instead of dropping the text
+                return _cp("  " + command_refusal("/bg", exc))
             _cp(f"  {_t('background.started', number=task_num, preview=preview)}",
                 f"  {_t('background.task_id', task_id=task_id)}", f"  {_t('background.keep_chatting')}\n")
             return self._start_background_worker(task_id, task_num, preview, wait)
@@ -1357,7 +1361,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if connection is not None:
             # The gateway answers from its own copy of the conversation (prompt.btw): the live
             # agent's fork when it has one, else the stored transcript.
-            _task_id, wait = gateway_side.start(connection, self.session_id, "btw", question)
+            from hermes_cli.gateway_client import GatewayRPCError, command_refusal
+            try:
+                _task_id, wait = gateway_side.start(connection, self.session_id, "btw", question)
+            except GatewayRPCError as exc:  # nothing started: say why instead of dropping the text
+                return _cp("  " + command_refusal("/btw", exc))
             preview = _ellipsize(question, 60)
             _cp(*_lines(_gt("btw.started", preview=preview)), "")
             self._side_worker(wait, name="btw-side-question", fail_label="/btw",
@@ -1748,6 +1756,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # A model that declares its levels (#164122) is offered only those.
         from hermes_cli.reasoning_persistent import persistent_rejection
         _base = getattr(self, "base_url", None)
+        from agent.codex_service_tiers import prime_catalog_efforts
+        prime_catalog_efforts(_route[0], _route[1], _base)
         # ``persistent`` (GPT-6.3 Astra) is offered and accepted only on a route that runs it.
         _levels = offered_effort_levels(_route[0], _route[1], _base, _route[2])
         if not raw:  # show current state

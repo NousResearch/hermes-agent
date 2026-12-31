@@ -14,6 +14,11 @@ never learn, while every later message was saved and never answered (#164405, #1
 keeps the decision the fence protected: nothing re-runs, and they can send the request again.
 Desktop, TUI and API turns keep the pause, where Retry / Discard live beside the lost turn.
 
+A hosted-room member turn (:func:`is_room_member_turn`) settles too: the room shows the lost turn and
+goes on, while its paused hidden session refused every later turn of that member (#155688, #157046).
+It is NOT ``is_unattended``: a room member is waiting for the result, so ``run_plugin_injection``'s
+wake heuristic must keep yielding to it. Only the settle paths treat it like the automation it is.
+
 Such a row settles through the same fenced resolution a person's Discard uses
 (``admissions.resolve_unknown``): terminal ``interrupted``, never requeued or replayed, with a
 Hermes transcript notice committed in the same transaction. No second recovery store.
@@ -49,13 +54,28 @@ def is_chat_message(row) -> bool:
     return 'native_text_v1' in payload and not str(row.get('request_id') or '').startswith('hosted:')
 
 
+def is_room_member_turn(row) -> bool:
+    """A hosted-room member turn, submitted by a room driver on the member's behalf: this gateway's own
+    (``request_id`` ``hosted:<task,generation>``, committed only by ``HostedRoomAuthorityRPC.submit``) or
+    another gateway's, admitted under a verified room grant (``api_turn_v1`` with a ``room_dispatch``)."""
+    if str(row.get('request_id') or '').startswith('hosted:'):
+        return True
+    settings = ((row.get('payload') or {}).get('api_turn_v1') or {}).get('settings') or {}
+    return row.get('principal_id') == 'api' and isinstance(settings.get('room_dispatch'), dict)
+
+
+def _untold(row) -> bool:
+    """No chat to tell: an automation, or a room turn whose room shows the outcome itself."""
+    return is_unattended(row) or is_room_member_turn(row)
+
+
 def _settles_itself(row) -> bool:
-    return is_unattended(row) or is_chat_message(row)
+    return _untold(row) or is_chat_message(row)
 
 
 def _notice(group):
     from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE
-    return AUTOMATION_INTERRUPTED_NOTICE if all(map(is_unattended, group)) else LOST_CHAT_TURN_NOTICE
+    return AUTOMATION_INTERRUPTED_NOTICE if all(map(_untold, group)) else LOST_CHAT_TURN_NOTICE
 
 
 def _self_settling_unknown(records):
@@ -242,7 +262,7 @@ async def settle_unattended_unknown(authority, ref) -> bool:
     rows = await asyncio.to_thread(store.admissions.list, session_id=ref.session_id)
     settled = False
     for row, notice in _self_settling_unknown(rows):
-        chat = not is_unattended(row)
+        chat = not _untold(row)
         try:
             # The single notice is scheduled from the shielded commit callback, with the committed
             # record, so cancelling this caller can never leave a settled turn with no notice.

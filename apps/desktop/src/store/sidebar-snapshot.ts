@@ -580,21 +580,24 @@ function pageConnection(scopeKey: string): string | undefined {
 // Which saved pages a removed chat was taken from, by chat id, and how each named its machine.
 const takenFromPages = new Map<string, Map<string, SessionInfo>>()
 
+/** A row of a saved page with its machine named: the page's own machine is left out there. */
+function onPage(scopeKey: string, row: SessionInfo): SessionInfo {
+  return row.connection_id ? row : { ...row, connection_id: pageConnection(scopeKey) }
+}
+
 /** Take a chat out of every saved page. Only the scope on screen is rewritten as its list changes, so
  *  the next launch or machine switch would paint a removed chat from another scope's page. */
 export function dropSidebarSnapshotRows(ids: readonly string[], removed: (row: SessionInfo) => boolean): void {
   for (const { key } of readIndex()) {
     const raw = readKey(key)
 
-    if (!raw || !ids.some(id => raw.includes(JSON.stringify(id)))) {
+    // Looking for a few ids is cheaper than decoding the page; for many it is not.
+    if (!raw || (ids.length <= 8 && !ids.some(id => raw.includes(JSON.stringify(id))))) {
       continue
     }
 
     const rows = decodeSidebarSnapshot(raw) ?? []
-    const connection = pageConnection(key)
-    const dropped = new Set(
-      rows.filter(row => removed(row.connection_id ? row : { ...row, connection_id: connection }))
-    )
+    const dropped = new Set(rows.filter(row => removed(onPage(key, row))))
 
     for (const row of dropped) {
       takenFromPages.set(row.id, (takenFromPages.get(row.id) ?? new Map()).set(key, row))
@@ -606,19 +609,35 @@ export function dropSidebarSnapshotRows(ids: readonly string[], removed: (row: S
   }
 }
 
-/** A removed chat is listed again: put it back into the saved pages it was taken from. */
-export function returnSidebarSnapshotRow(row: SessionInfo, same: (row: SessionInfo) => boolean): void {
-  const pages = takenFromPages.get(row.id)
+export const mayReturnToSidebarSnapshot = (): boolean => takenFromPages.size > 0
 
-  for (const [key, old] of pages ?? []) {
-    const connection = pageConnection(key)
-    const isSame = (other: SessionInfo) => same(other.connection_id ? other : { ...other, connection_id: connection })
+/** Removed chats are listed again: put them back into the saved pages they were taken from. */
+export function returnSidebarSnapshotRows(
+  listed: readonly SessionInfo[],
+  sameAs: (rows: readonly SessionInfo[]) => (row: SessionInfo) => boolean
+): void {
+  const returning = new Map<string, SessionInfo[]>()
 
-    if (isSame(old)) {
-      const rows = readSidebarSnapshot(key) ?? []
-      pages?.delete(key)
-      saveSidebarSnapshot(key, [{ ...row, connection_id: old.connection_id }, ...rows.filter(other => !isSame(other))])
+  for (const row of listed) {
+    const pages = takenFromPages.get(row.id)
+
+    for (const [key, old] of pages ?? []) {
+      const named = { ...row, connection_id: old.connection_id }
+
+      if (sameAs([row])(onPage(key, old))) {
+        returning.set(key, [named, ...(returning.get(key) ?? [])])
+        pages?.delete(key)
+      }
     }
+
+    if (pages?.size === 0) {
+      takenFromPages.delete(row.id)
+    }
+  }
+
+  for (const [key, rows] of returning) {
+    const older = sameAs(rows.map(row => onPage(key, row)))
+    saveSidebarSnapshot(key, [...rows, ...(readSidebarSnapshot(key) ?? []).filter(row => !older(onPage(key, row)))])
   }
 }
 

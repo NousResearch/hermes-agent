@@ -144,8 +144,7 @@ export function useAskHermesRun(openNewSessionTile: OpenNewSessionTile, showChat
   useEffect(() => {
     // An unsent one is offered only while connected, and must not open a chat on its own later.
     const waits = ({ owner, unsent }: HermesQuestion) =>
-      !unsent &&
-      !connected && (owner.connectionId === null || agentMachine(owner.connectionId) === windowMachine)
+      !unsent && !connected && (owner.connectionId === null || agentMachine(owner.connectionId) === windowMachine)
 
     const waiting = questions.filter(waits)
     const ready = questions.filter(question => !waits(question))

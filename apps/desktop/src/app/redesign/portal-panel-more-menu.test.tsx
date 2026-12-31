@@ -37,10 +37,28 @@ const rowsOf = () =>
 function mountPanelTree() {
   disposePanes?.()
   const disposers = [
-    registry.register({ area: 'panes', data: { placement: 'main' }, id: 'workspace', render: () => null, title: 'Chat' }),
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    }),
     registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null, title: 'Files' }),
-    registry.register({ area: 'panes', data: { placement: 'right' }, id: 'review', render: () => null, title: 'Review' }),
-    registry.register({ area: 'panes', data: { placement: 'bottom' }, id: 'terminal', render: () => null, title: 'Terminal' })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'right' },
+      id: 'review',
+      render: () => null,
+      title: 'Review'
+    }),
+    registry.register({
+      area: 'panes',
+      data: { placement: 'bottom' },
+      id: 'terminal',
+      render: () => null,
+      title: 'Terminal'
+    })
   ]
   disposePanes = () => {
     disposers.forEach(dispose => dispose())
@@ -86,7 +104,10 @@ describe('the side panel ⋮ menu and its right-click twin', () => {
       </MemoryRouter>
     )
     // Radix dropdowns open on pointerdown, not click.
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'More panel actions' }), { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More panel actions' }), {
+      button: 0,
+      pointerType: 'mouse'
+    })
     await screen.findAllByRole('menuitem')
 
     const dropdownRows = rowsOf()
@@ -161,9 +182,27 @@ describe('the side panel header\u2019s empty areas', () => {
   function mountSideZone() {
     disposePanes?.()
     const disposers = [
-      registry.register({ area: 'panes', data: { placement: 'right' }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }),
-      registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => <div>Files</div>, title: 'Files' }),
-      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'workspace', render: () => null, title: 'Chat' })
+      registry.register({
+        area: 'panes',
+        data: { placement: 'right' },
+        id: OVERVIEW_PANE_ID,
+        render: () => null,
+        title: 'Overview'
+      }),
+      registry.register({
+        area: 'panes',
+        data: { placement: 'right' },
+        id: 'files',
+        render: () => <div>Files</div>,
+        title: 'Files'
+      }),
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main' },
+        id: 'workspace',
+        render: () => null,
+        title: 'Chat'
+      })
     ]
     disposePanes = () => {
       disposers.forEach(dispose => dispose())
@@ -192,7 +231,10 @@ describe('the side panel header\u2019s empty areas', () => {
         <PortalPanelMoreMenu shownPanes={[OVERVIEW_PANE_ID, 'files']} />
       </MemoryRouter>
     )
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'More panel actions' }), { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More panel actions' }), {
+      button: 0,
+      pointerType: 'mouse'
+    })
     const referenceRows = rowsOf()
     unmount()
 

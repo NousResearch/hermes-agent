@@ -709,7 +709,7 @@ function silenceSpokenReply(): void {
 }
 
 /** The prompt text: the attachments' refs, then what the user typed (terminal fences are already
- *  frozen into it), else a question for media sent alone. */
+ *  frozen into it), else a question for clips sent alone. Images alone go out with empty text. */
 function contextTextFor(atts: ComposerAttachment[], visibleText: string): string {
   // The post-sync array can reintroduce holes; filter before touching a.refText / a.kind.
   const present = atts.filter((a): a is ComposerAttachment => Boolean(a))
@@ -723,9 +723,7 @@ function contextTextFor(atts: ComposerAttachment[], visibleText: string): string
     [contextRefs, visibleText].filter(Boolean).join('\n\n') ||
     (present.some(a => a.kind === 'audio' || a.kind === 'video')
       ? "What's in this attachment?"
-      : present.some(a => a.kind === 'image')
-        ? 'What do you see in this image?'
-        : '')
+      : '')
   )
 }
 

@@ -7,10 +7,11 @@ import { expect, it, vi } from 'vitest'
 import { createGatewayEventHandler } from '../app/createGatewayEventHandler.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 
-const startup = vi.hoisted(() => ({ image: '' }))
-vi.mock('../config/env.js', async importOriginal => ({ ...await importOriginal<Record<string, unknown>>(), get STARTUP_IMAGE() { return startup.image }, STARTUP_QUERY: 'literal caption' }))
+const startup = vi.hoisted(() => ({ image: '', query: 'literal caption' }))
+vi.mock('../config/env.js', async importOriginal => ({ ...await importOriginal<Record<string, unknown>>(), get STARTUP_IMAGE() { return startup.image }, get STARTUP_QUERY() { return startup.query } }))
 
-it('startup image bytes travel with the literal prompt and attachment failure prevents a text-only run', async () => {
+it.each(['literal caption', ''])('startup image bytes travel with the literal prompt %j and attachment failure prevents a text-only run', async query => {
+  startup.query = query
   const home = mkdtempSync(join(tmpdir(), 'ink-startup-image-'))
   vi.stubEnv('HERMES_HOME', home)
   vi.stubEnv('HERMES_TUI_GATEWAY_URL', '')
@@ -42,7 +43,7 @@ it('startup image bytes travel with the literal prompt and attachment failure pr
 
       if (valid) {
         await vi.waitFor(() => expect(submit).toHaveBeenCalled())
-        expect(submit).toHaveBeenCalledWith('literal caption', [{ path: expect.any(String), mime: 'image/png' }])
+        expect(submit).toHaveBeenCalledWith(query, [{ path: expect.any(String), mime: 'image/png' }])
         expect(readFileSync(submit.mock.calls[0]![1][0].path)).toEqual(png)
       } else {
         await vi.waitFor(() => expect(sys).toHaveBeenCalledWith(expect.stringContaining('startup image attach failed')))

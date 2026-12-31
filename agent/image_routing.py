@@ -701,8 +701,8 @@ def build_native_content_parts(
     """Build an OpenAI-style ``content`` list for a user turn.
 
     Local paths become base64 ``data:`` URLs; remote URLs pass through verbatim.
-    When any image attaches, one text part combines the caption (or a neutral
-    default) with a ``[Image attached at: <path>]`` / ``[Image attached: <url>]``
+    When any image attaches, one text part combines the caption (nothing stands in
+    for a missing one: images alone are a complete message) with a ``[Image attached at: <path>]`` / ``[Image attached: <url>]``
     hint per image — a string handle for tools taking an image path/URL, mirroring
     ``Runner._enrich_message_with_vision``. Returns ``(content_parts, skipped)``;
     ``skipped`` holds unreadable local paths (URLs are never skipped).
@@ -723,7 +723,8 @@ def build_native_content_parts(
     text = (user_text or "").strip()
     if not attached:
         return ([{"type": "text", "text": text}] if text else []), skipped
-    combined_text = f"{text or 'What do you see in this image?'}\n\n" + "\n".join(h for _, h in attached)
+    hints = "\n".join(h for _, h in attached)
+    combined_text = f"{text}\n\n{hints}" if text else hints
     image_parts = [{"type": "image_url", "image_url": {"url": u}} for u, _ in attached]
     return [{"type": "text", "text": combined_text}, *image_parts], skipped
 
@@ -732,10 +733,11 @@ def build_native_content_parts(
 # the CLI's ``_preprocess_images_with_vision``, the TUI sidecar's ``_build_image_ref_message``): it opens with
 # ``[The user sent|attached an image`` and its last line names the image as ``image_url: <path>]``.
 _IMAGE_NOTE_RE = re.compile(r"\[The user (?:sent|attached) an image[\s\S]*?image_url: ([^\n]+?)(?: ~)?\](?:\n\n|$)")
-# ``build_native_content_parts``'s trailing hints, one line per image, after the caption; audio and video
+# ``build_native_content_parts``'s trailing hints, one line per image, after the caption if there is one; audio and video
 # clips (``agent.media_input``) add ``[Audio|Video attached at: <path> | <details>]`` lines to the same block.
-_NATIVE_HINTS_RE = re.compile(r"\n\n((?:\[(?:Image|Audio|Video) attached(?: at)?: [^\n]+\]\n?)+)$")
+_NATIVE_HINTS_RE = re.compile(r"(?:^|\n\n)((?:\[(?:Image|Audio|Video) attached(?: at)?: [^\n]+\]\n?)+)$")
 _NATIVE_HINT_RE = re.compile(r"\[Image attached(?: at)?: ([^\n]+)\]")
+# Stored turns from versions that filled in a question for images sent alone still carry it.
 _DEFAULT_CAPTIONS = ("What do you see in this image?", "What's in this attachment?")
 
 

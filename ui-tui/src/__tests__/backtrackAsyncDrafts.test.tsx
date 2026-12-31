@@ -296,8 +296,8 @@ describe('an armed edit through the real submit path', () => {
   it.each(['send', 'images only', 'cancel', 'continue', 'scroll'])('Enter during restore respects the draft action: %s', async mode => {
     const releases: Array<() => void> = []
     const shouldSend = mode === 'send' || mode === 'images only' || mode === 'scroll'
-    const caption = mode === 'images only' ? 'What do you see in this image?' : 'question'
-    const content = `${caption}\n\n[Image attached at: /shots/a.png]\n[Image attached at: /shots/b.png]`
+    const caption = mode === 'images only' ? '' : 'question\n\n'
+    const content = `${caption}[Image attached at: /shots/a.png]\n[Image attached at: /shots/b.png]`
 
     vi.mocked(stageImagePath).mockImplementation(path => new Promise(done => releases.push(() => done(staged(path) as any))))
     const { composer, gw, scrollWithSelection, send, slash, stdin, submit } = mount(async method => method === 'session.resume'

@@ -28,6 +28,7 @@ describe('splitImageNotes', () => {
       text: 'compare these'
     })
     expect(splitImageNotes('hello')).toEqual({ images: [], media: [], text: 'hello' })
+    expect(splitImageNotes('[Image attached at: /i/a.png]')).toEqual({ images: ['/i/a.png'], media: [], text: '' })
     expect(splitImageNotes('What do you see in this image?\n\n[Image attached at: /i/a.png]').text).toBe('')
   })
 })

@@ -159,10 +159,9 @@ class TestTurnInputCoercion:
         ]
         assert text == "caption"
 
-    def test_image_only_turn_gets_default_prompt_and_plain_text_is_unchanged(self):
+    def test_image_only_turn_adds_no_text_and_plain_text_is_unchanged(self):
         items, text = _build_turn_input([{"type": "image_url", "image_url": {"url": "https://x/a.png"}}])
-        assert text.strip()
-        assert items == [{"type": "text", "text": text}, {"type": "image", "url": "https://x/a.png"}]
+        assert (items, text) == ([{"type": "image", "url": "https://x/a.png"}], "")
         assert _build_turn_input("hi") == ([{"type": "text", "text": "hi"}], "hi")
 
 

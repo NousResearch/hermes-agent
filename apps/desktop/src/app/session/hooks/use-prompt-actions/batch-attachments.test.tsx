@@ -124,6 +124,26 @@ describe('usePromptActions batch attachment submit (HADESK-593)', () => {
     expect(submit?.attachments).toBeUndefined()
   })
 
+  it('sends images alone with empty text (#82847)', async () => {
+    $connection.set({ mode: 'local' } as never)
+    const calls: { method: string; params?: Record<string, unknown> }[] = []
+
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params })
+
+      return (method === 'image.attach' ? { attached: true, path: params?.path } : {}) as never
+    })
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
+    )
+    const image: ComposerAttachment = { id: 'image:a.png', kind: 'image', label: 'a.png', path: '/root/pictures/a.png' }
+
+    expect(await handle!.submitText('', { attachments: [image] })).toBe(true)
+    expect(calls.find(call => call.method === 'prompt.submit')?.params?.text).toBe('')
+  })
+
   it('sends every pre-staged image in one canonical attachments[] batch', async () => {
     $connection.set({ mode: 'local' } as never)
     $currentCwd.set('/root')

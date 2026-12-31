@@ -557,7 +557,7 @@ export function submitPrompt(
       void stageImagePath(text, deps.gw, destination)
         .then(image => {
           opts.attachments = [{ path: image.path, mime: image.mime }]
-          startSubmit(text, image.remainder || 'What do you see in this image?', showUserMessage)
+          startSubmit(text, image.remainder ?? '', showUserMessage)
         })
         .catch((error: Error) => {
           opts.queueItem?.settle?.(false)

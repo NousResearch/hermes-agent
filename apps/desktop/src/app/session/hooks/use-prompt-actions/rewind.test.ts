@@ -1251,7 +1251,7 @@ describe('failed-turn notice retry payload', () => {
     expect(params.attachments).toEqual([{ path: '/profile/cache/images/shot.png', mime: 'image/png' }])
   })
 
-  it('uses the image-only prompt when canonical attachment text is otherwise empty', async () => {
+  it('resends images that had no text with empty text', async () => {
     $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
     vi.mocked(readDesktopFileDataUrl).mockResolvedValue('data:image/png;base64,AAAA')
     vi.mocked(hermesApi).mockResolvedValue({ path: '/profile/cache/images/shot.png', mime_type: 'image/png' })
@@ -1282,7 +1282,7 @@ describe('failed-turn notice retry payload', () => {
     )
 
     const [, params] = submitCall(request)!
-    expect(params.text).toBe('What do you see in this image?')
+    expect(params.text).toBe('')
     expect(params.attachments).toEqual([{ path: '/profile/cache/images/shot.png', mime: 'image/png' }])
   })
 

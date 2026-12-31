@@ -819,7 +819,7 @@ class CLIStreamMixin:
         if enriched_parts:
             prefix = "\n\n".join(enriched_parts)
             return f"{prefix}\n\n{user_text}" if user_text else prefix
-        return user_text or "What do you see in this image?"
+        return user_text or "[The user attached an image, but the file could not be found.]"
 
     def _console_print(self, *args, **kwargs):
         """Print through the active command-safe console (prompt_toolkit-safe Rich once the

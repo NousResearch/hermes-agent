@@ -158,8 +158,6 @@ def _build_turn_input(user_input: Any) -> tuple[list[dict], str]:
             if mapped is not None:
                 images.append(mapped)
     text = "\n\n".join(t for t in texts if t).strip()
-    if not text and images:
-        text = "What do you see in this image?"
     items: list[dict] = [{"type": "text", "text": text}] if text or not images else []
     return items + images, text
 

@@ -208,10 +208,11 @@ def test_a_bare_screenshot_is_named_from_the_reply(chat, fake_llm):
     assert chat.stored() == ("Sidebar text garbled after resume", TitleSource.LLM)
 
 
-def test_a_screenshot_sent_from_the_app_is_named_from_the_first_look(chat, fake_llm):
-    """The apps add a default caption to a bare screenshot, so it is titled like any opener that names no topic."""
+@pytest.mark.parametrize("caption", ["", "What do you see in this image?\n\n"], ids=["bare", "older-app"])
+def test_a_screenshot_sent_from_the_app_is_named_from_the_first_look(chat, fake_llm, caption):
+    """A bare screenshot (older apps added a default caption) is titled like any opener that names no topic."""
     fake_llm.push_aux(reply("Image content description", True), reply("Garbled sidebar text"))
-    chat.user([{"type": "text", "text": "What do you see in this image?\n\n[Image attached at: /tmp/a.png]"}, SCREENSHOT])
+    chat.user([{"type": "text", "text": f"{caption}[Image attached at: /tmp/a.png]"}, SCREENSHOT])
     chat.progress("The screenshot shows garbled sidebar text.", after_tool=False)
     assert chat.stored() == ("Garbled sidebar text", TitleSource.DERIVED)
 

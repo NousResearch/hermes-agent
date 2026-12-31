@@ -5,7 +5,7 @@ import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { TYPING_IDLE_MS } from '../config/timing.js'
-import { expandTokens, imageAttachments } from '../domain/attachments.js'
+import { expandTokens, imageAttachments, imageToken } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { freshCompletionRow } from '../hooks/useCompletion.js'
 import { queueItem, type QueueItem } from '../hooks/useQueue.js'
@@ -640,11 +640,8 @@ export function useSubmission(opts: UseSubmissionOptions) {
   // launcher/script text, and one-shot mode already treats them literally.
   const submitLiteral = useCallback(
     (value: string, attachments?: Array<{ path: string; mime: string }>) => {
-      if (!value.trim()) {
-        return
-      }
-
-      send(value, true, value, v => v, { skipDetectDrop: true, attachments })
+      // An image alone is a complete prompt: the row shows its token, the text stays empty.
+      send(value, true, value || imageToken(1), v => v, { skipDetectDrop: true, attachments })
     },
     [send]
   )

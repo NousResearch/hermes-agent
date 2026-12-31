@@ -17,6 +17,7 @@ from agent.image_routing import (
     _should_probe_ollama_vision,
     _supports_vision_override,
     build_native_content_parts,
+    split_image_notes,
     decide_image_input_mode,
     extract_image_refs,
 )
@@ -184,6 +185,21 @@ def _png_bytes() -> bytes:
 
 
 class TestBuildNativeContentParts:
+    @pytest.mark.parametrize("caption", ["", "  \n"])
+    def test_images_alone_get_no_invented_question(self, tmp_path: Path, caption):
+        """#82847: the text part holds only the path hints, and they split back off as no typed text."""
+        img = tmp_path / "scan.png"
+        img.write_bytes(_png_bytes())
+        url = "https://example.org/b.png"
+        parts, skipped = build_native_content_parts(caption, [str(img)], [url])
+        assert skipped == []
+        assert parts[0] == {"type": "text", "text": f"[Image attached at: {img}]\n[Image attached: {url}]"}
+        assert [p["type"] for p in parts] == ["text", "image_url", "image_url"]
+        assert split_image_notes(parts[0]["text"]) == ("", [str(img), url])
+
+    def test_question_stored_by_older_versions_still_splits_off(self):
+        assert split_image_notes("What do you see in this image?\n\n[Image attached at: /a.png]") == ("", ["/a.png"])
+
     def test_text_then_image(self, tmp_path: Path):
         img = tmp_path / "cat.png"
         img.write_bytes(_png_bytes())

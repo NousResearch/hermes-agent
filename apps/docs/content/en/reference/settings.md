@@ -1492,6 +1492,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `voice.grok_live.wake_names` | empty |  |  | [Voice Mode](../user-guide/features/voice-mode.md) |
 | `voice.input_device` | unset |  |  | [Voice Mode](../user-guide/features/voice-mode.md) |
 | `voice.instructions` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `voice.long_reply_words` | `60` |  |  | [Voice Mode](../user-guide/features/voice-mode.md) |
 | `voice.max_recording_seconds` | `120` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `voice.output_device` | unset |  |  | [Voice Mode](../user-guide/features/voice-mode.md) |
 | `voice.record_key` | `"ctrl+b"` |  |  | [CLI Interface](../user-guide/cli.mdx) |

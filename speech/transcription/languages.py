@@ -1,10 +1,12 @@
-"""Which local engine a config needs: TinyASR, or Whisper by choice or for a language TinyASR lacks.
+"""Which local engine a config needs (TinyASR, or Whisper by choice or for a language TinyASR lacks), and the one
+form a spoken language is reported in.
 
 Standard library only: PM reads it while it decides whether an update still needs Whisper's packages.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Optional
 
 from speech.transcription.tinyasr_models import PACK_OF
@@ -32,6 +34,36 @@ def language_code(value: object) -> Optional[str]:
     if base == "sr" and "latn" in parts:
         return "sr_latn"
     return base if base in PACK_OF else None
+
+
+# Three-letter codes (ElevenLabs answers with these) and retired or narrower two-letter ones -> ISO 639-1.
+_ISO_639_1 = {pair[:-3]: pair[-2:] for pair in (
+    "afr:af amh:am ara:ar arb:ar asm:as aze:az azj:az bel:be ben:bn bos:bs bul:bg cat:ca ces:cs cmn:zh cym:cy dan:da "
+    "deu:de ell:el eng:en est:et ekk:et fas:fa pes:fa fil:tl tgl:tl fin:fi fra:fr ful:ff gle:ga glg:gl guj:gu hau:ha "
+    "heb:he hin:hi hrv:hr hun:hu hye:hy ibo:ig ind:id isl:is ita:it jav:jv jpn:ja kan:kn kat:ka kaz:kk khm:km kir:ky "
+    "kor:ko kur:ku kmr:ku ckb:ku lao:lo lav:lv lvs:lv lin:ln lit:lt ltz:lb lug:lg mal:ml mar:mr mkd:mk mlt:mt mon:mn "
+    "khk:mn mri:mi msa:ms zsm:ms mya:my nep:ne npi:ne nld:nl nor:no nob:no nno:no nb:no nn:no nya:ny oci:oc ori:or "
+    "ory:or pan:pa pol:pl por:pt pus:ps ron:ro rus:ru sin:si slk:sk slv:sl sna:sn snd:sd som:so spa:es sqi:sq srp:sr "
+    "swa:sw swh:sw swe:sv tam:ta tat:tt tel:te tgk:tg tha:th tuk:tk tur:tr ukr:uk urd:ur uzb:uz uzn:uz vie:vi wol:wo "
+    "xho:xh yor:yo zho:zh zul:zu iw:he in:id jw:jv").split()}
+_NO_LANGUAGE = frozenset({"mis", "mul", "und", "zxx"})  # ISO 639's "uncoded", "several", "undetermined", "not speech"
+
+
+def iso_language(value: object) -> Optional[str]:
+    """The spoken language in the form plugins get it: ISO 639-1 (``en``), or 639-3 where there is none (``yue``).
+
+    Region, script and dialect are dropped (``pt-BR``, ``zh-Hans``, ``no-Bokmål``): providers disagree on them.
+    None for anything that is not a language code."""
+    base = _text(value).replace("_", "-").casefold().split("-")[0]
+    base = _ISO_639_1.get(base, base)
+    is_code = base.isascii() and base.isalpha() and len(base) in (2, 3) and base not in _NO_LANGUAGE
+    return base if is_code else None
+
+
+def agreed_language(heard: Iterable[object]) -> Optional[str]:
+    """The one language every part of a recording was heard in, or None when they differ or one is unknown."""
+    found = {iso_language(value) for value in heard}
+    return found.pop() if len(found) == 1 else None
 
 
 def _text(value: object) -> str:

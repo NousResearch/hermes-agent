@@ -20,7 +20,7 @@ from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, 
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
-from gateway.bot_peer_notices import automatic_notices_allowed, reply_for_author
+from gateway.bot_peer_notices import automatic_notices_allowed, public_failure_notice, reply_for_author
 from gateway.config import Platform
 from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -159,6 +159,8 @@ class GatewayTurnPersistenceMixin:
         # Runtime copy is withheld from a bot peer (#137027); a human gets the presented notice.
         if not (_notices_allowed and _intentional_silence):
             response = reply_for_author(_silence_source, agent_result, response)
+        if not (_intentional_silence or response.strip() or agent_result.get("already_sent")):
+            response = public_failure_notice() or response
         agent_messages = agent_result.get("messages", [])
         logger.info(
             "response ready: platform=%s chat=%s session=%s time=%.1fs api_calls=%d response=%d chars",
@@ -189,7 +191,9 @@ class GatewayTurnPersistenceMixin:
             # processed" lines are new inbound messages for its turn loop (#137027).
             if _notices_allowed:
                 response = _normalize_empty_agent_response(agent_result, response, history_len=len(history))
-            response = _sanitize_gateway_final_response(source.platform, response)
+            # A review kept from a failed public run may open with "HTTP 401": it is not an error to replace.
+            response = _sanitize_gateway_final_response(source.platform, response, replace_errors=not (
+                agent_result.get("answer_text") and public_failure_notice()))
 
         # The agent thread already updated the contextvar; propagate to SessionEntry + _save() only
         # if the binding still points at the session this run was launched against.
@@ -249,6 +253,9 @@ class GatewayTurnPersistenceMixin:
         block, so they are always False here. The single resolver for the block renderer AND the
         stream gate that keeps reasoning above a streamed answer (one combined message)."""
         if source.platform == Platform.LOCAL and not _acp_launch(self, source):
+            return False
+        from gateway.session_context import turn_replies_on_github
+        if turn_replies_on_github():  # reasoning never goes on a public PR
             return False
         from gateway.run import _load_gateway_config, _platform_config_key, _resolve_gateway_display_bool
         try:
@@ -483,7 +490,8 @@ class GatewayTurnPersistenceMixin:
             else:  # the deferred reset evicts after settlement: return a buffered steer with this result
                 self._queue_steer_after_eviction(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     session_key, source, self._take_steer_before_eviction(session_key, source, event))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
+            if automatic_notices_allowed(source):
+                response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
 
     @staticmethod
@@ -883,7 +891,7 @@ class GatewayTurnPersistenceMixin:
         if (delivered or agent_result.get("already_sent")) and not intentional_silence:
             self._note_bot_reply(source)
         self._hold_bot_chain_after_failure(source, agent_result)
-        if isinstance(agent_result.get("usage_limit"), dict):
+        if isinstance(agent_result.get("usage_limit"), dict) and automatic_notices_allowed(source):
             self._schedule_usage_limit_offer(event, agent_result["usage_limit"], session_key=session_key,
                                              generation=run_generation)
         return delivered

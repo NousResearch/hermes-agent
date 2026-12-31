@@ -1,6 +1,5 @@
-import { type FormEvent, type RefObject, useEffect, useId, useState } from 'react'
+import { type FormEvent, type RefObject, useEffect, useId, useRef } from 'react'
 
-import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { Button } from '@/components/ui/button'
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldHint } from '@/components/ui/field'
@@ -8,43 +7,29 @@ import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { Globe } from '@/lib/icons'
 
-import type { PreviewSignInCredentials, PreviewSignInRequest } from '../../../../electron/preview-guest-sign-in'
+import type { PreviewSignInCredentials, PreviewSignInEvent } from '../../../../electron/preview-guest-sign-in'
 
-import { guestId, type OffscreenGuest } from './preview-guest-offscreen'
+import type { OffscreenGuest } from './preview-guest-offscreen'
+import { type GuestPromptBridge, useGuestPrompt } from './preview-guest-prompt'
 import { focusOnOpen, PageQuestion } from './preview-page-question'
 
-interface OpenSignIn {
-  /** Sent: only the address and the cover stay, until the page arrives. */
-  answered: boolean
-  request: PreviewSignInRequest
-  webContentsId: number
+/** `answered`: sent; only the address and the cover stay, until the page arrives. */
+type SignInEvent = PreviewSignInEvent & { answered?: boolean }
+
+const bridge: GuestPromptBridge<SignInEvent> = {
+  refuse: (webContentsId, id) => void window.hermesDesktop?.answerPreviewSignIn?.(webContentsId, id, 'unseen'),
+  subscribe: callback => window.hermesDesktop?.onPreviewSignIn?.(callback)
 }
 
 /** What the page in `webviewRef` asks for. `open.request.address` belongs in the
  *  address field while it is set: that site is asking, not the page on screen. */
 export function usePreviewSignIn(webviewRef: RefObject<null | OffscreenGuest>) {
-  const visible = usePaneVisible()
-  const [open, setOpen] = useState<null | OpenSignIn>(null)
-
-  useEffect(
-    () =>
-      window.hermesDesktop?.onPreviewSignIn?.(({ request, webContentsId }) => {
-        if (!request) {
-          setOpen(current => (current?.webContentsId === webContentsId ? null : current))
-        } else if (guestId(webviewRef.current) === webContentsId) {
-          if (visible) {
-            setOpen({ answered: false, request, webContentsId })
-          } else {
-            void window.hermesDesktop?.answerPreviewSignIn?.(webContentsId, request.id, 'unseen')
-          }
-        }
-      }),
-    [visible, webviewRef]
-  )
+  const [event, setEvent] = useGuestPrompt(webviewRef, bridge)
+  const open = event?.request ? { ...event, request: event.request } : null
 
   const answer = (credentials: null | PreviewSignInCredentials) => {
     if (open) {
-      setOpen(credentials && open.request.address ? { ...open, answered: true } : null)
+      setEvent(credentials && open.request.address ? { ...open, answered: true } : null)
       void window.hermesDesktop?.answerPreviewSignIn?.(open.webContentsId, open.request.id, credentials)
     }
   }
@@ -53,11 +38,24 @@ export function usePreviewSignIn(webviewRef: RefObject<null | OffscreenGuest>) {
 }
 
 /** The HTTP sign-in prompt of one Browser tab. The typed values live in the
- *  form's own fields until they are sent. */
-export function PreviewSignIn({ answer, open }: ReturnType<typeof usePreviewSignIn>) {
+ *  form's own fields until they are sent, also while it `waits` for another
+ *  question to be answered first. */
+export function PreviewSignIn({
+  answer,
+  open,
+  waits = false
+}: ReturnType<typeof usePreviewSignIn> & { waits?: boolean }) {
   const { t } = useI18n()
   const copy = t.preview.web
   const fieldId = useId()
+  const form = useRef<HTMLFormElement | null>(null)
+  const id = open?.request.id
+
+  useEffect(() => {
+    if (!waits) {
+      focusOnOpen(form.current)
+    }
+  }, [id, waits])
 
   if (!open || (open.answered && !open.request.coversPage)) {
     return null
@@ -67,12 +65,12 @@ export function PreviewSignIn({ answer, open }: ReturnType<typeof usePreviewSign
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    answer({ password: String(form.get('password') ?? ''), username: String(form.get('username') ?? '') })
+    const typed = new FormData(event.currentTarget)
+    answer({ password: String(typed.get('password') ?? ''), username: String(typed.get('username') ?? '') })
   }
 
   return (
-    <PageQuestion covers={request.coversPage} onCancel={() => answer(null)} slot="preview-sign-in">
+    <PageQuestion covers={request.coversPage} onCancel={() => answer(null)} slot="preview-sign-in" waits={waits}>
       {!answered && (
         <form
           aria-describedby={`${fieldId}-body`}
@@ -80,7 +78,7 @@ export function PreviewSignIn({ answer, open }: ReturnType<typeof usePreviewSign
           className="grid gap-4"
           key={request.id}
           onSubmit={submit}
-          ref={focusOnOpen}
+          ref={form}
         >
           <DialogHeader>
             <DialogTitle icon={Globe} id={`${fieldId}-title`}>

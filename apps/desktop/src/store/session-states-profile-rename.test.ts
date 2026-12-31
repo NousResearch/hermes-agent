@@ -17,6 +17,7 @@ import { immediateMetricsLocks, setMetricsGate } from './desktop-metrics-test-lo
 describe('migrateTilesForProfile', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
   })
 

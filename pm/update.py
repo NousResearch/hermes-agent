@@ -408,7 +408,7 @@ _BTBN_TAG = re.compile(r"autobuild-(\d{4})-(\d{2})-\d{2}-\d{2}-\d{2}")
 
 
 def btbn_index() -> dict[str, dict[str, tuple[str, str]]]:
-    """Newest retained (month-end) static GPL asset per target/version, as (tag, name).
+    """Newest retained (month-end) shared GPL asset per target/version, as (tag, name).
 
     BtbN keeps only its 14 newest autobuild tags (about two weeks of
     dailies) plus the last build of each month for two years
@@ -416,7 +416,7 @@ def btbn_index() -> dict[str, dict[str, tuple[str, str]]]:
     current month's newest tag is still a daily the next build displaces,
     so the newest eligible tag is last month's final build.
 
-    Releases also contain macOS, shared and LGPL builds. Retain target
+    Releases also contain macOS, static and LGPL builds. Retain target
     identity here so discovery and pinning select the same artifact.
     """
     releases: list[dict] = []
@@ -445,12 +445,10 @@ def btbn_index() -> dict[str, dict[str, tuple[str, str]]]:
         months_seen.add(month)
         for asset in release.get("assets", []):
             name = asset.get("name", "")
-            # Windows ships .zip, Linux .tar.xz. `gpl-shared`/`lgpl` differ
-            # in the segment after the arch, so requiring "-gpl-<ver>" right
-            # after it excludes both.
+            # Windows ships .zip, Linux .tar.xz; "-gpl-shared-<ver>" excludes static gpl and lgpl.
             m = re.fullmatch(
                 r"ffmpeg-n(\d+\.\d+\.\d+)-.+-"
-                r"(win|linux)(64|arm64)-gpl-\d+\.\d+\.(?:zip|tar\.xz)",
+                r"(win|linux)(64|arm64)-gpl-shared-\d+\.\d+\.(?:zip|tar\.xz)",
                 name,
             )
             if m:

@@ -1,246 +1,81 @@
 /**
- * A Browser page that asks to stay (`beforeunload`, unsaved text).
+ * Ends the document of an in-app Browser page for certain, then brings the page back.
  *
- * Chromium wants its answer at once and Electron shows no question of its own, so the page stays, the
- * window that shows it is told, and it asks the user. On Leave that one navigation is done again and let
- * through.
- *
- * A Leave is good for the navigation it was given for and nothing else. Whoever starts a navigation
- * announces it here first, and only the one that names the answered question passes. That ends with any
- * navigation of the page, with input in it, with another announcement, and after a short time.
+ * Only a replaced document lets go of the camera, and a reload replaces it when the site's server says
+ * so: a 204, a download or silence leaves the old one running. So a blank page takes its place first,
+ * which no server is asked for, and only then the history goes back to the page, however long that takes.
  */
 
-import type { NavigationEntry, WebContents } from 'electron'
+import type { Event, WebContents } from 'electron'
 
-import { GUEST_PRESS_CHANNEL } from './preview-guest-gesture'
+const BLANK = 'about:blank'
 
-export const PREVIEW_LEAVE_CHANNEL = 'hermes:preview-leave'
+/** A page still there after this long is holding on in its own unload handlers. */
+const HOLDING_ON_MS = 800
 
-/** How long a click on a link may take to start its navigation. */
-const LINK_MS = 5_000
-/** How long a page may take to be asked again once the user said Leave. */
-export const LEAVE_MS = 2_000
+const leaving = new WeakSet<WebContents>()
 
-export type GuestCommand = 'back' | 'forward' | 'reload'
-export type LeaveKind = 'close' | 'open' | GuestCommand
+/** Whether `guest`'s page is being ended for certain: it has no say, and nobody is asked. */
+export const isBeingReplaced = (guest: WebContents): boolean => leaving.has(guest)
 
-export interface PreviewLeaveEvent {
-  /** What was announced: by the window, or by a gesture main ran in the page itself. */
-  command?: LeaveKind
-  /** The link the user pressed in the page. */
-  link?: string
-  /** Names this question when its answer comes back. */
-  question: number
-  webContentsId: number
-}
-
-export interface PreviewNavigationNotice {
-  /** Nothing starts: it only ends a Leave that is still open. */
-  kind: 'none' | LeaveKind
-  /** The question the user answered with Leave. */
-  question?: number
-  url?: string
-}
-
-/** The history entry a Back or Forward was for. */
-interface Step {
-  active: number
-  entry: NavigationEntry
-  kind: 'back' | 'forward'
-  length: number
-}
-
-interface Leaving {
-  allowedUntil: number
-  command?: LeaveKind
-  /** Where `command` leads if that is only another place in this page. */
-  inPage?: string
-  link?: { at: number; url: string }
-  /** Questions before this one were answered, or were about an earlier page. */
-  oldest: number
-  /** History positions that are this same page. */
-  own: Set<number>
-  step?: Step
-  /** By question. */
-  steps: Map<number, Step>
-}
-
-const leavingByGuest = new WeakMap<WebContents, Leaving>()
-let nextQuestion = 0
-
-export function watchPreviewGuestLeave(guest: WebContents): void {
-  const { hostWebContents: owner, id } = guest
-
-  if (!owner) {
+export function replaceAndReturn(guest: WebContents): void {
+  if (leaving.has(guest)) {
     return
   }
 
-  const leaving: Leaving = { allowedUntil: 0, oldest: 0, own: new Set(), steps: new Map() }
-  leavingByGuest.set(guest, leaving)
-
-  const revoke = () => {
-    leaving.allowedUntil = 0
-  }
-
-  const forget = () => {
-    leaving.command = undefined
-    leaving.link = undefined
-    leaving.step = undefined
-  }
-
-  // Trusted presses only, reported by our own preload (preview-guest-gesture.ts).
-  guest.ipc.on(GUEST_PRESS_CHANNEL, (_event, _kind: unknown, _at: unknown, link: unknown) => {
-    leaving.link = typeof link === 'string' && /^https?:/i.test(link) ? { at: Date.now(), url: link } : undefined
-  })
-
-  // The page may hold something new from here on, whoever typed it.
-  guest.on('before-input-event', (_event, { type }) => type === 'keyDown' && revoke())
-  guest.on('before-mouse-event', (_event, { type }) => type === 'mouseDown' && revoke())
-  guest.on('input-event', (_event, { type }) => type === 'gestureTap' && revoke())
-
-  guest.on('will-prevent-unload', event => {
-    const { allowedUntil, command, link, step } = leaving
-    revoke()
-    forget()
-
-    if (Date.now() < allowedUntil) {
-      event.preventDefault()
-    } else if (!owner.isDestroyed()) {
-      const question = ++nextQuestion
-
-      if (step) {
-        leaving.steps.set(question, step)
-      }
-
-      owner.send(PREVIEW_LEAVE_CHANNEL, {
-        command,
-        link: link && Date.now() - link.at < LINK_MS ? link.url : undefined,
-        question,
-        webContentsId: id
-      } satisfies PreviewLeaveEvent)
-    }
-  })
-
-  guest.on('did-start-navigation', ({ isMainFrame, isSameDocument, url }) => {
-    if (!isMainFrame) {
-      return
-    }
-
-    revoke()
-
-    // Changing its address does not mean that the page went where it was sent.
-    if (!isSameDocument || url === leaving.inPage || url === leaving.link?.url) {
-      forget()
-    }
-  })
-
-  guest.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
-    if (isMainFrame) {
-      leaving.own.add(guest.navigationHistory.getActiveIndex())
-    }
-  })
-
-  // Another page: every question so far was about one that is gone.
-  guest.on('did-navigate', () => {
-    leaving.oldest = nextQuestion + 1
-    leaving.steps.clear()
-    leaving.own = new Set([guest.navigationHistory.getActiveIndex()])
-  })
-}
-
-/** Where Back or Forward leads right now, past the places that are this same page. */
-function stepFrom({ navigationHistory: history }: WebContents, own: Set<number>, kind: 'back' | 'forward') {
-  const active = history.getActiveIndex()
-  const length = history.length()
-  const by = kind === 'back' ? -1 : 1
-  let index = active + by
-
-  while (own.has(index)) {
-    index += by
-  }
-
-  const entry = index >= 0 && index < length ? history.getEntryAtIndex(index) : undefined
-
-  return entry ? { active, entry, kind, length } : undefined
-}
-
-const isSameEntry = (a: NavigationEntry, b: NavigationEntry) => a.url === b.url && a.pageState === b.pageState
-
-function announce(guest: WebContents, leaving: Leaving, { kind, question, url }: PreviewNavigationNotice): void {
-  const isAnswer = question !== undefined && question >= leaving.oldest
-  leaving.allowedUntil = 0
-  // Something newer is done with the page: no earlier question may send it away any more.
-  leaving.oldest = nextQuestion + 1
-
-  if (kind === 'none') {
-    return
-  }
+  leaving.add(guest)
 
   const history = guest.navigationHistory
-  const isStep = kind === 'back' || kind === 'forward'
-  leaving.step = isStep ? stepFrom(guest, leaving.own, kind) : undefined
-  leaving.command = isStep && !leaving.step ? undefined : kind
-  leaving.inPage = isStep ? history.getEntryAtIndex(history.getActiveIndex() + (kind === 'back' ? -1 : 1))?.url : url
+  const index = history.getActiveIndex()
+  let userLeft = false
 
-  if (isAnswer) {
-    leaving.allowedUntil = Date.now() + LEAVE_MS
-  }
-}
+  // A page must not be able to stay by refusing to be left.
+  const leaveAnyway = (event: Event) => event.preventDefault()
 
-export function noteGuestCommand(guest: WebContents, command: GuestCommand): void {
-  const leaving = leavingByGuest.get(guest)
-
-  if (leaving) {
-    announce(guest, leaving, { kind: command })
-  }
-}
-
-const leavingFor = (sender: WebContents, guest: undefined | WebContents) =>
-  guest?.hostWebContents === sender ? leavingByGuest.get(guest) : undefined
-
-/** The window that shows `guest` is about to send it somewhere. */
-export function announcePreviewNavigation(
-  sender: WebContents,
-  guest: undefined | WebContents,
-  notice: PreviewNavigationNotice
-): void {
-  const leaving = leavingFor(sender, guest)
-
-  if (guest && leaving) {
-    announce(guest, leaving, notice)
-  }
-}
-
-/** Leave, on a Back or Forward: to the entry it was for, wherever the page has moved since. False when
- *  that entry is no longer in the history, and the page stays. */
-export function repeatPreviewStep(sender: WebContents, guest: undefined | WebContents, question: number): boolean {
-  const leaving = leavingFor(sender, guest)
-  const step = leaving?.steps.get(question)
-
-  if (!guest || !leaving || !step || question < leaving.oldest) {
-    return true
+  const onStart = (details: { isMainFrame: boolean; isSameDocument: boolean; url: string }) => {
+    userLeft ||= details.isMainFrame && !details.isSameDocument && details.url !== BLANK
   }
 
-  const { active, entry, kind, length } = step
-  const history = guest.navigationHistory
-  const now = history.getActiveIndex()
-  const index = history.getAllEntries().findIndex(candidate => isSameEntry(candidate, entry))
-
-  if (index === -1 || index === now) {
-    return false
+  const over = () => {
+    clearTimeout(timer)
+    leaving.delete(guest)
+    guest.removeListener('will-prevent-unload', leaveAnyway)
+    guest.removeListener('did-start-navigation', onStart)
+    guest.removeListener('did-navigate', onReplaced)
+    guest.removeListener('render-process-gone', onGone)
+    guest.removeListener('destroyed', over)
   }
 
-  const hasMoved = now !== active || history.length() !== length
-  announce(guest, leaving, { kind, question })
+  const onReplaced = (_event: Event, url: string) => {
+    over()
 
-  // Chromium passes over entries that a page made without the user; only its own step knows them.
-  if (hasMoved || !isSameEntry(stepFrom(guest, leaving.own, kind)?.entry ?? entry, entry)) {
-    history.goToIndex(index)
-  } else if (kind === 'back') {
-    history.goBack()
-  } else {
-    history.goForward()
+    // Not over a navigation the user began meanwhile; that one may also have come first and ended the page.
+    if (url === BLANK && !userLeft) {
+      guest.once('did-navigate', () => {
+        if (history.getEntryAtIndex(index + 1)?.url === BLANK) {
+          history.removeEntryAtIndex(index + 1)
+        }
+      })
+      history.goToIndex(index)
+    }
   }
 
-  return true
+  const onGone = () => {
+    over()
+
+    if (!userLeft) {
+      setImmediate(() => !guest.isDestroyed() && guest.reload())
+    }
+  }
+
+  // The last resort only: a popup of the page shares its process, and goes with it.
+  const timer = setTimeout(() => guest.forcefullyCrashRenderer(), HOLDING_ON_MS)
+
+  guest.on('will-prevent-unload', leaveAnyway)
+  guest.on('did-start-navigation', onStart)
+  guest.on('did-navigate', onReplaced)
+  guest.on('render-process-gone', onGone)
+  guest.once('destroyed', over)
+  // Rejects as soon as the way back begins.
+  guest.loadURL(BLANK).catch(() => undefined)
 }

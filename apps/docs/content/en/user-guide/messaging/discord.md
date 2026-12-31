@@ -396,6 +396,7 @@ discord:
     roles: false                  # @role pings (default: false)
     users: true                   # @user pings (default: true)
     replied_user: true            # reply-reference pings the author (default: true)
+  allow_all_mentions_in_direct_sends: false  # true: hermes send / send_message / cron REST sends ping every mention
 
 # Session isolation (applies to all gateway platforms, not just Discord)
 group_sessions_per_user: true     # Isolate sessions per user in shared channels
@@ -1033,6 +1034,23 @@ DISCORD_ALLOW_MENTION_ROLES=false
 DISCORD_ALLOW_MENTION_USERS=true
 DISCORD_ALLOW_MENTION_REPLIED_USER=true
 ```
+
+#### Direct sends: `hermes send`, `send_message` and cron
+
+The same policy applies to messages Hermes posts outside a conversation: `hermes send`, the `send_message` tool, and a cron delivery that does not go through the connected bot (the gateway is not running, or its delivery failed and cron fell back to a direct send). With the defaults, an `@everyone`, `@here` or role mention (`<@&ROLE_ID>`) in such a message is still shown but notifies nobody, and the send reports no error.
+
+A script or scheduled job that pings everyone or a role on purpose needs one of two settings:
+
+- `discord.allow_mentions.everyone` / `discord.allow_mentions.roles`: allows those pings everywhere, including in the bot's replies in chat.
+- `discord.allow_all_mentions_in_direct_sends: true`: direct sends ping every mention in their text, whatever `allow_mentions` says. The bot's replies in chat keep following `allow_mentions`.
+
+```yaml
+# ~/.hermes/config.yaml
+discord:
+  allow_all_mentions_in_direct_sends: true   # default: false
+```
+
+The second setting is the narrower one for alerting scripts. It has no env var, and it also covers `send_message` calls the model makes, so leave it off unless something you run needs it. A cron job that the connected bot delivers follows `allow_mentions` either way; only its direct-send fallback reads this setting.
 
 :::tip
 Leave `everyone` and `roles` at `false` unless you know exactly why you need them. It is very easy for an LLM to produce the string `@everyone` inside a normal-looking response; without this protection, that would notify every member of your server.

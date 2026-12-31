@@ -39,6 +39,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
 import { PreviewAddressField } from './preview-address-field'
+import { type BarCapture, PreviewCaptureButton } from './preview-capture-button'
 import { type PageZoom, PageZoomMenuRow } from './preview-page-zoom'
 import { PreviewVaultButton } from './preview-vault-picker'
 
@@ -47,6 +48,8 @@ interface PreviewBrowserBarProps {
   annotateMode?: boolean
   canGoBack: boolean
   canGoForward: boolean
+  /** The camera or microphone the page was given, and the way to take it back. */
+  capture?: BarCapture
   commentCount?: number
   consoleOpen: boolean
   devToolsOpen: boolean
@@ -97,6 +100,7 @@ export function PreviewBrowserBar({
   annotateMode = false,
   canGoBack,
   canGoForward,
+  capture,
   commentCount = 0,
   consoleOpen,
   devToolsOpen,
@@ -167,6 +171,8 @@ export function PreviewBrowserBar({
         stopped={stopped}
         url={url}
       />
+      {/* In both shells: a page must not hold the camera or microphone without a sign and a way out. */}
+      {capture ? <PreviewCaptureButton capture={capture} glyph={portal ? PortalBarGlyph : PaneStripGlyph} /> : null}
       {portal ? (
         <PortalBrowserTrailingControls
           annotateMode={annotateMode}

@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode } from 'react'
+import { type KeyboardEvent, type ReactNode, useState } from 'react'
 
 import { Dialog } from '@/components/ui/dialog'
 import { isImeComposing } from '@/lib/ime'
@@ -10,6 +10,18 @@ interface PageQuestionProps {
   covers?: boolean
   onCancel: () => void
   slot: string
+  /** Another question comes first; this one keeps what was typed into it. */
+  waits?: boolean
+}
+
+/** One question can follow another, and a page picks the moment it asks. */
+const SETTLE_MS = 500
+
+/** False while the question has only just come up, maybe under a click meant for what was there before. */
+export function useSettled(): () => boolean {
+  const [shownAt] = useState(() => performance.now())
+
+  return () => performance.now() - shownAt >= SETTLE_MS
 }
 
 /**
@@ -21,7 +33,7 @@ interface PageQuestionProps {
  * whole window, and the app reads any `role="dialog"` as covering the chat, which
  * would switch off Escape-to-stop there. Here Escape belongs to the question.
  */
-export function PageQuestion({ children, covers, onCancel, slot }: PageQuestionProps) {
+export function PageQuestion({ children, covers, onCancel, slot, waits }: PageQuestionProps) {
   const onKeyDown = (event: KeyboardEvent) => {
     // Typing here is not a shortcut for the pane or the chat.
     event.stopPropagation()
@@ -36,6 +48,7 @@ export function PageQuestion({ children, covers, onCancel, slot }: PageQuestionP
     <div
       className={cn('absolute inset-0 z-20 [contain:layout]', covers ? 'bg-background' : 'bg-black/22')}
       data-slot={slot}
+      hidden={waits}
     >
       {children && (
         <Dialog open>

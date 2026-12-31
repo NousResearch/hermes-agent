@@ -640,6 +640,42 @@ describe('buildToolView memory status', () => {
   })
 })
 
+// The image card owns every successful generation; a refused or malformed
+// result lands on the generic row, whose title must not claim a picture was
+// made (#175987).
+describe('buildToolView image_generate title', () => {
+  const image = (overrides: Partial<Parameters<typeof part>[0]> = {}) =>
+    buildToolView(part({ toolName: 'image_generate', ...overrides }), '')
+
+  it('reads a refused generation as failed, never as done', () => {
+    const failures = [
+      { result: { error: 'OpenAI image generation failed: Error code: 401 - Incorrect API key provided' } },
+      {
+        result: JSON.stringify({
+          error: 'OpenAI image generation failed: Error code: 401 - Incorrect API key provided'
+        })
+      },
+      { isError: true, result: 'OpenAI image generation failed' }
+    ]
+
+    for (const failure of failures) {
+      expect(image(failure)).toMatchObject({ status: 'error', title: 'Failed to generate image' })
+      expect(image(failure).title).not.toBe('Generated image')
+    }
+  })
+
+  it('keeps "Generated image" for a landed result', () => {
+    expect(image({ result: { image_path: '/tmp/cat.png' } })).toMatchObject({
+      status: 'success',
+      title: 'Generated image'
+    })
+  })
+
+  it('reads "Generating image" while the call is still out', () => {
+    expect(image({ result: undefined })).toMatchObject({ status: 'running', title: 'Generating image' })
+  })
+})
+
 // The delegate card asks `toolCallFailed` before it decides to list children,
 // so the shapes the delegate tool answers with have to stay distinct here: a
 // batch it rejected never dispatched, while a dispatched batch or a settled

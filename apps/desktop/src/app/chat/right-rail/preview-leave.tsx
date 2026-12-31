@@ -10,14 +10,14 @@ import { noteHeldByPage } from '@/lib/preview-leave'
 import { originalPageUrl } from '@/lib/preview-origin'
 import { userTouchedLast, watchAgentTouch } from '@/lib/preview-touch'
 import { notify } from '@/store/notifications'
-import { $previewTabs } from '@/store/preview'
+import { $offscreenPreviewOpen, $previewReveal, $previewTabs } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { askPageBeforeClose, type PendingClose } from '@/store/preview-page-close'
 
-import type { LeaveKind, PreviewNavigationNotice } from '../../../../electron/preview-guest-leave'
+import type { LeaveKind, PreviewNavigationNotice } from '../../../../electron/preview-guest-leave-question'
 
 import { guestId, type OffscreenGuest } from './preview-guest-offscreen'
-import { focusOnOpen, PageQuestion } from './preview-page-question'
+import { focusOnOpen, PageQuestion, useSettled } from './preview-page-question'
 import { USER_INPUT_CHANNEL } from './preview-visits'
 
 /** One thing that takes the page away, to be done again if the user says Leave. */
@@ -30,6 +30,17 @@ interface LeaveAction {
 }
 
 type LeavingGuest = HTMLElement & OffscreenGuest & { loadURL?: (url: string) => Promise<void> }
+
+const targetUrlOf = (tabId: string | undefined) => $previewTabs.get().find(tab => tab.id === tabId)?.target.url
+
+/** The tab's own target, when that is where `action` was going. */
+function targetRefusedBy(action: LeaveAction | null, tabId: string | undefined): null | string {
+  const target = targetUrlOf(tabId)
+
+  return action?.kind === 'open' && target && action.address === target ? target : null
+}
+
+const agentActedLast = (tabId: string | undefined) => Boolean(tabId && !userTouchedLast(tabId))
 
 /** A page that does not answer whether it may close is closed. */
 const CLOSE_ANSWER_MS = 1_500
@@ -49,13 +60,16 @@ interface PreviewLeaveOptions {
  * A page that asks to stay (`beforeunload`). It has already stayed when this
  * hears of it; the question decides whether the same action is done again.
  * Everything that sends the page away starts here, so main knows what it was
- * (electron/preview-guest-leave.ts); `watch` follows a new guest.
+ * (electron/preview-guest-leave-question.ts); `watch` follows a new guest.
  */
 export function usePreviewLeave(options: PreviewLeaveOptions) {
   const { tabId, webviewRef } = options
   const visible = usePaneVisible()
   const { t } = useI18n()
-  const [asked, setAsked] = useState<(LeaveAction & { question: number }) | null>(null)
+  const [asked, setAsked] = useState<(LeaveAction & { byAgent: boolean; question: number }) | null>(null)
+  /** Counts up when the tab is sent again to the target its page refused to leave for. */
+  const [targetRetries, setTargetRetries] = useState(0)
+  const refusedTarget = useRef<null | string>(null)
   const expected = useRef<LeaveAction | null>(null)
   const latest = useRef({ ...options, gone: t.preview.web.leaveGone, visible })
   latest.current = { ...options, gone: t.preview.web.leaveGone, visible }
@@ -162,11 +176,14 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
         window.clearTimeout(closes?.timer)
         closing.current = null
         expected.current = null
+        refusedTarget.current = targetRefusedBy(own, tabId)
         latest.current.onStay()
 
         closes?.asked.forEach(({ settle }) => settle(false))
+        // A gesture that main ran in the page itself is always the user's.
+        const byAgent = closes?.byAgent ?? (gesture && !own ? false : agentActedLast(tabId))
 
-        if (tabId && !closes && !userTouchedLast(tabId)) {
+        if (tabId && !closes && byAgent) {
           noteHeldByPage(tabId)
         }
 
@@ -178,10 +195,23 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
         }
 
         // A page cannot swap the open question for one of its own.
-        setAsked(current => (current && !command ? current : action && { ...action, question }))
+        setAsked(current => (current && !command ? current : action && { ...action, byAgent, question }))
       }),
     [open, reload, tabId, webviewRef]
   )
+
+  // The page stayed, but the tab's target is already the refused address: opening it again changes nothing there.
+  useEffect(() => {
+    const openedAgain = (opened: null | { id: string }) => {
+      if (opened?.id === tabId && refusedTarget.current && refusedTarget.current === targetUrlOf(tabId)) {
+        setTargetRetries(count => count + 1)
+      }
+    }
+
+    const stops = [$previewReveal.listen(openedAgain), $offscreenPreviewOpen.listen(openedAgain)]
+
+    return () => stops.forEach(stop => stop())
+  }, [tabId])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -246,6 +276,7 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
         () => {
           // Another page is on screen: the question was not about this one.
           used.current = false
+          refusedTarget.current = null
           setAsked(null)
         },
         { signal }
@@ -271,14 +302,17 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
     }
   }
 
-  return { answer, asked, goBack, goForward, open, reload: reloadByUser, watch }
+  return { answer, asked, goBack, goForward, open, reload: reloadByUser, targetRetries, watch }
 }
 
+export type PreviewLeaveQuestion = Pick<ReturnType<typeof usePreviewLeave>, 'answer' | 'asked'>
+
 /** Leave or stay. It opens on Stay, so a stray Enter loses nothing. */
-export function PreviewLeave({ answer, asked }: Pick<ReturnType<typeof usePreviewLeave>, 'answer' | 'asked'>) {
+export function PreviewLeave({ answer, asked }: PreviewLeaveQuestion) {
   const { t } = useI18n()
   const copy = t.preview.web
   const id = useId()
+  const isSettled = useSettled()
 
   if (!asked) {
     return null
@@ -294,7 +328,10 @@ export function PreviewLeave({ answer, asked }: Pick<ReturnType<typeof usePrevie
         className="grid gap-4"
         onSubmit={event => {
           event.preventDefault()
-          answer(true)
+
+          if (isSettled()) {
+            answer(true)
+          }
         }}
         ref={focusOnOpen}
       >

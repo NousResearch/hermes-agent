@@ -552,7 +552,7 @@ import {
   shouldIncludeLocalRegistrySessionSource,
   tagAppWideResponse,
   tagRegistrySessionResponse,
-  uncoveredRegistryConnections,
+  uncoveredRegistryConnections, unreadAgents,
   withUncoveredConnections
 } from './profile-session-routing'
 import {
@@ -14328,12 +14328,12 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   // trap). Reads omit include_hidden, so Bot Mode's hidden canonical chats
   // stay out of the global list, same as local sessions.
   const registrySources = registrySourcesOverride || (await pooledRegistrySessionSources())
-  const answered = new Set<string>(primaryOwner && !base?.errors?.length ? [primaryOwner] : [])
+  const [missed, answered] = [new Map<string, string[]>(), new Set<string>(primaryOwner && !base?.errors?.length ? [primaryOwner] : [])]
   if (registrySources.length) {
     const getRegistryJson = (descriptor, path) => fetchJsonForBackend(descriptor, path, { timeoutMs: 10_000 })
     // RT-42: count each backend (install_id) once; remote-override profiles are another backend.
     const identity = { primaryBackendId: await primaryBackendInstallId(), unknownPrimaryProfiles: remoteProfiles }
-    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered, registryTotals, await primaryRowsPerConnection(searchParams, rowsOf(base), globalRemoteSessions.aggregateBackend))
+    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered, registryTotals, await primaryRowsPerConnection(searchParams, rowsOf(base), globalRemoteSessions.aggregateBackend), missed)
   }
 
   const recency = s => s?.[order] ?? s?.started_at ?? 0
@@ -14341,7 +14341,7 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   const archivedOnly = searchParams.get('archived') === 'only'
   const ownerScope = ownerSessionScope(primaryProfileTotals, remoteOutcomes, pinned, primaryOwner, registryTotals)
 
-  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0, ownerProfileTotals: ownerScope.profileTotals, ownerConnectionId: ownerScope.ownerConnectionId, requireOwnerTag: Boolean(pinned && pinned !== primaryOwner), agentTotals: ownerScope.agentTotals }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered, !globalRemoteActive()) }
+  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0, ownerProfileTotals: ownerScope.profileTotals, ownerConnectionId: ownerScope.ownerConnectionId, requireOwnerTag: Boolean(pinned && pinned !== primaryOwner), agentTotals: ownerScope.agentTotals }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered, !globalRemoteActive()), ...unreadAgents(missed, answered, primaryOwner, base) }
 }
 
 // A URL/cloud registry primary is never pooled; see canAggregatePinnedRegistryRead.

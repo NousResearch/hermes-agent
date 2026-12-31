@@ -4,6 +4,7 @@
  *  plus owner-scoped error filtering and uncovered-connection carry-forward
  *  so `use-session-list-actions.ts` stays focused on list fetching and paging. */
 import type { SessionInfo } from '@/hermes'
+import type { AgentWasRead } from '@/store/agent-reads'
 import { latestCoveredRows } from '@/store/covered-session-rows'
 import {
   deltaSessionExclusionKey,
@@ -27,6 +28,7 @@ interface ScopedProfileScanError {
 }
 
 interface ReconcileCoveredSlicePageParams {
+  agentWasRead?: AgentWasRead
   defaultOwner: null | string
   errors?: null | ScopedProfileScanError[]
   incoming: SessionInfo[]
@@ -97,26 +99,21 @@ function carryForwardOwnedProfileErrors(
   return next
 }
 
-/** Carry forward rows from uncovered gateways using connection-scoped identity
+/** Carry forward the rows no read replaced (`unread`) using connection-scoped identity
  *  (`connection_id + profile + id`) so a healthy copy on another gateway with
  *  the same profile and session id never suppresses an offline gateway's copy. */
-function carryForwardUncoveredConnections(
-  coveredPrevious: SessionInfo[],
+function carryForwardUnreadRows(
+  previous: SessionInfo[],
   incoming: SessionInfo[],
-  uncovered: readonly string[] | undefined
+  unread: (session: SessionInfo) => boolean
 ): SessionInfo[] {
-  if (!uncovered?.length || coveredPrevious.length === 0) {
-    return incoming
-  }
-
-  const unread = new Set(uncovered)
   const keyOf = (session: SessionInfo): string =>
     `${sessionOwner(session)}\0${(session.profile ?? '').trim() || 'default'}\0${session.id}`
   const incomingKeys = new Set(incoming.map(keyOf))
   const carried: SessionInfo[] = []
 
-  for (const session of coveredPrevious) {
-    if (session.hidden || !unread.has(sessionOwner(session)) || incomingKeys.has(keyOf(session))) {
+  for (const session of previous) {
+    if (session.hidden || !unread(session) || incomingKeys.has(keyOf(session))) {
       continue
     }
 
@@ -132,21 +129,22 @@ function carryForwardUncoveredConnections(
 }
 
 /** Reconcile one fetched slice against partial per-profile scan errors and
- *  uncovered gateways. Applies partial per-profile carry-forward first so
+ *  uncovered gateways or agents. Applies partial per-profile carry-forward first so
  *  `latestCoveredRows` remembers the complete covered page per gateway. */
 export function reconcileCoveredSlicePage(params: ReconcileCoveredSlicePageParams): SessionInfo[] {
-  const carriedPage = carryForwardOwnedProfileErrors(
-    params.previous,
-    params.incoming,
-    params.errors,
-    params.defaultOwner
-  )
   const onScreen = params.previousOnScreen ?? params.previous
+  const carriedPage = carryForwardUnreadRows(
+    onScreen,
+    carryForwardOwnedProfileErrors(params.previous, params.incoming, params.errors, params.defaultOwner),
+    session => params.agentWasRead?.(session) === false
+  )
   const coveredPrevious = params.slice
     ? latestCoveredRows(params.slice, onScreen, carriedPage, params.uncoveredConnections)
     : onScreen
 
-  return carryForwardUncoveredConnections(coveredPrevious, carriedPage, params.uncoveredConnections)
+  const uncovered = new Set(params.uncoveredConnections)
+
+  return carryForwardUnreadRows(coveredPrevious, carriedPage, session => uncovered.has(sessionOwner(session)))
 }
 
 /** Exact survivor rows kept from `previous` (never rows present in `fetched`,

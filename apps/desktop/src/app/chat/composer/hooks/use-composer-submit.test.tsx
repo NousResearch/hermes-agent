@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as sessionOwnerUtils from '@/app/session/hooks/use-session-actions/utils'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
-import { createClientSessionState } from '@/lib/chat-runtime'
 import { $clarifyRequests } from '@/store/clarify'
 import {
   clearComposerTerminalSelections,
@@ -28,12 +27,10 @@ import {
 import { clearReplyTarget, setReplyTarget } from '@/store/reply-target'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $connection, setSessions } from '@/store/session'
-import { $sessionStates } from '@/store/session-states'
 import { $setupBeatRequests, parkSetupBeat } from '@/store/setup-beat'
 import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
-import type { ClientSessionState } from '../../../types'
 import { composerSubmitOutcome, type ComposerTarget, requestComposerSubmit } from '../focus'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
@@ -342,39 +339,20 @@ describe('useComposerSubmit external request routing', () => {
     setSessions([])
   })
 
-  // The send is accepted; the scheduled job's chat then ends that turn with its read-only card.
   it.each([
-    ['cron_session_read_only', false],
-    [undefined, true]
-  ])('answers a hidden request to a finished scheduled job with how its turn ended (%s)', async (code, ran) => {
-    const turn = (over: Partial<ClientSessionState>) =>
-      $sessionStates.set({ 'runtime-session': { ...createClientSessionState('stored-session'), ...over } })
-
-    setSessions([{ id: 'stored-session', source: 'cron' } as SessionInfo])
-    renderSubmitHook().onSubmit.mockImplementation(async () => {
-      turn({ busy: true })
-
-      return true
-    })
+    ['has finished', { source: 'cron', ended_at: 1_800_000_000 }],
+    ['was continued as a chat', { source: 'local', ended_at: null }]
+  ])('queues a hidden request a scheduled run refuses to steer once it %s', async (_case, row) => {
+    setSessions([{ id: 'stored-session', ...row } as SessionInfo])
+    renderSubmitHook({ busy: true }).onSteerHidden.mockResolvedValue(false)
 
     await act(async () => {
       requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
-      const outcome = composerSubmitOutcome()
-      await Promise.resolve()
-      turn({
-        messages: [
-          {
-            id: 'end',
-            parts: [],
-            role: 'assistant',
-            ...(code ? { error: 'refused', errorSurface: { code, layer: 'gateway', retryable: false } } : {})
-          }
-        ]
-      })
-      expect(await outcome).toBe(ran)
+      expect(await composerSubmitOutcome()).toBe(true)
     })
 
-    $sessionStates.set({})
+    expect(getQueuedPrompts('stored-session').map(entry => entry.text)).toEqual(['Plan B'])
+    clearQueuedPrompts('stored-session')
     setSessions([])
   })
 

@@ -667,3 +667,34 @@ def test_evaluate_home_once_skips_config_unavailable_home_scope(tmp_path):
     with patch("agent.runtime_scope.bind_profile_scope", _unavailable):
         mon._evaluate_home_once(home, attempt_refresh=False, changed_providers={"nous"})
     assert mon._slots == {}
+
+
+def test_anthropic_env_login_uses_the_profiles_own_health_and_refresh(tmp_path, monkeypatch):
+    from agent.credential_pool import load_pool
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.login_inheritance import profile_inherits_login
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / ".env").write_text("ANTHROPIC_TOKEN=sk-ant-oat01-root\n", encoding="utf-8")
+    (profile / ".env").write_text("ANTHROPIC_TOKEN=sk-ant-oat01-profile\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    with bind_profile_scope(root):
+        load_pool("anthropic").select()
+    with bind_profile_scope(profile):
+        load_pool("anthropic").select()
+
+        assert not profile_inherits_login(profile, "anthropic")
+        assert report_provider_auth_failure("anthropic", "HTTP 401").profile == "coder"
+
+        probed: list[str] = []
+
+        def _probe(token: str, _base_url: str = "") -> tuple[str, str]:
+            probed.append(token)
+            return "accepted", ""
+
+        with patch("hermes_cli.provider_auth_health._probe_anthropic_active", side_effect=_probe):
+            assert report_provider_auth_restored("anthropic").profile == "coder"
+        assert probed == ["sk-ant-oat01-profile"]

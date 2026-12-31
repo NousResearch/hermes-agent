@@ -199,7 +199,7 @@ def profile_inherits_login(
     try:
         with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
             if require_root:
-                return login_inherited_from_root(slug)
+                return inherits_health_login(slug)
             from hermes_cli.auth import _global_auth_file_path, _load_auth_store, pool_is_per_profile
 
             return (
@@ -253,3 +253,18 @@ def reads_default_profile_login(provider_id: str) -> bool:
         return login_inherited_from_root(provider_id)
     entries.sort(key=lambda entry: entry.priority)
     return (eligible_pool_entries(entries) or entries)[0].id in lent_row_ids(provider_id, entries, read)
+
+
+def inherits_health_login(provider_id: str) -> bool:
+    """Whether the login the bound profile uses for *provider_id* is the default profile's.
+
+    Anthropic additionally requires the profile to actually read root's login: a profile with its
+    own ``.anthropic_oauth.json`` or ``ANTHROPIC_TOKEN`` in its ``.env`` keeps its own health even
+    while root also holds an Anthropic login.
+    """
+    from hermes_constants import get_hermes_home
+
+    slug = (provider_id or "").strip().lower()
+    if slug == "anthropic" and (get_hermes_home() / ".anthropic_oauth.json").is_file():
+        return False
+    return login_inherited_from_root(slug) and (slug != "anthropic" or reads_default_profile_login(slug))

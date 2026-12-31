@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.login_inheritance import inherits_health_login, root_auth_file_path
 from hermes_cli.provider_auth_health import (
     WATCHED_OAUTH_PROVIDERS,
     AuthHealthStatus,
@@ -107,11 +108,7 @@ def _health_owner(
     """
     if not profile:
         return home_key, profile, home
-    if provider == "anthropic" and (home / ".anthropic_oauth.json").is_file():
-        return home_key, profile, home
-    from hermes_cli.login_inheritance import login_inherited_from_root, root_auth_file_path
-
-    if not login_inherited_from_root(provider):
+    if not inherits_health_login(provider):
         return home_key, profile, home
     root_auth = root_auth_file_path()
     assert root_auth is not None  # an inherited login means the root store exists

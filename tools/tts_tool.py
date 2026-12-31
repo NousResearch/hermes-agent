@@ -47,7 +47,7 @@ from speech.synthesis.delivery import (
 from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
     _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime)
-from speech.synthesis.local import _generate_kittentts, _generate_neutts, _generate_piper_tts
+from speech.synthesis.local import _generate_kittentts, _generate_neutts, _generate_piper_tts, _resolve_neutts_python
 from speech.synthesis.plugins import (
     _dispatch_to_plugin_provider, _plugin_provider_is_available,
     _plugin_provider_is_voice_compatible)
@@ -124,7 +124,7 @@ def _package_installed(name: str) -> bool:
         return False
 
 
-def _check_neutts_available() -> bool: return _package_installed("neutts")
+def _check_neutts_available() -> bool: return _resolve_neutts_python() is not None
 def _check_kittentts_available() -> bool: return _package_installed("kittentts")
 def _check_piper_available() -> bool: return _package_installed("piper")
 

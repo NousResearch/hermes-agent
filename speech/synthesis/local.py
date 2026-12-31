@@ -9,6 +9,7 @@ container. Piper and KittenTTS keep loaded models in small LRU caches registered
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -50,19 +51,55 @@ def _tts_cache_get_or_load(cache: dict[str, Any], key: str, load: Callable[[], A
     return value
 
 
-def _run_helper(cmd: list, timeout: int) -> subprocess.CompletedProcess:
+def _run_helper(cmd: list, timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout, stdin=subprocess.DEVNULL,
-        check=False,
+        check=False, env=env,
     )
 
 
 # --- NeuTTS (subprocess via speech/synthesis/neutts_synth.py so the ~500MB model exits after use) ---
+def _resolve_neutts_python() -> str | None:
+    """Return a Python executable that has ``neutts`` installed (active env or base interpreter)."""
+    import importlib.util
+    if importlib.util.find_spec("neutts") is not None:
+        return sys.executable
+    if sys.base_prefix != sys.prefix:
+        base = Path(sys.base_prefix)
+        if sys.platform == "win32":
+            candidates = (
+                (base / "python.exe", base / "Lib" / "site-packages" / "neutts" / "__init__.py"),
+                (base / "Scripts" / "python.exe", base / "Lib" / "site-packages" / "neutts" / "__init__.py"),
+            )
+        else:
+            ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+            candidates = (
+                (base / "bin" / "python3", base / "lib" / ver / "site-packages" / "neutts" / "__init__.py"),
+                (base / "bin" / "python", base / "lib" / ver / "site-packages" / "neutts" / "__init__.py"),
+            )
+        for base_py, base_init in candidates:
+            if base_py.is_file() and base_init.is_file():
+                return str(base_py)
+    return None
+
+
+# oneDNN's conv1d can abort with "illegal immediate parameter" on some torch>=2.16 CPU builds.
+# One retry with ``HERMES_NEUTTS_DISABLE_MKLDNN=1`` gets those machines working without
+# turning oneDNN off for everyone (it is the faster path when it works).
+_NEUTTS_MKLDNN_CRASH_MARKERS = ("illegal immediate parameter", "onednn", "mkldnn")
+
+
+def _looks_like_neutts_mkldnn_crash(stderr: str) -> bool:
+    lowered = (stderr or "").lower()
+    return any(marker in lowered for marker in _NEUTTS_MKLDNN_CRASH_MARKERS)
+
+
 def _generate_neutts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
     neutts_config = tts_config.get("neutts") or {}
     wav_path = _wav_sidecar_path(output_path)
+    neutts_py = _resolve_neutts_python() or sys.executable
     cmd = [
-        sys.executable, str(Path(__file__).parent / "neutts_synth.py"),
+        neutts_py, str(Path(__file__).parent / "neutts_synth.py"),
         "--text", text,
         "--out", wav_path,
         "--ref-audio", neutts_config.get("ref_audio", "") or str(_NEUTTS_SAMPLES / "jo.wav"),
@@ -70,6 +107,11 @@ def _generate_neutts(text: str, output_path: str, tts_config: dict[str, Any]) ->
         "--model", neutts_config.get("model", "neuphonic/neutts-air-q4-gguf"),
         "--device", neutts_config.get("device", "cpu")]
     result = _run_helper(cmd, 120)
+    if result.returncode != 0 and _looks_like_neutts_mkldnn_crash(result.stderr):
+        logger.warning("NeuTTS hit a oneDNN crash; retrying with oneDNN disabled")
+        retry_env = dict(os.environ)
+        retry_env["HERMES_NEUTTS_DISABLE_MKLDNN"] = "1"
+        result = _run_helper(cmd, 120, env=retry_env)
     if result.returncode != 0:  # the synth script reports success lines as "OK:" on stderr too
         error_lines = [l for l in result.stderr.strip().splitlines() if not l.startswith("OK:")]
         raise RuntimeError(f"NeuTTS synthesis failed: {chr(10).join(error_lines) or 'unknown error'}")

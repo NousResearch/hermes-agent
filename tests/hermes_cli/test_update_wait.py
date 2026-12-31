@@ -123,7 +123,7 @@ def test_collect_update_active_work_enriches_session_titles_and_filters_restart_
 
 
 def test_a_source_update_lists_only_the_gateways_it_would_stop(tmp_path, monkeypatch, capsys) -> None:
-    """Two checkouts can share a home: the update leaves the other one's gateway alone."""
+    """The update leaves another checkout's gateway alone, and one on a home it does not own."""
     from hermes_cli import source_active_work
     other = tmp_path / "profiles" / "other"
     other.mkdir(parents=True)
@@ -135,10 +135,16 @@ def test_a_source_update_lists_only_the_gateways_it_would_stop(tmp_path, monkeyp
         "pid": pids[Path(home)], "active_work": [{"kind": "api", "pid": pids[Path(home)]}]})
     monkeypatch.setattr("hermes_cli.update_fleet_scope.gateway_pid_foreign_checkout",
                         lambda pid: "/other/checkout" if pid == 22 else None)
+    scope = {tmp_path.resolve(), other.resolve()}
+    monkeypatch.setattr("hermes_cli.update_fleet_scope.update_scope_homes", lambda: scope)
 
-    source_active_work.main()
+    def listed():
+        source_active_work.main()
+        return [unit["pid"] for unit in json.loads(capsys.readouterr().out)["active_work"]]
 
-    assert [unit["pid"] for unit in json.loads(capsys.readouterr().out)["active_work"]] == [11]
+    assert listed() == [11]
+    scope.remove(tmp_path.resolve())  # a scratch home nested in the account's: the update owns only itself
+    assert listed() == []
     assert [unit["pid"] for unit in update_wait.collect_update_active_work()] == [11, 22]
 
 

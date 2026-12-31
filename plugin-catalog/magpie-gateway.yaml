@@ -1,7 +1,7 @@
 name: magpie-gateway
 title: Magpie Gateway
 repo: https://github.com/jingcjie/hermes-magpie-provider
-sha: "683d85abab3f66a9d701ec136ebb312c9de7bf95"
+sha: "bc2b35b723776109ac2a3dff5e42d2133fc3a16c"
 version: "0.1.0"
 description: >-
   Discover tool-capable chat models on a local or remote Magpie gateway.
@@ -11,7 +11,7 @@ maintainer: jingcjie
 tier: community
 category: models
 requires_hermes: ">=1.1.2"
-docs_url: https://github.com/jingcjie/hermes-magpie-provider/blob/683d85abab3f66a9d701ec136ebb312c9de7bf95/README.md
+docs_url: https://github.com/jingcjie/hermes-magpie-provider/blob/bc2b35b723776109ac2a3dff5e42d2133fc3a16c/README.md
 known_issues:
   - "The public magpie placeholder alone can send Chat to default loopback. To stop use, clear it or disable the plugin."
   - "Chat needs a matching credential pool entry. Tasks using single-credential resolution can fail."

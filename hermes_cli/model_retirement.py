@@ -47,7 +47,6 @@ _RETIREMENTS: dict[tuple[str, str], ModelRetirement] = {
         _codex("gpt-5.4-mini", date(2026, 8, 31), "gpt-6-luna"),
     )
 }
-_PROVIDERS_WITH_RETIREMENTS = frozenset(provider for provider, _ in _RETIREMENTS)
 
 
 def model_retirement(provider: str, model: str) -> ModelRetirement | None:
@@ -55,13 +54,9 @@ def model_retirement(provider: str, model: str) -> ModelRetirement | None:
 
     The model goes through the same normalizer the request path uses (``openai/x``, ``openai:x``
     reach the wire as ``x``), then loses the Hermes-only ``-900k`` picker suffix."""
-    canonical = normalize_provider(str(provider or ""))
-    # Model normalization can load the whole catalog before the first CLI prompt.
-    if canonical not in _PROVIDERS_WITH_RETIREMENTS:
-        return None
-
     from hermes_cli.model_normalize import normalize_model_for_provider
 
+    canonical = normalize_provider(str(provider or ""))
     wire = normalize_model_for_provider(str(model or ""), canonical)
     return _RETIREMENTS.get((canonical, wire.strip().lower().removesuffix("-900k")))
 

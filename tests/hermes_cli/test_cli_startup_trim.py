@@ -166,3 +166,22 @@ def test_exit_cleanup_leaves_gateway_owned_mcp_and_delegations_alone():
     assert "_shutdown_mcp_servers" not in names
     assert "_interrupt_async_delegations" not in names
     assert {"_cleanup_all_terminals", "_shutdown_cached_aux_clients"} <= names
+
+
+@pytest.mark.parametrize(("gateway_open", "deferred", "expected"), [
+    (True, False, ["picker"]),
+    (False, False, ["picker", "runtime"]),
+    (False, True, ["picker"]),
+])
+def test_runtime_prewarm_only_for_local_agent(monkeypatch, gateway_open, deferred, expected):
+    from hermes_cli import cli_tui_runtime_mixin as runtime, model_switch_providers
+
+    calls = []
+    monkeypatch.setenv("HERMES_DEFER_AGENT_STARTUP", "1" if deferred else "0")
+    monkeypatch.setattr(model_switch_providers, "prewarm_picker_cache_async", lambda: calls.append("picker"))
+    monkeypatch.setattr(runtime, "_prewarm_agent_runtime", lambda: calls.append("runtime"))
+    monkeypatch.setattr(runtime, "threading", types.SimpleNamespace(
+        Thread=lambda *, target, **kwargs: types.SimpleNamespace(start=target)))
+    cli = types.SimpleNamespace(config={}, _gateway_session_open=gateway_open, _console_print=lambda *a: None)
+    runtime.CLITuiRuntimeMixin._tui_startup_prewarm_and_warnings(cli, None)
+    assert calls == expected

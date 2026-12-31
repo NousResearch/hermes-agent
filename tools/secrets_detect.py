@@ -10,9 +10,48 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ScanOutcome:
+    """Outcome of one file scan: clean/findings are distinct from skipped or failed reads."""
+    findings: list[dict[str, str]]
+    status: str  # "scanned" | "skipped" | "error"
+    reason: str = ""
+    error: str = ""
+
+    @property
+    def inspected(self) -> bool:
+        return self.status == "scanned"
+
+
+def _host_backend_error(task_id: Optional[str]) -> Optional[str]:
+    """Refuse host-only directory/file reads when the task uses a non-local terminal backend."""
+    task = task_id or "default"
+    hosted = False
+    backend = "local"
+    try:
+        from terminal_backends.hosted_scope import hosted_scope
+        from terminal_backends.workspace_paths import _terminal_env_type_for_task
+
+        hosted = hosted_scope() is not None
+        backend = str(_terminal_env_type_for_task(task) or "local").lower()
+    except Exception:
+        backend = (os.environ.get("TERMINAL_ENV") or "local").lower()
+    env_backend = (os.environ.get("TERMINAL_ENV") or "").strip().lower()
+    if backend == "local" and env_backend and env_backend != "local":
+        backend = env_backend
+    if not hosted and backend == "local":
+        return None
+    label = "hosted sandbox" if hosted and backend == "local" else backend
+    return (
+        f"secrets_detect reads files on the local host filesystem, but this task uses "
+        f"terminal backend '{label}'. Run it in a local-backend session instead."
+    )
 
 
 SECRET_PATTERNS = [
@@ -20,8 +59,8 @@ SECRET_PATTERNS = [
     (r"(?i)(secret[_-]?key|secretkey)\s*[=:]\s*['\"]?([A-Za-z0-9_\-]{16,})['\"]?", "Secret Key", "high"),
     (r"(?i)(password|passwd|pwd)\s*[=:]\s*['\"]?([^\s'\"]{8,})['\"]?", "Password", "high"),
     (r"(?i)(access[_-]?token|access_token|auth[_-]?token)\s*[=:]\s*['\"]?([A-Za-z0-9_\-]{16,})['\"]?", "Access Token", "high"),
-    (r"aws[_-]?access[_-]?key[_-]?id\s*[=:]\s*['\"]?([A-Z0-9]{20})['\"]?", "AWS Access Key", "critical"),
-    (r"aws[_-]?secret[_-]?access[_-]?key\s*[=:]\s*['\"]?([A-Za-z0-9/+=]{40})['\"]?", "AWS Secret Key", "critical"),
+    (r"(?i)aws[_-]?access[_-]?key[_-]?id\s*[=:]\s*['\"]?([A-Z0-9]{20})['\"]?", "AWS Access Key", "critical"),
+    (r"(?i)aws[_-]?secret[_-]?access[_-]?key\s*[=:]\s*['\"]?([A-Za-z0-9/+=]{40})['\"]?", "AWS Secret Key", "critical"),
     (r"(?i)bearer\s+[A-Za-z0-9_\-\.]+", "Bearer Token", "high"),
     (r"(?i)token\s*[=:]\s*['\"]?([A-Za-z0-9_\-\.]{16,})['\"]?", "Generic Token", "medium"),
     (r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----", "Private Key", "critical"),
@@ -98,74 +137,74 @@ def _secret_span(match: "re.Match") -> tuple:
     return match.start(), match.end()
 
 
-def _scan_file(file_path: str, custom_patterns: Optional[list[tuple]] = None) -> list[dict[str, str]]:
-    """Scan a single file for secrets.
+def _scan_file(file_path: str, custom_patterns: Optional[list[tuple]] = None) -> ScanOutcome:
+    """Scan a single file for secrets and report an explicit outcome.
 
     Every detected credential span in the file is masked BEFORE any context is built,
     so neither the matched credential (not even a prefix) nor a nearby/adjacent secret
-    can leak into the serialized result.
+    can leak into the serialized result. Clean files are ``scanned`` with no findings;
+    oversized/unreadable files are ``skipped``/``error`` so callers can report incomplete
+    coverage instead of counting them as inspected.
     """
-    findings = []
-    
     try:
         if not os.path.isfile(file_path):
-            return findings
-        
+            return ScanOutcome([], "skipped", reason="not_file")
         if os.path.getsize(file_path) > 10 * 1024 * 1024:
-            return findings
-        
+            return ScanOutcome([], "skipped", reason="too_large")
         with open(file_path, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
-        
-        all_patterns = list(SECRET_PATTERNS)
-        if custom_patterns:
-            all_patterns.extend(custom_patterns)
-        
-        raw_matches = []
-        for pattern, secret_type, severity in all_patterns:
-            try:
-                matches = re.finditer(pattern, content, re.MULTILINE)
-            except re.error:
+    except OSError as exc:
+        return ScanOutcome([], "error", reason="unreadable", error=str(exc))
+    except Exception as exc:
+        return ScanOutcome([], "error", reason="read_failed", error=str(exc))
+
+    findings = []
+    all_patterns = list(SECRET_PATTERNS)
+    if custom_patterns:
+        all_patterns.extend(custom_patterns)
+
+    raw_matches = []
+    for pattern, secret_type, severity in all_patterns:
+        try:
+            matches = re.finditer(pattern, content, re.MULTILINE)
+        except re.error:
+            continue
+        for match in matches:
+            if match.end() <= match.start():
                 continue
-            for match in matches:
-                if match.end() <= match.start():
-                    continue
-                sec_start, sec_end = _secret_span(match)
-                raw_matches.append({
-                    "sec_start": sec_start,
-                    "sec_end": sec_end,
-                    "full_start": match.start(),
-                    "full_end": match.end(),
-                    "type": secret_type,
-                    "severity": severity,
-                })
-
-        # Mask EVERY detected secret span in a same-length copy of the content. Using
-        # same-length replacement keeps original offsets valid for line/context slicing.
-        masked_chars = list(content)
-        for item in raw_matches:
-            for i in range(item["sec_start"], item["sec_end"]):
-                masked_chars[i] = "*"
-        masked_content = "".join(masked_chars)
-
-        for item in raw_matches:
-            line_num = content[:item["full_start"]].count("\n") + 1
-            ctx_start = max(0, item["full_start"] - 30)
-            ctx_end = min(len(masked_content), item["full_end"] + 30)
-            context = masked_content[ctx_start:ctx_end].replace("\n", " ")
-
-            findings.append({
-                "type": item["type"],
-                "severity": item["severity"],
-                "file": file_path,
-                "line": line_num,
-                "context": context[:100],
+            sec_start, sec_end = _secret_span(match)
+            raw_matches.append({
+                "sec_start": sec_start,
+                "sec_end": sec_end,
+                "full_start": match.start(),
+                "full_end": match.end(),
+                "type": secret_type,
+                "severity": severity,
             })
-    
-    except Exception:
-        pass
-    
-    return findings
+
+    # Mask EVERY detected secret span in a same-length copy of the content. Using
+    # same-length replacement keeps original offsets valid for line/context slicing.
+    masked_chars = list(content)
+    for item in raw_matches:
+        for i in range(item["sec_start"], item["sec_end"]):
+            masked_chars[i] = "*"
+    masked_content = "".join(masked_chars)
+
+    for item in raw_matches:
+        line_num = content[:item["full_start"]].count("\n") + 1
+        ctx_start = max(0, item["full_start"] - 30)
+        ctx_end = min(len(masked_content), item["full_end"] + 30)
+        context = masked_content[ctx_start:ctx_end].replace("\n", " ")
+
+        findings.append({
+            "type": item["type"],
+            "severity": item["severity"],
+            "file": file_path,
+            "line": line_num,
+            "context": context[:100],
+        })
+
+    return ScanOutcome(findings, "scanned")
 
 
 MAX_FILES_LIMIT = 1000
@@ -174,10 +213,13 @@ def _scan_directory(dir_path: str, max_depth: int = 5, custom_patterns: Optional
     """Scan a directory for secrets.
 
     Returns:
-        (findings, files_scanned) — findings list and total files inspected.
+        (findings, files_scanned, skipped, errors) — findings; number of files actually
+        inspected; and explicit records for files skipped or unreadable.
     """
     findings = []
     files_scanned = 0
+    skipped: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
     if exclude_custom and all(hasattr(p, "search") for p in exclude_custom):
         exclude_compiled = list(exclude_custom)
     else:
@@ -203,10 +245,16 @@ def _scan_directory(dir_path: str, max_depth: int = 5, custom_patterns: Optional
                 continue
             
             if not _should_exclude(file_path):
-                findings.extend(_scan_file(file_path, custom_patterns=custom_patterns))
-                files_scanned += 1
+                outcome = _scan_file(file_path, custom_patterns=custom_patterns)
+                if outcome.status == "scanned":
+                    files_scanned += 1
+                    findings.extend(outcome.findings)
+                elif outcome.status == "skipped":
+                    skipped.append({"file": file_path, "reason": outcome.reason})
+                else:
+                    errors.append({"file": file_path, "error": outcome.error or outcome.reason})
     
-    return findings, files_scanned
+    return findings, files_scanned, skipped, errors
 
 
 def secrets_detect(
@@ -223,12 +271,16 @@ def secrets_detect(
         path: Path to scan (file or directory)
         patterns: Custom regex patterns to detect (optional)
         exclude_patterns: Patterns to exclude (e.g., *.test.py)
-        severity: Filter by severity: high, medium, low, all
+        severity: Filter by severity: critical, high, medium, low, all
         task_id: Optional task ID for tracking
 
     Returns:
         JSON string with scan results
     """
+    backend_error = _host_backend_error(task_id)
+    if backend_error:
+        return json.dumps({"success": False, "error": backend_error}, ensure_ascii=False)
+
     if not os.path.exists(path):
         return json.dumps({
             "success": False,
@@ -270,14 +322,22 @@ def secrets_detect(
     
     all_findings = []
     files_scanned = 0
+    skipped: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
     
     if os.path.isfile(path):
         excluded = _is_excluded_by_custom(path, exclude_compiled)
         if not excluded and not _should_exclude(path):
-            all_findings = _scan_file(path, custom_patterns=custom_patterns)
-            files_scanned = 1
+            outcome = _scan_file(path, custom_patterns=custom_patterns)
+            if outcome.status == "scanned":
+                all_findings = outcome.findings
+                files_scanned = 1
+            elif outcome.status == "skipped":
+                skipped.append({"file": path, "reason": outcome.reason})
+            else:
+                errors.append({"file": path, "error": outcome.error or outcome.reason})
     else:
-        all_findings, files_scanned = _scan_directory(
+        all_findings, files_scanned, skipped, errors = _scan_directory(
             path, custom_patterns=custom_patterns, exclude_custom=exclude_compiled
         )
     
@@ -288,19 +348,33 @@ def secrets_detect(
     critical = [f for f in all_findings if f["severity"] == "critical"]
     high = [f for f in all_findings if f["severity"] == "high"]
     medium = [f for f in all_findings if f["severity"] == "medium"]
+    low = [f for f in all_findings if f["severity"] == "low"]
+    incomplete = bool(skipped or errors)
+    if all_findings:
+        recommendation = "Review and remove any hardcoded secrets. Use environment variables or secret management tools instead."
+    elif incomplete:
+        recommendation = "No secrets detected in scanned files, but some files could not be scanned; coverage is incomplete."
+    else:
+        recommendation = "No secrets detected."
     
     result = {
         "success": True,
         "path": path,
         "total_findings": len(all_findings),
         "findings": all_findings[:100],
+        "skipped": skipped[:100],
+        "errors": errors[:100],
         "summary": {
             "critical": len(critical),
             "high": len(high),
             "medium": len(medium),
+            "low": len(low),
             "files_scanned": files_scanned,
+            "files_skipped": len(skipped),
+            "files_failed": len(errors),
+            "scan_incomplete": incomplete,
         },
-        "recommendation": "Review and remove any hardcoded secrets. Use environment variables or secret management tools instead." if all_findings else "No secrets detected.",
+        "recommendation": recommendation,
     }
     
     return json.dumps(result, ensure_ascii=False)
@@ -319,7 +393,7 @@ SECRETS_DETECT_SCHEMA = {
         "- path: Path to scan (file or directory)\n"
         "- patterns: Custom regex patterns to detect\n"
         "- exclude_patterns: Patterns to exclude\n"
-        "- severity: Filter by severity: high, medium, low, all"
+        "- severity: Filter by severity: critical, high, medium, low, all"
     ),
     "parameters": {
         "type": "object",
@@ -340,8 +414,8 @@ SECRETS_DETECT_SCHEMA = {
             },
             "severity": {
                 "type": "string",
-                "description": "Filter by severity: high, medium, low, all",
-                "enum": ["high", "medium", "low", "all"],
+                "description": "Filter by severity: critical, high, medium, low, all",
+                "enum": ["critical", "high", "medium", "low", "all"],
                 "default": "all",
             },
             "task_id": {

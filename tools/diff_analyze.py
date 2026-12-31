@@ -38,6 +38,64 @@ def _run_git(args: list[str], cwd: Optional[str] = None) -> dict[str, any]:
         }
 
 
+def _host_backend_error(tool_name: str, task_id: Optional[str]) -> Optional[str]:
+    """Refuse host-only file access when the task runs on a non-local terminal backend."""
+    task = task_id or "default"
+    hosted = False
+    backend = "local"
+    try:
+        from terminal_backends.hosted_scope import hosted_scope
+        from terminal_backends.workspace_paths import _terminal_env_type_for_task
+
+        hosted = hosted_scope() is not None
+        backend = str(_terminal_env_type_for_task(task) or "local").lower()
+    except Exception:
+        backend = (os.environ.get("TERMINAL_ENV") or "local").lower()
+    env_backend = (os.environ.get("TERMINAL_ENV") or "").strip().lower()
+    if backend == "local" and env_backend and env_backend != "local":
+        backend = env_backend
+    if not hosted and backend == "local":
+        return None
+    label = "hosted sandbox" if hosted and backend == "local" else backend
+    return (
+        f"{tool_name} reads files on the local host filesystem, but this task uses "
+        f"terminal backend '{label}'. Run it in a local-backend session instead."
+    )
+
+
+def _resolve_diff_comparison(base: Optional[str], target: Optional[str]) -> tuple[str, str, str]:
+    """Return one (revision_spec, resolved_base, resolved_target) shared by diff and numstat."""
+    if base and target:
+        return f"{base}..{target}", base, target
+    if base:
+        return f"{base}..HEAD", base, "HEAD"
+    if target:
+        return f"HEAD..{target}", "HEAD", target
+    return "HEAD", "HEAD", "working tree"
+
+
+def _git_pathspecs(file_filter: Optional[str]) -> list[str]:
+    """Translate the simple comma-separated file_filter into git pathspecs for both git commands."""
+    specs: list[str] = []
+    for raw in (file_filter or "").split(","):
+        pattern = raw.strip()
+        if not pattern:
+            continue
+        if pattern.startswith(":"):
+            specs.append(pattern)
+        elif any(ch in pattern for ch in "*?["):
+            if "/" in pattern:
+                specs.append(f":(glob){pattern}")
+            else:
+                specs.append(f":(glob){pattern}")
+                specs.append(f":(glob)**/{pattern}")
+        else:
+            specs.append(pattern)
+            if "/" not in pattern:
+                specs.append(f":(glob)**/{pattern}")
+    return list(dict.fromkeys(specs))
+
+
 def _parse_numstat(numstat_output: str) -> dict[str, int]:
     """Parse git diff --numstat output for accurate per-file line counts.
 
@@ -120,6 +178,10 @@ def diff_analyze(
     Returns:
         JSON string with diff analysis results
     """
+    backend_error = _host_backend_error("diff_analyze", task_id)
+    if backend_error:
+        return json.dumps({"success": False, "error": backend_error}, ensure_ascii=False)
+
     if cwd:
         if not os.path.isdir(cwd):
             return json.dumps({
@@ -133,29 +195,16 @@ def diff_analyze(
             })
     
     repo_root = cwd or os.getcwd()
-
-    diff_output = ""
-    numstat_output = ""
-
-    if base and target:
-        range_spec = f"{base}..{target}"
-    elif base:
-        range_spec = f"{base}..HEAD"
-    else:
-        range_spec = ""
+    revision_spec, resolved_base, resolved_target = _resolve_diff_comparison(base, target)
+    pathspec_args = ["--", *_git_pathspecs(file_filter)]
+    if len(pathspec_args) == 1:
+        pathspec_args = []
 
     # Fetch unified diff for context / file_changes. UTF-8 decoding with replacement keeps
     # non-cp1252 content from failing on Windows; a real git failure is returned as an error
-    # instead of masquerading as a successful empty diff.
-    if range_spec:
-        result = _run_git(["diff", "--no-color", range_spec], repo_root)
-    else:
-        first = _run_git(["diff", "--no-color"], repo_root)
-        result = first
-        if not first["success"] or not first.get("stdout"):
-            fallback = _run_git(["diff", "--no-color", "HEAD"], repo_root)
-            if fallback["success"] or not first["success"]:
-                result = fallback
+    # instead of masquerading as a successful empty diff. Both commands share the same
+    # resolved revision range and pathspec so patch, file_changes and stats always agree.
+    result = _run_git(["diff", "--no-color", revision_spec, *pathspec_args], repo_root)
     if not result["success"]:
         return json.dumps({
             "success": False,
@@ -165,16 +214,8 @@ def diff_analyze(
         }, ensure_ascii=False)
     diff_output = result.get("stdout", "")
 
-    # Fetch --numstat for accurate line-count stats
-    if range_spec:
-        numstat_result = _run_git(["diff", "--numstat", range_spec], repo_root)
-    else:
-        first_ns = _run_git(["diff", "--numstat"], repo_root)
-        numstat_result = first_ns
-        if not first_ns["success"] or not first_ns.get("stdout"):
-            fallback_ns = _run_git(["diff", "--numstat", "HEAD"], repo_root)
-            if fallback_ns["success"] or not first_ns["success"]:
-                numstat_result = fallback_ns
+    # Fetch --numstat for accurate line-count stats using the identical range and pathspec.
+    numstat_result = _run_git(["diff", "--numstat", revision_spec, *pathspec_args], repo_root)
     if not numstat_result["success"]:
         return json.dumps({
             "success": False,
@@ -187,27 +228,19 @@ def diff_analyze(
         }, ensure_ascii=False)
     numstat_output = numstat_result.get("stdout", "")
 
-    if file_filter and diff_output:
-        filtered_lines = []
-        pattern = file_filter.replace("*", ".*").replace("?", ".")
-        for line in diff_output.split("\n"):
-            if re.search(pattern, line) or line.startswith("diff") or line.startswith("index") or any(ext in line for ext in file_filter.split(",")):
-                filtered_lines.append(line)
-        diff_output = "\n".join(filtered_lines)
-
     stats = _parse_numstat(numstat_output) if numstat_output else {"files_changed": 0, "insertions": 0, "deletions": 0}
     
-    file_changes = _analyze_diff_details(diff_output) if not summary else []
+    file_changes_all = _analyze_diff_details(diff_output) if diff_output else []
     
     file_types: dict[str, int] = {}
-    for fc in file_changes:
+    for fc in file_changes_all:
         ext = os.path.splitext(fc["file"])[1] if "." in fc["file"] else "no_ext"
         file_types[ext] = file_types.get(ext, 0) + 1
     
     response = {
         "success": True,
-        "base": base or "HEAD",
-        "target": target or "working tree",
+        "base": resolved_base,
+        "target": resolved_target,
         "stats": stats,
         "file_types": file_types,
     }
@@ -216,7 +249,7 @@ def diff_analyze(
         response["summary"] = f"{stats['files_changed']} files changed, {stats['insertions']} insertions, {stats['deletions']} deletions"
     else:
         response["diff"] = diff_output[:50000] if len(diff_output) > 50000 else diff_output
-        response["file_changes"] = file_changes[:100]
+        response["file_changes"] = file_changes_all[:100]
     
     return json.dumps(response, ensure_ascii=False)
 

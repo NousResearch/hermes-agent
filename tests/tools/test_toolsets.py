@@ -274,11 +274,19 @@ class TestCoreToolsetFootprint:
         assert "secrets_detect" in ts["tools"]
 
     def test_opt_in_tools_not_in_default_bundles(self):
-        import tools.diff_analyze
-        import tools.secrets_detect
+        from tools.registry import discover_builtin_tools, registry
+        from tools.toolsets import _get_platform_tools
+
+        discover_builtin_tools()
+        assert registry.get_entry("diff_analyze") is not None
+        assert registry.get_entry("secrets_detect") is not None
         assert "diff_analyze" in resolve_toolset("git")
         assert "secrets_detect" in resolve_toolset("security")
         for bundle in ("hermes-cli", "hermes-telegram", "coding"):
             resolved = resolve_toolset(bundle)
             assert "diff_analyze" not in resolved
             assert "secrets_detect" not in resolved
+        assert "git" not in _get_platform_tools({}, "cli")
+        assert "git" in _get_platform_tools({"platform_toolsets": {"cli": ["git"]}}, "cli")
+        assert "security" not in _get_platform_tools({}, "cli")
+        assert "security" in _get_platform_tools({"platform_toolsets": {"cli": ["security"]}}, "cli")

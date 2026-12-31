@@ -122,7 +122,9 @@ class TestSecretsDetectSchema:
     def test_schema_severity_enum(self):
         from tools.secrets_detect import SECRETS_DETECT_SCHEMA
         props = SECRETS_DETECT_SCHEMA["parameters"]["properties"]
-        assert props["severity"]["enum"] == ["high", "medium", "low", "all"]
+        assert props["severity"]["enum"] == ["critical", "high", "medium", "low", "all"]
+        assert "critical" in props["severity"]["description"]
+        assert "critical" in SECRETS_DETECT_SCHEMA["description"]
 
 
 class TestShouldExclude:
@@ -299,3 +301,95 @@ class TestExcludePatterns:
         data = json.loads(secrets_detect(str(p), exclude_patterns=["*.test.py"]))
         assert data["success"] is True
         assert data["total_findings"] == 0
+
+
+class TestScanOutcomesAndCoverage:
+    def test_oversized_directory_file_not_counted_as_inspected(self, tmp_path):
+        from tools.secrets_detect import secrets_detect
+
+        (tmp_path / "clean.py").write_text("x = 1\n")
+        big = tmp_path / "huge.py"
+        with open(big, "wb") as f:
+            f.truncate(10 * 1024 * 1024 + 1)
+        data = json.loads(secrets_detect(str(tmp_path)))
+        assert data["success"] is True
+        assert data["summary"]["files_scanned"] == 1
+        assert data["summary"]["files_skipped"] == 1
+        assert data["summary"]["scan_incomplete"] is True
+        assert data["skipped"][0]["reason"] == "too_large"
+        assert "incomplete" in data["recommendation"].lower()
+
+    def test_oversized_single_file_not_counted_as_inspected(self, tmp_path):
+        from tools.secrets_detect import secrets_detect
+
+        big = tmp_path / "huge.py"
+        with open(big, "wb") as f:
+            f.truncate(10 * 1024 * 1024 + 1)
+        data = json.loads(secrets_detect(str(big)))
+        assert data["success"] is True
+        assert data["summary"]["files_scanned"] == 0
+        assert data["summary"]["files_skipped"] == 1
+        assert data["summary"]["scan_incomplete"] is True
+        assert "incomplete" in data["recommendation"].lower()
+
+    def test_unreadable_file_reported_separately(self, tmp_path, monkeypatch):
+        import builtins
+        from tools.secrets_detect import secrets_detect
+
+        target = tmp_path / "locked.py"
+        target.write_text("x = 1\n")
+        real_open = builtins.open
+
+        def fake_open(file, *args, **kwargs):
+            if str(file) == str(target):
+                raise PermissionError("permission denied")
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", fake_open)
+        data = json.loads(secrets_detect(str(target)))
+        assert data["success"] is True
+        assert data["summary"]["files_scanned"] == 0
+        assert data["summary"]["files_failed"] == 1
+        assert data["summary"]["scan_incomplete"] is True
+        assert "permission denied" in data["errors"][0]["error"]
+
+    def test_scan_outcome_distinguishes_clean_from_skipped(self, tmp_path):
+        from tools.secrets_detect import _scan_file
+        clean = tmp_path / "clean.py"
+        clean.write_text("x = 1\n")
+        clean_outcome = _scan_file(str(clean))
+        assert clean_outcome.status == "scanned"
+        assert clean_outcome.inspected is True
+        assert clean_outcome.findings == []
+        directory_outcome = _scan_file(str(tmp_path))
+        assert directory_outcome.status == "skipped"
+        assert directory_outcome.inspected is False
+        assert directory_outcome.reason == "not_file"
+
+    def test_non_local_backend_refused(self, tmp_path, monkeypatch):
+        from tools.secrets_detect import secrets_detect
+
+        p = tmp_path / "clean.py"
+        p.write_text("x = 1\n")
+        monkeypatch.setattr(
+            "terminal_backends.workspace_paths._terminal_env_type_for_task",
+            lambda task_id="default": "docker",
+        )
+        data = json.loads(secrets_detect(str(p)))
+        assert data["success"] is False
+        assert "local host" in data["error"]
+        assert "docker" in data["error"]
+
+    def test_critical_severity_filter_and_normal_discovery_dispatch(self, tmp_path):
+        from tools.registry import discover_builtin_tools, registry
+
+        p = tmp_path / "aws.py"
+        # Construct at runtime so push protection never sees a literal credential.
+        p.write_text("AWS_ACCESS_KEY_ID = '" + ("A" * 20) + "'\n")
+        discover_builtin_tools()
+        entry = registry.get_entry("secrets_detect")
+        assert entry is not None and entry.toolset == "security"
+        data = json.loads(registry.dispatch("secrets_detect", {"path": str(p), "severity": "critical"}))
+        assert data["success"] is True
+        assert data["total_findings"] >= 1
+        assert all(f["severity"] == "critical" for f in data["findings"])

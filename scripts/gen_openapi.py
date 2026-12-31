@@ -52,6 +52,45 @@ OPENAPI_TEMPLATE = {
                     "owned_by": {"type": "string"},
                 },
             },
+            "ChatContentPart": {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string", "enum": ["text", "image_url"]},
+                    "text": {"type": "string"},
+                    "image_url": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string"},
+                            "detail": {"type": "string"},
+                        },
+                        "required": ["url"],
+                    },
+                },
+                "required": ["type"],
+            },
+            "ChatMessage": {
+                "type": "object",
+                "properties": {
+                    "role": {"type": "string", "enum": ["system", "user", "assistant", "tool"]},
+                    "content": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {"type": "array", "items": {"$ref": "#/components/schemas/ChatContentPart"}},
+                        ],
+                    },
+                },
+                "required": ["role", "content"],
+            },
+            "RunAccepted": {
+                "type": "object",
+                "properties": {
+                    "run_id": {"type": "string"},
+                    "status": {"type": "string", "description": "Initial run status, e.g. started"},
+                    "replayed": {"type": "boolean"},
+                    "delivery": {"type": "string", "nullable": True, "description": "Optional if_busy delivery decision"},
+                },
+                "required": ["run_id", "status", "replayed"],
+            },
         }
     },
 }
@@ -88,7 +127,11 @@ ROUTE_DOCS = {
                         "type": "object",
                         "properties": {
                             "model": {"type": "string", "description": "Model to use"},
-                            "messages": {"type": "array", "description": "Conversation messages"},
+                            "messages": {
+                                "type": "array",
+                                "description": "Conversation messages",
+                                "items": {"$ref": "#/components/schemas/ChatMessage"},
+                            },
                             "stream": {"type": "boolean", "default": False},
                             "temperature": {"type": "number"},
                             "max_tokens": {"type": "integer"},
@@ -123,8 +166,37 @@ ROUTE_DOCS = {
     },
     "_handle_runs": {
         "summary": "Create run",
-        "description": "Creates a batch run for processing multiple requests.",
-        "responses": {"200": {"description": "Run created"}},
+        "description": (
+            "Starts one agent run and returns HTTP 202 with run_id, status and replayed "
+            "(plus optional delivery for if_busy requests). Poll GET /v1/runs/{run_id} or "
+            "stream GET /v1/runs/{run_id}/events."
+        ),
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "input": {"type": "string", "description": "User input for the run"},
+                            "session_id": {"type": "string"},
+                            "instructions": {"type": "string"},
+                            "conversation_history": {
+                                "type": "array",
+                                "items": {"$ref": "#/components/schemas/ChatMessage"},
+                            },
+                            "previous_response_id": {"type": "string"},
+                        },
+                    }
+                }
+            },
+        },
+        "responses": {
+            "202": {
+                "description": "Run admitted (idempotent replays also return HTTP 202 with Idempotency-Replayed)",
+                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunAccepted"}}},
+            },
+        },
     },
     "_handle_list_jobs": {
         "summary": "List jobs",

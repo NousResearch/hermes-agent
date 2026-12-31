@@ -1,34 +1,75 @@
-"""Tests for scripts/gen_openapi.py route extraction against the current API server."""
+"""Tests for scripts/gen_openapi.py against the current API server route table and contracts."""
+
+import re
 
 from scripts import gen_openapi
+
+_HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
+
+
+def _walk_dicts(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk_dicts(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk_dicts(value)
+
+
+def _resolve_ref(spec, ref):
+    assert ref.startswith("#/"), ref
+    node = spec
+    for part in ref[2:].split("/"):
+        assert part in node, f"dangling $ref: {ref}"
+        node = node[part]
+    return node
+
+
+def _assert_valid_openapi_document(spec):
+    assert spec["openapi"].startswith("3.0")
+    assert spec["info"]["title"] and spec["info"]["version"]
+    assert spec["paths"]
+    assert spec["components"]["schemas"]
+    for node in _walk_dicts(spec):
+        if node.get("type") == "array":
+            assert "items" in node and isinstance(node["items"], dict), node
+    for node in _walk_dicts(spec):
+        ref = node.get("$ref")
+        if ref is not None:
+            _resolve_ref(spec, ref)
+    methods = _HTTP_METHODS
+    for path, item in spec["paths"].items():
+        operations = {m.upper(): op for m, op in item.items() if m in methods}
+        assert operations, f"path {path} has no operations"
+        path_params = re.findall(r"\{([^}]+)\}", path)
+        for method, operation in operations.items():
+            assert operation.get("responses"), f"{method} {path} has no responses"
+            declared = {p.get("name") for p in operation.get("parameters", []) if p.get("in") == "path"}
+            assert set(path_params) <= declared, (method, path, path_params, declared)
 
 
 class TestExtractRoutesFromSource:
     """Verify route extraction from aiohttp route registrations."""
 
     def test_extracts_positional_handler(self):
-        """add_get('/health', self._handle_health) should extract the handler."""
         source = """
 self._app.router.add_get("/health", self._handle_health)
 self._app.router.add_post("/v1/chat/completions", self._handle_chat_completions)
 """
         routes = gen_openapi._extract_routes_from_source(source)
-        assert len(routes) == 2
-        assert routes[0] == {"method": "GET", "path": "/health", "handler": "_handle_health"}
-        assert routes[1] == {
-            "method": "POST", "path": "/v1/chat/completions", "handler": "_handle_chat_completions"
-        }
+        assert [(r["method"], r["path"]) for r in routes] == [
+            ("GET", "/health"), ("POST", "/v1/chat/completions"),
+        ]
 
     def test_extracts_delete_method(self):
         source = """
 self._app.router.add_delete("/v1/responses/{response_id}", self._handle_delete_response)
 """
         routes = gen_openapi._extract_routes_from_source(source)
-        assert routes == [{
-            "method": "DELETE",
-            "path": "/v1/responses/{response_id}",
-            "handler": "_handle_delete_response",
-        }]
+        assert [(r["method"], r["path"]) for r in routes] == [
+            ("DELETE", "/v1/responses/{response_id}"),
+        ]
 
     def test_no_routes_returns_empty(self):
         assert gen_openapi._extract_routes_from_source("x = 1\n") == []
@@ -58,51 +99,67 @@ class Adapter:
         return routes
 '''
         routes = gen_openapi._extract_routes_from_source(source)
-        assert [(r["method"], r["path"], r["handler"]) for r in routes] == [
-            ("GET", "/health", "_handle_health"),
-            ("POST", "/v1/runs", "_handle_runs"),
-            ("POST", "/api/cron/fire", "_handle_cron_fire"),
+        assert [(r["method"], r["path"]) for r in routes] == [
+            ("GET", "/health"), ("POST", "/v1/runs"), ("POST", "/api/cron/fire"),
         ]
 
 
 class TestCurrentApiSurface:
-    """The generator must document the live route table, not a stale fallback list."""
+    """Compare generated operations with the live route table and actual request/response contracts."""
 
-    def test_extracts_current_route_table(self):
-        routes = gen_openapi._extract_routes()
-        by_key = {(r["method"], r["path"]): r["handler"] for r in routes}
-        assert by_key[("GET", "/health")] == "_handle_health"
-        assert by_key[("GET", "/health/detailed")] == "_handle_health_detailed"
-        assert by_key[("GET", "/v1/models")] == "_handle_models"
-        assert by_key[("POST", "/v1/chat/completions")] == "_handle_chat_completions"
-        assert by_key[("POST", "/v1/responses")] == "_handle_responses"
-        assert by_key[("DELETE", "/v1/responses/{response_id}")] == "_handle_delete_response"
-        assert by_key[("POST", "/v1/runs")] == "_handle_runs"
-        assert by_key[("GET", "/v1/runs/{run_id}")] == "_handle_get_run"
-        assert by_key[("GET", "/v1/runs/{run_id}/events")] == "_handle_run_events"
-        assert by_key[("POST", "/v1/runs/{run_id}/stop")] == "_handle_stop_run"
-        assert by_key[("GET", "/api/sessions")] == "_handle_list_sessions"
-        assert by_key[("POST", "/api/sessions")] == "_handle_create_session"
-        assert by_key[("GET", "/api/jobs")] == "_handle_list_jobs"
-        # Helper route modules are included too.
-        assert by_key[("POST", "/v1/room-members/invitations")] == "_handle_room_member_invitation"
-        assert by_key[("POST", "/v1/runs/{run_id}/cancel")] == "_cancel_route"
-        # Cron fire route is conditionally appended in _http_route_table.
-        assert by_key[("POST", "/api/cron/fire")] == "_handle_cron_fire"
+    def test_generated_operations_match_live_route_table(self):
+        from gateway.platforms.api_server import APIServerAdapter
 
-    def test_generated_spec_uses_current_routes_and_not_stale_fallback(self):
+        adapter = APIServerAdapter.__new__(APIServerAdapter)
+        live = {(method.upper(), path) for method, path, _handler in adapter._http_route_table()}
+        spec = gen_openapi.generate()
+        generated = {
+            (method.upper(), path)
+            for path, item in spec["paths"].items()
+            for method in item
+            if method in _HTTP_METHODS
+        }
+        assert live - generated == set(), f"missing operations: {sorted(live - generated)}"
+        # Cron fire is conditionally registered; if absent from the live table it is still valid docs.
+        assert generated - live <= {("POST", "/api/cron/fire")}, (
+            f"unexpected generated operations: {sorted(generated - live)}"
+        )
+        assert "/v1/jobs" not in spec["paths"]
+        assert "/v2/health" not in spec["paths"]
+
+    def test_generated_document_is_valid_openapi(self):
+        spec = gen_openapi.generate()
+        _assert_valid_openapi_document(spec)
+
+    def test_request_and_response_contracts(self):
         spec = gen_openapi.generate()
         paths = spec["paths"]
-        assert "get" in paths["/health"]
-        assert "get" in paths["/v1/models"]
-        assert "post" in paths["/v1/chat/completions"]
-        assert "post" in paths["/v1/responses"]
-        assert "get" in paths["/v1/runs/{run_id}"]
-        assert "get" in paths["/v1/runs/{run_id}/events"]
-        assert "post" in paths["/v1/runs/{run_id}/stop"]
-        assert {"get", "post"} <= set(paths["/api/sessions"])
-        assert {"get", "post"} <= set(paths["/api/jobs"])
-        assert "post" in paths["/api/cron/fire"]
-        # Stale fallback routes that the live server does not register must be absent.
-        assert "/v1/jobs" not in paths
-        assert "/v2/health" not in paths
+
+        chat = paths["/v1/chat/completions"]["post"]
+        chat_body = chat["requestBody"]["content"]["application/json"]["schema"]
+        assert {"model", "messages"} <= set(chat_body["required"])
+        assert chat_body["properties"]["messages"]["type"] == "array"
+        message_ref = chat_body["properties"]["messages"]["items"]["$ref"]
+        message = _resolve_ref(spec, message_ref)
+        assert {"role", "content"} <= set(message["required"])
+        content_variants = message["properties"]["content"]["oneOf"]
+        assert any(v.get("type") == "string" for v in content_variants)
+        content_array = next(v for v in content_variants if v.get("type") == "array")
+        assert content_array["items"]["$ref"] == "#/components/schemas/ChatContentPart"
+
+        models = paths["/v1/models"]["get"]["responses"]["200"]
+        models_schema = models["content"]["application/json"]["schema"]
+        assert models_schema["properties"]["data"]["items"]["$ref"] == "#/components/schemas/Model"
+
+        runs = paths["/v1/runs"]["post"]
+        assert "202" in runs["responses"] and "200" not in runs["responses"]
+        accepted_ref = runs["responses"]["202"]["content"]["application/json"]["schema"]["$ref"]
+        accepted = _resolve_ref(spec, accepted_ref)
+        assert {"run_id", "status", "replayed"} <= set(accepted["required"])
+        assert {"run_id", "status", "replayed"} <= set(accepted["properties"])
+        assert "202" in runs["description"]
+
+        responses = paths["/v1/responses"]["post"]
+        assert "200" in responses["responses"]
+        responses_body = responses["requestBody"]["content"]["application/json"]["schema"]
+        assert {"model", "input"} <= set(responses_body["properties"])

@@ -16,7 +16,7 @@ import {
   initialModelPickerFilterState,
   type ModelPickerFilterState,
   recordRecentModel,
-  rememberModelPickerSort
+  rememberModelPickerFilters
 } from './filter-state'
 import {
   cancelModelPickerSearchCompleted,
@@ -75,11 +75,7 @@ export function useModelPickerFilterState(
 
       filterStateRef.current = next
       setFilterState(next)
-
-      if (next.sort !== previous.sort) {
-        rememberModelPickerSort(next.sort)
-      }
-
+      rememberModelPickerFilters(next)
       trackModelPickerFilterChanged({ inputMethod, next, pickerOpenId, previous })
     },
     [pickerOpenId]

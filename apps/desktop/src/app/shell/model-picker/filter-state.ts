@@ -42,18 +42,25 @@ export function providerDisplayName(name: string): string {
 }
 
 const SORT_STORAGE_KEY = 'hermes.desktop.modelPicker.sort.v1'
+const FILTER_STORAGE_KEY = 'hermes.desktop.modelPicker.filters.v1'
 const SORTS: readonly ModelPickerSort[] = ['alphabetical', 'coding', 'everyday', 'recent']
 
-/** What the picker opens with: the sort the user last chose (#169504). The provider and favorites
- *  filters start open every time, so a saved one can never hide the models of a new provider. */
+/** What the picker opens with: the sort, provider and favorites filter the user last chose (#169504).
+ *  Anything unreadable falls back to that field's default. */
 export function initialModelPickerFilterState(): ModelPickerFilterState {
   const stored = storedString(SORT_STORAGE_KEY)
+  const filters = readJson<Partial<Record<keyof ModelPickerFilterState, unknown>>>(FILTER_STORAGE_KEY)
 
-  return { ...DEFAULT_MODEL_PICKER_FILTER_STATE, sort: SORTS.find(sort => sort === stored) ?? 'alphabetical' }
+  return {
+    favoritesOnly: filters?.favoritesOnly === true,
+    providerId: typeof filters?.providerId === 'string' && filters.providerId.trim() ? filters.providerId : null,
+    sort: SORTS.find(sort => sort === stored) ?? 'alphabetical'
+  }
 }
 
-export function rememberModelPickerSort(sort: ModelPickerSort): void {
+export function rememberModelPickerFilters({ favoritesOnly, providerId, sort }: ModelPickerFilterState): void {
   persistString(SORT_STORAGE_KEY, sort)
+  writeJson(FILTER_STORAGE_KEY, { favoritesOnly, providerId })
 }
 
 const RECENT_STORAGE_KEY = 'hermes.desktop.modelPicker.recents.v1'

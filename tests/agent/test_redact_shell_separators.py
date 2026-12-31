@@ -381,6 +381,10 @@ def test_spaced_value_keeps_the_next_quoted_argument_in_context():
     f'mytool API_KEY= {V}',
     f'echo "(prod)" API_KEY= {V}',
     f'echo "a;b" API_KEY= {V}',
+    # `env -S` is an ordinary flag for this purpose: the word after it is the command that runs, so the
+    # assignment after that command is an argument and its value is masked.
+    f"env -S echo API_KEY= {V} >> sample.env",
+    f"env --split-string echo API_KEY= {V} >> sample.env",
 ])
 def test_assignment_argument_keeps_the_plain_text_mask(command):
     assert V not in redact_approval_display(command, force=True, is_command=True)

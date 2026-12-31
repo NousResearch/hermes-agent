@@ -86,7 +86,9 @@ _WRAPPER_VALUE_OPTS = {
     "sudo": frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-r", "--role",
                        "-t", "--type", "-U", "--other-user", "-C", "--close-from", "-T", "--command-timeout",
                        "-D", "--chdir", "-R", "--chroot", "-a", "--auth-type"}),
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"}),
+    # ``-S``/``--split-string`` is left out though it takes a value: ``env -S echo API_KEY= x`` runs
+    # ``echo``, so the command word after it is the program, not the option's value.
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-P"}),
 }
 
 

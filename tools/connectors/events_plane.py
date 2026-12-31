@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -28,8 +29,8 @@ class EventsRefused(Exception):
 
 
 def events_origin() -> str:
-    """``EVENTS_GATEWAY_URL`` names another one."""
-    return build_vendor_gateway_url("events")
+    """``EVENTS_GATEWAY_URL`` names another one, as ``https://`` or ``wss://``."""
+    return re.sub("^ws", "http", build_vendor_gateway_url("events"))
 
 
 def connect_url() -> str:

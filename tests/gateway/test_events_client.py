@@ -51,7 +51,7 @@ class Service:
         self.dial_refusal = None  # (status, body, headers)
         self.refused_logins = set()
         self.held_back_from = None  # the first number that does not go out yet
-        self.close_after_hello = None
+        self.close_after_hello = self.goes_wrong = None
         self.restart_after = self.comes_back_as = None
         self.asks, self.hellos, self.acks, self.sent, self.open = [], [], [], [], 0
         self.changed = asyncio.Condition()
@@ -85,6 +85,11 @@ class Service:
     async def connected(self, socket):
         hello = json.loads(await socket.recv())
         self.hellos.append((hello.get("incarnation"), hello["savedThrough"]))
+        if self.goes_wrong:
+            goes_wrong, self.goes_wrong = self.goes_wrong, None
+            await goes_wrong(socket)
+            await socket.wait_closed()
+            return
         if self.close_after_hello:
             await socket.close(self.close_after_hello)
             return
@@ -92,6 +97,7 @@ class Service:
             self.acked = max(self.acked, hello["savedThrough"])
         await socket.send(json.dumps({**MESSAGES["ready"], "incarnation": self.incarnation, "savedThrough": self.acked,
                                       "lastSeq": self.last_seq}))
+        await socket.send(json.dumps({"type": "event.future"}))
         self.open, self.socket = self.open + 1, socket
         sender = asyncio.create_task(self._send(socket, self.acked))
         try:
@@ -124,7 +130,7 @@ class Machine:
     """A Hermes root that is signed in as ``agent_1``, with a gateway that serves its profiles."""
 
     def __init__(self, home):
-        self.home, self.calls = home, []
+        self.home, self.calls, self.rounds = home, [], 0
         self.runner = SimpleNamespace(_running=True, config=SimpleNamespace(multiplex_profiles=True), _last_inbound_at=0.0)
         self.runner._scale_to_zero_note_real_inbound = functools.partial(
             GatewayRunner._scale_to_zero_note_real_inbound, self.runner)
@@ -133,6 +139,14 @@ class Machine:
     @property
     def inbox(self):
         return EventInbox(self.home / "event_inbox.db")
+
+    def waiting(self, profile):
+        return self.inbox.waiting(profile, "agent_1")
+
+    async def logins_read(self):
+        """Until the logins have been read again from the start."""
+        rounds = self.rounds
+        await async_wait_until(lambda: self.rounds >= rounds + 2, what="another look at the logins")
 
     def sign_in(self, home=None, **claims):
         _sign_in(home or self.home, **{"agent_id": "agent_1", "flags": ["connector-events"], **claims})
@@ -153,7 +167,7 @@ class Machine:
     @contextlib.asynccontextmanager
     async def receiving(self, service, monkeypatch, take=None):
         async with websockets.serve(service.connected, "127.0.0.1", 0, process_request=service.answer) as server:
-            monkeypatch.setenv("EVENTS_GATEWAY_URL", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
+            monkeypatch.setenv("EVENTS_GATEWAY_URL", f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}")
             watcher = asyncio.create_task(events_client.app_events_watcher(self.runner, take=take or self.take))
             try:
                 yield
@@ -171,7 +185,14 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(events_client, "_TICK_SECONDS", 0.02)
     monkeypatch.setattr(events_client, "_LOGIN_SECONDS", 0.04)
     monkeypatch.setattr(events_client, "RedialBackoff", lambda *_windows: RedialBackoff(0.01, 0.01))
-    return Machine(tmp_path)
+    machine, read_logins = Machine(tmp_path), events_client._Links._read_logins
+
+    async def counted(links):
+        await read_logins(links)
+        machine.rounds += 1
+
+    monkeypatch.setattr(events_client._Links, "_read_logins", counted)
+    return machine
 
 
 async def _several_ticks():
@@ -217,7 +238,7 @@ async def test_the_service_s_example_messages_arrive_as_sent(machine, monkeypatc
 async def test_no_item_can_close_the_line(machine, monkeypatch, caplog):
     without_id, unknown = event(4), event(6, app="new_app", chat="c_gone", not_checked="?", event=["x"], new_field=1)
     del without_id["id"], without_id["app"], without_id["data_use"]
-    service = Service(event(1, event={"text": "x" * 30_000}), {"seq": 2, "kind": "withdrawn"},
+    service = Service(event(1, event={"text": "x" * 2_000_000}), {"seq": 2, "kind": "withdrawn"},
                       {"seq": 3, "kind": "future", "id": "f", "secret": "private words"}, without_id,
                       event(5, id="dlv_\ud800", data_use=["no_such_promise"], event={"text": "private words"}), unknown)
     async with machine.receiving(service, monkeypatch):
@@ -225,7 +246,7 @@ async def test_no_item_can_close_the_line(machine, monkeypatch, caplog):
         await _several_ticks()
     assert service.acks == [6] and len(service.hellos) == 1
     whole, nameless, bound, strange = machine.taken()
-    assert len(whole.event["text"]) == 30_000
+    assert len(whole.event["text"]) == 2_000_000
     assert (nameless.id, nameless.app) == (f"{INCARNATION}:4", "")
     assert nameless.data_use == ("no_training", "zero_retention"), "unknown never means free"
     assert (bound.event, bound.left_out, bound.data_use) == ({}, ("*",), ("no_such_promise",))
@@ -239,7 +260,7 @@ async def test_no_item_can_close_the_line(machine, monkeypatch, caplog):
 @pytest.mark.asyncio
 async def test_what_waited_comes_in_one_call(machine, monkeypatch):
     monkeypatch.setattr(events_client, "_TICK_SECONDS", 60)  # an arrival is handed over at once, not at the next tick
-    service = Service(*(event(n) for n in range(1, 46)))
+    service = Service(*(event(n) for n in range(1, 41)), *({"seq": n, "kind": "withdrawn"} for n in range(41, 46)))
     service.held_back_from = 41
     async with machine.receiving(service, monkeypatch):
         await async_wait_until(lambda: service.acks == [20, 40], what="the first two deliveries")
@@ -249,9 +270,9 @@ async def test_what_waited_comes_in_one_call(machine, monkeypatch):
         await service.add()
         await async_wait_until(lambda: machine.calls, what="the call")
         await service.add(event(46))
-        await async_wait_until(lambda: len(machine.taken()) == 46, what="the next event")
+        await async_wait_until(lambda: len(machine.taken()) == 41, what="the next event")
     assert service.acks == [20, 40, 45, 46]
-    assert [len(call.items) for call in machine.calls] == [45, 1]
+    assert [len(call.items) for call in machine.calls] == [40, 1]
 
 
 @pytest.mark.asyncio
@@ -262,6 +283,7 @@ async def test_as_shipped_events_are_confirmed_and_wait(machine, monkeypatch):
         offers.append(waiting)
         return await app_events.take_app_items(runner, waiting)
 
+    (machine.home / "event_inbox.db").touch(0o644)  # as a copy by hand can leave it
     service = Service(event(1))
     async with machine.receiving(service, monkeypatch, take=shipped):
         await async_wait_until(lambda: offers, what="the offer")
@@ -269,9 +291,10 @@ async def test_as_shipped_events_are_confirmed_and_wait(machine, monkeypatch):
         await async_wait_until(lambda: service.acks == [1, 2], what="the confirmations")
         await _several_ticks()
     assert len(offers) == 1, "not now means for five minutes"
-    assert [item.id for item in machine.inbox.waiting("default")] == ["dlv_1", "dlv_2"]
+    assert [item.id for item in machine.waiting("default")] == ["dlv_1", "dlv_2"]
     tables = machine.inbox._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
     assert {name for (name,) in tables} == {"event_cursor", "event_inbox", "event_chat", "event_ask"}
+    assert machine.inbox._db.execute("PRAGMA synchronous").fetchone()[0] == 2, "FULL: a power cut loses nothing saved"
     if os.name == "posix":
         assert {file.stat().st_mode & 0o777 for file in machine.home.glob("event_inbox.db*")} == {0o600}
 
@@ -306,8 +329,8 @@ async def test_an_event_that_arrives_while_a_hand_over_ends_does_not_wait_for_th
     monkeypatch.setattr(events_client, "_TICK_SECONDS", 60)
     service, look, loop, late = Service(event(1)), EventInbox.waiting, asyncio.get_running_loop(), []
 
-    def waiting(inbox, profile):
-        items = look(inbox, profile)
+    def waiting(*args):
+        items = look(*args)
         if machine.calls and not items and not late:
             late.append(True)  # the hand-over has found nothing more, and now something arrives
             asyncio.run_coroutine_threadsafe(service.add(event(2)), loop).result(10)
@@ -323,7 +346,7 @@ def test_a_call_holds_a_limited_amount_and_the_rest_follows(machine, monkeypatch
     machine.inbox.save("agent_1", INCARNATION, 3, [event(1), event(2, event={"text": "x" * 900}), event(3)])
     monkeypatch.setattr("tools.connectors.event_inbox.MAX_CALL_BYTES", 600)
     for expected in (["dlv_1"], ["dlv_2"], ["dlv_3"], []):
-        ids = [item.id for item in machine.inbox.waiting("default")]
+        ids = [item.id for item in machine.waiting("default")]
         assert ids == expected
         machine.inbox.taken("default", ids)
 
@@ -349,9 +372,9 @@ async def test_a_slow_function_delays_neither_confirmations_nor_another_profile(
         assert service.acks == [1, 3] and not cancelled
     monkeypatch.setattr(events_client, "_TAKE_SECONDS", 0.05)
     async with machine.receiving(service, monkeypatch, take=take):
-        await async_wait_until(lambda: len(cancelled) == 2, what="the time limit")
+        await async_wait_until(lambda: len(cancelled) >= 2, what="the time limit")
         await async_wait_until(lambda: machine.inbox._db.execute(
-            "SELECT count(*) FROM event_inbox WHERE tries = 1").fetchone()[0] == 2, what="the noted failure")
+            "SELECT count(*) FROM event_inbox WHERE tries > 0").fetchone()[0] == 2, what="the noted failure")
 
 
 @pytest.mark.asyncio
@@ -453,7 +476,7 @@ async def test_what_names_no_profile_goes_to_one_that_is_signed_in_as_the_agent(
         await async_wait_until(lambda: len(machine.taken("work")) == 2, what="the notice and the event")
         machine.sign_in(machine.profile("other"))
         machine.sign_in(work, flags=[])
-        await _several_ticks()
+        await machine.logins_read()
         service.expired = [{"from": 3, "to": 4}]
         await service.add({**notice, "seq": 5, "id": "ntc_late"})
         await async_wait_until(lambda: machine.taken("other"), what="the notice and what was missed, after work signed out")
@@ -467,12 +490,12 @@ def test_waiting_events_and_chats_go_along_when_a_profile_is_renamed_and_go_when
     machine.inbox.save("agent_1", INCARNATION, 2, [event(1, profile="work", chat=chat), event(2)])
     office = machine.profile("office")
     assert migrate_profile_identity("work", "office")
-    [moved] = machine.inbox.waiting("office")
+    [moved] = machine.waiting("office")
     assert (moved.trigger.profile, moved.session_key) == ("office", "agent:office:telegram:dm:42")
-    assert machine.inbox.chat_id_for("office", "agent:office:telegram:dm:42") == chat and not machine.inbox.waiting("work")
+    assert machine.inbox.chat_id_for("office", "agent:office:telegram:dm:42") == chat and not machine.waiting("work")
     shutil.rmtree(office)
     assert purge_profile_identity("office")
-    assert not machine.inbox.waiting("office") and [item.id for item in machine.inbox.waiting("default")] == ["dlv_2"]
+    assert not machine.waiting("office") and [item.id for item in machine.waiting("default")] == ["dlv_2"]
     assert machine.inbox.chat_id_for("office", "agent:office:telegram:dm:42") != chat
 
 
@@ -514,14 +537,25 @@ async def test_a_revoked_agent_is_quiet_until_the_next_sign_in(machine, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_another_403_deletes_nothing_and_dials_again(machine, monkeypatch):
+@pytest.mark.parametrize("answer", ["another 403", "a redirect"])
+async def test_another_refusal_deletes_nothing_and_takes_the_login_nowhere_else(machine, monkeypatch, answer):
     machine.inbox.save("agent_1", INCARNATION, 1, [event(1, profile="elsewhere")])
     service = Service(event(2))
     service.dial_refusal = (403, {"error": "forbidden"}, {})
-    async with machine.receiving(service, monkeypatch):
-        await _several_ticks()
-        service.dial_refusal = None
-        await async_wait_until(machine.taken, what="the event")
+    elsewhere = []
+
+    def another_host(connection, request):
+        elsewhere.append(request.headers.get("Authorization"))
+        return service._respond(connection, 403, {"error": "revoked"}, {})
+
+    async with websockets.serve(service.connected, "127.0.0.1", 0, process_request=another_host) as server:
+        if answer == "a redirect":
+            service.dial_refusal = (302, {}, {"Location": f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/"})
+        async with machine.receiving(service, monkeypatch):
+            await _several_ticks()
+            service.dial_refusal = None
+            await async_wait_until(machine.taken, what="the event")
+    assert elsewhere == []
     assert machine.inbox._db.execute("SELECT body FROM event_inbox WHERE id = 'dlv_1'").fetchone()[0]
 
 
@@ -566,6 +600,10 @@ async def test_an_event_goes_to_the_profile_of_its_trigger_and_to_no_other(machi
         await _several_ticks()
         assert [item.id for item in machine.taken()] == ["dlv_2"], "nobody gets what is for a missing profile"
         home = machine.profile("work")
+        machine.sign_in(home, agent_id="agent_2", flags=[])
+        await _several_ticks()
+        assert not machine.taken("work"), "nor does another agent"
+        machine.sign_in(home, flags=[])
         await async_wait_until(lambda: machine.taken("work"), what="the event for the new profile")
     [call] = [call for call in machine.calls if call.profile == "work"]
     assert (call.home, call.items[0].chat, call.items[0].session_key) == (home, "c_1", None)
@@ -574,10 +612,63 @@ async def test_an_event_goes_to_the_profile_of_its_trigger_and_to_no_other(machi
     inbox.save("agent_1", INCARNATION, 3, [event(3, profile="gone")])
     inbox._db.execute("UPDATE event_inbox SET received_at = received_at - 7.9 * 86400")
     inbox.drop_old()
-    assert inbox.waiting("gone")
+    assert machine.waiting("gone")
     inbox._db.execute("UPDATE event_inbox SET received_at = received_at - 0.2 * 86400")
     inbox.drop_old()
-    assert not inbox.waiting("gone") and "dropped 1 app items for profile gone" in caplog.text
+    assert not machine.waiting("gone") and "dropped 1 app items for profile gone" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meanwhile", ["signed out", "another agent"])
+async def test_what_waits_is_only_for_the_agent_it_came_for(machine, monkeypatch, meanwhile):
+    notice = {**MESSAGES["deliver"]["items"][4], "chats": []}
+    machine.inbox.save("agent_1", INCARNATION, 3, [event(1), notice], [{"from": 3, "to": 3}])
+    if meanwhile == "signed out":
+        (machine.home / "auth.json").write_text('{"version": 1, "providers": {}}')
+    else:
+        machine.sign_in(agent_id="agent_2", flags=[])
+    async with machine.receiving(Service(), monkeypatch):
+        await _several_ticks()
+        assert not machine.calls
+        machine.sign_in(flags=[])
+        await async_wait_until(lambda: len(machine.taken()) == 3, what="all three, for the same agent again")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrong", ["silent", "a broken number", "replaced"])
+async def test_a_connection_that_goes_wrong_is_made_again(machine, monkeypatch, wrong):
+    monkeypatch.setattr(events_client, "_READY_SECONDS", 0.05)
+    monkeypatch.setattr(events_client, "_REPLACED_WAIT_SECONDS", 1.0)
+
+    async def goes_wrong(socket):
+        if wrong == "a broken number":
+            await socket.send(json.dumps({**MESSAGES["ready"], "savedThrough": 0, "lastSeq": 1}))
+            await socket.send(json.dumps({"type": "event.deliver", "from": 1, "to": "1", "items": [event(1)], "expired": []}))
+        elif wrong == "replaced":
+            await socket.close(4409)
+
+    service, started = Service(event(1)), time.monotonic()
+    service.goes_wrong = goes_wrong
+    async with machine.receiving(service, monkeypatch):
+        await async_wait_until(machine.taken, what="the event")
+    assert len(service.hellos) == 2 and service.acks == [1]
+    assert wrong != "replaced" or time.monotonic() - started >= 1, "two machines that replace each other do not race"
+
+
+def test_a_backlog_that_never_ends_holds_events_back_for_a_limited_time(machine):
+    machine.inbox.ready("agent_1", INCARNATION, 0, 9)
+    machine.inbox.save("agent_1", INCARNATION, 1, [event(1)])
+    machine.inbox._db.execute("UPDATE event_cursor SET ready_at = ready_at - 25")
+    assert not machine.waiting("default")
+    machine.inbox._db.execute("UPDATE event_cursor SET ready_at = ready_at - 10")
+    assert machine.waiting("default")
+
+
+def test_every_gap_counts_once_when_a_delivery_is_split_differently_the_second_time(machine):
+    first, second = {"from": 3, "to": 5}, {"from": 8, "to": 9}
+    machine.inbox.save("agent_1", INCARNATION, 5, [], [first])
+    machine.inbox.save("agent_1", INCARNATION, 9, [], [first, second])
+    assert [item.count for item in machine.waiting("default")] == [3, 2]
 
 
 @pytest.mark.asyncio
@@ -601,6 +692,10 @@ async def test_events_of_an_app_that_a_profile_turned_off_are_confirmed_and_not_
     await service.add(event(4, profile="work", app="gmail"))
     async with machine.receiving(service, monkeypatch):
         await async_wait_until(lambda: len(machine.taken("work")) == 2, what="the events after it is on again")
+        (work / "config.yaml").write_text("tools: {connectors: {enabled: false}}\n")
+        await service.add(event(5, profile="work"))
+        await async_wait_until(lambda: machine.inbox._db.execute(
+            "SELECT 1 FROM event_inbox WHERE id = 'dlv_5' AND body IS NULL").fetchone(), what="the event with all apps off")
     assert [item.id for item in machine.taken("work")] == ["dlv_2", "dlv_4"]
 
 

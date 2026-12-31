@@ -128,6 +128,11 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
         provider = main_model.get("provider") or config.get("provider")
         if _main_is_xai(main_model.get(key), provider):
             _check(f"model.{key}", main_model.get(key))
+    # Only the web search slot: other providers may still serve grok-build-0.1, and ``auxiliary`` can point at one.
+    search_model = (_section("web", "xai") or {}).get("model")
+    if isinstance(search_model, str) and _normalize(search_model) == "grok-build-0.1":
+        issues.append(RetirementIssue("web.xai.model", search_model, "grok-4.7", retires_on="November 19, 2026",
+                                      guide_url="https://docs.x.ai/developers/release-notes"))
     for slot_name, slot_cfg in (_section("auxiliary") or {}).items():
         if isinstance(slot_cfg, dict):
             _check(f"auxiliary.{slot_name}.model", slot_cfg.get("model"))

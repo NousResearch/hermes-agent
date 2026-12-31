@@ -166,6 +166,13 @@ class PlatformEntry:
     # rules / channel directory, it also re-parses channel-directory hits, and it keeps
     # ``pass_unresolved_references`` lenient.
     target_ref_syntax_fn: Optional[Callable[[str], Any]] = None
+    # Alternate spellings of a chat id that name the SAME conversation: ``(chat_id) -> Sequence[str]``.
+    # iMessage DMs are keyed ``any;-;+E.164`` inbound (the session identity) while operator-written
+    # targets (``PHOTON_HOME_CHANNEL``, explicit sends) carry the bare ``+E.164`` the sidecar accepts
+    # for both; session lookups that match ``chat_id`` exactly drop the delivery mirror on the other
+    # spelling, and the reply loses its context. ``gateway.mirror`` probes these after the raw id.
+    # Pure and cheap; None = single-id platforms (the vast majority), behaviour unchanged.
+    chat_id_variants_fn: Optional[Callable[[str], Sequence[str]]] = None
     # ``gateway.platforms.send_targets.StandaloneSendPolicy`` or None (generic send routing).
     standalone_send: Optional[Any] = None
     # ``(extra config key, default port)`` for an adapter that binds a host TCP port (WeCom callback):

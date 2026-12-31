@@ -68,6 +68,10 @@ class Rule:
 # evidence in the PR. Reviewers' samples put these between ~12% and ~60% precision.
 WARN_UNTIL_REPLAYED = False
 
+REDUNDANT_WAIVER = "HX026"
+# Findings about a comment: unchanged code does not mean the finding was there before.
+COMMENT_RULES = frozenset({"PGH003", "PGH004", REDUNDANT_WAIVER})
+
 RULES: tuple[Rule, ...] = (
     # Swallowed exceptions: the top statically-catchable bug cause in the fix sample.
     Rule("S110", "try/except/pass", "log it or narrow the except; a silent pass hides the"
@@ -78,6 +82,11 @@ RULES: tuple[Rule, ...] = (
          " raise; a deliberate catch-all boundary must re-raise or log the traceback"
          " (`logger.exception(...)` or `exc_info=True`; `logger.warning(..., e)` is not enough)."
          " `# noqa` is ignored here: waive with `# health: allow BLE001 -- <why>`", "ruff"),
+    Rule("S112", "try/except/continue", "log what was skipped or narrow the except; the loop otherwise"
+         " drops an item without a trace", "ruff", blocking=WARN_UNTIL_REPLAYED),
+    Rule("B904", "`raise` in an except without `from`", "`raise ... from exc` (or `from None` when the"
+         " cause is noise), so the traceback names the real failure", "ruff",
+         blocking=WARN_UNTIL_REPLAYED),
     Rule("E722", "bare `except:`", "catch a named exception (bare except also swallows"
          " KeyboardInterrupt/SystemExit)", "ruff"),
     # Correctness basics.
@@ -88,6 +97,22 @@ RULES: tuple[Rule, ...] = (
     Rule("F811", "redefinition of unused name", "remove the shadowed definition", "ruff",
          exclude=()),
     Rule("F841", "unused local variable", "delete it or use it", "ruff", exclude=()),
+    Rule("F601", "repeated key in a dict literal", "delete one: the later value silently replaces the"
+         " earlier", "ast"),
+    Rule("HX025", "unreachable statement", "delete it, or remove the return/raise/break/continue above"
+         " that cuts it off (often a merge leftover that disabled live code)", "ast", exclude=()),
+    # Package facades re-export by importing, so `__init__.py` is out of scope. A warning: a plain module
+    # may re-export or import for a side effect too, which this cannot tell from a leftover.
+    Rule("F401", "unused import", "delete it; a deliberate re-export goes in `__all__`", "ruff",
+         exclude=("__init__.py", "*/__init__.py"), blocking=WARN_UNTIL_REPLAYED),
+    # Suppressions: one without a code hides every later mistake on its line too.
+    Rule("PGH003", "blanket `type: ignore`", "name the diagnostic: `# ty: ignore[<rule>]`", "ast",
+         exclude=()),
+    Rule("PGH004", "blanket `noqa`", "name the code: `# noqa: <CODE>`", "ast", exclude=()),
+    # The one finding a tool may fix unattended: see ``redundant_waivers`` in measure.py.
+    Rule(REDUNDANT_WAIVER, "waiver that waives nothing", "drop `health: allow <RULE> --` and keep the reason"
+         " as a plain comment: the rule has no hit in this file, and a stale waiver would hide the next one",
+         "ast", exclude=(), blocking=WARN_UNTIL_REPLAYED),
     Rule("RUF006", "dangling asyncio task", "keep a reference to the task (it can be garbage"
          " collected mid-run) and handle its exception", "ruff"),
     # Hangs.
@@ -174,6 +199,13 @@ RULES: tuple[Rule, ...] = (
          " blocks on an Event the test sets at teardown."
          " `sleep(0)` to yield is fine. A delay that IS the behaviour under test takes"
          " `# health: allow HX013 -- <why>`", "ast", include=TESTS, exclude=()),
+    # Tests that pass for the wrong reason.
+    Rule("B017", "`pytest.raises(Exception)`", "name the exception, or pass `match=`: any bug in the"
+         " block, a typo included, satisfies this", "ruff", include=TESTS, exclude=(),
+         blocking=WARN_UNTIL_REPLAYED),
+    Rule("PT015", "assertion that always fails", "`pytest.fail(...)`, or `pytest.raises(...)` around the"
+         " call that should raise: `assert False` inside a `try` is caught by a broad except", "ruff",
+         include=TESTS, exclude=(), blocking=WARN_UNTIL_REPLAYED),
     Rule("HX014", "private API-error predicate", "use `classify_api_error` (`agent.auxiliary_error_policy`"
          " on the aux path); add the phrasing to its pattern tables", "ast",
          include=("agent/auxiliary*.py", "agent/context_compressor*.py", "agent/turn_*.py",

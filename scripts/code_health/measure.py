@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import ast
+import codecs
 import io
-import tokenize
 import json
 import re
 import tempfile
+import tokenize
 import warnings
 from pathlib import Path
 
 from hermes_agent.compat.paths import original_path
 from scripts.code_health import py_rules, py_structure
-from scripts.code_health.config import RULES, RULES_BY_ID, in_scope, rule_applies, rule_applies_after_a_move
-from scripts.code_health.gitio import read_file
+from scripts.code_health.config import (
+    REDUNDANT_WAIVER,
+    RULES,
+    RULES_BY_ID,
+    in_scope,
+    rule_applies,
+    rule_applies_after_a_move,
+)
+from scripts.code_health.gitio import read_source
 from scripts.code_health.model import FileMeasure, Unit
+from scripts.code_health.report import waived_rules, without_waiver
 from scripts.code_health.ruff_runner import run_ruff
 from scripts.code_health.ts_measure import measure_ts
 
@@ -58,6 +67,13 @@ def _python_comments(text: str) -> dict[int, str]:
     return comments
 
 
+def _physical_lines(text: str) -> list[str]:
+    """``text`` split where Python, ruff and an editor split it. ``str.splitlines`` also breaks on form
+    feeds and U+2028, which shifts every later line number."""
+    lines = re.split(r"\r\n|\r|\n", text)
+    return lines if lines[-1] else lines[:-1]
+
+
 # Characters str.splitlines() breaks on; never blanked, so the blanked text keeps its line numbers.
 _LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
@@ -71,7 +87,7 @@ def _string_statements(tree: ast.Module):
 
 
 def _executable_lines(text: str, tree: ast.Module) -> list[str]:
-    """``text.splitlines()`` with comments and string statements blanked out.
+    """``_physical_lines(text)`` with comments and string statements blanked out.
 
     The profile regex rules describe operations (`env = os.environ.copy()`), so a comment or a
     docstring that mentions one must not count as doing it. String literals inside code stay:
@@ -93,7 +109,7 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
             if tok.type == tokenize.COMMENT:
                 blank(tok.start[0], tok.start[1], tok.end[1])
     except (tokenize.TokenError, SyntaxError):
-        return text.splitlines()  # fail closed: every line stays visible to the rules
+        return _physical_lines(text)  # fail closed: every line stays visible to the rules
     for node in _string_statements(tree):
         last = node.end_lineno or node.lineno
         end = char_col(last, node.end_col_offset or 0)
@@ -104,7 +120,54 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
         for line in range(node.lineno + 1, last):
             blank(line, 0)
         blank(last, 0, end)
-    return "".join("".join(row) for row in rows).splitlines()
+    return _physical_lines("".join("".join(row) for row in rows))
+
+
+# Each rule's own directive, naming no code: beside code, and the forms that cover a whole file from a line
+# of their own. The other way round (`# noqa` alone on a line, `# ruff: noqa` beside code) suppresses nothing.
+_NO_CODE = r"(?=\s*$|\s+[^\s:\[])"  # `noqa : F401` and `ignore [rule]` name one, `noqa-like` is a word
+_BLANKET = {"PGH003": r"#\s*(?:type:|pyright:|ty\s*:)\s*ignore" + _NO_CODE, "PGH004": r"#\s*(?i:noqa)" + _NO_CODE}
+_BLANKET_FILE = {"PGH003": r"#\s*(?:type:|ty\s*:)\s*ignore(?:\s*$|\s+[#(-])", "PGH004": r"#\s*(?:ruff|flake8)\s*:\s*(?i:noqa)" + _NO_CODE}
+# What may stand before it: the other kind of suppression, with nothing else said. A second one of the same kind
+# is prose, because the tool has already taken the first.
+_BEFORE = {"PGH003": r"(?:#\s*(?i:noqa)(?:\s*:\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*)?",
+           "PGH004": r"(?:#\s*(?:type|pyright|ty):\s*ignore(?:\s*\[[^\]]*\])?\s*)*"}
+
+
+def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
+    """Whether the comment on ``line`` opens with the blanket suppression ``code`` is about. Ruff's own rules
+    of these names also report prose that mentions one; here a directive that follows prose is let through."""
+    comment = fm.comments.get(line, "")
+    if fm.code_line(line):
+        return bool(re.match(_BEFORE[code] + _BLANKET[code], comment))
+    # Type checkers honour the file-wide form above the first code only.
+    return bool(re.match(_BLANKET_FILE[code], comment)) and (
+        code == "PGH004" or not any(fm.code_line(n) for n in range(1, line)))
+
+
+def _declares_encoding(text: str) -> bool:
+    """Whether Python reads this source in an encoding other than UTF-8."""
+    head = "".join(line + "\n" for line in text.split("\n", 2)[:2]).encode("utf-8", "surrogatepass")
+    encoding = tokenize.detect_encoding(io.BytesIO(head).readline)[0]
+    return codecs.lookup(encoding).name not in ("utf-8", "utf-8-sig")
+
+
+def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
+    """(line, rule) of each one-rule allow comment whose rule judges this file and has no hit in it.
+
+    Narrow on purpose, because a tool may fix these unattended. Editing the comment cannot change
+    the program, and with no hit in the file no finding loses its waiver. Left alone: a rule that hits
+    elsewhere in the file (the comment may only be misplaced), a rule out of scope here, a comment naming
+    several rules, a file that declares another encoding or holds inline metadata (``# /// script``, whose
+    comments are data), a reason that reads as a directive once it stands alone (``noqa``), a size metric, and HX002, whose verdict depends on the base revision's names.
+    """
+    if _declares_encoding("\n".join(fm.lines[:2])) or any(c.startswith("# /// ") for c in fm.comments.values()):
+        return []
+    hit_rules = {hit.rule for hit in fm.hits}
+    named = ((line, waived_rules(comment)[0]) for line, comment in fm.comments.items())
+    return [(line, rules[0]) for line, rules in named
+            if len(rules) == 1 and rules[0] in RULES_BY_ID and rules[0] not in hit_rules and rules[0] != "HX002"
+            and applies(RULES_BY_ID[rules[0]], fm.path) and without_waiver(fm.comments[line]) is not None]
 
 
 class Measurer:
@@ -124,14 +187,24 @@ class Measurer:
         return self._measure(tree, paths, rule_applies_after_a_move)
 
     def _measure(self, tree: str | None, paths: list[str], applies) -> dict[str, FileMeasure]:
-        contents = {}
+        contents, unreadable = {}, {}
         for path in paths:
-            if in_scope(path):
-                text = read_file(self.repo, tree, path)
-                if text is not None:
-                    contents[path] = text
-        if tree is None:
-            return self._measure_in(self.repo, contents, applies)
+            source = read_source(self.repo, tree, path) if in_scope(path) else None
+            if source:
+                contents[path] = source[0]
+                if source[1] and in_scope(path) == "py":
+                    unreadable[path] = source[1]
+        for path in unreadable:
+            del contents[path]
+        failed = {path: FileMeasure(path, error=f"Python cannot read it: {why}") for path, why in unreadable.items()}
+        if tree is not None:
+            return {**self._measure_copies(contents, applies), **failed}
+        # Ruff reads UTF-8 only, so a file in another declared encoding gets a decoded copy.
+        recoded = {path: text for path, text in contents.items() if _declares_encoding(text)}
+        in_place = {path: text for path, text in contents.items() if path not in recoded}
+        return {**self._measure_in(self.repo, in_place, applies), **self._measure_copies(recoded, applies), **failed}
+
+    def _measure_copies(self, contents: dict[str, str], applies) -> dict[str, FileMeasure]:
         with tempfile.TemporaryDirectory(prefix="code-health-") as tmp:
             root = Path(tmp)
             for path, text in contents.items():
@@ -155,6 +228,7 @@ class Measurer:
         return result
 
     def _python(self, fm: FileMeasure, text: str, ruff_file, applies) -> None:
+        fm.lines = _physical_lines(text)
         fm.metrics["FILE_LINES"] = len(fm.lines)
         fm.comments = _python_comments(text)
         try:
@@ -177,7 +251,15 @@ class Measurer:
             if applies(RULES_BY_ID[rule_id], fm.path):
                 for row in sorted(set(checker(rules_tree, self.ctx))):
                     fm.add_hit(rule_id, scopes.scope(row), row)
+        for code in _BLANKET:
+            for row in fm.comments if applies(RULES_BY_ID[code], fm.path) else ():
+                if _suppresses(fm, code, row):
+                    # Told apart by line, not by the code beside them, which a rename may change.
+                    fm.add_hit(code, scopes.scope(row), row, code)
         self._regex(fm, scopes, text, tree, applies)
+        if fm.error is None:  # without ruff's hits every ruff waiver would look redundant
+            for row, rule_id in redundant_waivers(fm, applies):
+                fm.add_hit(REDUNDANT_WAIVER, scopes.scope(row), row, f"{rule_id} {fm.comments[row]}")
 
     def _regex(self, fm: FileMeasure, scopes, text: str, tree: ast.Module, applies) -> None:
         code_lines: list[str] | None = None

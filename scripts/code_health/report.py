@@ -12,6 +12,28 @@ _ALLOW = re.compile(r"health:\s*allow\s+([A-Za-z0-9_,\- ]+?)\s*(?:--|—|:)\s*(\
 _ALLOW_BARE = re.compile(r"health:\s*allow\b")
 
 
+def waived_rules(comment: str) -> tuple[list[str], str]:
+    """The rules an allow comment names and its reason; ``([], "")`` for any other comment."""
+    match = _ALLOW.search(comment)
+    # `allow BLE001 S110` and `allow BLE001, S110` both name two rules (_ALLOW takes both).
+    return (re.split(r"[,\s]+", match.group(1).strip()), match.group(2).strip()) if match else ([], "")
+
+
+# What may not stay in a reason once its directive is dropped: something a tool finds anywhere in a comment.
+_DIRECTIVE = re.compile(r"""#|\bno(?:qa|sec|sem\w*|lint)\b|coding[:=]|:\s*(?:allow|ignore|disable|skip|off)\b|^[\w-]+:|^[^\w`'"(]""",
+                        re.IGNORECASE)
+
+
+def without_waiver(comment: str) -> str | None:
+    """``comment`` with its waiver's reason as a plain note, or None when the reason could be a directive.
+    ``Note:`` keeps the reason off the ``#``, which is where tools look for theirs (``# pragma no cover``)."""
+    match = _ALLOW.search(comment)
+    if match is None or _DIRECTIVE.search(match.group(2)):
+        return None
+    before = comment[: match.start()].rstrip()
+    return f"{before} Note: {match.group(2)}" if before.endswith("#") else None
+
+
 def _allow_lines(finding: Finding, fm: FileMeasure) -> list[int]:
     """Where an allow for this finding may sit: its own line, or a comment-only line right
     above it. A trailing allow on the previous statement waives only that statement."""
@@ -32,10 +54,9 @@ def apply_allows(findings: list[Finding], head: dict[str, FileMeasure]) -> None:
             continue
         for line_no in _allow_lines(finding, fm):
             text = fm.comments.get(line_no, "")
-            match = _ALLOW.search(text)
-            # `allow BLE001 S110` and `allow BLE001, S110` both name two rules (_ALLOW takes both).
-            if match and finding.rule in re.split(r"[,\s]+", match.group(1).strip()):
-                finding.allowed_reason = match.group(2).strip()
+            rules, reason = waived_rules(text)
+            if finding.rule in rules:
+                finding.allowed_reason = reason
                 break
             if _ALLOW_BARE.search(text) and finding.rule in text:
                 finding.detail += f"  [allow comment ignored: it needs a reason, {ALLOW_SYNTAX}]"

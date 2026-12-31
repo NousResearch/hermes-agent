@@ -15,6 +15,7 @@ from scripts.code_health import basecache, gitio
 from scripts.code_health.compare import compare
 from scripts.code_health.config import in_scope
 from scripts.code_health.measure import Measurer
+from scripts.code_health.model import FileMeasure, Finding
 from scripts.code_health.report import (
     apply_allows,
     format_findings,
@@ -87,22 +88,11 @@ def _skipped(why: str, as_json: bool) -> None:
     print(why, file=sys.stderr if as_json else sys.stdout)
 
 
-def run(repo: Path, base: str, head: str | None, as_json: bool = False,
-        switch_rev: str | None = None) -> int:
-    """Judge ``head`` against ``base``; the ENFORCEMENT switch is read from ``switch_rev``
-    (default: the base), never from the head under test."""
-    started = time.monotonic()
-    switch_rev = switch_rev or base
-    mode = enforcement(repo, switch_rev)
-    if mode == "off":
-        _skipped(f"code health: off (ENFORCEMENT in {_SWITCH_FILE} on {switch_rev[:12]})", as_json)
-        return 0
-    changes = gitio.changed_files(repo, base, head)
+def diff_findings(repo: Path, base: str, head: str | None, changes: list[gitio.Change],
+                  ) -> tuple[list[Finding], dict[str, FileMeasure]]:
+    """What ``changes`` add over ``base``, waivers applied, and the head files they were read from."""
     head_paths = sorted({c.new for c in changes if c.new and in_scope(c.new)})
     base_paths = sorted({c.old for c in changes if c.old and in_scope(c.old)})
-    if not head_paths:
-        _skipped("code health: no measured files changed", as_json)
-        return 0
     # Base files are measured too: a deleted .py still needs ruff on the base side.
     needs_ruff = any(p.endswith(".py") for p in (*head_paths, *base_paths))
     ruff = resolve_ruff(repo) if needs_ruff else []
@@ -114,6 +104,24 @@ def run(repo: Path, base: str, head: str | None, as_json: bool = False,
     head_m = measurer.measure(head, head_paths)
     findings = compare(base_m, head_m, changes, gitio.module_moves(repo, head, changes))
     apply_allows(findings, head_m)
+    return findings, head_m
+
+
+def run(repo: Path, base: str, head: str | None, as_json: bool = False,
+        switch_rev: str | None = None) -> int:
+    """Judge ``head`` against ``base``; the ENFORCEMENT switch is read from ``switch_rev``
+    (default: the base), never from the head under test."""
+    started = time.monotonic()
+    switch_rev = switch_rev or base
+    mode = enforcement(repo, switch_rev)
+    if mode == "off":
+        _skipped(f"code health: off (ENFORCEMENT in {_SWITCH_FILE} on {switch_rev[:12]})", as_json)
+        return 0
+    changes = gitio.changed_files(repo, base, head)
+    if not any(c.new and in_scope(c.new) for c in changes):
+        _skipped("code health: no measured files changed", as_json)
+        return 0
+    findings, head_m = diff_findings(repo, base, head, changes)
     blocking, advisory = verdict(findings)
     failed = bool(blocking) and mode == "blocking"
     if as_json:
@@ -123,7 +131,7 @@ def run(repo: Path, base: str, head: str | None, as_json: bool = False,
     if body:
         print(body)
     elapsed = time.monotonic() - started
-    print(f"\ncode health: {len(head_paths)} files vs {base[:12]}: {blocking} blocking, "
+    print(f"\ncode health: {len(head_m)} files vs {base[:12]}: {blocking} blocking, "
           f"{advisory} advisory ({elapsed:.1f}s)")
     if blocking:
         print(_FOOTER)

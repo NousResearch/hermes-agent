@@ -20,6 +20,8 @@ from pathlib import Path
 
 from scripts.code_health.config import RUFF_CODES
 
+# "This file could not be read": without it selected, ruff only warns on stderr and reports the file clean.
+_UNREADABLE = "E902"
 _CC_MESSAGE = re.compile(r"is too complex \((\d+) >")
 _CHUNK = 400
 
@@ -79,7 +81,7 @@ def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFil
     be waivable from the branch it judges, and a config edit (``ignore``, ``per-file-ignores``, a
     wider ``dummy-variable-rgx``) would switch its rules off the same way ``# noqa`` would."""
     results: dict[str, RuffFile] = {p: RuffFile() for p in paths}
-    select = ",".join(("C901", *RUFF_CODES))
+    select = ",".join(("C901", _UNREADABLE, *RUFF_CODES))
     for start in range(0, len(paths), _CHUNK):
         chunk = paths[start : start + _CHUNK]
         proc = subprocess.run(
@@ -92,21 +94,31 @@ def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFil
         )
         if proc.returncode != 0:
             raise RuntimeError(f"ruff failed: {proc.stderr.strip()[:2000]}")
-        for diag in json.loads(proc.stdout or "[]"):
-            _record(results, root, diag)
+        try:
+            diagnostics = json.loads(proc.stdout)  # `[]` when clean: no output is a failure, not a pass
+        except ValueError as exc:
+            raise RuntimeError(f"ruff printed no JSON report: {proc.stdout[:200]!r}") from exc
+        if not isinstance(diagnostics, list):
+            raise RuntimeError(f"ruff's JSON report is not a list: {proc.stdout[:200]!r}")
+        for diag in diagnostics:
+            _record({path: results[path] for path in chunk}, root, diag)
     return results
 
 
 def _record(results: dict[str, RuffFile], root: Path, diag: dict) -> None:
-    rel = Path(diag["filename"]).resolve().relative_to(root.resolve()).as_posix()
-    entry = results.setdefault(rel, RuffFile())
+    # By the name ruff was given: resolving a symlink would credit its target with the finding twice.
+    name = Path(diag["filename"])
+    rel = next((name.relative_to(top).as_posix() for top in (root, root.resolve()) if name.is_relative_to(top)), "")
+    if rel not in results:
+        raise RuntimeError(f"ruff reported a file it was not given: {diag['filename']}")
+    entry = results[rel]
     row = diag["location"]["row"]
     code = diag.get("code")
     if code == "C901":
         match = _CC_MESSAGE.search(diag.get("message", ""))
         if match:
             entry.cc_by_line[row] = int(match.group(1))
-    elif code:
+    elif code and code != _UNREADABLE:
         entry.hits.append((code, row))
     else:
         entry.errors.append(f"line {row}: {diag.get('message', 'syntax error')}")

@@ -908,6 +908,45 @@ def legacy_profile_setter(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
             yield node.lineno
 
 
+_LEAVES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+
+
+def repeated_dict_key(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    """A constant key that an earlier entry of the same dict literal already has. Computed keys may differ."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            seen = set()
+            for key in node.keys:
+                if isinstance(key, ast.Constant):
+                    if key.value in seen:
+                        yield key.lineno
+                    seen.add(key.value)
+
+
+def _generator_marker(dead: list[ast.stmt]) -> bool:
+    """A lone `yield`, whatever it yields, bare or under `if False:`: deleting it could stop the function being
+    a generator."""
+    if len(dead) != 1:
+        return False
+    if isinstance(dead[0], ast.If) and isinstance(dead[0].test, ast.Constant) and not dead[0].orelse:
+        return _generator_marker(dead[0].body)
+    return isinstance(dead[0], ast.Expr) and isinstance(dead[0].value, (ast.Yield, ast.YieldFrom))
+
+
+def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    """Every statement after a return/raise/break/continue in the same block, those nested in it
+    included, so that new dead code cannot hide behind or inside old."""
+    for node in ast.walk(tree):
+        for name in ("body", "orelse", "finalbody"):
+            block = getattr(node, name, None)
+            if not isinstance(block, list):  # a lambda's or conditional expression's single node
+                continue
+            leaves = next((i for i, stmt in enumerate(block) if isinstance(stmt, _LEAVES)), len(block))
+            dead = block[leaves + 1:]
+            if not _generator_marker(dead):
+                yield from (n.lineno for stmt in dead for n in ast.walk(stmt) if isinstance(n, ast.stmt))
+
+
 CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX001": hardcoded_home,
     "HX002": new_env_var,
@@ -927,4 +966,6 @@ CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX016": legacy_profile_setter,
     "HX017": user_content_in_log,
     "HX018": product_reach,
+    "F601": repeated_dict_key,
+    "HX025": unreachable_statement,
 }

@@ -6,7 +6,9 @@ through the same functions so base and head are measured identically.
 
 from __future__ import annotations
 
+import io
 import subprocess
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -56,6 +58,31 @@ def default_base(repo: Path, tip: str = "HEAD") -> str:
         if out:
             return out
     raise RuntimeError("no merge-base with origin/main or main; pass --base")
+
+
+def _git_found(repo: Path, *args: str) -> str:
+    """Output of a git query whose exit 1 means "nothing found". Anything else that went wrong raises, an object
+    it could not read included: ``git grep`` only prints that one, and exits by what the other files hold."""
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+        check=False,
+    )
+    failed = any(line.startswith(("error:", "fatal:")) for line in proc.stderr.splitlines())
+    if failed or proc.returncode not in (0, 1):
+        raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def merge_base(repo: Path, one: str, other: str) -> str | None:
+    """Their merge-base, or None when they share no history."""
+    return _git_found(repo, "merge-base", one, other).strip() or None
 
 
 @dataclass(frozen=True)
@@ -167,10 +194,25 @@ def changed_files(repo: Path, base: str, head: str | None, *diff_args: str) -> l
             if c.new not in generated or (c.status == "M" and c.old not in was_generated)]
 
 
+def _decode(raw: bytes) -> tuple[str, str | None]:
+    """(text, why Python could not read it): in the encoding the source declares, else UTF-8."""
+    try:
+        return raw.decode(tokenize.detect_encoding(io.BytesIO(raw).readline)[0]), None
+    except (SyntaxError, UnicodeDecodeError, LookupError) as exc:  # LookupError: a codec that is not for text
+        return raw.decode("utf-8-sig", errors="replace"), str(exc)
+
+
 def read_file(repo: Path, tree: str | None, path: str) -> str | None:
+    source = read_source(repo, tree, path)
+    return source[0] if source else None
+
+
+def read_source(repo: Path, tree: str | None, path: str) -> tuple[str, str | None] | None:
+    """The file's text, and the reason when it is not text Python could read; None when there is no file."""
     if tree is None:
         try:
-            return (repo / path).read_text(encoding="utf-8-sig", errors="replace")
+            text, error = _decode((repo / path).read_bytes())
+            return text.replace("\r\n", "\n").replace("\r", "\n"), error
         except (FileNotFoundError, IsADirectoryError):
             return None
     proc = subprocess.run(
@@ -182,9 +224,11 @@ def read_file(repo: Path, tree: str | None, path: str) -> str | None:
         check=False,
     )
     if proc.returncode != 0:
+        if git(repo, "ls-tree", "--name-only", "-z", tree, "--", path):  # there, but unreadable: not an absent file
+            raise RuntimeError(f"git show {tree}:{path} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
         return None
     # Same decoding as the working-tree read: a BOM must not make the two sides disagree.
-    return proc.stdout.decode("utf-8-sig", errors="replace")
+    return _decode(proc.stdout)
 
 
 def tracked_files(repo: Path, tree: str | None) -> list[str]:
@@ -211,7 +255,7 @@ def known_env_names(repo: Path, tree: str | None) -> set[str]:
     if tree is not None:
         args.append(tree)
     args += ["--", "*.py", ":!tests/**", ":!**/tests/**"]
-    out = git(repo, *args, check=False)
+    out = _git_found(repo, *args)
     names = set()
     for line in out.splitlines():
         # `git grep <tree>` prefixes "<tree>:" even with -h on some versions.

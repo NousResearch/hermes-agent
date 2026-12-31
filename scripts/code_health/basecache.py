@@ -101,7 +101,7 @@ def _to_json(fm: FileMeasure) -> dict:
     return {
         "path": fm.path, "metrics": fm.metrics, "lines": fm.lines, "error": fm.error,
         "comments": [[line, text] for line, text in fm.comments.items()],
-        "units": [[u.qualname, u.line, u.metrics, u.body_hash, u.parent, u.end_line] for u in fm.units.values()],
+        "units": [[u.qualname, u.line, u.metrics, u.body_hash, u.parent, u.end_line, u.first_line] for u in fm.units.values()],
         "hits": [[h.rule, h.scope, h.text, n, fm.hit_lines.get(h, [])] for h, n in fm.hits.items()],
     }
 
@@ -109,8 +109,8 @@ def _to_json(fm: FileMeasure) -> dict:
 def _from_json(data: dict) -> FileMeasure:
     fm = FileMeasure(data["path"], metrics=dict(data["metrics"]), lines=list(data["lines"]), error=data["error"],
                      comments={int(line): text for line, text in data["comments"]})
-    for qualname, line, metrics, body_hash, parent, end_line in data["units"]:
-        fm.units[qualname] = Unit(qualname, line, dict(metrics), body_hash, parent, end_line)
+    for qualname, line, metrics, body_hash, parent, end_line, first_line in data["units"]:
+        fm.units[qualname] = Unit(qualname, line, dict(metrics), body_hash, parent, end_line, first_line)
     hits: Counter[Hit] = Counter()
     for rule, scope, text, count, lines in data["hits"]:
         hit = Hit(rule, scope, text)
@@ -123,7 +123,9 @@ def _from_json(data: dict) -> FileMeasure:
 def known_env_names(repo: Path, base_sha: str) -> set[str]:
     """``gitio.known_env_names`` of the base commit, read from the cache when present."""
     base_dir = cache_dir(repo, base_sha)
-    path = base_dir / "known_env.json" if base_dir else None
+    # Keyed by the code that collects them, so a fix there never reuses what the old code wrote.
+    version = _digest([(_ENGINE_DIR / "gitio.py").read_bytes()])[:16]
+    path = base_dir / f"known_env-{version}.json" if base_dir else None
     cached = _read_json(path) if path else None
     if isinstance(cached, list):
         return set(cached)

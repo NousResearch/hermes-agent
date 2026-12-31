@@ -22,7 +22,10 @@ same scope in the file's head path. Each old occurrence pays for one new occurre
 An occurrence is old only if it still sits where it was: inside a unit whose body is unchanged
 (matched by passes 1-3, so moves and renames keep their debt), or on a line that survives from
 the base file (compared without comments or whitespace, so dropping an allow comment or
-re-indenting is not new debt). An identical violation re-added on a new line is new, even in
+re-indenting is not new debt) and that broke the same rule there: of two identical lines, fixing
+one never pays for the other, and where the base had such a clean twin the line must also still sit
+under the block it was in. A finding about a comment needs such a line in an unchanged unit too,
+since the body comparison does not see comments. An identical violation re-added on a new line is new, even in
 the same function as one that was removed.
 
 Splitting a file moves lines to ANOTHER file, where they cannot survive in place. Inside a
@@ -37,15 +40,17 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from difflib import SequenceMatcher
+from functools import cache, partial
 
-from scripts.code_health.config import RULES_BY_ID, TARGETS
+from scripts.code_health.config import COMMENT_RULES, RULES_BY_ID, TARGETS
 from scripts.code_health.gitio import Change
 from scripts.code_health.model import MODULE_SCOPE, FileMeasure, Finding, Hit, Unit
 
 Key = tuple[str, str]  # (path, qualname)
+Origins = dict[int, list[tuple[str, int]]]  # head line -> the (path, line) of the same line on the base
 
 
 # Bodies at least this similar (difflib ratio over their code lines) are the same unit edited.
@@ -330,19 +335,19 @@ def _spelled_as_base(fm: FileMeasure, renamed: Callable[[str], str]) -> FileMeas
 
 
 def _line_survival(hf: FileMeasure | None, bf: FileMeasure | None,
-                   renamed: Callable[[str], str]) -> tuple[set[int], set[int]]:
-    """(head lines, base lines) that are the same unchanged lines (code only: comments and
-    whitespace ignored; module names as the base spelled them)."""
+                   renamed: Callable[[str], str], rule: str = "") -> dict[int, int]:
+    """Head line -> base line, for each unchanged line (code only: comments and whitespace
+    ignored; module names as the base spelled them). With ``rule``, a line that breaks it only
+    pairs with one that did."""
     # Line matching only places hits; without any on either side it is pure cost.
     if hf is None or bf is None or not (hf.hit_lines or bf.hit_lines):
-        return set(), set()
-    old = [renamed(bf.code_line(n)) for n in range(1, len(bf.lines) + 1)]
-    new = [renamed(hf.code_line(n)) for n in range(1, len(hf.lines) + 1)]
+        return {}
+    was, now = _violating(bf, rule), _violating(hf, rule)
+    old = [(renamed(bf.code_line(n)), n in was) for n in range(1, len(bf.lines) + 1)]
+    new = [(renamed(hf.code_line(n)), n in now) for n in range(1, len(hf.lines) + 1)]
     # autojunk off: `except Exception:` and `pass` are frequent lines, never noise here.
     blocks = SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks()
-    kept = {b.b + i + 1 for b in blocks for i in range(b.size)}
-    survived = {b.a + i + 1 for b in blocks for i in range(b.size)}
-    return kept, survived
+    return {b.b + i + 1: b.a + i + 1 for b in blocks for i in range(b.size)}
 
 
 _CONTINUATION = re.compile(r"(?:except|else|elif|finally)\b|[)\]}]")
@@ -399,34 +404,115 @@ class _Departures:
 
 def _moved_unit_lines(base: dict[str, FileMeasure], head: dict[str, FileMeasure],
                       base_of: dict[str, str | None], match: dict[Key, tuple[str, Unit]],
-                      same_body: set[Key], renamed: Callable[[str], str]) -> dict[str, set[int]]:
+                      same_body: set[Key], renamed: Callable[[str], str]) -> dict[str, Origins]:
     """Head lines of a unit moved to another file AND edited that are unchanged lines of its
-    origin: its existing hits stay old there, exactly as in an edit in place."""
-    kept: dict[str, set[int]] = defaultdict(set)
+    origin: its existing hits stay old there, exactly as in an edit in place. An unchanged unit's
+    lines are paired too, wherever it moved and whatever it is called now, when it holds a finding about a
+    comment."""
+    kept: dict[str, Origins] = defaultdict(lambda: defaultdict(list))
     for (hpath, qual), (opath, origin) in match.items():
         hf, bf = head[hpath], base[opath]
-        if (hpath, qual) in same_body or opath == base_of.get(hpath, hpath) or not hf.hit_lines:
+        if (hpath, qual) in same_body:
+            if not any(hit.rule in COMMENT_RULES and hit.scope == qual for hit in hf.hit_lines):
+                continue
+        elif opath == base_of.get(hpath, hpath) or not hf.hit_lines:
             continue
         new_span, old_span = _span(hf.units[qual]), _span(origin)
         if new_span is None or old_span is None:
             continue
-        old = [renamed(bf.code_line(n)) for n in old_span]
-        new = [renamed(hf.code_line(n)) for n in new_span]
+        new_span = range(hf.units[qual].first_line or new_span.start, new_span.stop)
+        old_span = range(origin.first_line or old_span.start, old_span.stop)
+        # The unit's old and new name read the same, so a rename leaves its lines paired.
+        names = "|".join(re.escape(q.rpartition(".")[2].partition("#")[0]) for q in (origin.qualname, qual))
+        own_name = re.compile(rf"\b(?:{names})\b")
+        old = [own_name.sub("_", renamed(bf.code_line(n))) for n in old_span]
+        new = [own_name.sub("_", renamed(hf.code_line(n))) for n in new_span]
         for block in SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks():
-            kept[hpath].update(new_span[block.b + i] for i in range(block.size))
+            for i in range(block.size):
+                kept[hpath][new_span[block.b + i]].append((opath, old_span[block.a + i]))
     return kept
 
 
 Split = dict[Hit, tuple[list[int], list[int]]]  # hit -> (old lines, new lines)
 
 
-def _split_hits(hf: FileMeasure, kept: set[int], unchanged_scopes: set[str]) -> Split:
+def _enclosing(fm: FileMeasure, line: int) -> Iterator[int]:
+    """The block headers around ``line``, innermost first (found by indentation)."""
+    def indent(n: int) -> int:
+        source = fm.source_line(n)
+        return len(source) - len(source.lstrip())
+
+    inside = indent(line)
+    for n in range(line - 1, 0, -1):
+        if inside == 0:
+            return
+        if fm.code_line(n) and indent(n) < inside:
+            inside = indent(n)
+            yield n
+
+
+def _violating(fm: FileMeasure, rule: str) -> set[int]:
+    return {n for hit, lines in fm.hit_lines.items() if hit.rule == rule for n in lines}
+
+
+def _twins(fm: FileMeasure, hit: Hit, line: int) -> list[int]:
+    """The lines of ``hit``'s scope with the same code as ``line``, itself included."""
+    unit = fm.units.get(hit.scope)
+    code = fm.code_line(line)
+    return [n for n in (_span(unit) if unit else None) or range(1, len(fm.lines) + 1) if fm.code_line(n) == code]
+
+
+def _old_hits(hf: FileMeasure, bf: FileMeasure | None, kept: dict[int, int],
+              align: Callable[[str], dict[int, int]]) -> set[tuple[str, int]]:
+    """(rule, head line) of each violation that already stood on the same line of the base file. When
+    one of several identical lines was deleted, ``kept`` may pair the survivor with the deleted one,
+    so there the alignment that knows which lines were violations decides."""
+    found: set[tuple[str, int]] = set()
+    if bf is None:
+        return found
+    align = cache(align)
+    for hit, lines in hf.hit_lines.items():
+        was = _violating(bf, hit.rule)
+        for line in lines:
+            old = kept.get(line)
+            if not hf.code_line(line):  # a directive on a line of its own: ``kept`` sees only a blank line
+                if line in align(hit.rule):
+                    found.add((hit.rule, line))
+                continue
+            if old is None:
+                continue
+            stood = old in was and not _swapped(hit, line, old, hf, bf, kept)
+            if not stood and len(_twins(hf, hit, line)) < len(_twins(bf, hit, old)):
+                stood = line in align(hit.rule)
+            if stood:
+                found.add((hit.rule, line))
+    return found
+
+
+def _swapped(hit: Hit, new: int, old: int, hf: FileMeasure, bf: FileMeasure, kept: dict[int, int]) -> bool:
+    """Whether the aligned lines ``new`` and ``old`` are different places. Text alignment cannot tell a
+    violation that stayed from one fixed here and added to an identical clean line, so when the base scope
+    had such a line, the block around ``old`` must still be around ``new`` (or be gone or edited)."""
+    if set(_twins(bf, hit, old)) <= _violating(bf, hit.rule):
+        return False
+    header = next(_enclosing(bf, old), None)
+    now = next((head for head, base in kept.items() if base == header), None)
+    if now is None or now in _enclosing(hf, new):
+        return False
+    # A fix leaves the clean line in that block; moving code out of the block takes the line along.
+    left = sum(now in _enclosing(hf, twin) for twin in _twins(hf, hit, new))
+    return left >= sum(header in _enclosing(bf, twin) for twin in _twins(bf, hit, old))
+
+
+def _split_hits(hf: FileMeasure, old_hits: set[tuple[str, int]], unchanged_scopes: set[str]) -> Split:
+    """``old_hits``: the (rule, line) pairs the base already had."""
     split: Split = {}
     for hit, lines in hf.hit_lines.items():
-        if hit.scope in unchanged_scopes:
+        if hit.scope in unchanged_scopes and hit.rule not in COMMENT_RULES:
             split[hit] = (list(lines), [])
-        else:
-            split[hit] = ([n for n in lines if n in kept], [n for n in lines if n not in kept])
+            continue
+        old = [n for n in lines if (hit.rule, n) in old_hits]
+        split[hit] = (old, [n for n in lines if n not in old])
     return split
 
 
@@ -442,17 +528,19 @@ def _hit_findings(path: str, split: Split, credit: Counter[Hit]) -> list[Finding
 
 
 def _spend_departures(head: dict[str, FileMeasure], splits: dict[str, Split],
-                      base_of: dict[str, str | None], departures: _Departures,
+                      base_of: dict[str, str | None], stayed: dict[str, set[int]], departures: _Departures,
                       owner_of: Callable[[str, str], tuple[str | None, str]],
                       owned: dict[str, Counter[Hit]]) -> None:
     """New-looking module-level occurrences that are moves pay with a departed occurrence,
-    which then no longer counts as credit where its origin went (one base occurrence pays once)."""
+    which then no longer counts as credit where its origin went (one base occurrence pays once).
+    A statement the file already had did not arrive, so nothing pays for it; ``stayed`` holds the head
+    lines of those."""
     for path in sorted(splits):
         own_base = base_of.get(path, path)
         for hit, (old, fresh) in splits[path].items():
             remaining = []
             for line in fresh:
-                source = departures.take(hit, head[path], line, own_base)
+                source = None if line in stayed[path] else departures.take(hit, head[path], line, own_base)
                 if source is None:
                     remaining.append(line)
                     continue
@@ -477,14 +565,23 @@ def compare(base: dict[str, FileMeasure], head: dict[str, FileMeasure],
     moved_kept = _moved_unit_lines(base, head, base_of, match, matcher.same_body, renamed)
     splits: dict[str, Split] = {}
     survived: dict[str, set[int]] = {}
+    stayed: dict[str, set[int]] = {}
+    broken = {(path, hit.rule, line) for path, bf in base.items() for hit, lines in bf.hit_lines.items() for line in lines}
     for path, hf in head.items():
         bpath = base_of.get(path, path)
-        kept, survived_lines = _line_survival(hf, base.get(bpath) if bpath else None, renamed)
+        bf = base.get(bpath) if bpath else None
+        kept = _line_survival(hf, bf, renamed)
+        old_hits = _old_hits(hf, bf, kept, partial(_line_survival, hf, bf, renamed))
+        old_hits |= {(hit.rule, line) for hit, lines in hf.hit_lines.items() for line in lines
+                     if any((opath, hit.rule, old) in broken for opath, old in moved_kept.get(path, {}).get(line, ()))}
         if bpath:
-            survived[bpath] = survived_lines
+            survived[bpath] = set(kept.values())
+        # Not every aligned line: `except Exception:` aligns inside a guard that was itself replaced.
+        stayed[path] = {line for hit, lines in hf.hit_lines.items() if bf and hit.scope == MODULE_SCOPE for line in lines
+                        if line in kept and _module_statement(hf, line) == _module_statement(bf, kept[line])}
         unchanged = {qual for hpath, qual in matcher.same_body if hpath == path}
-        splits[path] = _split_hits(hf, kept | moved_kept.get(path, set()), unchanged)
-    _spend_departures(head, splits, base_of, _Departures(base, survived), owner_of, owned)
+        splits[path] = _split_hits(hf, old_hits, unchanged)
+    _spend_departures(head, splits, base_of, stayed, _Departures(base, survived), owner_of, owned)
     findings: list[Finding] = []
     for path in sorted(head):
         hf = head[path]

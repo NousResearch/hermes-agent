@@ -34,6 +34,9 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.json_values import (
+    JSON_VALUE, JSON_VALUE_ONE_LINE, escaped_json_value, mask_escaped_fields, without_escapes,
+)
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redact_credential_stores import (
@@ -41,9 +44,10 @@ from agent.redact_credential_stores import (
     may_have_assignment_key, redact_credential_store_lines,
 )
 from agent.redact_headers import (
-    _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
+    MASKED_VALUE_START, _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
     _SECRET_HEADER_JSON_UNTERMINATED_RE, is_reference_value, json_header_value_is_credential,
-    redact_authorization_headers, redact_cookie_assignments, redact_header_credentials,
+    redact_authorization_headers, redact_cookie_assignments, redact_fields_joined_to_a_mask, redact_header_credentials,
+    redact_scheme_assignments,
 )
 from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
@@ -73,7 +77,7 @@ REDACT_WALK_DEPTH_MARKER = "[redacted: nesting limit]"
 _SENSITIVE_QUERY_PARAMS = frozenset({
     "access_token", "refresh_token", "id_token", "token", "api_key", "apikey",
     "client_secret", "password", "auth", "jwt", "session", "secret", "key",
-    "code", "signature", "x-amz-signature",
+    "code", "signature", "x-amz-signature", "authorization", "private_key",
     "x-goog-signature", "sig",  # GCS V4 signed URLs, Azure SAS tokens
     "usertoken",  # Penpot MCP: the key can only travel as ``?userToken=`` (#133713)
 })
@@ -243,7 +247,7 @@ _PREFIX_PATTERNS = [
 # ``token=``, ``KEYBOARD=``, ``PASSAGE=``) do not match — those are handled by the config/form/URL paths,
 # and a bare ``password=…`` in a form body must not be swallowed greedily by ``\S+``. See #77484.
 _SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
-_ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
+_ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(?!{MASKED_VALUE_START})(['\"]?)(\S+)\2")
 # Command-line credentials. ``--password=…``, ``--token …`` and ``docker login -p …`` reach
 # the approval card and the chat egress verbatim because the ENV passes only look at
 # ``NAME=value`` (issue #143982). The flag name is kept so the reader still knows what was
@@ -294,7 +298,8 @@ _CLI_LOGIN_GATE = re.compile(r"(?:docker|podman|nerdctl)\s+login\b", re.IGNORECA
 # it re.sub retries the greedy prefix at every byte of a long opaque payload.
 # See #77484.
 _ENV_ASSIGN_LOWER_RE = re.compile(
-    r"(?<![a-z0-9_])([a-z0-9_]+(?:_|^)(?:key|pass|pw|token|secret|password|passwd|credential|auth)(?=[^a-z0-9_]|$))\s*=\s*(['\"]?)(\S+)\2",
+    r"(?<![a-z0-9_])([a-z0-9_]+(?:_|^)(?:key|pass|pw|token|secret|password|passwd|credential|auth)(?=[^a-z0-9_]|$))"
+    rf"\s*=\s*(?!{MASKED_VALUE_START})(['\"]?)(\S+)\2",
     re.IGNORECASE,
 )
 
@@ -312,7 +317,7 @@ _ENV_ASSIGN_LOWER_RE = re.compile(
 # (contains a dot), which is unambiguously a config key — never a prose word. 3. _CFG_ANCHORED_RE matches a
 # bare secret-word key only at line start (optionally after ``export``), so conversational ``I have
 # password=foo`` mid-sentence is left alone.
-_CFG_VALUE = r"(['\"]?)([^\s&]+?)\2(?=[\s&]|$)"
+_CFG_VALUE = rf"(?!{MASKED_VALUE_START})(['\"]?)([^\s&]+?)\2(?=[\s&]|$)"
 # Linear pre-gate for the _CFG_*_RE subs: no secret keyword => neither can match.
 _CFG_SECRET_WORD_RE = re.compile(_SECRET_CFG_NAMES, re.IGNORECASE)
 
@@ -520,8 +525,7 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
             or _looks_like_opaque_credential(value))
 
 
-# JSON field patterns: "apiKey": "value", "token": "value", etc. An escaped quote belongs to the value
-# when a JSON delimiter follows the real closing quote; ``"C:\"`` (not JSON) still ends at its first quote.
+# JSON field patterns: "apiKey": "value", "token": "value", etc.
 # ``key``-suffixed credential names (``aws_secret_access_key``, ``SECRET_KEY``,
 # ``privateKey``, ``signing_key``) and kubeconfig's ``client-key-data`` (a base64 PEM).
 # The bare word ``key`` stays out: it names cache keys and model limits. A qualifier
@@ -535,20 +539,20 @@ _JSON_KEY_NAMES = (
     r"|secret_value|raw_secret|secret_input|key[_.\-]?material|client[_.\-]?key[_.\-]?data"
     rf"|{_KEY_QUALIFIED_NAME})"
 )
-_JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"((?:[^"\\]|\\.)++(?="\s*(?:[,}}\]]|$))|[^"]+)"', re.IGNORECASE)
+_JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"{JSON_VALUE}', re.IGNORECASE)
 # The same field inside a JSON-encoded string (``{"output": "{\\"api_key\\": \\"…\\"}"}``): every tool result
 # that wraps a config dump in JSON escapes the quotes, so the rule above never saw the value (#115104).
 # The backreference keeps the key's and value's escape depth equal.
-_JSON_FIELD_ESCAPED_RE = re.compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"([^"\\]+)\2"', re.IGNORECASE)
+_JSON_FIELD_ESCAPED_RE = re.compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"{escaped_json_value()}', re.IGNORECASE)
 # Any other identifier-shaped key (``"API_TOKEN"``, ``"DB_PASSWORD"``, ``"client_secret"``): the closed
 # list above misses affixed names that the ENV and YAML passes already accept (#147240). The callback
 # applies the YAML pass's word set at a word boundary, then the shared assignment gate.
 # The value may carry JSON escapes (``"s3cret\\value"``): ``\\.`` consumes each escape pair whole.
-_JSON_ANY_KEY_FIELD_RE = re.compile(r'("([A-Za-z0-9_.\-]{1,128}+)")\s*+:\s*+"((?:[^"\\\n]|\\.)++)"')
+_JSON_ANY_KEY_FIELD_RE = re.compile(rf'("([A-Za-z0-9_.\-]{{1,128}}+)")\s*+:\s*+"{JSON_VALUE_ONE_LINE}')
 # The same field inside a JSON-encoded string (``{"output": "{\\"DB_PASSWORD\\": \\"…\\"}"}``),
 # like _JSON_FIELD_ESCAPED_RE does for the closed key list: group 2 is the escape run.
 _JSON_ANY_KEY_FIELD_ESCAPED_RE = re.compile(
-    r'((\\++)"([A-Za-z0-9_.\-]{1,128}+)\2")\s*+:\s*+\2"([^"\\\n]++)\2"')
+    rf'((\\++)"([A-Za-z0-9_.\-]{{1,128}}+)\2")\s*+:\s*+\2"{escaped_json_value(one_line=True)}')
 _JSON_KEY_NAMES_FULL_RE = re.compile(_JSON_KEY_NAMES, re.IGNORECASE)
 
 # Python ``repr`` uses single-quoted mapping fields, so opaque credentials in
@@ -1285,13 +1289,7 @@ def _json_affixed_key_secret(key: str, value: str) -> bool:
 def _redact_json_affixed_key(m: "re.Match[str]", mask) -> str:
     if not _json_affixed_key_secret(m.group(2), m.group(3)):
         return m.group(0)
-    return f'{m.group(1)}: "{mask(m.group(3))}"'
-
-
-def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
-    if not _json_affixed_key_secret(m.group(3), m.group(4)):
-        return m.group(0)
-    return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
+    return f'{m.group(1)}: "{mask(without_escapes(m.group(3)))}'
 
 
 def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False) -> str:
@@ -1307,6 +1305,8 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
     if "=" in text and may_have_assignment_key(text):
         if folded.contains(text, COOKIE_LITERALS):
             text = redact_cookie_assignments(text, mask)
+        text = redact_scheme_assignments(text, mask, _key_has_secret_keyword)  # ``authorization=Bearer <key>``
+        text = redact_fields_joined_to_a_mask(text, mask, _key_has_secret_keyword)
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
             text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
         _redact_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{mask(g[2])}{g[1]}", check_keyword=True)
@@ -1330,6 +1330,7 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
             text = _CFG_DOTTED_RE.sub(_redact_env, text)
             text = _CFG_ANCHORED_RE.sub(_redact_env, text)
             text = redact_spaced_cfg_assignments(text, mask)
+        text = redact_fields_joined_to_a_mask(text, mask, _key_has_secret_keyword)  # again, behind quotes
 
     # Every pass below masks a ``key: value`` field whose key names a credential.
     if ":" not in text or not folded.contains(text, FIELD_KEY_LITERALS + COOKIE_LITERALS):
@@ -1339,15 +1340,15 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
             text = pattern.sub(lambda m: _redact_json_string_value(m, mask=mask), text)
         for pattern in (_SECRET_HEADER_JSON_UNTERMINATED_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE):
             text = pattern.sub(lambda m: _redact_unterminated_json_string_value(m, mask=mask), text)
-        redact_json = _assignment_sub(lambda g: f'{g[0]}: "{mask(g[1])}"', check_keyword=False)
+        redact_json = _assignment_sub(lambda g: f'{g[0]}: "{mask(without_escapes(g[1]))}', check_keyword=False)
         text = _JSON_FIELD_RE.sub(
             lambda m: m.group(0) if m.group(1)[1:-1].lower() == "apikey" else redact_json(m), text)
         if '\\"' in text:
-            text = _JSON_FIELD_ESCAPED_RE.sub(
-                _assignment_sub(lambda g: f'{g[0]}: {g[1]}"{mask(g[2])}{g[1]}"', check_keyword=False), text)
+            text = mask_escaped_fields(text, _JSON_FIELD_ESCAPED_RE, mask,
+                                       lambda key, value: _should_redact_assignment(key, value, check_keyword=False))
         text = _JSON_ANY_KEY_FIELD_RE.sub(lambda m: _redact_json_affixed_key(m, mask), text)
         if '\\"' in text:
-            text = _JSON_ANY_KEY_FIELD_ESCAPED_RE.sub(lambda m: _redact_json_affixed_key_escaped(m, mask), text)
+            text = mask_escaped_fields(text, _JSON_ANY_KEY_FIELD_ESCAPED_RE, mask, _json_affixed_key_secret)
 
     # Python mapping repr fields ({'API_KEY': '…'}): single-quoted, so the JSON rule
     # above never sees them — the traceback / pytest-introspection leak shape.
@@ -1808,11 +1809,13 @@ def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
     # ``DB_PASSWORD=first second`` raw and a .env quotes it. _ENV_ASSIGN_RE's ``\S+`` would stop at
     # the first space and leave the remaining words visible.
     prefix, key, value = m.groups()
+    value = redact_fields_joined_to_a_mask(f"{key}={value}", _mask_token, _key_has_secret_keyword)[len(key) + 1:]
     quote = value[0] if len(value) > 1 and value[0] in "'\"" and value[-1] == value[0] else ""
     inner = value[1:-1] if quote else value
     if _should_redact_assignment(key, inner, check_keyword=True):
-        return f"{prefix}{key}={quote}{_mask_token(inner)}{quote}"
-    return _ENV_ASSIGN_RE.sub(mask_env, m.group(0))
+        # A head and tail over a marker and the text joined to it would show the end of a short value.
+        return f"{prefix}{key}={quote}{_mask_token('' if inner.startswith('***') else inner)}{quote}"
+    return _ENV_ASSIGN_RE.sub(mask_env, f"{prefix}{key}={value}")
 
 
 def redact_code_output(output: str, *, force: bool = False) -> str:

@@ -113,6 +113,105 @@ def redact_authorization_headers(text: str, mask, is_opaque) -> str:
     return redact_quoted_authorization(_AUTH_HEADER_RE.sub(sub, text), mask, is_reference_value, is_opaque)
 
 
+# What follows a ``,`` ``;`` ``|`` that ends a value: white space, a quote, a bracket, the end or a ``name=value`` field.
+# The field needs its value: ``12|opaque=`` ends in base64 padding.
+_AFTER_FIELD = r"(?:[\s\"'`&\\()<>{},;|]|$|[A-Za-z_][\w.\-]*+=\\*[\"']?[^\s\"'`&\\()<>{},;|=])"
+# ``authorization=Bearer <key>`` / ``API_TOKEN="Bearer <key>"``: the assignment passes in agent/redact.py read an
+# unquoted value up to the first space, so they mask the scheme word and leave the credential.
+_SCHEME_ASSIGN_RE = re.compile(
+    r"(?<![\w.\-])(?P<key>[\w.\-]++)(?P<sep>[^\S\r\n]*=[^\S\r\n]*\\*[\"']?)"
+    r"(?P<scheme>(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)[ \t]+)"
+    # ``,`` ``;`` ``|`` belong to the credential (``12|opaque``) unless they end it (_AFTER_FIELD).
+    r"(?P<cred>[A-Za-z0-9+/_\-~.](?:[^\s\"'`&\\()<>{},;|]"
+    r"|[,;|](?!" + _AFTER_FIELD + r"))*+)",
+    re.IGNORECASE)
+_SCHEME_ASSIGN_GATE_RE = re.compile(r"=\s*\\*[\"']?(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)[ \t]", re.IGNORECASE)
+# ``token``, ``basic`` and ``bot`` are variable names and words too (``token = token + char``, ``auth = basic
+# authentication``), so what follows counts as a credential only with a digit in it. ``YOUR_API_KEY_1`` is a metavar.
+_SCHEME_CREDENTIAL_RE = re.compile(r"(?!_*+[A-Z][A-Z0-9]*_[A-Z0-9_]*+(?![\w.~+/=\-]))(?=[^\d\s]*\d)\S{6}")
+# Behind an ``authorization`` key also letters that change case more than a name does: ``Basic dXNlcjpwYXNz``.
+# No dot: ``client.getApiKey`` is a name.
+_MIXED_CASE_RE = re.compile(r"(?=\S*[a-z][A-Z]\S*[a-z][A-Z])[A-Za-z+/=_~\-]{8,}+(?!\.?\w)")
+# How a value starts that is masked already. The ENV patterns do not match there: their ``\S+`` would read on through the
+# closing quote and the next fields of a JSON string, ``{"cmd": "API_TOKEN=***", "n": 1}``.
+MASKED_VALUE_START = rf"\\*[\"']?(?:\*{{3}}(?:[\"'`)>}}](?!\w)|\\|$|[&,;|]{_AFTER_FIELD})|«redacted)"
+# What is joined to a masked value, up to the next space. A ``Password=`` or ``token=`` in mid-line, or behind the ``n`` of
+# an encoded line break, is a field that no other pattern finds.
+_SECRET_WORD_KEY = r"(?=[\w.\-]*(?:key|token|secret|pass|pw|auth|cred))[\w.\-]++"
+_JOINED_TO_MASK_RE = re.compile(
+    rf"(?<![\w.\-])(?P<key>{_SECRET_WORD_KEY})(?P<mask>\s*=\s*\\*[\"']?(?:\*{{3}}|«redacted[^«»\s]*»))(?P<joined>\S++)",
+    re.IGNORECASE)
+# ``\u0026`` is how Go writes ``&`` in JSON.
+_ENCODED_SEPARATOR = r"\\++(?:[nrt]|u0026)"
+_CLOSING_QUOTE = r"[\"'`](?=[\s\"'`\\,;:|&)\]}>]|$)"
+_NEXT_FIELD = r"[A-Za-z_][\w.\-]*+=\\*[\"']?[^\s\"'`\\=&,;|]"
+# A key in capitals is left to the ENV patterns. The value ends before a closing quote, and before a separator that a
+# ``name=value`` field, white space, a closing quote or the end follows: a password may hold any of these characters.
+_JOINED_FIELD_RE = re.compile(
+    rf"(?P<lead>(?<![\w.\-\\])|(?<!\\){_ENCODED_SEPARATOR})(?P<key>(?=[\w.\-]*(?-i:[a-z])){_SECRET_WORD_KEY})"
+    # An opening quote, not the closing one behind an empty value: ``password=":x"`` against ``{"o": "password="}``.
+    rf"(?P<sep>[=:](?:\\*(?:(?!{_CLOSING_QUOTE})[\"']|(?P<q>[\"'])(?=[^\w\s\"'`]++\w[^\s\"'`]*+(?P=q))))?+)(?!\*{{3}}|«redacted)"
+    rf"(?P<value>(?:[^\s\"'`\\&,;|]++|(?!(?:{_ENCODED_SEPARATOR}){{1,2}}+{_NEXT_FIELD}|\\++{_CLOSING_QUOTE})\\++"
+    rf"|(?!{_CLOSING_QUOTE})[\"'`]|[&,;|](?!{_NEXT_FIELD}|\s|$|\\*{_CLOSING_QUOTE}))++)",
+    re.IGNORECASE)
+# ``compass`` and ``bypass`` are words.
+_PASSWORD_KEY_RE = re.compile(r"(?:passw(?:or)?d|passphrase|passcode|(?<!com)(?<!by)pass|pwd?)$", re.IGNORECASE)
+# ``use_token=false``, ``max_tokens=4096`` and ``token_type=bearer`` are settings; ``password=4096`` and the
+# ``secret_id`` of a Vault role are not.
+_SETTING_VALUE_RE = re.compile(r"true|false|yes|no|on|off|null|none", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"-?\d{1,7}(?:\.\d{1,3})?")
+_SETTING_KEY_RE = re.compile(r"(?:type|ur[li]|file|path|name|(?<!secret)(?<!secret[_.\-])id|endpoint|provider|limit|count)$", re.IGNORECASE)
+
+
+def _is_secret_field(key: str, value: str, key_is_secret) -> bool:
+    if _SETTING_VALUE_RE.fullmatch(value) or is_reference_value(value):
+        return False
+    if _PASSWORD_KEY_RE.search(key):
+        return True
+    return not (_NUMBER_RE.fullmatch(value) and "passw" not in key.lower() or _SETTING_KEY_RE.search(key)) and (
+        key_is_secret(key) or key.lower().endswith("authorization"))
+
+
+def redact_fields_joined_to_a_mask(text: str, mask, key_is_secret) -> str:
+    """Mask the secret fields behind a value that is masked already: ``API_TOKEN=***,Password=<key>``."""
+    if "***" not in text and "«redacted" not in text:
+        return text
+    has_url = "://" in text  # ``?token=***&key=…`` stays, as in the lower-case passes; the ENV pattern reads URLs too
+
+    def field(m: re.Match) -> str:
+        return m["lead"] + m["key"] + m["sep"] + mask("") if _is_secret_field(m["key"], m["value"], key_is_secret) else m[0]
+
+    def sub(m: re.Match) -> str:
+        if has_url and not m["key"].isupper():
+            return m[0]
+        return m["key"] + m["mask"] + _JOINED_FIELD_RE.sub(field, m["joined"])
+
+    return _JOINED_TO_MASK_RE.sub(sub, text)
+
+
+def redact_scheme_assignments(text: str, mask, key_is_secret) -> str:
+    """Mask the credential after an auth scheme word in a ``key=Scheme credential`` assignment. An
+    ``authorization`` key keeps the scheme word, as the header form does."""
+    if not _SCHEME_ASSIGN_GATE_RE.search(text):
+        return text
+
+    def sub(m: re.Match) -> str:
+        authorization = m.group("key").lower().endswith("authorization")
+        if not _SCHEME_CREDENTIAL_RE.match(m.group("cred")) and not (authorization and _MIXED_CASE_RE.match(m.group("cred"))):
+            return m.group(0)
+        if authorization:
+            # A head and tail over a credential and the text joined to it would show a short one in full.
+            cred = "" if re.search(r"[,;|]", m.group("cred")) else m.group("cred")
+            return m.group("key") + m.group("sep") + m.group("scheme") + mask(cred)
+        if not key_is_secret(m.group("key")):
+            return m.group(0)
+        # Masked as one value: the scheme word left alone would be masked again by the next pass. ``mask("")`` is
+        # the marker without a head or tail, which MASKED_VALUE_START knows.
+        return m.group("key") + m.group("sep") + mask("")
+
+    return _SCHEME_ASSIGN_RE.sub(sub, text)
+
+
 # NOTE(perf): value loops here and in agent/redact.py are possessive where what follows cannot start inside a
 # value: ``re`` otherwise stores 100 to 300 bytes per character of a long one, for the same match.
 # API-key style headers (single opaque value, no scheme word): non-vendor-prefix

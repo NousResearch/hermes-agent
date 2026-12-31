@@ -196,7 +196,7 @@ def test_staging_survives_a_capture_failure(hermes_home, monkeypatch):
     def boom(_name):
         raise RuntimeError("capture impossible")
 
-    monkeypatch.setattr(smt, "_find_skill", boom)
+    monkeypatch.setattr(smt, "_skill_anchor_specs", boom)
     out = json.loads(smt.skill_manage(action="create", name="fresh", content=DEMO_SKILL_MD))
     assert out.get("staged") is True, f"staging must succeed even when the capture fails: {out}"
     record = wa.get_pending("skills", out["pending_id"])

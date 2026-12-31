@@ -1,8 +1,18 @@
-import { describe, expect, it } from 'vitest'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { supportsOsc52Clipboard } from '../../utils/env.js'
 
-import { shouldEmitClipboardSequence, shouldUseNativeClipboard } from './osc.js'
+import {
+  _resetLinuxCopyCache,
+  link,
+  setClipboard,
+  shouldEmitClipboardSequence,
+  shouldUseNativeClipboard
+} from './osc.js'
 
 describe('shouldEmitClipboardSequence', () => {
   it('suppresses local multiplexer clipboard OSC by default', () => {
@@ -143,5 +153,50 @@ describe('shouldUseNativeClipboard', () => {
     expect(shouldUseNativeClipboard({ SSH_CONNECTION: '1', TMUX: '/tmp/t,1,0' } as NodeJS.ProcessEnv, 'xterm')).toBe(
       false
     )
+  })
+})
+
+describe('link', () => {
+  it('strips C0, DEL and C1 controls from the URL so it cannot terminate OSC 8 early', () => {
+    const ESC = String.fromCharCode(27)
+    const BEL = String.fromCharCode(7)
+    const out = link(`https://example.com/x${BEL}${ESC}]2;T${BEL}\u009b2J\u007f`)
+
+    expect(out).not.toContain(`${ESC}]2;`)
+    expect(out).not.toContain('\u009b')
+    expect(out).toContain(';https://example.com/x]2;T2J')
+  })
+})
+
+// A real spawned stand-in for wl-copy on PATH that records how it was called. Without --type the
+// real one offers a copied PEM certificate only as application/x-pem-file.
+describe.skipIf(process.platform !== 'linux')('setClipboard on Wayland', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'hermes-wl-copy-'))
+    writeFileSync(join(dir, 'wl-copy'), `#!/bin/sh\necho "$*" >> "${dir}/calls"\n/bin/cat > /dev/null\n`)
+    chmodSync(join(dir, 'wl-copy'), 0o755)
+    vi.stubEnv('PATH', dir)
+    vi.stubEnv('WAYLAND_DISPLAY', 'wayland-9')
+    vi.stubEnv('HERMES_TUI_FORCE_OSC52', '0')
+    vi.stubEnv('SSH_CONNECTION', undefined)
+    vi.stubEnv('TMUX', undefined)
+    _resetLinuxCopyCache()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    _resetLinuxCopyCache()
+    rmSync(dir, { force: true, recursive: true })
+  })
+
+  it('offers every copy as plain text, the probe included', async () => {
+    const calls = () =>
+      existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n') : []
+
+    await setClipboard('-----BEGIN CERTIFICATE-----')
+    await vi.waitFor(() => expect(calls()).toHaveLength(2), { timeout: 4000 })
+    expect(calls()).toEqual(['--type text/plain', '--type text/plain'])
   })
 })

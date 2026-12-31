@@ -43,22 +43,17 @@ def test_shutdown_memory_provider_is_idempotent():
     manager.shutdown_all.assert_called_once()
 
 
-def test_blank_memory_provider_does_not_auto_enable_honcho():
-    """Blank memory.provider should remain opt-out even if Honcho fallback looks configured."""
+def test_blank_memory_provider_stays_opt_out():
+    """Blank memory.provider loads no external provider and never rewrites the config."""
     cfg = {"memory": {"provider": ""}, "agent": {}}
-    honcho_cfg = SimpleNamespace(enabled=True, api_key="stale-key", base_url=None)
 
     with (
         patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("hermes_cli.config.save_config") as save_config,
-        patch(
-            "plugins.memory.honcho.client.HonchoClientConfig.from_global_config",
-            return_value=honcho_cfg,
-        ) as from_global_config,
         patch("plugins.memory.load_memory_provider") as load_memory_provider,
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         from run_agent import AIAgent
@@ -72,7 +67,6 @@ def test_blank_memory_provider_does_not_auto_enable_honcho():
         )
 
     assert agent._memory_manager is None
-    from_global_config.assert_not_called()
     load_memory_provider.assert_not_called()
     save_config.assert_not_called()
 
@@ -101,8 +95,8 @@ def test_aiagent_forwards_user_id_alt_to_memory_provider():
         patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.memory.load_memory_provider", return_value=provider),
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         from run_agent import AIAgent
@@ -126,6 +120,15 @@ def test_aiagent_forwards_user_id_alt_to_memory_provider():
     assert provider.init_kwargs["platform"] == "feishu"
     assert "warning_callback" not in provider.init_kwargs
     assert "status_callback" not in provider.init_kwargs
+    # notice_callback goes to every platform (the AgentNotice channel): a provider that pauses
+    # (out of credits, rejected credential) can reach the user without the model relaying it.
+    notice_cb = provider.init_kwargs["notice_callback"]
+    notice_cb(None)  # no driver sink attached yet (gateway wires it per turn) → must no-op
+    seen = []
+    agent.notice_callback = seen.append  # type: ignore[attr-defined] # test double on a real AIAgent
+    notice = object()
+    notice_cb(notice)
+    assert seen == [notice]  # late-bound: resolves agent.notice_callback at call time
 
 
 class CoreShadowProvider:
@@ -185,8 +188,8 @@ def test_aiagent_reuses_handed_in_memory_manager_without_reinitializing():
         patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.memory.load_memory_provider", return_value=provider) as load_memory_provider,
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         from run_agent import AIAgent

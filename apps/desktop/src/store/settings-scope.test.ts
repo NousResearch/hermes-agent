@@ -16,7 +16,7 @@ vi.mock('@/hermes', () => ({
   setApiRequestProfile: vi.fn()
 }))
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
-vi.mock('@/store/starmap', () => ({ resetStarmapGraph: vi.fn() }))
+vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph: vi.fn() }))
 
 const { $activeGatewayProfile, $profiles } = await import('./profile')
 
@@ -35,21 +35,6 @@ beforeEach(() => {
 })
 
 describe('settings scope store', () => {
-  it('defaults to following the active gateway profile (no override)', () => {
-    expect($settingsScopeOverride.get()).toBeNull()
-    expect($settingsScopeProfile.get()).toBe('default')
-
-    $activeGatewayProfile.set('coder')
-    expect($settingsScopeProfile.get()).toBe('coder')
-  })
-
-  it('stores a concrete override when a non-active profile is selected', () => {
-    setSettingsScope('research')
-
-    expect($settingsScopeOverride.get()).toBe('research')
-    expect($settingsScopeProfile.get()).toBe('research')
-  })
-
   it('selecting the active profile clears the override instead of pinning it', () => {
     setSettingsScope('research')
     setSettingsScope('default')

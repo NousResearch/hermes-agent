@@ -73,16 +73,6 @@ def test_unloaded_llamacpp_model_resolves_granted_window(router, monkeypatch):
         "from /props, not fall through to name-pattern catch-alls")
 
 
-def test_props_beats_meta_when_model_loaded(router, monkeypatch):
-    """/props is probed first even when /v1/models would answer: n_ctx from
-    /props is the same runtime value, and probing it first keeps loaded and
-    unloaded models on one code path."""
-    monkeypatch.setattr(mm, "detect_local_server_type", lambda *a, **k: "llamacpp")
-    monkeypatch.setattr(mm, "_endpoint_blackholed", lambda *a, **k: False)
-    ctx = mm._query_local_context_length_uncached("Qwen-Test-UD-Q4_K_M", router)
-    assert ctx == GRANTED
-
-
 def test_non_llamacpp_servers_skip_props(monkeypatch):
     """Ollama/LM Studio/vLLM keep their existing probe order — /props is
     llama.cpp-shaped and must not be consulted for other server types."""

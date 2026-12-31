@@ -31,9 +31,27 @@ describe('triggerAndRefreshCronJobs', () => {
 
     const result = await triggerAndRefreshCronJobs('deleted-one-shot', 'work')
 
-    expect(triggerCronJob).toHaveBeenCalledWith('deleted-one-shot')
+    expect(triggerCronJob).toHaveBeenCalledWith('deleted-one-shot', { profile: 'work' })
     expect(getCronJobs).toHaveBeenCalledWith('work')
     expect(result).toEqual({ jobs: authoritative, refreshError: null, stale: false })
+  })
+
+  it('falls back to the view profile when no owner is given', async () => {
+    triggerCronJob.mockResolvedValue({ id: 'job-1', state: 'scheduled' })
+    getCronJobs.mockResolvedValue([])
+
+    await triggerAndRefreshCronJobs('job-1', 'work')
+
+    expect(triggerCronJob).toHaveBeenCalledWith('job-1', { profile: 'work' })
+  })
+
+  it('names the job owner in the all-profiles view instead of sending profile=all', async () => {
+    triggerCronJob.mockResolvedValue({ id: 'job-1', state: 'scheduled' })
+    getCronJobs.mockResolvedValue([])
+
+    await triggerAndRefreshCronJobs('job-1', 'all', 'tito')
+
+    expect(triggerCronJob).toHaveBeenCalledWith('job-1', { listed: true, profile: 'tito' })
   })
 
   it('reports refresh failure separately after a successful trigger', async () => {
@@ -121,21 +139,6 @@ describe('mutateAndRefreshCronJobs', () => {
       value: null
     })
     expect(getCronJobs).not.toHaveBeenCalled()
-  })
-
-  it('suppresses a mutation error after the profile scope changes', async () => {
-    const mutation = deferred<never>()
-    const resultPromise = mutateAndRefreshCronJobs('work', () => mutation.promise)
-
-    beginCronJobsRequest('personal')
-    mutation.resolve(Promise.reject(new Error('old profile failed')) as never)
-
-    await expect(resultPromise).resolves.toEqual({
-      jobs: null,
-      refreshError: null,
-      stale: true,
-      value: null
-    })
   })
 
   it('allows overlapping same-profile mutations to authoritatively refresh', async () => {

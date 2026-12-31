@@ -16,6 +16,14 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 from urllib.parse import urljoin
 
+# Generated deliverables live in ``cache/generated/<media>/``, OUTSIDE the transient
+# inbound caches the gateway housekeeping sweeps (#126445): for base64-returning
+# providers the cached file is the ONLY copy of the output.
+GENERATED_SUBDIR = "generated"
+# Age (hours) past which the gateway sweeps transient media caches; remote sync of the
+# unswept ``cache/generated`` tree uses the same window so it stays bounded.
+MEDIA_CACHE_MAX_AGE_HOURS = 24
+
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 _MAX_SAVE_URL_REDIRECTS = 5
 
@@ -34,22 +42,35 @@ def cache_path(kind: str, prefix: str, extension: str) -> Path:
     return cache_dir(kind) / f"{prefix}_{ts}_{short}.{extension}"
 
 
-def save_bytes(kind: str, raw: bytes, *, prefix: str, extension: str) -> Path:
-    """Write raw bytes to the cache and return the absolute path."""
+def _over_cap(label: str, max_bytes: int) -> ValueError:
+    return ValueError(f"{label} exceeds {max_bytes // (1024 * 1024)}MB cap; refusing to cache.")
+
+
+def save_bytes(kind: str, raw: bytes, *, prefix: str, extension: str, max_bytes: int, label: str) -> Path:
+    """Write raw bytes to the cache and return the absolute path; raises on an empty or oversize body."""
+    if not raw:
+        raise ValueError(f"{label} was empty (0 bytes); refusing to cache.")
+    if len(raw) > max_bytes:
+        raise _over_cap(label, max_bytes)
     path = cache_path(kind, prefix, extension)
     path.write_bytes(raw)
     return path
 
 
-def save_b64(kind: str, b64_data: str, *, prefix: str, extension: str) -> Path:
-    """Decode base64 data into the cache and return the absolute path."""
-    return save_bytes(kind, base64.b64decode(b64_data), prefix=prefix, extension=extension)
+def save_b64(kind: str, b64_data: str, *, prefix: str, extension: str, max_bytes: int, label: str) -> Path:
+    """Decode base64 data into the cache and return the absolute path; raises on an empty or oversize body.
+
+    The encoded length is checked first, so an oversize body is refused before the decoded copy exists."""
+    if len(b64_data) > (max_bytes + 2) // 3 * 4:
+        raise _over_cap(label, max_bytes)
+    return save_bytes(kind, base64.b64decode(b64_data), prefix=prefix, extension=extension,
+                      max_bytes=max_bytes, label=label)
 
 
 def save_url(
     kind: str, url: str, *, prefix: str, timeout: float, max_bytes: int, chunk_size: int,
-    content_types: Dict[str, str], url_extensions: Tuple[str, ...], default_extension: str,
-    label: str, empty_error: str, headers: Optional[Dict[str, str]] = None,
+    content_types: dict[str, str], url_extensions: tuple[str, ...], default_extension: str,
+    label: str, empty_error: str, headers: Optional[dict[str, str]] = None,
     require_known_content_type: bool = False, trusted_origin: bool = False,
 ) -> Path:
     """Stream-download *url* into the cache with a size cap.
@@ -61,7 +82,7 @@ def save_url(
     callers can fall back to the bare URL; a partial file is never left behind.
 
     The URL is provider-supplied, so every hop is validated with
-    ``tools.url_safety`` before a socket opens (and again at TCP connect by the
+    ``utils.url_safety`` before a socket opens (and again at TCP connect by the
     guarded transport, closing DNS-rebinding TOCTOU). Caller-supplied *headers*
     (e.g. provider auth) go to the first hop only — a redirect target never
     receives them.
@@ -74,7 +95,7 @@ def save_url(
     """
     import httpx
 
-    from tools.url_safety import create_ssrf_safe_client, is_always_blocked_url, is_safe_url
+    from utils.url_safety import create_ssrf_safe_client, is_always_blocked_url, is_safe_url
 
     current_url, hop_headers, trusted_hop = url, headers, trusted_origin
     for _ in range(_MAX_SAVE_URL_REDIRECTS + 1):

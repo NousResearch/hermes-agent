@@ -12,7 +12,7 @@ import sys
 import pytest
 
 from hermes_cli.sessions_cmd import cmd_sessions
-from hermes_cli.sessions_cmd_journal_mode import _refusal
+from persistence.sqlite.admin._doctor import _refusal
 
 
 def _wal_store(path):
@@ -31,7 +31,7 @@ def _args(mode, db=None, force=True):
 def test_set_journal_mode_converts_wal_store_offline(tmp_path, monkeypatch, capsys):
     db = tmp_path / "state.db"
     _wal_store(db)
-    monkeypatch.setattr("hermes_state.DEFAULT_DB_PATH", db)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     assert cmd_sessions(_args("delete")) == 0
 
@@ -50,17 +50,18 @@ def test_set_journal_mode_refuses_while_another_process_holds_the_store(
 ):
     db = tmp_path / "state.db"
     _wal_store(db)
-    monkeypatch.setattr("hermes_state.DEFAULT_DB_PATH", db)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     holder = subprocess.Popen(
         [
             sys.executable, "-c",
             (
-                "import os,sqlite3,sys,time; "
+                "import os,sqlite3,sys; "
                 "c=sqlite3.connect(sys.argv[1]); c.execute('SELECT 1'); "
-                "print(f'held:{os.getpid()}', flush=True); time.sleep(60)"
+                "print(f'held:{os.getpid()}', flush=True); sys.stdin.readline()"
             ),
             str(db),
         ],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -71,15 +72,14 @@ def test_set_journal_mode_refuses_while_another_process_holds_the_store(
         # --force never waives a process the scan actually found.
         assert cmd_sessions(_args("delete", force=force)) == 1
     finally:
-        holder.kill()
-        holder.wait()
+        holder.communicate(input="\n", timeout=30)
 
     out = capsys.readouterr().out
     assert f"pid {sqlite_pid}" in out
     assert db.read_bytes()[18:20] == b"\x02\x02", "a refused switch must leave the file untouched"
 
     # A failed scan (pid <= 0 sentinel) is refused too, and is the ONLY thing --force waives.
-    monkeypatch.setattr("hermes_state_holders.foreign_state_db_holders", lambda path: [(-1, "scan failed")])
+    monkeypatch.setattr("persistence.sqlite.admin._doctor.foreign_state_db_holders", lambda path: [(-1, "scan failed")])
     assert cmd_sessions(_args("delete", force=force)) == (0 if force else 1)
     assert db.read_bytes()[18:20] == (b"\x01\x01" if force else b"\x02\x02")
     assert ("scan: scan failed" in capsys.readouterr().out) is not force

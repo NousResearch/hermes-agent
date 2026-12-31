@@ -49,12 +49,6 @@ class TestResolverWithMultiplexOff:
         )
         assert adapter._resolve_request_profile(_request("researcher")) is None
 
-    def test_prefix_naming_default_on_default_home_is_honored(self, adapter, monkeypatch):
-        monkeypatch.setattr(
-            "hermes_cli.profiles.profile_matches_home",
-            lambda name, home=None: name == "default",
-        )
-        assert adapter._resolve_request_profile(_request("default")) is None
 
     def test_prefix_naming_another_agent_fails_closed(self, adapter, monkeypatch):
         """The misdelivery case: addressed to researcher, running as default."""

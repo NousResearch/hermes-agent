@@ -18,11 +18,10 @@ import pytest
 
 pytest.importorskip("botocore")
 
-from tests.e2e.core._pending_fixes import known_gate  # noqa: E402
-from tests.e2e.core.providers._native_helpers import (  # noqa: E402
-    ChatResult, KnownSymptom, NativeHome, assert_no_duplicate_assistant_text, make_home, messages, run_chat,
+from tests.e2e.core.providers._native_helpers import (
+    ChatResult, NativeHome, assert_no_duplicate_assistant_text, make_home, messages, run_chat,
 )
-from tests.fakes.providers.bedrock_converse import (  # noqa: E402
+from tests.fakes.providers.bedrock_converse import (
     ACCESS_KEY, REGION, SECRET_KEY, Drop, FakeBedrock, HttpError, Reasoning, Reply, StreamException, Text,
     Turn, seq,
 )
@@ -34,15 +33,6 @@ VALIDATION_MARK = "FAKE-VALIDATION-9921"
 IAM_DENIAL = ("User: arn:aws:iam::123456789012:user/e2e is not authorized to perform: "
               "bedrock:InvokeModelWithResponseStream on resource: arn:aws:bedrock:us-east-1::foundation-model/"
               + MODEL)
-
-# Red on current main for a tracked, open bug: key -> (the bug's own failure-message pattern, reason).
-KNOWN: dict[str, tuple[str, str]] = {
-    "validation_retried": (r"^400 ValidationException retried: fake saw [2-9]\d* requests",
-                           "#121294 a Bedrock 400 ValidationException is retried and reported as 'temporarily unavailable'"),
-    "eof_before_message_stop": (r"^truncated stream accepted as the answer: requests=1 rows=",
-                                "#109988 a ConverseStream that ends before messageStop is accepted as the answer"),
-}
-
 
 CHUNK = 7
 # Event index 3 text deltas into the answer: messageStart, reasoning deltas, signature, contentBlockStop.
@@ -142,10 +132,7 @@ def test_stream_ending_before_message_stop_is_not_accepted(runs: dict[str, Any])
     assert run["requests"] and run["requests"][0]["reply"] == "Drop", run["requests"]
     rows = [r["content"] for r in _assistant_rows(run["nh"])]
     sent = len(run["requests"])
-    # Symptom: the truncated first stream is persisted as the final answer and never retried.
-    with known_gate(KNOWN, "eof_before_message_stop", raises=KnownSymptom):
-        if sent == 1 and rows and FINAL.startswith(rows[-1]) and rows[-1] != FINAL:
-            raise KnownSymptom(f"truncated stream accepted as the answer: requests={sent} rows={rows}")
+    # #109988: a stream cut before messageStop is retried, never persisted as the answer.
     assert (sent, rows) == (2, [FINAL]), f"requests={sent} rows={rows}"
 
 
@@ -153,11 +140,8 @@ def test_validation_exception_is_surfaced_once_without_retry(runs: dict[str, Any
     run = runs["validation"]
     result: ChatResult = run["result"]
     sent = len(run["requests"])
-    assert sent >= 1 and run["requests"][0]["reply"] == "HttpError", run["requests"]
-    # Symptom: the 400 is retried (the scripted success behind it is reached).
-    with known_gate(KNOWN, "validation_retried", raises=KnownSymptom):
-        if sent > 1:
-            raise KnownSymptom(f"400 ValidationException retried: fake saw {sent} requests")
+    # #121294: a 400 is terminal; a retry would reach the scripted success behind it.
+    assert sent == 1 and run["requests"][0]["reply"] == "HttpError", run["requests"]
     shown = result.stdout + result.stderr
     assert result.returncode != 0 and FINAL not in shown, result.describe()
     assert VALIDATION_MARK in shown and "ValidationException" in shown, result.describe()

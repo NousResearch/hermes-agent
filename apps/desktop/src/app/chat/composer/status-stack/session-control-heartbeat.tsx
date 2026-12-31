@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useState } from 'react'
 
 import { StatusControlRow } from '@/components/chat/status-control-row'
 import { StatusSection } from '@/components/chat/status-section'
@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
+import { gatewayFailureText } from '@/store/notifications'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -27,7 +28,12 @@ import {
   type SessionControlHeartbeat
 } from '@/store/session-control'
 
-import { type ConfirmState, formatHeartbeatCountdown, formatHeartbeatInterval } from './session-control-utils'
+import {
+  type ConfirmState,
+  formatCountdown,
+  formatHeartbeatInterval,
+  useCountdownClock
+} from './session-control-utils'
 
 interface HeartbeatSectionProps {
   heartbeat: SessionControlHeartbeat
@@ -36,22 +42,6 @@ interface HeartbeatSectionProps {
   onFeedback: (error: string | null, success: string | null) => void
 }
 
-function useHeartbeatClock(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    if (!active) {
-      return
-    }
-
-    const tick = () => setNow(Date.now())
-    const interval = window.setInterval(tick, 1_000)
-
-    return () => window.clearInterval(interval)
-  }, [active])
-
-  return now
-}
 
 export const SessionControlHeartbeatSection = memo(function SessionControlHeartbeatSection({
   heartbeat,
@@ -78,7 +68,7 @@ export const SessionControlHeartbeatSection = memo(function SessionControlHeartb
         return true
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        onFeedback(ctrl.actionFailed(msg), null)
+        onFeedback(gatewayFailureText(err) ?? ctrl.actionFailed(msg), null)
 
         return false
       }
@@ -87,7 +77,7 @@ export const SessionControlHeartbeatSection = memo(function SessionControlHeartb
   )
 
   const stateLabel = heartbeat.status === 'paused' ? ctrl.heartbeatPaused : ctrl.heartbeatActive
-  const now = useHeartbeatClock(heartbeat.status === 'active')
+  const now = useCountdownClock(heartbeat.status === 'active')
   const intervalLabel = formatHeartbeatInterval(heartbeat.interval_seconds, t)
   const nextDueTimestamp = (heartbeat.last_fired_at || heartbeat.created_at) + heartbeat.interval_seconds
   const nextDueMs = nextDueTimestamp > 1e11 ? nextDueTimestamp : nextDueTimestamp * 1_000
@@ -95,10 +85,10 @@ export const SessionControlHeartbeatSection = memo(function SessionControlHeartb
 
   const nextRunLabel =
     heartbeat.status === 'active'
-      ? ` · ${isDue ? ctrl.heartbeatDueWaitingForIdle : ctrl.heartbeatNext(formatHeartbeatCountdown(nextDueTimestamp, now))}`
+      ? ` · ${isDue ? ctrl.dueWaitingForIdle : ctrl.heartbeatNext(formatCountdown(nextDueTimestamp, now))}`
       : ''
 
-  const iconClass = heartbeat.status === 'paused' ? 'text-red-500' : isDue ? 'text-amber-500' : 'text-emerald-500'
+  const iconClass = heartbeat.status === 'paused' ? 'text-ds-danger' : isDue ? 'text-ds-warning' : 'text-ds-success'
 
   const headerLabel = `${stateLabel} · ${intervalLabel}${nextRunLabel}`
 

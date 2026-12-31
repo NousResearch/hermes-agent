@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { resolveSiblingWsUrl } from './sibling-ws-url'
@@ -51,5 +52,21 @@ describe('resolveSiblingWsUrl', () => {
     expect(url.origin + url.pathname).toBe('ws://127.0.0.1:5151/api/display/ws')
     expect(url.searchParams.has('token')).toBe(false)
     expect(url.searchParams.has('ticket')).toBe(false)
+  })
+
+  it('preserves message and re-auth flag when getConnectionFor rejects with a preload plain object', async () => {
+    getConnectionFor.mockRejectedValueOnce({
+      message: 'Your remote gateway session has expired.',
+      name: 'GatewayReauthRequiredError',
+      needsOauthLogin: true
+    })
+
+    await expect(
+      resolveSiblingWsUrl({ connectionId: 'gw-tailscale', profile: 'research' }, '/api/display/ws')
+    ).rejects.toMatchObject({
+      message: 'Your remote gateway session has expired.',
+      name: 'GatewayReauthRequiredError',
+      needsOauthLogin: true
+    })
   })
 })

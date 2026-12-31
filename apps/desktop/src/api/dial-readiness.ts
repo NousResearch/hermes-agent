@@ -2,11 +2,12 @@
 // ready at once; a public dial is ready at the first `gateway.ready` its own socket delivers. The
 // gate owns each dial's settle, its timeout, the `open` it holds back from state subscribers, and
 // a request's cancellable wait; HermesGateway connects it to its transport events.
-import { type ConnectionState, GatewayTransportError } from '@hermes/shared'
+import { type ConnectionState, GatewayTransportError, requestTimedOutText } from '@hermes/shared'
 
 import { TimeoutError } from '@/lib/with-timeout'
 
 export const GATEWAY_NOT_CONNECTED_MESSAGE = 'Hermes gateway is not connected'
+export const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000
 
 // A public dial counts its readiness wait inside the shared client's 15 s connect budget, so a
 // peer that opens but never sends `gateway.ready` fails as fast as one that never opens.
@@ -45,6 +46,13 @@ function createDial(generation: number, ready: boolean): Dial {
   }
 
   return dial
+}
+
+// The shared channel arms no timer for a nonpositive timeout. The onboarding due check uses zero.
+export function requestDeadline(timeoutMs: number | undefined): number {
+  const budget = timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
+
+  return budget > 0 ? Date.now() + budget : Number.POSITIVE_INFINITY
 }
 
 export function remainingRequestBudget(deadline: number, signal?: AbortSignal): number {
@@ -142,7 +150,13 @@ export class DialReadiness {
   /** A request made before readiness waits for it inside its own deadline and abort signal. A
    *  failed dial answers as the transport would: not connected, which the request layer's
    *  reconnect and the connectors' retry key on. */
-  async wait(deadline: number, signal: AbortSignal | undefined, timedOut: () => Error): Promise<void> {
+  async wait(
+    deadline: number,
+    signal: AbortSignal | undefined,
+    method: string,
+    timeoutMs: number | undefined,
+    afterReady?: () => Promise<void>
+  ): Promise<void> {
     remainingRequestBudget(deadline, signal)
     const stops: Array<() => void> = []
 
@@ -154,14 +168,25 @@ export class DialReadiness {
       }
 
       if (deadline !== Number.POSITIVE_INFINITY) {
-        const timer = setTimeout(() => reject(timedOut()), Math.max(0, deadline - Date.now()))
+        // Match the channel's timeout text, which callers such as plugins.manage recognize.
+        const seconds = Math.round((timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) / 1000)
+        const timer = setTimeout(
+          () => reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method))),
+          Math.max(0, deadline - Date.now())
+        )
         stops.push(() => clearTimeout(timer))
       }
     })
 
     const ready = this.dial.promise.catch(() => { throw new Error(GATEWAY_NOT_CONNECTED_MESSAGE) })
 
-    try { await Promise.race([ready, exits]) } finally { for (const stop of stops) { stop() } }
+    try {
+      await Promise.race([afterReady ? ready.then(afterReady) : ready, exits])
+    } finally {
+      for (const stop of stops) {
+        stop()
+      }
+    }
   }
 
   private settle(dial: Dial, error?: Error): void {

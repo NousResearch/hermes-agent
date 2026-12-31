@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type DragEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { $contextMenu } from '@/app/context-menu/store'
@@ -79,6 +79,7 @@ import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { drawableProjectIcon, ProjectAppearancePicker } from '../projects/project-appearance'
+import { SidebarLoadErrorState } from '../section-states'
 import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
@@ -294,7 +295,7 @@ function PortalProjectMenu(props: PortalProjectMenuProps) {
 interface ProjectRowHeaderProps {
   checkTruncation: (node: HTMLSpanElement | null) => void
   collapsedLive: ReturnType<typeof useCollapsedLiveSummary>
-  count: number
+  count: number | null
   draft: string
   onCancelRename: () => void
   onCommitRename: () => void
@@ -531,7 +532,7 @@ function ProjectRowHeader({
         slotKey={`project:${project.id}`}
         summary={collapsedLive.summary}
       />
-      <span className="portal-project-count">{count}</span>
+      {count !== null && <span className="portal-project-count">{count}</span>}
       <ChevronRight aria-hidden className="portal-project-chevron" />
     </button>
   )
@@ -546,6 +547,7 @@ interface ProjectChatsProps {
   loadOlderLabel: string
   newChatLabel: string
   onLoadOlder?: () => void
+  onRetry?: () => void
   onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   open: boolean
   renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
@@ -563,6 +565,7 @@ function ProjectChats({
   loadOlderLabel,
   newChatLabel,
   onLoadOlder,
+  onRetry,
   onStartChat,
   open,
   renderChats,
@@ -596,22 +599,10 @@ function ProjectChats({
           </div>
         </div>
       )}
-      {sessions.length > 0 ? (
-        <>
-          {renderChats(sessions, worktreeTags)}
-          {hasMore && onLoadOlder && (
-            <button
-              className="portal-session-more w-full justify-start"
-              data-slot="portal-project-load-older"
-              disabled={loadingMore}
-              onClick={onLoadOlder}
-              type="button"
-            >
-              {loadingMore ? loadingLabel : loadOlderLabel}
-            </button>
-          )}
-        </>
-      ) : loading && !hasDraftHere ? (
+      {sessions.length > 0 && renderChats(sessions, worktreeTags)}
+      {onRetry ? (
+        <SidebarLoadErrorState onRetry={onRetry} />
+      ) : sessions.length === 0 && loading && !hasDraftHere ? (
         <div className="portal-project-loading" data-slot="portal-project-loading">
           {loadingLabel}
         </div>
@@ -625,7 +616,7 @@ function ProjectChats({
         >
           {loadingMore ? loadingLabel : loadOlderLabel}
         </button>
-      ) : !hasDraftHere ? (
+      ) : sessions.length === 0 && !hasDraftHere ? (
         <button className="portal-project-empty-new" onClick={onStartChat} type="button">
           <Plus aria-hidden className="size-3.5" />
           <span>{newChatLabel}</span>
@@ -633,6 +624,32 @@ function ProjectChats({
       ) : null}
     </div>
   )
+}
+
+/** A failed first page can still have recent chats. Keep them visible and wait for a
+ *  deliberate retry instead of looping the fetch effect or claiming the project is empty. */
+function useProjectFirstPage(
+  owner: AgentSidebarOwner,
+  project: PortalProject,
+  state: Pick<ProjectRowProps, 'count' | 'failed' | 'gatewayOpen' | 'hydrated' | 'loading' | 'open' | 'searching'>
+) {
+  const { count, failed, gatewayOpen, hydrated, loading, open, searching } = state
+  const missing = project.backend && !searching && !hydrated
+  const ready = missing && open && gatewayOpen && !loading
+  const load = useCallback(() => {
+    void fetchPortalProjectSessions(owner, project.id)
+  }, [owner, project.id])
+
+  useEffect(() => {
+    if (ready && !failed) {
+      load()
+    }
+  }, [failed, load, ready])
+
+  return {
+    count: missing && failed && count === 0 ? null : count,
+    onRetry: ready && failed ? load : undefined
+  }
 }
 
 function PortalProjectRow({
@@ -694,13 +711,15 @@ function PortalProjectRow({
     }
   }
 
-  useEffect(() => {
-    if (!open || !project.backend || searching || !gatewayOpen || hydrated || loading || failed) {
-      return
-    }
-
-    void fetchPortalProjectSessions(owner, project.id)
-  }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
+  const firstPage = useProjectFirstPage(owner, project, {
+    count,
+    failed,
+    gatewayOpen,
+    hydrated,
+    loading,
+    open,
+    searching
+  })
 
   // A remote owner still refreshing after its connect would answer lookups unreliably; wait for it.
   const ownerConnecting = useStoreSelector($hydratingSecondaryConnections, ids =>
@@ -865,7 +884,7 @@ function PortalProjectRow({
           <ProjectRowHeader
             checkTruncation={checkTruncation}
             collapsedLive={collapsedLive}
-            count={count}
+            count={firstPage.count}
             draft={draft}
             onCancelRename={cancelRename}
             onCommitRename={commitRename}
@@ -919,6 +938,7 @@ function PortalProjectRow({
         loadOlderLabel={t.sidebar.loadOlder}
         newChatLabel={copy.newChat}
         onLoadOlder={onLoadOlder}
+        onRetry={firstPage.onRetry}
         onStartChat={startChatInProject}
         open={open}
         renderChats={renderChats}

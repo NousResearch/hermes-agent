@@ -73,3 +73,25 @@ export function legacyParams(method: string, params: Record<string, unknown>): R
 
   return Object.fromEntries(Object.entries(params).filter(([key]) => !strip.includes(key)))
 }
+
+// Only a first page has an unpaged equivalent. Never turn a cursor request into a repeat of page one.
+export function isFirstProjectPage(method: string, params: Record<string, unknown>): boolean {
+  return (
+    (method === 'projects.tree' && 'per_project_limit' in params) ||
+    (method === 'projects.project_sessions' && 'limit' in params && !('cursor' in params))
+  )
+}
+
+export function projectPageParams(
+  method: string,
+  params: Record<string, unknown>,
+  paging: boolean
+): Record<string, unknown> {
+  if (paging) {
+    return params
+  }
+
+  const { per_project_limit: _perProject, limit: _limit, pinned_ids: _pinned, ...rest } = params
+
+  return method === 'projects.tree' ? { ...rest, preview_limit: 3 } : rest
+}

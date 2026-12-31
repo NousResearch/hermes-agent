@@ -22,12 +22,7 @@ import {
   nextDeltaFenceTick,
   recordDeltaRefreshCommit
 } from '@/store/delta-refresh-watermarks'
-import {
-  activeGatewayConnectionId,
-  gatewayRouteState,
-  requestGatewayForAgent
-} from '@/store/gateway'
-import { backgroundReadProfile } from '@/store/gateway-ssh-home'
+import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
@@ -783,36 +778,12 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
   )
 }
 
-async function agentSupportsProjectSessionsPaging(connectionId: null | string, profile: string): Promise<boolean> {
-  const { gateway } = gatewayRouteState?.(connectionId, backgroundReadProfile(connectionId, profile)) ?? { gateway: null }
+// The first request may itself open the agent's socket. Ask for a page and let the serving
+// gateway resolve its wire format after the handshake, including on a one-off connection.
+function projectPageHints(owner: AgentSidebarOwner) {
+  const pinnedIds = scopedPinnedIdsForConnection(owner.connectionId)
 
-  if (!gateway) {
-    return false
-  }
-
-  await gateway.waitForCapabilities?.()
-
-  return gateway.projectSessionsPaging === true
-}
-
-/** Run a refresh that asks for pages where the agent's gateway has them. With no gateway known for the agent it cannot
- *  tell and asks without. The refresh itself finds the gateway, unless its connection is opened just for it, so run
- *  it once more when that gateway pages. */
-async function refreshAgainOnceGatewayPages(
-  owner: AgentSidebarOwner,
-  syncEpoch: PortalSyncEpoch,
-  refresh: () => Promise<void>
-): Promise<void> {
-  const known = Boolean(gatewayRouteState?.(owner.connectionId, backgroundReadProfile(owner.connectionId, owner.profile))?.gateway)
-  await refresh()
-
-  if (
-    !known &&
-    isPortalSyncCurrent(owner, syncEpoch) &&
-    (await agentSupportsProjectSessionsPaging(owner.connectionId, owner.profile))
-  ) {
-    await refresh()
-  }
+  return pinnedIds.length ? { pinned_ids: pinnedIds } : {}
 }
 
 function dropTombstonedPortalRows(
@@ -856,16 +827,12 @@ export function fetchPortalProjectSessions(
   const load = async () => {
     const requestedAt = portalCarryClock()
     const removalSnapshot = captureSessionTombstoneGenerations()
-    const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
-    const pinnedIds = paged ? scopedPinnedIdsForConnection(owner.connectionId) : []
-    const params = paged
-      ? {
-          limit: PROJECT_SESSIONS_PAGE_SIZE,
-          profile: owner.profile,
-          project_id: projectId,
-          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
-        }
-      : { profile: owner.profile, project_id: projectId }
+    const params = {
+      limit: PROJECT_SESSIONS_PAGE_SIZE,
+      profile: owner.profile,
+      project_id: projectId,
+      ...projectPageHints(owner)
+    }
     const fetchStartedAt = nextDeltaFenceTick()
 
     const payload = await requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
@@ -925,7 +892,7 @@ export function fetchPortalProjectSessions(
       }
     })
 
-  const job = refreshAgainOnceGatewayPages(owner, syncEpoch, loadOrFail).finally(() => {
+  const job = loadOrFail().finally(() => {
     if (inFlightProjectSessions.get(key)?.promise === job) {
       inFlightProjectSessions.delete(key)
     }
@@ -1034,15 +1001,11 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
 
   const pull = async () => {
     const removalSnapshot = captureSessionTombstoneGenerations()
-    const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
-    const pinnedIds = paged ? scopedPinnedIdsForConnection(owner.connectionId) : []
-    const treeParams = paged
-      ? {
-          per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
-          profile: owner.profile,
-          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
-        }
-      : { preview_limit: 3, profile: owner.profile }
+    const treeParams = {
+      per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
+      profile: owner.profile,
+      ...projectPageHints(owner)
+    }
     const treeFetchStartedAt = nextDeltaFenceTick()
     const treeMembershipEpoch = captureMembershipWriteEpoch()
     const treeCarryClock = portalCarryClock()
@@ -1143,7 +1106,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
     void fetchDetachedPortalSessions(owner)
   }
 
-  const job = refreshAgainOnceGatewayPages(owner, syncEpoch, pull).finally(() => {
+  const job = pull().finally(() => {
     if (inFlightSync.get(key)?.promise === job) {
       inFlightSync.delete(key)
     }

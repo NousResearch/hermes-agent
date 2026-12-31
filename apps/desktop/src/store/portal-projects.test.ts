@@ -380,7 +380,7 @@ describe('portal-projects store', () => {
       'ham',
       'default',
       'projects.tree',
-      { preview_limit: 3, profile: 'default' },
+      { per_project_limit: 25, profile: 'default' },
       15_000
     )
 
@@ -458,7 +458,7 @@ describe('portal-projects store', () => {
       'ham',
       'ops',
       'projects.project_sessions',
-      { profile: 'ops', project_id: 'p_mercury' },
+      { limit: 25, profile: 'ops', project_id: 'p_mercury' },
       15_000
     )
 

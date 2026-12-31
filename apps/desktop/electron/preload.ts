@@ -260,6 +260,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
       return () => ipcRenderer.removeListener('hermes:hud:goto', listener)
     },
+    // Main asks before a Dock click closes the HUD; the callback says whether nothing would be lost.
+    onYieldRequest: callback => {
+      const listener = () => ipcRenderer.send('hermes:hud:yield-answer', callback())
+      ipcRenderer.on('hermes:hud:yield', listener)
+
+      return () => ipcRenderer.removeListener('hermes:hud:yield', listener)
+    },
     onChanged: callback => {
       const listener = (_event, state) => callback(state)
       ipcRenderer.on('hermes:hud:changed', listener)

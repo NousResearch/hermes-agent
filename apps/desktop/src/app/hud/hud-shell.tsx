@@ -18,6 +18,7 @@ import { useHudGoto, useReportHudSession } from './handoff'
 import { hudResizeDirections, useHudResizeHandle } from './resize-handle'
 import { useHudThreadFocus } from './thread-focus'
 import { useHudTranscriptBand } from './transcript-band'
+import { useHudYield } from './yield'
 
 /** How long the transcript lingers at its glanceable opacity — after a turn
  *  lands, or after you let go of the composer — before it goes. This is the ONLY
@@ -220,6 +221,7 @@ export function HudShell() {
   // hand the app window back whatever conversation ended up here.
   useReportHudSession()
   useHudGoto(useNavigate())
+  useHudYield()
 
   // Which screen EDGE the window is parked against. Parked tight to the top,
   // the composer flips to the window's top edge and the thread grows DOWN

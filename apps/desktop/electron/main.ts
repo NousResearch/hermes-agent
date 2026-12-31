@@ -283,6 +283,7 @@ import {
   type UninstallSummaryDetails
 } from './desktop-uninstall'
 import { describeDevCdpDecision, resolveDevCdpPort } from './dev-cdp'
+import { handleDockActivate } from './dock-activate'
 import { preReadyDockLaunchSteps } from './dock-launch-order'
 import { editMenuTemplate, registerEditMenuShortcuts } from './edit-menu'
 import { embedHostOrigin } from './embed-host'
@@ -16439,24 +16440,13 @@ app.whenReady().then(async () => {
     handleDeepLink(_coldStartLink)
   }
 
-  app.on('activate', () => {
-    // A Dock click returns to the main window. Use the normal HUD close path
-    // so its renderer can flush drafts and hand the session back.
-    if (hudWindow && !hudWindow.isDestroyed()) {
-      closeHudWindow()
-    }
-
-    // Recreate the primary window if it's gone. Guard on mainWindow directly
-    // (not just total window count) so a dock click still restores the main
-    // window when only secondary session windows remain open.
-    // #130810: a dock/taskbar activate is explicit, so restore with
-    // activation (restore + show + focus), not the ambient showInactive path.
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      createWindow()
-    } else {
-      activateWindow(mainWindow)
-    }
-  })
+  app.on('activate', () => void handleDockActivate({
+    closeHud: () => { hudRestoreMainWindow = true; closeHudWindow() },
+    createWindow,
+    getHudWindow: () => hudWindow,
+    getMainWindow: () => mainWindow,
+    ipc: ipcMain
+  }))
 })
 
 // Seed Chromium's spellchecker with the system locale (falling back to en-US).

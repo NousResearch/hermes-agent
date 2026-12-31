@@ -41,6 +41,7 @@ from approval.context import (
     _should_fall_through_to_cli_approval,
     get_current_session_key,
 )
+from approval.detection.git_discard import MIRROR_DESCRIPTION
 from approval.detection.patterns import (
     DISK_WIPE_DESCRIPTIONS, NEVER_SAVED_DESCRIPTIONS, disk_wipe,
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
@@ -51,7 +52,8 @@ from approval.expired_rules import forget_session as _forget_expired_rules, rule
 from approval.floors import (
     _SCAN_INCOMPLETE_BLOCK_MESSAGE, _disk_wipe_block,
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
-    _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
+    _matching_permanent_allowlist_entry, _match_user_deny_rule, _mirror_push_keys, _sudo_stdin_block_result, _user_deny_block_result,
+    _allowlist_advice,
 )
 from approval.gateway_wait import _await_gateway_decision, live_entries
 from approval.gate_cards import _gateway_command_prompt, _kept_jobs, _kind_field
@@ -1065,8 +1067,9 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
         return []
-    findings = [(pattern_key, description)] + [
-        (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
+    first = [(pattern_key, description)] if pattern_key != MIRROR_DESCRIPTION else [
+        (key, key) for key in _mirror_push_keys(command, _is_permanently_approved)]
+    findings = first + [(key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
     if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
         findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
     return findings
@@ -1120,14 +1123,15 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     if ctx.mode() != "deny":
         return None
 
-    def block(subject: str, noun: str = "dangerous commands",
-              advice: str = "Find an alternative approach that avoids this command.") -> dict:
+    def block(subject: str, advice: str, noun: str = "dangerous commands") -> dict:
         return {"approved": False, **policy_denial(ctx.block_message(subject, noun=noun, advice=advice))}
 
     pending = _unapproved_findings(command, _is_permanently_approved)
     if pending is not None:
         keys, description = pending
-        result = block(f"Command flagged as dangerous ({description})")
+        advice = "Find an alternative approach that avoids this command." + _allowlist_advice(
+            command, keys, _is_permanently_approved, remote_writes=not ctx.person_asked)
+        result = block(f"Command flagged as dangerous ({description})", advice)
         if ctx.name == "single_query":
             result.update(pattern_key=keys[0], description=description)
         return result

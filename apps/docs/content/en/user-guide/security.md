@@ -309,6 +309,8 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `bash <(curl ...)` / `sh <(wget ...)` | Execute remote script via process substitution |
 | `tee` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via tee |
 | `>` / `>>` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via redirection |
+| `git checkout --force`, `git switch --discard-changes` / `--force` | Discards uncommitted changes |
+| `git push --mirror` / `--prune` (not with `--dry-run`) | Deletes remote branches missing locally |
 | `xargs rm` | xargs with rm |
 | `find -exec rm` / `find -delete` | Find with destructive actions, in any `-exec` and behind a wrapper (`-exec sudo rm`) |
 | `cp`/`mv`/`install` to `/etc/` | Copy/move file into system config |
@@ -325,6 +327,20 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 :::info
 **Container bypass**: When running in `docker`, `modal`, `daytona`, or `vercel_sandbox` backends (or a container plugin backend such as `singularity` or `sprites`), dangerous command checks are **skipped** because the container itself is the security boundary. Destructive commands inside a container can't harm the host. On Docker Desktop and OrbStack a networked container can still reach services on the host's loopback address; set `terminal.docker_network: false` to cut it off.
 :::
+
+A cron job or `-q` run with nobody to answer refuses these commands. If a job needs a forced checkout (for example
+`git fetch origin main && git checkout -f FETCH_HEAD`), allow only that instead of setting `cron_mode: approve`:
+
+```yaml
+command_allowlist:
+  - "git checkout --force (discards uncommitted changes)"
+```
+
+The entry also applies when the checkout follows other harmless commands, as in `cd repo && git checkout -f main`.
+
+For a mirror or prune push the refusal names the entry to add. `git push --all/--mirror (includes the default branch)`
+allows `git push --mirror`, and `git push --mirror/--prune (deletes remote branches missing locally)` is needed for
+`--prune`. **Upgrading:** a mirror job you already allowed with the first entry keeps running unchanged.
 
 ### Remote repository writes with nobody present
 
@@ -362,6 +378,9 @@ issues is ordinary unattended work. `gh repo sync --force` and `gh release uploa
 either: the rules for these subcommands do not read options.
 To let an unattended job run a refused command, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
+
+All of this comes on top of the dangerous-command rules above, which still apply to every push, your own `-q` runs
+included: a force, mirror or prune push asks first, and is refused where nobody can answer.
 
 ### What a connected-app action will do
 

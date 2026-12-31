@@ -219,6 +219,42 @@ def test_a_missing_pinned_browser_is_named_in_the_hint(browser_store, tmp_path):
     assert "hermes pm install chromium" not in hint
 
 
+def test_status_checks_report_a_missing_pinned_browser(browser_store, monkeypatch, capsys, tmp_path):
+    """Status agrees with the launcher about ``browser.executable_path``, and no repair downloads over the pin."""
+    from hermes_cli import doctor_tools, nous_subscription
+    from hermes_cli.tools_config_post_setup import _POST_SETUP_READY, _run_post_setup
+
+    _, _, publish = browser_store
+    publish("chromium")
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
+    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+    monkeypatch.setattr("tools.browser_use_cli._find_cli", lambda: ["harness"])
+    monkeypatch.setattr(pm, "ensure", lambda *a, **kw: pytest.fail("Chromium acquired over a pinned browser"))
+
+    def status():
+        feature = nous_subscription._browser_feature({"cloud_provider": "local"}, True, False, False, False)
+        return feature.available, _POST_SETUP_READY["chromium"](), launcher.chromium_ready()[0]
+
+    _pin_executable(tmp_path / "moved away" / "chrome")
+    assert status() == (False, False, False)
+    for should_fix in (False, True):
+        doctor_tools._check_chromium(should_fix)
+        report = capsys.readouterr().out
+        assert "cannot start a local browser" in report and "browser.executable_path" in report
+    assert _run_post_setup("chromium") is False
+    assert "browser.executable_path" in capsys.readouterr().out
+
+    on_path = tmp_path / ("pinned-browser.exe" if os.name == "nt" else "pinned-browser")
+    on_path.touch()
+    on_path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    _pin_executable("pinned-browser")
+    assert status() == (True, True, True)
+    doctor_tools._check_chromium(False)
+    assert "pinned-browser" in capsys.readouterr().out
+
+
 def test_external_chromium_override_survives_pm_composition(browser_store, monkeypatch, tmp_path):
     _, _, publish = browser_store
     publish("chromium")

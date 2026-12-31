@@ -293,7 +293,7 @@ the main task cannot work without it, and write `required: false` explicitly for
 (both default to `true` if left out). For the rest, let `SOUL.md` say what the agent does instead.
 
 ```yaml
-hermes_requires: ">=0.23"     # the oldest Hermes that works; leave out if any does
+hermes_requires: ">=0.23"     # the oldest Hermes that works; leave out if any does. A range works too: ">=0.23,<2"
 plugins:
   - name: accent-picker
     ref: "<sha from plugin-catalog/accent-picker.yaml>"

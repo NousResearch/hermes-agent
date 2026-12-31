@@ -8,6 +8,7 @@ import shutil
 import time
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -151,6 +152,40 @@ def test_update_only_the_reviewed_copy_preserving_local_work(catalog):
     with pytest.raises(lifecycle.StalePreview):
         updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
     assert len(catalog.stages) == 3 and all(not p.exists() for p in catalog.stages)
+
+
+def _run_hermes(monkeypatch, version):
+    monkeypatch.setattr(
+        "hermes_cli.version_info.get_version_info",
+        lambda: SimpleNamespace(base_version=version),
+    )
+
+
+def test_add_accepts_a_version_range_and_enforces_every_clause(catalog, monkeypatch):
+    catalog.release(version="1.0.0", hermes_requires=">=0.2,<2")
+    _run_hermes(monkeypatch, "2.0.0")
+    with pytest.raises(dist.DistributionError, match="requires Hermes >=0.2,<2, but"):
+        catalog.install()
+    assert not profiles.get_profile_dir(COPY).exists()
+    _run_hermes(monkeypatch, "1.0.0")
+    assert ownership.read_baseline(catalog.install()).version == "1.0.0"
+
+
+def test_update_accepts_a_version_range_and_enforces_every_clause(catalog, monkeypatch):
+    home = catalog.install()
+    catalog.release(hermes_requires=">=0.2,<2")
+    before = snapshot(home)
+    _run_hermes(monkeypatch, "2.0.0")
+    with pytest.raises(lifecycle.LifecycleError) as err:
+        updates.preview_market_update(PULSE, COPY)
+    # The update flow answers in general terms; its cause says which check refused.
+    assert "requires Hermes >=0.2,<2, but" in str(err.value.__context__)
+    assert snapshot(home) == before
+    _run_hermes(monkeypatch, "1.0.0")
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and review["can_apply"]
+    result = updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert result["version"] == "2.0.0"
 
 
 def test_a_full_clone_updates_itself_and_never_the_original(catalog):

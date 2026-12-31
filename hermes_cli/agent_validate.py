@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from hermes_cli import agent_files
-from hermes_cli.plugin_validate import ValidationReport, _requires_hermes_spec_valid
+from hermes_cli.plugin_validate import ValidationReport
 from terminal_backends.local import build_subprocess_env
 
 if TYPE_CHECKING:
@@ -300,8 +300,10 @@ def _check_package(report: ValidationReport, root: Path) -> AgentPackage | None:
             raise ValueError("marketplace.category is not a catalog category")
         if not set(package.toolsets) <= agent_catalog.ALLOWED_AGENT_TOOLSETS:
             raise ValueError("marketplace.toolsets names a toolset the catalog does not list")
-        if not _requires_hermes_spec_valid(package.requires_hermes):
-            raise ValueError("hermes_requires must be a version range such as '>=1.0.0'")
+        try:
+            distribution.parse_hermes_requires(package.requires_hermes)
+        except distribution.DistributionError:  # its message quotes the package's text
+            raise ValueError("hermes_requires must be a version range such as '>=1.0.0'") from None
     except (distribution.DistributionError, OSError, ValueError, RecursionError) as exc:
         report.add("agent package", False, _reason(exc))
         return None

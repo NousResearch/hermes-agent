@@ -1607,6 +1607,28 @@ def test_legacy_requires_hermes_is_not_ignored(market, monkeypatch):
     assert not (home / "profiles/desk").exists()
 
 
+def test_legacy_listing_accepts_a_version_range(market, monkeypatch):
+    from hermes_cli.marketplace import install
+    from hermes_cli.version_info import VersionInfo
+
+    _, home, catalog = market
+    listing = catalog / "daily-brief.yaml"
+    listing.write_text(
+        json.dumps({**json.loads(listing.read_text()), "requires_hermes": ">=0.2,<2"})
+    )
+    running = "2.0.0"
+    monkeypatch.setattr(
+        install,
+        "get_version_info",
+        lambda: VersionInfo(running, running, 0, None, None, "local"),
+    )
+    with pytest.raises(ValueError, match="requires Hermes >=0.2,<2, but you have 2.0"):
+        install.install_agent("daily-brief", "desk")
+    assert not (home / "profiles/desk").exists()
+    running = "1.0.0"
+    assert install.install_agent("daily-brief", "desk").path.is_dir()
+
+
 ADAPTED = ["daily-newspaper", "decision-coach", "refund-tracker", "study-coach"]
 
 

@@ -368,14 +368,28 @@ def _parse_semver(v: str) -> tuple[int, int, int]:
         raise DistributionError(f"Unparseable version: {v!r}") from exc
 
 
+def parse_hermes_requires(spec: str) -> list[tuple[str, str, tuple[int, int, int]]]:
+    """``(operator, version as written, parsed version)`` per comma-separated clause (bare version = ``>=``).
+    An unreadable or empty clause raises DistributionError; a blank spec has no clauses."""
+    if not spec or not spec.strip():
+        return []
+    clauses = []
+    for clause in spec.split(","):
+        m = _VERSION_OP_RE.match(clause)
+        op, target = m.groups() if m else (">=", clause.strip())
+        clauses.append((op, target, _parse_semver(target)))
+    return clauses
+
+
 def check_hermes_requires(spec: str, current_version: str) -> None:
-    """Raise DistributionError if ``current_version`` does not satisfy ``spec`` (bare version = ``>=``)."""
+    """Raise DistributionError unless ``current_version`` satisfies every clause of ``spec``."""
     if not spec or not spec.strip():
         return
-    m = _VERSION_OP_RE.match(spec)
-    op, target = m.groups() if m else (">=", spec.strip())
-    if not _VERSION_OPS[op](_parse_semver(current_version), _parse_semver(target)):
-        raise DistributionError(f"This distribution requires Hermes {op}{target}, but you have {current_version}.")
+    current = _parse_semver(current_version)
+    clauses = parse_hermes_requires(spec)
+    if not all(_VERSION_OPS[op](current, wanted) for op, _, wanted in clauses):
+        required = ",".join(op + target for op, target, _ in clauses)
+        raise DistributionError(f"This distribution requires Hermes {required}, but you have {current_version}.")
 
 
 def _env_template_from_manifest(manifest: DistributionManifest) -> str:

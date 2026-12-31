@@ -177,6 +177,8 @@ platforms:
     sent_folder: "Sent"   # set to "" to disable IMAP archival entirely
 ```
 
+Set the exact mailbox name your server uses (for example `Sent Items` or `INBOX.Sent`); quoting is handled for you. Some providers, Gmail among them, already store a copy of every SMTP submission in their own Sent mailbox, so set `sent_folder: ""` there.
+
 The folder is created automatically if it does not exist. `CREATE` is attempted once per process, and a rejection (for instance an account that may not create folders) is warned about once, so you can simply create the folder by hand instead.
 
 Archival is best-effort: if the `APPEND` fails or returns a non-`OK` status, a warning is logged but the SMTP send is never rolled back. A *failed* send is never archived, though: the copy is only written once SMTP reports the message accepted.

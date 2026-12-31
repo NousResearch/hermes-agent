@@ -13,8 +13,10 @@ Covers:
 """
 
 import imaplib
+import smtplib
 import os
 import unittest
+from email import message_from_bytes
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -1355,6 +1357,7 @@ class TestSentFolderAppend(unittest.TestCase):
     def _ok_imap():
         """A mock IMAP connection whose APPEND reports success."""
         mock_imap = MagicMock()
+        mock_imap.create.return_value = ("OK", [b"CREATE completed"])
         mock_imap.append.return_value = ("OK", [b"[APPENDUID 1 2] APPEND completed"])
         return mock_imap
 
@@ -1375,7 +1378,7 @@ class TestSentFolderAppend(unittest.TestCase):
         # APPEND must have been called once
         mock_imap.append.assert_called_once()
         folder_arg = mock_imap.append.call_args[0][0]
-        self.assertEqual(folder_arg, "Sent")
+        self.assertEqual(folder_arg, '"Sent"')
         # The payload (4th positional arg) must be bytes
         payload_arg = mock_imap.append.call_args[0][3]
         self.assertIsInstance(payload_arg, bytes)
@@ -1410,14 +1413,14 @@ class TestSentFolderAppend(unittest.TestCase):
 
         self.assertTrue(result.success)
         mock_imap.append.assert_called_once()
-        self.assertEqual(mock_imap.append.call_args[0][0], "Sent")
+        self.assertEqual(mock_imap.append.call_args[0][0], '"Sent"')
 
     def test_append_failure_does_not_break_send(self):
         """If IMAP APPEND raises, send() must still return success."""
         import asyncio
         adapter = self._make_adapter({"sent_folder": "Sent"})
 
-        mock_imap = MagicMock()
+        mock_imap = self._ok_imap()
         mock_imap.append.side_effect = imaplib.IMAP4.error("IMAP quota exceeded")
 
         with patch("smtplib.SMTP") as mock_smtp, \
@@ -1433,7 +1436,7 @@ class TestSentFolderAppend(unittest.TestCase):
         import asyncio
         adapter = self._make_adapter({"sent_folder": "Sent"})
 
-        mock_imap = MagicMock()
+        mock_imap = self._ok_imap()
         # imaplib returns NO/BAD without raising on a rejected APPEND.
         mock_imap.append.return_value = ("NO", [b"Over quota"])
 
@@ -1478,7 +1481,7 @@ class TestSentFolderAppend(unittest.TestCase):
         self.assertTrue(result.success)
         mock_imap.append.assert_called_once()
         folder_arg = mock_imap.append.call_args[0][0]
-        self.assertEqual(folder_arg, "Sent")
+        self.assertEqual(folder_arg, '"Sent"')
         payload_arg = mock_imap.append.call_args[0][3]
         self.assertIsInstance(payload_arg, bytes)
 
@@ -1500,7 +1503,7 @@ class TestSentFolderAppend(unittest.TestCase):
                 asyncio.run(adapter.send("user@test.com", "Hello!"))
 
         self.assertEqual(mock_imap.append.call_count, 3)
-        mock_imap.create.assert_called_once_with("Sent")
+        mock_imap.create.assert_called_once_with('"Sent"')
 
     def test_sent_folder_create_failure_warns_once(self):
         """A rejected CREATE is surfaced once instead of being swallowed."""
@@ -1521,6 +1524,46 @@ class TestSentFolderAppend(unittest.TestCase):
         self.assertEqual(len(create_warnings), 1, logs.output)
         # The sends themselves are unaffected — APPEND is still attempted
         self.assertEqual(mock_imap.append.call_count, 3)
+
+    def _send_with_create_response(self, status_typ):
+        """Send three mails against a server answering CREATE with ``NO``; return (imap, CREATE warnings)."""
+        import asyncio
+        adapter = self._make_adapter({"sent_folder": "Sent"})
+        mock_imap = self._ok_imap()
+        mock_imap.create.return_value = ("NO", [b"Permission denied"])
+        mock_imap.status.return_value = (status_typ, [b""])
+
+        with patch("smtplib.SMTP"), \
+             patch("imaplib.IMAP4_SSL", return_value=mock_imap), \
+             patch("plugins.platforms.email.adapter.logger") as mock_logger:
+            for _ in range(3):
+                asyncio.run(adapter.send("user@test.com", "Hello!"))
+
+        warnings = [c.args for c in mock_logger.warning.call_args_list if "CREATE Sent folder" in c.args[0]]
+        return mock_imap, warnings
+
+    def test_returned_create_rejection_warns_once(self):
+        """``NO`` from CREATE with no such mailbox is a real rejection."""
+        mock_imap, warnings = self._send_with_create_response("NO")
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("Permission denied", warnings[0])
+        self.assertEqual(mock_imap.append.call_count, 3)
+
+    def test_returned_create_no_for_existing_folder_is_silent(self):
+        mock_imap, warnings = self._send_with_create_response("OK")
+        self.assertEqual(warnings, [])
+        self.assertEqual(mock_imap.append.call_count, 3)
+
+    def test_custom_folder_names_are_quoted(self):
+        import asyncio
+        for folder, wire in (("Sent Items", '"Sent Items"'), ('My "Sent"\\x', '"My \\"Sent\\"\\\\x"')):
+            with self.subTest(folder=folder):
+                adapter = self._make_adapter({"sent_folder": folder})
+                mock_imap = self._ok_imap()
+                with patch("smtplib.SMTP"), patch("imaplib.IMAP4_SSL", return_value=mock_imap):
+                    asyncio.run(adapter.send("user@test.com", "Hello!"))
+                mock_imap.create.assert_called_once_with(wire)
+                self.assertEqual(mock_imap.append.call_args[0][0], wire)
 
     # ------------------------------------------------------------------
     # A message that was never sent must never be archived
@@ -1605,6 +1648,7 @@ class TestStandaloneSentFolderAppend(unittest.TestCase):
     @staticmethod
     def _ok_imap():
         mock_imap = MagicMock()
+        mock_imap.create.return_value = ("OK", [b"CREATE completed"])
         mock_imap.append.return_value = ("OK", [b"[APPENDUID 1 2] APPEND completed"])
         return mock_imap
 
@@ -1619,8 +1663,46 @@ class TestStandaloneSentFolderAppend(unittest.TestCase):
 
         self.assertTrue(result["success"])
         mock_imap.append.assert_called_once()
-        self.assertEqual(mock_imap.append.call_args[0][0], "Sent")
+        self.assertEqual(mock_imap.append.call_args[0][0], '"Sent"')
         self.assertIsInstance(mock_imap.append.call_args[0][3], bytes)
+
+    @patch.dict(os.environ, _BASE_ENV, clear=False)
+    def test_standalone_archives_sent_message_id_as_seen(self):
+        """The archived copy carries the submitted Message-ID and the ``\\Seen`` flag."""
+        mock_imap = self._ok_imap()
+        with patch("smtplib.SMTP") as mock_smtp, \
+             patch("imaplib.IMAP4_SSL", return_value=mock_imap):
+            self._send({})
+
+        submitted = mock_smtp.return_value.send_message.call_args[0][0]["Message-ID"]
+        self.assertRegex(submitted, r"^<hermes-[0-9a-f]{12}@test\.com>$")
+        _, flags, _, payload = mock_imap.append.call_args[0]
+        self.assertEqual(flags, "(\\Seen)")
+        self.assertEqual(message_from_bytes(payload)["Message-ID"], submitted)
+
+    @patch.dict(os.environ, _BASE_ENV, clear=False)
+    def test_standalone_quit_failure_still_succeeds_and_archives(self):
+        mock_imap = self._ok_imap()
+        with patch("smtplib.SMTP") as mock_smtp, \
+             patch("imaplib.IMAP4_SSL", return_value=mock_imap):
+            mock_smtp.return_value.quit.side_effect = smtplib.SMTPServerDisconnected("gone")
+            result = self._send({})
+
+        self.assertTrue(result["success"])
+        mock_smtp.return_value.close.assert_called_once()
+        mock_imap.append.assert_called_once()
+
+    @patch.dict(os.environ, {**_BASE_ENV, "EMAIL_IMAP_HOST": " env.imap.test "}, clear=False)
+    def test_standalone_and_live_resolve_the_same_imap_host(self):
+        from gateway.config import PlatformConfig
+        from plugins.platforms.email.adapter import EmailAdapter
+        extra = {"imap_host": "extra.imap.test"}
+        with patch("smtplib.SMTP"), \
+             patch("imaplib.IMAP4_SSL", return_value=self._ok_imap()) as mock_imap_cls:
+            self._send(extra)
+
+        self.assertEqual(mock_imap_cls.call_args[0][0], "env.imap.test")
+        self.assertEqual(EmailAdapter(PlatformConfig(enabled=True, extra=extra))._imap_host, "env.imap.test")
 
     @patch.dict(os.environ, _BASE_ENV, clear=False)
     def test_standalone_default_folder_is_sent(self):
@@ -1633,7 +1715,7 @@ class TestStandaloneSentFolderAppend(unittest.TestCase):
 
         self.assertTrue(result["success"])
         mock_imap.append.assert_called_once()
-        self.assertEqual(mock_imap.append.call_args[0][0], "Sent")
+        self.assertEqual(mock_imap.append.call_args[0][0], '"Sent"')
 
     @patch.dict(os.environ, _BASE_ENV, clear=False)
     def test_standalone_append_disabled_when_empty(self):
@@ -1665,7 +1747,7 @@ class TestStandaloneSentFolderAppend(unittest.TestCase):
     @patch.dict(os.environ, _BASE_ENV, clear=False)
     def test_standalone_append_failure_does_not_break_send(self):
         """An APPEND failure must not turn a completed SMTP send into an error."""
-        mock_imap = MagicMock()
+        mock_imap = self._ok_imap()
         mock_imap.append.side_effect = imaplib.IMAP4.error("IMAP quota exceeded")
         with patch("smtplib.SMTP") as mock_smtp, \
              patch("imaplib.IMAP4_SSL", return_value=mock_imap):

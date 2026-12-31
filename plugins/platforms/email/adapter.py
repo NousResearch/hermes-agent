@@ -216,14 +216,16 @@ def _send_imap_id(imap: imaplib.IMAP4) -> None:
         logger.debug("[Email] IMAP ID command not accepted: %s", e)
 
 
-def _open_imap_conn(host: str, port: int, security: str, tls_verify: bool) -> imaplib.IMAP4:
-    """Unauthenticated IMAP connection (tls / starttls / plain).
+def _imap_settings(extra: dict) -> tuple[str, int, str, bool]:
+    """``(host, port, security, tls_verify)``: scoped env first, then ``PlatformConfig.extra``."""
+    setting = lambda env, key: _get_secret(env, "") or extra.get(key) or ""
+    return (str(setting("EMAIL_IMAP_HOST", "imap_host")).strip(), _esecret_int("EMAIL_IMAP_PORT", 993),
+            _normalize_security(setting("EMAIL_IMAP_SECURITY", "imap_security")),
+            _esecret_bool("EMAIL_IMAP_TLS_VERIFY", is_truthy_value(extra.get("imap_tls_verify"), default=True)))
 
-    Module-level twin of ``EmailAdapter._connect_imap`` (same branches, same
-    timeout) so the out-of-process ``_standalone_send`` Sent-folder APPEND
-    opens IMAP over the same transport rules as the live adapter, which has
-    no instance to hang the connection logic off of.
-    """
+
+def _open_imap_conn(host: str, port: int, security: str, tls_verify: bool) -> imaplib.IMAP4:
+    """Unauthenticated IMAP connection using implicit TLS, STARTTLS, or plaintext."""
     if security == "tls":
         return imaplib.IMAP4_SSL(host, port, timeout=30, ssl_context=_tls_context(tls_verify, host))
     imap = imaplib.IMAP4(host, port, timeout=30)
@@ -246,21 +248,37 @@ def _open_imap_conn(host: str, port: int, security: str, tls_verify: bool) -> im
 _SENT_FOLDER_CREATE_ATTEMPTED: set = set()
 
 
+def _quote_mailbox(name: str) -> str:
+    """RFC 3501 quoted string; imaplib sends mailbox names verbatim."""
+    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _imap_detail(data: list) -> str:
+    """Server text of a ``NO``/``BAD`` response."""
+    return b" ".join(p for p in data if isinstance(p, bytes)).decode("utf-8", "replace")
+
+
 def _ensure_sent_folder(imap: "imaplib.IMAP4", key: tuple, sent_folder: str) -> None:
     """CREATE *sent_folder* once per process, warning once if that fails."""
     if key in _SENT_FOLDER_CREATE_ATTEMPTED:
         return
     _SENT_FOLDER_CREATE_ATTEMPTED.add(key)
+    mailbox = _quote_mailbox(sent_folder)
     try:
-        # CREATE is idempotent; most servers return NO on "already exists".
-        imap.create(sent_folder)
+        typ, data = imap.create(mailbox)
+        # imaplib returns NO without raising; an existing mailbox answers NO too, so ask STATUS.
+        if typ == "OK" or imap.status(mailbox, "(MESSAGES)")[0] == "OK":
+            return
+        reason = _imap_detail(data)
     except (imaplib.IMAP4.error, OSError) as e:
-        logger.warning(
-            "[Email] Could not CREATE Sent folder %r: %s. Replies will only be "
-            "archived if the folder already exists.",
-            sent_folder,
-            e,
-        )
+        reason = str(e)
+    logger.warning(
+        "[Email] Could not CREATE Sent folder %r: %s. Replies will only be "
+        "archived if the folder already exists.",
+        sent_folder,
+        reason,
+    )
 
 
 def _imap_append_to_sent(
@@ -296,18 +314,15 @@ def _imap_append_to_sent(
             # raising — inspect the status tuple explicitly so a silent failure
             # isn't logged as success.
             typ, data = imap.append(
-                sent_folder,
+                _quote_mailbox(sent_folder),
                 "(\\Seen)",
                 imaplib.Time2Internaldate(time.time()),
                 raw_bytes,
             )
             if typ != "OK":
-                detail = b" ".join(p for p in data if isinstance(p, bytes)).decode(
-                    "utf-8", "replace"
-                )
                 logger.warning(
                     "[Email] APPEND to %r returned %s: %s",
-                    sent_folder, typ, detail,
+                    sent_folder, typ, _imap_detail(data),
                 )
             else:
                 logger.debug("[Email] APPEND to %r ok", sent_folder)
@@ -318,6 +333,12 @@ def _imap_append_to_sent(
     except Exception:
         # The SMTP send already succeeded, so no archive failure may propagate into it.
         logger.warning("[Email] APPEND to %r failed unexpectedly", sent_folder, exc_info=True)
+
+
+def _new_message_id(address: str) -> str:
+    """Message-ID in the sender's domain; ``localhost`` when the address lacks ``@``."""
+    domain = (address.rsplit("@", 1)[-1] if "@" in address else "") or "localhost"
+    return f"<hermes-{uuid.uuid4().hex[:12]}@{domain}>"
 
 
 def _is_automated_sender(address: str, headers: dict) -> bool:
@@ -608,10 +629,7 @@ class EmailAdapter(BasePlatformAdapter):
         tls_verify = lambda env, key: _esecret_bool(env, is_truthy_value(extra.get(key), default=True))
         self._address = setting("EMAIL_ADDRESS", "address").strip()
         self._password = _get_secret("EMAIL_PASSWORD", "")
-        self._imap_host = setting("EMAIL_IMAP_HOST", "imap_host").strip()
-        self._imap_port = _esecret_int("EMAIL_IMAP_PORT", 993)
-        self._imap_security = _normalize_security(setting("EMAIL_IMAP_SECURITY", "imap_security"))
-        self._imap_tls_verify = tls_verify("EMAIL_IMAP_TLS_VERIFY", "imap_tls_verify")
+        self._imap_host, self._imap_port, self._imap_security, self._imap_tls_verify = _imap_settings(extra)
         self._smtp_host = setting("EMAIL_SMTP_HOST", "smtp_host").strip()
         self._smtp_port = _esecret_int("EMAIL_SMTP_PORT", 587)
         self._smtp_security = _normalize_security(setting("EMAIL_SMTP_SECURITY", "smtp_security"), default="tls" if self._smtp_port == 465 else "starttls")
@@ -653,16 +671,7 @@ class EmailAdapter(BasePlatformAdapter):
 
     def _connect_imap(self) -> imaplib.IMAP4:
         """Create an IMAP connection using implicit TLS, STARTTLS, or plaintext."""
-        if self._imap_security == "tls":
-            return imaplib.IMAP4_SSL(self._imap_host, self._imap_port, timeout=30, ssl_context=_tls_context(self._imap_tls_verify, self._imap_host))
-        imap = imaplib.IMAP4(self._imap_host, self._imap_port, timeout=30)
-        if self._imap_security == "starttls":
-            try:
-                imap.starttls(ssl_context=_tls_context(self._imap_tls_verify, self._imap_host))
-            except Exception:
-                _close_imap(imap)
-                raise
-        return imap
+        return _open_imap_conn(self._imap_host, self._imap_port, self._imap_security, self._imap_tls_verify)
 
     @contextmanager
     def _inbox(self):
@@ -1036,10 +1045,6 @@ class EmailAdapter(BasePlatformAdapter):
         """Send an email reply to the given address."""
         return await self._run_send(self._send_email, (chat_id, content, reply_to), "[Email] Send failed to %s: %s", chat_id)
 
-    def _message_id_domain(self) -> str:
-        """Domain for generated Message-IDs; ``localhost`` when EMAIL_ADDRESS lacks ``@``."""
-        return (self._address.rsplit("@", 1)[-1] if "@" in self._address else "") or "localhost"
-
     def _new_reply(self, to_addr: str, body: str, reply_to_msg_id: Optional[str] = None, *,
                    attach_empty_body: bool = False) -> tuple[MIMEMultipart, str, str]:
         """Build a threaded reply skeleton. Returns ``(msg, msg_id, subject)``."""
@@ -1049,7 +1054,7 @@ class EmailAdapter(BasePlatformAdapter):
             subject = f"Re: {subject}"
         original_msg_id = reply_to_msg_id or ctx.get("message_id")
         threading = (("In-Reply-To", original_msg_id), ("References", original_msg_id)) if original_msg_id else ()
-        msg_id = f"<hermes-{uuid.uuid4().hex[:12]}@{self._message_id_domain()}>"
+        msg_id = _new_message_id(self._address)
         for key, value in (("From", self._address), ("To", to_addr), ("Subject", subject), *threading,
                            ("Date", formatdate(localtime=True)), ("Message-ID", msg_id)):
             msg[key] = value
@@ -1159,27 +1164,28 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     smtp_host, smtp_port = extra.get("smtp_host") or _get_secret("EMAIL_SMTP_HOST", ""), _esecret_int("EMAIL_SMTP_PORT", 587)
     smtp_security = _normalize_security(_get_secret("EMAIL_SMTP_SECURITY", "") or extra.get("smtp_security"), default="tls" if smtp_port == 465 else "starttls")
     smtp_tls_verify = _esecret_bool("EMAIL_SMTP_TLS_VERIFY", is_truthy_value(extra.get("smtp_tls_verify"), default=True))
-    # Sent-folder archival config (parity with EmailAdapter). The standalone path only requires
-    # SMTP, so IMAP may be unconfigured — the shared helper no-ops on a missing host or an empty folder.
-    imap_host = extra.get("imap_host") or _get_secret("EMAIL_IMAP_HOST", "")
-    imap_port = _esecret_int("EMAIL_IMAP_PORT", 993)
-    imap_security = _normalize_security(_get_secret("EMAIL_IMAP_SECURITY", "") or extra.get("imap_security"))
-    imap_tls_verify = _esecret_bool("EMAIL_IMAP_TLS_VERIFY", is_truthy_value(extra.get("imap_tls_verify"), default=True))
+    # Sent-folder archival: the standalone path only requires SMTP, so the helper no-ops without an IMAP host.
+    imap_host, imap_port, imap_security, imap_tls_verify = _imap_settings(extra)
     # Empty string is a deliberate opt-out — do NOT collapse with `or`.
     sent_folder = extra.get("sent_folder", "Sent")
     if not all([address, password, smtp_host]):
         return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)")
     try:
         msg = MIMEText(message, "plain", "utf-8")
-        for key, value in (("From", address), ("To", chat_id), ("Subject", t("platform.email.standalone_subject")), ("Date", formatdate(localtime=True))):
+        for key, value in (("From", address), ("To", chat_id), ("Subject", t("platform.email.standalone_subject")), ("Date", formatdate(localtime=True)), ("Message-ID", _new_message_id(address))):
             msg[key] = value
 
         def _blocking_send() -> None:
             """SMTP send + Sent-folder mirror. Both are synchronous sockets."""
             server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL)
-            server.login(address, password)
-            server.send_message(msg)
-            server.quit()
+            try:
+                server.login(address, password)
+                server.send_message(msg)
+            finally:
+                try:
+                    server.quit()
+                except (smtplib.SMTPException, OSError):
+                    server.close()
             # Best-effort Sent-folder mirror — never fails the (already-completed)
             # SMTP send. Shares the archival helper with EmailAdapter.
             _imap_append_to_sent(

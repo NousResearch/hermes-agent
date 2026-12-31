@@ -43,7 +43,7 @@ def user_wrote(message: Mapping[str, Any]) -> bool:
     return is_real_user_message(message) and _GOAL_STEP not in _message_text(message)[:200]  # may follow a timestamp
 
 
-def review_user_text(message: Mapping[str, Any]) -> str:
+def review_user_text(message: Mapping[str, Any], *, digest: bool = False) -> str:
     """Project the person's instruction before a reviewer bounds or flattens a user-role row."""
     from agent.compaction.attempt import _request_text_as_typed
     from agent.compaction.row_kinds import request_behind_summary
@@ -56,7 +56,37 @@ def review_user_text(message: Mapping[str, Any]) -> str:
     # A worker report can share a row with a human correction. Only the latter is a user decision.
     text = user_row_provenance(row, for_task=True).human_text
     request = strip_leading_timestamp_prefixes(_request_text_as_typed(text))
+    if digest:
+        from agent.compaction.attempt import _authored_request_text
+        from session_rules.turns import _AUTO_LOAD_PREFIX, describe_skill_invocation
+
+        request = _authored_request_text(request)
+        if request.startswith(_AUTO_LOAD_PREFIX):
+            request = _authored_request_text(_after_channel_skills(request))
+            if request.startswith(_AUTO_LOAD_PREFIX):  # literal text, not an invocation
+                return request
+        return describe_skill_invocation(request, separator=" ") or request
     return extract_user_instruction_from_skill_message(request) or ""
+
+
+def _after_channel_skills(text: str) -> str:
+    """A gateway can prepend a channel's skills *after* expanding an explicit slash command."""
+    from agent.skill_commands import skills_loaded_by_scaffold
+    from session_rules import turns
+
+    if not turns._AUTO_LOAD_HEADER_RE.match(text):
+        return text
+    registered = turns._registered_auto_load_tail(text)
+    if registered is not None:
+        return registered.strip()
+    # After a restart the last footer can belong to the *inner* command. Only split at
+    # a complete invocation directly following the outer payload, not an example in its body.
+    before, marker, after = text.partition("\n\n" + turns._SKILL_INVOCATION_PREFIX)
+    if marker and turns._SKILL_DIR_NOTE_END in before and not turns.extract_user_instruction_from_skill_message(before):
+        command = turns._SKILL_INVOCATION_PREFIX + after
+        if skills_loaded_by_scaffold(command):
+            return command
+    return turns.extract_user_instruction_from_skill_message(text) or ""
 
 
 def user_lines(messages: list[dict[str, Any]]) -> str:

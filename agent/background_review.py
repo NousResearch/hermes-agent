@@ -471,7 +471,7 @@ def _digest_history(
         role = m.get("role")
         # Only learning needs the person's words rather than the whole user-role context
         # (/btw and plugin forks). Project before clipping or a skill body crowds out the correction.
-        text = review_user_text(m) if for_review and role == "user" else _msg_text(m)
+        text = review_user_text(m, digest=True) if for_review and role == "user" else _msg_text(m)
         text = text.strip().replace("\n", " ")
         if role == "user" and text:
             lines.append(f"USER: {text[:300]}")

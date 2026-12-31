@@ -609,6 +609,8 @@ declare global {
       announcePreviewNavigation?: (webContentsId: number, notice: PreviewNavigationNotice) => void
       /** Leave, on a Back or Forward. False when that page is no longer in the tab's history. */
       repeatPreviewStep?: (webContentsId: number, question: number) => Promise<boolean>
+      /** Whether one of these Browser pages would ask to stay. Asking does not send them anywhere. */
+      previewPagesUnsaved?: (webContentsIds: number[], poppedTabIds: string[]) => Promise<boolean>
       /** A page in this window's in-app Browser asks for the camera or microphone, was given it, or is done. */
       onPreviewPermission?: (callback: (event: PreviewPermissionEvent) => void) => () => void
       /** The user's own answer; null when the prompt could not be shown. */

@@ -633,6 +633,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     ipcRenderer.send('hermes:preview-leave:navigation', webContentsId, notice),
   repeatPreviewStep: (webContentsId, question) =>
     ipcRenderer.invoke('hermes:preview-leave:step', webContentsId, question),
+  previewPagesUnsaved: (webContentsIds, poppedTabIds) =>
+    ipcRenderer.invoke('hermes:preview-leave:unsaved', webContentsIds, poppedTabIds),
   onPreviewPermission: callback => {
     const listener = (_event: Electron.IpcRendererEvent, payload: PreviewPermissionEvent) => callback(payload)
     ipcRenderer.on('hermes:preview-permission', listener)

@@ -12,7 +12,7 @@ import { userTouchedLast, watchAgentTouch } from '@/lib/preview-touch'
 import { notify } from '@/store/notifications'
 import { $offscreenPreviewOpen, $previewReveal, $previewTabs } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
-import { askPageBeforeClose, type PendingClose } from '@/store/preview-page-close'
+import { askPageBeforeClose, noteLivePage, pagesUnsaved, type PendingClose } from '@/store/preview-page-close'
 
 import type { LeaveKind, PreviewNavigationNotice } from '../../../../electron/preview-guest-leave-question'
 
@@ -80,8 +80,12 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
 
   const announce = useCallback(
     (notice: PreviewNavigationNotice) => {
-      // The user or the agent does something newer; Leave must not send the page to the older one.
-      setAsked(null)
+      // The page is sent somewhere newer; Leave must not send it to the older one. What the agent does in
+      // the page meanwhile leaves the question to the user.
+      if (notice.kind !== 'none') {
+        setAsked(null)
+      }
+
       const id = guestId(webviewRef.current)
 
       if (id !== null) {
@@ -168,9 +172,22 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
           }
         })
 
+        // Main has this window's close on hold, which docks the page back.
+        const closeWindow = (answered: number) => {
+          announce({ kind: 'move', question: answered })
+          window.close()
+        }
+
+        // Gestures that main ran in the page itself, and the close it has on hold.
+        const byMain: Partial<Record<LeaveKind, LeaveAction>> = {
+          back: repeatStep('back'),
+          forward: repeatStep('forward'),
+          move: { kind: 'move', run: closeWindow },
+          reload: { kind: 'reload', run: reload }
+        }
+
         const own = expected.current?.kind === command ? expected.current : null
-        const isStep = command === 'back' || command === 'forward'
-        const gesture = isStep ? repeatStep(command) : command === 'reload' ? { kind: command, run: reload } : null
+        const gesture = command && byMain[command]
         const action = own ?? gesture ?? (link ? followLink(link) : null)
         const closes = closing.current
 
@@ -198,7 +215,7 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
         // A page cannot swap the open question for one of its own.
         setAsked(current => (current && !command ? current : action && { ...action, byAgent, question }))
       }),
-    [open, reload, tabId, webviewRef]
+    [announce, open, reload, tabId, webviewRef]
   )
 
   // The page stayed, but the tab's target is already the refused address: opening it again changes nothing there.
@@ -242,6 +259,29 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
       return true
     })
   }, [announce, close, tabId, webviewRef])
+
+  useEffect(() => {
+    if (!tabId) {
+      return
+    }
+
+    return noteLivePage(tabId, {
+      ask: async run => {
+        if (!(await pagesUnsaved([tabId], new Set()))) {
+          run()
+
+          return
+        }
+
+        if (!latest.current.visible) {
+          revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
+        }
+
+        setAsked({ byAgent: false, kind: 'move', question: 0, run })
+      },
+      guestId: () => guestId(webviewRef.current)
+    })
+  }, [tabId, webviewRef])
 
   /** Returns the stop for the guest's removal. */
   const watch = useCallback(

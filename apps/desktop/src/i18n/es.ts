@@ -453,6 +453,9 @@ export const esOverrides = {
   boot: esBoot.boot,
   notifications: {
     region: 'Notificaciones',
+    providerAuth: {
+      signInExpired: provider => `${provider}: el inicio de sesión ha caducado. Vuelve a iniciar sesión.`
+    },
     hide: 'Ocultar',
     show: 'Mostrar',
     more: count => `${count} ${count === 1 ? 'notificación más' : 'notificaciones más'}`,

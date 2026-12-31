@@ -59,9 +59,9 @@ function makeSender(id: number) {
   }
 }
 
-async function startSession() {
+async function startSession({ isWindows = false } = {}) {
   registerTerminalIpc({
-    isWindows: false,
+    isWindows,
     findOnPath: () => null,
     rememberLog: () => {},
     activeSshTerminalTarget: () => null,
@@ -152,4 +152,26 @@ test.each(['write', 'resize'] as const)('%s returns false if the PTY closes befo
   })
   assert.equal(invoke({}, session.id, data), false)
   fireExit(fake, { exitCode: 0, signal: null })
+})
+
+test.each([
+  { name: 'answers for a tab that never did', replies: [], expected: ['\x1b[1;1R'] },
+  { name: 'leaves an answered query alone', replies: ['\x1b[12;1R'], expected: ['\x1b[12;1R'] }
+])('closing a Windows shell $name before the kill (#175941)', async ({ expected, replies }) => {
+  const { fake, session } = await startSession({ isWindows: true })
+
+  // The query exists only because the shell starts below the restored history.
+  assert.equal(spawnMock.fn.mock.lastCall?.[2].conptyInheritCursor, true)
+
+  const invoke = (operation: string, ...args: unknown[]) =>
+    (handles.map.get(`hermes:terminal:${operation}`) as (...args: unknown[]) => boolean)({}, session.id, ...args)
+
+  replies.forEach(reply => invoke('write', reply))
+  invoke('dispose')
+
+  assert.deepEqual(
+    fake.pty.write.mock.calls.map(([data]) => data),
+    expected
+  )
+  assert.ok(fake.pty.write.mock.invocationCallOrder[0] < fake.pty.kill.mock.invocationCallOrder[0])
 })

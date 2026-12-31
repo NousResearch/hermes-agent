@@ -1413,7 +1413,7 @@ def _(rid, params: dict) -> dict:
                 # all of them for the gateway's life (#50197).
                 with contextlib.suppress(Exception):
                     agent.close()
-        return _final_response_text(result)
+        return _background_answer(result)
 
     return _spawn_side_agent(rid, session, task_id, parent, "background.complete", body)
 
@@ -1685,6 +1685,14 @@ def _final_response_text(result) -> str:
     return (result.get("final_response", str(result)) if isinstance(result, dict) else str(result))
 
 
+def _background_answer(result) -> dict:
+    """``background.complete``'s fields for a finished ``/bg`` run, shared with the gateway's transport.
+    ``silent`` marks an answer the task tagged as not for the chat; its own session keeps the text."""
+    from gateway.response_filters import is_silent_task_result
+    text = str(_final_response_text(result) or "")
+    return {"text": text, **({"silent": True} if is_silent_task_result(result, text) else {})}
+
+
 def _preview_restart_prompt(url: str, cwd: str, context: str, has_history: bool) -> str:
     """The hidden restart agent's task, shared by this transport and the gateway's
     (``gateway/session_tui_side.py``) so the two cannot drift."""
@@ -1729,8 +1737,9 @@ def _spawn_side_agent(
         # the task_id and tear down the very server the restart just started.
         try:
             with _session_profile_runtime_scope(session):
-                text = body()
-            _emit(event, parent, {"task_id": task_id, **extra, "text": text})
+                answer = body()
+            fields = answer if isinstance(answer, dict) else {"text": answer}
+            _emit(event, parent, {"task_id": task_id, **extra, **fields})
         except Exception as e:
             _emit(event, parent, {"task_id": task_id, **extra, "text": f"error: {e}"})
         finally:

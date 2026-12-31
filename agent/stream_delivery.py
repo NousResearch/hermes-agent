@@ -580,7 +580,8 @@ class StreamDeliveryMixin:
         self._call_quietly(self.tool_gen_callback, tool_name)
 
     def _has_stream_consumers(self) -> bool:
-        """Return True if any streaming consumer is registered."""
+        """Return True if any streaming consumer is registered. An ``onlooker`` display (a viewer of a scheduled
+        run) is not one: it sees the text as it arrives and must not change how the request is made."""
         try:
             from agent.plugin_stream_hooks import has_stream_observer_hooks
 
@@ -588,4 +589,5 @@ class StreamDeliveryMixin:
                 return True
         except Exception:
             logger.debug("plugin stream hook consumer check failed", exc_info=True)
-        return self.stream_delta_callback is not None or getattr(self, "_stream_callback", None) is not None
+        display = self.stream_delta_callback
+        return (display is not None and getattr(display, "onlooker", False) is not True) or getattr(self, "_stream_callback", None) is not None

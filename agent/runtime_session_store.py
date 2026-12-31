@@ -358,6 +358,10 @@ def _advertises_compression_count(adopted):
     return isinstance(adopted, dict) and adopted.get('compression_count') is True
 
 
+def _advertises_compression_breaker(adopted):
+    return isinstance(adopted, dict) and adopted.get('compression_breaker') is True
+
+
 # What a ``compression.count`` entry an older owner refused is resent as (see ``_send_pending``): a read every owner
 # takes, whose receipt consumes the entry's sequence when the refusing owner's predecessor had not.
 _SEQUENCE_PROBE = ('session.tail_role', {})
@@ -385,6 +389,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
         self.compaction_prompt, self.turn_clock = _advertises_compaction_prompt(adopted), _advertises_turn_clock(adopted)
         self.compression_count = _advertises_compression_count(adopted)
+        self.compression_breaker = _advertises_compression_breaker(adopted)
         self.scope = dict(scope)
         # Room for a receipt the owner accepts at its largest (#150588). The journal escapes non-ASCII
         # (an emoji is 4 bytes to the owner, 12 here), so it allows 3x that plus its own framing.
@@ -610,7 +615,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         sequence is resent, journaled first, as ``_SEQUENCE_PROBE``: answered, it consumed the free sequence;
         ``admission_conflict``, the count already holds it. Either way the next write takes the next sequence. The
         count is a best-effort mirror the next commit rewrites, so the one value an older owner cannot store is
-        dropped rather than blocking the journal."""
+        dropped rather than blocking the journal. The same sequence rule applies to a breaker receipt on
+        downgrade. Never substitute separate counter writes or treat the sequence probe as a claim."""
         if entry.get('probe'):
             return self._send_probe(entry)
         try:
@@ -618,7 +624,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         except Exception as exc:  # health: allow BLE001 -- re-raised unless it is that refusal
             if str(exc) != 'invalid_params':
                 raise
-            if entry['operation'] == 'compression.count' and not self.owner_takes_compression_count():
+            if ((entry['operation'] == 'compression.count' and not self.owner_takes_compression_count())
+                    or (entry['operation'].startswith('compression.breaker.') and not self.owner_takes_compression_breaker())):
                 operation, payload = _SEQUENCE_PROBE
                 return self._send_probe(self._rewrite_pending(dict(entry, operation=operation, payload=payload, probe=True)))
             if (entry['operation'] != 'session.activity' or 'turn_started_at' not in entry['payload']
@@ -636,12 +643,13 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def _send_probe(self, entry):
         try:
-            return self._send_entry(entry)
+            self._send_entry(entry)
         except Exception as exc:  # health: allow BLE001 -- re-raised unless the count holds the sequence
             if str(exc) != 'admission_conflict':
                 raise
-            logger.info('worker.persist seq %s: the previous owner stored the compression count', entry['sequence'])
-            return {'value': None}
+            logger.info('worker.persist seq %s: the previous owner stored the compression receipt', entry['sequence'])
+        # The tail role consumes a sequence. It cannot stand in for a breaker verdict.
+        return {'value': None}
 
     def _send_entry(self, entry):
         """``worker.persist`` for one journal entry, resent while the owner stays silent.
@@ -748,6 +756,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
             self.compaction_prompt, self.turn_clock = _advertises_compaction_prompt(adopted), _advertises_turn_clock(adopted)
             self.compression_count = _advertises_compression_count(adopted)
+            self.compression_breaker = _advertises_compression_breaker(adopted)
             self.failure = None
             self._failure_retryable = False
 

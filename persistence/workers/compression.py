@@ -1,4 +1,4 @@
-"""The worker's compression state: the ``compression.*`` lock, cooldown, counter, watermark, reopen and boundary operations of the worker receipt stream.
+"""The worker receipt stream's compression state operations.
 
 A managed worker drives its compressor's durable state through the owner (``agent/compaction/turn/runtime_bridge.py``); each verb is one operation of the receipt transaction documented in :mod:`persistence.workers.executions`. Each writes the state the owner's own verbs read: the compression lock and turn lease of :class:`persistence.authority.coordination.CoordinationRepository`, the cooldown and counters on the session row, the transcript's active rows. Values are kept as sent (epoch-second floats), so the digest matches the producer's. Payload checks refuse with ``invalid_params`` after the receipt fences and the replay.
 """
@@ -6,16 +6,73 @@ A managed worker drives its compressor's durable state through the owner (``agen
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from math import isfinite
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ..conversation.messages import ConversationPeer
+from ..core.errors import AuthorityRefusal
 from ..core.fences import AuthorityEpoch, ExecutionGeneration
 from ..core.identity import SessionId
 
 if TYPE_CHECKING:
     from .executions import WorkerExecutionId, WorkerTurnLease
 
-__all__ = ["WorkerCompressionRepository", "WorkerCooldown", "WorkerCooldownSnapshot"]
+__all__ = ["BREAKER_METHODS", "WorkerCompressionRepository", "WorkerCooldown", "WorkerCooldownSnapshot", "validate_breaker_payload"]
+
+
+BREAKER_METHODS = {
+    "compression.breaker.get": "get_compression_breaker_state",
+    "compression.breaker.set": "set_compression_breaker_state",
+    "compression.breaker.claim": "claim_compression_recovery_probe",
+    "compression.breaker.validate": "validate_compression_recovery_probe",
+    "compression.breaker.release": "release_compression_recovery_probe",
+}
+
+
+def _finite_number(value: Any) -> bool:
+    try:
+        return type(value) in (int, float) and isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _counter(value: Any) -> bool:
+    return type(value) is int and 0 <= value < 1 << 63
+
+
+def _token(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= 1024
+
+
+_PROBE_FIELDS = {"now": _finite_number, "probe_token": _token}
+_BREAKER_PAYLOAD_FIELDS = {
+    "compression.breaker.get": ({}, {}),
+    "compression.breaker.set": ({
+        "ineffective_count": _counter,
+        "fallback_streak": lambda value: value is None or _counter(value),
+        "expected_probe_token": lambda value: value is None or _token(value),
+    }, {"recovery_at": _finite_number}),
+    "compression.breaker.claim": ({"now": _finite_number, "recovery_seconds": _finite_number},
+                                  {"bypass_deadline": lambda value: type(value) is bool,
+                                   "preview": lambda value: type(value) is bool}),
+    "compression.breaker.validate": (_PROBE_FIELDS, {}),
+    "compression.breaker.release": (_PROBE_FIELDS, {}),
+}
+
+
+def validate_breaker_payload(operation: str, payload: Any) -> None:
+    """Check the closed wire payload before passing it unchanged to the lineage repository."""
+    required, optional = _BREAKER_PAYLOAD_FIELDS[operation]
+    if not isinstance(payload, dict) or required.keys() - payload.keys():
+        raise AuthorityRefusal("invalid_params")
+    checks = required | optional
+    if any(key not in checks or not checks[key](value) for key, value in payload.items()):
+        raise AuthorityRefusal("invalid_params")
+    if operation == "compression.breaker.claim" and not isfinite(float(payload["now"]) + max(1.0, float(payload["recovery_seconds"]))):
+        raise AuthorityRefusal("invalid_params")
+    if operation == "compression.breaker.set" and payload["expected_probe_token"] is None:
+        if payload["ineffective_count"] != 0 or payload["fallback_streak"] not in (None, 0) or payload.get("recovery_at", 0.0) != 0.0:
+            raise AuthorityRefusal("invalid_params")
 
 
 @dataclass(frozen=True, slots=True)

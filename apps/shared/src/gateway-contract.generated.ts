@@ -5857,7 +5857,7 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
-/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``; ``compression_count`` means it takes the ``compression.count`` receipt. An owner predating any of them omits it. */
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``; ``compression_count`` means it takes the ``compression.count`` receipt. ``compression_breaker`` enables atomic breaker receipts and probe carry on rotation. An owner predating any of them omits it. */
 export interface WorkerAdoption {
   execution_id: string
   session_id: string
@@ -5871,6 +5871,7 @@ export interface WorkerAdoption {
   compaction_prompt?: boolean
   turn_clock?: boolean
   compression_count?: boolean
+  compression_breaker?: boolean
   [key: string]: unknown
 }
 export interface WorkerPersistParams {

@@ -9,7 +9,7 @@ import pytest
 
 import hermes_state
 from agent.context_engine import ContextEngine
-from agent.compaction.conversation_compression import _adopt_live_compression_child
+from agent.compaction.conversation_compression import _adopt_live_compression_child, recover_rotated_compression_session
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -241,8 +241,44 @@ def test_compression_adoption_hands_a_plugin_engine_the_same_session_db(monkeypa
         assert _adopt_live_compression_child(agent, store, "s1", store)
         [(child, kwargs)] = engine.started[-1:]
         assert child == "s1-child"
+        assert kwargs["boundary_reason"] == "compression"
+        assert kwargs["old_session_id"] == "s1"
         assert kwargs["session_db"] is session_db
         assert kwargs["persistence"] is store
         assert kwargs["session_db"].get_session("s1-child")["parent_session_id"] == "s1"
+    finally:
+        agent.close()
+
+
+def test_compression_adoption_restores_the_live_childs_breaker(store):
+    lineage = store.lineage
+    lineage.set_compression_breaker_state("s1", ineffective_count=2, fallback_streak=0, recovery_at=100.0)
+    parent_probe = lineage.claim_compression_recovery_probe("s1", now=100.0, recovery_seconds=60.0)
+    assert parent_probe["claimed"]
+    agent = _agent(store, "s1")
+    try:
+        child = "s1-child"
+        store.sessions.end("s1", "compression")
+        seed_session(store, child, "cli", parent_session_id="s1")
+        seed_messages(store, child, {"role": "user", "content": "compacted tail"})
+        assert lineage.copy_compression_breaker_state("s1", child)
+        lineage.set_compression_ineffective_count(child, 4)
+        lineage.set_compression_fallback_streak(child, 3)
+        replacement = lineage.claim_compression_recovery_probe(child, now=160.0, recovery_seconds=60.0)
+        assert replacement["claimed"] and replacement["probe_token"] != parent_probe["probe_token"]
+
+        recovered = recover_rotated_compression_session(agent)
+
+        assert recovered and recovered[-1]["content"] == "compacted tail"
+        assert agent.session_id == child
+        assert lineage.get_compression_breaker_state(child) == {
+            "ineffective_count": 4, "fallback_streak": 3,
+            "recovery_at": 0.0, "probe_until": 220.0, "probe_token": replacement["probe_token"],
+        }
+        compressor = agent.context_compressor
+        assert compressor._ineffective_compression_count == 4
+        assert compressor._fallback_compression_streak == 3
+        assert compressor._anti_thrash_probe_token == replacement["probe_token"]
+        assert not compressor._owns_anti_thrash_probe
     finally:
         agent.close()

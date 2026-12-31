@@ -12,7 +12,7 @@ from persistence.conversation.messages import ConversationPeer, CooldownSnapshot
 from persistence.core.errors import CooldownRestoreRefused
 from persistence.core.fences import AuthorityEpoch, ExecutionGeneration
 from persistence.core.identity import SessionId
-from persistence.workers.compression import WorkerCooldown, WorkerCooldownSnapshot
+from persistence.workers.compression import BREAKER_METHODS, WorkerCooldown, WorkerCooldownSnapshot, validate_breaker_payload
 from persistence.workers.executions import WorkerExecutionId, WorkerTurnLease
 
 from ..authority.coordination import _claim_lease_row, _holder_process_is_dead, conversation_key
@@ -113,6 +113,17 @@ def _counter(column: str) -> Handler:
         step.sessions[step.session_id][column] = value
         step.wrote = True
         return {"value": None}
+    return handle
+
+
+def _breaker(operation: str) -> Handler:
+    def handle(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
+        validate_breaker_payload(operation, payload)
+        method = getattr(step.store.lineage, BREAKER_METHODS[operation])
+        value = method(SessionId(step.session_id), **payload)
+        if operation in ("compression.breaker.set", "compression.breaker.release") and value:
+            step.wrote = True
+        return {"value": value}
     return handle
 
 

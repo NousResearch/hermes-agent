@@ -7,14 +7,15 @@ import threading
 import pytest
 
 from agent.compaction.context_compressor import ContextCompressor
-from agent.compaction.conversation_compression import _persist_compression_count
+from agent.compaction.conversation_compression import _persist_compression_count, _refresh_persisted_compression_guards
+from agent.compaction.turn.admission import EngineAdmission
 from agent.managed_worker_detach.channel import DetachedRPC
 from agent.runtime_session_child import ChildSessionStore
 from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError, WorkerRPCRefused
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.workers import _compression
 from persistence_assembly import open_persistence, profile_scope
-from tests.fixtures.storage_seed import seed_session
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 TIMED, UNTIMED = ("session.activity", True), ("session.activity", False)
 FINISH = ("execution.finish", False)
@@ -82,7 +83,8 @@ def worker(tmp_path, monkeypatch):
     scope = dict(epoch=db.runtime.begin_epoch(instance_id="first"), execution_id="worker", session_id="s", generation=0)
     db.worker_executions.register(**scope, kind="compute", adoption_secret="private")
     owner = Owner(db, monkeypatch)
-    store = RuntimeSessionStore(owner, scope, tmp_path / "outbox", {"turn_clock": True, "compression_count": True})
+    adopted = {"turn_clock": True, "compression_count": True, "compression_breaker": True}
+    store = RuntimeSessionStore(owner, scope, tmp_path / "outbox", adopted)
     yield db, owner, store
     store._outbox_owner.close()
     db.close()
@@ -296,6 +298,7 @@ def test_a_child_store_follows_its_parents_capability(worker, tmp_path, advertis
         assert not child.owner_takes_compression_count()  # unparented: never adopts, so it has seen nothing
         child.parent = parent
         assert child.owner_takes_compression_count() is advertised
+        assert child.owner_takes_compression_breaker() is advertised
         owner.sent.clear()
         if advertised:
             child.set_compression_count("c", 2)
@@ -307,3 +310,77 @@ def test_a_child_store_follows_its_parents_capability(worker, tmp_path, advertis
         assert child.finish() == {"status": "terminal"}
     finally:
         child._outbox_owner.close()
+
+
+def test_managed_breaker_claim_and_verdict_are_fenced_receipts(worker):
+    db, owner, store = worker
+    compressor = _compressor(store)
+    owner.sent.clear()
+    compressor._record_ineffective_compression_verdict(2)
+    assert owner.sent == [("compression.breaker.set", False)]
+    assert EngineAdmission(compressor, 100_000, overflow=False)() == (False, "ineffective")
+    armed = db.lineage.get_compression_breaker_state("s")
+    assert armed["recovery_at"] > 0 and not armed["probe_token"]
+    assert EngineAdmission(compressor, 100_000, overflow=True)() == (True, None)
+    assert db.lineage.get_compression_breaker_state("s") == armed
+    assert compressor.should_compress(100_000, ignore_cooldown=True)
+    state = db.lineage.get_compression_breaker_state("s")
+    assert state["probe_token"] and state["ineffective_count"] == 2
+    sibling = _compressor(store)
+    assert not sibling.should_compress(100_000, ignore_cooldown=True)
+    assert compressor.release_anti_thrash_recovery_probe(probe_token=state["probe_token"])
+    assert sibling.should_compress(100_000, ignore_cooldown=True)
+    replacement = db.lineage.get_compression_breaker_state("s")
+    assert replacement["probe_token"] and replacement["probe_token"] != state["probe_token"]
+    assert not compressor.should_compress(100_000, ignore_cooldown=True)
+
+    owner.sent.clear()
+    sibling._record_ineffective_compression_verdict(2)
+    assert owner.sent == [("compression.breaker.set", False)]
+    settled = db.lineage.get_compression_breaker_state("s")
+    assert settled["ineffective_count"] == 2 and settled["recovery_at"] > 0
+    assert not settled["probe_token"] and not settled["probe_until"]
+
+
+def test_worker_rotation_carries_the_owned_probe(worker):
+    db, _, store = worker
+    compressor = _compressor(store)
+    compressor._record_ineffective_compression_verdict(2)
+    assert compressor.should_compress(100_000, ignore_cooldown=True)
+    parent = db.lineage.get_compression_breaker_state("s")
+    assert parent["probe_token"]
+    assert store.try_acquire_compression_lock("s", "holder")
+    store.publish_compression_child(parent_session_id="s", child_session_id="child", source="cli",
+        messages=[{"role": "assistant", "content": "summary"}], compression_lock_holder="holder")
+    assert db.lineage.get_compression_breaker_state("child") == parent
+    compressor.on_session_start("child", boundary_reason="compression", old_session_id="s", session_db=store)
+    assert compressor.should_compress(100_000)
+    compressor._record_ineffective_compression_verdict(0)
+    assert not db.lineage.get_compression_breaker_state("child")["probe_token"]
+
+
+@pytest.mark.parametrize("lost", ["request", "reply"])
+def test_older_owner_never_splits_an_interrupted_breaker_write(worker, monkeypatch, lost):
+    db, owner, store = worker
+    seed_messages(db, "s", {"role": "user", "content": "hello"})
+    owner.lose = lost
+    with pytest.raises(TimeoutError):
+        store.set_compression_breaker_state("s", ineffective_count=2, recovery_at=1200.0,
+                                            fallback_streak=None, expected_probe_token="")
+    store.adopt({"owner_epoch": _older_owner(db, owner, store.scope)})
+    monkeypatch.delitem(_compression.WORKER_COMPRESSION_HANDLERS, "compression.breaker.set")
+    assert store.retry_pending() == [{"value": None}]  # a tail role cannot authorize a breaker operation
+    state = db.lineage.get_compression_breaker_state("s")
+    assert (state["ineffective_count"], state["recovery_at"]) == ((2, 1200.0) if lost == "reply" else (0, 0.0))
+    owner.sent.clear()
+    compressor = _compressor(store)
+    assert compressor._ineffective_compression_count == state["ineffective_count"]
+    compressor._record_ineffective_compression_verdict(1)
+    compressor.on_session_start("s", boundary_reason="compression", old_session_id="s", session_db=store)
+    assert compressor._ineffective_compression_count == 1
+    compressor._record_ineffective_compression_verdict(2)
+    _refresh_persisted_compression_guards(compressor)
+    assert not compressor.should_compress(100_000, ignore_cooldown=True)
+    assert not any(op.startswith("compression.breaker.") or op in ("compression.ineffective", "compression.recovery")
+                   for op, _ in owner.sent)
+    assert store.finish() == {"status": "terminal"}

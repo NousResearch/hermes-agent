@@ -44,12 +44,12 @@ BlockKind = Literal["transient", "fatal"]
 
 # Block reasons published by ``agent.compaction.guard.block_reason`` and the compressor's
 # ``_compression_block_reason``; the prefixed ones carry ``:<seconds>``.
-_TRANSIENT_PREFIXES = ("cooldown", "structural_backoff")
+_TRANSIENT_PREFIXES = ("cooldown", "structural_backoff", "recovery_probe")
 _TRANSIENT_REASONS = frozenset({"rapid_refill", "unread_rows"})
 # Elective-only latches: the guard admits a provider-proven overflow past them (reported as ``skip_cooldown``).
 _ELECTIVE_ONLY_PREFIXES = ("cooldown", "rapid_refill")
 # Latches that lapse on their own clock; any other transient block may be re-armed every turn.
-_SELF_CLEARING_PREFIXES = ("cooldown", "structural_backoff", "rapid_refill")
+_SELF_CLEARING_PREFIXES = (*_TRANSIENT_PREFIXES, "rapid_refill")
 # Consecutive overflow turns a block that does not lapse on its own may defer before it counts.
 OVERFLOW_DEFERRAL_CAP = 2
 

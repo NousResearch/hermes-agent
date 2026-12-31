@@ -49,7 +49,7 @@ from agent.compaction.protocols import AttemptOwner, CooldownEngine, NoticeSink,
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.attempt import (
     DurableStateMixin, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_GENERATION,
-    _claim_compressor_attempt, _mark_compressor_working_attempt, _raise_if_stale_attempt,
+    _claim_compressor_attempt, _compressor_attempt_serial_lock, _mark_compressor_working_attempt, _raise_if_stale_attempt,
     _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner,
     _restore_compressor_attempt_state,
 )
@@ -342,15 +342,48 @@ def _refresh_persisted_compression_guards(compressor: Any, *, include_cooldown: 
             "get_active_compression_failure_cooldown",
             lambda: compressor.get_active_compression_failure_cooldown(refresh=True),
         ))
-    if isinstance(compressor, DurableStateMixin):
-        refreshes.append(("_load_fallback_compression_streak", compressor._load_fallback_compression_streak))
     if isinstance(compressor, ContextCompressor):
-        refreshes.append(("_load_ineffective_compression_count", compressor._load_ineffective_compression_count))
+        refreshes.append(("_load_breaker_state", compressor._load_breaker_state))
+    elif isinstance(compressor, DurableStateMixin):
+        refreshes.append(("_load_fallback_compression_streak", compressor._load_fallback_compression_streak))
     for method_name, refresh in refreshes:
         try:
             refresh()
         except Exception as exc:
             logger.debug("compression guard refresh failed (%s): %s", method_name, exc)
+
+
+def _register_probe_release(
+    fence: Optional[CompressionCommitFence], release: Callable[[], None] | None,
+) -> None:
+    # A fence loaded before a Hermes update has no probe hook.
+    register = getattr(type(fence), "register_cancelled_recovery_probe_release", None)
+    if release is not None and register is not None:
+        register(fence, release)
+
+
+def _capture_probe_release(builtin: Any, attempt: _Attempt) -> None:
+    if attempt.probe_token or builtin is None or not builtin._owns_anti_thrash_probe:
+        return
+    token = builtin._anti_thrash_probe_token
+    if not token or token == getattr(builtin, "_registered_recovery_probe_token", ""):
+        return
+    # Even on a shared compressor, this token belongs to the first attempt
+    # that admitted it. A lock sit-out must never release the holder's probe.
+    builtin._registered_recovery_probe_token = attempt.probe_token = token
+
+    def release() -> None:
+        with _compressor_attempt_serial_lock(builtin):
+            builtin.release_anti_thrash_recovery_probe(probe_token=token)
+
+    attempt.probe_release = release
+
+
+def _clear_probe_release(fence: Optional[CompressionCommitFence], release: Callable[[], None] | None) -> None:
+    if fence is not None and release is not None:
+        clear = getattr(type(fence), "clear_cancelled_recovery_probe_release", None)
+        if clear is not None:
+            clear(fence, release)
 
 
 def _existing_system_prompt(agent: Any, system_message: Optional[str]) -> str:
@@ -383,7 +416,9 @@ def compression_skipped_due_to_lock(agent: Any) -> bool:
     return _sig is True or isinstance(_sig, str)
 
 
-def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, include_cooldown: bool = True) -> Optional[str]:
+def _automatic_compression_gate_blocks(
+    agent: Any, bypass_cooldown: bool, *, include_cooldown: bool = True, probe_token: str = "",
+) -> Optional[str]:
     """Publish and return the block reason, if any. Bypassing cooldown never bypasses unread rows."""
     if vars(agent).get("_compaction_put_off") is True:
         agent._compression_blocked_transient = UNREAD_ROWS_BLOCK
@@ -392,6 +427,14 @@ def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, inc
     _refresh_persisted_compression_guards(compressor, include_cooldown=include_cooldown)
     if not isinstance(compressor, CooldownEngine):  # engines without the breaker are never blocked
         return None
+    if probe_token:
+        # The probe was already admitted. Recheck the latches without a gate
+        # that can claim another probe after the original one expires.
+        reason = (compressor._compression_block_reason(ignore_cooldown=bypass_cooldown)
+                  if _probe_is_current(compressor, probe_token) else "recovery_probe")
+        if reason:
+            _mark_compression_blocked_transient(agent, compressor, reason)
+        return reason
     blocked = compressor._automatic_compression_blocked
     ignore = bypass_cooldown and accepts_keyword_argument(blocked, "ignore_cooldown")
     if not (blocked(ignore_cooldown=True) if ignore else blocked()):
@@ -408,6 +451,37 @@ def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, inc
     reason = reason if isinstance(reason, str) and reason else "unknown"
     _mark_compression_blocked_transient(agent, compressor, reason)
     return reason
+
+
+def _check_gate_and_register_probe(
+    agent: Any, fence: Optional[CompressionCommitFence], attempt: _Attempt, *, force: bool,
+    bypass_cooldown: bool, under_lease: bool = False,
+) -> Optional[str]:
+    """Capture the admitted token before another local attempt can evaluate the gate."""
+    compressor = agent.context_compressor
+    builtin = _builtin_compressor(compressor)
+    with _compressor_attempt_serial_lock(builtin) if builtin is not None else contextlib.nullcontext():
+        already_captured = bool(attempt.probe_token)
+        # Turn admission may have claimed a probe before the worker entered.
+        _capture_probe_release(builtin, attempt)
+        if fence is not None and fence.is_cancelled:
+            return "commit_fence_cancelled"
+        reason = None if force else _automatic_compression_gate_blocks(
+            agent, bypass_cooldown, include_cooldown=not under_lease, probe_token=attempt.probe_token,
+        )
+        _capture_probe_release(builtin, attempt)
+        if (not force and under_lease and not reason and builtin is not None and builtin._owns_anti_thrash_probe
+                and builtin._anti_thrash_probe_token != attempt.probe_token):
+            reason = "recovery_probe"
+            _mark_compression_blocked_transient(agent, compressor, reason)
+    if not already_captured:
+        _register_probe_release(fence, attempt.probe_release)
+    return reason
+
+
+def _probe_is_current(compressor: Any, token: str) -> bool:
+    return (compressor is not None and compressor._owns_anti_thrash_probe
+            and compressor._anti_thrash_probe_token == token and compressor._validate_recovery_probe(time.time()))
 
 
 def compression_blocked_transiently(agent: Any) -> bool:
@@ -429,9 +503,8 @@ def compression_blocked_transiently(agent: Any) -> bool:
 
 def _mark_compression_blocked_transient(agent: Any, compressor: Any, reason: str) -> None:
     """Publish the transient-block signal when the active guard is transient.
-    ``reason`` comes from ``_compression_block_reason``: ``cooldown:*`` and ``structural_backoff:*`` are
-    transient; ``ineffective`` stays unmarked."""
-    if reason.startswith("cooldown") or reason.startswith("structural_backoff"):
+    A busy probe, cooldown or structural backoff lapses on its own."""
+    if reason.startswith(("cooldown", "structural_backoff", "recovery_probe")):
         logger.info(
             "Skipping automatic compression re-entry: transient guard "
             "active (%s, session=%s, last failure: %s) — will retry after "
@@ -1081,7 +1154,7 @@ def _finish_compaction_boundary(
 
 def _candidate_rejected(
     agent: Any, compressed: Any, messages: list, messages_before_compression: list, *,
-    attempt: _Attempt,
+    attempt: _Attempt, commit_fence: Optional[CompressionCommitFence],
 ) -> bool:
     """Reject an unusable compression candidate before any session mutation.
     Order matters: compressor-reported abort, no progress, empty transcript, superseded attempt. Each branch surfaces
@@ -1150,6 +1223,13 @@ def _candidate_rejected(
             agent.session_id or "none",
         )
         agent._last_compaction_in_place = False
+        _emit_aborted_attempt_telemetry(agent, attempt.started_at, "attempt_superseded", attempt.seed)
+        return True
+    # A cancelled fence owns its rollback and stall backoff at begin_commit.
+    if commit_fence is not None and commit_fence.is_cancelled:
+        return False
+    if attempt.probe_superseded(builtin):
+        _mark_compression_blocked_transient(agent, agent.context_compressor, "recovery_probe")
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "attempt_superseded", attempt.seed)
         return True
     return False
@@ -1413,9 +1493,30 @@ class _Attempt:
     # This attempt's id, start session and trigger. Its emits pass it explicitly: the agent's copy is replaced
     # when a stall fallback begins while this attempt is still unwinding.
     seed: dict[str, Any]
+    probe_token: str = ""
+    probe_release: Callable[[], None] | None = None
     durable_cooldown_authoritative: Optional[bool] = None
     durable_cooldown_state: Optional[dict[str, Any]] = None
     selected_in_place: bool = False  # this attempt's selected candidate is the engine's own in-place list
+
+    def probe_superseded(self, compressor: Any) -> bool:
+        """A slow provider call can outlive a probe, even without a newer local attempt."""
+        if not self.probe_token:
+            return False
+        if compressor is None:
+            return True
+        with _compressor_attempt_serial_lock(compressor):
+            if _probe_is_current(compressor, self.probe_token):
+                return False
+        # Undo uncommitted summary bookkeeping. The replacement owns the
+        # breaker and cooldown now, so never replay those from our snapshot.
+        guards = {"_ineffective_compression_count", "_anti_thrash_recovery_deadline", "_fallback_compression_streak",
+                  *_COMPRESSOR_COOLDOWN_STATE_FIELDS}
+        _restore_compressor_attempt_state(
+            compressor, {key: value for key, value in self.snapshot.items() if key not in guards},
+            attempt_generation=self.generation,
+        )
+        return True
 
     def restore_compressor(self, compressor: Any) -> None:
         """Roll the compressor back to this attempt's snapshot (durable cooldown included)."""
@@ -1524,6 +1625,36 @@ def _forget_reads_if_adopted(agent: Any, task_id: Any, held: list, adopted: list
     return adopted
 
 
+def _emit_gate_skip(agent: Any, attempt: _Attempt, approx_tokens: Optional[int], reason: str) -> None:
+    if reason == "commit_fence_cancelled":
+        _emit_aborted_attempt_telemetry(agent, attempt.started_at, reason, attempt.seed)
+    else:
+        _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, reason)
+
+
+def _summary_admitted_under_lease(
+    agent: Any, *, attempt: _Attempt, commit_fence: Optional[CompressionCommitFence],
+    approx_tokens: Optional[int], force: bool, bypass_cooldown: bool,
+) -> bool:
+    """Recheck durable guards and capture the cooldown state required for rollback."""
+    attempt.durable_cooldown_authoritative, attempt.durable_cooldown_state = (
+        _capture_authoritative_cooldown_under_lease(agent.context_compressor, attempt.snapshot)
+    )
+    if attempt.durable_cooldown_authoritative is False:
+        # A manual attempt could clear an unknown newer row before cancellation restores it.
+        _emit_bypassed_attempt_telemetry(
+            agent, attempt.started_at, commit_status="aborted", failure_class="cooldown_state_unreadable",
+            approx_tokens=approx_tokens, attempt_seed=attempt.seed,
+        )
+        return False
+    reason = _check_gate_and_register_probe(
+        agent, commit_fence, attempt, force=force, bypass_cooldown=bypass_cooldown, under_lease=True,
+    )
+    if reason:
+        _emit_gate_skip(agent, attempt, approx_tokens, reason)
+    return reason is None
+
+
 def compress_context(
     agent: Any, messages: list, system_message: str, *, approx_tokens: Optional[int] = None,
     task_id: str = "default", focus_topic: Optional[str] = None, force: bool = False,
@@ -1584,230 +1715,221 @@ def compress_context(
             task_id=task_id, force=force,
         )
 
-    # All automatic entrypoints honor compressor cooldown/breaker state; hygiene's
-    # fresh AIAgent loads the persisted streak via bind_session_state() first.
-    if not force and (block_reason := _automatic_compression_gate_blocks(agent, bypass_cooldown)):
-        _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, block_reason)
-        return messages, _existing_system_prompt(agent, system_message)
-
-    _pre_msg_count = len(messages)
-    # Announce BEFORE the lazy feasibility probe: its live catalog / provider lookups are
-    # network-bound (connect timeouts stack up through proxies), and until this status lands
-    # the Desktop working row is a bare spinner with no "Summarizing thread" label (#111294).
-    lifecycle = _announce_compression_start(
-        agent, message_count=_pre_msg_count, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force,
-        deferred=defer_context_engine_notification,
-    )
-    # After the announce: an expired token's refresh is a blocking network call. Before the probe and summary call.
-    _refresh_main_credential(agent)
-    # Lazy feasibility probe (~400ms cold) on first attempt, not __init__; it sets
-    # _compression_warning so status replay still surfaces the warning. Marked checked
-    # only after the probe completes (transient failures are swallowed inside). A hard
-    # rejection propagates; retire the announced phase first so the client is not left compacting.
+    keep_probe = False
     try:
-        lazy_compression_feasibility_check(agent)
-    except Exception:
-        lifecycle.complete(force_terminal=True)
-        raise
-    lease, _abort_prompt = _acquire_compression_lease(
-        agent, commit_fence=commit_fence, lifecycle=lifecycle, system_message=system_message,
-        approx_tokens=approx_tokens, attempt=attempt,
-    )
-    if lease is None:
-        return messages, _abort_prompt if _abort_prompt is not None else system_message
-    _rows_known = _cover_unseen_rows(agent, lease, messages)
-    lease.attest_in_place_fenced()
-
-    # Publish the holder-qualified release hook before a timeout can win the
-    # fence. If no durable lock was acquired there is no hook to publish.
-    lease.finish_lock_setup()
-    try:
-        current = snapshot_is_current is None or snapshot_is_current()
-    except BaseException:
-        lease.release()
-        raise
-    # A parent an older worker already closed by compression is never compacted: adopt its live continuation.
-    _adopted = current and _adopt_if_parent_rotated(
-        agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
-    if _adopted:
-        _forget_reads_if_adopted(agent, task_id, messages, _adopted[0])
-        return _adopted
-    # A contender queued behind a committed compaction holds pre-commit history (#134239).
-    if not (current and _rows_known) or held_history_predates_commit(
-            lease.sid, messages, verbatim_tail, persistence=lease.store):
-        _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
-        adopted = _forget_reads_if_adopted(agent, task_id, messages, release_to_committed_history(agent, lease, messages))
-        return adopted, _existing_system_prompt(agent, system_message)
-
-    # Snapshot durable cooldown only once we own the lease. Runs for force=True
-    # too but skips the automatic breaker gate: manual compression retries now.
-    attempt.durable_cooldown_authoritative, attempt.durable_cooldown_state = (
-        _capture_authoritative_cooldown_under_lease(agent.context_compressor, attempt.snapshot)
-    )
-    if attempt.durable_cooldown_authoritative is False:
-        # Durable cooldown read failed under a built-in compressor: force=True could
-        # clear an unknown newer row before cancellation could restore it. Abort.
-        lease.release()
-        _emit_bypassed_attempt_telemetry(
-            agent, attempt.started_at, commit_status="aborted", failure_class="cooldown_state_unreadable",
-            approx_tokens=approx_tokens, attempt_seed=attempt.seed,
+        block_reason = _check_gate_and_register_probe(
+            agent, commit_fence, attempt, force=force, bypass_cooldown=bypass_cooldown,
         )
-        return messages, _existing_system_prompt(agent, system_message)
-
-    # Another path may have compacted this session in place since construction;
-    # re-read breaker state under the lock, not the bind_session_state() snapshot.
-    block_reason = None if force else _automatic_compression_gate_blocks(agent, bypass_cooldown, include_cooldown=False)
-    if block_reason:
-        lease.release()
-        _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, block_reason)
-        return messages, _existing_system_prompt(agent, system_message)
-
-    # Stop and timeout must cancel the commit fence and free the pool slot even if the provider
-    # stream outlives this call (#23975). Use the explicit event, not racy message fields.
-    _hard_cancel = _hard_cancel_event(agent)
-    # Every exit but the commit's leaves the chat as it was.
-    agent._last_compression_outcome = CompressionOutcome("unchanged")
-    phase = _run_summary_phase(
-        agent, messages, lease=lease, checkpoint_required=checkpoint_required,
-        approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,
-        commit_fence=commit_fence, hard_cancel_event=_hard_cancel, system_message=system_message, attempt=attempt,
-        lifecycle=lifecycle, fresh_summary=bool(verbatim_tail),  # ``here N`` picked its boundary: write its summary, splice no prepared one
-    )
-    if phase.abort_prompt is not None:
-        return phase.messages, phase.abort_prompt
-    messages, compressed = phase.messages, phase.compressed
-    messages_before_compression = phase.messages_before_compression
-    approx_tokens, _pre_msg_count = phase.approx_tokens, phase.pre_msg_count
-    effect_messages_before = _snapshot_compression_effect_input(messages_before_compression, verbatim_tail)
-    _commit_fence_entered = False
-    try:
-        # Capture the verdict before boundary callbacks reset compressor fields on rebind.
-        _builtin = _builtin_compressor(agent.context_compressor)
-        _compression_made_progress, _compression_used_fallback, _compression_feasibility_skip = (
-            (bool(_builtin._last_compression_made_progress), bool(_builtin._last_summary_fallback_used),
-             bool(_builtin._last_feasibility_skip)) if _builtin is not None else (False, False, False)
-        )
-        if _candidate_rejected(
-            agent, compressed, messages, messages_before_compression, attempt=attempt,
-        ):
-            # Engines may mutate their input in place; a refused candidate must not leak that mutation.
-            _restore_messages_snapshot(messages, messages_before_compression)
+        if block_reason:
+            _emit_gate_skip(agent, attempt, approx_tokens, block_reason)
             return messages, _existing_system_prompt(agent, system_message)
-        if commit_fence is not None:
-            _commit_fence_entered = commit_fence.begin_commit(_hard_cancel)
-            if not _commit_fence_entered:
-                attempt.restore_compressor(agent.context_compressor)
-                _restore_messages_snapshot(messages, messages_before_compression)
-                logger.info(
-                    "Compression commit cancelled before session mutation (session=%s).", agent.session_id or "none"
-                )
-                agent._last_compaction_in_place = False
-                _stall_backoff = _record_stall_interrupted_backoff(
-                    agent, commit_fence=commit_fence, started_at=attempt.started_at, messages=messages,
-                    approx_tokens=approx_tokens,
-                )
-                _existing_sp = _existing_system_prompt(agent, system_message)
-                _emit_aborted_attempt_telemetry(
-                    agent, attempt.started_at,
-                    STALL_INTERRUPTED_FAILURE_CLASS if _stall_backoff else "commit_fence_cancelled", attempt.seed,
-                )
-                return messages, _existing_sp
-        committed_outcome = CompressionOutcome.committed(agent.context_compressor)
-        _warn_summary_or_aux_fallback(agent)
-        # A just-delivered reply the engine folded away must stay live or the
-        # next render drops it from the surface (#118900). It runs FIRST: the
-        # todo fold rewrites the trailing user row, and both later passes place themselves around the tail, so the
-        # reply has to be back in its chronological slot before they look.
-        # `/compress here N` hands only the HEAD in as `messages` and carries the kept tail
-        # separately: the head's last assistant is an OLD reply the user explicitly asked to
-        # fold, not the just-delivered one (which lives in the verbatim tail), so the guard
-        # must not undo the compression it was asked for.
-        # The re-anchor sizes the candidate for its shrink check, so an unmeasurable row is refused here exactly as
-        # the anti-growth guard below would refuse it.
+        _pre_msg_count = len(messages)
+        # Announce BEFORE the lazy feasibility probe: its live catalog / provider lookups are
+        # network-bound (connect timeouts stack up through proxies), and until this status lands
+        # the Desktop working row is a bare spinner with no "Summarizing thread" label (#111294).
+        lifecycle = _announce_compression_start(
+            agent, message_count=_pre_msg_count, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force,
+            deferred=defer_context_engine_notification,
+        )
+        # After the announce: an expired token's refresh is a blocking network call. Before the probe and summary call.
+        _refresh_main_credential(agent)
+        # Lazy feasibility probe (~400ms cold) on first attempt, not __init__; it sets
+        # _compression_warning so status replay still surfaces the warning. Marked checked
+        # only after the probe completes (transient failures are swallowed inside). A hard
+        # rejection propagates; retire the announced phase first so the client is not left compacting.
         try:
-            reinserted_reply = None if verbatim_tail else _ensure_compressed_keeps_last_assistant_reply(
-                messages, compressed, session_id=agent.session_id, agent=agent, system_message=system_message,
-            )
-        except Exception as e:
-            logger.warning("Compression candidate not measurable (session=%s)", agent.session_id or "none", exc_info=True)
-            _refuse_unmeasurable_candidate(agent, e, attempt=attempt)
-            _restore_messages_snapshot(messages, messages_before_compression)
-            return messages, _existing_system_prompt(agent, system_message)
-        if reinserted_reply is not None:
-            logger.info(
-                "Compression: engine folded away the just-delivered assistant reply; reinserted it into the "
-                "active set (session=%s).", agent.session_id or "none",
-            )
-        _fold_todo_snapshot(agent, compressed)
-        _ensure_compressed_has_user_turn(messages, compressed)
-        # Admit BEFORE the rebuild: it reloads memory, tools and plugin sections, and a refusal persists none
-        # of it, so the running prompt would change once and then revert when the session is reopened.
-        compressed, tail_tagged_ids = _salvage_or_refuse_grown_transcript(
-            agent, messages, compressed, messages_before_compression, attempt=attempt)
-        if compressed is None:
-            _restore_messages_snapshot(messages, messages_before_compression)
-            return messages, _existing_system_prompt(agent, system_message)
-        request_state = RequestState(agent)
-        new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message, request_state.tool_refresh)
-        drop_superseded_notes(agent, compressed)
-        commit = _commit_compaction(
-            agent, messages, compressed, lease=lease, new_system_prompt=new_system_prompt,
-            tail_tagged_ids=tail_tagged_ids, messages_before_compression=messages_before_compression, made_progress=_compression_made_progress,
-            attempt=attempt, verbatim_tail=verbatim_tail,
-            # The reinserted copy keeps the original's _row_id/timestamp (production flush stamps
-            # both); carry exactly that one row so the commit rewinds the durable original instead
-            # of archiving it compacted=1 next to a fresh twin (display would show it twice). The
-            # todo fold / user-anchor rows above keep their own class and are not carried.
-            carried_messages=reinserted_reply,
+            lazy_compression_feasibility_check(agent)
+        except Exception:
+            lifecycle.complete(force_terminal=True)
+            raise
+        lease, _abort_prompt = _acquire_compression_lease(
+            agent, commit_fence=commit_fence, lifecycle=lifecycle, system_message=system_message,
+            approx_tokens=approx_tokens, attempt=attempt,
         )
-        new_system_prompt = request_state.settle(commit.rolled_back, new_system_prompt, system_message)
-        compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
-        split_status = commit.split_status
-        _compressed_est = _finish_compaction_boundary(
-            agent, compressed, new_system_prompt=new_system_prompt, compacted_in_place=commit.compacted_in_place,
-            session_commit_succeeded=commit.session_commit_succeeded,
-            defer_context_engine_notification=defer_context_engine_notification,
-            compression_made_progress=commit.made_progress, compression_used_fallback=_compression_used_fallback,
-            compression_feasibility_skip=_compression_feasibility_skip,
-        )
-        logger.info(
-            "context compression done: session=%s messages=%d->%d rough_tokens=~%s awaiting_real_usage=true",
-            agent.session_id or "none", _pre_msg_count, len(compressed), f"{_compressed_est:,}",
-        )
-        lifecycle.commit_status = (
-            "committed" if split_status in {"not_applicable", "in_place_committed"} else "aborted"
-        )
-        # A rewrite that survived a later bookkeeping failure is still what the model sees: count it as saved.
-        rewritten = commit.compacted_in_place or compressed is not messages
-        lifecycle.history_kept = bool(rewritten or lifecycle.commit_status == "committed")
-        agent._last_compression_outcome = (
-            committed_outcome if lifecycle.history_kept else CompressionOutcome("commit_failed"))
-        if lifecycle.history_kept:
-            from agent.compaction.turn.preflight_flow import note_overflow_progress
+        if lease is None:
+            return messages, _abort_prompt if _abort_prompt is not None else system_message
+        _rows_known = _cover_unseen_rows(agent, lease, messages)
+        lease.attest_in_place_fenced()
 
-            note_overflow_progress(agent)  # every committed compaction, whichever path asked for it
-            # Every signed block the kept rows carry was bound to the prefix this compaction replaced;
-            # `/compress here N` keeps its verbatim tail outside `compressed` until the caller rejoins it.
-            retire_thinking_at_compaction(agent, [*compressed, *(verbatim_tail or ())])
-            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
-            with contextlib.suppress(Exception):
-                from tools.vision_tools_history_budget import forget_compacted_attachments
-                forget_compacted_attachments(compressed)
-            _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
-            refresh_if_seeded(agent)
-        _emit_compression_attempt_telemetry(
-            agent, started_at=attempt.started_at, commit_status=lifecycle.commit_status, split_status=split_status,
-            failure_class=("session_split_failed" if split_status in {"failed_not_indexed", "aborted"} else None),
-            commit_started_at=commit.commit_started_at, attempt_seed=attempt.seed, history_rewritten=rewritten,
-        )
-        return compressed, new_system_prompt
-    finally:
-        # Release the lock after boundary bookkeeping so a waking contender sees the committed history.
+        # Publish the holder-qualified release hook before a timeout can win the
+        # fence. If no durable lock was acquired there is no hook to publish.
+        lease.finish_lock_setup()
         try:
+            current = snapshot_is_current is None or snapshot_is_current()
+        except BaseException:
             lease.release()
+            raise
+        # A parent an older worker already closed by compression is never compacted: adopt its live continuation.
+        _adopted = current and _adopt_if_parent_rotated(
+            agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
+        if _adopted:
+            _forget_reads_if_adopted(agent, task_id, messages, _adopted[0])
+            return _adopted
+        # A contender queued behind a committed compaction holds pre-commit history (#134239).
+        if not (current and _rows_known) or held_history_predates_commit(
+                lease.sid, messages, verbatim_tail, persistence=lease.store):
+            _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
+            adopted = _forget_reads_if_adopted(agent, task_id, messages, release_to_committed_history(agent, lease, messages))
+            return adopted, _existing_system_prompt(agent, system_message)
+
+        if not _summary_admitted_under_lease(
+            agent, attempt=attempt, commit_fence=commit_fence, approx_tokens=approx_tokens,
+            force=force, bypass_cooldown=bypass_cooldown,
+        ):
+            lease.release()
+            return messages, _existing_system_prompt(agent, system_message)
+
+        # Stop and timeout must cancel the commit fence and free the pool slot even if the provider
+        # stream outlives this call (#23975). Use the explicit event, not racy message fields.
+        _hard_cancel = _hard_cancel_event(agent)
+        # Every exit but the commit's leaves the chat as it was.
+        agent._last_compression_outcome = CompressionOutcome("unchanged")
+        phase = _run_summary_phase(
+            agent, messages, lease=lease, checkpoint_required=checkpoint_required,
+            approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,
+            commit_fence=commit_fence, hard_cancel_event=_hard_cancel, system_message=system_message, attempt=attempt,
+            lifecycle=lifecycle, fresh_summary=bool(verbatim_tail),  # ``here N`` picked its boundary: write its summary, splice no prepared one
+        )
+        if phase.abort_prompt is not None:
+            return phase.messages, phase.abort_prompt
+        messages, compressed = phase.messages, phase.compressed
+        messages_before_compression = phase.messages_before_compression
+        approx_tokens, _pre_msg_count = phase.approx_tokens, phase.pre_msg_count
+        effect_messages_before = _snapshot_compression_effect_input(messages_before_compression, verbatim_tail)
+        _commit_fence_entered = False
+        try:
+            # Capture the verdict before boundary callbacks reset compressor fields on rebind.
+            _builtin = _builtin_compressor(agent.context_compressor)
+            _compression_made_progress, _compression_used_fallback, _compression_feasibility_skip = (
+                (bool(_builtin._last_compression_made_progress), bool(_builtin._last_summary_fallback_used),
+                 bool(_builtin._last_feasibility_skip)) if _builtin is not None else (False, False, False)
+            )
+            if _candidate_rejected(
+                agent, compressed, messages, messages_before_compression, attempt=attempt, commit_fence=commit_fence,
+            ):
+                # Engines may mutate their input in place; a refused candidate must not leak that mutation.
+                _restore_messages_snapshot(messages, messages_before_compression)
+                return messages, _existing_system_prompt(agent, system_message)
+            if commit_fence is not None:
+                _commit_fence_entered = commit_fence.begin_commit(_hard_cancel)
+                if not _commit_fence_entered:
+                    attempt.restore_compressor(agent.context_compressor)
+                    _restore_messages_snapshot(messages, messages_before_compression)
+                    logger.info(
+                        "Compression commit cancelled before session mutation (session=%s).", agent.session_id or "none"
+                    )
+                    agent._last_compaction_in_place = False
+                    _stall_backoff = _record_stall_interrupted_backoff(
+                        agent, commit_fence=commit_fence, started_at=attempt.started_at, messages=messages,
+                        approx_tokens=approx_tokens,
+                    )
+                    _existing_sp = _existing_system_prompt(agent, system_message)
+                    _emit_aborted_attempt_telemetry(
+                        agent, attempt.started_at,
+                        STALL_INTERRUPTED_FAILURE_CLASS if _stall_backoff else "commit_fence_cancelled", attempt.seed,
+                    )
+                    return messages, _existing_sp
+            committed_outcome = CompressionOutcome.committed(agent.context_compressor)
+            _warn_summary_or_aux_fallback(agent)
+            # A just-delivered reply the engine folded away must stay live or the
+            # next render drops it from the surface (#118900). It runs FIRST: the
+            # todo fold rewrites the trailing user row, and both later passes place themselves around the tail, so the
+            # reply has to be back in its chronological slot before they look.
+            # `/compress here N` hands only the HEAD in as `messages` and carries the kept tail
+            # separately: the head's last assistant is an OLD reply the user explicitly asked to
+            # fold, not the just-delivered one (which lives in the verbatim tail), so the guard
+            # must not undo the compression it was asked for.
+            # The re-anchor sizes the candidate for its shrink check, so an unmeasurable row is refused here exactly as
+            # the anti-growth guard below would refuse it.
+            try:
+                reinserted_reply = None if verbatim_tail else _ensure_compressed_keeps_last_assistant_reply(
+                    messages, compressed, session_id=agent.session_id, agent=agent, system_message=system_message,
+                )
+            except Exception as e:
+                logger.warning("Compression candidate not measurable (session=%s)", agent.session_id or "none", exc_info=True)
+                _refuse_unmeasurable_candidate(agent, e, attempt=attempt)
+                _restore_messages_snapshot(messages, messages_before_compression)
+                return messages, _existing_system_prompt(agent, system_message)
+            if reinserted_reply is not None:
+                logger.info(
+                    "Compression: engine folded away the just-delivered assistant reply; reinserted it into the "
+                    "active set (session=%s).", agent.session_id or "none",
+                )
+            _fold_todo_snapshot(agent, compressed)
+            _ensure_compressed_has_user_turn(messages, compressed)
+            # Admit BEFORE the rebuild: it reloads memory, tools and plugin sections, and a refusal persists none
+            # of it, so the running prompt would change once and then revert when the session is reopened.
+            compressed, tail_tagged_ids = _salvage_or_refuse_grown_transcript(
+                agent, messages, compressed, messages_before_compression, attempt=attempt)
+            if compressed is None:
+                _restore_messages_snapshot(messages, messages_before_compression)
+                return messages, _existing_system_prompt(agent, system_message)
+            request_state = RequestState(agent)
+            new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message, request_state.tool_refresh)
+            drop_superseded_notes(agent, compressed)
+            commit = _commit_compaction(
+                agent, messages, compressed, lease=lease, new_system_prompt=new_system_prompt,
+                tail_tagged_ids=tail_tagged_ids, messages_before_compression=messages_before_compression, made_progress=_compression_made_progress,
+                attempt=attempt, verbatim_tail=verbatim_tail,
+                # The reinserted copy keeps the original's _row_id/timestamp (production flush stamps
+                # both); carry exactly that one row so the commit rewinds the durable original instead
+                # of archiving it compacted=1 next to a fresh twin (display would show it twice). The
+                # todo fold / user-anchor rows above keep their own class and are not carried.
+                carried_messages=reinserted_reply,
+            )
+            keep_probe = commit.compacted_in_place or commit.split_status == "not_applicable"
+            new_system_prompt = request_state.settle(commit.rolled_back, new_system_prompt, system_message)
+            compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
+            split_status = commit.split_status
+            _compressed_est = _finish_compaction_boundary(
+                agent, compressed, new_system_prompt=new_system_prompt, compacted_in_place=commit.compacted_in_place,
+                session_commit_succeeded=commit.session_commit_succeeded,
+                defer_context_engine_notification=defer_context_engine_notification,
+                compression_made_progress=commit.made_progress, compression_used_fallback=_compression_used_fallback,
+                compression_feasibility_skip=_compression_feasibility_skip,
+            )
+            logger.info(
+                "context compression done: session=%s messages=%d->%d rough_tokens=~%s awaiting_real_usage=true",
+                agent.session_id or "none", _pre_msg_count, len(compressed), f"{_compressed_est:,}",
+            )
+            lifecycle.commit_status = (
+                "committed" if split_status in {"not_applicable", "in_place_committed"} else "aborted"
+            )
+            # A rewrite that survived a later bookkeeping failure is still what the model sees: count it as saved.
+            rewritten = commit.compacted_in_place or compressed is not messages
+            lifecycle.history_kept = bool(rewritten or lifecycle.commit_status == "committed")
+            agent._last_compression_outcome = (
+                committed_outcome if lifecycle.history_kept else CompressionOutcome("commit_failed"))
+            if lifecycle.history_kept:
+                from agent.compaction.turn.preflight_flow import note_overflow_progress
+
+                note_overflow_progress(agent)  # every committed compaction, whichever path asked for it
+                # Every signed block the kept rows carry was bound to the prefix this compaction replaced;
+                # `/compress here N` keeps its verbatim tail outside `compressed` until the caller rejoins it.
+                retire_thinking_at_compaction(agent, [*compressed, *(verbatim_tail or ())])
+                _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
+                with contextlib.suppress(Exception):
+                    from tools.vision_tools_history_budget import forget_compacted_attachments
+                    forget_compacted_attachments(compressed)
+                _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
+                refresh_if_seeded(agent)
+            _emit_compression_attempt_telemetry(
+                agent, started_at=attempt.started_at, commit_status=lifecycle.commit_status, split_status=split_status,
+                failure_class=("session_split_failed" if split_status in {"failed_not_indexed", "aborted"} else None),
+                commit_started_at=commit.commit_started_at, attempt_seed=attempt.seed, history_rewritten=rewritten,
+            )
+            return compressed, new_system_prompt
         finally:
-            if _commit_fence_entered:
-                commit_fence.finish_commit()
+            # Release the lock after boundary bookkeeping so a waking contender sees the committed history.
+            try:
+                lease.release()
+            finally:
+                if _commit_fence_entered:
+                    commit_fence.finish_commit()
+    finally:
+        _clear_probe_release(commit_fence, attempt.probe_release)
+        if attempt.probe_release is not None and not keep_probe:
+            attempt.probe_release()
 
 
 __all__ = [

@@ -2,8 +2,8 @@
 makes before a worker request.
 
 No handler opens a connection or commits. The read handlers run the conversation family's read bodies over
-:class:`_ReceiptView`, which answers their reads on the receipt's connection; ``compression.lock.release`` has no
-producer and no handler.
+:class:`_ReceiptView`; the breaker handlers bind the lineage reads and writes to that same receipt connection.
+``compression.lock.release`` has no producer and no handler.
 """
 from typing import Any, Optional
 import json
@@ -14,11 +14,14 @@ import math
 import time
 
 from persistence.authority.vocabulary import admission_fingerprint
-from persistence.core.errors import AuthorityRefusal, CooldownRestoreRefused
+from persistence.core.errors import AuthorityRefusal, CompressionPublishRefused, CooldownRestoreRefused
+from persistence.core.identity import SessionId
+from persistence.workers.compression import BREAKER_METHODS, validate_breaker_payload
 from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS, SIDECAR_KEYS, row_annotations
 
 from ..authority._runtime import _text, _worker_assignment
 from ..authority._runtime_guards import _ENDED_ROW_SQL, _ended_by_compression
+from ..conversation._store import compression as lineage
 from ..conversation._store.sql_common import _PUBLISHED_CONTINUATION_SQL
 from ..conversation._store.turn_clock import restore_turn_clock
 from ._context import worker_context
@@ -139,6 +142,19 @@ class _ReceiptView:
         return True
 
 
+class _BreakerReceiptView(_ReceiptView):
+    """Run the lineage write on the transaction the receipt already owns."""
+
+    def _execute_write(self, write):
+        return write(self.conn)
+
+
+def worker_breaker(holder, conn, sid, payload, *, operation):
+    validate_breaker_payload(operation, payload)
+    method = getattr(lineage, BREAKER_METHODS[operation])
+    return {'value': method(_BreakerReceiptView(conn), sid, **payload)}
+
+
 def _view_session(holder, conn, sid):
     return worker_context(holder, conn, sid, {})['session']
 
@@ -240,6 +256,8 @@ def publish_on_connection(holder, conn, *, parent_session_id: str, child_session
         require_lease_refresh=require_lease_refresh, lease_ttl_seconds=lease_ttl_seconds,
         watermark=watermark, watermark_ceiling=watermark_ceiling, excluded_tail_ids=excluded_tail_ids,
         excluded_tail_uids=excluded_tail_uids)
+    if not lineage._copy_compression_breaker_state_on_conn(holder, conn, parent_session_id, child_session_id):
+        raise CompressionPublishRefused(SessionId(parent_session_id), 'compression breaker copy failed')
     # A worker's agent skips its own carry (agent/compaction/turn/runtime_bridge.py): the rotation moves it.
     _migrate_rotation_automation(holder, conn, parent_session_id, child_session_id)
 
@@ -527,6 +545,7 @@ WORKER_COMPRESSION_HANDLERS = {
     'compression.cooldown.record': worker_cooldown_record,
     'compression.cooldown.restore': worker_cooldown_restore,
     'compression.cooldown.clear': worker_cooldown_clear,
+    **{operation: partial(worker_breaker, operation=operation) for operation in BREAKER_METHODS},
     **{'compression.' + name: partial(worker_compression_counter, column=column)
        for name, column in (('fallback', 'compression_fallback_streak'),
                             ('ineffective', 'compression_ineffective_count'),

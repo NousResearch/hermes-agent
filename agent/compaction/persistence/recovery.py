@@ -162,10 +162,14 @@ def _adopt_live_compression_child(
     agent._last_flushed_db_idx = len(recovered)
     agent._flushed_db_message_session_id = child_session_id
     agent._flushed_db_message_ids = {id(message) for message in recovered if isinstance(message, dict)}
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.context_engine import ContextEngine
     engine = agent.context_compressor
-    # An engine may opt out of the session hook by setting it to None; it is then only rebound.
-    on_session_start = engine.on_session_start if isinstance(engine, ContextEngine) else None
+    # The live tip already has its own breaker state. Rebind the built-in compressor directly.
+    # Plugin engines still receive the compression boundary unless they opt out of the hook.
+    on_session_start = (
+        engine.on_session_start if isinstance(engine, ContextEngine) and type(engine) is not ContextCompressor else None
+    )
     if callable(on_session_start):
         with _facade()._swallow('context engine compression-child adoption failed: %s'):
             on_session_start(

@@ -26,6 +26,7 @@ import json
 import math
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -501,6 +502,20 @@ def test_resumed_session_with_tripped_breaker_recovers_from_overflow(tmp_path: P
     events = provider.events
     assert "overflow" in events and "summary" in events[events.index("overflow"):], events
     assert result.get("completed") and not result.get("compression_exhausted"), result.get("final_response")
+
+
+def test_overflow_defers_while_another_compressor_owns_the_probe(tmp_path: Path, provider_factory: Any) -> None:
+    provider = provider_factory(floor=8_000, window=64_000)
+    db, history = _store(tmp_path, "busy", rows=40, chars=6_000)
+    db.lineage.set_compression_ineffective_count("busy", INEFFECTIVE_BREAKER_STRIKES)
+    claim = db.lineage.claim_compression_recovery_probe(
+        "busy", now=time.time(), recovery_seconds=900, bypass_deadline=True,
+    )
+    agent = _agent(provider, db, "busy", window=64_000, threshold=40_000)
+    result = agent.run_conversation("continue the review", conversation_history=history)
+    assert "overflow" in provider.events and "summary" not in provider.events
+    assert result.get("compression_deferred") and not result.get("compression_exhausted")
+    assert db.lineage.get_compression_breaker_state("busy")["probe_token"] == claim["probe_token"]
 
 
 def test_overflow_after_elective_passes_still_gets_a_recovery_pass(tmp_path: Path, provider_factory: Any) -> None:

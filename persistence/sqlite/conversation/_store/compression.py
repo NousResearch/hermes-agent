@@ -6,6 +6,7 @@ import json
 import logging
 import sqlite3
 import time
+import uuid
 from collections.abc import Collection
 from typing import Any, Optional
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
@@ -31,6 +32,56 @@ logger = logging.getLogger("hermes_state")
 _COOLDOWN_ROW_SQL = (
     "SELECT compression_failure_cooldown_until, compression_failure_error FROM sessions WHERE id = ?"
 )
+
+
+# Recovery time uses the compression_recovery_deadline column. The legacy
+# model_config key is read until the next atomic write migrates it; probe
+# identity and expiry remain in model_config alongside the durable counters.
+ANTI_THRASH_RECOVERY_AT_MODEL_CONFIG_KEY = "_compression_anti_thrash_recovery_at"
+ANTI_THRASH_PROBE_UNTIL_MODEL_CONFIG_KEY = "_compression_anti_thrash_probe_until"
+ANTI_THRASH_PROBE_TOKEN_MODEL_CONFIG_KEY = "_compression_anti_thrash_probe_token"
+# Mirror agent.compaction.guard.is_tripped. Fallbacks only bench the summary model.
+_INEFFECTIVE_BREAKER_STRIKES = 2
+_BREAKER_ROW_SQL = (
+    "SELECT compression_ineffective_count, compression_fallback_streak, "
+    "model_config, compression_recovery_deadline FROM sessions WHERE id = ?"
+)
+
+
+def _decode_breaker_row(row: Optional[sqlite3.Row]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Resolve the upstream deadline and pre-column state through one reader."""
+    from persistence.sqlite.conversation._store.sessions import _parse_model_config
+    config = _parse_model_config(row[2]) if row is not None else {}
+
+    recovery_raw = (
+        row[3] if row is not None and row[3] is not None
+        else config.get(ANTI_THRASH_RECOVERY_AT_MODEL_CONFIG_KEY)
+    )
+    return {
+        "ineffective_count": _session_number(row[0] if row is not None else None, int, 0),
+        "fallback_streak": _session_number(row[1] if row is not None else None, int, 0),
+        "recovery_at": _session_number(recovery_raw, float, 0.0),
+        "probe_until": _session_number(config.get(ANTI_THRASH_PROBE_UNTIL_MODEL_CONFIG_KEY), float, 0.0),
+        "probe_token": str(config.get(ANTI_THRASH_PROBE_TOKEN_MODEL_CONFIG_KEY, "") or ""),
+    }, config
+
+
+def _next_recovery_probe_state(
+    ineffective: int, recovery_at: float, probe_until: float, probe_token: str,
+    *, now: float, recovery_seconds: float, bypass_deadline: bool,
+) -> tuple[bool, float, float, str]:
+    """Compute the next transactional recovery-probe state for a tripped/untripped row."""
+    upper_bound = now + recovery_seconds
+    recovery_at, probe_until = min(recovery_at, upper_bound), min(probe_until, upper_bound)
+    if ineffective < _INEFFECTIVE_BREAKER_STRIKES:
+        return False, 0.0, 0.0, ""
+    if probe_until > now:
+        return False, recovery_at, probe_until, probe_token
+    if bypass_deadline or probe_until > 0.0 or 0.0 < recovery_at <= now:
+        return True, 0.0, now + recovery_seconds, uuid.uuid4().hex
+    if recovery_at <= 0.0:
+        return False, now + recovery_seconds, 0.0, ""
+    return False, recovery_at, probe_until, probe_token
 
 
 _CHAIN_STEP_SQL = f"""
@@ -593,15 +644,17 @@ def clear_compression_failure_cooldown(holder: StoreHolder, session_id: str) -> 
         "compression_failure_error = NULL WHERE id = ?", (session_id,))
 
 
-def _read_session_number(holder: StoreHolder, column: str, session_id: str, cast: type, zero: Any) -> Any:
-    """Read one numeric ``sessions`` column clamped at ``zero``; a missing session,
-    NULL, or unparsable value also reads as ``zero``, and so does an infinite one on an integer column
-    (SQLite keeps ``1e999`` as ``Inf``), which ``int()`` refuses with ``OverflowError``."""
-    row = holder._read_one(f"SELECT {column} FROM sessions WHERE id = ?", (session_id,)) if session_id else None
+def _session_number(value: Any, cast: type, zero: Any) -> Any:
+    """Clamp at zero and use the default for an unreadable value, such as Inf in an integer column."""
     try:
-        return zero if row is None else max(zero, cast(row[0] or zero))
+        return max(zero, cast(value or zero))
     except (TypeError, ValueError, OverflowError):
         return zero
+
+
+def _read_session_number(holder: StoreHolder, column: str, session_id: str, cast: type, zero: Any) -> Any:
+    row = holder._read_one(f"SELECT {column} FROM sessions WHERE id = ?", (session_id,)) if session_id else None
+    return _session_number(row[0] if row is not None else None, cast, zero)
 
 
 def _write_session_column(holder: StoreHolder, column: str, session_id: str, value: Any) -> None:
@@ -632,6 +685,201 @@ def set_compression_ineffective_count(holder: StoreHolder, session_id: str, coun
         _write_session_column(holder, "compression_ineffective_count", session_id, max(0, int(count)))
 
 
+def get_compression_breaker_state(holder: StoreHolder, session_id: str) -> dict[str, Any]:
+    """Read the anti-thrash counters and recovery markers as one snapshot."""
+    row = holder._read_one(_BREAKER_ROW_SQL, (session_id,)) if session_id else None
+    return _decode_breaker_row(row)[0]
+
+
+def set_compression_breaker_state(
+    holder: StoreHolder, session_id: str, *, ineffective_count: int, fallback_streak: Optional[int],
+    recovery_at: float = 0.0, probe_until: float = 0.0, probe_token: str = "",
+    expected_probe_token: Optional[str] = None,
+) -> bool:
+    """Persist the complete breaker tuple atomically."""
+    if not session_id:
+        return False
+    ineffective_count = max(0, int(ineffective_count))
+    if fallback_streak is not None:
+        fallback_streak = max(0, int(fallback_streak))
+    recovery_at = max(0.0, float(recovery_at))
+    probe_until = max(0.0, float(probe_until))
+    probe_token = str(probe_token or "")
+
+    def write(conn):
+        from persistence.sqlite.conversation._store.sessions import _merge_model_config_json
+
+        if expected_probe_token is not None:
+            row = conn.execute(_BREAKER_ROW_SQL, (session_id,)).fetchone()
+            if row is None:
+                return False
+            state, _ = _decode_breaker_row(row)
+            # Legacy fallback-only markers never owned a probe under the ineffective breaker.
+            stored_token = state["probe_token"] if state["ineffective_count"] >= _INEFFECTIVE_BREAKER_STRIKES else ""
+            if stored_token != expected_probe_token:
+                return False
+            if expected_probe_token and state["probe_until"] <= time.time():
+                return False
+        try:
+            merged = _merge_model_config_json(
+                holder, conn, session_id,
+                {
+                    ANTI_THRASH_RECOVERY_AT_MODEL_CONFIG_KEY: None,
+                    ANTI_THRASH_PROBE_UNTIL_MODEL_CONFIG_KEY: probe_until or None,
+                    ANTI_THRASH_PROBE_TOKEN_MODEL_CONFIG_KEY: probe_token or None,
+                },
+                on_missing="raise",
+            )
+        except ValueError:
+            return False
+        conn.execute(
+            "UPDATE sessions SET compression_ineffective_count = ?, "
+            "compression_fallback_streak = COALESCE(?, compression_fallback_streak), model_config = ?, "
+            "compression_recovery_deadline = ? WHERE id = ?",
+            (ineffective_count, fallback_streak, merged, recovery_at or None, session_id),
+        )
+        return True
+
+    return bool(holder._execute_write(write))
+
+
+def claim_compression_recovery_probe(
+    holder: StoreHolder, session_id: str, *, now: float, recovery_seconds: float, bypass_deadline: bool = False, preview: bool = False,
+) -> dict[str, Any]:
+    """Atomically claim at most one bounded half-open probe for a tripped session."""
+    now = float(now)
+    recovery_seconds = max(1.0, float(recovery_seconds))
+
+    def write(conn):
+        row = conn.execute(_BREAKER_ROW_SQL, (session_id,)).fetchone()
+        if row is None:
+            return {"claimed": False, "missing": True}
+        state, config = _decode_breaker_row(row)
+        ineffective, fallback = state["ineffective_count"], state["fallback_streak"]
+        original = state["recovery_at"], state["probe_until"], state["probe_token"]
+        claimed, recovery_at, probe_until, probe_token = _next_recovery_probe_state(
+            ineffective, *original, now=now, recovery_seconds=recovery_seconds,
+            bypass_deadline=bypass_deadline,
+        )
+        if preview and claimed:
+            return {**state, "missing": False, "claimed": False, "eligible": True}
+        if (recovery_at, probe_until, probe_token) != original or ANTI_THRASH_RECOVERY_AT_MODEL_CONFIG_KEY in config:
+            from persistence.sqlite.conversation._store.sessions import _merge_model_config_json
+            try:
+                merged = _merge_model_config_json(
+                    holder, conn, session_id,
+                    {
+                        ANTI_THRASH_RECOVERY_AT_MODEL_CONFIG_KEY: None,
+                        ANTI_THRASH_PROBE_UNTIL_MODEL_CONFIG_KEY: probe_until or None,
+                        ANTI_THRASH_PROBE_TOKEN_MODEL_CONFIG_KEY: probe_token or None,
+                    },
+                    on_missing="raise",
+                )
+            except ValueError:
+                return {"claimed": False, "missing": True}
+            conn.execute(
+                "UPDATE sessions SET model_config = ?, compression_recovery_deadline = ? WHERE id = ?",
+                (merged, recovery_at or None, session_id),
+            )
+        return {
+            "claimed": claimed, "missing": False,
+            "ineffective_count": ineffective, "fallback_streak": fallback,
+            "recovery_at": recovery_at, "probe_until": probe_until, "probe_token": probe_token,
+        }
+
+    return holder._execute_write(write)
+
+
+def release_compression_recovery_probe(
+    holder: StoreHolder, session_id: str, *, probe_token: str, now: float,
+) -> bool:
+    """Release only the matching cancelled probe; stale callbacks cannot clear a successor."""
+    if not session_id or not probe_token:
+        return False
+
+    def write(conn):
+        from persistence.sqlite.conversation._store.sessions import _merge_model_config_json, _parse_model_config
+        row = conn.execute("SELECT model_config FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if row is None:
+            return False
+        config = _parse_model_config(row[0])
+        if str(config.get(ANTI_THRASH_PROBE_TOKEN_MODEL_CONFIG_KEY, "") or "") != str(probe_token):
+            return False
+        try:
+            merged = _merge_model_config_json(
+                holder, conn, session_id,
+                {
+                    ANTI_THRASH_RECOVERY_AT_MODEL_CONFIG_KEY: None,
+                    ANTI_THRASH_PROBE_UNTIL_MODEL_CONFIG_KEY: None,
+                    ANTI_THRASH_PROBE_TOKEN_MODEL_CONFIG_KEY: None,
+                },
+                on_missing="raise",
+            )
+        except ValueError:
+            return False
+        conn.execute(
+            "UPDATE sessions SET model_config = ?, compression_recovery_deadline = ? WHERE id = ?",
+            (merged, float(now), session_id),
+        )
+        return True
+
+    return bool(holder._execute_write(write))
+
+
+def copy_compression_breaker_state(holder: StoreHolder, parent_session_id: str, child_session_id: str) -> bool:
+    """Copy counters and the complete probe claim across a compression rotation."""
+    if not parent_session_id or not child_session_id:
+        return False
+    return holder._execute_write(
+        lambda conn: _copy_compression_breaker_state_on_conn(holder, conn, parent_session_id, child_session_id)
+    )
+
+
+def _copy_compression_breaker_state_on_conn(
+    holder: StoreHolder, conn: sqlite3.Connection, parent_session_id: str, child_session_id: str,
+) -> bool:
+    """Copy breaker state inside the caller's rotation transaction."""
+    from persistence.sqlite.conversation._store.sessions import _merge_model_config_json
+
+    parent = conn.execute(_BREAKER_ROW_SQL, (parent_session_id,)).fetchone()
+    if parent is None:
+        return False
+    state, _ = _decode_breaker_row(parent)
+    try:
+        merged = _merge_model_config_json(
+            holder, conn, child_session_id,
+            {
+                ANTI_THRASH_RECOVERY_AT_MODEL_CONFIG_KEY: None,
+                ANTI_THRASH_PROBE_UNTIL_MODEL_CONFIG_KEY: state["probe_until"] or None,
+                ANTI_THRASH_PROBE_TOKEN_MODEL_CONFIG_KEY: state["probe_token"] or None,
+            },
+            on_missing="raise",
+        )
+    except ValueError:
+        return False
+    conn.execute(
+        "UPDATE sessions SET compression_ineffective_count = ?, compression_fallback_streak = ?, "
+        "model_config = ?, compression_recovery_deadline = ? WHERE id = ?",
+        (
+            state["ineffective_count"], state["fallback_streak"], merged,
+            state["recovery_at"] or None, child_session_id,
+        ),
+    )
+    return True
+
+
+def validate_compression_recovery_probe(holder: StoreHolder, session_id: str, *, probe_token: str, now: float) -> bool:
+    """Whether ``probe_token`` still owns an unexpired probe on a tripped session."""
+    if not session_id or not probe_token:
+        return False
+    state = get_compression_breaker_state(holder, session_id)
+    return (
+        state["probe_token"] == probe_token
+        and state["probe_until"] > float(now)
+        and state["ineffective_count"] >= _INEFFECTIVE_BREAKER_STRIKES
+    )
+
+
 def get_compression_recovery_deadline(holder: StoreHolder, session_id: str) -> float:
     """Persisted anti-thrash recovery deadline (epoch; ``0.0`` = not armed). Durable
     because the gateway rebuilds the compressor every turn / cache eviction.
@@ -640,7 +888,7 @@ def get_compression_recovery_deadline(holder: StoreHolder, session_id: str) -> f
     every turn / cache eviction, so a process-local deadline restarted the wait on each rebuild and a
     tripped session never earned its probe (#100185).
     """
-    return _read_session_number(holder, "compression_recovery_deadline", session_id, float, 0.0)
+    return get_compression_breaker_state(holder, session_id)["recovery_at"]
 
 
 def set_compression_recovery_deadline(holder: StoreHolder, session_id: str, deadline: Optional[float]) -> None:
@@ -651,7 +899,22 @@ def set_compression_recovery_deadline(holder: StoreHolder, session_id: str, dead
         normalized = max(0.0, float(deadline or 0.0))
     except (TypeError, ValueError):
         normalized = 0.0
-    _write_session_column(holder, "compression_recovery_deadline", session_id, normalized or None)
+
+    def write(conn):
+        from persistence.sqlite.conversation._store.sessions import _merge_model_config_json
+        try:
+            merged = _merge_model_config_json(
+                holder, conn, session_id, {ANTI_THRASH_RECOVERY_AT_MODEL_CONFIG_KEY: None}, on_missing="raise",
+            )
+        except ValueError:
+            return False
+        conn.execute(
+            "UPDATE sessions SET compression_recovery_deadline = ?, model_config = ? WHERE id = ?",
+            (normalized or None, merged, session_id),
+        )
+        return True
+
+    holder._execute_write(write)
 
 
 def get_compression_overload_streak(holder: StoreHolder, session_id: str) -> int:

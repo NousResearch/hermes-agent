@@ -279,8 +279,6 @@ def test_result_goes_to_the_call_with_exactly_its_id_first() -> None:
 class _Compressor(PreLlmSkipMixin):
     """Concrete holder of the state the pre-LLM skips read; durable writes land in ``writes``."""
 
-    _ANTI_THRASH_RECOVERY_SECONDS = 300.0
-
     def __init__(self, *, streak: int = 0, probe_at: float = 0.0, ineffective: int = 0, threshold: int = 10_000) -> None:
         self._fallback_compression_streak = streak
         self._fallback_probe_at = probe_at
@@ -308,7 +306,6 @@ def test_fallback_streak_skip_benches_only_after_two_fallbacks(streak: int, prob
     telemetry: dict[str, Any] = {}
     skipped = compressor._fallback_streak_skip(telemetry)
     after = time.time()
-    recovery = compressor._ANTI_THRASH_RECOVERY_SECONDS
 
     if streak < 2:
         assert not skipped and compressor._fallback_probe_at == 0.0 and telemetry == {}
@@ -318,7 +315,7 @@ def test_fallback_streak_skip_benches_only_after_two_fallbacks(streak: int, prob
     elif skipped:
         assert telemetry == {"failure_class": "summary_model_benched"}
         assert compressor._last_feasibility_skip
-        assert before < compressor._fallback_probe_at <= after + recovery
+        assert before < compressor._fallback_probe_at <= after + 300.0
     else:
         # Only the boundary where the clock reached a just-future deadline between reads.
         assert probe_at and probe_at <= after

@@ -20,6 +20,7 @@ import time
 import pytest
 
 import approval.prompt as ap
+from tests.waiting import wait_until
 
 
 @pytest.fixture
@@ -32,10 +33,12 @@ def fake_stdin(monkeypatch):
     """
     feed = queue.Queue()
     feed.isatty_value = False
+    feed.reading = threading.Event()
     live = {"on": True}
 
     class FakeStdin:
         def readline(self, *args, **kwargs):
+            feed.reading.set()
             # After teardown the fake is dead: return EOF instead of blocking.
             return feed.get() if live["on"] else ""
 
@@ -48,7 +51,7 @@ def fake_stdin(monkeypatch):
     monkeypatch.setattr(sys, "stdin", FakeStdin())
     monkeypatch.setattr(ap, "_stdin_lines", queue.Queue())
     monkeypatch.setattr(ap, "_stdin_eof", False)
-    monkeypatch.setattr(ap, "_stdin_want_lines", 0)
+    monkeypatch.setattr(ap, "_stdin_waiters", 0)
     monkeypatch.setattr(ap, "_stdin_shutdown", False)
     monkeypatch.setattr(ap, "_stdin_reader_thread", None)
     try:
@@ -120,9 +123,10 @@ def test_answered_prompt_releases_stdin_for_other_input(fake_stdin):
     def other_feature():
         got["value"] = input("Authorization code: ")
 
+    fake_stdin.reading.clear()  # only the other input()'s read counts from here
     t = threading.Thread(target=other_feature, daemon=True)
     t.start()
-    time.sleep(0.3)  # let the other input() block
+    assert fake_stdin.reading.wait(timeout=5), "the other input() never reached readline"
     assert t.is_alive()
     fake_stdin.put("sk-my-oauth-token\n")
     t.join(timeout=5)
@@ -131,17 +135,14 @@ def test_answered_prompt_releases_stdin_for_other_input(fake_stdin):
     assert ap._stdin_lines.empty(), "the approval reader swallowed a foreign line"
 
 
-def test_windows_stray_pre_prompt_keystroke_is_rejected(fake_stdin, monkeypatch):
+def test_windows_console_typeahead_is_drained(fake_stdin, monkeypatch):
     """A stray pre-prompt 'a' must never become an 'always' grant on Windows.
 
     Regression test: termios is POSIX-only, so the old flush was a silent no-op
-    there and the reader accepted typeahead buffered before the prompt. The
-    gated readline waits until the prompt is displayed, so on the old code the
-    stray line is deterministically read with a fresh stamp and accepted.
+    on Windows and the reader accepted typeahead buffered before the prompt.
+    The Windows branch drains the console input buffer instead.
     """
-    fake_stdin.isatty_value = True
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setitem(sys.modules, "termios", None)  # Windows: no termios
+    fake_stdin.put("a\n")  # stray keystroke typed before the prompt existed
 
     class FakeMsvcrt:
         @staticmethod
@@ -153,39 +154,20 @@ def test_windows_stray_pre_prompt_keystroke_is_rejected(fake_stdin, monkeypatch)
             return fake_stdin.get_nowait()
 
     monkeypatch.setitem(sys.modules, "msvcrt", FakeMsvcrt())
-
-    prompt_shown = threading.Event()
-    real_stdin, real_stdout = sys.stdin, sys.stdout
-
-    class GatedStdin:
-        def readline(self, *args, **kwargs):
-            # Wait until the prompt is displayed, then let _read_choice stamp
-            # its cutoff first: on the old code the stray line is then read
-            # with a fresh stamp and wrongly accepted.
-            assert prompt_shown.wait(timeout=10)
-            time.sleep(0.5)
-            return real_stdin.readline(*args, **kwargs)
-
-        def isatty(self):
-            return True
-
-    class StdoutSpy:
-        def write(self, s):
-            if "approve? " in s:
-                prompt_shown.set()
-            return real_stdout.write(s)
-
-        def flush(self):
-            return real_stdout.flush()
-
-    monkeypatch.setattr(sys, "stdin", GatedStdin())
-    monkeypatch.setattr(sys, "stdout", StdoutSpy())
-
-    fake_stdin.put("a\n")  # stray keystroke typed before the prompt existed
-    threading.Timer(0.3, fake_stdin.put, args=("o\n",)).start()
-    assert ap._read_choice("approve? ", 5) == "o"
+    ap._drain_windows_console_input()
+    assert fake_stdin.empty(), "typeahead survived the Windows console drain"
 
 
+@pytest.mark.platforms("windows")
+def test_flush_uses_the_windows_console_drain(fake_stdin, monkeypatch):
+    fake_stdin.isatty_value = True
+    calls = []
+    monkeypatch.setattr(ap, "_drain_windows_console_input", lambda: calls.append("drain"))
+    ap._flush_stdin_pending()
+    assert calls == ["drain"]
+
+
+@pytest.mark.platforms("posix")
 def test_tty_typeahead_is_flushed_before_reading(fake_stdin, monkeypatch):
     """Pre-prompt tty typeahead is dropped by the POSIX flush."""
     fake_stdin.isatty_value = True
@@ -202,6 +184,28 @@ def test_tty_typeahead_is_flushed_before_reading(fake_stdin, monkeypatch):
     fake_stdin.put("a\n")  # stray keystroke typed before the prompt existed
     threading.Timer(0.3, fake_stdin.put, args=("o\n",)).start()
     assert ap._read_choice("approve? ", 5) == "o"
+
+
+def test_a_line_read_for_one_prompt_keeps_another_waiting_prompt_armed(fake_stdin):
+    """Two live prompts each get a line; one prompt's answer must not cancel
+    the read the other still needs."""
+    choices = {}
+
+    def prompt(name):
+        choices[name] = ap._read_choice(f"{name}? ", 5)
+
+    first = threading.Thread(target=prompt, args=("first",), daemon=True)
+    first.start()
+    wait_until(lambda: ap._stdin_waiters == 1, what="first prompt waiting")
+    second = threading.Thread(target=prompt, args=("second",), daemon=True)
+    second.start()
+    wait_until(lambda: ap._stdin_waiters == 2, what="second prompt waiting")
+    fake_stdin.put("o\n")
+    fake_stdin.put("o\n")
+    first.join(timeout=5)
+    second.join(timeout=5)
+    assert not first.is_alive() and not second.is_alive()
+    assert choices == {"first": "o", "second": "o"}
 
 
 def test_freshness_cutoff_is_stamped_before_the_flush(fake_stdin, monkeypatch):

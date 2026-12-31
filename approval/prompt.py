@@ -112,26 +112,28 @@ _STDIN_READER_NAME = "hermes-approval-stdin-reader"
 _STDIN_EOF = object()  # queued marker: stdin is dead
 _stdin_lines: queue.Queue = queue.Queue(maxsize=1024)
 _stdin_state = threading.Condition()
-_stdin_want_lines = 0  # lines the live prompt has asked the reader for
+_stdin_waiters = 0  # prompts currently waiting for an answer
 _stdin_reader_thread: threading.Thread | None = None
 _stdin_eof = False
 _stdin_shutdown = False  # tests only: stop the reader between cases
 
 
 def _stdin_reader() -> None:
-    """Pump stdin lines into the shared queue, one per arming.
+    """Pump stdin lines into the shared queue while a prompt is waiting.
 
-    The reader calls input() only after the live prompt asks for a line, then
-    parks on the arming condition again. Between prompts nothing consumes stdin,
-    so the other input() call sites keep working, and exactly one reader ever
-    exists, so a timed-out prompt cannot leave a zombie racing the next one.
+    The reader calls input() only while at least one prompt waits for a line
+    it has not received yet, then parks on the condition again. Between
+    prompts nothing consumes stdin, so the other input() call sites keep
+    working, and exactly one reader ever exists, so a timed-out prompt cannot
+    leave a zombie racing the next one. Counting waiters (rather than arming a
+    fixed number of reads) means a line read for one prompt never cancels the
+    read another live prompt still needs.
     """
     global _stdin_eof
-    served = 0
     while True:
         with _stdin_state:
             _stdin_state.wait_for(
-                lambda: _stdin_shutdown or _stdin_eof or _stdin_want_lines > served)
+                lambda: _stdin_shutdown or _stdin_eof or _stdin_waiters > _stdin_lines.qsize())
             if _stdin_shutdown or _stdin_eof:
                 return
         try:
@@ -154,10 +156,7 @@ def _stdin_reader() -> None:
             return
         _stdin_offer((time.monotonic_ns(), line))
         with _stdin_state:
-            # This line satisfies the latest arming, even when the arming
-            # arrived while input() was already blocked: never read twice for
-            # one ask.
-            served = _stdin_want_lines
+            _stdin_state.notify_all()
 
 
 def _stdin_offer(item) -> None:
@@ -188,21 +187,25 @@ def _ensure_stdin_reader_locked() -> None:
     global _stdin_reader_thread
     thread = _stdin_reader_thread
     if thread is None or not thread.is_alive():
-        thread = threading.Thread(target=_stdin_reader, daemon=True,
+        thread = threading.Thread(target=_stdin_reader, daemon=True,  # health: allow HX012 -- serves every profile; must not inherit the first caller's contextvar scope
                                   name=_STDIN_READER_NAME)
         _stdin_reader_thread = thread
         thread.start()
 
 
-def _arm_stdin_reader() -> None:
-    """Ask the reader for one more line.
-
-    The reader reads exactly one line per arming and then parks again, so while
-    no prompt is live it never sits inside input() holding stdin.
-    """
-    global _stdin_want_lines
+def _begin_stdin_wait() -> None:
+    """Count one live prompt waiting for a line and wake the reader."""
+    global _stdin_waiters
     with _stdin_state:
-        _stdin_want_lines += 1
+        _stdin_waiters += 1
+        _stdin_state.notify_all()
+
+
+def _end_stdin_wait() -> None:
+    """Stop counting this prompt as a waiter."""
+    global _stdin_waiters
+    with _stdin_state:
+        _stdin_waiters = max(0, _stdin_waiters - 1)
         _stdin_state.notify_all()
 
 
@@ -217,10 +220,10 @@ def _flush_stdin_pending() -> None:
         if sys.platform == "win32":
             _drain_windows_console_input()
         else:
-            import termios
+            import termios  # health: allow PLC0415 -- POSIX-only module
             termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
-    except Exception:
-        pass  # non-tty, undrainable, or closed stdin: nothing flushable
+    except (AttributeError, ImportError, OSError, ValueError):
+        logger.debug("approval stdin typeahead flush skipped", exc_info=True)
 
 
 def _drain_windows_console_input() -> None:
@@ -229,9 +232,9 @@ def _drain_windows_console_input() -> None:
     msvcrt only sees console input, so this is a no-op for pipes, where
     pre-prompt bytes were deliberately piped in rather than typed ahead.
     """
-    import msvcrt
-    while msvcrt.kbhit():
-        msvcrt.getwch()
+    import msvcrt  # health: allow PLC0415 -- Windows-only module
+    while msvcrt.kbhit():  # ty: ignore[missing-attribute]  # Windows-only stdlib member
+        msvcrt.getwch()  # ty: ignore[missing-attribute]  # Windows-only stdlib member
 
 
 def _read_choice(prompt: str, timeout_seconds: int) -> str | None:
@@ -250,30 +253,33 @@ def _read_choice(prompt: str, timeout_seconds: int) -> str | None:
     try:
         sys.stdout.write(prompt)
         sys.stdout.flush()
-    except Exception:
+    except (AttributeError, OSError, ValueError):
         return ""  # nowhere to show the prompt; deny-shaped, same as a dead reader
     timeout_ns = int(max(timeout_seconds, 0) * 1e9)
     if timeout_ns <= 0:
         return None
     deadline_ns = cutoff_ns + timeout_ns
-    _arm_stdin_reader()
-    while True:
-        remaining = (deadline_ns - time.monotonic_ns()) / 1e9
-        if remaining <= 0:
-            return None
-        try:
-            item = _stdin_lines.get(timeout=remaining)
-        except queue.Empty:
-            return None
-        if item is _STDIN_EOF:
-            return ""
-        stamp_ns, line = item
-        if stamp_ns <= cutoff_ns:
-            # Stale: read before this prompt's cutoff (a previous prompt's late
-            # line, or a gap keystroke). Ask for another line.
-            _arm_stdin_reader()
-            continue
-        return line.strip().lower()
+    _begin_stdin_wait()
+    try:
+        while True:
+            remaining = (deadline_ns - time.monotonic_ns()) / 1e9
+            if remaining <= 0:
+                return None
+            try:
+                item = _stdin_lines.get(timeout=remaining)
+            except queue.Empty:
+                return None
+            if item is _STDIN_EOF:
+                return ""
+            stamp_ns, line = item
+            if stamp_ns <= cutoff_ns:
+                # Stale: read before this prompt's cutoff (a previous prompt's
+                # late line, or a gap keystroke). Drop it and keep waiting for a
+                # fresh line rather than reading one more than a live prompt needs.
+                continue
+            return line.strip().lower()
+    finally:
+        _end_stdin_wait()
 
 
 def callback_accepts(callback, keyword: str) -> bool:

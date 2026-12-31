@@ -1095,6 +1095,58 @@ class TestWarmTakeReusesProvenFacts:
         assert (work_dir / "main.py").read_text() == "print('hello')\n"
 
 
+class TestProviderScratchDirAndVanishingFiles:
+    """The provider's own temp dirs are never snapshotted, and losing one mid-``add`` is retried."""
+
+    def test_provider_scratch_dir_is_excluded_from_the_snapshot(self, mgr, work_dir):
+        scratch = work_dir / "claude-directsdk-roldywqs"
+        scratch.mkdir()
+        (scratch / "inert_mcp.py").write_text("inert\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "with provider scratch") is True
+        tree = _tree(work_dir)
+        assert "main.py" in tree
+        assert not any(p.startswith("claude-directsdk-") for p in tree)
+
+    def test_a_file_deleted_during_add_is_retried_once(self, mgr, work_dir, monkeypatch):
+        import agent.checkpoints.manager as cm
+
+        (work_dir / "main.py").write_text("print('two')\n")
+        real = cm._run_git
+        adds = [0]
+
+        def vanish_once(args, *a, **kw):
+            if args and args[0] == "add":
+                adds[0] += 1
+                if adds[0] == 1:
+                    return False, "", (
+                        "fatal: unable to stat 'claude-directsdk-roldywqs/inert_mcp.py':"
+                        " No such file or directory")
+            return real(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", vanish_once)
+        assert mgr.ensure_checkpoint(str(work_dir), "vanished during add") is True
+        assert adds[0] == 2
+        assert len(mgr.list_checkpoints(str(work_dir))) == 1
+        assert "main.py" in _tree(work_dir)
+
+    def test_an_unrelated_add_failure_is_not_retried(self, mgr, work_dir, monkeypatch):
+        import agent.checkpoints.manager as cm
+
+        (work_dir / "main.py").write_text("print('two')\n")
+        real = cm._run_git
+        adds = [0]
+
+        def index_locked(args, *a, **kw):
+            if args and args[0] == "add":
+                adds[0] += 1
+                return False, "", "fatal: Unable to create 'index.lock': File exists."
+            return real(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", index_locked)
+        assert mgr.ensure_checkpoint(str(work_dir), "index locked") is False
+        assert adds[0] == 1
+
+
 def _on_add(monkeypatch, effect):
     """Run ``effect`` once, just before the take's ``git add`` reads the worktree."""
     import agent.checkpoints.manager as cm

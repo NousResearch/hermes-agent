@@ -139,6 +139,82 @@ async def test_a_continued_item_keeps_an_explicit_mark_unread(owner, tmp_path, m
 
 
 @pytest.mark.asyncio
+async def test_a_continued_item_drops_its_stale_failure_notice(owner, tmp_path, monkeypatch):
+    """The row's preview is frozen at delivery time. Once the user replies in the item it is their chat,
+    so a failure notice must stop reporting that run as a live error."""
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    notice = generic_failure_notice('standup', 'job-1', 'Operation interrupted')
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': notice}})
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['preview'] == notice
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['preview'] == ''
+
+
+@pytest.mark.asyncio
+async def test_a_continued_failure_notice_yields_to_the_reply_the_thread_now_holds(owner, tmp_path, monkeypatch):
+    """A run that failed filed its failure notice as the row's preview; a later delivery into the same
+    thread put the real answer there. The row must show that answer, not the stale notice."""
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.messages import NewMessage
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    notice = generic_failure_notice('standup', 'job-1', 'Operation interrupted')
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': notice}})
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    owner.persistence.messages.append(sid, NewMessage(
+        role='assistant', content='On this day in 1707, Mount Fuji erupted.', timestamp=4e9))
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['preview'] == (
+        'On this day in 1707, Mount Fuji erupted.')
+
+
+@pytest.mark.asyncio
+async def test_a_continued_failure_shows_how_its_newest_request_ended(owner, tmp_path, monkeypatch):
+    """Answered, then failed, then answered again: a failure newer than a reply must not read as that reply,
+    and shows the thread's own notice, never the error kept beside it."""
+    from agent.turn_failure_copy import FAILED_TURN_NOTICE
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.messages import CONTENT_REFUSED_NOTICE, NewMessage
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0,
+        'preview': generic_failure_notice('standup', 'job-1', 'Operation interrupted')}})
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+
+    async def after(role, content, **fields):
+        owner.persistence.messages.append(sid, NewMessage(role='user', content='please send it', timestamp=4e9))
+        if role:
+            owner.persistence.messages.append(sid, NewMessage(role=role, content=content, timestamp=4e9, **fields))
+        else:
+            assert owner.persistence.messages.retain_refused_turn_for_display(sid, notice=content)
+        return (await list_items(_connection(owner), None, {}))['items'][0]['preview']
+
+    assert await after('assistant', 'Report sent.') == 'Report sent.'
+    failed = await after('assistant', FAILED_TURN_NOTICE, display_kind='failed_turn',
+                         display_metadata={'error': 'HTTP 500: upstream exploded'})
+    assert failed.startswith('Your request was not processed.')
+    assert await after('assistant', "Tuesday's report sent.") == "Tuesday's report sent."
+    refused = await after(None, CONTENT_REFUSED_NOTICE)
+    assert refused.startswith("This message was refused by the model's safety")
+
+
+@pytest.mark.asyncio
 async def test_a_conversion_stopped_before_its_policy_commit_finishes_on_the_next_reply(
         owner, tmp_path, monkeypatch):
     """A stop between the policy commit and the prompt/tool clear must not strand a half-converted chat
@@ -298,3 +374,196 @@ async def test_a_compressed_run_continues_from_its_live_tip(owner, tmp_path, mon
     assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
     assert owner.persistence.sessions.get(child).model_config.get(CONTINUED) is True
     assert INBOX_MARKER in owner.persistence.sessions.get(child).model_config
+
+
+@pytest.mark.asyncio
+async def test_interrupted_cron_admission_settled_at_boot_ends_run_session_and_clears_inbox_running(owner, tmp_path, monkeypatch):
+    """Boot recovery settling an interrupted cron admission must end the cron run session so
+    Inbox does not keep it badged as running and allows continuing it (#171478)."""
+    from gateway.config import GatewayConfig, Platform
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.persistence.admissions.admit(
+        epoch=owner.epoch, principal_id=CRON_PRINCIPAL_ID, session_id=sid,
+        request_id='cron:job-1:fire-1', payload={'text': 'run'})
+    claimed = owner.persistence.admissions.claim(epoch=owner.epoch, session_id=sid)
+    assert claimed is not None
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    restarted_store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    try:
+        runner = SimpleNamespace(_session_db=restarted_store.persistence, session_store=restarted_store,
+                                 _draining=False, _handle_message=lambda _e: None,
+                                 _adapter_for_source=lambda _s: None, adapters={Platform.LOCAL: SimpleNamespace()})
+        owner2 = await initialize_session_authority(runner, profile_id=owner.profile_id, instance_id='owner-2')
+        row = restarted_store.persistence.sessions.get(sid)
+        assert row is not None and row.ended_at is not None
+        assert row.end_reason == 'cron_incomplete_no_output'
+
+        listed = await list_items(_connection(owner2), None, {})
+        assert len(listed['items']) == 1 and listed['items'][0]['running'] is False
+
+        await continue_if_inbox(_connection(owner2), SessionRef(owner2.profile_id, sid))
+        assert restarted_store.persistence.bindings.receipt(sid).policy['source'] == 'gui'
+    finally:
+        restarted_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_cron_admission_settled_on_drain_ends_run_session(owner, tmp_path):
+    """In-process unattended settlement (lost managed worker) also ends the cron run session (#171478)."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import LiveSession
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import list_items
+    from gateway.session_unattended_unknown import settle_unattended_unknown
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.sessions[sid] = LiveSession(SessionSource(platform=Platform.LOCAL, chat_id=sid), sid)
+    owner.persistence.admissions.admit(
+        epoch=owner.epoch, principal_id=CRON_PRINCIPAL_ID, session_id=sid,
+        request_id='cron:job-1:fire-1', payload={'text': 'run'})
+    claimed = owner.persistence.admissions.claim(epoch=owner.epoch, session_id=sid)
+    assert owner.persistence.admissions.mark_unknown(
+        epoch=owner.epoch, admission_id=claimed.admission_id, generation=claimed.generation) == 'unknown'
+
+    assert await settle_unattended_unknown(owner, SessionRef(owner.profile_id, sid)) is True
+    row = owner.persistence.sessions.get(sid)
+    assert row is not None and row.ended_at is not None
+    assert row.end_reason == 'cron_incomplete_no_output'
+    listed = await list_items(_connection(owner), None, {})
+    assert listed['items'][0]['running'] is False
+
+
+@pytest.mark.asyncio
+async def test_inbox_treats_terminal_cron_admission_as_not_running_even_if_ended_at_is_null(owner, tmp_path, monkeypatch):
+    """Orphaned rows with ended_at=NULL but a terminal cron admission still report running=False
+    and allow continuation, while an active started admission stays running=True."""
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.persistence.admissions.admit(
+        epoch=owner.epoch, principal_id=CRON_PRINCIPAL_ID, session_id=sid,
+        request_id='cron:job-1:fire-1', payload={'text': 'run'})
+    claimed = owner.persistence.admissions.claim(epoch=owner.epoch, session_id=sid)
+
+    listed_active = await list_items(_connection(owner), None, {})
+    assert listed_active['items'][0]['running'] is True
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert owner.persistence.bindings.receipt(sid).policy['source'] == 'cron'
+
+    owner.persistence.admissions.settle(
+        epoch=owner.epoch, admission_id=claimed.admission_id,
+        generation=claimed.generation, outcome='interrupted')
+    assert owner.persistence.sessions.get(sid).ended_at is None
+
+    listed_settled = await list_items(_connection(owner), None, {})
+    assert listed_settled['items'][0]['running'] is False
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
+
+
+@pytest.mark.asyncio
+async def test_a_run_not_proven_dead_stays_running(owner, tmp_path):
+    """A run whose process could not be verified (admission ``unknown``, e.g. a held detached worker) may
+    still be working: the Inbox keeps it running and view-only until the owner settles it."""
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.persistence.admissions.admit(epoch=owner.epoch, principal_id=CRON_PRINCIPAL_ID, session_id=sid,
+                                       request_id='cron:job-1:fire-1', payload={'text': 'run'})
+    claimed = owner.persistence.admissions.claim(epoch=owner.epoch, session_id=sid)
+    assert owner.persistence.admissions.mark_unknown(
+        epoch=owner.epoch, admission_id=claimed.admission_id, generation=claimed.generation) == 'unknown'
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['running'] is True
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert owner.persistence.bindings.receipt(sid).policy['source'] == 'cron'
+
+
+@pytest.mark.asyncio
+async def test_a_continued_failure_previews_only_finished_outcomes_and_keeps_them_over_compression(
+        owner, tmp_path, monkeypatch):
+    """Text beside a tool call is a turn still at work, never the item's result; and compression, which moves
+    the item to a new segment, must not blank the result until the next one."""
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import SessionId
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0,
+        'preview': generic_failure_notice('standup', 'job-1', 'Operation interrupted')}})
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+
+    async def after(target, content, **fields):
+        owner.persistence.messages.append(target, NewMessage(role='assistant', content=content, timestamp=4e9, **fields))
+        return [(item['session_id'], item['preview'])
+                for item in (await list_items(_connection(owner), None, {}))['items']]
+
+    owner.persistence.sessions.reopen(SessionId(sid))  # as the first reply's turn does
+    call = {'id': 'c1', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}
+    assert await after(sid, 'Let me fetch the data', tool_calls=[call]) == [(sid, '')]
+    assert await after(sid, 'Report sent.') == [(sid, 'Report sent.')]
+    child = f'{sid}-2'
+    owner.persistence.lineage.publish_compression_child(
+        sid, CompressionChild(session_id=SessionId(child), source='local'),
+        [NewMessage(role='user', content="and Tuesday's", timestamp=4e9)], require_compression_lease=False)
+    assert await after(child, 'Fetching Tuesday', tool_calls=[call]) == [(child, 'Report sent.')]
+    assert await after(child, "Tuesday's is sent.") == [(child, "Tuesday's is sent.")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('during', ['boot', 'drain'])
+async def test_a_run_session_that_cannot_be_closed_never_stops_the_settlement(owner, tmp_path, monkeypatch, caplog, during):
+    """Closing the run's row is cleanup: a busy store there must not abort startup recovery, skip the media
+    release or leave the runs after it unsettled."""
+    from gateway import session_ingress_media
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import LiveSession
+    from gateway.session_contract import SessionRef
+    from gateway.session_unattended_unknown import settle_recovered_unattended, settle_unattended_unknown
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.errors import StoreContention
+    store, released = owner.persistence, []
+    first = _filed_run(owner, tmp_path, ended=False)
+    second = f'{first}-other'
+    store.sessions.create(NewSession(session_id=second, source='cron'))
+    for sid in (first, second):
+        store.admissions.admit(epoch=owner.epoch, principal_id=CRON_PRINCIPAL_ID, session_id=sid,
+                               request_id=f'cron:job-1:{sid}', payload={'text': 'run'})
+        claimed = store.admissions.claim(epoch=owner.epoch, session_id=sid)
+        store.admissions.mark_unknown(epoch=owner.epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+
+    def busy(*_args, **_kwargs):
+        raise StoreContention('sessions.end')
+    monkeypatch.setattr(type(store.sessions), 'end', busy)
+    monkeypatch.setattr(session_ingress_media, 'release_admission_media', lambda _store, admission: released.append(admission))
+    if during == 'boot':
+        assert settle_recovered_unattended(store, owner.epoch) == 2
+        assert len(released) == 2
+    else:
+        owner.sessions[first] = LiveSession(SessionSource(platform=Platform.LOCAL, chat_id=first), first)
+        assert await settle_unattended_unknown(owner, SessionRef(owner.profile_id, first)) is True
+    assert not store.admissions.list(session_id=first)
+    assert 'was not closed' in caplog.text

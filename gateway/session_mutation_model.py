@@ -169,6 +169,11 @@ async def prepare_model(authority, live, payload, prepared):
         frozen['model'].update(api_key=None, api_key_from=list(source))
     elif 'api_key' not in frozen['model']:
         frozen['model'].pop('api_key_from', None)
+    from gateway.session_policy import ALIAS_KEY, SESSION_PINS
+    from hermes_cli.model_switch_providers import expand_default_alias
+    (frozen.get(SESSION_PINS) or {}).pop(ALIAS_KEY, None)
+    if expand_default_alias(frozen) is not frozen:  # the picked id is an alias name too: never re-read it as one
+        frozen[SESSION_PINS] = {**(frozen.get(SESSION_PINS) or {}), 'model': True}
     # Creation identity (request_json) remains immutable; runtime selection lives in the policy.
     policy = replace(old, model=result.new_model, config_json=json.dumps(frozen))
     secrets = recover_config_secrets(authority, old) if old.config_secret_ref else {}
@@ -249,11 +254,14 @@ def configured_default(authority):
     """``(model, provider)`` the owning profile's config.yaml names now (``auto`` reads as no provider)."""
     from gateway.run import _resolve_gateway_model
     from gateway.session_policy import profile_config
+    from hermes_cli.model_switch_providers import expand_default_alias
     profile = profile_config(authority)
     block = profile.get('model')
     if not block:
         return '', ''
     provider = str(block.get('provider') or '') if isinstance(block, dict) else ''
+    if expand_default_alias(profile) is not profile:
+        provider = ''  # an alias names its own provider
     return _resolve_gateway_model(profile), '' if provider.lower() == 'auto' else provider
 
 

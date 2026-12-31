@@ -120,7 +120,8 @@ def _linux_locale() -> str:
     return ""
 
 
-def _locale() -> str:
+def system_locale() -> str:
+    """The OS's language tag (``de-DE``), or ""."""
     try:
         if sys.platform == "darwin":
             return _darwin_locale()
@@ -178,6 +179,6 @@ def summary() -> dict:
         "machine_kind": _machine_kind(os_family, nvidia),
         "has_nvidia_gpu": gpu == "nvidia",
         "nvidia_platform": nvidia,
-        "locale": _locale() or None,
+        "locale": system_locale() or None,
         "full_name": full_name_from(*_account()),
     }

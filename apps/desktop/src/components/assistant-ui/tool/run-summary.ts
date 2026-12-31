@@ -135,17 +135,27 @@ function isPending(tool: ToolCallLike): boolean {
   return tool.result === undefined && tool.completedAt === undefined
 }
 
-/**
- * How a tool reads while it is happening — "Editing", "Exploring". Shared with
- * the status line that covers the gap before a tool starts, so the same run is
- * described in the same words from the moment the model drafts it.
- */
-export function toolPresentVerb(toolName: string): string {
-  if (toolName === 'skill_view') {
-    return translateNow('assistant.tool.skillActivity.loading')
-  }
+const DRAFTING_KEY: Record<RunCategory, string> = {
+  analyze: 'other',
+  blocked: 'command',
+  browse: 'page',
+  delegate: 'delegate',
+  edit: 'edit',
+  explore: 'lookup',
+  interact: 'browser',
+  other: 'other',
+  read: 'page',
+  run: 'command',
+  search: 'search'
+}
 
-  return CATEGORY_COPY[toolCategory(toolName)].present
+/**
+ * How a call reads while the model is still writing it — "Writing command…".
+ * Nothing runs yet, so this never borrows the live verb ("Running"): that one
+ * belongs to the tool's own row, which appears when the tool starts.
+ */
+export function toolDraftingLabel(toolName: string): string {
+  return translateNow(`assistant.tool.drafting.${DRAFTING_KEY[toolCategory(toolName)]}`)
 }
 
 /** The thing a tool acted on, as the header should name it. */

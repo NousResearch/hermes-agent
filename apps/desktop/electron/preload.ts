@@ -6,6 +6,9 @@ import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop
 import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { PreviewLeaveEvent } from './preview-guest-leave-question'
+import type { PreviewPermissionEvent } from './preview-guest-permissions'
+import type { PreviewSignInEvent } from './preview-guest-sign-in'
 import type { UserDeviceBridge } from './user-device/bridge-types'
 import { customWindowControlsEnabled } from './window-controls'
 
@@ -66,6 +69,29 @@ const logoutListeners = new Set<(id: string) => void>()
 ipcRenderer.on('hermes:remote-logout', (_event, id) => {
   endedLogins.add(id)
   logoutListeners.forEach(listener => listener(id))
+})
+
+// Main replays the cached quick-entry state on `did-finish-load`, which lands
+// before the quick renderer registers `quickEntry.onState` — so that one
+// delivery used to be dropped and a freshly opened window sat on "Not
+// connected" until the next chat change. Buffer the latest payload from
+// preload start and replay it to late subscribers. `hasQuickEntryState` is a
+// separate flag because a null payload is still a state (HADESK-1348).
+let quickEntryState: unknown
+let hasQuickEntryState = false
+const quickEntryStateListeners = new Set<(payload: unknown) => void>()
+ipcRenderer.on('hermes:quick-entry:state', (_event, payload) => {
+  quickEntryState = payload
+  hasQuickEntryState = true
+
+  // Snapshot + membership check: a listener that subscribes during delivery
+  // already got the replay and must not be called twice, and one that
+  // unsubscribes mid-fan-out must not hear this update.
+  for (const listener of [...quickEntryStateListeners]) {
+    if (quickEntryStateListeners.has(listener)) {
+      listener(payload)
+    }
+  }
 })
 
 contextBridge.exposeInMainWorld('hermesDesktop', {
@@ -324,12 +350,16 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     // recent-session options the target picker offers. Main caches the latest
     // payload so a freshly spawned quick window starts from truth.
     pushState: payload => ipcRenderer.send('hermes:quick-entry:state', payload),
-    // Quick window subscribes to those pushes.
+    // Quick window subscribes to those pushes. A push that already arrived
+    // (main's did-finish-load replay) is delivered synchronously here.
     onState: callback => {
-      const listener = (_event, payload) => callback(payload)
-      ipcRenderer.on('hermes:quick-entry:state', listener)
+      quickEntryStateListeners.add(callback)
 
-      return () => ipcRenderer.removeListener('hermes:quick-entry:state', listener)
+      if (hasQuickEntryState) {
+        callback(quickEntryState)
+      }
+
+      return () => quickEntryStateListeners.delete(callback)
     },
     // Main → primary renderer: a submit captured by the quick window.
     onSubmit: callback => {
@@ -393,7 +423,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.on('hermes:connections:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:connections:changed', listener)
-    }
+    },
+    adoptSignIn: id => ipcRenderer.invoke('hermes:connections:adopt-sign-in', id)
   },
   sshConfigHosts: () => ipcRenderer.invoke('hermes:ssh-config:hosts'),
   sshResolveHost: host => ipcRenderer.invoke('hermes:ssh-config:resolve', host),
@@ -561,11 +592,43 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     return () => ipcRenderer.removeListener('hermes:preview-select-all', listener)
   },
   setPreviewShortcutActive: active => ipcRenderer.send('hermes:previewShortcutActive', Boolean(active)),
+  setPreviewGuestMachine: (webContentsId, machine, tabId) =>
+    ipcRenderer.send('hermes:preview-guest-machine', webContentsId, machine, tabId),
   setPreviewGuestHidden: (webContentsId, hidden) =>
     ipcRenderer.send('hermes:preview-guest-hidden', { webContentsId, hidden: Boolean(hidden) }),
   beginPreviewGuestActivity: webContentsId => ipcRenderer.invoke('hermes:preview-guest-activity:begin', webContentsId),
   endPreviewGuestActivity: token => ipcRenderer.invoke('hermes:preview-guest-activity:end', token),
   executePreviewGuestScript: (token, code) => ipcRenderer.invoke('hermes:preview-guest-activity:script', token, code),
+  onPreviewSignIn: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PreviewSignInEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-sign-in', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-sign-in', listener)
+  },
+  answerPreviewSignIn: (webContentsId, id, reply) =>
+    ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, reply),
+  onPreviewLeave: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PreviewLeaveEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-leave', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-leave', listener)
+  },
+  announcePreviewNavigation: (webContentsId, notice) =>
+    ipcRenderer.send('hermes:preview-leave:navigation', webContentsId, notice),
+  repeatPreviewStep: (webContentsId, question) =>
+    ipcRenderer.invoke('hermes:preview-leave:step', webContentsId, question),
+  onPreviewPermission: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PreviewPermissionEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-permission', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-permission', listener)
+  },
+  answerPreviewPermission: (webContentsId, id, allow) =>
+    ipcRenderer.invoke('hermes:preview-permission:answer', webContentsId, id, allow),
+  stopPreviewCapture: webContentsId => ipcRenderer.invoke('hermes:preview-permission:stop', webContentsId),
+  acceptPreviewCertificate: webContentsId => ipcRenderer.invoke('hermes:preview-certificate:accept', webContentsId),
+  readPreviewGuestFrame: (webContentsId, steps, code) =>
+    ipcRenderer.invoke('hermes:preview-guest-frame:read', webContentsId, steps, code),
   syncPreviewSignins: request => ipcRenderer.invoke('hermes:preview-signins:sync', request),
   migratePreviewSigninsForProfile: (request: { oldProfile: string; newProfile: string }) =>
     ipcRenderer.invoke('hermes:preview-signins:profile-renamed', request),
@@ -586,7 +649,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     cancel: id => ipcRenderer.invoke('hermes:mcp-oauth:cancel', id)
   },
   openPreviewInBrowser: url => ipcRenderer.invoke('hermes:openPreviewInBrowser', url),
-  reachPreviewUrl: url => ipcRenderer.invoke('hermes:preview:reach', url),
+  reachPreviewUrl: (url, owner) => ipcRenderer.invoke('hermes:preview:reach', url, owner),
   getConnectionTarget: profile => ipcRenderer.invoke('hermes:connection:target', profile),
   setActiveConnectionRoute: route => ipcRenderer.send('hermes:connection:active-route', route),
   fetchLinkTitle: url => ipcRenderer.invoke('hermes:fetchLinkTitle', url),
@@ -617,6 +680,17 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.on('hermes:zoom:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:zoom:changed', listener)
+    }
+  },
+  // Zoom of one Browser page, separate from the window zoom above.
+  pageZoom: {
+    get: webContentsId => ipcRenderer.invoke('hermes:page-zoom:get', webContentsId),
+    change: (webContentsId, action) => ipcRenderer.send('hermes:page-zoom:change', webContentsId, action),
+    onChanged: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:page-zoom:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:page-zoom:changed', listener)
     }
   },
   revealLogs: () => ipcRenderer.invoke('hermes:logs:reveal'),
@@ -728,6 +802,19 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:close-preview-requested', listener)
   },
+  onPreviewGuestOpenTab: callback => {
+    const listener = (_event, request) => callback(request)
+    ipcRenderer.on('hermes:preview-guest-open-tab', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-open-tab', listener)
+  },
+  // `inFront` says whether the page behind the popup is; only then may it take the focus.
+  onPreviewGuestPopup: inFront => {
+    const listener = (_event, guestId) => inFront(guestId) && ipcRenderer.send('hermes:preview-guest-popup', guestId)
+    ipcRenderer.on('hermes:preview-guest-popup', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-popup', listener)
+  },
   onPreviewNav: callback => {
     const listener = (_event, command, requestId?: unknown) => {
       const claimed = callback(command) === true
@@ -825,7 +912,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   // Soft gateway-mode apply finished tearing down the primary backend. Renderer
   // should wipe session lists + re-dial without a window reload. `detail.profile`
-  // names the one profile whose route moved (a plugin's setProfileBackend).
+  // names the one profile whose route moved (a plugin's setProfileBackend);
+  // `detail.renamed` is an agent another window renamed.
   onConnectionApplied: callback => {
     const listener = (_event, detail) => callback(detail && typeof detail === 'object' ? detail : {})
     ipcRenderer.on('hermes:connection:applied', listener)

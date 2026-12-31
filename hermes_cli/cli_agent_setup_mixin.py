@@ -269,6 +269,14 @@ def _retire_agent(cli) -> None:
     cli.agent = None
 
 
+def _route_key(cli) -> Any:
+    """The key this launch names for its endpoint: the typed (or alias) one, the no-key placeholder on a typed URL
+    no saved key belongs to, else None and the resolver picks."""
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+    keyless = cli._explicit_base_url and cli._explicit_base_url == getattr(cli, "_keyless_url", None)
+    return cli._explicit_api_key or (NO_KEY_PLACEHOLDER if keyless else None)
+
+
 class CLIAgentSetupMixin:
     """Agent construction + session-resume display methods for ``HermesCLI``."""
 
@@ -293,7 +301,7 @@ class CLIAgentSetupMixin:
                 # or `hermes -m mimo-v2.5 --provider opencode-go` resolves an api_mode/base_url the
                 # sent model cannot use (#112600).
                 runtime = resolve_runtime_provider(
-                    requested=self.requested_provider, explicit_api_key=self._explicit_api_key,
+                    requested=self.requested_provider, explicit_api_key=_route_key(self),
                     explicit_base_url=self._explicit_base_url, target_model=self.model or None)
             except Exception as exc:
                 _primary_exc = exc
@@ -444,7 +452,7 @@ class CLIAgentSetupMixin:
         try:
             with deferred_token_mint():  # a readiness probe never needs a live token
                 runtime = resolve_runtime_provider(
-                    requested=self.requested_provider, explicit_api_key=self._explicit_api_key,
+                    requested=self.requested_provider, explicit_api_key=_route_key(self),
                     explicit_base_url=self._explicit_base_url)
         except Exception as exc:
             return False, exc

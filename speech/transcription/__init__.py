@@ -6,7 +6,9 @@
 - ``chunking``: splits cloud input over a provider's upload cap.
 - ``cloud``: cloud backends.
 - ``command``: the command-provider backend.
-- ``local``: the faster-whisper backend.
+- ``tinyasr``: the default on-device engine; ``tinyasr_models`` lists its model files.
+- ``languages``: whether a config runs TinyASR or Whisper.
+- ``local``: the faster-whisper backend, for a chosen Whisper size.
 - ``whisper_cpp``: the managed whisper.cpp command.
 - ``streaming``: live transcription sessions.
 - ``lease``: warm-up and release leases for the local engine.

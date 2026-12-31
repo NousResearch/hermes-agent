@@ -42,10 +42,23 @@ export const zhHantOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: {
+    categories: {
+      editor: '檔案編輯器（固定按鍵）'
+    },
     actions: {
+      'editor.save': '儲存檔案',
+      'editor.comment': '註解或取消註解行',
+      'editor.indent': '增加縮排',
+      'editor.outdent': '減少縮排',
+      'editor.moveLine': '上移 / 下移行',
+      'editor.deleteLine': '刪除行',
+      'editor.undo': '復原',
+      'editor.redo': '重做',
+      'editor.cancel': '取消編輯',
       'agents.new': '新增設定檔（設定檔頁面）',
       'nav.back': '上一頁',
       'nav.forward': '下一頁',
+      'view.editPreview': '編輯預覽中的檔案',
       'composer.voice': '開始 / 停止語音對話',
       'composer.dictate': '開始 / 停止語音聽寫'
     }
@@ -314,7 +327,7 @@ export const zhHantOverrides = {
   pageDescriptions: {
     library: '你的智能體產生或儲存的圖片、檔案與連結，全都集中在這裡。',
     agent: '這個智能體可以做什麼、知道什麼，以及何時自主工作。',
-    providers: '你的智能體所依賴的 AI 服務。使用帳號登入或新增金鑰。',
+    providers: '此智慧體所依賴的 AI 服務。使用帳號登入或新增金鑰。',
     toolsKeys: '讓你的智能體使用外部工具（例如網頁搜尋或語音）的金鑰。',
     mainModel: '新對話開始使用的模型，以及它的思考強度。',
     behavior: '你的智能體如何與你交流，以及在對話中顯示什麼。',

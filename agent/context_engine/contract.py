@@ -325,8 +325,8 @@ class ContextEngine(ABC):
     def bind_host(self, host: EngineHost) -> None:
         """Receive the owning agent's host handles once, after construction and before ``on_session_start``.
 
-        ``host.owner()`` reads the agent now; its lineage and role can change after construction, so read it
-        when needed. ``host.stock_compressor()`` builds a new built-in compressor configured from
+        ``host.owner()`` reads the agent now. A delegated child's or fork's role and depth are bound at construction,
+        so the owner read here is the owner its turns see. ``host.stock_compressor()`` builds a new built-in compressor configured from
         ``compression.*`` for the agent's current model, for engines that delegate to the built-in compaction.
         """
 

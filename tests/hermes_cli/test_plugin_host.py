@@ -76,6 +76,36 @@ def test_demand_replacement_before_close_reloads_the_hosted_tool(tmp_path, monke
         host.shutdown()
 
 
+def test_late_hello_failure_does_not_stop_the_replacement(tmp_path, monkeypatch):
+    from hermes_cli import plugin_host
+
+    _home_with_plugins(tmp_path, monkeypatch, {})
+    host = PluginManager()._plugin_host()
+    call = plugin_host.Channel.call
+    replacement = None
+
+    def fail_first_hello(channel, method, *args, **kwargs):
+        nonlocal replacement
+        if method == "hello":
+            monkeypatch.setattr(plugin_host.Channel, "call", call)
+            host._proc.kill()
+            host._proc.wait(timeout=5)
+            # A second caller finishes its start before the first handles the error.
+            host.ensure_started()
+            replacement = host.pid
+            raise OSError("late hello failure")
+        return call(channel, method, *args, **kwargs)
+
+    monkeypatch.setattr(plugin_host.Channel, "call", fail_first_hello)
+    try:
+        with pytest.raises(plugin_host.PluginHostUnavailable, match="late hello failure"):
+            host.ensure_started()
+        assert host.alive and host.pid == replacement
+        assert len(host._deaths) == 1
+    finally:
+        host.shutdown()
+
+
 def test_post_api_hook_survives_non_record_model_dumps(tmp_path, monkeypatch):
     from pydantic import BaseModel, RootModel
 

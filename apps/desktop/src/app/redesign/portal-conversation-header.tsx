@@ -45,6 +45,7 @@ import {
   SIMPLE_CHAT_CHIP_HOST_SLOT,
   simpleChatChipHostId
 } from '@/lib/simple-chat-chip-host'
+import { cn } from '@/lib/utils'
 import { enterPane } from '@/store/fronted-chat'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -68,6 +69,7 @@ import {
 import {
   $portalConversationZones,
   classifyPortalZone,
+  conversationZonesWithChatIn,
   isConversationPane,
   isPageTabPane,
   type PortalConversationZones,
@@ -334,6 +336,21 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
   }
 
+  if (portal && tree && isToolInChatRow(node, options.shown, strip)) {
+    return toolInChatRowChrome(
+      conversationZoneChrome({
+        active: options.active,
+        compact,
+        isAdvanced: advanced,
+        node,
+        overflowTabs: toOverflowEntries,
+        shown: options.shown,
+        zones: conversationZonesWithChatIn(tree, node)
+      }),
+      { active: options.active, advanced }
+    )
+  }
+
   const pageTab = simplePageTabChrome({ active: options.active, advanced, minimized: node.minimized, portal, strip })
 
   if (pageTab) {
@@ -344,6 +361,37 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     conversationBar: false,
     conversationHeader: null,
     stripVisible: strip
+  }
+}
+
+const isToolInChatRow = (node: GroupNode, shown: readonly string[], strip: boolean) =>
+  strip && !node.minimized && shown.includes('workspace')
+
+/** A tool or plugin tab in front of the main chat's row. The chat's controls leave the bar but keep
+ *  their room, so no tab moves from under the pointer when one is picked. Simple mode keeps the
+ *  right-sidebar toggle in view beside a page or plugin tab, and there the strip gains a "+" the
+ *  chats do not have: the room gives way by its width. */
+function toolInChatRowChrome(
+  chat: ZoneHeaderChrome,
+  { active, advanced }: { active: string; advanced: boolean }
+): ZoneHeaderChrome {
+  return {
+    conversationBar: true,
+    conversationHeader: (
+      <div
+        className={cn(
+          'invisible flex shrink-0 items-center',
+          !advanced && '-ms-7',
+          !advanced && isPageTabPane(active) && '[&_[data-slot=portal-side-panel-toggle]]:visible'
+        )}
+        data-slot="portal-chat-controls-room"
+      >
+        {chat.conversationHeader}
+      </div>
+    ),
+    headerLeading: chat.headerLeading,
+    stripTrailing: chat.stripTrailing,
+    stripVisible: true
   }
 }
 

@@ -30,12 +30,12 @@ beforeEach(() => {
   $shellChoice.set(true)
   document.documentElement.dataset.shell = 'portal'
 
-  // The real rule for a chat tab's width: the one block of the sheet that sizes tabs at 11rem.
+  // The real rule for a chat tab's width: the one block of the sheet that starts tabs at 11rem.
   const css = readFileSync('src/app/redesign/portal-shell.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-  const rule = css.match(/[^{}]+\{[^{}]*max-inline-size: 11rem;[^{}]*\}/)
+  const rule = css.match(/[^{}]+\{[^{}]*flex: 0 1 11rem;[^{}]*\}/)
   const style = document.createElement('style')
   // jsdom resolves the physical property.
-  style.textContent = rule![0].replace('max-inline-size', 'max-width')
+  style.textContent = rule![0].replace('min-inline-size', 'min-width')
   document.head.append(style)
 
   disposers.push(
@@ -61,7 +61,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** The width cap each tab of a zone gets with `active` in front. */
+/** The least width each tab of a zone gets with `active` in front. */
 function widths(panes: string[], active: string) {
   const node = group(panes, { active, id: 'zone' })
   $layoutTree.set(node)
@@ -72,18 +72,18 @@ function widths(panes: string[], active: string) {
     </MemoryRouter>
   )
 
-  const caps = [...document.querySelectorAll('[data-tree-tab]')].map(tab => getComputedStyle(tab).maxWidth)
+  const floors = [...document.querySelectorAll('[data-tree-tab]')].map(tab => getComputedStyle(tab).minWidth)
   unmount()
 
-  return caps
+  return floors
 }
 
 it('gives every chat tab the same width whichever tab is in front', () => {
   for (const active of CHATS) {
-    expect(widths(CHATS, active), active).toEqual(['11rem', '11rem', '11rem'])
+    expect(widths(CHATS, active), active).toEqual(['10rem', '10rem', '10rem'])
   }
 })
 
 it('leaves a strip without the main chat sized by its titles', () => {
-  expect(widths(['session-tile:a', 'files'], 'session-tile:a')).not.toContain('11rem')
+  expect(widths(['session-tile:a', 'files'], 'session-tile:a')).not.toContain('10rem')
 })

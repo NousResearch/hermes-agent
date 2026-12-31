@@ -134,6 +134,17 @@ export function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] 
   })
 }
 
+function conversationZoneSummary(tree: LayoutNode, groups: GroupNode[]): PortalConversationZones {
+  const edges = edgeGroupIds(tree, group => groups.includes(group))
+
+  return { count: groups.length, leadingId: edges?.leadingId ?? null, trailingId: edges?.trailingId ?? null }
+}
+
+/** The conversation zones as they are with a chat in front of `node`, whatever is in front now. */
+export function conversationZonesWithChatIn(tree: LayoutNode, node: GroupNode): PortalConversationZones {
+  return conversationZoneSummary(tree, [...visibleConversationGroups(tree).filter(group => group.id !== node.id), node])
+}
+
 /**
  * Zero-churn derived store for `usePortalZoneHeader`.
  *
@@ -169,13 +180,7 @@ export const $portalConversationZones = computed(
       return cachedConversationZones
     }
 
-    const groups = visibleConversationGroups(tree)
-    const edges = edgeGroupIds(tree, group => groups.includes(group))
-    const next: PortalConversationZones = {
-      count: groups.length,
-      leadingId: edges?.leadingId ?? null,
-      trailingId: edges?.trailingId ?? null
-    }
+    const next = conversationZoneSummary(tree, visibleConversationGroups(tree))
 
     if (
       next.count !== cachedConversationZones.count ||

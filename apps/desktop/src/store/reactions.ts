@@ -49,6 +49,24 @@ function writeReactions(messageId: string, reactions: MessageReaction[], rowId?:
   )
 }
 
+/** The gateway answers with ONE row's reactions. On a reply joined from several rows, the other
+ *  author's may be stored on another row, so what is shown of theirs stays. */
+function rowAnswer(
+  message: ChatMessage | undefined,
+  { reactions, row_id }: MessageReactResponse,
+  author: MessageReaction['author']
+): MessageReaction[] {
+  const joined = message?.rowId !== undefined && (message.reactionRowId !== undefined || row_id !== message.rowId)
+
+  if (!joined) {
+    return reactions
+  }
+
+  const answered = new Set([author, ...reactions.map(reaction => reaction.author)])
+
+  return [...(message.reactions ?? []).filter(reaction => !answered.has(reaction.author)), ...reactions]
+}
+
 /**
  * Toggle *author*'s reaction on a persisted message.
  *
@@ -112,7 +130,8 @@ export async function toggleMessageReaction(
     })
 
     // Learn the row id from the response so later toggles address it directly.
-    writeReactions(message.id, result?.reactions ?? [], result?.row_id)
+    const shown = $messages.get().find(m => m.id === message.id)
+    writeReactions(message.id, result ? rowAnswer(shown, result, author) : [], result?.row_id)
   } catch (err) {
     // Be optimistic, THEN honest: a rejected write rolls back visibly and says
     // why, instead of the reaction quietly vanishing (desktop AGENTS.md).

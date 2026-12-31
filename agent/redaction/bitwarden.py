@@ -31,6 +31,11 @@ _BITWARDEN_ACCESS_TOKEN_RE = re.compile(
     + f"|{_BREAK}[A-Za-z0-9]{{30}}(?:(?::|%3[Aa])(?:{_KEY_CHAR}|{_KEY_PAD}){{16,}}|(?![A-Za-z0-9])))")
 
 
+def contains_bitwarden_token(text: str) -> bool:
+    """True when *text* holds a Bitwarden Secrets Manager access token."""
+    return "-" in text and BITWARDEN_GATE_RE.search(text) is not None and _BITWARDEN_ACCESS_TOKEN_RE.search(text) is not None
+
+
 def mask_bitwarden_tokens(text: str, mask) -> str:
     """*text* with every Bitwarden Secrets Manager access token replaced by ``mask(token)``."""
     if "-" not in text or BITWARDEN_GATE_RE.search(text) is None:

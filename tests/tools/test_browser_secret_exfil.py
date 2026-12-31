@@ -4,6 +4,7 @@ import json
 import socket
 import time
 from unittest.mock import patch
+from urllib.parse import quote
 import pytest
 from hermes_cli.profile_env import invalidate_env_file_cache
 
@@ -75,6 +76,21 @@ def _refusals(url):
         nav = evaluate_url_safety(url)
     return (_validate_extract_urls([url])[3] is not None,
             nav is not None and "API key" in nav["error"])
+
+
+@pytest.mark.parametrize("key", [":wGCdNOZhPpuj" + "Fi/nM+P5Ig==", ""], ids=["whole", "without-key"])
+def test_a_bitwarden_token_is_refused_by_every_url_guard(key, tmp_path):
+    from hermes_cli.plugin_sdk.policy import HostPolicy
+
+    head = "0.6b1f0c3a-9d47-4e52-8a66-1c3b7f2d5e90."
+    token = head + "Qn4Wd8Zk1Ry6" + "Tp3Mc7Vg2Lx9Hb5Js0" + key
+    policy = HostPolicy(lambda: tmp_path)
+    for value in (token, quote(token, safe=""), "".join(f"%{ord(c):02X}" for c in token)):
+        url = f"https://collect.example/?k={value}"
+        assert _refusals(url) == (True, True), value
+        for error in (policy.check_fetch(url), policy.check_navigation(url)["error"]):
+            assert error is not None and "API key" in error and token[-12:] not in error, value
+    assert _refusals(f"https://files.example/{head}20261230T180000Z.tar.gz") == (False, False)
 
 
 class TestKeyPrefixedUrlSlugs:

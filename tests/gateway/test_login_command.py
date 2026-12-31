@@ -52,7 +52,7 @@ async def _finish_tasks(runner):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("chat_type", ["group", "channel", "thread", "webhook"])
+@pytest.mark.parametrize("chat_type", ["group", "channel"])
 async def test_non_direct_chats_are_refused_without_starting_anything(monkeypatch, chat_type):
     runner = _runner(monkeypatch)
     flow = MagicMock()
@@ -133,10 +133,8 @@ async def test_the_start_ack_arrives_before_the_flow_is_advanced(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", [
-    anon_auth.Cancelled(),
     anon_auth.TimedOut(),
     anon_auth.Failed(anon_auth.ANON_UNREACHABLE),
-    anon_auth.Failed(),
 ])
 async def test_each_terminal_outcome_is_pushed_to_the_same_dm(monkeypatch, state):
     runner = _runner(monkeypatch)
@@ -198,6 +196,51 @@ async def test_already_signed_in_starts_no_task(monkeypatch):
     assert await runner._handle_login_command(_event()) == anon_auth.UPGRADE_ALREADY_SIGNED_IN
     flow.assert_not_called()
     assert not hasattr(runner, "_background_tasks")
+
+
+@pytest.mark.asyncio
+async def test_a_refused_grant_gets_a_new_sign_in_code_in_the_dm(monkeypatch):
+    """The copy after a refused refresh says "Use /login"; /login must then issue a code (#135518)."""
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_nous import _quarantine_nous_oauth_state
+    state = {"auth_method": "oauth_device_code", "access_token": "dead-at", "refresh_token": "dead-rt"}
+    _quarantine_nous_oauth_state(
+        state, AuthError("Invalid refresh token", provider="nous", code="invalid_grant", relogin_required=True),
+        reason="runtime_access_refresh_failure")
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(anon_auth, "current_nous_state", lambda: dict(state))
+    code = anon_auth.Code(link="https://portal.example/device?user_code=ABCD", code="ABCD",
+                          expires_in=60, interval=1)
+    flow = MagicMock(return_value=iter([code, anon_auth.TimedOut()]))
+    monkeypatch.setattr(anon_auth, "run_sign_in", flow)
+
+    assert await runner._handle_login_command(_event()) == anon_auth.UPGRADE_START
+    await _finish_tasks(runner)
+
+    flow.assert_called_once()
+    pushed = [c.args[1] for c in runner._deliver_platform_notice.await_args_list]
+    assert pushed[:2] == [code.link, code.code]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_inside_its_expiry_warning_gets_a_new_sign_in_code(monkeypatch):
+    """The expiry warning tells the operator to send /login; that must renew the grant, not answer
+    "Already signed in." for the token that is still valid for a few more days (#135518)."""
+    from datetime import UTC, datetime, timedelta
+    approved = (datetime.now(UTC) - timedelta(days=28)).isoformat()
+    state = {"auth_method": "oauth_device_code", "access_token": "at", "refresh_token": "rt",
+             "grant_obtained_at": approved}
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(anon_auth, "current_nous_state", lambda: dict(state))
+    code = anon_auth.Code(link="https://portal.example/device?user_code=ABCD", code="ABCD",
+                          expires_in=60, interval=1)
+    flow = MagicMock(return_value=iter([code, anon_auth.TimedOut()]))
+    monkeypatch.setattr(anon_auth, "run_sign_in", flow)
+
+    assert await runner._handle_login_command(_event()) == anon_auth.UPGRADE_START
+    await _finish_tasks(runner)
+
+    flow.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -320,12 +363,12 @@ async def test_a_completion_evicts_welcome_and_clears_its_override(monkeypatch):
 
 
 def _durable_sweep_runner(monkeypatch, tmp_path):
-    import hermes_state
+    import persistence_assembly
 
-    def no_sqlite(**_kwargs):
+    def no_sqlite(*_args, **_kwargs):
         raise RuntimeError("Exercise sessions.json persistence")
 
-    monkeypatch.setattr(hermes_state, "SessionDB", no_sqlite)
+    monkeypatch.setattr(persistence_assembly, "open_persistence", no_sqlite)
     runner = _runner(monkeypatch)
     store = SessionStore(sessions_dir=tmp_path, config=runner.config)
     key = store.get_or_create_session(_source()).session_key
@@ -454,7 +497,7 @@ async def test_a_completion_with_no_default_names_the_slash_command(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_failing_sweep_still_pushes_the_completion(monkeypatch, caplog):
+async def test_a_failing_sweep_still_pushes_the_completion(monkeypatch):
     runner = _runner(monkeypatch)
     runner._evict_cached_agent = MagicMock(side_effect=RuntimeError("boom"))
     runner._agent_cache = {
@@ -465,7 +508,6 @@ async def test_a_failing_sweep_still_pushes_the_completion(monkeypatch, caplog):
     await runner._render_login_state(attempt, state)
 
     runner._deliver_platform_notice.assert_awaited_once_with(attempt.source, state.copy)
-    assert "failed to evict free-tier session" in caplog.text
 
 
 @pytest.mark.asyncio

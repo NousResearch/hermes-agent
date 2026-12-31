@@ -2,9 +2,11 @@ import type { Terminal } from '@xterm/xterm'
 import type { RefObject } from 'react'
 
 import type { HermesTerminalSession } from '@/global'
-import { isBrowserHostedDesktop } from '@/lib/platform'
+import { translateNow } from '@/i18n'
+import { hostHas } from '@/lib/host-capabilities'
 
-import { $terminals, markTerminalPersistent, removeExitedTerminal } from './terminals'
+import { defaultTerminalGateway, runsElsewhere, terminalGatewayOf } from './terminal-gateway'
+import { $terminals, adoptTerminalGateway, markTerminalPersistent, removeExitedTerminal } from './terminals'
 
 type TerminalApi = Window['hermesDesktop']['terminal']
 
@@ -20,6 +22,23 @@ const TERMINAL_EXIT_MESSAGES: Record<string, string> = {
   'signed-out': 'Signed out of Hermes. Sign this browser in again, then press Enter to reconnect.'
 }
 
+const TERMINAL_UNAVAILABLE_KEYS = {
+  missing: 'rightSidebar.terminalGatewayRemovedBody',
+  'no-shell': 'rightSidebar.terminalGatewayNoShellBody',
+  'too-old': 'rightSidebar.terminalGatewayTooOldBody',
+  unresolved: 'rightSidebar.terminalGatewayUnresolvedBody'
+} as const
+
+// Undo what the ended program may have left switched on, before the next shell draws: its
+// full-screen view (which has no scrollback), mouse and focus reports, bracketed paste, then a
+// soft reset (cursor keys, hidden cursor, scroll region, colours). The scrollback stays.
+function leaveEndedProgram(term: Terminal) {
+  // Outside the full-screen view 1049l would still move the cursor back over old output.
+  const leaveFullScreen = term.buffer.active.type === 'alternate' ? '\x1b[?1049l' : ''
+
+  term.write(`${leaveFullScreen}\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[!p\r\n`)
+}
+
 // True once the page/app is tearing down (Cmd+Q, Alt+F4, window close, reload).
 // App quit kills the PTYs from the main process, which fires onExit in the
 // renderer — but React skips effect cleanups on teardown, so the per-instance
@@ -29,8 +48,11 @@ const TERMINAL_EXIT_MESSAGES: Record<string, string> = {
 let appTearingDown = false
 
 if (typeof window !== 'undefined') {
-  const markTearingDown = () => {
-    appTearingDown = true
+  const markTearingDown = (event: Event) => {
+    // An unload that asks first may be cancelled; pagehide marks it if it goes ahead.
+    if (!event.defaultPrevented) {
+      appTearingDown = true
+    }
   }
 
   window.addEventListener('pagehide', markTearingDown)
@@ -128,10 +150,48 @@ export function createSessionAttemptController(
       term.write(`${message}\r\n`)
     }
 
+    const showUnavailable = (reason: keyof typeof TERMINAL_UNAVAILABLE_KEYS) => {
+      restoreHistory()
+      setStatus('closed')
+      term.write(`\r\n${translateNow(TERMINAL_UNAVAILABLE_KEYS[reason])}\r\n`)
+    }
+
+    // The tab's own gateway; a tab from an older Desktop takes the one picked
+    // in Sessions (never the window-backend route, which a pick doesn't move)
+    // and records it BEFORE the start, so a failed start retries on it too.
+    const tab = $terminals.get().find(entry => entry.id === id)
+
+    if (tab?.gatewayRemoved) {
+      showUnavailable('missing')
+
+      return
+    }
+
+    const gateway = terminalGatewayOf(tab) ?? defaultTerminalGateway()
+
+    if (gateway) {
+      adoptTerminalGateway(id, gateway)
+    }
+
     void terminalApi
       // Prefer the last observed cwd so retry/relaunch stays in the same directory.
-      .start({ cols: term.cols, cwd: resolveCwd(), rows: term.rows, restoreKey: id, resumeOnly })
+      .start({ cols: term.cols, cwd: resolveCwd(), restoreKey: id, resumeOnly, rows: term.rows, ...gateway })
       .then(async session => {
+        // No registry to pick from (Webapp, early boot): main routed it.
+        if (!gateway && session.connectionId) {
+          adoptTerminalGateway(id, { connectionId: session.connectionId })
+        }
+
+        if (session.unavailable) {
+          // The gateway is gone or has no shell: an exited tab, never a
+          // local shell under the remote's name.
+          if (!isDisposed() && current) {
+            showUnavailable(session.unavailable)
+          }
+
+          return
+        }
+
         persistent = Boolean(session.persistent)
         resumeOnly = persistent
 
@@ -184,12 +244,25 @@ export function createSessionAttemptController(
             }
 
             if (exit.signal === 'disconnected') {
-              armRetry('\r\nTerminal disconnected. Press Enter to start a new shell; scrollback is preserved.')
+              armRetry(`\r\n${translateNow('rightSidebar.terminalDisconnectedBody')}`)
 
               return
             }
 
-            // Only a current process exit removes the persisted tab.
+            // A shell that ended cleanly closes its tab; a failed or killed one keeps its
+            // scrollback (the error is usually the last thing it printed) and Enter starts a new shell.
+            if (exit.code || exit.signal) {
+              resumeOnly = false
+              armRetry(`\r\n${translateNow('rightSidebar.terminalExitedBody', exit.code, exit.signal)}`)
+              // Only on Enter: until then the ended screen stays up to be read.
+              retrySession = () => {
+                leaveEndedProgram(term)
+                startSession()
+              }
+
+              return
+            }
+
             removeExitedTerminal(id)
           })
         )
@@ -252,10 +325,12 @@ export function createSessionAttemptController(
         } else if (signal === 'expired') {
           resumeOnly = false
           armRetry(TERMINAL_EXIT_MESSAGES.expired)
-        } else if (isBrowserHostedDesktop()) {
+        } else if (hostHas('retryTerminalSpawn') || runsElsewhere(gateway)) {
+          // A browser host or another machine can come back (host offline,
+          // tunnel still connecting): Enter tries again.
           armRetry(`Terminal failed to start: ${message}. Press Enter to retry.`)
         } else {
-          // Native Desktop spawns a local shell: a failed spawn shows its error
+          // A local shell on native Desktop: a failed spawn shows its error
           // and the tab stays closed, as on main. Retrying it fails the same way.
           setStatus('closed')
           term.write(`Terminal failed to start: ${message}\r\n`)

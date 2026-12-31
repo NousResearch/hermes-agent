@@ -3,7 +3,7 @@ import { type ResolvedOwner, setSttLease } from '@/hermes'
 // The desktop's voice-input sessions — push-to-talk dictation and the voice
 // conversation loop — are the user telling us STT is about to be needed (or no
 // longer is). The backend turns that into engine lifecycle: acquiring a lease
-// pre-loads the local faster-whisper model (first-use download + load) so the
+// prepares the local speech model (first-use download, and a Whisper size's load) so the
 // transcription request starts hot instead of paying the cold cost inside its
 // timeout (issue #105955); releasing drops the refcount but keeps the shared
 // model resident for the gateway/CLI surfaces.
@@ -42,6 +42,17 @@ function keyFor(lease: string, owner: ResolvedOwner): string {
 
 /** Latest requested state per (lease, owner): true = acquire, false = release. */
 const intent = new Map<string, boolean>()
+
+/** True while any voice-input lease is held (dictation or a conversation). */
+export function anySttLeaseActive(): boolean {
+  for (const active of intent.values()) {
+    if (active) {
+      return true
+    }
+  }
+
+  return false
+}
 
 /** The last queued operation per (lease, owner), until it settles. */
 const tails = new Map<string, { active: boolean; promise: Promise<void> }>()

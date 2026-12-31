@@ -6,21 +6,32 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { Plus, X } from '@/lib/icons'
+import { ChevronDown, ChevronUp, Plus, X } from '@/lib/icons'
+import { catalogProviderMatches } from '@/lib/model-options'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 
 import { CONTROL_TEXT } from './constants'
 import { ModelSelect } from './model-select'
+import { useSettingsRequestScope } from './profile-scope'
+import { SettingsAddRow, SettingsCard, SettingsEmptyRow } from './settings-card'
 
 // An entry is `{provider, model}` plus whatever routing the user hand-wrote
-// (`base_url`, `api_key`, `key_env`, `api_mode`, ...). The editor only edits
-// the two selects; every other key rides along untouched, or an autosave
-// would rewrite a local-gateway chain as bare provider/model pairs and route
-// fallbacks to the public provider (#89184).
+// (`base_url`, `api_key`, `key_env`, `api_mode`, ...). Preserve that routing
+// when the provider stays the same, including ordinary edits to local-gateway
+// chains (#89184). An explicit provider switch starts a different route.
 interface FallbackEntry extends Record<string, unknown> {
   provider: string
   model: string
+}
+
+// `owner` is the provider the entry's hidden settings were written for. It stays behind while
+// another provider is picked without a model yet, so undoing that pick keeps the settings. It
+// is editor state only and is never emitted.
+interface FallbackRow {
+  entry: FallbackEntry
+  id: number
+  owner: string
 }
 
 // Normalize the raw config value (`fallback_providers`: a list of
@@ -58,6 +69,11 @@ function entriesEqual(a: FallbackEntry[], b: FallbackEntry[]): boolean {
   return a.length === b.length && a.every((entry, index) => JSON.stringify(entry) === JSON.stringify(b[index]))
 }
 
+// One endpoint in the form the catalog compares it by: trimmed, no trailing slash, lower case.
+function endpointKey(url: unknown): string {
+  return typeof url === 'string' ? url.trim().replace(/\/+$/, '').toLowerCase() : ''
+}
+
 /**
  * Structured editor for the top-level `fallback_providers` config list — a
  * chain of `{provider, model}` pairs tried in order when the default model
@@ -71,17 +87,21 @@ function entriesEqual(a: FallbackEntry[], b: FallbackEntry[]): boolean {
  */
 export function FallbackModelsField({
   value,
-  onChange
+  onChange,
+  variant = 'inline'
 }: {
   value: unknown
   onChange: (next: FallbackEntry[]) => void
+  /** `card`: the agent Model page's numbered list card ending in "+ Add fallback" (895:10560). */
+  variant?: 'card' | 'inline'
 }) {
   const { t } = useI18n()
   const m = t.settings.model
+  const scope = useSettingsRequestScope(undefined)
 
   const modelOptions = useQuery({
-    queryKey: ['model-options', 'global'],
-    queryFn: () => getGlobalModelOptions()
+    queryKey: scope ? ['model-options', 'global', scope.connectionId, scope.profile] : ['model-options', 'global'],
+    queryFn: () => getGlobalModelOptions(undefined, scope)
   })
 
   const customModels = useStore($customModels)
@@ -91,14 +111,23 @@ export function FallbackModelsField({
     customModels
   )
 
-  const [rows, setRows] = useState<FallbackEntry[]>(() => normalizeEntries(value))
+  const nextRowIdRef = useRef(0)
+  const wrapRows = (entries: FallbackEntry[]) =>
+    entries.map(entry => {
+      nextRowIdRef.current += 1
+
+      return { entry, id: nextRowIdRef.current, owner: entry.provider }
+    })
+
+  const [rows, setRows] = useState<FallbackRow[]>(() => wrapRows(normalizeEntries(value)))
+  const stepRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   // Last complete chain we emitted (or seeded). Autosave echoes the same
   // filtered list back through `value`; ignore that echo so draft rows stay.
   const lastEmittedRef = useRef(normalizeEntries(value))
 
   // Resync on real external changes (profile switch / config reload). Skip
   // when `value` is just our own commit echoing through the parent.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const persisted = normalizeEntries(value)
 
@@ -107,11 +136,11 @@ export function FallbackModelsField({
     }
 
     lastEmittedRef.current = persisted
-    setRows(persisted)
+    setRows(wrapRows(persisted))
   }, [value])
 
-  const commit = (next: FallbackEntry[]) => {
-    const complete = completeEntries(next)
+  const commit = (next: FallbackRow[]) => {
+    const complete = completeEntries(next.map(item => item.entry))
 
     setRows(next)
     lastEmittedRef.current = complete
@@ -119,50 +148,176 @@ export function FallbackModelsField({
   }
 
   const updateRow = (index: number, patch: Partial<FallbackEntry>) =>
-    commit(rows.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)))
+    commit(
+      rows.map((item, i) => {
+        if (i !== index) {
+          return item
+        }
+
+        const entry: FallbackEntry = { ...item.entry, ...patch }
+
+        // A provider without a model is an unfinished pick and is not saved: the settings stay
+        // with their owner until a model completes the pair.
+        if (!entry.provider || !entry.model) {
+          return { ...item, entry }
+        }
+
+        const previous = item.owner
+        const lowered = previous.toLowerCase()
+
+        // One provider is saved under several names (`custom:<key>` for the catalog's `<key>`,
+        // another letter case). Resolve the saved name to its own catalog row, exact id first:
+        // only picking that row again is not a switch.
+        const current =
+          providers.find(provider => provider.slug.toLowerCase() === lowered) ??
+          providers.find(
+            provider => catalogProviderMatches(provider, previous) || catalogProviderMatches(provider, lowered)
+          )
+
+        // Bare `custom`, and a name the catalog does not list, are identified by the endpoint on
+        // the row: the provider that serves that endpoint is the one the row already calls. Two
+        // providers on one endpoint differ by key or protocol, so the endpoint then names neither.
+        const endpoint = endpointKey(item.entry.base_url)
+        const serving = endpoint ? providers.filter(provider => endpointKey(provider.api_url) === endpoint) : []
+
+        const servesEndpoint =
+          (!current || lowered === 'custom') && serving.length === 1 && serving[0].slug === entry.provider
+
+        const sameProvider = entry.provider === previous || current?.slug === entry.provider || servesEndpoint
+
+        if (previous && !sameProvider) {
+          // These overrides belong to the outgoing endpoint, not the new provider. A row that had
+          // no provider yet has no endpoint to leave, so completing it keeps what was written.
+          for (const key of [
+            'base_url',
+            'api_key',
+            'api',
+            'key_env',
+            'api_key_env',
+            'api_mode',
+            'transport',
+            'reasoning_echo'
+          ]) {
+            delete entry[key]
+          }
+        }
+
+        return { ...item, entry, owner: entry.provider }
+      })
+    )
+
+  const moveRow = (index: number, delta: -1 | 1) => {
+    const target = index + delta
+
+    if (target < 0 || target >= rows.length) {
+      return
+    }
+
+    const next = [...rows]
+    const [moved] = next.splice(index, 1)
+    next.splice(target, 0, moved)
+    commit(next)
+
+    const hitBoundary = (delta === -1 && target === 0) || (delta === 1 && target === next.length - 1)
+    const focusDir = hitBoundary ? (delta === -1 ? 'down' : 'up') : delta === -1 ? 'up' : 'down'
+    requestAnimationFrame(() => stepRefs.current[`${moved.id}:${focusDir}`]?.focus())
+  }
+
+  const renderRow = (item: FallbackRow, index: number) => {
+    const { entry, id } = item
+    const providerRow = providers.find(provider => provider.slug === entry.provider)
+    const isCard = variant === 'card'
+
+    return (
+      <div className={cn('fallback-models-row flex items-center gap-2', !isCard && 'flex-wrap')} key={id}>
+        <div className="fallback-models-stepper" data-slot="fallback-reorder">
+          <button
+            aria-label={`Move fallback ${index + 1} up`}
+            className="fallback-models-step"
+            disabled={index === 0}
+            onClick={() => moveRow(index, -1)}
+            ref={node => {
+              stepRefs.current[`${id}:up`] = node
+            }}
+            type="button"
+          >
+            <ChevronUp aria-hidden className="size-3" />
+          </button>
+          <button
+            aria-label={`Move fallback ${index + 1} down`}
+            className="fallback-models-step"
+            disabled={index === rows.length - 1}
+            onClick={() => moveRow(index, 1)}
+            ref={node => {
+              stepRefs.current[`${id}:down`] = node
+            }}
+            type="button"
+          >
+            <ChevronDown aria-hidden className="size-3" />
+          </button>
+        </div>
+        <span className="fallback-models-rank w-4 shrink-0 text-center font-mono text-xs text-muted-foreground">
+          {index + 1}
+        </span>
+        <Select onValueChange={provider => updateRow(index, { provider, model: '' })} value={entry.provider}>
+          <SelectTrigger
+            aria-label={`Fallback ${index + 1} ${m.provider}`}
+            className={cn(isCard ? 'fallback-models-select min-w-32' : 'min-w-36', CONTROL_TEXT)}
+          >
+            <SelectValue placeholder={m.provider} />
+          </SelectTrigger>
+          <SelectContent>
+            {providers.map(provider => (
+              <SelectItem key={provider.slug} value={provider.slug}>
+                {provider.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {isCard ? (
+          <span aria-hidden className="fallback-models-slash">
+            /
+          </span>
+        ) : null}
+        <ModelSelect
+          aria-label={`Fallback ${index + 1} ${m.model}`}
+          className={cn(isCard ? 'fallback-models-select min-w-44 flex-1' : 'min-w-52 flex-1')}
+          models={providerRow?.models ?? []}
+          onValueChange={model => updateRow(index, { model })}
+          provider={providerRow}
+          providerSlug={entry.provider}
+          value={entry.model}
+        />
+        <Button
+          aria-label={t.common.remove}
+          className="fallback-models-remove shrink-0"
+          onClick={() => commit(rows.filter((_, i) => i !== index))}
+          size="icon-xs"
+          variant="ghost"
+        >
+          <X className="size-3.5" />
+        </Button>
+      </div>
+    )
+  }
+
+  const addRow = () => commit([...rows, ...wrapRows([{ provider: '', model: '' }])])
+  if (variant === 'card') {
+    return (
+      <SettingsCard className="fallback-models-card">
+        {rows.length === 0 && <SettingsEmptyRow title={m.fallbackEmpty} />}
+        {rows.map(renderRow)}
+        <SettingsAddRow onClick={addRow}>{m.fallbackAdd}</SettingsAddRow>
+      </SettingsCard>
+    )
+  }
 
   return (
     <div className="grid w-full gap-1.5">
       {rows.length === 0 && <p className="text-xs text-muted-foreground">{m.fallbackEmpty}</p>}
-      {rows.map((entry, index) => {
-        const providerRow = providers.find(provider => provider.slug === entry.provider)
-
-        return (
-          <div className="flex flex-wrap items-center gap-2" key={index}>
-            <span className="w-4 shrink-0 text-center font-mono text-[0.7rem] text-muted-foreground">{index + 1}</span>
-            <Select onValueChange={provider => updateRow(index, { provider, model: '' })} value={entry.provider}>
-              <SelectTrigger className={cn('min-w-36', CONTROL_TEXT)}>
-                <SelectValue placeholder={m.provider} />
-              </SelectTrigger>
-              <SelectContent>
-                {providers.map(provider => (
-                  <SelectItem key={provider.slug} value={provider.slug}>
-                    {provider.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <ModelSelect
-              className="min-w-52 flex-1"
-              models={providerRow?.models ?? []}
-              onValueChange={model => updateRow(index, { model })}
-              provider={providerRow}
-              providerSlug={entry.provider}
-              value={entry.model}
-            />
-            <Button
-              aria-label={t.common.remove}
-              onClick={() => commit(rows.filter((_, i) => i !== index))}
-              size="icon-xs"
-              variant="ghost"
-            >
-              <X className="size-3.5" />
-            </Button>
-          </div>
-        )
-      })}
+      {rows.map(renderRow)}
       <div>
-        <Button onClick={() => commit([...rows, { provider: '', model: '' }])} size="sm" variant="textStrong">
+        <Button onClick={addRow} size="sm" variant="textStrong">
           <Plus className="size-3.5" />
           {m.fallbackAdd}
         </Button>

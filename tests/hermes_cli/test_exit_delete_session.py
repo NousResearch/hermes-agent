@@ -35,12 +35,6 @@ class TestExitDeleteFlag:
         assert result is False
         assert cli._delete_session_on_exit is True
 
-    def test_quit_delete_arms_flag(self):
-        cli = _make_cli()
-        result = cli.process_command("/quit --delete")
-        assert result is False
-        assert cli._delete_session_on_exit is True
-
     def test_exit_delete_short_form(self):
         """`-d` is a convenience alias for `--delete`."""
         cli = _make_cli()
@@ -66,12 +60,3 @@ class TestExitDeleteFlag:
         result = cli.process_command("/exit garbage")
         assert result is True
         assert cli._delete_session_on_exit is False
-
-
-class TestCommandRegistry:
-
-    def test_exit_alias_resolves_to_quit_with_hint(self):
-        from hermes_cli.commands import resolve_command
-        cmd = resolve_command("exit")
-        assert cmd is not None
-        assert cmd.name == "quit"

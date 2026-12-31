@@ -17,32 +17,59 @@ import { PageHeader } from '../redesign/page-header'
 interface PendingDraftRow {
   draftId?: string
   preview?: string
+  state?: string
   subject?: string
   to?: string[]
 }
 
 interface HeldMessageRow {
+  eventId?: string
   from?: string
-  kind?: string
-  messageId?: string
-  reason?: string
+  preview?: string
   subject?: string
+}
+
+interface ThreadSummary {
+  lastMessageAt?: string
+  messageCount?: number
+  preview?: string
+  senders?: string[]
+  subject?: string
+  threadId: string
+  unread?: boolean
+}
+
+interface ThreadMessage {
+  extractedText?: string
+  from?: string
+  messageId: string
+  receivedAt?: string
+  subject?: string
+  text?: string
+  to?: string[]
+}
+
+interface ThreadDetail {
+  messages: ThreadMessage[]
+  subject?: string
+  threadId: string
 }
 
 interface MailInboxView {
   address?: string
-  heldMessages?: HeldMessageRow[]
+  drafts?: PendingDraftRow[]
+  held?: HeldMessageRow[]
   inboxId?: string
-  pendingDrafts?: PendingDraftRow[]
-  sendMode?: string
+  outboundMode?: 'direct_send' | 'draft_first'
   trustedSenders?: string[]
-  wakeMode?: string
+  wakePolicy?: 'autonomous' | 'trusted_only'
 }
 
 interface MailViewData {
   defaultDomain?: string
   inboxes?: MailInboxView[]
-  sendingPaused?: boolean
+  thread?: ThreadDetail | null
+  threads?: { items?: ThreadSummary[] } | null
 }
 
 interface MailCalendarLinks {
@@ -60,7 +87,7 @@ interface MailRpcResult {
   view?: MailViewData | null
 }
 
-type MailTab = 'approvals' | 'compose' | 'held' | 'settings'
+type MailTab = 'approvals' | 'compose' | 'held' | 'inbox' | 'settings'
 
 type MailViewProps = React.ComponentProps<'section'>
 
@@ -71,7 +98,9 @@ export function MailView({ className, ...props }: MailViewProps) {
   const [error, setError] = useState<null | string>(null)
   const [view, setView] = useState<MailViewData | null>(null)
   const [links, setLinks] = useState<MailCalendarLinks | null>(null)
-  const [tab, setTab] = useState<MailTab>('compose')
+  const [tab, setTab] = useState<MailTab>('inbox')
+  const [folder, setFolder] = useState<'all' | 'inbox' | 'sent'>('inbox')
+  const [selectedThreadId, setSelectedThreadId] = useState<null | string>(null)
 
   // Claim form state
   const [claimHandle, setClaimHandle] = useState('')
@@ -82,7 +111,7 @@ export function MailView({ className, ...props }: MailViewProps) {
   const [composeBody, setComposeBody] = useState('')
   const [composeSendAt, setComposeSendAt] = useState('')
 
-  // Held-mail release reason keyed by messageId
+  // Held-mail release reason keyed by eventId
   const [releaseReasons, setReleaseReasons] = useState<Record<string, string>>({})
 
   // Trusted sender OTP state
@@ -106,7 +135,12 @@ export function MailView({ className, ...props }: MailViewProps) {
           notifyError('Hermes Mail', res.error_message)
         } else {
           if (res.view) {
-            setView(res.view)
+            setView(prev => ({
+              ...prev,
+              ...res.view,
+              threads: res.view?.threads !== undefined ? res.view.threads : prev?.threads,
+              thread: res.view?.thread !== undefined ? res.view.thread : prev?.thread
+            }))
           }
           if (res.links) {
             setLinks(res.links)
@@ -131,12 +165,19 @@ export function MailView({ className, ...props }: MailViewProps) {
 
   useEffect(() => {
     setLoading(true)
-    void runAction({ kind: 'status' })
+    void runAction({ kind: 'status' }).then(res => {
+      const firstId = res?.view?.inboxes?.[0]?.inboxId
+      if (firstId) {
+        void runAction({ folder: 'inbox', inboxId: firstId, kind: 'list_threads', limit: 30 })
+      }
+    })
   }, [runAction])
 
   const inbox = view?.inboxes?.[0] ?? null
-  const pendingDrafts = inbox?.pendingDrafts ?? []
-  const heldMessages = inbox?.heldMessages ?? []
+  const pendingDrafts = inbox?.drafts ?? []
+  const heldMessages = inbox?.held ?? []
+  const threads = view?.threads?.items ?? []
+  const activeThread = view?.thread ?? null
   const domain = view?.defaultDomain ?? ''
   const address = inbox?.address ?? inbox?.inboxId ?? ''
 
@@ -169,22 +210,32 @@ export function MailView({ className, ...props }: MailViewProps) {
       notifyError('Hermes Mail', 'Enter at least one recipient email address.')
       return
     }
+    const sendAt = composeSendAt.trim()
     const payload: Record<string, unknown> = {
       inboxId: inbox.inboxId,
-      kind: 'compose_send',
+      kind: 'compose',
+      mode: sendAt ? 'schedule' : 'send',
       subject: composeSubject.trim(),
       text: composeBody.trim(),
       to
     }
-    if (composeSendAt.trim()) {
-      payload.sendAt = composeSendAt.trim()
+    if (sendAt) {
+      payload.sendAt = sendAt
     }
-    const res = await runAction(payload, composeSendAt.trim() ? 'Scheduled draft created' : 'Email sent')
+    const res = await runAction(payload, sendAt ? 'Scheduled draft created' : 'Email sent')
     if (res && !res.error_message) {
       setComposeTo('')
       setComposeSubject('')
       setComposeBody('')
       setComposeSendAt('')
+    }
+  }
+
+  const loadFolder = (nextFolder: 'all' | 'inbox' | 'sent') => {
+    setFolder(nextFolder)
+    setSelectedThreadId(null)
+    if (inbox?.inboxId) {
+      void runAction({ folder: nextFolder, inboxId: inbox.inboxId, kind: 'list_threads', limit: 30 })
     }
   }
 
@@ -196,14 +247,26 @@ export function MailView({ className, ...props }: MailViewProps) {
     >
       <PageHeader
         actions={
-          <Button disabled={busy} onClick={() => void runAction({ kind: 'status' })} size="sm" variant="outline">
+          <Button
+            disabled={busy}
+            onClick={() => {
+              void runAction({ kind: 'status' }).then(res => {
+                const id = res?.view?.inboxes?.[0]?.inboxId
+                if (id) {
+                  void runAction({ folder, inboxId: id, kind: 'list_threads', limit: 30 })
+                }
+              })
+            }}
+            size="sm"
+            variant="outline"
+          >
             <Codicon name="refresh" />
             Refresh
           </Button>
         }
         description={
           address
-            ? `Permanent agent address ${address} — manage mail, approvals, held messages, and calendar right in Hermes.`
+            ? `Permanent agent address ${address} — read threads, compose/schedule mail, approve drafts, release held mail, and sync calendars right in Hermes.`
             : 'Claim your agent’s permanent email address and manage mail, approvals, held messages, and calendar right in Hermes.'
         }
         title="Hermes Mail"
@@ -258,15 +321,15 @@ export function MailView({ className, ...props }: MailViewProps) {
             </div>
           </form>
         ) : (
-          <div className="mx-auto mt-4 flex max-w-4xl flex-col gap-5">
+          <div className="mx-auto mt-4 flex max-w-5xl flex-col gap-5">
             {/* Address & status strip */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="font-mono text-sm font-semibold">{address}</span>
-                <Badge variant={inbox.sendMode === 'draft_first' ? 'warn' : 'success'}>
-                  {inbox.sendMode === 'draft_first' ? 'Draft-first approval' : 'Auto-send'}
+                <Badge variant={inbox.outboundMode === 'draft_first' ? 'warn' : 'success'}>
+                  {inbox.outboundMode === 'draft_first' ? 'Draft-first approval' : 'Direct send'}
                 </Badge>
-                {view?.sendingPaused ? <Badge variant="destructive">Sending paused</Badge> : null}
+                <Badge variant="outline">Wake: {inbox.wakePolicy ?? 'trusted_only'}</Badge>
               </div>
               <Button onClick={() => copyText(address, 'address')} size="sm" variant="ghost">
                 <Codicon name="copy" />
@@ -278,18 +341,14 @@ export function MailView({ className, ...props }: MailViewProps) {
             <div className="flex flex-wrap gap-2 border-b border-border pb-2">
               {(
                 [
+                  ['inbox', `Inbox (${threads.length})`],
                   ['compose', 'Compose & Schedule'],
                   ['approvals', `Approvals (${pendingDrafts.length})`],
                   ['held', `Held Mail (${heldMessages.length})`],
                   ['settings', 'Settings & Calendar']
                 ] as const
               ).map(([id, label]) => (
-                <Button
-                  key={id}
-                  onClick={() => setTab(id)}
-                  size="sm"
-                  variant={tab === id ? 'default' : 'ghost'}
-                >
+                <Button key={id} onClick={() => setTab(id)} size="sm" variant={tab === id ? 'default' : 'ghost'}>
                   {label}
                 </Button>
               ))}
@@ -298,6 +357,95 @@ export function MailView({ className, ...props }: MailViewProps) {
             {error ? (
               <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 {error}
+              </div>
+            ) : null}
+
+            {tab === 'inbox' ? (
+              <div className="flex flex-col gap-3">
+                <div className="flex gap-2">
+                  {(['inbox', 'sent', 'all'] as const).map(f => (
+                    <Button
+                      key={f}
+                      onClick={() => loadFolder(f)}
+                      size="sm"
+                      variant={folder === f ? 'outline' : 'ghost'}
+                    >
+                      {f === 'inbox' ? 'Inbox' : f === 'sent' ? 'Sent' : 'All mail'}
+                    </Button>
+                  ))}
+                </div>
+                <div className="grid gap-4 lg:grid-cols-5">
+                  <div className="flex flex-col gap-2 lg:col-span-2">
+                    {threads.length === 0 ? (
+                      <div className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">
+                        No messages in this folder yet.
+                      </div>
+                    ) : (
+                      threads.map(thread => {
+                        const selected = selectedThreadId === thread.threadId
+                        return (
+                          <button
+                            className={cn(
+                              'flex flex-col gap-1 rounded-xl border p-3 text-left transition-colors',
+                              selected
+                                ? 'border-primary bg-primary/5'
+                                : 'border-border bg-card hover:bg-muted/40'
+                            )}
+                            key={thread.threadId}
+                            onClick={() => {
+                              setSelectedThreadId(thread.threadId)
+                              if (inbox.inboxId) {
+                                void runAction({
+                                  inboxId: inbox.inboxId,
+                                  kind: 'get_thread',
+                                  threadId: thread.threadId
+                                })
+                              }
+                            }}
+                            type="button"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-sm font-semibold">
+                                {thread.subject || '(no subject)'}
+                              </span>
+                              {thread.unread ? <Badge variant="default">New</Badge> : null}
+                            </div>
+                            <span className="truncate text-xs text-muted-foreground">
+                              {(thread.senders ?? []).join(', ') || 'Unknown sender'}
+                            </span>
+                            {thread.preview ? (
+                              <span className="line-clamp-2 text-xs text-muted-foreground">{thread.preview}</span>
+                            ) : null}
+                          </button>
+                        )
+                      })
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-border bg-card p-5 lg:col-span-3">
+                    {!activeThread || activeThread.threadId !== selectedThreadId ? (
+                      <p className="text-sm text-muted-foreground">Select a thread on the left to read it.</p>
+                    ) : (
+                      <div className="flex flex-col gap-4">
+                        <h3 className="text-base font-semibold">{activeThread.subject || '(no subject)'}</h3>
+                        {activeThread.messages.map(msg => (
+                          <div className="rounded-lg border border-border/70 bg-background p-3.5" key={msg.messageId}>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                              <span className="font-medium text-foreground">{msg.from || '(unknown)'}</span>
+                              {msg.receivedAt ? <span>{msg.receivedAt}</span> : null}
+                            </div>
+                            {msg.to?.length ? (
+                              <div className="mt-0.5 text-xs text-muted-foreground">To: {msg.to.join(', ')}</div>
+                            ) : null}
+                            <pre className="mt-3 whitespace-pre-wrap font-sans text-sm leading-relaxed text-foreground">
+                              {msg.extractedText || msg.text || '(empty body)'}
+                            </pre>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             ) : null}
 
@@ -429,21 +577,20 @@ export function MailView({ className, ...props }: MailViewProps) {
                   </div>
                 ) : (
                   heldMessages.map((msg, i) => {
-                    const id = msg.messageId ?? String(i)
+                    const id = msg.eventId ?? String(i)
                     return (
                       <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4" key={id}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
                             <div className="text-sm font-semibold">{msg.subject || '(no subject)'}</div>
-                            <div className="text-xs text-muted-foreground">
-                              From: {msg.from || '(unknown)'} · {msg.reason || msg.kind || 'held'}
-                            </div>
+                            <div className="text-xs text-muted-foreground">From: {msg.from || '(unknown)'}</div>
+                            {msg.preview ? <p className="mt-1 text-xs text-muted-foreground">{msg.preview}</p> : null}
                           </div>
                           <Button
-                            disabled={busy || !msg.messageId || !inbox.inboxId}
+                            disabled={busy || !msg.eventId || !inbox.inboxId}
                             onClick={() =>
                               void runAction(
-                                { inboxId: inbox.inboxId, kind: 'block', messageId: msg.messageId },
+                                { eventId: msg.eventId, inboxId: inbox.inboxId, kind: 'block' },
                                 'Sender blocked'
                               )
                             }
@@ -462,13 +609,13 @@ export function MailView({ className, ...props }: MailViewProps) {
                             value={releaseReasons[id] ?? ''}
                           />
                           <Button
-                            disabled={busy || !msg.messageId || !inbox.inboxId}
+                            disabled={busy || !msg.eventId || !inbox.inboxId}
                             onClick={() =>
                               void runAction(
                                 {
+                                  eventId: msg.eventId,
                                   inboxId: inbox.inboxId,
                                   kind: 'release',
-                                  messageId: msg.messageId,
                                   reason: (releaseReasons[id] ?? '').trim() || 'Verified safe by owner'
                                 },
                                 'Message released'
@@ -498,16 +645,49 @@ export function MailView({ className, ...props }: MailViewProps) {
                   <Button
                     disabled={busy || !inbox.inboxId}
                     onClick={() => {
-                      const nextMode = inbox.sendMode === 'draft_first' ? 'auto' : 'draft_first'
+                      const nextMode = inbox.outboundMode === 'draft_first' ? 'direct_send' : 'draft_first'
                       void runAction(
-                        { inboxId: inbox.inboxId, kind: 'settings', sendMode: nextMode },
+                        {
+                          inboxId: inbox.inboxId,
+                          kind: 'settings',
+                          outboundMode: nextMode,
+                          wakePolicy: inbox.wakePolicy ?? 'trusted_only'
+                        },
                         `Outbound mode set to ${nextMode}`
                       )
                     }}
                     size="sm"
                     variant="outline"
                   >
-                    Switch to {inbox.sendMode === 'draft_first' ? 'Auto-send' : 'Draft-first'}
+                    Switch to {inbox.outboundMode === 'draft_first' ? 'Direct send' : 'Draft-first'}
+                  </Button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+                  <div>
+                    <div className="text-sm font-semibold">Inbound wake policy</div>
+                    <p className="text-xs text-muted-foreground">
+                      Choose whether only trusted senders or all verified inbound mail can wake Hermes.
+                    </p>
+                  </div>
+                  <Button
+                    disabled={busy || !inbox.inboxId}
+                    onClick={() => {
+                      const nextWake = inbox.wakePolicy === 'autonomous' ? 'trusted_only' : 'autonomous'
+                      void runAction(
+                        {
+                          inboxId: inbox.inboxId,
+                          kind: 'settings',
+                          outboundMode: inbox.outboundMode ?? 'draft_first',
+                          wakePolicy: nextWake
+                        },
+                        `Wake policy set to ${nextWake}`
+                      )
+                    }}
+                    size="sm"
+                    variant="outline"
+                  >
+                    Switch to {inbox.wakePolicy === 'autonomous' ? 'Trusted only' : 'Autonomous'}
                   </Button>
                 </div>
 

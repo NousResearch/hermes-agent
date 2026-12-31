@@ -28,10 +28,10 @@ def test_mail_cli_status_renders_claimed_address_and_counts() -> None:
                     {
                         "inboxId": "alex@agentmail.to",
                         "address": "alex@agentmail.to",
-                        "sendMode": "draft_first",
-                        "wakeMode": "trusted",
-                        "pendingDrafts": [{"draftId": "d1", "to": ["a@b.com"], "subject": "Hi"}],
-                        "heldMessages": [],
+                        "outboundMode": "draft_first",
+                        "wakePolicy": "trusted_only",
+                        "drafts": [{"draftId": "d1", "to": ["a@b.com"], "subject": "Hi"}],
+                        "held": [],
                         "trustedSenders": ["owner@example.com"],
                     }
                 ],

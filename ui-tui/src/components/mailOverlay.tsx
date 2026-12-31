@@ -18,32 +18,31 @@ const VISIBLE = 8
 interface PendingDraftRow {
   draftId?: string
   preview?: string
+  state?: string
   subject?: string
   to?: string[]
 }
 
 interface HeldMessageRow {
+  eventId?: string
   from?: string
-  kind?: string
-  messageId?: string
-  reason?: string
+  preview?: string
   subject?: string
 }
 
 interface MailInboxView {
   address?: string
-  heldMessages?: HeldMessageRow[]
+  drafts?: PendingDraftRow[]
+  held?: HeldMessageRow[]
   inboxId?: string
-  pendingDrafts?: PendingDraftRow[]
-  sendMode?: string
+  outboundMode?: 'direct_send' | 'draft_first'
   trustedSenders?: string[]
-  wakeMode?: string
+  wakePolicy?: 'autonomous' | 'trusted_only'
 }
 
 interface MailView {
   defaultDomain?: string
   inboxes?: MailInboxView[]
-  sendingPaused?: boolean
 }
 
 interface MailCalendarLinks {
@@ -74,7 +73,7 @@ type SubModal =
       subject: string
       to: string
     }
-  | { draft: string; kind: 'release'; messageId: string }
+  | { draft: string; eventId: string; kind: 'release' }
   | { draft: string; email: string; kind: 'trustCode' }
   | { draft: string; kind: 'trustEmail' }
 
@@ -104,8 +103,8 @@ export function MailOverlay({
   const [modal, setModal] = useState<SubModal>({ kind: 'none' })
 
   const inbox = view?.inboxes?.[0] ?? null
-  const pendingDrafts = inbox?.pendingDrafts ?? []
-  const heldMessages = inbox?.heldMessages ?? []
+  const pendingDrafts = inbox?.drafts ?? []
+  const heldMessages = inbox?.held ?? []
 
   const runAction = useCallback(
     async (action: Record<string, unknown>, successMsg?: string): Promise<MailRpcResult | null> => {
@@ -178,17 +177,19 @@ export function MailOverlay({
         setError('Enter at least one recipient email address.')
         return
       }
+      const sendAt = state.sendAt.trim()
       const payload: Record<string, unknown> = {
         inboxId: inbox.inboxId,
-        kind: 'compose_send',
+        kind: 'compose',
+        mode: sendAt ? 'schedule' : 'send',
         subject: state.subject.trim(),
         text: state.body.trim(),
         to
       }
-      if (state.sendAt.trim()) {
-        payload.sendAt = state.sendAt.trim()
+      if (sendAt) {
+        payload.sendAt = sendAt
       }
-      void runAction(payload, state.sendAt.trim() ? 'Scheduled draft created.' : 'Message sent.').then(res => {
+      void runAction(payload, sendAt ? 'Scheduled draft created.' : 'Message sent.').then(res => {
         if (res && !res.error_message) {
           setModal({ kind: 'none' })
         }
@@ -196,6 +197,18 @@ export function MailOverlay({
     },
     [inbox?.inboxId, runAction]
   )
+
+  const toggleOutboundMode = useCallback(() => {
+    if (!inbox?.inboxId) {
+      return
+    }
+    const nextMode = inbox.outboundMode === 'draft_first' ? 'direct_send' : 'draft_first'
+    const wakePolicy = inbox.wakePolicy ?? 'trusted_only'
+    void runAction(
+      { inboxId: inbox.inboxId, kind: 'settings', outboundMode: nextMode, wakePolicy },
+      `Outbound mode set to ${nextMode}.`
+    )
+  }, [inbox?.inboxId, inbox?.outboundMode, inbox?.wakePolicy, runAction])
 
   useInput(
     (input, key) => {
@@ -269,12 +282,8 @@ export function MailOverlay({
       if (tab === 'overview') {
         if (input === 'c') {
           setModal({ body: '', field: 'to', kind: 'compose', sendAt: '', subject: '', to: '' })
-        } else if (input === 'm' && inbox.inboxId) {
-          const nextMode = inbox.sendMode === 'draft_first' ? 'auto' : 'draft_first'
-          void runAction(
-            { inboxId: inbox.inboxId, kind: 'settings', sendMode: nextMode },
-            `Outbound mode set to ${nextMode}.`
-          )
+        } else if (input === 'm') {
+          toggleOutboundMode()
         }
         return
       }
@@ -303,11 +312,11 @@ export function MailOverlay({
           setIdx(i => (i + 1) % heldMessages.length)
         } else if ((key.upArrow || input === 'k') && heldMessages.length) {
           setIdx(i => (i - 1 + heldMessages.length) % heldMessages.length)
-        } else if (input === 'x' && heldMessages[idx]?.messageId) {
-          setModal({ draft: 'Verified safe by owner', kind: 'release', messageId: heldMessages[idx]!.messageId! })
-        } else if (input === 'b' && heldMessages[idx]?.messageId && inbox.inboxId) {
+        } else if (input === 'x' && heldMessages[idx]?.eventId) {
+          setModal({ draft: 'Verified safe by owner', eventId: heldMessages[idx]!.eventId!, kind: 'release' })
+        } else if (input === 'b' && heldMessages[idx]?.eventId && inbox.inboxId) {
           void runAction(
-            { inboxId: inbox.inboxId, kind: 'block', messageId: heldMessages[idx]!.messageId },
+            { eventId: heldMessages[idx]!.eventId, inboxId: inbox.inboxId, kind: 'block' },
             'Sender blocked.'
           )
         }
@@ -316,11 +325,7 @@ export function MailOverlay({
 
       if (tab === 'settings' && inbox.inboxId) {
         if (input === 'm') {
-          const nextMode = inbox.sendMode === 'draft_first' ? 'auto' : 'draft_first'
-          void runAction(
-            { inboxId: inbox.inboxId, kind: 'settings', sendMode: nextMode },
-            `Outbound mode set to ${nextMode}.`
-          )
+          toggleOutboundMode()
         } else if (input === 't') {
           setModal({ draft: '', kind: 'trustEmail' })
         } else if (input === 'l') {
@@ -433,9 +438,9 @@ export function MailOverlay({
                 }
                 void runAction(
                   {
+                    eventId: modal.eventId,
                     inboxId: inbox.inboxId,
                     kind: 'release',
-                    messageId: modal.messageId,
                     reason: reason.trim() || 'Verified safe'
                   },
                   'Message released.'
@@ -544,13 +549,12 @@ export function MailOverlay({
             <Box flexDirection="column">
               <Text color={t.color.text}>Address: {address}</Text>
               <Text color={t.color.text}>
-                Outbound mode: {inbox.sendMode === 'draft_first' ? 'Draft-first (human approval)' : 'Auto-send'}
+                Outbound mode: {inbox.outboundMode === 'draft_first' ? 'Draft-first (human approval)' : 'Direct send'}
               </Text>
-              <Text color={t.color.text}>Wake on inbound: {inbox.wakeMode || 'none'}</Text>
+              <Text color={t.color.text}>Wake on inbound: {inbox.wakePolicy || 'trusted_only'}</Text>
               <Text color={t.color.text}>
                 Trusted senders: {inbox.trustedSenders?.length ? inbox.trustedSenders.join(', ') : '(none)'}
               </Text>
-              {view?.sendingPaused ? <Text color={t.color.warn}>⚠ Sending is currently paused.</Text> : null}
               <Box marginTop={1}>
                 <OverlayHint t={t}>c compose/schedule · m toggle send mode · 1-4 tabs · r refresh · Esc close</OverlayHint>
               </Box>
@@ -594,11 +598,11 @@ export function MailOverlay({
                     <Text
                       color={t.color.text}
                       {...chipRowProps(t, active)}
-                      key={row.messageId ?? i}
+                      key={row.eventId ?? i}
                       wrap="truncate-end"
                     >
                       {active ? '▸ ' : '  '}
-                      {row.from || '(unknown)'} — {row.subject || '(no subject)'} [{row.reason || row.kind || 'held'}]
+                      {row.from || '(unknown)'} — {row.subject || '(no subject)'}
                     </Text>
                   )
                 })
@@ -612,7 +616,7 @@ export function MailOverlay({
           {tab === 'settings' ? (
             <Box flexDirection="column">
               <Text color={t.color.text}>
-                Outbound mode: {inbox.sendMode === 'draft_first' ? 'draft_first' : 'auto'} (press m to toggle)
+                Outbound mode: {inbox.outboundMode || 'draft_first'} (press m to toggle)
               </Text>
               <Text color={t.color.text}>
                 Trusted senders: {inbox.trustedSenders?.length ? inbox.trustedSenders.join(', ') : '(none)'} (press t to

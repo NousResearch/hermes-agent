@@ -29,7 +29,7 @@ describe('MailView', () => {
         available: true,
         view: {
           defaultDomain: 'agentmail.to',
-          inboxes: [{ address: 'alex-agent@agentmail.to', inboxId: 'alex-agent@agentmail.to', sendMode: 'draft_first' }]
+          inboxes: [{ address: 'alex-agent@agentmail.to', inboxId: 'alex-agent@agentmail.to', outboundMode: 'draft_first' }]
         }
       })
 
@@ -57,18 +57,22 @@ describe('MailView', () => {
           inboxes: [
             {
               address: 'alex@agentmail.to',
+              drafts: [{ draftId: 'd-1', preview: 'Hello there', subject: 'Follow up', to: ['sam@example.com'] }],
               inboxId: 'alex@agentmail.to',
-              pendingDrafts: [{ draftId: 'd-1', preview: 'Hello there', subject: 'Follow up', to: ['sam@example.com'] }],
-              sendMode: 'draft_first'
+              outboundMode: 'draft_first'
             }
           ]
         }
       })
       .mockResolvedValueOnce({
         available: true,
+        view: { threads: { items: [] } }
+      })
+      .mockResolvedValueOnce({
+        available: true,
         view: {
           defaultDomain: 'agentmail.to',
-          inboxes: [{ address: 'alex@agentmail.to', inboxId: 'alex@agentmail.to', pendingDrafts: [], sendMode: 'draft_first' }]
+          inboxes: [{ address: 'alex@agentmail.to', drafts: [], inboxId: 'alex@agentmail.to', outboundMode: 'draft_first' }]
         }
       })
 

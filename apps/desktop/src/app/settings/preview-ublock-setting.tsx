@@ -85,7 +85,7 @@ function OperationStatus({
   return (
     <div
       aria-live="polite"
-      className="mt-2 space-y-2 rounded-md border border-(--ui-border-subtle) bg-(--ui-bg-secondary) px-3 py-2 text-[length:var(--conversation-caption-font-size)]"
+      className="mt-2 space-y-2 rounded-md border border-(--ui-stroke-tertiary) bg-(--ui-bg-secondary) px-3 py-2 text-[length:var(--conversation-caption-font-size)]"
       data-testid="preview-ublock-operation"
     >
       <div className="flex items-center gap-2 text-(--ui-text-secondary)">

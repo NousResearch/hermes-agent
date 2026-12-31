@@ -104,3 +104,20 @@ async def test_update_cron_job_rejects_script_only_switch_while_delivering_to_in
             profile="worker_alpha")
 
     assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_script_only_job_already_on_the_inbox_can_still_be_renamed(isolated_profiles):
+    from hermes_cli.web_server_cron import _call_cron_for_profile
+
+    job = _call_cron_for_profile(
+        "worker_alpha", "create_job", prompt="", schedule="every 1h", name="Sweep", script="collect.py",
+        no_agent=True, deliver="inbox")
+    assert _profile_script(isolated_profiles)
+
+    # The Desktop editor sends the delivery with every save, changed or not.
+    saved = await _rt_cron.update_cron_job(
+        job["id"], _web_models.CronJobUpdate(updates={"name": "Disk sweep", "deliver": "inbox"}),
+        profile="worker_alpha")
+
+    assert (saved["name"], saved["deliver"]) == ("Disk sweep", "inbox")

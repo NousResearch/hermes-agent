@@ -737,7 +737,9 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
             if "skills" in updates and "skill" not in updates:
                 effective["skill"] = None
             _validate_dashboard_cron_effective_job(effective)
-        _validate_dashboard_cron_inbox(effective)
+        # A script-only job that already names the Inbox (saved before this check) stays editable.
+        if any(effective.get(key) != existing.get(key) for key in ("no_agent", "deliver", "failure_deliver")):
+            _validate_dashboard_cron_inbox(effective)
         _validate_dashboard_cron_security(profile_name, effective, updates)
         job = _mutate_cron_for_profile(profile_name, "update_job", job_id, updates)
     except HTTPException:

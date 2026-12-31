@@ -1,6 +1,8 @@
 import json
 import sys
 
+import pytest
+
 from hermes_cli.session_export import export_record_count, render_sessions_export
 from hermes_cli.session_export_html import (
     _generate_messages_html,
@@ -124,3 +126,50 @@ def test_sessions_export_cli_prompt_only_stdout(monkeypatch, capsys, tmp_path):
     assert path.read_bytes() == before
 
 
+def _seed_three_turns(tmp_path, home_dir):
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    key = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        seed_session(store, "share-1", "cli")
+        seed_messages(store, "share-1",
+            {"role": "user", "content": "NEIGHBOUR_Q1"}, {"role": "assistant", "content": "NEIGHBOUR_A1"},
+            {"role": "user", "content": "NEIGHBOUR_Q2 read my notes"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+                "name": "HIDDEN_TOOL", "arguments": json.dumps({"path": f"{home_dir}/notes.md"})}}]},
+            {"role": "tool", "content": "HIDDEN_RESULT", "tool_call_id": "c1"},
+            {"role": "assistant", "content": [
+                {"type": "text", "text": f"Summary of {home_dir}/notes.md: use {key}"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]},
+            {"role": "user", "content": "NEIGHBOUR_Q3"}, {"role": "assistant", "content": "NEIGHBOUR_A3"})
+    return key
+
+
+def test_sessions_export_reply_shares_only_the_chosen_answer(monkeypatch, capsys, tmp_path):
+    """Sharing the middle reply of a three-turn chat shows no neighbouring message, tool call,
+    credential, home path or attachment; an out-of-range reply writes nothing."""
+    import hermes_cli.main as main_mod
+    home_dir = str(tmp_path / "userhome")
+    monkeypatch.setenv("HOME", home_dir)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    key = _seed_three_turns(tmp_path, home_dir)
+    out = tmp_path / "reply.jsonl"
+    monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "export", str(out), "--session-id", "share-1",
+                                      "--reply", "2"])
+    main_mod.main()
+    text = out.read_text(encoding="utf-8")
+    record = json.loads(text)
+    assert record["reply"] == 2 and record["attachments_omitted"] == 1
+    assert record["text"].startswith("Summary of ~/notes.md: use ")
+    for leaked in ("NEIGHBOUR", "HIDDEN", key, home_dir, "base64", "share-1"):
+        assert leaked not in text
+
+    missing = tmp_path / "none.md"
+    monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "export", str(missing), "--session-id", "share-1",
+                                      "--reply", "4", "--format", "md"])
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exited:
+        main_mod.main()
+    assert exited.value.code == 1
+    assert "this session has 3 turns" in capsys.readouterr().out
+    assert not missing.exists()

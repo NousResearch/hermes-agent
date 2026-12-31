@@ -110,6 +110,52 @@ def test_same_pid_and_start_tick_on_another_boot_is_foreign(board, monkeypatch):
     assert kbd._process_fingerprint(os.getpid()) == live_fingerprint
 
 
+def test_pre_upgrade_shifted_fingerprint_holds_its_claim_and_refuses_signals(board):
+    """A worker spawned by a pre-upgrade gateway carries a fingerprint whose start part was read on
+    the clock-sensitive source: a boot-time wall-clock correction shifts what the upgraded gateway
+    reads for the same live process. The boot witness still matches and the start agrees within the
+    full START_TIME_DRIFT_TOLERANCE, so the crash sweep holds the claim instead of spawning a
+    duplicate — but the identity is unproven, so no path signals the PID."""
+    from gateway import drain_control
+    from gateway.status import START_TIME_DRIFT_TOLERANCE, get_process_start_time
+
+    conn = board
+    killed = []
+    start = get_process_start_time(os.getpid())
+    assert start is not None
+    witness = drain_control.current_instantiation_epoch()
+    shifted = f"{witness}|{start - START_TIME_DRIFT_TOLERANCE}"  # the whole 200-centisecond boundary
+    tid = _claimed_running(conn, pid=os.getpid(), started_at=shifted)
+    assert kbd._pid_recycled(os.getpid(), shifted) is True  # exact check: identity unproven
+    assert kbd._legacy_drift_candidate(os.getpid(), shifted) is True
+    assert kbd._worker_alive(os.getpid(), shifted) is True
+    assert kb.release_stale_claims(conn, signal_fn=lambda pid, sig: killed.append((pid, sig))) == 0
+    assert killed == []
+    task = kb.get_task(conn, tid)
+    assert task.status == "running" and task.worker_pid == os.getpid()
+    assert "claim_extended" in [e.kind for e in kb.list_events(conn, tid)]
+
+    # Retaining the claim never authorises a signal: the max-runtime path holds the row too.
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET max_runtime_seconds = 1 WHERE id = ?", (tid,))
+    assert tid not in kbd.enforce_max_runtime(conn, signal_fn=lambda pid, sig: killed.append((pid, sig)))
+    assert killed == []
+    assert kb.get_task(conn, tid).status == "running"
+    info = kbd._terminate_reclaimed_worker(
+        os.getpid(), task.claim_lock, signal_fn=lambda pid, sig: killed.append((pid, sig)),
+        started_at=shifted)
+    assert info["signal_refused"] is True and info["terminated"] is False
+    assert info["termination_attempted"] is False
+    assert killed == []
+
+    # Past the boundary, under another boot witness, or as a legacy integer row: not a candidate.
+    past = f"{witness}|{start - START_TIME_DRIFT_TOLERANCE - 1}"
+    assert kbd._legacy_drift_candidate(os.getpid(), past) is False
+    assert kbd._worker_alive(os.getpid(), past) is False
+    assert kbd._legacy_drift_candidate(os.getpid(), f"deadbeef-boot:1|{start}") is False
+    assert kbd._legacy_drift_candidate(os.getpid(), start) is False
+
+
 def test_unverified_fingerprint_capture_never_authorizes_a_signal(board, monkeypatch):
     """Fingerprint capture fails for a new spawn: the row is NOT a legacy NULL row. A live PID under
     it is never SIGTERM/SIGKILLed by any reclaim/timeout path, and the claim is held (not released

@@ -108,7 +108,7 @@ def _chat_id() -> str:
         return "none"
     try:
         return event_inbox(inbox_path()).chat_id_for(calling_profile(), session_key)
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError) as exc:
         raise ToolGatewayError("Hermes could not save which chat this call belongs to, so it was not sent.",
                                code="CHAT_NOT_SAVED") from exc
 
@@ -116,7 +116,7 @@ def _chat_id() -> str:
 def _triggers_may_have_changed() -> None:
     try:
         event_inbox(inbox_path()).ask_again()
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         logger.exception("the gateway was not told that a trigger may have changed")
 
 

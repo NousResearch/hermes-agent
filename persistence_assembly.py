@@ -16,8 +16,11 @@ first use and later use of a handle, or of a repository, awaitable view or admin
 raises ``StoreScopeRefused`` unless it still answers that handle's scope. A scope may have no home folder
 (``ProfileScope.local`` is False): it has no file, no physical admin and no local fallback, and while one is current no
 door reaches a local store by path. An activity with one opens by path only its own store: a path leading elsewhere, or
-a store file that became a link, is refused, at the open and at every later use. Closing a handle and
-``close_all_stores`` never ask, so the host can always release.
+a store file that became a link, is refused, at the open and at every later use. One backend per process serves every folderless scope: the installed provider
+(``persistence.core.providers``) that ``persistence.provider`` names in the ``config.yaml`` of the launch home the host
+pinned (``hermes_constants.pin_process_hermes_home``) before it installed the resolver. The name is read at that moment
+only, so no folder, environment variable or pin set later changes it, and it has no default. That provider also answers
+health and existence for these scopes. Closing a handle and ``close_all_stores`` never ask, so the host can always release.
 """
 
 from __future__ import annotations
@@ -33,10 +36,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
-from persistence import ProfileScope, StorageHealth, StoreScopeRefused
+from persistence import CapabilityUnsupported, ProfileScope, StorageHealth, StoreScopeRefused
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
-from persistence.core.backend import PersistenceStore
+from persistence.core.backend import PersistenceBackend, PersistenceStore
 from persistence.core.context import _canonical_dir, canonical_home_key
+from persistence.core.providers import BackendFactory, installed_factory
 from persistence.core.use_guard import GuardedRepository, guarded_attribute
 
 __all__ = [
@@ -66,7 +70,10 @@ _KNOWN_PROVIDERS = ("sqlite",)
 
 
 def store_schema_version() -> int | None:
-    """Return the active store backend's integer schema version, or None if unavailable."""
+    """The integer schema version this build gives a ``state.db``; None for an activity without a home folder, whose
+    store is an installed provider's and has no such version."""
+    if not _resolution.activity_is_local():
+        return None
     from persistence.sqlite._schema_ddl import SCHEMA_VERSION
 
     return int(SCHEMA_VERSION)
@@ -80,11 +87,16 @@ def transcript_write_patience_s() -> float:
     must derive its reply deadline from this value, never hardcode one, or the client
     deadline can silently fall below the store's own budget and book a successful commit
     as failed (the #145022 worker-persist signature; see
-    ``agent.runtime_session_store._worker_rpc_patience_s``)."""
+    ``agent.runtime_session_store._worker_rpc_patience_s``).
+
+    This is the built-in store's patience. An installed provider declares none, so an activity
+    without a home folder gets ``CapabilityUnsupported``, never a deadline too short for its store."""
+    if not _resolution.activity_is_local():
+        raise CapabilityUnsupported("transcript_write_patience")
     from persistence.sqlite._holder import StoreHolder
     return StoreHolder._TRANSCRIPT_WRITE_PATIENCE_S
 
-# The names a handle forwards to its bound store: the storage interface's attributes and the eager open.
+# The names a handle forwards to its bound store: the storage interface's attributes and its ``ready``.
 _FORWARDED = frozenset(inspect.get_annotations(PersistenceStore)) | {"ready"}
 
 _cache_lock = threading.Lock()
@@ -100,14 +112,16 @@ ScopeResolver = Callable[..., ProfileScope]
 
 class _ScopeResolution:
     """Which store the current activity may use: the host's resolver, or None for the local lookup. Settled by its first
-    use, so no scope or handle outlives the rule it was made under."""
+    use, so no scope or handle outlives the rule it was made under. ``provider`` is the installed provider's name the
+    host chose as it installed the resolver, or why it chose none."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._resolver: Optional[ScopeResolver] = None
+        self._provider: str | ValueError = ValueError("no scope resolver is installed")
         self._used = False
 
-    def install(self, resolver: ScopeResolver) -> None:
+    def install(self, resolver: ScopeResolver, provider: str | ValueError) -> None:
         if not callable(resolver):
             raise TypeError("the scope resolver must be callable")
         with self._lock:
@@ -115,7 +129,21 @@ class _ScopeResolution:
                 raise RuntimeError("a scope resolver is already installed")
             if self._used:
                 raise RuntimeError("the scope resolver must be installed before any store is named or opened")
-            self._resolver = resolver
+            self._resolver, self._provider = resolver, provider
+
+    def provider(self) -> str:
+        """The host's choice; ``ValueError`` when it made none."""
+        if isinstance(self._provider, ValueError):
+            raise ValueError(str(self._provider)) from self._provider
+        return self._provider
+
+    def activity_is_local(self) -> bool:
+        """Whether the current activity's store is a file in a home folder, as it always is without a resolver. Asking
+        names no store, so a host may still install its resolver afterwards."""
+        if self._resolver is None:
+            return True
+        current = self.resolve()
+        return current is None or current.local
 
     @property
     def resolver(self) -> Optional[ScopeResolver]:
@@ -202,15 +230,24 @@ def set_scope_resolver(resolver: ScopeResolver) -> None:
     for what the caller named, and with neither named the one store the current activity may use. It raises to refuse
     (nothing bound, or a profile or home the activity may not name). Installed once, before any store is named or
     opened, else ``RuntimeError``. It runs before every use of a store, on whatever thread that use is, so it must be
-    cheap and must not itself use this module."""
-    _resolution.install(resolver)
+    cheap and must not itself use this module.
+
+    A host with activities that have no home folder first pins its launch home with
+    ``hermes_constants.pin_process_hermes_home`` and names their provider in that home's ``config.yaml``: this call reads
+    the name, once for the process. Without a pin or a usable name it still installs, and those activities' stores raise
+    ``ValueError`` with the reason until the host is started again."""
+    try:
+        provider: str | ValueError = _host_provider()
+    except ValueError as refusal:
+        provider = refusal
+    _resolution.install(resolver, provider)
 
 
 class Persistence:
     """A caller's handle on one profile's store. ``scope`` and ``read_only`` (True for a reader's handle) are known at
     open; ``capabilities``, ``aio``, ``ready`` and every repository attribute are the bound store's, bound on the
     first access to any of them. ``close`` releases this handle's reference once; any of them read after it raises.
-    A name ``PersistenceStore`` does not declare, other than ``ready``, raises ``AttributeError``, open or closed.
+    A name ``PersistenceStore`` does not declare raises ``AttributeError``, open or closed.
     A repository, ``aio`` view or bound method taken before ``close`` belongs to the backend, not to this handle, and
     must not outlive it: the check runs on attribute lookup only. Once the backend's last handle closes, such a view
     refuses too. Under a scope resolver both the handle and anything taken from it check, at every use, that this handle
@@ -409,9 +446,88 @@ def _is_store_file(path: Path, scope: ProfileScope) -> bool:
     return os.path.normcase(path.expanduser().resolve(strict=False)) == str(_state_db(scope))
 
 
-def _bind_folderless(scope: ProfileScope) -> Any:
-    """The store of a scope without a home folder. The built-in SQLite keeps a file per home, so it serves none."""
-    raise ValueError(f"no persistence provider serves {scope.name!r}: it has no home folder")
+def _host_provider() -> str:
+    """The ``persistence.provider`` that serves scopes without a home folder: the one in the ``config.yaml`` of the
+    launch home the host pinned. Nothing is defaulted: without a pin it raises ``ValueError``, because ``HERMES_HOME``
+    alone may be a profile the host mirrors, and so do a file that cannot be read or names no provider and a built-in
+    provider, which keeps a file per home."""
+    from hermes_constants import get_routing_process_hermes_home, process_hermes_home_is_pinned
+    from utils import load_yaml_file_readonly
+
+    if not process_hermes_home_is_pinned():
+        raise ValueError("a store without a home folder needs the host to pin its launch home "
+                         "(hermes_constants.pin_process_hermes_home) before it installs the scope resolver")
+    path = get_routing_process_hermes_home() / "config.yaml"
+    try:
+        loaded = load_yaml_file_readonly(path)
+    except Exception as exc:  # health: allow BLE001 -- any unreadable host config refuses; none means a default here
+        raise ValueError(f"cannot read persistence.provider from {path}: {type(exc).__name__}") from exc
+    section = loaded.get("persistence") if isinstance(loaded, dict) else None
+    provider = section.get("provider") if isinstance(section, dict) else None
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError(f"{path} names no persistence.provider, which a store without a home folder needs")
+    if provider in _KNOWN_PROVIDERS:
+        raise ValueError(f"persistence provider {provider!r} keeps a file per home folder and serves no store without one")
+    return provider
+
+
+class _FolderlessStores:
+    """The installed provider that serves every scope without a home folder, and its one writable backend. The host
+    chose the provider's name as it installed its resolver; the first use imports it. The backend outlives any handle,
+    so a connection pool is not rebuilt per activity, and closes only with ``close_all_stores``."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._factory: Optional[BackendFactory] = None
+        self._backend: Optional[PersistenceBackend] = None
+
+    def _provider(self) -> BackendFactory:
+        if self._factory is None:
+            factory = installed_factory(_resolution.provider())  # imports the package, so not under the lock
+            with self._lock:
+                if self._factory is None:
+                    self._factory = factory
+        return self._factory
+
+    def assemble(self, *, read_only: bool, read_patience_s: Optional[float] = None) -> PersistenceBackend:
+        return self._built(self._provider(), read_only, read_patience_s)
+
+    @staticmethod
+    def _built(factory: BackendFactory, read_only: bool, read_patience_s: Optional[float]) -> PersistenceBackend:
+        backend = factory({}, read_only=read_only, read_patience_s=read_patience_s)
+        if not isinstance(backend, PersistenceBackend):
+            raise ValueError(f"the persistence provider returned {type(backend).__name__}, not a PersistenceBackend")
+        return backend
+
+    def open(self, scope: ProfileScope) -> Any:
+        """``scope``'s store on the shared writable backend, assembled by the first caller."""
+        factory = self._provider()
+        with self._lock:
+            if self._backend is None:
+                self._backend = self._built(factory, False, None)
+            backend = self._backend
+        return _store_of(backend, scope)
+
+    def close(self) -> int:
+        """Close the shared backend, if any; the next open assembles a fresh one. Returns how many closed."""
+        with self._lock:
+            backend, self._backend = self._backend, None
+        if backend is None:
+            return 0
+        backend.close()
+        return 1
+
+
+_folderless = _FolderlessStores()
+
+
+def _store_of(backend: PersistenceBackend, scope: ProfileScope) -> Any:
+    store = backend.open(scope)
+    if store.scope != scope:
+        raise StoreScopeRefused("the persistence provider opened another scope's store")
+    if not callable(getattr(store, "ready", None)):  # or only the eager opens fail, once lazy ones have written
+        raise ValueError(f"the persistence provider's store {type(store).__name__} has no ready()")
+    return store
 
 
 def _bind_shared(scope: ProfileScope, entry: list[Any]) -> Any:
@@ -435,7 +551,8 @@ def _release_shared(key: str, entry: list[Any]) -> None:
 def open_persistence(scope: ProfileScope, *, eager: bool = False) -> Persistence:
     """A handle on ``scope``'s process-shared store.
 
-    Every handle on one profile shares one backend, whose store is the registry's single writer for that file. The
+    Every handle on one profile shares one backend (a scope without a home folder: one for all of them, that stays
+    open until ``close_all_stores``), whose store is the registry's single writer for that file. The
     first use of a handle reads the configured provider and assembles the profile's backend when no handle did yet,
     raising ``ValueError`` for an unknown provider. With ``eager`` that use and the store's open happen here, so an
     unopenable store raises its typed error at acquisition."""
@@ -448,7 +565,7 @@ def open_persistence(scope: ProfileScope, *, eager: bool = False) -> Persistence
         persistence = Persistence(scope, read_only=False, bind=lambda: _bind_shared(scope, entry),
                                   release=lambda: _release_shared(key, entry))
     else:
-        persistence = Persistence(scope, read_only=False, bind=lambda: _bind_folderless(scope), release=lambda: None)
+        persistence = Persistence(scope, read_only=False, bind=lambda: _folderless.open(scope), release=lambda: None)
     if eager:
         try:
             persistence.ready()
@@ -464,8 +581,9 @@ def open_persistence_reader(target: str | Path | None, *, patience_s: Optional[f
     """An owned, read-only handle over one target, closed on exit or by its ``close``.
 
     ``target`` is a profile name, a Hermes home directory, a database file (a ``state.db`` path or any existing file),
-    or None (as ``profile_scope().profile_dir`` is for a scope without a home folder) for the current scope. The store must exist: a reader never creates, migrates or repairs it. The handle's first use reads the
-    configured provider and assembles its backend; closing the handle closes that backend. ``patience_s`` is how
+    or None (as ``profile_scope().profile_dir`` is for a scope without a home folder) for the current scope. The store
+    must exist: a reader never creates, migrates or repairs it. The handle's first use reads the configured provider
+    and assembles its backend; closing the handle closes that backend. ``patience_s`` is how
     long the handle's open and its reads wait for a store another connection holds before raising
     ``StoreContention`` (a verb that sets its own wait reads with that one); None keeps the backend's read wait.
     Under a scope resolver a file target must be the current activity's own store and opens as that scope.
@@ -473,7 +591,8 @@ def open_persistence_reader(target: str | Path | None, *, patience_s: Optional[f
     repository such as ``reader.sessions`` opens nothing), also runs ``StoreAdmin.schema_drift_reason``'s probe and
     raises ``DeclarativeDrift`` with that reason, so a browse needs no second connection for it. Such a handle also
     reports every open failure to its caller only and leaves the process's last session-store init error alone;
-    ``record_init_error=False`` does that alone, without the drift probe."""
+    ``record_init_error=False`` does that alone, without the drift probe. Both are about SQLite files and mean nothing
+    to a scope without a home folder."""
     path = target if isinstance(target, Path) and (target.name == "state.db" or target.is_file()) else None
     if isinstance(target, Path):
         scope = profile_scope(home=path.parent if path is not None else target)
@@ -490,7 +609,9 @@ def open_persistence_reader(target: str | Path | None, *, patience_s: Optional[f
 
     def bind() -> Any:
         if not scope.local:
-            return _bind_folderless(scope)
+            backend = _folderless.assemble(read_only=True, read_patience_s=patience_s)
+            backends.append(backend)
+            return _store_of(backend, scope)
         backend = _assemble(_provider_for_home(scope.home), {scope.hermes_home_key: store or _state_db(scope)}, read_only=True,
                             read_patience_s=patience_s, check_drift=check_drift,
                             record_init_error=record_init_error)
@@ -611,22 +732,25 @@ def store_location(scope: ProfileScope) -> Optional[Path]:
 
 def storage_health(scope: ProfileScope) -> StorageHealth:
     """The health latch and readiness probe of ``scope``'s store, answered without opening it. A scope without a home
-    folder is answered by the backend that serves it."""
+    folder has no file to look at, so the installed provider that serves it answers, and what that raises passes
+    through."""
     _resolution.require(scope)
     if scope.local:
         from persistence.sqlite.services import SQLiteStorageHealth
 
         health: StorageHealth = SQLiteStorageHealth(_state_db(scope))
     else:
-        health = _bind_folderless(scope).health
+        health = _folderless.open(scope).health
     if _resolution.resolver is None:
         return health
     return guarded_attribute("health", health, lambda: _resolution.require(scope))
 
 
 def store_exists(scope: ProfileScope) -> bool:
-    """Whether ``scope`` has a store yet, answered without opening, creating or migrating it. Background tickers ask
-    this for every served profile, so it is not the readiness probe's read: one connection per question per profile."""
+    """Whether ``scope`` has a store yet, answered without opening, creating or migrating it. For a scope without a home
+    folder that is the installed provider's answer, which raises when it cannot tell, since callers take False to mean
+    there is nothing to read. Background tickers ask this for every served profile, so it is not the readiness probe's
+    read: one connection per question per profile."""
     return storage_health(scope).initialized()
 
 
@@ -682,4 +806,4 @@ def close_all_stores() -> int:
     The host's own call: it asks no scope resolver, so it works with no activity bound."""
     from persistence.sqlite import _registry
 
-    return _registry.close_all()
+    return _folderless.close() + _registry.close_all()

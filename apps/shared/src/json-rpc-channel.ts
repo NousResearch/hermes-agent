@@ -348,6 +348,10 @@ export class JsonRpcRequestChannel {
   private attachedAt = 0
   private backendReplayPaging = false
   private readonly answeredRequests = new Set<string>()
+  /** Requests handed out on this transport. */
+  private readonly deliveredRequests = new Set<string>()
+  /** Sessions being read on a connection that never dropped: what was handed out on it is still on screen. */
+  readonly liveReads = new Set<string>()
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
@@ -490,6 +494,8 @@ export class JsonRpcRequestChannel {
     this.backendDeviceConnections = false
     this.backendReplayPaging = false
     this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -514,6 +520,8 @@ export class JsonRpcRequestChannel {
     this.announcedTo = null
     this.backendReplayPaging = false
     this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
     this.settleReadyWaiters()
     this.rejectAllPending(error)
@@ -700,6 +708,8 @@ export class JsonRpcRequestChannel {
       return true
     }
 
+    this.deliveredRequests.add(id)
+
     let settled = false
 
     // Settles only once a frame reached a transport. With none bound (or a send that throws) the
@@ -797,6 +807,11 @@ export class JsonRpcRequestChannel {
         }
 
         const params = entry.params && typeof entry.params === 'object' ? (entry.params as ServerRequestParams) : {}
+
+        if (!authoritative && this.deliveredRequests.has(entry.id) && this.liveReads.has(String(params.session_id))) {
+          continue
+        }
+
         this.deliverRequest(entry.id, entry.method, params, true)
       }
     }

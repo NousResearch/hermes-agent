@@ -184,17 +184,37 @@ def _clip_to_context_budget(text: str, output_file: Path, limit: int) -> str:
     return f"{text[:keep]}\n\n[... {omitted} chars omitted; {where} ...]\n\n{text[-keep:]}"
 
 
+def _job_tool_names(job: dict) -> set[str]:
+    """Tool names this job's run gets: its allowlist resolved against the platform config."""
+    from hermes_cli.config import load_config_readonly
+    from tools.toolsets import _select_tool_names
+    cfg = load_config_readonly()
+    return _select_tool_names(_sched._resolve_cron_enabled_toolsets(job, cfg),
+                              _sched._resolve_cron_disabled_toolsets(cfg), quiet_mode=True)
+
+
+def _can_defer_skill_bodies(job: dict) -> bool:
+    """True when a skill body may be left out of the wake prompt for the run to fetch itself.
+    Deferral needs the scheduled agent to load the body on its own (its selected tools include
+    ``skill_view``) and the job's own prompt to name the task: a skills-only job (empty prompt)
+    IS the skill, and a selection without ``skill_view`` (explicit zero toolsets, restricted
+    notification-only selections) could never recover the omitted instructions — both keep the
+    eager body. Unreadable tool selection keeps it too: eager is the safe fallback."""
+    if not str(job.get("prompt") or "").strip():
+        return False
+    try:
+        return "skill_view" in _job_tool_names(job)
+    except Exception:
+        logger.debug("cron: tool resolution failed; keeping the eager skill body", exc_info=True)
+        return False
+
+
 def _bound_script_output(job: dict, output: str) -> str:
     """Script output by the tool-result limit; whole for a job that could not open the saved file. Scanned
     before it is saved, because the scan of the finished prompt only sees the preview."""
-    from hermes_cli.config import load_config_readonly
-    from tools.toolsets import _select_tool_names
     if len(output) <= DEFAULT_RESULT_SIZE_CHARS:
         return output
-    cfg = load_config_readonly()
-    names = _select_tool_names(_sched._resolve_cron_enabled_toolsets(job, cfg),
-                               _sched._resolve_cron_disabled_toolsets(cfg), quiet_mode=True)
-    if not names & {"read_file", "terminal"}:
+    if not _job_tool_names(job) & {"read_file", "terminal"}:
         return output
     output = _scan_assembled_cron_prompt(output, job, has_injected_data=True)
     preview = spill_injected(output, source="script output")
@@ -285,10 +305,12 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
         logger.warning("Cron job '%s': " + msg, job_label, *args)
         skipped.append(label or skill_name)
 
+    defer_bodies = _can_defer_skill_bodies(job)
     for skill_name in skill_names:
         # Bundles shadow same-slug skills, mirroring the CLI/gateway slash-command path.
         bundle_key = resolve_bundle_command_key(skill_name.lstrip("/"))
         if bundle_key:
+            # Bundles stay eager by design — the invocation message is the task itself.
             bundle_payload = build_bundle_invocation_message(
                 bundle_key, user_instruction="", task_id=task_id)
             if bundle_payload:
@@ -313,6 +335,17 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
                 loaded.get("error") or f"Failed to load skill '{skill_name}'")
             continue
 
+        # The prompt carries only the skill index entry, but this read still
+        # crosses the cron execution boundary. Scan the body here so deferred
+        # loading cannot bypass cron's injection guard.
+        _, scan_error = prompt_scan._scan_cron_skill_assembled(str(loaded.get("content") or ""))
+        if scan_error:
+            logger.warning(
+                "Cron job '%s': loaded skill '%s' blocked by injection scanner — %s",
+                job_label, skill_name, scan_error,
+            )
+            raise _sched.CronPromptInjectionBlocked(scan_error)
+
         try:
             bump_use(skill_name, task_id=task_id)
         except Exception:
@@ -320,12 +353,22 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
 
         if parts:
             parts.append("")
-        parts.extend([
-            f'[IMPORTANT: The user has invoked the "{skill_name}" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]',
-            "",
-            str(loaded.get("content") or "").strip()])
+        description = str(loaded.get("description") or "").strip()
+        if defer_bodies:
+            parts.extend([
+                f'[The "{skill_name}" skill is available for this job. Use skill_view(name="{normalize_skill_lookup_name(skill_name)}") to load its instructions when needed.]',
+                f"Description: {description}" if description else "",
+            ])
+        else:
+            # This run could never recover an omitted body (no skill_view, or the prompt-less
+            # skill IS the task), so keep upstream's eager wording byte-exact.
+            parts.extend([
+                f'[IMPORTANT: The user has invoked the "{skill_name}" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]',
+                "",
+                str(loaded.get("content") or "").strip()])
         # Match the interactive skill path: external skills do not live under
-        # ~/.hermes/skills, so give cron the resolved directory for scripts.
+        # ~/.hermes/skills, so give cron the resolved directory for scripts. Deferred
+        # runs need it too: the body is fetched later, the directory is tiny.
         if loaded.get("skill_dir"):
             parts.extend(["", f"[Skill directory: {loaded['skill_dir']}]", _SKILL_DIR_NOTE])
         _inject_skill_config(loaded, parts)

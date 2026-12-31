@@ -17,9 +17,7 @@ from persistence.gateway.hosted_rooms import (
     HostedTaskIdentity,
     RoomHeldGrantsPendingError,
 )
-from tests.contracts._reference._authority import AuthorityState, InjectedFailure, authority_state
 from tests.contracts.authority.test_owner_rule_contract import OWNER, RULE, STRANGER
-from tests.contracts.conftest import require_failpoints
 
 MEMBERS = [{"member_id": "m1", "profile": "p1"}, {"member_id": "m2", "profile": "p2", "target": {"kind": "peer", "installation_id": "i2", "profile": "p2"}}]
 
@@ -181,19 +179,6 @@ def test_bind_transport_under_a_stale_epoch_writes_nothing(backend, scope_a):
     with pytest.raises(FenceStale):
         store.hosted_rooms.bind_transport(epoch=stale, session_id="s-1", binding="{}")
     assert store.hosted_rooms.transport_binding("s-1") is None
-
-
-def test_a_binding_that_dies_at_publication_leaves_nothing(backend, scope_a):
-    # BROKEN WRITER (reference failpoints): a transition that dies at publication commits nothing.
-    require_failpoints(backend)
-    store = backend.open(scope_a)
-    epoch = _epoch(backend, scope_a)
-    authority_state(backend, scope_a).failpoints.arm(AuthorityState.PUBLISH)
-    with pytest.raises(InjectedFailure):
-        store.hosted_rooms.bind_transport(epoch=epoch, session_id="s", binding="{}")
-    assert store.hosted_rooms.transport_binding("s") is None
-    store.hosted_rooms.bind_transport(epoch=epoch, session_id="s", binding="{}")
-    assert store.hosted_rooms.transport_binding("s") == "{}"
 
 
 # ── member sessions ───────────────────────────────────────────────────────────

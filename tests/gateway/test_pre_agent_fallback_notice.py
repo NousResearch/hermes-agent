@@ -65,7 +65,7 @@ def _runner_with_real_runtime_resolution():
 def test_credential_resolution_fallback_reaches_agent_notice_not_agent_kwargs():
     from gateway.run_turn_runner import TurnRunner
 
-    fb = {"provider": "anthropic", "model": "claude-sonnet-5", "api_key": "k", "base_url": "u"}
+    fb = {"provider": "anthropic", "model": "claude-sonnet-5", "api_key": "backup-key", "base_url": "u"}
     runner = _runner_with_real_runtime_resolution()
     ctx = TurnContext(
         source=SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u"),

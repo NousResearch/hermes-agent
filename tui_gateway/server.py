@@ -25,6 +25,7 @@ from typing import Any, Callable, NamedTuple, Optional
 # Several of these look unused here but are resolved BARE by split-module bodies rebound onto this
 # namespace (method_ctx.bind_module) — deleting one breaks a handler at call time, not import time.
 from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
+from approval.slash_confirm import Choice, mcp_reload_opt_out
 from hermes_constants import (
     get_hermes_home, get_hermes_home_override, get_process_hermes_home, profile_name_for_home,
     reset_hermes_home_override, set_hermes_home_override)
@@ -37,13 +38,15 @@ from utils import is_truthy_value
 from session_rules.session_ids import new_session_id
 from terminal_backends.local import hermes_subprocess_env
 from agent.fast_mode import STATIC_TIERS
-from agent.replay_cleanup import canonicalize_replay_history
+from tui_gateway.turn_claim import TurnClaim  # the TUI turn claim (session["_turn_claim"]) and what it owns
+from agent.compaction.assembly import canonicalize_replay_history
 from agent.reasoning_effort import session_effort_wire
-from agent.voice_turn_route import session_runtime_view
-from agent.compaction_display import project_compaction_message_for_display
-from session_rules.turns import describe_skill_invocation
+from agent.voice_turn_route import next_turn_view
+from agent.compaction.ui.display import project_compaction_message_for_display
+from session_rules.turns import describe_skill_invocation, stamp_message_uid
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from tui_gateway import git_probe, stream_segments, user_device_sidecar  # user_device_sidecar: for the method modules
+from tui_gateway.contracts import approval_answer as _approval_contract  # also read by methods_prompt
 from tui_gateway.checkpoints import (_load_checkpoints_enabled, _resolve_checkpoint_hash,
                                      resolve_checkpoints_enabled as _resolve_checkpoints_enabled)
 from tui_gateway._env import env_float, env_int
@@ -54,7 +57,7 @@ from tui_gateway.user_messages import (
     AGENT_BUILD_ABANDONED, AGENT_MISSING_FOR_TURN, AGENT_STILL_STARTING, agent_init_failed_message, busy_message,
     resume_failed_message, turn_error_text)
 from tui_gateway.transport import (FanoutTransport, StdioTransport, Transport, bind_transport,
-                                   current_transport, reset_transport, write_stamped)
+                                   current_transport, reset_transport, post_frame, write_stamped)
 from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
@@ -186,7 +189,7 @@ _DETAIL_MODES = frozenset({"hidden", "collapsed", "expanded"})
 # sessionless onboarding.state/set_run retire legacy setup metadata and read/write the installation's
 # guide progress.
 _LONG_HANDLERS = frozenset({
-    "approval.pending", "approval.received",
+    "approval.pending", "approval.received", "approval.save_rule",
     "session.foreign.list", "session.foreign.preview", "session.foreign.import",
     "billing.state", "subscription.state", "subscription.preview", "subscription.change",
     "subscription.resume", "subscription.upgrade", "usage.bars", "session.usage", "billing.step_up",
@@ -200,7 +203,8 @@ _LONG_HANDLERS = frozenset({
     "projects.record_repos", "projects.for_cwd", "projects.tree", "projects.project_sessions",
     "setup.runtime_check", "setup.status", "free_tier.provision", "voice.toggle", "voice.record", "voice.tts", "wake.start",
     "wake.status", "session.active_list", "session.branch", "session.compress", "session.list",
-    "session.resume", "session.save", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
+    "session.resume", "session.save", "session.undo", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
+    "subagent.list", "subagent.tail", "subagent.interrupt",
     "onboarding.start", "onboarding.state", "onboarding.set_run", "subagent.roster",
     "command.dispatch",  # /goal draft invokes the auxiliary model; never block the RPC reader
     "shared_metrics.set",  # consent reconcile waits on the metrics store's write lock
@@ -236,7 +240,7 @@ class _DropTransport:
 
 # Module-level stdio transport — fallback sink when no transport is bound via contextvar or session.
 # Stream resolved through a lambda so test monkey-patches of `_real_stdout` still land.
-_stdio_transport: Any = StdioTransport(lambda: _real_stdout, _stdout_lock)
+_stdio_transport: Any = StdioTransport(lambda: _real_stdout, _stdout_lock, lambda: _stdio_is_rpc_channel)
 
 # Detached websocket sessions use a drop sink instead of stdio: Desktop embeds the gateway in-process
 # and captures stdout into logs, so stale frames must not fall through while a session awaits resume/reap.
@@ -634,8 +638,8 @@ def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=fro
     frame = _event_frame(event, "", payload)
     for transport in targets:
         try:
-            transport.write(frame)
-        except Exception:  # one wedged peer must not stall the rest; disconnect teardown unregisters it
+            post_frame(transport, frame)
+        except Exception:  # disconnect teardown unregisters a dead peer
             logger.debug("global-event broadcast write failed type=%s", event, exc_info=True)
 
 
@@ -649,9 +653,7 @@ def _approval_request_payload(data: dict | None) -> dict:
             if payload.get("allow_permanent") is not False:
                 choices.append("always")
         payload["choices"] = choices + ["deny"]
-    from gateway.run import _redact_approval_command  # description too: consent prompts carry MCP/vault text
-    payload.update({k: _redact_approval_command(payload[k]) for k in ("command", "description", "path", "host", "label", "risk") if k in payload})
-    return payload
+    return _approval_contract.redacted(payload)
 
 
 def _open_requests(sid: str) -> list[dict]:
@@ -718,8 +720,12 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
                                                     "(update the Hermes app)")
             return
         choice = str(result.get("choice") or "deny")
-        _approval.resolve_gateway_approval(session_key, choice, resolve_all=bool(result.get("all")),
-                                           request_id=request_id or None)
+        try:
+            _approval.resolve_gateway_approval(session_key, choice, resolve_all=bool(result.get("all")),
+                                               request_id=request_id or None, **_approval_contract.approval_answer(result))
+        except ValueError as malformed:  # an unreadable job selection saves nothing, never "all of them"
+            _approval.resolve_gateway_approval(session_key, "deny", request_id=request_id or None,
+                                               reason=f"the app sent an unreadable answer: {malformed}")
 
     settle = server_requests.send_async("approval", sid, payload, on_result)
     # The wait can end between the frame going out and the hook attaching (the client answered by RPC, another
@@ -728,11 +734,12 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
         settle("resolved")
 
 
-def _status_update(sid: str, kind: str, text: str | None = None):
+def _status_update(sid: str, kind: str, text: str | None = None, outcome: str | None = None):
+    """Emit one ``status.update``; ``outcome`` only rides a closing compaction edge (``CompactionEvent.status_update``)."""
     if not (body := (text if text is not None else kind).strip()):
         return
     out_kind = kind if text is not None else "status"
-    _emit("status.update", sid, {"kind": out_kind, "text": body})
+    _emit("status.update", sid, {"kind": out_kind, "text": body, **({"outcome": outcome} if outcome else {})})
 
 
 def _image_meta(path: Path) -> dict:
@@ -1036,7 +1043,7 @@ _PREVIEW_ACTION_BRIDGE_UNAVAILABLE = json.dumps({
     "error": ("No Hermes Desktop window answered the preview action request. The drive_preview / "
               "annotate_preview bridge is served by the desktop app's renderer, which updates "
               "separately from this backend, so an app build older than the tool has nothing "
-              "listening. Update the Hermes Desktop app, open a page with open_preview, and try "
+              "listening. Update the Hermes Desktop app, open a page with desktop_preview, and try "
               "again in this session after a short cooldown.")})
 
 # One in-flight cooldown-expiry reprobe per session: concurrent callers fail fast.
@@ -1185,7 +1192,7 @@ def _append_model_switch_marker(session: dict | None, *, model: str, provider: s
         with (contextlib.nullcontext(db) if db is not None else _session_db(session)) as db, \
                 _persistence_for(db) as persistence:
             if persistence is not None:
-                from agent.context_compressor import _DB_PERSISTED_MARKER
+                from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
                 from persistence.conversation.messages import NewMessage
                 # Same stale-key hazard as the submit row: this durable pivot must land in the session the
                 # live agent writes to, or a model switch between turns on a rotated session files the notice
@@ -1194,7 +1201,6 @@ def _append_model_switch_marker(session: dict | None, *, model: str, provider: s
                 # The in-memory strip above keeps one marker; the durable rows need the same invariant or N
                 # switches leave N active rows that all replay on resume (#65891 kept it in memory only).
                 persistence.messages.deactivate_messages_by_display_kind(target, "model_switch")
-                from agent.message_metadata import stamp_message_uid
                 entry["_row_id"] = persistence.messages.append(target, NewMessage(
                     role="user", content=marker, display_kind="model_switch", message_uid=stamp_message_uid(entry)))
                 entry[_DB_PERSISTED_MARKER] = True
@@ -1270,11 +1276,10 @@ def _get_usage(agent) -> dict:
         "completion": g("session_completion_tokens"), "total": g("session_total_tokens"),
         "calls": g("session_api_calls"),
     }
-    comp = getattr(agent, "context_compressor", None)
-    if comp:
-        from agent.context_breakdown import context_usage_fields
-        usage.update(context_usage_fields(comp))
-        usage["compressions"] = getattr(comp, "compression_count", 0) or 0
+    from agent.compaction.ui.display import context_snapshot
+    if (snapshot := context_snapshot(agent)) is not None:
+        usage.update(snapshot.usage_fields())
+        usage["compressions"] = snapshot.compression_count
     # Cache-hit ratio + rolling latency/tps (CLI status-bar parity). Omitted, not fabricated, when there is no
     # data (Codex reports no latency; zero cache reads shows no hit% rather than an alarming 0).
     with contextlib.suppress(Exception):
@@ -1395,7 +1400,7 @@ def _live_session_identity(session: dict) -> tuple[str, str]:
     carries. The profile default is the LAST resort, never the answer for a chat that made its own pick."""
     pending = session.get("pending_model_switch") or {}
     mirror = _metadata_mirror(session)
-    agent = session_runtime_view(session.get("agent"))
+    agent = next_turn_view(session.get("agent"))
     override = session.get("model_override") or {}
     model = (str(pending.get("display_model") or "").strip() or mirror.get("model")
              or getattr(agent, "model", "") or override.get("model"))
@@ -1427,7 +1432,7 @@ def _fast_tier_applies(agent, model: str, provider: str, *, route_known: bool, t
 def _session_info(agent, session: dict | None = None) -> dict:
     if session is None:
         session = next((c for c in _sessions.values() if c.get("agent") is agent), None)
-    agent = session_runtime_view(agent)
+    agent = next_turn_view(agent)
     sess = session or {}
     mirror = _metadata_mirror(session)
     cwd = _display_session_cwd(session)
@@ -1482,10 +1487,9 @@ def _session_info(agent, session: dict | None = None) -> dict:
         "profile_name": profile_name_for_home(sess.get("profile_home")) or _current_profile_name(),
     }
     with contextlib.suppress(Exception):
-        from hermes_cli import __release_date__
-        from hermes_cli.version_info import get_version_info
+        from hermes_cli.version_info import get_version_info, release_date_text
 
-        info.update(version=get_version_info().base_version, release_date=__release_date__)
+        info.update(version=get_version_info().base_version, release_date=release_date_text())
     live_agent = agent is not None and not sess.get("_compute_host_active")
     if live_agent:
         with contextlib.suppress(Exception):
@@ -1889,15 +1893,17 @@ def _compute_mcp_rev() -> str:
     return ""
 
 
-def _finish_reload(rid, params: dict, *, coalesced: bool) -> dict:
-    """Shared tail for both reload paths: honor ``always`` (persist the confirm opt-out) and return the ok payload."""
-    if bool(params.get("always", False)):
-        try:
-            from cli import save_config_value
-            save_config_value("approvals.mcp_reload_confirm", False)
-        except Exception as _exc:
-            logger.warning("Failed to persist mcp_reload_confirm=false: %s", _exc)
-    return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {})})
+def _finish_reload(rid, consent: Choice | None, *, coalesced: bool) -> dict:
+    """Shared tail for both reload paths (inside the caller's profile scope): honor ``always`` (persist the
+    confirm opt-out) and return the ok payload with what did not connect. Discovery logs a failed connect
+    instead of raising, so the summary is the only place a reload that reached no server says so."""
+    from tools.mcp.manager import mcp_reload_notes, mcp_reload_outcome  # health: allow PLC0415 -- keep mcp lazy on startup
+    ready, failed = mcp_reload_outcome()
+    opted_out, line = mcp_reload_opt_out(consent)  # a saved opt-out is the client's own opted_out line
+    message = "\n".join(mcp_reload_notes(bool(ready), failed, "" if opted_out else line))
+    return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {}),
+                     **({"message": message} if message else {}), **({"unavailable": failed} if failed else {}),
+                     **({"opted_out": True} if opted_out else {})})
 
 
 # Commands that queue onto _pending_input in the CLI; the slash worker has no reader for that queue, so
@@ -1970,7 +1976,8 @@ from . import (
     methods_connectors as _methods_connectors, methods_connectors_account as _methods_connectors_account,
     methods_display as _methods_display, methods_display_watch as _methods_display_watch,
     methods_onboarding as _methods_onboarding, methods_i18n as _methods_i18n, methods_machine as _methods_machine,
-    methods_shared_metrics as _methods_shared_metrics, methods_plugin_catalog as _methods_plugin_catalog)
+    methods_shared_metrics as _methods_shared_metrics, methods_plugin_catalog as _methods_plugin_catalog,
+    methods_provider_auth as _methods_provider_auth)
 
 for _m in (
     _session_registry, _agent_factory, _slash_worker_client, _store_handles,
@@ -1984,6 +1991,6 @@ for _m in (
     _methods_bot_relay, _prompt_turn, _billing_view, _methods_projects, _methods_session_foreign,
     _methods_session_control, _methods_subagents, _methods_vault, _methods_free_tier, _methods_connectors,
     _methods_connectors_account, _methods_display, _methods_display_watch, _methods_onboarding,
-    _methods_i18n, _methods_machine, _methods_shared_metrics, _methods_plugin_catalog):
+    _methods_i18n, _methods_machine, _methods_shared_metrics, _methods_plugin_catalog, _methods_provider_auth):
     _m.register(sys.modules[__name__])
 del _m

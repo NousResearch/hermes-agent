@@ -685,6 +685,24 @@ if [ -f "$HERMES_HOME/.env" ]; then
     fi
 fi
 
+# state.db holds every session and message: same owner-only contract as .env.
+# The runtime tightens a store when it opens it writable, but one that nothing
+# opens on this boot (an idle profile, a restored volume) keeps the mode it
+# arrived with, and in a container Hermes leaves the directory modes alone. The
+# sidecars carry the same rows; SQLite gives new ones the database file's mode.
+# Deliberately not a process-wide `umask 077`: that would re-mode every socket
+# and shared file the stack creates. chmod only after the chown worked, or a
+# store hermes reaches through its group/other bits would lock it out.
+for _dir in "$HERMES_HOME/" "$HERMES_HOME"/profiles/*/; do
+    for _store in state.db state.db-wal state.db-shm; do
+        [ -f "$_dir$_store" ] || continue
+        if ! refuse_symlinked_path "chown/chmod" "$_dir$_store"; then
+            { chown hermes:hermes "$_dir$_store" && chmod 600 "$_dir$_store"; } 2>/dev/null || true
+        fi
+    done
+done
+unset _dir _store
+
 # --- Grant the gateway access to the Fly Machines API socket (scale-to-zero) ---
 # On Fly, flyd mounts the local Machines API ("flaps") unix socket at /.fly/api
 # owned root:root 0755. The gateway's scale-to-zero self-suspend

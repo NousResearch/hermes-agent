@@ -4,6 +4,11 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const frErrorCodes: Partial<ThreadCopy['errorCodes']> = {
+  compression_deferred: {
+    title: 'Cette conversation doit d’abord être résumée',
+    body: 'Hermes raccourcit une longue conversation avant de pouvoir répondre. Rien n’est perdu. Renvoyez votre message dans un instant.',
+    bodyNoRetry: 'Certains outils ont peut-être déjà été exécutés. Vérifiez les résultats avant de continuer.'
+  },
   cron_session_read_only: {
     title: 'Cette conversation appartient à une tâche planifiée',
     body: 'Elle n’exécute que cette tâche ; votre message n’a donc pas été exécuté. Démarrez une nouvelle conversation pour l’envoyer.'
@@ -24,7 +29,7 @@ export const frErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'Impossible de joindre le serveur de modèles local',
     body: 'Le serveur de modèles local ne tourne pas encore : il est peut-être encore en train de démarrer. Réessayez dans un instant, ou passez à un autre modèle.',
     bodyNoRetry:
-      'Le serveur de modèles local est arrêté. Démarrez-le depuis l’application de bureau Hermes ou avec `hermes model` dans un terminal, ou passez à un autre modèle.'
+      'Dans l’application de bureau Hermes, choisissez « Installer le moteur » s’il manque ou « Activer » s’il est déjà installé. Vous pouvez aussi lancer `hermes model` dans un terminal ou changer de modèle.'
   },
   data_policy_denied: {
     title: 'Cette conversation nécessite un modèle qui ne s’entraîne pas sur vos données',

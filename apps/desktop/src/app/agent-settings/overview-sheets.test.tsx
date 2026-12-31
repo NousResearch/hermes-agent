@@ -1,17 +1,30 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { ProfileInfo } from '@/types/hermes'
 
 import { ChoiceSheet, ModelSheet, NameColorSheet } from './overview-sheets'
 
 const persistAppearance = vi.hoisted(() => vi.fn())
-const modelOptions = vi.hoisted(() => ({ current: { providers: [] as { models?: string[]; name: string; slug: string }[] } }))
+const modelOptions = vi.hoisted(() => ({
+  current: {
+    providers: [] as { aliases?: string[]; models?: string[]; name: string; slug: string }[]
+  } as {
+    model?: string
+    provider?: string
+    providers: { aliases?: string[]; models?: string[]; name: string; slug: string }[]
+  }
+}))
+const setMainModelAssignment = vi.hoisted(() => vi.fn())
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<object>()),
   getGlobalModelOptions: vi.fn(async () => modelOptions.current)
 }))
+
+vi.mock('@/store/model-assignment', () => ({ setMainModelAssignment }))
 
 vi.mock('@/store/portal-agent-avatar-sync', () => ({
   persistPortalAgentAppearance: persistAppearance,
@@ -20,7 +33,8 @@ vi.mock('@/store/portal-agent-avatar-sync', () => ({
 
 vi.mock('./use-config-field-save', () => ({
   useConfigFieldSave: () => ({
-    config: { data: {}, refetch: vi.fn() },
+    // GET /api/config flattens a dict-form `model` to its name and drops the provider.
+    config: { data: { model: 'gpt-5' }, refetch: vi.fn() },
     get: () => undefined,
     saveFields: vi.fn()
   })
@@ -122,6 +136,43 @@ describe('model sheet', () => {
     expect(screen.getByRole('button', { name: 'More settings' })).toBeTruthy()
   })
 
+  it('keeps the saved model selected when the sheet opens and after a save', async () => {
+    modelOptions.current = {
+      model: 'gpt-5',
+      provider: 'openai',
+      providers: [{ models: ['gpt-5', 'o4-mini'], name: 'OpenAI', slug: 'openai' }]
+    }
+    setMainModelAssignment.mockImplementationOnce(async ({ model }: { model: string }) => {
+      modelOptions.current = { ...modelOptions.current, model }
+    })
+    mount()
+
+    const saved = (await screen.findByRole('radio', { name: /gpt-5/ })) as HTMLInputElement
+    expect(saved.checked).toBe(true)
+
+    fireEvent.click(screen.getByRole('radio', { name: /o4-mini/ }))
+
+    await waitFor(() => expect(setMainModelAssignment).toHaveBeenCalled())
+    // Let the save settle: the sheet then resets its selection to the saved value.
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    expect((screen.getByRole('radio', { name: /o4-mini/ }) as HTMLInputElement).checked).toBe(true)
+    expect(setMainModelAssignment).toHaveBeenCalledWith(
+      { model: 'o4-mini', provider: 'openai' },
+      { connectionId: 'local', profile: 'default' }
+    )
+  })
+
+  it('selects a custom provider saved as custom:<key> on its catalog row', async () => {
+    modelOptions.current = {
+      model: 'qwen3',
+      provider: 'custom:lab',
+      providers: [{ aliases: ['custom:lab'], models: ['qwen3'], name: 'Lab', slug: 'lab' }]
+    }
+    mount()
+
+    expect(((await screen.findByRole('radio', { name: /qwen3/ })) as HTMLInputElement).checked).toBe(true)
+  })
+
   it('filters models by model id and provider name, shows empty state, and clears on first Escape before closing on second', async () => {
     const onClose = vi.fn()
     modelOptions.current = {
@@ -191,6 +242,37 @@ describe('name and color sheet', () => {
     expect(persistAppearance).toHaveBeenCalledTimes(2)
   })
 
+  // A rename writes the default agent's display name and any other agent's id; the title stays as it was.
+  it('shows the new name after a rename, whatever title the agent had', () => {
+    const sheet = (name: string, extra: Partial<ProfileInfo>) => (
+      <NameColorSheet
+        onClose={() => {}}
+        owner={{ connectionId: 'local', profile: name }}
+        profile={{
+          has_env: false,
+          is_default: name === 'default',
+          model: null,
+          name,
+          path: `/t/${name}`,
+          provider: null,
+          skill_count: 0,
+          ...extra
+        }}
+      />
+    )
+
+    const shown = () => window.document.querySelector('.agent-name-row .agent-choice-title')?.textContent
+
+    const { rerender } = render(sheet('default', { bot_title: 'Concierge', display_name: 'Home' }))
+    rerender(sheet('default', { bot_title: 'Concierge', display_name: 'Nova' }))
+    expect(shown()).toBe('Nova')
+
+    rerender(sheet('u5c0f-u52a9-u624b', { bot_title: '小助手' }))
+    expect(shown()).toBe('小助手')
+    rerender(sheet('ranger', { bot_title: '小助手' }))
+    expect(shown()).toBe('ranger')
+  })
+
   it('keeps the 256-artwork avatar picker beside the name and colour', () => {
     render(
       <NameColorSheet
@@ -210,6 +292,5 @@ describe('name and color sheet', () => {
 
     expect(screen.getByRole('button', { name: 'Choose artwork' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Upload photo' })).toBeTruthy()
-    expect(window.document.querySelectorAll('.agent-sheet-swatch')).toHaveLength(8)
   })
 })

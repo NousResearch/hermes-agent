@@ -9,7 +9,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { contextPickBase } from '@/lib/context-variant'
-import { catalogProviderMatches, currentModelCapabilities } from '@/lib/model-options'
+import { catalogProviderMatches, currentModelCapabilities, persistentReasoningOffered } from '@/lib/model-options'
 import { displayModelName } from '@/lib/model-status-label'
 import { collapseModelFamilies, familyModelIds } from '@/store/model-visibility'
 import { usePortalShell } from '@/store/shell-variant'
@@ -29,7 +29,7 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
   const portal = usePortalShell()
   const view = useSessionView()
   const currentModel = useStore(view.$model)
-  const { controller, defaultEffort, modelOptions } = useModelMenuController(props)
+  const { controller, defaultEffort, modelOptions, profileEffort } = useModelMenuController(props)
   const { model, provider } = controller.current
   const caps = currentModelCapabilities(modelOptions.data, provider, model)
 
@@ -83,6 +83,8 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
         model={model}
         onSelectModel={nextModel => controller.select(nextModel, provider)}
         onSetOptions={patch => controller.setOptions(patch, row)}
+        persistentSupported={persistentReasoningOffered(providerRow?.capabilities, liveModel)}
+        profileEffort={profileEffort}
         provider={provider}
         reasoning={caps?.reasoning ?? true}
         serviceTier={controller.current.serviceTier}

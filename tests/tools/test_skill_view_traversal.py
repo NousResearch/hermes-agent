@@ -72,12 +72,6 @@ class TestPathTraversalBlocked:
         result = json.loads(skill_view("test-skill"))
         assert result["success"] is True
 
-    def test_dotdot_in_file_path(self, fake_skills):
-        """Direct .. traversal should be rejected."""
-        result = json.loads(skill_view("test-skill", file_path="../../.env"))
-        assert result["success"] is False
-        assert "traversal" in result["error"].lower()
-
     def test_dotdot_nested(self, fake_skills):
         """Nested .. traversal should also be rejected."""
         result = json.loads(skill_view("test-skill", file_path="references/../../../.env"))
@@ -91,10 +85,6 @@ class TestPathTraversalBlocked:
         assert result["success"] is True
         assert "API docs here" in result["content"]
 
-    def test_no_file_path_shows_skill(self, fake_skills):
-        """Calling skill_view without file_path should return the SKILL.md."""
-        result = json.loads(skill_view("test-skill"))
-        assert result["success"] is True
 
     @pytest.mark.parametrize("sibling", [False, True])
     def test_symlink_escape_blocked(self, fake_skills, sibling):

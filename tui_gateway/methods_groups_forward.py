@@ -18,8 +18,10 @@ Routing, so no view ever loses a room it listed before:
 The call runs locally only when no gateway serves the profile (``absent``, or an ``incompatible``
 one that never imports) and the room was not handed over: a handed room is never written to the
 standalone store, so with its gateway down every call on it is a retryable refusal. A
-``starting``/``draining`` gateway is waited for and any other present one is a retryable refusal: a local write then would be hidden from the gateway's list. RoomLink's
-gateway-to-gateway methods (``groups.peer.*``, replication, promote/demote) stay local.
+``starting``/``draining`` gateway is waited for and any other present one is a retryable refusal: a local
+write then would be hidden from the gateway's list. Replication and promote/demote stay local. Seating a
+member from a saved machine (``groups.peer.seat``, ``groups.peer.reachable``) has no local form: only a
+gateway keeps that link alive with Desktop closed.
 """
 
 from __future__ import annotations

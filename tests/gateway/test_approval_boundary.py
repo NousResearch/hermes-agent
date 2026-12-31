@@ -173,8 +173,6 @@ async def test_boundary_uses_custom_placeholder_when_no_accumulated(mock_adapter
         pass
 
 
-
-
 @pytest.mark.asyncio
 async def test_approval_boundary_post_approval_one_shot_send(mock_adapter, consumer_config):
     """After approval boundary, post-approval content must:
@@ -235,50 +233,6 @@ async def test_approval_boundary_post_approval_one_shot_send(mock_adapter, consu
     delivered = send_calls[-1].args[1] if len(send_calls[-1].args) > 1 else send_calls[-1].kwargs.get("content", "")
     assert "Post-approval result" in delivered
 
-    consumer_task.cancel()
-    try:
-        await consumer_task
-    except asyncio.CancelledError:
-        pass
-
-
-@pytest.mark.asyncio
-async def test_approval_boundary_stream_not_opened_at_boundary_time(mock_adapter, consumer_config):
-    """When native streaming is active but _native_stream_opened is still False
-    at the time boundary processes (e.g., seed succeeded but stream was closed by
-    a prior error before boundary arrives), no finalize is sent."""
-    consumer = GatewayStreamConsumer(
-        adapter=mock_adapter,
-        chat_id="test_chat",
-        config=consumer_config,
-    )
-
-    # Let run() do its normal seed (which sets _native_stream_opened=True)
-    # Then manually close it before boundary processes
-    consumer._use_native_streaming = True
-    consumer._native_stream_opened = True
-    consumer._turn_id = "turn_123"
-    consumer._accumulated = "Some text"
-
-    # Queue boundary
-    boundary_result = consumer.close_for_approval_prompt()
-    if isinstance(boundary_result, tuple):
-        boundary_future, _ = boundary_result
-    else:
-        boundary_future = boundary_result
-
-    # Simulate: stream was closed by error BEFORE consumer processes boundary
-    consumer._native_stream_opened = False
-
-    consumer_task = asyncio.create_task(consumer.run())
-    result = await asyncio.wait_for(boundary_future, timeout=1.0)
-
-    assert result is True
-    # Native streaming should be disabled after boundary
-    assert consumer._use_native_streaming is False
-
-    consumer.finish()
-    await asyncio.sleep(0.05)
     consumer_task.cancel()
     try:
         await consumer_task

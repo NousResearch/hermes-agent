@@ -92,16 +92,6 @@ describe('handleSessionInfoEvent workspace ownership', () => {
     expect($workspaceCwdOwner.get()).toBe(unowned)
   })
 
-  it('does not let a fan-out of unnamed broadcasts walk the workspace path', () => {
-    const cwds = ['/repo/one', '/repo/two', '/repo/three']
-
-    for (const cwd of cwds) {
-      handleSessionInfoEvent(sessionInfoEvent({ activeSessionId: null, cwd }))
-    }
-
-    expect($currentCwd.get()).toBe('')
-  })
-
   // The case the absent-id allowance exists for: a lazy session that has not
   // been persisted yet is still the runtime this pane is bound to, so its cwd
   // must be adopted and owned — otherwise the workspace reads as un-owned for

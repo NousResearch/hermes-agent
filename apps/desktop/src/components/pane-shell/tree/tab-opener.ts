@@ -136,6 +136,23 @@ export function followTabOpeners(
   return out
 }
 
+/** A tab whose pane id changed keeps its opener, and stays the opener of the tab it opened. */
+export function renameTabOpener(from: string, to: string): void {
+  const rename = (pane: string) => (pane === from ? to : pane)
+
+  for (const map of [openers, pendingOpens]) {
+    for (const [groupId, relation] of map) {
+      const next = openedFrom(rename(relation.tab), rename(relation.opener))
+
+      if (next) {
+        map.set(groupId, next)
+      } else {
+        map.delete(groupId)
+      }
+    }
+  }
+}
+
 export function resetTabOpenersForTests() {
   openers.clear()
   pendingOpens.clear()

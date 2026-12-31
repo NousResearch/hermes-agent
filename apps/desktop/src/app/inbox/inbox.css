@@ -20,6 +20,13 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
+/* Compact Inbox follows the zone's 48px navigation row: 8 to the title, matching Library. */
+@media (max-width: 639.98px) {
+  .inbox-stage {
+    padding-block-start: 0.5rem;
+  }
+}
+
 :where(:root[data-shell='portal']) .inbox-body {
   display: flex;
   min-height: 0;

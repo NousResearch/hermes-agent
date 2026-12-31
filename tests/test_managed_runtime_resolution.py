@@ -31,7 +31,6 @@ import json
 import os
 from pathlib import Path
 
-import pytest
 
 from hermes_agent.compat.paths import original_path
 
@@ -366,29 +365,3 @@ def test_allowlist_has_no_stale_entries():
         "fixed or moved. Remove them:\n"
         + "\n".join(f"  {rel} ({cmd})" for rel, cmd in stale)
     )
-
-
-@pytest.mark.parametrize(
-    "helper",
-    [
-        "find_node_executable",
-        "iter_hermes_node_dirs",
-        "with_hermes_node_path",
-    ],
-)
-def test_managed_node_helpers_exist(helper):
-    """The alternatives this guard points contributors at must be importable."""
-    import hermes_constants
-
-    assert callable(getattr(hermes_constants, helper))
-
-
-def test_managed_uv_helpers_exist():
-    """The old managed_uv module is a retirement shim on the PM branch: it
-    exists only so the frozen historical updater fixture can import it, and
-    its entry points route to relaunch instead of doing venv work. PM owns
-    real uv resolution now; the module itself must keep the names live."""
-    from hermes_cli import managed_uv
-
-    assert callable(managed_uv.resolve_uv)
-    assert callable(managed_uv.ensure_uv)

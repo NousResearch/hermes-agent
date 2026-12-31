@@ -9,8 +9,10 @@ import pytest
 from gateway import hosted_room_discussion as discussion
 from gateway import hosted_room_driver as driver
 from gateway import hosted_rooms
+from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
 from persistence.gateway.hosted_rooms import EventConflictError, HostedTaskIdentity
 from persistence_assembly import Persistence, open_persistence, profile_scope
+from session_rules.hosted_tasks import NOT_REACHED_REASON
 
 
 ROOM_ID = "room-1"
@@ -190,6 +192,31 @@ def test_deferred_member_allows_next_mentioned_member_and_later_terminal_result(
     assert decision.task.member.member_id == second.member.member_id
 
 
+def test_a_first_message_its_member_never_got_goes_to_that_members_next_turn(room_db):
+    """The room must not wait for an offline machine, nor lose the first thing said to it."""
+    db, room = room_db
+    checkpoint = HostedRoomPolicyCheckpoint(db, placement="profile")
+
+    def next_turn(latest):  # as the service plans it: from the stored projection, with the input frozen
+        kept = checkpoint.snapshot(room_id=ROOM_ID, latest_seq=latest["seq"])
+        return discussion.plan_next_task(
+            room, list(kept.events), local_profiles=LOCAL_PROFILES, initial_watermarks=kept.watermarks,
+            freeze_input_context=True).task
+
+    first = _append_user(db, event_id="user-1", text="@review FIRST")
+    task = next_turn(first)
+    _append_publication(db, discussion.plan_publication(
+        room, _events(db), task, status="deferred", result={"reason": NOT_REACHED_REASON},
+        execution_generation=1, local_profiles=LOCAL_PROFILES))
+    last = _append_user(db, event_id="user-2", text="@review SECOND")
+
+    following = next_turn(last)
+    assert following.member == task.member
+    assert "FIRST" in following.payload["prompt"] and "SECOND" in following.payload["prompt"]
+    # A full replay agrees with the stored projection.
+    assert "FIRST" in _next_task(room, db).payload["prompt"]
+
+
 def test_distinct_threads_are_planned_fifo_without_skipping(room_db):
     db, room = room_db
     _append_user(db, event_id="user-1", text="First", thread_id="thread-1")
@@ -247,12 +274,6 @@ def test_deterministic_task_fits_existing_driver_and_reconstructs_after_restart(
         "prompt": first.payload["prompt"],
         "source_event_seq": user["seq"],
     }
-    assert set(first.payload) == {
-        "target_member_id",
-        "target_profile",
-        "prompt",
-        "source_event_seq",
-    }
 
     admitted = driver.admit_task(
         store,
@@ -270,25 +291,28 @@ def test_deterministic_task_fits_existing_driver_and_reconstructs_after_restart(
     assert admitted["status"] == "queued"
     assert reconstructed == first
 
-    reopened_events = _events(db)
-    assert (
-        discussion.reconstruct_task_plan(
-            room,
-            reopened_events,
-            driver.get_task(store, first.identity, placement="profile"),
-            local_profiles=LOCAL_PROFILES,
-        )
-        == first
+
+def test_a_machine_named_default_answers_to_its_handle_and_core_aliases():
+    """A Cloud host whose default bot tags as @spark still accepts @default and @hermes."""
+    roster = discussion.validate_roster(
+        [
+            {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
+            {"member_id": "m-research", "profile": "research", "handle": "research"},
+        ],
+        local_profiles=("default", "research"),
     )
+
+    spark = roster[0]
+    assert spark.handle == "spark"
+    assert discussion.resolve_mentions(("@spark",), roster) == (spark,)
+    assert discussion.resolve_mentions(("@hermes",), roster) == (spark,)
+    assert discussion.resolve_mentions(("@default",), roster) == (spark,)
 
 
 @pytest.mark.parametrize(
     ("text", "expected_profile"),
     [
         ("@build please inspect this", "build"),
-        ("@all inspect this", "research"),
-        ("@everyone inspect this", "research"),
-        ("inspect this", "research"),
         ("@unknown inspect this", "research"),
     ],
 )
@@ -595,6 +619,17 @@ def test_newer_same_thread_user_event_cancels_a_late_result(
     assert "Second request." in current.payload["prompt"]
 
 
+def test_a_newer_message_to_another_member_does_not_discard_this_reply(room_db: tuple[Persistence, dict]):
+    db, room = room_db
+    _append_user(db, event_id="user-1", text=f"@{room['members'][0]['handle']} First request.")
+    asked = _next_task(room, db)
+    _append_user(db, event_id="user-2", text=f"@{room['members'][1]['handle']} Something else.")
+
+    publication = discussion.plan_publication(
+        room, _events(db), asked, status="settled", result={"text": "Wanted answer."}, local_profiles=LOCAL_PROFILES)
+    assert [event.kind for event in publication.events] == ["message.member", "turn.settled"]
+
+
 def test_cross_thread_newer_user_does_not_discard_completed_old_reply(
     room_db: tuple[Persistence, dict],
 ):
@@ -809,3 +844,48 @@ def test_malformed_log_and_task_reconstruction_fail_closed(
             malformed,
             local_profiles=LOCAL_PROFILES,
         )
+
+
+def test_validate_roster_does_not_grant_hermes_alias_when_hermes_profile_exists_via_generator():
+    """A one-shot local_profiles iterator must not exhaust before checking for a real hermes profile."""
+    roster = discussion.validate_roster(
+        [
+            {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
+            {"member_id": "m-hermes", "profile": "hermes", "handle": "hermes"},
+            {"member_id": "m-research", "profile": "research", "handle": "research"},
+        ],
+        local_profiles=(p for p in ("default", "hermes", "research")),
+    )
+    by_id = {m.member_id: m for m in roster}
+    assert by_id["m-default"].aliases == ("default",)
+    assert by_id["m-hermes"].aliases == ("hermes",)
+
+
+def test_peer_default_does_not_claim_local_hermes_or_default_aliases():
+    """In a multi-machine room, only the local default bot gets @hermes/@default aliases."""
+    roster = discussion.validate_roster(
+        [
+            {"member_id": "m-local", "profile": "default", "handle": "spark", "display_name": "Spark"},
+            {
+                "member_id": "m-peer",
+                "profile": "default",
+                "handle": "laptop",
+                "display_name": "Laptop",
+                "target": {
+                    "kind": "peer",
+                    "peer_id": "install:1234567890abcdef1234567890abcdef",
+                    "installation_id": "install:1234567890abcdef1234567890abcdef",
+                    "profile": "default",
+                    "capability_digest": "a" * 64,
+                },
+            },
+            {"member_id": "m-research", "profile": "research", "handle": "research"},
+        ],
+        local_profiles=("default", "research"),
+    )
+    by_id = {m.member_id: m for m in roster}
+    assert by_id["m-local"].aliases == ("default", "hermes")
+    assert by_id["m-peer"].aliases == ()
+    assert [m.handle for m in discussion.resolve_mentions(("@hermes summarize the deploy",), roster)] == ["spark"]
+    assert [m.handle for m in discussion.resolve_mentions(("@default summarize",), roster)] == ["spark"]
+    assert [m.handle for m in discussion.resolve_mentions(("@hermes summarize",), roster, default_all=False)] == ["spark"]

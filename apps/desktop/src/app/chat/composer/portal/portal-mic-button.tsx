@@ -44,7 +44,7 @@ export function PortalMicButton({ disabled, levelStore, onDictate, status }: Por
         aria-pressed={on}
         className={cn(GHOST_ICON_BTN, 'portal-composer-mic', on && ACTIVE_ICON_BTN)}
         data-dictation={on ? 'on' : 'off'}
-        disabled={disabled || settling}
+        disabled={settling || (disabled && !on)}
         onClick={() => {
           recordAction('composer.dictate', 'click')
           onDictate()

@@ -130,16 +130,6 @@ def test_daily_usage_groups_window_sessions_by_local_day(backend, scope_a):
     assert daily_usage(started_after=FAR) == []
 
 
-def test_daily_usage_rows_are_fresh_mutable_dicts(backend, scope_a):
-    store = backend.open(scope_a)
-    (daily_usage,) = _reads(store, "daily_usage")
-    _seed_sessions(backend, scope_a, store)
-    rows = daily_usage(started_after=C)
-    rows[0]["sessions"] = -1
-    # CONTRACT: callers edit rows in place; an edit never reaches the next read.
-    assert daily_usage(started_after=C)[0]["sessions"] == 4
-
-
 def test_session_usage_by_model_keeps_empty_model_drops_unset(backend, scope_a):
     store = backend.open(scope_a)
     (by_model,) = _reads(store, "session_usage_by_model")

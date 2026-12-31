@@ -196,7 +196,7 @@ def describe_stub(names, **kw):
                                            for n in names if n in known}})
 
 
-def connector_call_stub(name, arguments, tool_call_id=None, turn_id=None, task_id=None):
+def connector_call_stub(name, arguments, tool_call_id, turn_id=None, task_id=None, approved=None):
     from tools.connectors.gateway.errors import render_connection_required
     from tools.connectors.turn import CARD
     app = name.split("__")[1]
@@ -227,7 +227,10 @@ for name, handler in (("text_to_speech", tts_stub), ("manage_connections", conn_
 gateway_config.connectors_available = lambda: True
 # manage_connections runs inline in the agent loop (never through the registry handler).
 connectors_tool.manage_connections = connectors_pkg.manage_connections = conn_stub  # ty: ignore[invalid-assignment]
-connectors_dispatch.dispatch_connector_call = connectors_pkg.dispatch_connector_call = connector_call_stub
+# ty types a module's function attribute as that one function, so even a stub with the same signature
+# cannot be assigned to it; the stub goes into the module namespaces instead.
+for module in (connectors_dispatch, connectors_pkg):
+    vars(module)["dispatch_connector_call"] = connector_call_stub
 connectors_bridge.connector_search_hits = connectors_pkg.connector_search_hits = search_stub
 connectors_bridge.connector_describe = connectors_pkg.connector_describe = describe_stub
 

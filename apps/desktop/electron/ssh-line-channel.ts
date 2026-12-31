@@ -25,7 +25,9 @@ export const MAX_LINE_BYTES = 256 * 1024
 const STDERR_TAIL = 2048
 const STOP_GRACE_MS = 1500
 
-export function createChildLineStream(child: any): RemoteLineStream {
+/** `startMarker`: drop every line up to and including the first one equal to it. */
+export function createChildLineStream(child: any, { startMarker }: { startMarker?: string } = {}): RemoteLineStream {
+  let started = !startMarker
   const lineListeners: Array<(line: string) => void> = []
   const closeListeners: Array<(info: { code: null | number; stderr: string }) => void> = []
   let buffer = ''
@@ -53,7 +55,9 @@ export function createChildLineStream(child: any): RemoteLineStream {
       const line = buffer.slice(0, newline).replace(/\r$/, '')
       buffer = buffer.slice(newline + 1)
 
-      if (line) {
+      if (!started) {
+        started = line === startMarker
+      } else if (line) {
         for (const listener of lineListeners) {
           listener(line)
         }
@@ -137,6 +141,8 @@ export interface SshLineChannelOptions {
   helloTimeoutMs?: number
   /** Bound on each reply; a request that outlives it ends the stream so the next one reopens. */
   requestTimeoutMs?: number
+  /** A timeout abandons one remote process, regardless of how many requests failed. */
+  onTimeout?: (error: Error) => void
   /** Checks each hello; throwing refuses that stream (it is closed, the open fails). */
   onHello?: (hello: any) => void
 }
@@ -176,6 +182,9 @@ export function createSshLineChannel(options: SshLineChannelOptions): SshLineCha
     }
 
     current.ended = true
+    if ('kind' in error && error.kind === 'line-channel-timeout') {
+      options.onTimeout?.(error)
+    }
 
     for (const waiter of current.pending.values()) {
       waiter.reject(error)
@@ -216,6 +225,11 @@ export function createSshLineChannel(options: SshLineChannelOptions): SshLineCha
     helloTimer.unref?.()
 
     stream.onLine(line => {
+      // A child can flush a late hello while close() waits for it to exit.
+      if (current.ended) {
+        return
+      }
+
       let message: any
 
       try {
@@ -254,9 +268,9 @@ export function createSshLineChannel(options: SshLineChannelOptions): SshLineCha
       clearTimeout(helloTimer)
       const reason = stderr.split(/\r?\n/).filter(Boolean).pop()
 
-      const error = channelError(
-        `The remote command ended (exit ${code ?? 'unknown'})${reason ? `: ${reason}` : '.'}`,
-        'line-channel-closed'
+      const error = Object.assign(
+        channelError(`The remote command ended (exit ${code ?? 'unknown'})${reason ? `: ${reason}` : '.'}`),
+        { exitCode: code }
       )
 
       helloReject(error)

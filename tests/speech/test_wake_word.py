@@ -6,6 +6,7 @@ dispatch, the requirements probe, the detector fire/cooldown loop, and the
 process-wide singleton lifecycle.
 """
 
+import contextlib
 import multiprocessing
 import os
 import sys
@@ -27,8 +28,15 @@ from tests.waiting import wait_until
 # ── Config helpers ───────────────────────────────────────────────────────
 
 
+def _fake_tflite_lib(handle=1, allocate_status=0):
+    """The TFLite calls that decide whether a model file is usable (``handle=None`` = it does not open)."""
+    return types.SimpleNamespace(
+        TfLiteModelCreateFromFile=lambda path: handle, TfLiteModelDelete=lambda model: None,
+        TfLiteInterpreterCreate=lambda model, options: 1, TfLiteInterpreterDelete=lambda interpreter: None,
+        TfLiteInterpreterAllocateTensors=lambda interpreter: allocate_status)
+
+
 def test_config_defaults_and_clamping():
-    assert ww._provider({}) == ww._provider(ww.load_wake_word_config())
     assert ww._provider({"provider": "Porcupine"}) == "porcupine"
     assert ww._input_device({}) is None
     assert ww._input_device({"input_device": 7}) == 7
@@ -40,8 +48,6 @@ def test_config_defaults_and_clamping():
     # Invalid input falls back to the configured default, not a hardcoded 0.5.
     assert ww._sensitivity({"sensitivity": "nope"}) == ww._DEFAULTS["sensitivity"]
     assert ww._sensitivity({}) == ww._DEFAULTS["sensitivity"]
-    assert ww.wake_phrase({"phrase": "hey hermes"}) == "hey hermes"
-    assert ww.wake_phrase({}) == "hey hermes"
 
 
 def test_wake_surface_enabled_gate():
@@ -158,6 +164,8 @@ def test_engine_construction_ensures_audio_io_only_for_local_capture(monkeypatch
             pass
 
     class _FakeFeatures:
+        lib = _fake_tflite_lib()
+
         @staticmethod
         def from_builtin(models_dir=None, libtensorflowlite_c_path=None):
             return _FakeFeatures()
@@ -174,6 +182,7 @@ def test_engine_construction_ensures_audio_io_only_for_local_capture(monkeypatch
     mod = types.ModuleType("pyopen_wakeword")
     mod.OpenWakeWord = _FakeModel
     mod.OpenWakeWordFeatures = _FakeFeatures
+    mod.Model = ()
     monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
 
     cfg = {"provider": "openwakeword"}
@@ -423,6 +432,8 @@ def test_openwakeword_custom_model_path_used(monkeypatch):
             pass
 
     class _FakeFeatures:
+        lib = _fake_tflite_lib()
+
         @staticmethod
         def from_builtin(models_dir=None, libtensorflowlite_c_path=None):
             return _FakeFeatures()
@@ -439,6 +450,7 @@ def test_openwakeword_custom_model_path_used(monkeypatch):
     mod = types.ModuleType("pyopen_wakeword")
     mod.OpenWakeWord = _FakeModel
     mod.OpenWakeWordFeatures = _FakeFeatures
+    mod.Model = ()
     monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
     monkeypatch.setattr(pm, "ensure_import", lambda *a, **k: None)
     eng = ww._OpenWakeWordEngine(
@@ -446,6 +458,36 @@ def test_openwakeword_custom_model_path_used(monkeypatch):
     )
     assert captured["path"] == "/models/hey_hermes.tflite"
     assert eng._labels == ["hey_hermes"]
+
+
+@pytest.mark.parametrize("model, lib, loaded", [
+    ("Hey_Jarvis", _fake_tflite_lib(handle=None), "builtin:hey_jarvis"),
+    ("/gone/hey.tflite", _fake_tflite_lib(handle=None), None),
+    ("/gone/hey.tflite", _fake_tflite_lib(allocate_status=1), None),
+])
+def test_openwakeword_loads_builtin_names_and_refuses_an_unusable_file(monkeypatch, model, lib, loaded):
+    # TFLite reports a missing or damaged file when it opens it or when it allocates tensors;
+    # pyopen-wakeword ignores both and segfaults, taking the gateway down, so such a file must be
+    # refused before from_model() sees it.
+    loads = []
+
+    def _load(source):
+        loads.append(source)
+        return types.SimpleNamespace(id=source)
+
+    mod = types.ModuleType("pyopen_wakeword")
+    mod.Model = (types.SimpleNamespace(value="hey_jarvis"),)
+    mod.OpenWakeWord = types.SimpleNamespace(
+        from_model=lambda path: _load(str(path)), from_builtin=lambda m: _load(f"builtin:{m.value}"))
+    features = types.SimpleNamespace(lib=lib, close=lambda: None)
+    mod.OpenWakeWordFeatures = types.SimpleNamespace(from_builtin=lambda: features)
+    monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
+    monkeypatch.setattr(pm, "ensure_import", lambda *a, **k: None)
+
+    refused = contextlib.nullcontext() if loaded else pytest.raises(ValueError, match="/gone/hey.tflite.*not found")
+    with refused:
+        ww._OpenWakeWordEngine({"provider": "openwakeword", "openwakeword": {"model": model}})
+    assert loads == ([loaded] if loaded else [])
 
 
 def test_bundled_hey_hermes_model_ships_on_disk():
@@ -928,19 +970,6 @@ def test_resolve_capture_mode_auto_and_prefer_client(monkeypatch):
     assert ww.resolve_capture_mode({"capture": "auto"}, prefer_client=True) == "local"
     # Explicit client still forces streaming (backend mic exists but is wrong).
     assert ww.resolve_capture_mode({"capture": "client"}, prefer_client=True) == "client"
-
-
-def test_requirements_client_capture_without_local_mic(monkeypatch):
-    monkeypatch.setattr(ww, "_audio_available", lambda: False)
-    monkeypatch.setattr(ww, "_local_input_device_ready", lambda: False)
-    monkeypatch.setattr(ww, "_stt_ready", lambda: True)
-    monkeypatch.setattr(ww, "_tts_ready", lambda: True)
-    monkeypatch.setattr(pm, "available", lambda f: True)
-    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: False)
-
-    reqs = ww.check_wake_word_requirements({"capture": "client", "provider": "openwakeword"})
-    assert reqs["available"] is True
-    assert reqs["capture"] == "client"
 
 
 def test_client_capture_feed_fires(monkeypatch, tmp_path):

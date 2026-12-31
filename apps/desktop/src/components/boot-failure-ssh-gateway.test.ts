@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DialReadiness } from '@/api/dial-readiness'
 import type { DesktopConnectionConfig } from '@/global'
 import { en } from '@/i18n/en'
+import { getRuntimeI18nLocale, setRuntimeI18nLocale } from '@/i18n/runtime'
 import { $desktopBoot, applyDesktopBootProgress, failDesktopBoot } from '@/store/boot'
 import { readableError } from '@/store/notifications'
 
@@ -50,6 +51,22 @@ describe('an SSH gateway attach failure', () => {
     const wrapped = Object.assign(new Error(`Error invoking remote method 'hermes:connection-config:apply': Error: ${error.message}`), { sshError: kind })
 
     expect(readableError(wrapped, copy.sshErrUnknown).message).toBe(error.message)
+  })
+
+  it('localizes the remaining pause after IPC without changing the gateway reason', () => {
+    const previous = getRuntimeI18nLocale()
+    try {
+      setRuntimeI18nLocale('fr')
+      const error = attachFailure('gateway-attach-retry', 'Retry paused for 3 s.\nGateway ticket channel: no hello')
+      const received = throughInvoke('hermes:connection', sshGatewayAttachIpcError(error))
+      const expected = `Nouvelle tentative suspendue pendant 3 s.\nGateway ticket channel: no hello\n${OPT_OUT_SENTENCE}`
+
+      expect(readableError(received, copy.sshErrUnknown).message).toBe(expected)
+      failDesktopBoot(received.message)
+      expect(sshBootFailureHeadline(ssh, $desktopBoot.get().error, copy, $desktopBoot.get().errorKind)).toBe(expected)
+    } finally {
+      setRuntimeI18nLocale(previous)
+    }
   })
 
   it('leaves real SSH failures on their own wording', () => {

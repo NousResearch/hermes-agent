@@ -38,11 +38,15 @@ def test_explicit_api_key_not_replaced_by_global_oauth_token():
     assert agent.api_key == _API_KEY
 
 
-def test_without_explicit_key_global_refresh_still_applies():
+def test_without_explicit_key_static_console_key_never_adopts_oauth():
+    # A static Console key never follows the
+    # global resolver onto an OAuth token (that would move a pay-per-token route onto the subscription);
+    # Console-to-Console rotation still applies (test_anthropic_credential_ownership ambient control).
     agent = _agent(key="sk-ant-api03-old", explicit=None)
+    before = agent._anthropic_api_key
     changed, _ = _refresh(agent, _OAUTH)
-    assert changed is True
-    assert agent._anthropic_api_key == _OAUTH
+    assert changed is False
+    assert agent._anthropic_api_key == before
 
 
 def test_explicit_oauth_token_still_rotates():

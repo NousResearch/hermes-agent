@@ -131,13 +131,22 @@ def _canonical_silence_candidates(text: Any) -> tuple[str, ...]:
     return tuple(_canonical_silence_candidate(f) for f in forms)
 
 
+def _silence_marker(text: str) -> Optional[str]:
+    """The marker ``text`` consists of, if any."""
+    return next((c for c in _canonical_silence_candidates(text) if c in LIVE_GATEWAY_SILENT_MARKERS), None)
+
+
 def is_intentional_silence_response(response: Any) -> bool:
-    """True only when ``response`` is exactly a silence marker.
+    """True only when ``response`` is exactly a silence marker, or that marker repeated line after line
+    (two different ones are an answer: a list of translations).
 
     Prose that merely mentions ``NO_REPLY`` must be delivered normally. A blank
     response is not silence either — that is the empty-response failure path.
     """
-    return any(c in LIVE_GATEWAY_SILENT_MARKERS for c in _canonical_silence_candidates(response))
+    if not isinstance(response, str):
+        return False
+    markers = {_silence_marker(line) for line in response.splitlines() if line.strip()}
+    return _silence_marker(response) is not None or (len(markers) == 1 and None not in markers)
 
 
 def _split_trailing_line(text: str) -> tuple[str, str]:
@@ -155,10 +164,14 @@ def strip_trailing_silence_marker(response: Any) -> Any:
     reader. A bare marker is returned unchanged (that is the silence verdict, decided by
     :func:`is_intentional_silence_response`), and a marker inside a line is prose.
     """
-    if not isinstance(response, str):
+    if not isinstance(response, str) or is_intentional_silence_response(response):
         return response
     head, tail = _split_trailing_line(response)
-    return head if head.strip() and is_intentional_silence_response(tail) else response
+    marker = _silence_marker(tail)
+    while marker and head.strip() and _silence_marker(tail) == marker:
+        response = head
+        head, tail = _split_trailing_line(response)
+    return response
 
 
 def ends_with_partial_silence_marker(text: Any) -> bool:
@@ -188,7 +201,7 @@ class SilenceMarkerStreamHold:
         if is_partial_silence_marker(buf):
             return ""
         if ends_with_partial_silence_marker(buf):
-            return self._release(len(_split_trailing_line(buf)[0]))
+            return self._release(len(strip_trailing_silence_marker(_split_trailing_line(buf)[0])))
         return self._release(len(buf))
 
     def finish(self) -> str:
@@ -286,7 +299,8 @@ def is_autonomous_silence_response(response: Any) -> bool:
     lines = [ln for ln in stripped.splitlines() if ln.strip()]
     # Models often wrap the literal marker in code formatting (`[SILENT]`, a fenced block);
     # only symmetric whole-value / own-line wrapping is peeled, so a mid-body mention still delivers.
-    candidates = (stripped, lines[0], lines[-1])
+    # [NO_REPLY] counts only as the whole reply: a report that has it on its own line is delivered.
+    candidates = (stripped, *(ln for ln in (lines[0], lines[-1]) if "[NO_REPLY]" not in _canonical_silence_candidate(ln)))
     # Bracketed form only for the prefix rule, so a bare "Silent retry succeeded" is NOT swallowed.
     # Same de-punctuating forms as the interactive rule, so ``【静默】`` / ``静默。`` cannot
     # be suppressed in chat yet delivered by cron.
@@ -417,9 +431,11 @@ def is_partial_silence_marker(text: Any) -> bool:
     A buffer whose canonical form is a non-empty *prefix* of a marker (``"NO"`` on
     the way to ``"NO_REPLY"``, or an exact marker not yet terminated by stream-end)
     is held back so a raw marker is never shown and then retracted.  Divergence
-    from every marker, or exceeding the cap, resumes normal streaming.
+    from every marker, or exceeding the cap, resumes normal streaming. Lines that are
+    already markers do not count: the next one may repeat them.
     """
-    return any(
-        c and any(marker.startswith(c) for marker in LIVE_GATEWAY_SILENT_MARKERS)
-        for c in _canonical_silence_candidates(text)
-    )
+    if any(c and any(marker.startswith(c) for marker in LIVE_GATEWAY_SILENT_MARKERS)
+           for c in _canonical_silence_candidates(text)):
+        return True
+    head, tail = _split_trailing_line(text) if isinstance(text, str) else ("", "")
+    return is_intentional_silence_response(head) and is_partial_silence_marker(tail)

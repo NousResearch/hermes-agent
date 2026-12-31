@@ -1,3 +1,5 @@
+import { TERMUX_TUI_MODE } from '../config/env.js'
+import { INLINE_IMAGE_MAX_ROWS } from '../config/limits.js'
 import type { Msg } from '../types.js'
 
 import { transcriptBodyWidth } from './inputMetrics.js'
@@ -65,21 +67,14 @@ export const wrappedLines = (text: string, width: number, maxLines: number = MAX
   return n
 }
 
-export const estimatedMsgHeight = (
-  msg: Msg,
-  cols: number,
-  {
-    compact,
-    details,
-    userPrompt = '',
-    withSeparator = false
-  }: {
-    compact: boolean
-    details: boolean
-    userPrompt?: string
-    withSeparator?: boolean
-  }
-) => {
+// Until an image row mounts and Yoga measures it, assume full-height images,
+// unless `display.inline_images` is off and none will draw. A row's
+// attachments sit under its text after a one-row gap.
+const imageRows = (msg: Msg, inlineImages: boolean) =>
+  inlineImages && msg.images?.length ? 1 + msg.images.length * INLINE_IMAGE_MAX_ROWS : 0
+
+// Rows whose height doesn't depend on wrapped text; null for the rest.
+const fixedKindHeight = (msg: Msg, leadGap: boolean, inlineImages: boolean): null | number => {
   if (msg.kind === 'intro') {
     return msg.info?.version ? 9 : 5
   }
@@ -89,14 +84,49 @@ export const estimatedMsgHeight = (
   }
 
   if (msg.kind === 'trail' && msg.todos?.length) {
-    if (msg.todoCollapsedByDefault) {
-      return 2
-    }
-
-    return Math.max(2, msg.todos.length + 2)
+    return msg.todoCollapsedByDefault ? 2 : Math.max(2, msg.todos.length + 2)
   }
 
-  const bodyWidth = transcriptBodyWidth(cols, msg.role, userPrompt)
+  // A tool's image: no text line and no gap above it, only its group boundary.
+  if (msg.kind === 'image') {
+    return inlineImages ? (msg.images?.length ?? 0) * INLINE_IMAGE_MAX_ROWS + (leadGap ? 1 : 0) : 0
+  }
+
+  return null
+}
+
+export const estimatedMsgHeight = (
+  msg: Msg,
+  cols: number,
+  {
+    compact,
+    details,
+    inlineImages = true,
+    leadGap = false,
+    thinkingVisible = details,
+    thinkingExpanded = thinkingVisible,
+    toolsVisible = details,
+    userPrompt = '',
+    withSeparator = false
+  }: {
+    compact: boolean
+    details: boolean
+    inlineImages?: boolean
+    leadGap?: boolean
+    thinkingExpanded?: boolean
+    thinkingVisible?: boolean
+    toolsVisible?: boolean
+    userPrompt?: string
+    withSeparator?: boolean
+  }
+) => {
+  const fixed = fixedKindHeight(msg, leadGap, inlineImages)
+
+  if (fixed !== null) {
+    return fixed
+  }
+
+  const bodyWidth = transcriptBodyWidth(cols, msg.role, userPrompt, TERMUX_TUI_MODE)
   const text = msg.text
   let h = wrappedLines(text || ' ', bodyWidth)
 
@@ -110,12 +140,37 @@ export const estimatedMsgHeight = (
   }
 
   if (details) {
-    h += (msg.tools?.length ?? 0) + wrappedLines(msg.thinking ?? '', bodyWidth)
+    const hasVisibleTools = toolsVisible && Boolean(msg.tools?.length)
+    const hasVisibleThinking = thinkingVisible && /\S/.test(msg.thinking ?? '')
+    const hasVisibleDetails = hasVisibleTools || hasVisibleThinking
+
+    if (hasVisibleDetails) {
+      h +=
+        (hasVisibleTools ? (msg.tools?.length ?? 0) : 0) +
+        (hasVisibleThinking ? (thinkingExpanded ? wrappedLines(msg.thinking ?? '', bodyWidth) : 1) : 0)
+
+      if (msg.role === 'assistant' && /\S/.test(msg.text)) {
+        h += 2
+      }
+    }
   }
 
+  h += imageRows(msg, inlineImages)
+
   if (msg.role === 'user' || msg.kind === 'diff') {
+    // Top + bottom blank line.
     h += 2
   } else if (msg.kind === 'slash') {
+    h++
+  }
+
+  // Group-boundary blank line owned by BlockSlot: model prose, reasoning/tool
+  // trails, and notes/errors each start a new visual group when the block
+  // above them is a different kind. The caller resolves the boundary against
+  // the previous row (see domain/blockLayout.ts::hasLeadGap) and passes the
+  // result here so the estimate matches the rendered marginTop before Yoga
+  // remeasures. user / diff / slash never set this — they own their margins.
+  if (leadGap) {
     h++
   }
 

@@ -609,9 +609,7 @@ const ReplyCronUndo: FC = () => {
       : EMPTY_PARTS
   )
 
-  const since = useAuiState(s => (s.message.metadata?.custom as { timelineTimestamp?: number })?.timelineTimestamp)
-
-  return parts.length ? <CronUndoOnReply parts={parts} since={since} /> : null
+  return parts.length ? <CronUndoOnReply parts={parts} /> : null
 }
 
 const SettledChangedFiles: FC = () => {

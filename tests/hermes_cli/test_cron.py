@@ -543,6 +543,25 @@ class TestCronRunBackgroundDispatch:
         assert rc == 0
         assert "Ran now: cancelled." in out
 
+
+@pytest.mark.parametrize(
+    "arg, empty_key", [("", "no_jobs_hint"), ("list", "no_jobs"), ("list --all", "no_jobs")]
+)
+def test_slash_cron_distinguishes_a_failed_read_from_an_empty_store(tmp_cron_dir, arg, empty_key):
+    from agent.i18n import t
+    from hermes_cli.cli_cron_lines import cron_command_lines
+
+    empty_message = t(f"cli.commands.cron.{empty_key}")
+    assert empty_message in "\n".join(cron_command_lines(arg))
+
+    (tmp_cron_dir / "cron" / "jobs.json").write_text('{"jobs": [', encoding="utf-8")
+    with pytest.raises(RuntimeError) as failure:
+        load_jobs()
+    output = "\n".join(cron_command_lines(arg))
+    assert str(failure.value) in output
+    assert empty_message not in output
+
+
 class TestSlashCronListLastStatus:
     """The in-chat ``/cron list`` (cli_commands_mixin) renders every
     ``last_status`` literal explicitly — ``delivery_failed`` names the delivery

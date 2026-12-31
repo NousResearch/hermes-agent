@@ -228,9 +228,10 @@ def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, *, separate=None
         prompt = "observed Telegram group context may be provided in a separate context-only block"
         history, context = _build_gateway_agent_history(before, channel_prompt=prompt if separate else None)
         question = _wrap_current_message_with_observed_context(question, context)
-    bodies = []
+    bodies, marked = [], []
 
     def provider(**request):
+        marked.extend(m for m in request["messages"] if "observed" in m)
         bodies.append([str(m.get("content")) for m in request["messages"]])
         if len(bodies) == 1:
             with patch.object(winner.context_compressor, "_generate_summary", return_value="FIRST SUMMARY"):
@@ -256,6 +257,7 @@ def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, *, separate=None
     finally:
         winner.close()
         agent.close()
+    assert not marked, "the storage marker must not reach the provider: strict ones refuse unknown fields"
     return result, bodies, rows, summary.call_count
 
 

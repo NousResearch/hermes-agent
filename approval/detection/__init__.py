@@ -11,6 +11,7 @@
 - ``deny_projection``: the executable projections the ``approvals.deny`` matcher reads.
 - ``home_fold``: folds the user home and ``HERMES_HOME`` to ``~/`` and ``~/.hermes/``.
 - ``hermes_store``: shell-path patterns for the Hermes home and its protected stores.
+- ``instruction_files``: shell writes to the agent-instruction files the file tools guard.
 - ``grep_spans``: quoted grep operand spans (inert data, not commands).
 - ``config_set``: the ``hermes config set|unset`` approval-policy pattern.
 - ``fetch_exec``: download-then-run detection.

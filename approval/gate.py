@@ -1061,9 +1061,9 @@ def _unattended_clause() -> str:
 
 def _command_findings(command: str) -> list[tuple[str, str]]:
     """``[(pattern_key, description)]`` that each need their own consent; empty when clean. The first
-    match plus every content-level rule (credential upload, invisible Unicode), so an approved
-    pipe-to-shell cannot wave through the credential upload in the same command; overlapping verb
-    rules keep the first key only. A command the hardline scan could not read to the end also
+    match plus every content-level rule (credential upload, invisible Unicode, instruction-file
+    write), so an approved pipe-to-shell cannot wave through the credential upload in the same
+    command; overlapping verb rules keep the first key only. A command the hardline scan could not read to the end also
     carries the scan-incomplete finding, so a remembered grant for its first match cannot run it."""
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:

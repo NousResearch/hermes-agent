@@ -1,0 +1,16 @@
+name: conduit-dev-bridge
+repo: "https://github.com/MindDragonAI/conduit-dev-bridge"
+sha: "bd67435b500e4d875bc16450b448ef3fd9ba4495"
+description: >-
+  Manage a standalone bridge that routes Hermes Conduit chats and Multiplayer mentions to Grok Bot webhook routines.
+  Disclosure — Local CLI reads bridge config and plaintext SQLite turns, checks signing file metadata, purges finished turns on request, creates private config and key files, probes listeners and can send manual replies with a Hermes bearer token to an operator-supplied URL. Selftest runs local servers. The separately started service reads host secrets and POSTs chat and history to configured webhooks. No shell execution or telemetry.
+maintainer: MindDragonAI
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+version: "1.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

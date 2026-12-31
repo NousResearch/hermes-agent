@@ -518,6 +518,32 @@ describe('preprocessMarkdown', () => {
     expect(preprocessMarkdown('US$ 1,200 vs AU$ 40')).toBe('US\\$ 1,200 vs AU\\$ 40')
   })
 
+  it('escapes blank placeholder amounts instead of pairing them as math', () => {
+    // #180010: a fill-in blank follows no digit, so both `$` stayed bare and
+    // remark-math paired them across the prose between — the dollars vanished
+    // and the sentence was typeset as one equation.
+    expect(
+      preprocessMarkdown('**Materials: $________** listed separately. **Balance: $________** due at completion.')
+    ).toBe('**Materials: \\$________** listed separately. **Balance: \\$________** due at completion.')
+    // No space after the colon, so remark-math itself pairs these two.
+    expect(preprocessMarkdown('**Materials: $________** and **Balance:$________**')).toBe(
+      '**Materials: \\$________** and **Balance:\\$________**'
+    )
+    expect(preprocessMarkdown('> **Materials: $________** and **Balance: $________**')).toBe(
+      '> **Materials: \\$________** and **Balance: \\$________**'
+    )
+    // Adjacent cells: the closing blank follows `|`, so remark-math pairs the
+    // two dollars as a formula.
+    expect(preprocessMarkdown('|$________|$________|')).toBe('|\\$________|\\$________|')
+  })
+
+  it('leaves subscript and display math alone', () => {
+    expect(preprocessMarkdown('$x_1$')).toBe('$x_1$')
+    expect(preprocessMarkdown('$5 + x$')).toBe('$5 + x$')
+    expect(preprocessMarkdown('$_a$')).toBe('$_a$')
+    expect(preprocessMarkdown('$$____$$')).toBe('$$____$$')
+  })
+
   // Prices and shell variables stay text and real math stays math, read from
   // the parsed tree (preprocess + the chat's math parser).
   it.each<[string, string[]]>([
@@ -536,6 +562,11 @@ describe('preprocessMarkdown', () => {
     ['Saldo R$ 1.000 e diferença R$ 200.', []],
     ['R$800 mil, dos quais R$ 9.876,54 pagos.', []],
     ['US$ 1,200 vs AU$ 40', []],
+    ['**Materials: $________** and **Balance:$________**', []],
+    ['|$________|$________|', []],
+    ['$x_1$', ['x_1']],
+    ['$5 + x$', ['5 + x']],
+    ['$_a$', ['_a']],
     ['$HOME and $PATH', []],
     ['between 5$ and 10$ each', []],
     ['Price is $5 per seat, or $ 4 per seat billed yearly', []],

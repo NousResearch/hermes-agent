@@ -984,13 +984,19 @@ function insideInlineCode(text: string): (index: number) => boolean {
  * The spaced shape additionally requires a letter immediately before the `$`
  * — that prefix is what makes it a currency symbol. A bare `$ 5` keeps its
  * old behavior, so spaced inline math like `$ x^2 $` is untouched.
+ *
+ * A blank fill-in amount — `**Materials: $________**`, `|$________|` — is
+ * currency too. Subscript math spells `$_a$` with a single underscore, so a
+ * run of two or more immediately after `$` never opens a formula; unescaped,
+ * two such blanks on one line pair and the prose between them renders as an
+ * equation.
  */
 function isCurrencyOpenerAt(text: string, index: number): boolean {
   if (text[index] !== '$' || isEscapedAt(text, index) || text[index - 1] === '$' || text[index + 1] === '$') {
     return false
   }
 
-  if (/\d/u.test(text[index + 1] || '')) {
+  if (/\d/u.test(text[index + 1] || '') || text.startsWith('__', index + 1)) {
     return true
   }
 

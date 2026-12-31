@@ -816,7 +816,7 @@ def test_homebrew_broken_install_gets_brew_hint_not_pm_repair_hint(tmp_path, mon
 
 
 @pytest.mark.platforms("posix")
-def test_detect_install_method_probes_cellar_root_and_interpreter(tmp_path, monkeypatch):
+def test_detect_install_method_cellar_root(tmp_path, monkeypatch):
     from hermes_cli.config import detect_install_method
 
     home = tmp_path / "hermes-home"
@@ -828,6 +828,10 @@ def test_detect_install_method_probes_cellar_root_and_interpreter(tmp_path, monk
     libexec_bin = version_dir / "libexec" / "bin"
     libexec_bin.mkdir(parents=True)
     (libexec_bin / "hermes").write_text("#!/bin/sh\n", encoding="utf-8")
+    # A real bottle links its libexec interpreter to the python@3.14 formula; the link must not
+    # matter: the project root under the hermes formula decides.
+    (libexec_bin / "python3.14").symlink_to(tmp_path / "opt" / "homebrew" / "Cellar" / "python@3.14" / "3.14.8_2" / "bin" / "python3.14")
+    (tmp_path / "opt" / "homebrew" / "Cellar" / "python@3.14" / "3.14.8_2" / "bin").mkdir(parents=True)
     site = version_dir / "libexec" / "lib" / "python3.14" / "site-packages"
     site.mkdir(parents=True)
     plain = tmp_path / "plain"
@@ -836,12 +840,11 @@ def test_detect_install_method_probes_cellar_root_and_interpreter(tmp_path, monk
     assert detect_install_method(site) == "homebrew"
     assert detect_install_method(plain) == "unknown"
 
-    monkeypatch.setattr(sys, "executable", str(libexec_bin / "python3.14"))
-    assert detect_install_method(plain) == "homebrew"
-
 
 @pytest.mark.platforms("posix")
-def test_brew_python_toolchain_does_not_classify_install_as_homebrew(tmp_path, monkeypatch):
+def test_non_hermes_formula_under_cellar_is_not_homebrew(tmp_path, monkeypatch):
+    """Hermes pip-installed into a brew python's site-packages is pip-managed, not brew-managed:
+    only the hermes formulae count."""
     from hermes_cli.config import detect_install_method
 
     home = tmp_path / "hermes-home"
@@ -852,13 +855,40 @@ def test_brew_python_toolchain_does_not_classify_install_as_homebrew(tmp_path, m
     formula = tmp_path / "opt" / "homebrew" / "Cellar" / "python@3.14" / "3.14.8_2"
     formula.mkdir(parents=True)
     (formula / "INSTALL_RECEIPT.json").write_text("{}", encoding="utf-8")
-    formula_bin = formula / "bin"
-    formula_bin.mkdir(parents=True)
-    (formula_bin / "python3.14").write_text("#!/bin/sh\n", encoding="utf-8")
+    site = formula / "lib" / "python3.14" / "site-packages"
+    site.mkdir(parents=True)
 
-    venv_bin = tmp_path / "plain" / "code" / "venv" / "bin"
-    venv_bin.mkdir(parents=True)
-    venv_bin.joinpath("python").symlink_to(formula_bin / "python3.14")
+    assert detect_install_method(site) == "unknown"
 
-    monkeypatch.setattr(sys, "executable", str(venv_bin / "python"))
-    assert detect_install_method(venv_bin.parent) == "unknown"
+
+@pytest.mark.platforms("posix")
+def test_homebrew_arrow_shown_only_for_the_bottles_own_launcher(tmp_path, monkeypatch, capsys):
+    """An unrelated `hermes` first on PATH must not be printed as the bottle's launcher."""
+    _site, packaged, brew_bin = _homebrew_bottle(tmp_path, monkeypatch)
+    foreign_bin = tmp_path / "foreign" / "bin"
+    foreign_bin.mkdir(parents=True)
+    (foreign_bin / "hermes").write_text("#!/bin/sh\n", encoding="utf-8")
+    (foreign_bin / "hermes").chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(packaged.parent / "python3.14"))
+    monkeypatch.setenv("PATH", f"{foreign_bin}:{brew_bin}")
+
+    rc = doctor.run_doctor(Namespace(fix=False))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    line = next(line for line in out.splitlines() if "Packaged entry point exists" in line)
+    assert "→" not in line
+
+
+@pytest.mark.platforms("posix")
+def test_homebrew_arrow_points_at_the_packaged_launcher(tmp_path, monkeypatch, capsys):
+    _site, packaged, brew_bin = _homebrew_bottle(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "executable", str(packaged.parent / "python3.14"))
+    monkeypatch.setenv("PATH", str(brew_bin))
+
+    rc = doctor.run_doctor(Namespace(fix=False))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    line = next(line for line in out.splitlines() if "Packaged entry point exists" in line)
+    assert str(packaged) in line

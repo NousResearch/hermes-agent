@@ -1006,8 +1006,12 @@ def _check_command_installation(should_fix: bool, f: Finding) -> None:
         packaged = Path(sys.executable).with_name("hermes")
         command = shutil.which("hermes")
         if packaged.is_file():
-            check_ok(f"Packaged entry point exists ({command} → {packaged})" if command
-                     else f"Packaged entry point exists ({packaged})")
+            # The arrow only when the PATH command really is this bottle's launcher: an unrelated
+            # `hermes` first on PATH must not be shown as pointing at it.
+            from hermes_cli.install_method import homebrew_cellar_prefix
+
+            shown = f"{command} → {packaged}" if command and homebrew_cellar_prefix(Path(command)) else str(packaged)
+            check_ok(f"Packaged entry point exists ({shown})")
         elif command:
             check_ok(f"Hermes command managed by homebrew ({command})")
         else:

@@ -786,7 +786,9 @@ class CLIAgentSetupMixin:
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
             self.agent.reply_before_card_callback = getattr(self, "_reply_before_card", None)
-            self.agent.inline_diff_callback = self._print_inline_diff  # ty: ignore[missing-attribute]
+            self.agent.inline_diff_callback = (
+                self._print_inline_diff if self._inline_diffs_enabled else None  # ty: ignore[missing-attribute]
+            )
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
             self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
             # The suggestion lands while the prompt already shows: its placeholder repaints from the loop thread.

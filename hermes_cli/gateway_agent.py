@@ -1343,7 +1343,7 @@ class GatewayAgent:
             self._todo_from_result(result)
         diff = payload.get("inline_diff")
         if isinstance(diff, str) and diff:
-            if self.inline_diff_callback is not None:
+            if not self.suppress_status_output and self.inline_diff_callback is not None:
                 self.inline_diff_callback(diff)
             if name == "delegate_task" and self.tool_complete_callback is not None:
                 self.tool_complete_callback(call_id, name, args, result)

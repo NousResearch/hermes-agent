@@ -135,6 +135,54 @@ def test_tool_events_drive_progress_and_complete_callbacks(make_agent):
     assert completes == [("c1", "read_file", {"path": "notes.txt"}, "{}")]
 
 
+def _write_with_diff():
+    return [frame("tool.complete", {"tool_id": "c1", "name": "write_file", "args": {"path": "a.txt"},
+                                    "result": "{}", "is_error": False, "duration_s": 0.1,
+                                    "inline_diff": "a.txt\n@@ -0,0 +1 @@\n+alpha\n"}),
+            frame("message.complete", {"text": "DONE", "outcome": "completed"})]
+
+
+def test_inline_diff_printed_when_inline_diff_callback_wired(make_agent):
+    diffs, completes = [], []
+    agent, _ = make_agent(_write_with_diff(), tool_complete_callback=lambda *a: completes.append(a))
+    agent.inline_diff_callback = diffs.append
+    agent.run_conversation("write it")
+    assert any("+alpha" in diff for diff in diffs)
+    assert completes == []  # the CLI callback would render the same diff again
+
+
+@pytest.mark.parametrize("mode", ["quiet", "suppress_status_output", "callback_unwired"])
+def test_inline_diff_never_printed_when_suppressed(make_agent, mode):
+    """-Q (_configure_quiet_agent), suppress_status_output, and an unwired inline_diff_callback
+    keep the gateway's inline diff off stdout without falling through to tool_complete_callback."""
+    from hermes_cli.cli_single_query import _configure_quiet_agent
+    diffs, completes = [], []
+    agent, _ = make_agent(_write_with_diff(), tool_complete_callback=lambda *a: completes.append(a))
+    if mode != "callback_unwired":
+        agent.inline_diff_callback = diffs.append
+    if mode == "quiet":
+        _configure_quiet_agent(agent)
+        assert agent.inline_diff_callback is None
+    elif mode == "suppress_status_output":
+        agent.suppress_status_output = True
+    agent.run_conversation("write it")
+    assert diffs == []
+    assert completes == []
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_init_agent_wires_inline_diff_callback_only_when_enabled(monkeypatch, enabled):
+    from tests.hermes_cli.test_cli_gateway_model_scope import RecordingConnection, _chat_cli
+    conn = RecordingConnection({"model": "old/model", "provider": "openrouter"})
+    _cli_mod, stub, _printed = _chat_cli(monkeypatch, conn)
+    sentinel = object()
+    stub._print_inline_diff = sentinel
+    stub._inline_diffs_enabled = enabled
+    stub.agent = None
+    assert stub._init_agent() is True
+    assert stub.agent.inline_diff_callback is (sentinel if enabled else None)
+
+
 def test_approval_request_calls_cli_approval_callback_then_responds(make_agent):
     from tools.terminal_tool import set_approval_callback
     seen = []

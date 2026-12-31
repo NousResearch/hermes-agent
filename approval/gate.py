@@ -840,6 +840,42 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
     return True
 
 
+def revoke_permanent_allowlist_entry(entry: str) -> bool:
+    """Remove *entry* from ``command_allowlist`` in config.yaml; False when it was not there.
+
+    The same removal an operator makes by hand: :func:`_sync_permanent_from_disk` drops it from
+    every running process's governing set on its next check. A session whose 'always' answer
+    also session-approved the key keeps that session grant until it ends.
+    """
+    from hermes_cli.config import load_config, save_config  # health: allow PLC0415 -- same deferred import as save_permanent_allowlist: the full config module loads only when a grant is written
+    config = load_config()
+    on_disk = [item for item in (config.get("command_allowlist") or []) if isinstance(item, str)]
+    if entry not in on_disk:
+        return False
+    config["command_allowlist"] = [item for item in on_disk if item != entry]
+    save_config(config)
+    return True
+
+
+def standing_grants(command: str) -> tuple[str, ...]:
+    """The ``command_allowlist`` entries that would let *command* run now without asking: the
+    command-text or glob entry it matches, else one saved 'always' answer per finding. Empty when
+    the command would ask again (or was never flagged)."""
+    rule = _matching_permanent_allowlist_entry(command)
+    if rule is not None:
+        return (rule,)
+    findings = _command_findings(command)
+    entries: list[str] = []
+    with _lock:
+        permanent = _permanent_set()
+        for key, _text in findings:
+            hit = next((alias for alias in sorted(_approval_key_aliases(key)) if alias in permanent), None)
+            if hit is None or key == _SCAN_INCOMPLETE_DESCRIPTION:
+                return ()
+            entries.append(hit)
+    return tuple(dict.fromkeys(entries))
+
+
 # --- Bypass check (yolo / mode=off) ---------------------------------------------------------------------------------
 
 def is_approval_bypass_active_for_session(session_key: str) -> bool:

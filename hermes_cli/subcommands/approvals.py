@@ -74,4 +74,29 @@ def build_approvals_parser(subparsers, *, cmd_approvals: Callable) -> None:
         help="The command to evaluate (prefix with -- to protect its flags)")
     test_parser.set_defaults(func=cmd_approvals)
 
+    history_parser = approvals_subparsers.add_parser(
+        "history", help="Show past approval decisions and what each approved command then did",
+        description="List dangerous-command approvals from the session database, newest last: "
+            "the command (secrets redacted), who decided (you, smart approval, an earlier grant; "
+            "or denied / no answer), whether the command then succeeded, failed or never ran, and "
+            "which command_allowlist entry would let it run without asking today. Read-only; "
+            "records age out with their sessions.")
+    history_parser.add_argument(
+        "--days", type=int, default=30, help="How far back to read (default: 30; 0 = all)")
+    history_parser.add_argument(
+        "--limit", type=int, default=50, help="Show at most this many of the newest decisions (default: 50)")
+    add_json_flag(history_parser, "Emit machine-readable JSON instead of human-readable text")
+    history_parser.add_argument(
+        "--db", help="Path to an alternate session database (default: ~/.hermes/state.db)")
+    history_parser.set_defaults(func=cmd_approvals)
+
+    revoke_parser = approvals_subparsers.add_parser(
+        "revoke", help="Remove a standing grant from command_allowlist",
+        description="Remove one entry (an 'always' answer or a hand-added pattern) from "
+            "command_allowlist in config.yaml, so matching commands ask again in new sessions. A "
+            "session that already approved the command keeps that approval until it ends. Past "
+            "approval records are not changed.")
+    revoke_parser.add_argument("entry", help="The command_allowlist entry, as `hermes approvals history` shows it")
+    revoke_parser.set_defaults(func=cmd_approvals)
+
     approvals_parser.set_defaults(func=cmd_approvals)

@@ -506,12 +506,12 @@ def _insert_missing_reply_slice(
         if not _slot_allows_slice(compressed, index, anchors):
             skip_reason = "alternation"
             continue
+        for anchor in anchors:  # before weighing: the estimate counts the marker
+            anchor[_DB_PERSISTED_MARKER] = True
         rough_out = estimate_messages_tokens_rough(compressed)
         if rough_out < rough_in < rough_out + estimate_messages_tokens_rough(anchors):
             skip_reason = "shrink"
             continue
-        for anchor in anchors:
-            anchor[_DB_PERSISTED_MARKER] = True
         if (
             index < len(compressed) and (request := request_behind_summary(compressed[index]))
             and (summary := split_user_originated_turn(compressed[index])[0])

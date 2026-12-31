@@ -32,7 +32,9 @@ from hermes_cli.auth_constants import DEFAULT_XAI_API_BASE_URL
 from hermes_cli.urllib_security import open_credentialed_url
 from speech.voice import live_auth
 from speech.voice.live_auth import LiveCredential
-from speech.voice.live_policy import MissingLiveCredential, openai_function_tools, realtime_instructions
+from speech.voice.live_policy import (
+    DELEGATION_AGENT, MissingLiveCredential, delegation_mode, openai_function_tools, realtime_instructions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -122,17 +124,19 @@ def grok_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def grok_instructions(section: dict[str, Any], history: Optional[list[Any]] = None) -> str:
-    return realtime_instructions(section, _RESULT_DELIVERY, history)
+def grok_instructions(section: dict[str, Any], history: Optional[list[Any]] = None,
+                      mode: str = DELEGATION_AGENT) -> str:
+    return realtime_instructions(section, _RESULT_DELIVERY, history, mode)
 
 
-def build_session_update(section: dict[str, Any], history: Optional[list[Any]] = None) -> dict[str, Any]:
+def build_session_update(section: dict[str, Any], history: Optional[list[Any]] = None,
+                         mode: str = DELEGATION_AGENT) -> dict[str, Any]:
     """The ``session.update`` the renderer sends right after the socket opens."""
     return {
         "type": "session.update",
         "session": {
             "voice": str(section.get("voice") or DEFAULT_GROK_LIVE_VOICE),
-            "instructions": grok_instructions(section, history),
+            "instructions": grok_instructions(section, history, mode),
             "turn_detection": {"type": "server_vad", "silence_duration_ms": END_OF_TURN_SILENCE_MS},
             "audio": {
                 "input": {
@@ -141,7 +145,7 @@ def build_session_update(section: dict[str, Any], history: Optional[list[Any]] =
                 },
                 "output": {"format": {"type": "audio/pcm", "rate": OUTPUT_SAMPLE_RATE}},
             },
-            "tools": openai_function_tools(),
+            "tools": openai_function_tools(mode),
         },
     }
 
@@ -189,13 +193,20 @@ def _mint_signed_in(cred: LiveCredential, timeout_s: float) -> tuple[dict[str, A
         return _mint_client_secret(retried, timeout_s), retried
 
 
-def create_grok_session(voice: dict[str, Any], history: Optional[list[Any]] = None) -> dict[str, Any]:
+def create_grok_session(voice: dict[str, Any], history: Optional[list[Any]] = None,
+                        mode: Optional[str] = None) -> dict[str, Any]:
     """Mint a client secret and return ``{token, expires_at, url, model, voice, session_update}``,
     plus ``auth_fallback`` when the sign-in was refused or out of quota and the key minted instead.
 
     Raises ``MissingLiveCredential`` without a credential and ``RuntimeError`` when xAI refuses the mint.
+
+    ``mode`` is the resolved delegation mode; ``None`` (the CLI ``/voice on`` and Discord callers,
+    which mint directly instead of going through ``create_live_session``) reads
+    ``voice.live_delegation`` itself, so conversation-only applies on every Grok path.
     """
     section = _section(voice)
+    if mode is None:
+        mode = delegation_mode(voice)
     preference, candidates, sign_in, key = _credentials(section)
     if not candidates:
         reason = live_auth.access_status(ACCESS, preference, sign_in, key, NO_CREDENTIAL_REASON)["reason"]
@@ -215,6 +226,6 @@ def create_grok_session(voice: dict[str, Any], history: Optional[list[Any]] = No
         "url": _realtime_ws_url(cred.base_url, model),
         "model": model,
         "voice": str(section.get("voice") or DEFAULT_GROK_LIVE_VOICE),
-        "session_update": build_session_update(section, history),
+        "session_update": build_session_update(section, history, mode),
         **({"auth_fallback": fallback} if fallback else {}),
     }

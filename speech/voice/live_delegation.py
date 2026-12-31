@@ -232,7 +232,18 @@ class LiveDelegationController:
             except Exception:
                 logger.warning("live delegation cancel failed", exc_info=True)
             self._emit("cancel", "")
-        self._session.send_function_output(call_id, {"status": "cancelled"})
+            self._session.send_function_output(call_id, {"status": "cancelled"})
+            return
+        if self._task is not None and self._task.cancelled:
+            # A repeat while the cancelled task's interrupted turn is still draining: confirm the
+            # cancel idempotently (interrupting again could kill an unrelated turn).
+            self._session.send_function_output(call_id, {"status": "cancelled"})
+            return
+        # No task this call started (always the case in conversation-only, where ask_hermes is
+        # absent): say so honestly instead of confirming a stop that did not happen — the agent
+        # may be running work from before the call that this controller does not track.
+        self._session.send_function_output(
+            call_id, {"status": "no_task", "detail": "no task tracked by this call to cancel"})
 
     def _drop_stale_task(self) -> None:
         """Caller holds the lock."""

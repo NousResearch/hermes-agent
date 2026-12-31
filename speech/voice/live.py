@@ -62,8 +62,9 @@ from hermes_constants import get_hermes_home
 from speech.voice import live_auth
 from speech.voice.live_auth import LiveCredential
 from speech.voice.live_policy import (
-    LIVE_PERSONA,
+    DELEGATION_AGENT,
     MissingLiveCredential,
+    live_persona,
     voice_live_turn_note,  # re-exported: the tools.voice_live compat move resolves it here
     voice_section,
 )
@@ -242,13 +243,14 @@ def _chatgpt_voice(live: dict[str, Any]) -> str:
     return voice if voice in CHATGPT_LIVE_VOICES else ""
 
 
-def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dict[str, Any]] = None) -> str:
-    """The live persona plus the user's ``voice.instructions`` (every voice conversation) and
-    ``voice.gpt_live.instructions`` (this mode only)."""
+def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dict[str, Any]] = None,
+                      mode: str = DELEGATION_AGENT) -> str:
+    """The live persona for ``mode`` plus the user's ``voice.instructions`` (every voice
+    conversation) and ``voice.gpt_live.instructions`` (this mode only)."""
     voice = voice if voice is not None else voice_section()
     live = live if live is not None else _live_section(voice)
     extras = [voice_instructions(voice), str(live.get("instructions") or "").strip()]
-    return "\n\n".join([LIVE_PERSONA, *(extra for extra in extras if extra)])
+    return "\n\n".join([live_persona(mode, with_tools=False), *(extra for extra in extras if extra)])
 
 
 def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
@@ -282,14 +284,20 @@ def _voice_param(live: dict[str, Any]) -> Any:
     return {"id": voice} if voice.startswith("voice_") else voice
 
 
-def build_session_config(history: Optional[list] = None, kind: Optional[str] = None) -> dict[str, Any]:
+def build_session_config(history: Optional[list] = None, kind: Optional[str] = None,
+                         mode: str = DELEGATION_AGENT) -> dict[str, Any]:
     """The ``session`` object for ``POST /v1/live/sessions`` on a credential of *kind* (client
-    delegation, WebRTC — the transport negotiates the audio format, so none is set)."""
+    delegation, WebRTC — the transport negotiates the audio format, so none is set).
+
+    ``mode`` picks the delegation persona. The vendor API has no no-delegation mode:
+    ``delegation`` is immutable after creation and ``null`` selects client mode, so
+    ``{"type": "client"}`` stays in BOTH modes. Conversation-only swaps the persona; the
+    renderer's funnel gate is the hard guarantee."""
     voice = voice_section()
     live = _live_section(voice)
     config: dict[str, Any] = {
         "model": live_model(live, kind),
-        "instructions": live_instructions(live, voice),
+        "instructions": live_instructions(live, voice, mode),
         "audio": {"output": {"voice": _voice_param(live)}},
         "delegation": {"type": "client"},
     }
@@ -298,10 +306,11 @@ def build_session_config(history: Optional[list] = None, kind: Optional[str] = N
     return config
 
 
-def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
+def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float,
+                  mode: str = DELEGATION_AGENT) -> dict[str, Any]:
     """The subscription call: a JSON offer in, the SDP answer as the body, the call id in
     ``Location`` (``/v1/live/rtc_…``). Returned in the API's ``/live/sessions`` shape."""
-    session = build_session_config(history, cred.kind)
+    session = build_session_config(history, cred.kind, mode)
     voice = _chatgpt_voice(_live_section())
     if voice:
         session["audio"]["output"]["voice"] = voice
@@ -326,9 +335,10 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list],
             "transport": {"type": "webrtc", "sdp": answer}, "protocol": CHATGPT_WIRE_PROTOCOL}
 
 
-def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
+def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float,
+                 mode: str = DELEGATION_AGENT) -> dict[str, Any]:
     body = json.dumps({
-        "session": build_session_config(history, cred.kind),
+        "session": build_session_config(history, cred.kind, mode),
         "transport": {"type": "webrtc", "sdp": sdp_offer},
     }).encode("utf-8")
     req = urllib.request.Request(
@@ -348,11 +358,12 @@ def _vendor_detail(raw: str) -> str:
     return notice.strip() if isinstance(notice, str) and notice.strip() else raw[:600]
 
 
-def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
+def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float,
+          mode: str = DELEGATION_AGENT) -> dict[str, Any]:
     try:
         if cred.kind == live_auth.KIND_SUBSCRIPTION:
-            return _chatgpt_call(cred, sdp_offer, history, timeout_s)
-        return _api_session(cred, sdp_offer, history, timeout_s)
+            return _chatgpt_call(cred, sdp_offer, history, timeout_s, mode)
+        return _api_session(cred, sdp_offer, history, timeout_s, mode)
     except urllib.error.HTTPError as exc:
         raise live_auth.VendorRefusal(exc.code, _vendor_detail(exc.read(8192).decode("utf-8", "replace"))) from exc
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:  # no HTTP answer: DNS, TLS, timeout
@@ -360,10 +371,10 @@ def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout
 
 
 def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list],
-                    timeout_s: float) -> dict[str, Any]:
+                    timeout_s: float, mode: str = DELEGATION_AGENT) -> dict[str, Any]:
     """``_open``; a session on Nous credits is remembered with its credential (and its id handed
     back as ``release_id``) so hang-up can end it on the gateway."""
-    result = _open(cred, sdp_offer, history, timeout_s)
+    result = _open(cred, sdp_offer, history, timeout_s, mode)
     release_id = str((result.get("session") or {}).get("id") or "")
     if cred.kind != live_auth.KIND_NOUS or not release_id:
         return result
@@ -375,7 +386,8 @@ def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list
     return {**result, "release_id": release_id}
 
 
-def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:
+def create_webrtc_session(sdp_offer: str, history: Optional[list] = None,
+                          mode: str = DELEGATION_AGENT) -> dict[str, Any]:
     """Exchange the renderer's SDP offer for the Live session answer.
 
     Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
@@ -395,7 +407,7 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
         raise MissingLiveCredential(f"GPT-Live needs a credential: {status['reason']}")
     result, fallback = live_auth.open_with_fallback(
         ACCESS, creds.preference, candidates,
-        lambda cred, timeout_s: _open_and_track(cred, sdp_offer, history, timeout_s),
+        lambda cred, timeout_s: _open_and_track(cred, sdp_offer, history, timeout_s, mode),
         api_key_exists=creds.key is not None, attempt_cap_s=SESSION_REQUEST_TIMEOUT_S)
     return {**result, **({"auth_fallback": fallback} if fallback else {})}
 

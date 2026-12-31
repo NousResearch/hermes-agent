@@ -26,6 +26,9 @@ function followRulesets(contents: WebContents, getRuntime: () => PreviewUblockRu
   const session = contents.session
   let timer: NodeJS.Timeout | null = null
 
+  // The page can close mid-read: hold its session now, and let a dead-object throw reject.
+  const page = { executeJavaScript: async (code: string) => contents.executeJavaScript(code), session }
+
   const stop = (): void => {
     if (timer) {
       clearInterval(timer)
@@ -38,7 +41,7 @@ function followRulesets(contents: WebContents, getRuntime: () => PreviewUblockRu
     stop()
 
     if (url.startsWith('chrome-extension://')) {
-      timer = setInterval(() => void getRuntime()?.readRulesets(contents), 500)
+      timer = setInterval(() => void getRuntime()?.readRulesets(page), 500)
     }
   })
   contents.once('destroyed', stop)

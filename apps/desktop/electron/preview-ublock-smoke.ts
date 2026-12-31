@@ -17,6 +17,7 @@ interface PreviewUblockVerificationWebContents {
 
 interface PreviewUblockVerificationGuest extends PreviewUblockVerificationWebContents {
   isDestroyed(): boolean
+  isLoading(): boolean
   loadURL(url: string): Promise<void>
   on(event: 'destroyed' | 'did-navigate', listener: () => void): unknown
   removeListener?(event: 'destroyed' | 'did-navigate', listener: () => void): unknown
@@ -48,7 +49,10 @@ function writeRequestBlockerFixture(runtimeProbeUrl: string): string {
 
   fs.writeFileSync(
     path.join(fixture, 'manifest.json'),
-    JSON.stringify({ declarative_net_request: { rule_resources: [{ enabled: true, path: 'rules.json' }] } })
+    // Named after uBOL's base list, which is always selected: the blocker applies the selection.
+    JSON.stringify({
+      declarative_net_request: { rule_resources: [{ enabled: true, id: 'ublock-filters', path: 'rules.json' }] }
+    })
   )
   fs.writeFileSync(
     path.join(fixture, 'rules.json'),
@@ -81,7 +85,8 @@ export async function runPreviewUblockSmoke(
     ublockState = await runtime.setEnabled(true)
 
     if (!ublockState.available || !ublockState.rulesetsReady || !ublockState.dashboardUrl || !ublockState.popupUrl) {
-      throw new Error('uBlock Origin Lite did not become available')
+      const reason = ublockState.operation.failure?.message ?? 'no reason reported'
+      throw new Error(`uBlock Origin Lite did not become available: ${reason}`)
     }
 
     ownerWindow = createOwnerWindow()
@@ -137,7 +142,8 @@ export async function runPreviewUblockSmoke(
         )
         const found = typeof guestId === 'number' ? getGuest(guestId) : null
 
-        if (found && !found.isDestroyed() && runtime.getBlockedRequestCount(found.id) > 0) {
+        // Also wait for the load to end: navigating over it would abort it.
+        if (found && !found.isDestroyed() && !found.isLoading() && runtime.getBlockedRequestCount(found.id) > 0) {
           return found
         }
 
@@ -156,20 +162,39 @@ export async function runPreviewUblockSmoke(
 
     previewGuestId = guest.id
 
+    // Lists changed on the dashboard must reach the request blocker, which reads them from there.
+    const applyLists = async (lists: unknown): Promise<unknown> => {
+      await guest.loadURL(ublockState!.dashboardUrl!)
+      const before = await guest.executeJavaScript(`chrome.runtime.sendMessage({ what: 'getEnabledRulesets' })`)
+      await guest.executeJavaScript(
+        `chrome.runtime.sendMessage({ what: 'applyRulesets', enabledRulesets: ${JSON.stringify(lists)} })`
+      )
+      await new Promise(resolve => setTimeout(resolve, 1500))
+
+      return before
+    }
+
+    const cancelledByBlockedPage = async (): Promise<number> => {
+      const before = runtime.getRequestBlockerBlockedRequestCount()
+      await guest.loadURL(blockedDocument)
+      await new Promise(resolve => setTimeout(resolve, 250))
+
+      return runtime.getRequestBlockerBlockedRequestCount() - before
+    }
+
+    const selectedLists = await applyLists([])
+
+    if ((await cancelledByBlockedPage()) !== 0) {
+      throw new Error('a turned-off filter list is still applied by the request blocker')
+    }
+
+    await applyLists(selectedLists)
+
+    if ((await cancelledByBlockedPage()) === 0) {
+      throw new Error('a turned-on filter list is not applied by the request blocker')
+    }
+
     await guest.loadURL(clearDocument)
-
-    await runtime.openPopup(ownerWindow)
-    popupWindow = findPopupWindow(ownerWindow)
-
-    if (!popupWindow || popupWindow.isDestroyed() || popupWindow.webContents.session !== previewSession) {
-      throw new Error('uBlock Origin Lite popup window was not created in the Preview session')
-    }
-
-    const popupExtensionId = await popupWindow.webContents.executeJavaScript('chrome.runtime.id')
-
-    if (popupExtensionId !== ublockState.extensionId) {
-      throw new Error('uBlock Origin Lite popup could not access the extension runtime')
-    }
 
     requestBlockerFixture = writeRequestBlockerFixture(runtimeProbeUrl)
 
@@ -188,9 +213,25 @@ export async function runPreviewUblockSmoke(
       throw new Error('the Preview request blocker did not cancel and count a webview request')
     }
 
+    // The popup closes itself on blur, so nothing may touch the webviews from here on.
+    await runtime.openPopup(ownerWindow)
+    popupWindow = findPopupWindow(ownerWindow)
+
+    if (!popupWindow || popupWindow.isDestroyed() || popupWindow.webContents.session !== previewSession) {
+      throw new Error('uBlock Origin Lite popup window was not created in the Preview session')
+    }
+
+    const popupExtensionId = await popupWindow.webContents.executeJavaScript('chrome.runtime.id')
+
+    if (popupExtensionId !== ublockState.extensionId) {
+      throw new Error('uBlock Origin Lite popup could not access the extension runtime')
+    }
+
+    // Probe the object uBOL itself reads: newer Chromium has a `browser` namespace of its own.
     const permissionProbe = await popupWindow.webContents.executeJavaScript(
       `(async () => {
-        const request = chrome.permissions?.request
+        const api = self.browser || self.chrome
+        const request = api.permissions?.request
         if (typeof request !== 'function') {
           return { available: false, coveredOrigin: false, unsupportedPermissionRejected: false }
         }
@@ -210,7 +251,9 @@ export async function runPreviewUblockSmoke(
       (permissionProbe as { coveredOrigin?: unknown }).coveredOrigin !== true ||
       !(permissionProbe as { unsupportedPermissionRejected?: unknown })?.unsupportedPermissionRejected
     ) {
-      throw new Error('uBlock Origin Lite popup permission compatibility is incomplete')
+      throw new Error(
+        `uBlock Origin Lite popup permission compatibility is incomplete: ${JSON.stringify(permissionProbe)}`
+      )
     }
 
     const completeLevel = await popupWindow.webContents.executeJavaScript(

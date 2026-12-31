@@ -170,6 +170,107 @@ def test_simultaneous_sets_keep_both_forks(monkeypatch):
     assert sorted(data["colors"]["ui_tool"] for data in forks.values()) == colors
 
 
+def _run(**args) -> int:
+    with pytest.raises(SystemExit) as stopped:
+        skin_cmd.skin_command(Namespace(**args))
+    return stopped.value.code
+
+
+@pytest.mark.parametrize("name", ["../x", "a:b", "/x"])
+def test_a_name_the_loader_ignores_is_refused_and_the_active_skin_stays(name, capsys):
+    _activate("mono")
+    before = sorted(get_hermes_home().rglob("*.yaml"))
+
+    assert _run(skin_command="set", key="ui_tool", value="#00FFFF", skin=name) == 1
+    assert _run(skin_command="use", name=name) == 1
+
+    out = capsys.readouterr()
+    assert repr(name) in out.err and "✓" not in out.out
+    assert skin_cmd._active_skin() == "mono"
+    assert sorted(get_hermes_home().rglob("*.yaml")) == before
+
+
+def test_set_and_use_accept_a_name_in_a_subfolder():
+    _activate("mono")
+    assert _run(skin_command="set", key="ui_tool", value="#00FFFF", skin="team/dark") == 0
+    assert skin_cmd._active_skin() == "team/dark-custom"
+    skin_cmd.skin_command(Namespace(skin_command="use", name="team/dark"))
+    assert skin_cmd._active_skin() == "team/dark"
+
+
+@pytest.mark.parametrize("refuse", [_refuse_package_managed, _refuse_pinned])
+def test_set_creates_the_fork_a_fixed_config_already_names(refuse, monkeypatch, tmp_path, capsys):
+    _skins()
+    _activate("mono-custom")
+    refuse(monkeypatch, tmp_path)
+    if refuse is _refuse_pinned:
+        (tmp_path / "pinned" / "config.yaml").write_text("display:\n  skin: mono-custom\n", encoding="utf-8")
+        managed_scope.invalidate_managed_cache()
+
+    assert _run(skin_command="set", key="ui_tool", value="#00FFFF", skin="mono") == 0
+
+    assert capsys.readouterr().err == ""
+    assert [p.name for p in _skins().iterdir()] == ["mono-custom.yaml"]
+    assert yaml.safe_load((_skins() / "mono-custom.yaml").read_text(encoding="utf-8"))["colors"]["ui_tool"] == "#00FFFF"
+
+
+def test_set_on_a_managed_install_never_makes_a_numbered_fork(monkeypatch, tmp_path, capsys):
+    """The active fork exists already, whether before the command or made by another run meanwhile."""
+    saved = _skins() / "default-custom.yaml"
+    saved.write_text("name: default-custom\n", encoding="utf-8")
+    _activate("default-custom")
+    _refuse_package_managed(monkeypatch, tmp_path)
+
+    assert _run(skin_command="set", key="ui_tool", value="#00FFFF", skin="default") == 1
+
+    out = capsys.readouterr()
+    assert out.err and "✓" not in out.out
+    assert [p.name for p in _skins().iterdir()] == ["default-custom.yaml"]
+    assert saved.read_text(encoding="utf-8") == "name: default-custom\n"
+
+
+def test_set_on_a_managed_install_refuses_a_fork_its_config_does_not_name(monkeypatch, tmp_path, capsys):
+    _skins()
+    _activate("default")
+    _refuse_package_managed(monkeypatch, tmp_path)
+
+    assert _run(skin_command="set", key="ui_tool", value="#00FFFF", skin=None) == 1
+
+    out = capsys.readouterr()
+    assert out.err and "✓" not in out.out
+    assert list(_skins().iterdir()) == []
+
+
+def test_a_failed_write_leaves_no_empty_file_for_an_active_name(monkeypatch):
+    """An empty active skin would be edited in place by the next run, without its palette."""
+    _skins()
+    _activate("default-custom")
+
+    def _full(*_args, **_kwargs):
+        raise OSError("disk full")
+    monkeypatch.setattr(utils, "atomic_yaml_write", _full)
+
+    with pytest.raises(OSError, match="disk full"):
+        skin_cmd._skin_set("ui_tool", "#00FFFF", "default")
+    assert list(_skins().iterdir()) == []
+
+
+def test_a_failed_write_keeps_the_active_file_another_run_filled_meanwhile(monkeypatch):
+    _skins()
+    _activate("default-custom")
+    write = utils.atomic_yaml_write
+
+    def _other_run_then_full(path, _data, **kwargs):
+        write(path, {"name": "default-custom", "colors": {"ui_tool": "#010203"}}, **kwargs)
+        raise OSError("disk full")
+    monkeypatch.setattr(utils, "atomic_yaml_write", _other_run_then_full)
+
+    with pytest.raises(OSError, match="disk full"):
+        skin_cmd._skin_set("ui_tool", "#00FFFF", "default")
+    saved = yaml.safe_load((_skins() / "default-custom.yaml").read_text(encoding="utf-8"))
+    assert saved["colors"]["ui_tool"] == "#010203"
+
+
 def test_set_rejects_non_hex():
     _activate("default")
     assert skin_cmd._skin_set("ui_tool", "teal", None) == 1

@@ -137,9 +137,9 @@ not reach the sandbox's browser: the two are separate desktops.
 lowercase id) plus the methods below. Everything is optional to *support*, never optional to *declare*.
 
 - **`serves(profile_key) -> bool`** — the per-profile opt-in. Keep it cheap and local (a config read and
-  a file or socket probe): it runs on every status call. It must not raise; a provider whose `serves()`
-  raises is skipped with one logged warning, so a broken plugin cannot take down the profiles it does
-  not serve.
+  a file or socket probe): it runs on every status call. It must not raise. A provider whose `serves()`
+  raises is skipped with one logged warning for profiles it does not own, so a broken plugin cannot take
+  down the profiles it does not serve; for a profile it owns, the error is that profile's error.
 - **`status(profile_key) -> Mapping`** — at least `{"running": bool}`, plus any of `display`, `geometry`,
   `socket`, `blocker`, `pid`, `installed`, `missing`, `browser`, `install_command`,
   `memory_available_mb`, `memory_limit_mb`, `placement`, `image_switch`. Missing keys keep core's

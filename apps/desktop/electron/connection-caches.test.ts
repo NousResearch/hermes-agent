@@ -6,6 +6,7 @@ import {
   connectionInstallIds,
   evictConnectionCaches,
   readSshInventory,
+  rosterSourceCooldowns,
   rosterSourceErrors,
   sshInventoryAttemptedAt,
   sshRosterCache,
@@ -18,6 +19,7 @@ beforeEach(() => {
   sshInventoryAttemptedAt.clear()
   connectionInstallIds.clear()
   rosterSourceErrors.clear()
+  rosterSourceCooldowns.clear()
 })
 
 function seed(id: string) {
@@ -25,6 +27,11 @@ function seed(id: string) {
   sshInventoryAttemptedAt.set(id, Date.now())
   connectionInstallIds.set(id, { id: 'aaa', ts: Date.now() })
   rosterSourceErrors.set(id, 'previous failure')
+  rosterSourceCooldowns.set(id, {
+    coolUntil: Date.now() + 30_000,
+    error: 'timed out',
+    failCount: 1
+  })
 }
 
 test('evicting a connection id forgets every cache keyed by it', () => {
@@ -39,11 +46,13 @@ test('evicting a connection id forgets every cache keyed by it', () => {
   assert.equal(sshInventoryAttemptedAt.has('mac-mini'), false)
   assert.equal(connectionInstallIds.has('mac-mini'), false)
   assert.equal(rosterSourceErrors.has('mac-mini'), false)
+  assert.equal(rosterSourceCooldowns.has('mac-mini'), false)
 
   // Its neighbours are untouched.
   assert.deepEqual(sshRosterCache.get('spark'), ['default', 'dixie'])
   assert.equal(connectionInstallIds.get('spark')?.id, 'aaa')
   assert.equal(rosterSourceErrors.get('spark'), 'previous failure')
+  assert.equal(rosterSourceCooldowns.get('spark')?.failCount, 1)
 })
 
 test('an evicted id enumerates from the live target again instead of serving the old one', () => {

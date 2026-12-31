@@ -82,11 +82,21 @@ export async function readSshInventory(
 /** Last logged roster failure per connection, so repeat polls do not spam the log. */
 export const rosterSourceErrors = new Map<string, string>()
 
+/** Overload backoff state per remote connection, cleared when the connection is edited or removed. */
+export interface RosterSourceCooldown {
+  coolUntil: number
+  error: string
+  failCount: number
+}
+
+export const rosterSourceCooldowns = new Map<string, RosterSourceCooldown>()
+
 const CONNECTION_SCOPED_CACHES: Map<string, unknown>[] = [
   sshRosterCache,
   sshInventoryAttemptedAt,
   connectionInstallIds,
   rosterSourceErrors,
+  rosterSourceCooldowns,
   sshReads
 ]
 

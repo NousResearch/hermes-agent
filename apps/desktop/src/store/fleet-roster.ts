@@ -39,6 +39,8 @@ const FLEET_ROSTER_RETRY_MS = 5_000
 let fetchedAt = 0
 let inflight: null | Promise<void> = null
 let forcedRefresh: null | Promise<void> = null
+// A user's force that arrives while an event's reread is queued must not lose its dial.
+let queuedForce = false
 
 type DesktopRosterSource = DesktopAgentRoster['sources'][number]
 
@@ -70,6 +72,7 @@ function sameSource(a: DesktopRosterSource, b: DesktopRosterSource): boolean {
     a.label === b.label &&
     a.kind === b.kind &&
     a.reachable === b.reachable &&
+    a.resting === b.resting &&
     a.error === b.error &&
     a.needsSignIn === b.needsSignIn &&
     a.installId === b.installId
@@ -162,7 +165,10 @@ export function reconcileFleetRoster(
   return sameFleetRoster(previous, candidate) ? previous! : candidate
 }
 
-export async function refreshFleetRoster(options: { force?: boolean } = {}): Promise<void> {
+/** Read the roster again once the held copy is stale. `reread`: an event outdated that copy, so skip
+ *  the stale window but leave sources resting after an overload alone. `force`: the user asked, so
+ *  dial resting sources too. */
+export async function refreshFleetRoster(options: { force?: boolean; reread?: boolean } = {}): Promise<void> {
   const bridge = window.hermesDesktop?.getAgentRoster
 
   if (!bridge) {
@@ -175,16 +181,19 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
   )
   const staleMs = incomplete ? FLEET_ROSTER_RETRY_MS : FLEET_ROSTER_STALE_MS
 
-  if (!options.force && current && Date.now() - fetchedAt < staleMs) {
+  if (!options.force && !options.reread && current && Date.now() - fetchedAt < staleMs) {
     return
   }
 
   if (inflight) {
-    if (options.force) {
+    if (options.force || options.reread) {
+      queuedForce ||= options.force === true
       forcedRefresh ??= inflight.then(() => {
+        const force = queuedForce
         forcedRefresh = null
+        queuedForce = false
 
-        return refreshFleetRoster({ force: true })
+        return refreshFleetRoster(force ? { force } : { reread: true })
       })
 
       return forcedRefresh
@@ -195,7 +204,7 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
 
   const askedAt = Date.now()
 
-  inflight = bridge()
+  inflight = (options.force ? bridge({ force: true }) : bridge())
     .then(roster => {
       const previous = $fleetRoster.get()
       const next = reconcileFleetRoster(previous, roster)
@@ -225,4 +234,5 @@ export function _resetFleetRosterForTests(): void {
   fetchedAt = 0
   inflight = null
   forcedRefresh = null
+  queuedForce = false
 }

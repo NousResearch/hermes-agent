@@ -215,11 +215,12 @@ it.each(['directory', 'navigation'])(
     )
 
     expect(await screen.findByText('gateway unreachable')).toBeTruthy()
-    expect(refreshFleetRoster).toHaveBeenCalledWith({ force: true })
+    expect(refreshFleetRoster).toHaveBeenCalledExactlyOnceWith({ reread: true })
     roster.agents = twoAgents
     fireEvent.click(screen.getByRole('button', { name: en.common.retry }))
     await waitFor(() => expect(screen.queryByText('gateway unreachable')).toBeNull())
     expect(refreshProfiles).toHaveBeenCalledTimes(2)
+    expect(refreshFleetRoster).toHaveBeenNthCalledWith(2, { force: true })
   }
 )
 

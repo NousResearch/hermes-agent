@@ -34,12 +34,12 @@ export function useFleetRoster(enabled: boolean): void {
 
     window.addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onVisibility)
-    const offRegistry = window.hermesDesktop?.connections?.onChanged?.(() => void refreshFleetRoster({ force: true }))
+    const offRegistry = window.hermesDesktop?.connections?.onChanged?.(() => void refreshFleetRoster({ reread: true }))
     // A source the last pull had to defer became enumerable (a cold-start Hermes Cloud listing
-    // confirmed its machine awake after the per-source wait). Force past the stale window: the
+    // confirmed its machine awake after the per-source wait). Reread past the stale window: the
     // answer this event invalidates is the incomplete roster the store would otherwise keep.
     const offRosterChanged = window.hermesDesktop?.onAgentRosterChanged?.(
-      () => void refreshFleetRoster({ force: true })
+      () => void refreshFleetRoster({ reread: true })
     )
     let wasOpen = $gatewayState.get() === 'open'
 
@@ -47,7 +47,7 @@ export function useFleetRoster(enabled: boolean): void {
       const open = state === 'open'
 
       if (open && !wasOpen) {
-        void refreshFleetRoster({ force: true })
+        void refreshFleetRoster({ reread: true })
       }
 
       wasOpen = open

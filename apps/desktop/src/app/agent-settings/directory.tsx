@@ -2,7 +2,7 @@ import './agent-settings.css'
 
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { AgentOrb } from '@/components/ui/agent-orb'
@@ -54,10 +54,14 @@ const AGENT_CARD_DRAG_MIME = 'application/x-hermes-agent-directory-card'
 /** Every gateway lists at least its default agent, so an empty roster is loading until this window's
  *  agent list and the roster have both been read again; still empty after that, the reads failed. */
 function useEmptyRosterLoad(empty: boolean) {
+  // Mounts and automatic refetches must leave overloaded sources resting. Only Retry wakes them.
+  const manualRetry = useRef(false)
   const load = useQuery({
     queryKey: ['agent-roster', 'empty-load'],
     queryFn: async () => {
-      await Promise.all([refreshProfiles(), refreshFleetRoster({ force: true })])
+      const force = manualRetry.current
+      manualRetry.current = false
+      await Promise.all([refreshProfiles(), refreshFleetRoster(force ? { force } : { reread: true })])
 
       return true
     },
@@ -68,7 +72,10 @@ function useEmptyRosterLoad(empty: boolean) {
 
   return {
     failed: empty && !load.isFetching && (load.isError || load.isSuccess) ? { error: load.error } : null,
-    retry: () => void load.refetch()
+    retry: () => {
+      manualRetry.current = true
+      void load.refetch()
+    }
   }
 }
 

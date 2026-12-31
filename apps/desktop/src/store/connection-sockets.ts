@@ -114,19 +114,19 @@ export function retireConnectionSocket(socket: object): void {
 
 /** A fleet roster asked at *askedAt* (epoch ms) answered with *sources*: it is the newer word on
  *  each connection it actually checked whose sockets settled before that ask. A source it deferred
- *  (`connect-on-demand`: an SSH box, This device behind a remote primary) was not asked, so that
- *  connection keeps what its own socket last said. */
+ *  (`connect-on-demand`: an SSH box, This device behind a remote primary) or left *resting* after an
+ *  overload was not asked, so that connection keeps what its own socket last said. */
 export function noteRosterAnswered(
   askedAt: number,
-  sources: readonly { connectionId: null | string; error?: string }[]
+  sources: readonly { connectionId: null | string; error?: string; resting?: boolean }[]
 ): void {
   let cleared = false
 
-  for (const { connectionId, error } of sources) {
+  for (const { connectionId, error, resting } of sources) {
     const id = connectionId || 'local'
     const record = settled.get(id)
 
-    if (record && record.at <= askedAt && error !== 'connect-on-demand') {
+    if (record && record.at <= askedAt && error !== 'connect-on-demand' && !resting) {
       settled.delete(id)
       cleared = true
     }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   $connectionSockets,
   _resetConnectionSocketsForTests,
+  noteRosterAnswered,
   reportConnectionSocket,
   retireConnectionSocket
 } from '@/store/connection-sockets'
@@ -37,5 +38,18 @@ describe('connection sockets', () => {
     retireConnectionSocket(dialing)
 
     expect(Object.entries($connectionSockets.get())).toEqual([['constructor', 'closed']])
+  })
+
+  it('keeps what a socket last said when the roster left that connection resting', () => {
+    const socket = {}
+
+    reportConnectionSocket(socket, 'cloud', 'open')
+    retireConnectionSocket(socket)
+
+    noteRosterAnswered(Date.now(), [{ connectionId: 'cloud', error: 'timed out', resting: true }])
+    expect($connectionSockets.get().cloud).toBe('open')
+
+    noteRosterAnswered(Date.now(), [{ connectionId: 'cloud', error: 'timed out' }])
+    expect($connectionSockets.get().cloud).toBeUndefined()
   })
 })

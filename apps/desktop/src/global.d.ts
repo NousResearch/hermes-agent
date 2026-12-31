@@ -95,7 +95,7 @@ declare global {
         profile?: null | string
       }) => Promise<string>
       // Union agent roster across every registered connection.
-      getAgentRoster?: () => Promise<DesktopAgentRoster>
+      getAgentRoster?: (options?: { force?: boolean }) => Promise<DesktopAgentRoster>
       // A source the last roster enumeration deferred became enumerable (a cold-start Hermes
       // Cloud listing confirmed its machine awake after the wait timed out). Consumers re-pull
       // `getAgentRoster` now; absent on hosts that never defer.
@@ -1685,6 +1685,8 @@ export interface DesktopAgentRoster {
     label: string
     kind: DesktopConnectionKind
     reachable: boolean
+    /** Set when this source was not asked: it is resting after an overload and `error` is the earlier failure. */
+    resting?: boolean
     error?: string
     needsSignIn?: boolean
     // Stable backend identity (/api/status install_id) when known.

@@ -16,6 +16,7 @@ export const esInbox: InboxCopy = {
   caughtUp: 'Estás al día',
   showAll: 'Mostrar todos los resultados',
   noPreview: 'Terminó sin respuesta.',
+  rowActions: (name: string) => `Acciones para ${name}`,
   refresh: 'Actualizar',
   refreshing: 'Actualizando…',
   markReadFailed: 'No se pudo marcar el resultado como leído',

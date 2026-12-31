@@ -20,6 +20,8 @@ export interface InboxCopy {
   showAll: string
   /** Stand-in when a run finished without response text. */
   noPreview: string
+  /** Names a row's menu and its button. */
+  rowActions: (name: string) => string
   refresh: string
   refreshing: string
   markReadFailed: string

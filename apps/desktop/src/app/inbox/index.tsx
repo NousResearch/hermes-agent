@@ -34,7 +34,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { openCronRun } from '../cron/open-cron-run'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
-import { openSession } from '../open-session'
+import { openSession, type OpenSessionIntent } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
@@ -106,7 +106,7 @@ export function InboxView(props: InboxViewProps) {
     void refreshInbox()
   }, [])
 
-  const open = (item: InboxRow) => {
+  const open = (item: InboxRow, intent: OpenSessionIntent) => {
     if (!$inboxItems.get().includes(item)) {
       return
     }
@@ -125,7 +125,7 @@ export function InboxView(props: InboxViewProps) {
       }
 
       requestSessionResume(id, ownerRoute)
-      openSession(id, navigate, 'in-place', { ownerRoute, workspaceMode: 'sessions' })
+      openSession(id, navigate, intent, { ownerRoute, workspaceMode: 'sessions' })
     })
 
     if (item.unread) {

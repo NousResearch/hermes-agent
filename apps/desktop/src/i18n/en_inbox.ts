@@ -16,6 +16,7 @@ export const enInbox: InboxCopy = {
   caughtUp: "You're all caught up",
   showAll: 'Show all results',
   noPreview: 'Finished without a response.',
+  rowActions: (name: string) => `Actions for ${name}`,
   refresh: 'Refresh',
   refreshing: 'Refreshing…',
   markReadFailed: 'Could not mark the result as read',

@@ -16,6 +16,7 @@ export const arInbox: InboxCopy = {
   caughtUp: 'اطّلعت على كل شيء',
   showAll: 'عرض كل النتائج',
   noPreview: 'انتهت دون رد.',
+  rowActions: (name: string) => `إجراءات ${name}`,
   refresh: 'تحديث',
   refreshing: 'جارٍ التحديث…',
   markReadFailed: 'تعذّر تعليم النتيجة كمقروءة',

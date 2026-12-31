@@ -16,6 +16,7 @@ export const frInbox: InboxCopy = {
   caughtUp: 'Vous êtes à jour',
   showAll: 'Afficher tous les résultats',
   noPreview: 'Terminée sans réponse.',
+  rowActions: (name: string) => `Actions pour ${name}`,
   refresh: 'Actualiser',
   refreshing: 'Actualisation…',
   markReadFailed: 'Impossible de marquer le résultat comme lu',

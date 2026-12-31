@@ -15,6 +15,7 @@ export const jaInbox: InboxCopy = {
   caughtUp: 'すべて確認済みです',
   showAll: 'すべての結果を表示',
   noPreview: '応答なしで完了しました。',
+  rowActions: (name: string) => `${name} の操作`,
   refresh: '更新',
   refreshing: '更新中…',
   markReadFailed: '結果を既読にできませんでした',

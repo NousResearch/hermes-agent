@@ -10,10 +10,11 @@ from hermes_cli import kanban_db
 
 
 def _virtual_native_home(tmp_path: Path, monkeypatch) -> Path:
-    # Virtual paths: only the symlink row creates the home (and one link); no board is opened.
+    # Virtual paths: only the symlink and working-directory tests create any of them; no board is opened.
     native = tmp_path / "virtual" / ".hermes"
     monkeypatch.setattr(hermes_constants, "_get_platform_default_hermes_home", lambda: native)
-    monkeypatch.delenv("HERMES_KANBAN_HOME", raising=False)
+    for pin in ("HERMES_KANBAN_HOME", "HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD"):
+        monkeypatch.delenv(pin, raising=False)
     return native
 
 
@@ -45,6 +46,47 @@ def test_probe_home_keeps_its_own_board_root(tmp_path, monkeypatch, relative, fo
     monkeypatch.setenv("HERMES_HOME", str(env_home))
     assert kanban_db.kanban_home() == probe
     assert kanban_db.boards_root() == probe / "kanban" / "boards"
+    assert kanban_db.kanban_db_path() == probe / "kanban.db"
+
+
+@pytest.mark.parametrize("spelling", ["profiles/w", "profiles/x/../w", "profiles/w/sub/.."])
+def test_profiles_of_a_probe_home_share_its_board(tmp_path, monkeypatch, spelling):
+    probe = _virtual_native_home(tmp_path, monkeypatch) / "cache" / "scratch" / "probe"
+    monkeypatch.setenv("HERMES_HOME", str(probe / spelling))
+    assert kanban_db.kanban_home() == probe
+    assert kanban_db.kanban_db_path() == probe / "kanban.db"
+
+
+def test_pinned_database_wins_over_a_probe_home(tmp_path, monkeypatch):
+    # Dispatched workers get HERMES_KANBAN_DB; a probe HERMES_HOME must not move them off it.
+    native = _virtual_native_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("HERMES_HOME", str(native / "cache" / "scratch" / "probe"))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(native / "kanban.db"))
+    assert kanban_db.kanban_db_path() == native / "kanban.db"
+
+
+@pytest.mark.parametrize("relative", ["profiles/p", "cache/scratch/probe"])
+def test_repeated_lookups_do_not_resolve_paths_again(tmp_path, monkeypatch, relative):
+    native = _virtual_native_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("HERMES_HOME", str(native / relative))
+    first = kanban_db.kanban_home()
+
+    def no_resolve(self, strict=False):
+        raise AssertionError(f"resolved {self} again")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "resolve", no_resolve)
+        assert kanban_db.kanban_home() == first
+
+
+def test_relative_home_follows_the_working_directory(tmp_path, monkeypatch):
+    native = _virtual_native_home(tmp_path, monkeypatch)
+    scratch, workspace, profiles = native / "cache" / "s", native / "kanban" / "workspaces" / "t", native / "profiles"
+    monkeypatch.setenv("HERMES_HOME", "probe")
+    for cwd, expected in ((scratch, scratch / "probe"), (profiles, native), (workspace, workspace / "probe")):
+        cwd.mkdir(parents=True)
+        monkeypatch.chdir(cwd)
+        assert kanban_db.kanban_home() == expected
 
 
 @pytest.mark.parametrize(
@@ -64,3 +106,4 @@ def test_real_homes_and_override_keep_their_root(tmp_path, monkeypatch, relative
         expected = tmp_path / override
         monkeypatch.setenv("HERMES_KANBAN_HOME", str(expected))
     assert kanban_db.boards_root() == expected / "kanban" / "boards"
+    assert kanban_db.kanban_db_path() == expected / "kanban.db"

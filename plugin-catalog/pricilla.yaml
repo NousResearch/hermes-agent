@@ -1,9 +1,10 @@
 name: pricilla
 title: Pricilla
 repo: https://github.com/PricillaHQ/pricilla-examples
-sha: 9b6bd5202458ce86457256aab2da540ae3467e6e
-version: "1.0.0"
-description: "Check if a special at an Australian shop is a real saving, using recorded price history. Shows the product at every shop that sells it. Free, no API key. Disclosure: ships one skill, which sends the product name and state you ask about to pricilla.dev."
+sha: d1acfb1e543177336281db023cbdaef40fab04c1
+subdir: hermes
+version: "1.3.0"
+description: "Ask Pricilla if a special at an Australian shop is a real saving. Free, no API key. Disclosure: one skill, only used when you ask for Pricilla. It sends the product name or code, and the state or shop if given, to pricilla.dev, which the plugin's author runs."
 maintainer: PricillaHQ
 tier: community
 category: tools

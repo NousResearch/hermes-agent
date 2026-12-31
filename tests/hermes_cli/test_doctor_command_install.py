@@ -739,3 +739,156 @@ def test_source_install_warns_when_local_bin_missing_from_path_even_when_launche
     assert rc_after_rc == 0
     assert "⚠" not in out_after_rc
     assert "configured in" in out_after_rc
+
+
+def _homebrew_bottle(tmp_path, monkeypatch):
+    """A healthy Homebrew bottle: code in Cellar site-packages, the packaged launcher next to the
+    libexec interpreter, and brew's prefix symlink pointing at it. No stamps, no managed marker."""
+    version_dir = tmp_path / ".linuxbrew" / "Cellar" / "hermes-agent" / "1.1.2"
+    site = version_dir / "libexec" / "lib" / "python3.14" / "site-packages"
+    (site / "hermes_cli").mkdir(parents=True)
+    (version_dir / "INSTALL_RECEIPT.json").write_text("{}", encoding="utf-8")
+    libexec_bin = version_dir / "libexec" / "bin"
+    libexec_bin.mkdir(parents=True)
+    packaged = libexec_bin / "hermes"
+    packaged.write_text("#!/bin/sh\n", encoding="utf-8")
+    packaged.chmod(0o755)
+    brew_bin = tmp_path / ".linuxbrew" / "bin"
+    brew_bin.mkdir()
+    (brew_bin / "hermes").symlink_to(packaged)
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(home / "tools"))
+    monkeypatch.delenv("PREFIX", raising=False)
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(doctor, "PROJECT_ROOT", site)
+    monkeypatch.setattr(doctor, "DOCTOR_CHECKS", ((None, doctor_platform._check_command_installation),))
+    return site, packaged, brew_bin
+
+
+@pytest.mark.platforms("posix")
+def test_homebrew_bottle_install_passes_command_install(tmp_path, monkeypatch, capsys):
+    from hermes_cli.config import detect_install_method
+
+    site, packaged, brew_bin = _homebrew_bottle(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "executable", str(packaged.parent / "python3.14"))
+    monkeypatch.setenv("PATH", str(brew_bin))
+    assert detect_install_method(site) == "homebrew"
+
+    rc = doctor.run_doctor(Namespace(fix=False))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Packaged entry point exists" in out
+    assert "Repair or reinstall" not in out
+
+
+@pytest.mark.platforms("posix")
+def test_homebrew_bottle_passes_even_without_prefix_symlink(tmp_path, monkeypatch, capsys):
+    _site, packaged, _brew_bin = _homebrew_bottle(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "executable", str(packaged.parent / "python3.14"))
+    monkeypatch.setenv("PATH", "")
+
+    rc = doctor.run_doctor(Namespace(fix=False))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Packaged entry point exists" in out
+    assert "Repair or reinstall" not in out
+
+
+@pytest.mark.platforms("posix")
+def test_homebrew_broken_install_gets_brew_hint_not_pm_repair_hint(tmp_path, monkeypatch, capsys):
+    _site, packaged, brew_bin = _homebrew_bottle(tmp_path, monkeypatch)
+    (brew_bin / "hermes").unlink()
+    packaged.unlink()
+    monkeypatch.setenv("PATH", str(brew_bin))  # hermetic: no hermes anywhere on PATH
+    monkeypatch.setattr(sys, "executable", str(packaged.parent / "python3.14"))
+
+    rc = doctor.run_doctor(Namespace(fix=False))
+
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "brew reinstall hermes-agent" in out
+    assert "Repair or reinstall the Hermes launcher" not in out
+
+
+@pytest.mark.platforms("posix")
+def test_detect_install_method_cellar_root(tmp_path, monkeypatch):
+    from hermes_cli.config import detect_install_method
+
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+
+    version_dir = tmp_path / "opt" / "homebrew" / "Cellar" / "hermes-agent" / "1.2.0"
+    libexec_bin = version_dir / "libexec" / "bin"
+    libexec_bin.mkdir(parents=True)
+    (libexec_bin / "hermes").write_text("#!/bin/sh\n", encoding="utf-8")
+    # A real bottle links its libexec interpreter to the python@3.14 formula; the link must not
+    # matter: the project root under the hermes formula decides.
+    (libexec_bin / "python3.14").symlink_to(tmp_path / "opt" / "homebrew" / "Cellar" / "python@3.14" / "3.14.8_2" / "bin" / "python3.14")
+    (tmp_path / "opt" / "homebrew" / "Cellar" / "python@3.14" / "3.14.8_2" / "bin").mkdir(parents=True)
+    site = version_dir / "libexec" / "lib" / "python3.14" / "site-packages"
+    site.mkdir(parents=True)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+
+    assert detect_install_method(site) == "homebrew"
+    assert detect_install_method(plain) == "unknown"
+
+
+@pytest.mark.platforms("posix")
+def test_non_hermes_formula_under_cellar_is_not_homebrew(tmp_path, monkeypatch):
+    """Hermes pip-installed into a brew python's site-packages is pip-managed, not brew-managed:
+    only the hermes formulae count."""
+    from hermes_cli.config import detect_install_method
+
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+
+    formula = tmp_path / "opt" / "homebrew" / "Cellar" / "python@3.14" / "3.14.8_2"
+    formula.mkdir(parents=True)
+    (formula / "INSTALL_RECEIPT.json").write_text("{}", encoding="utf-8")
+    site = formula / "lib" / "python3.14" / "site-packages"
+    site.mkdir(parents=True)
+
+    assert detect_install_method(site) == "unknown"
+
+
+@pytest.mark.platforms("posix")
+def test_homebrew_arrow_shown_only_for_the_bottles_own_launcher(tmp_path, monkeypatch, capsys):
+    """An unrelated `hermes` first on PATH must not be printed as the bottle's launcher."""
+    _site, packaged, brew_bin = _homebrew_bottle(tmp_path, monkeypatch)
+    foreign_bin = tmp_path / "foreign" / "bin"
+    foreign_bin.mkdir(parents=True)
+    (foreign_bin / "hermes").write_text("#!/bin/sh\n", encoding="utf-8")
+    (foreign_bin / "hermes").chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(packaged.parent / "python3.14"))
+    monkeypatch.setenv("PATH", f"{foreign_bin}:{brew_bin}")
+
+    rc = doctor.run_doctor(Namespace(fix=False))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    line = next(line for line in out.splitlines() if "Packaged entry point exists" in line)
+    assert "→" not in line
+
+
+@pytest.mark.platforms("posix")
+def test_homebrew_arrow_points_at_the_packaged_launcher(tmp_path, monkeypatch, capsys):
+    _site, packaged, brew_bin = _homebrew_bottle(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "executable", str(packaged.parent / "python3.14"))
+    monkeypatch.setenv("PATH", str(brew_bin))
+
+    rc = doctor.run_doctor(Namespace(fix=False))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    line = next(line for line in out.splitlines() if "Packaged entry point exists" in line)
+    assert str(packaged) in line

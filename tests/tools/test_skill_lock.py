@@ -6,6 +6,7 @@ skill_manage's side lives in test_skill_manager_tool.py::TestLockedGuard.
 import contextlib
 import importlib
 import json
+import os
 import signal
 import sys
 
@@ -84,6 +85,42 @@ def test_terminal_refuses_writes_into_a_locked_skill_but_not_reads(locked_home, 
     from tools.skill_lock import command_refusal
     lock_dir = locked_home / "skills/ops/locked-skill"
     reason = command_refusal(command.format(L=lock_dir, H=locked_home), str(locked_home))
+    assert (reason is not None) is blocked, reason
+
+
+@pytest.mark.parametrize("command, blocked", [
+    ("git -C {W} config my.mark 1", True),
+    ("cd {W}/sub && git config set my.mark 1", True),
+    ("git -C {W} config --unset my.mark", True),
+    ("git -C {W} commit --allow-empty -m x", True),
+    ("git --git-dir={L}/g config my.mark 1", True),
+    ("git --git-dir {L}/g --work-tree {H} add .", True),
+    ("git --git-dir={H}/free.git --work-tree={L} checkout -- .", True),
+    ("git -C {L}/g config my.mark 1", True),
+    ("git config --file {L}/settings my.mark 1", True),
+    ("git config --file={L}/settings --add my.mark 1", True),
+    ("git -C {W} config my.mark", False),
+    ("git -C {W} config --get my.mark 1", False),
+    ("git -C {W} config --list", False),
+    ("git -C {W} config --global my.mark 1", False),
+    ("git config --file {L}/settings my.mark", False),
+    ("git -C {W} log --oneline", False),
+    ("git -C {F} config my.mark 1", False),
+    ("git -C {F} commit --allow-empty -m x", False),
+    ("git -C {H} config my.mark 1", False),
+])
+def test_git_is_judged_by_the_folder_that_holds_its_repository(locked_home, tmp_path, command, blocked):
+    """A `.git` file may name a folder inside a locked skill. Regression for #169478."""
+    from tools.skill_lock import command_refusal
+    lock_dir = locked_home / "skills/ops/locked-skill"
+    for folder in (lock_dir / "g", locked_home / "free.git", locked_home / ".git"):
+        (folder / "objects").mkdir(parents=True)
+        (folder / "HEAD").write_text("ref: refs/heads/main\n")
+    work, free = tmp_path / "work", tmp_path / "free"
+    for tree, pointer in ((work, os.path.relpath(lock_dir / "g", work)), (free, locked_home / "free.git")):
+        (tree / "sub").mkdir(parents=True)
+        (tree / ".git").write_text(f"gitdir: {pointer}\n")
+    reason = command_refusal(command.format(L=lock_dir, H=locked_home, W=work, F=free), str(free))
     assert (reason is not None) is blocked, reason
 
 

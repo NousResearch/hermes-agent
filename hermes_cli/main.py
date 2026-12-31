@@ -62,7 +62,9 @@ _startup_fast.normalize_hermes_home_env()
 # too — a pre-loop wedge is just as dead without a supervisor; GatewayRunner
 # disarms once the event loop is live.
 def _argv_is_gateway_run(argv: list) -> bool:
-    return any(a == "gateway" and b == "run" for a, b in itertools.pairwise(argv))
+    # Words after a resumed session are its message (``-r <id> gateway run fails``), not a gateway launch.
+    head = itertools.takewhile(lambda a: a not in ("-r", "--resume", "-c", "--continue"), argv)
+    return any(a == "gateway" and b == "run" for a, b in itertools.pairwise(head))
 
 
 if _argv_is_gateway_run(sys.argv[1:]):
@@ -259,7 +261,11 @@ from typing import Optional
 
 from hermes_cli.disk_full import survives_full_disk
 from hermes_cli.main_ignored_config import run_command
-from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
+from hermes_cli.main_resume_args import (
+    apply_in_dir as _apply_in_dir,
+    apply_resume_message,
+    coalesce_session_name_args as _coalesce_session_name_args,
+)
 
 
 def _require_tty(command_name: str) -> None:
@@ -1120,22 +1126,26 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
     old root ID (exit summary, notes) resumes at the live tip.
     """
     with _session_db() as db:
-        store = db.persistence
-        # Exact session ID first, then title (with auto-latest for lineage).
-        session = store.sessions.get(name_or_id)
-        resolved_id = session.session_id if session else store.sessions.resolve_by_title(name_or_id)
-        if not resolved_id and name_or_id.startswith("local-"):
-            # The TUI epilogue prints a canonical session's unique 22-char prefix.
-            resolved_id = store.sessions.resolve_id(name_or_id)
-        if resolved_id:
-            # Project forward through compression chain so resumes land on
-            # the live tip instead of a dead compressed parent.
-            try:
-                resolved_id = store.lineage.tip(resolved_id) or resolved_id
-            except Exception:
-                pass
-        return resolved_id
+        return session_id_in(db.persistence, name_or_id)
     return None
+
+
+def session_id_in(store, name_or_id: str) -> Optional[str]:
+    """:func:`_resolve_session_by_name_or_id` on an open store."""
+    # Exact session ID first, then title (with auto-latest for lineage).
+    session = store.sessions.get(name_or_id)
+    resolved_id = session.session_id if session else store.sessions.resolve_by_title(name_or_id)
+    if not resolved_id and name_or_id.startswith("local-"):
+        # The TUI epilogue prints a canonical session's unique 22-char prefix.
+        resolved_id = store.sessions.resolve_id(name_or_id)
+    if resolved_id:
+        # Project forward through compression chain so resumes land on
+        # the live tip instead of a dead compressed parent.
+        try:
+            resolved_id = store.lineage.tip(resolved_id) or resolved_id
+        except Exception:
+            logger.debug("lineage tip lookup failed for %s", resolved_id, exc_info=True)
+    return resolved_id
 
 
 def _create_titled_session(title: str) -> Optional[str]:
@@ -1392,6 +1402,7 @@ _CHAT_PASSTHROUGH = (
 
 def cmd_chat(args):
     """Run interactive chat CLI."""
+    apply_resume_message(args)  # before the transport client below reads --resume
     from hermes_cli.stream_json import stream_json_requested
     # stream-json and the --safe-mode / --ignore-user-config bypass keep the transport client; the
     # classic CLI (interactive, -q/-Q) is main's HermesCLI with a gateway-backed agent (gateway_agent.py).
@@ -2094,44 +2105,6 @@ def cmd_update(args):
 
 
 
-def _coalesce_session_name_args(argv: list) -> list:
-    """Join unquoted multi-word session names after -c/--continue and -r/--resume: ``hermes -c Pokemon
-    Agent Dev`` → ``['-c', 'Pokemon Agent Dev']``, up to the next flag or known top-level subcommand."""
-    _SUBCOMMANDS = {
-        "chat", "model", "gateway", "setup", "whatsapp", "whatsapp-cloud", "login", "logout",
-        "auth", "status", "cron", "doctor", "config", "pairing", "skills", "tools", "mcp",
-        "sessions", "insights", "update", "uninstall", "profile", "dashboard", "serve", "webapp",
-        "desktop", "gui", "claw", "plugins", "security", "acp", "webhook", "peer",
-        "memory", "dump", "debug", "backup", "import", "completion", "logs", "usage",
-    }
-    _SESSION_FLAGS = {"-c", "--continue", "-r", "--resume"}
-    if _SESSION_FLAGS.intersection(argv):  # the active memory provider registers ``hermes <name>``
-        from plugins.memory import active_memory_provider_commands
-        _SUBCOMMANDS |= active_memory_provider_commands()
-
-    result = []
-    i = 0
-    while i < len(argv):
-        token = argv[i]
-        if token in _SESSION_FLAGS:
-            result.append(token)
-            i += 1
-            parts: list = []
-            while (
-                i < len(argv)
-                and not argv[i].startswith("-")
-                and argv[i] not in _SUBCOMMANDS
-            ):
-                parts.append(argv[i])
-                i += 1
-            if parts:
-                result.append(" ".join(parts))
-        else:
-            result.append(token)
-            i += 1
-    return result
-
-
 from hermes_cli.profile_cmd import cmd_profile
 
 
@@ -2818,6 +2791,7 @@ def _try_termux_fast_cli_launch() -> bool:
     _promote_top_level_resume(args)
     if args.command in {None, "chat"}:
         _set_chat_arg_defaults(args)
+        apply_resume_message(args)  # decides whether this launch opens on a prompt or a turn
         if not getattr(args, "query", None) and not getattr(args, "image", None):  # interactive prompt
             # Reach the prompt first; agent-only discovery on the first turn.
             args.compact = True

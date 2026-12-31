@@ -1493,8 +1493,7 @@ def stream_converse_with_callbacks(
         elif "messageStop" in event:
             stop_reason = event["messageStop"].get("stopReason", "end_turn")
         elif "metadata" in event:
-            meta_usage = event["metadata"].get("usage", {})
-            usage_data = {key: meta_usage.get(key, 0) for key in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheWriteInputTokens")}
+            usage_data = dict(event["metadata"].get("usage", {}))
             if on_usage is not None:
                 on_usage(_converse_usage(usage_data))
     if stop_reason is None and not interrupted:

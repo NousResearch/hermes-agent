@@ -121,7 +121,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `local_runtime.port` | `0` | Managed local server port. Zero selects an available port at launch. |
 | `mcp.auto_reload_on_config_change` | `true` | Reload changed MCP connections in the classic CLI. If off, use `/reload mcp`. |
 | `mcp_discovery_timeout` | `1.5` | Interactive startup wait in seconds for MCP discovery, not a tool execution timeout. |
-| `mcp_single_query_discovery_timeout` | `15.0` | Discovery wait in seconds for a single query, so slower servers can become available before the request. |
+| `mcp_single_query_discovery_timeout` | `15.0` | How long a tool call of a single-query run waits in seconds for its MCP server's first connection. |
 | `moa.active_preset` | `""` | Selected mixture-of-agents preset, if any. |
 | `moa.save_traces` | `false` | Save mixture-of-agents traces. Treat these files as private conversation data. |
 | `moa.trace_dir` | `""` | Override the trace directory, normally `moa-traces` under the agent home. |

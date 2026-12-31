@@ -710,7 +710,7 @@ function NewTaskDialog({
       // Dispatcher-presence warning ("this ready task will sit idle") — not an
       // error, but the user should know.
       if (warning) {
-        host.notify({ kind: 'warning', message: warning })
+        host.notify({ kind: 'warning', durationMs: 0, message: warning })
       }
 
       await rereadBoards(scope)

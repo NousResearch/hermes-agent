@@ -17,9 +17,9 @@ export interface ComposerOwnerPick {
   getForOwner: (ownerScope: string) => string
   getScope: () => string | null
   migrate: (from: string, to: string) => void
-  /** A pick a live chat still has to accept. Refusing it restores this owner's last unrefused pick, whatever is
-   *  on screen by then. */
-  propose: (value: string) => { accept: (value?: string) => void; refuse: () => void }
+  /** A pick a live chat still has to accept, for that chat's agent. Refusing it restores this owner's last
+   *  unrefused pick, whatever is on screen by then. */
+  propose: (value: string, ownerScope?: string | null) => { accept: (value?: string) => void; refuse: () => void }
   rescope: (nextScope: string | null) => void
   set: (value: string) => void
 }
@@ -60,9 +60,8 @@ export function composerOwnerPick(storageKey: string): ComposerOwnerPick {
       unanswered.forget(String(scope))
       write(scope, value)
     },
-    propose: value => {
-      const of = scope
-      const edit = unanswered.add(String(of), $pick.get(), value)
+    propose: (value, of = scope) => {
+      const edit = unanswered.add(String(of), of === scope ? $pick.get() : stored(of), value)
       write(of, value)
 
       const settle = (left: ReturnType<typeof edit.refuse>): void => {

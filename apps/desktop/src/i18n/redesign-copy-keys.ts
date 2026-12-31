@@ -25,11 +25,13 @@ import { pinnedEmptyCopy } from '@/app/chat/sidebar/portal/portal-pinned-empty'
 import { portalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-copy'
 import { newSessionCopy } from '@/app/chat/sidebar/simplified-new-session-copy'
 import { askAboutErrorCopy } from '@/app/contrib/ask-about-error-copy'
+import { closedErrorCopy } from '@/app/discovery/closed-error-copy'
 import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { libraryCopy } from '@/app/library/library-copy'
 import { libraryHistoryCopy } from '@/app/library/library-history-copy'
+import { libraryKeepCopy } from '@/app/library/library-keep-copy'
 import { libraryPreviewCopy } from '@/app/library/library-preview-copy'
 import { librarySelectionCopy } from '@/app/library/library-selection-copy'
 import { librarySourceCopy } from '@/app/library/library-source-copy'
@@ -67,6 +69,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   askAboutErrorCopy,
   capabilitiesPageDescription,
   chatItemsCopy,
+  closedErrorCopy,
   cloudMachinesCopy,
   connectionsCopyResolver,
   designSystemCopy,
@@ -75,6 +78,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   hiddenAgentCopy,
   libraryCopy,
   libraryHistoryCopy,
+  libraryKeepCopy,
   libraryPreviewCopy,
   librarySelectionCopy,
   librarySourceCopy,

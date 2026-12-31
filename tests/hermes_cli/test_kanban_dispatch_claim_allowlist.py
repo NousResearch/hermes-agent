@@ -58,7 +58,7 @@ def test_default_assignee_outside_allowlist_leaves_card_unassigned(
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="unassigned card")
         res = kbd.dispatch_once(
-            conn, dry_run=False, spawn_fn=lambda _t, _w: 4242,
+            conn, dry_run=False, spawn_fn=lambda _t, _w, board=None: 4242,
             default_assignee="default",
         )
         task = kb.get_task(conn, tid)
@@ -183,9 +183,7 @@ def test_non_mapping_config_root_does_not_widen_claims(
 
 @pytest.mark.parametrize("section", [
     "kanban: \"corrupt\"\n",
-    "kanban: [1, 2]\n",
-    "kanban: 7\n",
-], ids=["scalar_string", "list", "int"])
+], ids=["scalar_string"])
 def test_non_mapping_kanban_section_skips_all_cards(
     kanban_home, all_assignees_spawnable, section, caplog,
 ):

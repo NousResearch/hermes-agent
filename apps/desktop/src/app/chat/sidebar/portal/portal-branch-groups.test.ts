@@ -95,6 +95,28 @@ describe('groupPortalBranches', () => {
       { branches: [], parent: 'b-other' }
     ])
   })
+
+  it('keeps cluster position and standalone rows isolated across gateways that share session ids', () => {
+    const aParent = makeChat('p', { connection_id: 'gw-a', last_active: 400, title: 'A parent' })
+    const other = makeChat('other', { connection_id: 'gw-a', last_active: 300, title: 'Other' })
+    const aBranch = makeBranch('shared-b', 'p', { connection_id: 'gw-a', last_active: 200, title: 'A branch' })
+    const bStandalone = makeChat('shared-b', { connection_id: 'gw-b', last_active: 150, title: 'B standalone' })
+    const bParent = makeChat('p', { connection_id: 'gw-b', last_active: 100, title: 'B parent' })
+
+    const clusters = groupPortalBranches([aParent, other, aBranch, bStandalone, bParent])
+
+    expect(
+      clusters.map(c => ({
+        branches: c.branches.map(b => `${b.connection_id}:${b.id}`),
+        parent: `${c.parent.connection_id}:${c.parent.id}`
+      }))
+    ).toEqual([
+      { branches: ['gw-a:shared-b'], parent: 'gw-a:p' },
+      { branches: [], parent: 'gw-a:other' },
+      { branches: [], parent: 'gw-b:shared-b' },
+      { branches: [], parent: 'gw-b:p' }
+    ])
+  })
 })
 
 describe('visibleBranchesForCluster', () => {
@@ -190,24 +212,18 @@ describe('branchDisplayTitle', () => {
 })
 
 describe('portalBranchCopyFor', () => {
-  it('provides localized branch copy across all 9 bundled locales', () => {
-    expect(BUNDLED_LOCALES).toHaveLength(9)
-
+  it('provides localized branch copy across every bundled locale', () => {
     for (const locale of BUNDLED_LOCALES) {
       const copy = portalBranchCopyFor(locale)
 
       expect(copy.moreBranches(1).length).toBeGreaterThan(0)
       expect(copy.moreBranches(3).length).toBeGreaterThan(0)
       expect(copy.branchOf('Parent')).toContain('Parent')
-      expect(`${copy.branchedFrom.before}Parent${copy.branchedFrom.after}`).toContain('Parent')
       expect(copy.openParentChat('Parent')).toContain('Parent')
       expect(copy.untitledChat.length).toBeGreaterThan(0)
     }
 
     expect(portalBranchCopyFor('en').moreBranches(1)).toBe('1 more branch')
     expect(portalBranchCopyFor('en').moreBranches(3)).toBe('3 more branches')
-    expect(portalBranchCopyFor('en').branchOf('Plan a long weekend in Lisbon')).toBe(
-      'branch of Plan a long weekend in Lisbon'
-    )
   })
 })

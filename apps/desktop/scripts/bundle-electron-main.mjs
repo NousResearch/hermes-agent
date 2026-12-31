@@ -32,6 +32,7 @@ export const electronOutputs = Object.freeze({
   main: 'electron-main.mjs',
   preload: 'electron-preload.js',
   previewGuestPreload: 'preview-guest-preload.js',
+  previewPopupPreload: 'preview-popup-preload.js',
 })
 
 /** Prefix for code-split main chunks emitted alongside electron-main.mjs at dist/ depth. */
@@ -77,6 +78,12 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
       }
     }
   }
+  const callbackFonts = ['Oswald', 'Mona Sans'].map(family => {
+    const file = join(source, 'apps/desktop/src/fonts', `${family.replace(' ', '')}.ttf`)
+    const data = readFileSync(file).toString('base64')
+    return `@font-face { font-family: "${family}"; font-weight: 100 900; src: url(data:font/ttf;base64,${data}); }`
+  }).join('\n')
+  define.__HERMES_CALLBACK_FONTS__ = JSON.stringify(callbackFonts)
   const common = {
     absWorkingDir: join(source, 'apps/desktop'),
     bundle: true,
@@ -118,6 +125,13 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
     entryPoints: [join(source, 'apps/desktop/electron/preview-guest-preload-entry.ts')],
     format: 'cjs',
     outfile: join(out, electronOutputs.previewGuestPreload),
+  })
+  // The same page's sign-in popups; preview-user-agent.ts registers it.
+  await build({
+    ...common,
+    entryPoints: [join(source, 'apps/desktop/electron/preview-popup-preload-entry.ts')],
+    format: 'cjs',
+    outfile: join(out, electronOutputs.previewPopupPreload),
   })
   return { stampClock: bakedStamp }
 }

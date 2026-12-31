@@ -43,6 +43,7 @@ class ProjectInfo(Result):
     archived: bool = False
     created_at: int
     folders: list[ProjectFolder] = Field(default_factory=list)
+    agents: list[str] | None = None
 
 
 class ProjectsPayload(Result):
@@ -84,6 +85,7 @@ class ProjectsCreateParams(ProfileParams):
     color: str | None = None
     board_slug: str | None = None
     use: bool = False
+    agents: list[str] | None = None
 
 
 method("projects.create", params=ProjectsCreateParams, result=OptionalProjectResult,
@@ -132,6 +134,16 @@ method("projects.archive", params=ProjectsArchiveParams, result=ProjectsPayload,
        doc="Archive (or with ``restore`` un-archive) a project; answers the full listing.")
 method("projects.delete", params=ProjectIdParams, result=ProjectsPayload,
        doc="Delete a project and its folders; answers the full listing.")
+
+
+class ProjectsSetAgentsParams(ProjectIdParams):
+    """The full set of agents (profiles) the project should be shared with; never empty."""
+
+    agents: list[str]
+
+
+method("projects.set_agents", params=ProjectsSetAgentsParams, result=ProjectResult,
+       doc="Share a project with exactly these agents, or unshare it from the omitted ones.")
 
 
 class ProjectsSetActiveParams(ProfileParams):
@@ -238,6 +250,9 @@ class ProjectTreeSession(StoredSessionRow):
     sidebar renders, stamped with the profile it belongs to."""
 
     profile: str | None = None
+    #: True only when the session has a live running turn (in-process running session or active
+    #: turn lease), distinct from the 300s ``is_active`` activity window (#175950).
+    is_running: bool | None = None
 
 
 class ProjectTreeLane(Result):
@@ -275,6 +290,8 @@ class ProjectTreeNode(Result):
     icon: str | None = None
     isAuto: bool = False
     isNoProject: bool = False
+    #: An explicit project's declared folder paths. Absent on auto projects and Home.
+    folders: list[str] | None = None
     sessionCount: int = 0
     lastActive: float = 0.0
     totalTokens: int = 0

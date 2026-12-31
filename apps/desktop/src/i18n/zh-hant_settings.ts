@@ -21,6 +21,7 @@ export const zhHantSettings = {
     connections: {
       updateAllConfirmTitle: '要在所有地方更新 Hermes 嗎？',
       updateAllConfirmDesc: 'Hermes 會在以下每一項上更新並重新啟動。正在執行的回合會停止，直到它恢復。',
+      updateSkippedRunningWork: '尚未更新：這裡仍有任務在執行',
       updateSkippedTargetChanged: '未更新：它現在指向的位址與你確認的不同',
       updateUpToDate: '已是最新',
       updateAvailableShort: '有可用更新',
@@ -206,6 +207,7 @@ export const zhHantSettings = {
       saving: '正在儲存…',
       updated: '已更新儲存項目',
       keepSecretPlaceholder: '留空則保持不變',
+      editOutdated: '此項目已變更。請關閉後重新開啟以編輯最新版本。',
       editUnsupported: '此版本的 Hermes 尚無法編輯已儲存項目。請更新 Hermes，或刪除此項目後重新新增。',
       otpField: '驗證器金鑰',
       otpPlaceholder: 'Base32 金鑰或 otpauth:// 連結',
@@ -222,7 +224,8 @@ export const zhHantSettings = {
         notInstalled: name => `未偵測到。安裝 ${name} 命令列工具並登入後，Hermes 會自動偵測。`,
         disabledDesc: '已偵測到，但已為 Hermes 關閉。',
         lockedDesc: '已偵測到。代理需要登入資訊時會請你解鎖，也可立即解鎖。',
-        unlockedDesc: '本工作階段已解鎖。閒置 30 分鐘或關閉 Hermes 後會自動鎖定。',
+        unlockedDesc:
+          '在你選擇「鎖定」或 Hermes 停止執行之前，密碼管理員會保持解鎖，排程工作和聊天可繼續存取。1Password 的互動式工作階段可能會提前到期。',
         statusLocked: '已鎖定',
         statusNotDetected: '未偵測到',
         statusOff: '已關閉',
@@ -305,7 +308,9 @@ export const zhHantSettings = {
       muteSoundsDesc: '關閉自動完成、喚醒詞和思考提示音、觸感回饋以及系統通知聲音。聲音預覽和語音回覆仍會播放。',
       completionSoundTitle: '完成提示音',
       completionSoundDesc: '代理回合結束時播放。可在此選擇預設並預覽。',
-      completionSoundPreview: '預覽'
+      completionSoundPreview: '預覽',
+      completionSoundVolumeTitle: '完成提示音音量',
+      completionSoundVolumeDesc: '調整代理回合結束時提示音的播放音量。'
     },
     sections: {
       model: '模型',
@@ -352,6 +357,9 @@ export const zhHantSettings = {
       hideThreadTimelineDesc: '隱藏每個對話右側邊緣的導覽列。',
       reasoningCollapsedTitle: '預設摺疊推理過程',
       reasoningCollapsedDesc: '保留串流推理內容，但在您開啟前維持摺疊。',
+      turnWorkFoldTitle: '將結束的回合摺疊為一行',
+      turnWorkFoldDesc:
+        '回合結束後，把它的工具呼叫行與其中的說明摺疊成一行「已工作」。關閉後，工作記錄會保留在對話中。',
       uiScaleTitle: '介面縮放',
       uiScaleDesc: (percent: number) =>
         `縮放整個應用程式的文字與介面。也可使用 Cmd/Ctrl 加 +、- 或 0 調整。目前：${percent}%`,
@@ -402,6 +410,10 @@ export const zhHantSettings = {
       },
       backdropTitle: '聊天背景',
       backdropDesc: '對話後方那張淡淡的雕像圖片。',
+      edgeHoverRevealTitle: '游標停在視窗邊緣時展開隱藏側邊欄',
+      edgeHoverRevealDesc: '將指標移到視窗邊緣時會滑出隱藏的側邊欄或檔案面板。關閉後，只有使用切換按鈕或快速鍵才會開啟。',
+      composerAutopredictTitle: '輸入框自動預測',
+      composerAutopredictDesc: '輸入時以內聯幽靈文字顯示來自歷史提示的補全與下一則訊息建議。',
       userBubbleTitle: '訊息氣泡',
       userBubbleDesc: '你自己的訊息有多透明。0 為不透明，100 時只保留邊框。',
       textDirectionTitle: '文字方向',
@@ -562,6 +574,7 @@ export const zhHantSettings = {
         autoTts: '朗讀回覆',
         voiceChatMode: '語音聊天模式',
         gptLive: {
+          model: 'GPT-Live 模型',
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人設'
         },
@@ -739,7 +752,9 @@ export const zhHantSettings = {
       },
       memory: {
         memoryEnabled: '儲存有助於未來工作階段的持久記憶。',
-        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。'
+        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。',
+        memoryCharLimit: 'Hermes 對其工作和你的環境所做的筆記。以字元計算。',
+        userCharLimit: 'Hermes 對你的了解。以字元計算。'
       },
       context: {
         engine: '長對話接近上下文上限時的管理策略。'
@@ -762,8 +777,10 @@ export const zhHantSettings = {
         conciseResponses: '回覆會被朗讀時，要求用幾句簡短、適合口語的話作答（不用表格或程式碼區塊）。關閉後口述視同輸入。',
         autoTts: '自動朗讀助手回覆。',
         voiceChatMode:
-          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1.1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。可使用 ChatGPT 登入或 OpenAI API 金鑰（使用金鑰時語音層每分鐘收費 $0.05）；由下方的帳戶設定決定使用哪一個。 Auto 下 gpt-live 先使用登入，再使用金鑰，最後使用 Nous 額度（有付費權限的 Nous 帳戶，按秒計費），其他方式無法接通時也會改用它。',
+          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。可使用 ChatGPT 登入或 OpenAI API 金鑰（使用金鑰時語音層每分鐘收費 $0.05）；由下方的帳戶設定決定使用哪一個。 Auto 下 gpt-live 先使用登入，再使用金鑰，最後使用 Nous 額度（有付費權限的 Nous 帳戶，按秒計費），其他方式無法接通時也會改用它。',
         gptLive: {
+          model:
+            'OpenAI 即時語音模型。留空時，使用 Nous 額度執行 gpt-live-1.2，使用 OpenAI API 金鑰執行 gpt-live-1.1；ChatGPT 登入一律使用其自帶的模型。gpt-live-1 已停用。',
           voice: 'GPT-Live 模式使用的音色，可填入自訂音色 ID。',
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
         },
@@ -878,7 +895,7 @@ export const zhHantSettings = {
       deleteFailed: '刪除失敗',
       title: '自訂端點',
       deleteEndpoint: '刪除端點',
-      emptyDescription: '在下方新增 OpenAI 相容端點。',
+      emptyDescription: '每個智慧體都有自己的自訂端點。在下方新增 OpenAI 相容端點。',
       emptyTitle: '尚無自訂端點',
       namePlaceholder: '我的代理',
       contextPlaceholder: '自動'
@@ -969,7 +986,29 @@ export const zhHantSettings = {
       shortcutDesc: '至少需要一個修飾鍵，例如 CommandOrControl+Shift+Space。',
       active: '快速鍵已生效。',
       takenBy: '此快速鍵已被其他應用程式占用，請換一個。',
-      invalidShortcut: '不是有效的快速鍵。請至少包含一個修飾鍵。'
+      invalidShortcut: '不是有效的快速鍵。請至少包含一個修飾鍵。',
+      ask: '詢問 Hermes…',
+      disconnected: '未連線，請開啟 Hermes 重新連線',
+      sendTo: '傳送至',
+      targetSession: '目標工作階段',
+      currentChat: '目前的聊天',
+      newSession: '新增工作階段',
+      captureExpired: '視窗截圖已過期。',
+      unconfirmed: '無法確認傳送狀態。請先檢查聊天再重送。按 Esc 關閉。',
+      sendFailed: '無法傳送提示。',
+      wrongChat: '提示可能已傳送到其他聊天。重送前請先確認。',
+      attachWindow: '視窗…',
+      windowSearch: '依名稱尋找視窗',
+      windowNone: '沒有相符的已開啟視窗。',
+      windowRemove: '移除視窗',
+      windowCaptureFailed: '該視窗已關閉或無法擷取。未附加任何內容。',
+      windowExpired: '視窗清單已過期。請重新搜尋。',
+      windowPermission: '請允許 Hermes 錄製螢幕，以擷取其他 App 的視窗。',
+      windowOwnerUnavailable: '無法確認這些視窗屬於哪個應用程式。請嘗試其他應用程式的視窗。',
+      windowX11FrameUnavailable: '無法驗證 X11 視窗外框。請使用為每個視窗提供獨立外框的視窗管理員，或只傳送文字。',
+      windowX11Unavailable: '無法列出視窗。請確認 X11 或 XWayland 正在執行，且已安裝 xprop 和 xwininfo。',
+      windowListFailed: '無法列出已開啟的視窗。',
+      windowReattach: '視窗影像未傳送。請重新附加該視窗以包含它。'
     },
     credentials: {
       pasteKey: '貼上金鑰',
@@ -998,6 +1037,8 @@ export const zhHantSettings = {
       webappHostTitle: 'Hermes 主機',
       webappHostDesc:
         'Webapp 一律在提供它的 Hermes 主機上執行。下方已儲存的連線是這台機器的清單，與 Hermes Desktop 應用程式共用；其他閘道透過此主機連線。',
+      useTokenInstead: '改用工作階段 Token',
+      signInInstead: '改為登入',
       webappOauthPaste: {
         title: '完成登入',
         description: '如果登入分頁停在無法開啟的位址（此瀏覽器不在閘道所在的機器上），請將該位址貼到這裡。',
@@ -1064,6 +1105,7 @@ export const zhHantSettings = {
       connectedTo: (baseUrl, version) => `已連線至 ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: '遠端閘道可連線',
       signedOutTitle: '已登出',
+      signOutUnconfirmed: '已在本機登出。無法確認是否已從遠端登出。',
       signedOutMessage: '已清除遠端閘道工作階段。',
       failedLoad: '閘道設定載入失敗',
       signInFailed: '登入失敗',
@@ -1103,6 +1145,7 @@ export const zhHantSettings = {
       sshErrNotInstalled:
         '遠端主機上未安裝 Hermes。請在遠端安裝（curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh）或設定 Hermes 路徑。',
       sshErrPlatform: '不支援的遠端平台。Hermes Desktop 的 SSH 模式支援 Linux、macOS 和 Windows 遠端主機。',
+      sshRetryPaused: (seconds: number) => `重試已暫停，請在 ${seconds} 秒後再試。`,
       sshErrTimeout: 'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。',
       sshErrUpdateRequired: '使用 Desktop SSH 連線前，請更新遠端主機上的 Hermes。',
       sshErrInteractiveAuth:
@@ -1145,6 +1188,9 @@ export const zhHantSettings = {
         modeLanDetail: url => `你的 Wi-Fi 中的裝置可開啟 ${url}。僅在你信任的網路中使用。`,
         lanUnencrypted: '連線未加密：同一網路中的其他人可能讀取你傳送和接收的內容。',
         noLan: '這台電腦沒有其他裝置可以連到的網路位址。',
+        lanMovedTitle: '位址已變更',
+        lanMoved: origin =>
+          `登入仍註冊在 ${origin}，而這台電腦已不再使用該位址，因此其他裝置無法登入。請先選擇「停止」，再選擇「啟動」，以註冊新位址。`,
         modePublic: '我自己的網址',
         modePublicDetail: port =>
           `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`,
@@ -1163,7 +1209,8 @@ export const zhHantSettings = {
           '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',
         computerUseOn: '電腦操控可用。',
         computerUseOff: '此電腦未安裝電腦操控。',
-        failed: '無法變更此設定'
+        failed: '無法變更此設定',
+        notAsked: '尚未詢問：該代理第一次想使用這台電腦時，Hermes 會先問你。'
       }
     },
     keys: {
@@ -1219,6 +1266,9 @@ export const zhHantSettings = {
       authenticatedTitle: '已驗證',
       authenticatedMessage: (server, count) => `${server}：${count} 個工具`,
       authenticate: '驗證',
+      signInKept: server => `仍在使用先前登入 ${server} 的帳戶。`,
+      keepSignIn: '保留',
+      signedOut: server => `已登出 ${server}。`,
       noOutput: '尚無輸出。',
       deepLinkTitle: '新增 MCP 伺服器？',
       deepLinkDescription: '一個連結要求將此 MCP 伺服器加入 Hermes。請檢查下方的完整設定——它來自該連結，而非 Hermes。',
@@ -1325,6 +1375,10 @@ export const zhHantSettings = {
       installing: '正在安裝執行環境…',
       installFailed: '執行環境安裝失敗',
       hardwareTitle: '本機配置',
+      hardwareTitleOn: machine => `${machine} 的硬體配置`,
+      installDetailOn: machine => `將 llama.cpp 推理引擎（數百 MB）下載到 ${machine}。下載的模型完全在 ${machine} 上執行，無需帳號。`,
+      quickstartDetailOn: (model, size, machine) => `一鍵在 ${machine} 上完成所有設定：本機引擎、${model}（需下載 ${size}），並設為新工作階段的預設模型。`,
+      quickstartDetailReadyOn: (model, machine) => `一鍵將 ${model} 設為新工作階段的預設模型。所有內容都在 ${machine} 上執行。`,
       hardwareLoading: '正在檢測硬體…',
       vram: label => `${label} 顯示記憶體`,
       ram: label => `${label} 記憶體`,
@@ -1669,6 +1723,7 @@ export const zhHantSettings = {
     },
     providers: {
       connectAccount: '連結帳號',
+      signInCheckFailed: '無法檢查此登入狀態',
       haveApiKey: '改用 API 金鑰？',
       intro: '使用訂閱登入，無需複製 API 金鑰。Hermes 會在應用程式中為您完成瀏覽器登入。',
       connected: '已連線',
@@ -1729,6 +1784,28 @@ export const zhHantSettings = {
       clearDirFailed: '無法清除預設目錄'
     },
     backup: {
+      sourceChanged: '來源位址已變更或無法驗證。請重新開始，在移轉前確認來源。',
+      allowAccessTitle: '允許存取你的 Hermes Cloud 機器',
+      allowAccessHelp: '你已登入 Nous Portal。允許此 Hermes 開啟你的 Hermes Cloud 機器一次，它們就會顯示在這裡。',
+      allowAccess: '允許存取你的 Hermes Cloud 機器',
+      machinesNotListed: '暫時無法列出你的雲端機器。',
+      newAgentTitle: '新的雲端機器',
+      pitchTitle: '為什麼移到 Hermes Cloud？',
+      pitchPoints: [
+        '永遠在線：即使這台電腦休眠或關機，你的代理也會繼續工作、回覆並執行例行工作。',
+        '行動 App 中無縫使用：在手機上與同樣的代理聊天，歷史紀錄一併保留。',
+        '到處都是同一批代理：桌面版、網頁和行動裝置都連到同一個地方。',
+        '你的電腦維持原樣：這只是複製你的代理，不會把它們移走。'
+      ],
+      agentsTitle: '要複製的代理',
+      collision: (cloud, name) => `${cloud} 上已有名為 ${name} 的代理。請為這個代理選一個新名稱。`,
+      invalidName: '請使用小寫字母、數字、- 和 _（不能是「default」）。',
+      duplicateName: '這裡的另一個代理已經使用這個名稱。',
+      renameLabel: agent => `${agent} 的新名稱`,
+      copyAgents: (count, cloud) => `將 ${count} 個代理複製到 ${cloud}`,
+      doneAgents: (count, cloud) => `${count} 個代理現已在 ${cloud} 上，與原有的代理並列。`,
+      signInsAgain: (providers, cloud) => `請在 ${cloud} 上重新登入 ${providers}：登入資訊絕不會離開這台電腦。`,
+      notAdded: (name, error) => `未新增：${name}。${error}`,
       unavailableHere:
         '此代理無法使用：它的設定儲存在遠端設定中，而不是其機器上的設定檔，而備份與轉移需要複製該檔案。'
     },
@@ -1815,20 +1892,39 @@ export const zhHantSettings = {
           '尚無法使用：執行 Hermes 的機器上的預設瀏覽器從未開啟過，因此沒有可複製的設定檔。請先開啟一次以建立設定檔，再回來。',
         label: '使用我的真實瀏覽器設定檔',
         description:
-          '將預設瀏覽器的登入資訊與 Cookie 複製到受管理的快照中，代理使用該快照進行瀏覽，應用程式內瀏覽器也會用它們登入。絕不會直接開啟你的真實設定檔。將套用於新工作階段。',
+          '將你瀏覽器的登入資訊與 Cookie 複製到受管理的快照中，代理使用該快照進行瀏覽，應用程式內瀏覽器也會用它們登入。絕不會直接開啟你的真實設定檔。將套用於新工作階段。',
         enabledTitle: '真實設定檔瀏覽：已開啟',
-        enabledMessage: '新工作階段將使用預設瀏覽器設定檔的快照進行瀏覽。',
+        enabledMessage: '新工作階段將使用你的瀏覽器設定檔的快照進行瀏覽。',
         disabledTitle: '真實設定檔瀏覽：已關閉',
         disabledMessage: '設定檔快照將被刪除，應用程式內瀏覽器也會登出這些登入；新工作階段使用乾淨的瀏覽器。',
         failedSave: '無法儲存真實設定檔設定',
         reimportSignins: '重新匯入登入資訊',
+        importingSignins: '正在匯入登入資訊…',
         signinsImportedTitle: '應用程式內瀏覽器登入',
         signinsImported: count => `已使用瀏覽器設定檔中的 ${count} 個 Cookie 登入應用程式內瀏覽器。`,
         signinsRemote: '此後端在另一台機器上執行，因此不會將其瀏覽器設定檔匯入應用程式內瀏覽器。',
         signinsFailed: '無法將登入資訊匯入應用程式內瀏覽器',
+        picker: {
+          browserLabel: '瀏覽器',
+          browserDescription: '代理要使用哪個已安裝瀏覽器的登入資訊。',
+          profileLabel: '瀏覽器設定檔',
+          profileDescription: '該瀏覽器中的設定檔。其 Cookie 決定代理以哪些帳號登入。',
+          systemDefault: '系統預設',
+          systemDefaultNamed: (browser: string) => `系統預設（${browser}）`,
+          lastUsed: '上次使用',
+          lastUsedNamed: (profile: string) => `上次使用（${profile}）`,
+          notInstalled: '未安裝',
+          noProfile: '從未開啟',
+          noAccess: '無存取權限',
+          noAccessHelp: (browser: string) =>
+            `Hermes 無法讀取 ${browser} 的檔案。請修正其權限，或選擇其他瀏覽器。`,
+          failedLoad: '無法列出這台電腦上的瀏覽器',
+          browsingAs: (target: string) => `以 ${target} 身分瀏覽`
+        },
         prompt: {
+          bulletTarget: (target: string) => `使用 ${target}。可隨時在設定中變更。`,
           title: '讓網站保持登入狀態',
-          body: '讓 Hermes 使用預設瀏覽器設定檔的快照進行瀏覽，無論是代理還是應用程式內瀏覽器，網站開啟時即已登入。',
+          body: '讓 Hermes 使用你的瀏覽器設定檔的快照進行瀏覽，無論是代理還是應用程式內瀏覽器，網站開啟時即已登入。',
           bulletSnapshot: 'Cookie 與登入資訊會複製到受管理的快照中。',
           bulletLiveProfile: '絕不會直接開啟你的真實瀏覽器設定檔。',
           bulletLocal: '所有資料都不會離開這台電腦。',

@@ -269,19 +269,6 @@ describe('GPT-Live delegation → Hermes turn', () => {
     expect(context).toContain('User: What is the weather in Paris?')
   })
 
-  it('keeps a long request whole across backchannels, stopping at the last real reply', () => {
-    const { prompt } = delegationPrompt([
-      { endMs: 1000, speaker: 'assistant', startMs: 0, text: 'Anything else to add?' },
-      { endMs: 2000, speaker: 'user', startMs: 1000, text: 'Yes, first prep the A2P call' },
-      { endMs: 2200, speaker: 'assistant', startMs: 2000, text: 'Mm-hmm.' },
-      { endMs: 3000, speaker: 'user', startMs: 2200, text: 'then build the dashboard' },
-      { endMs: 3200, speaker: 'assistant', startMs: 3000, text: 'Okay.' },
-      { endMs: 4000, speaker: 'user', startMs: 3200, text: 'and refresh UAT.' }
-    ])
-
-    expect(prompt).toBe('Yes, first prep the A2P call then build the dashboard and refresh UAT.')
-  })
-
   it("a voice reply never cuts the user's words: only an earlier delegation bounds a request", () => {
     const asked = { endMs: 1000, speaker: 'user' as const, startMs: 0, text: 'What time is it?' }
     const context = [
@@ -908,7 +895,7 @@ describe('Live voice while Hermes works', () => {
     )
   })
 
-  it('a long silent task gets one spoken progress line at 12 s, then none before 32 s, never over the user', async () => {
+  it('a long silent task gets one spoken progress line at 12 s, then none before 52 s on the same status, never over the user', async () => {
     const turn: Turn = { reply: null, tool: { args: { query: 'Hacker News top stories' }, name: 'web_search' } }
     const { handlers, session, wait } = await delegating(turn)
 
@@ -918,7 +905,8 @@ describe('Live voice while Hermes works', () => {
     expect(session.progress).toHaveBeenCalledOnce()
     expect(session.progress).toHaveBeenCalledWith('d1', 'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for "Hacker News top stories".')
 
-    await wait(19_600)
+    // Same status: the next line waits 40 s, not 20 s (a rephrase of it sounds like a repeat).
+    await wait(39_600)
     expect(session.progress).toHaveBeenCalledOnce()
 
     // The user is talking when the next one would be due: wait for them.

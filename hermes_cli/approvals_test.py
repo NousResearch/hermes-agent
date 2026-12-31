@@ -8,12 +8,14 @@ order the runtime guard (``check_all_command_guards``) applies them:
 that bind-mounts host paths is not isolated), 2. hardline blocklist (never
 bypassable, fires before yolo/off), 3. sudo-stdin guard (unconditional), 4. user ``approvals.deny``
 rules (fire before yolo/off), 5. yolo / ``approvals.mode: off`` bypass (which refuses a command
-the hardline scan could not read to the end: only a human may approve that), 6. permanent
-``command_allowlist`` (not for such a command), 7. dangerous-pattern detection (would prompt).
+the hardline scan could not read to the end: only a human may approve that; a command that erases,
+formats or overwrites a disk still asks), 6. permanent ``command_allowlist`` (not for either),
+7. dangerous-pattern detection (would prompt).
 """
 
 from __future__ import annotations
 
+import importlib
 import json
 
 EXIT_ALLOW = 0
@@ -68,6 +70,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     from approval import gate as approval
     from approval import context as approval_context, floors as approval_floors
     from approval.detection import patterns as approval_detection
+    from approval.detection.git_discard import CHECKOUT_DESCRIPTION, MIRROR_DESCRIPTION, SWITCH_DESCRIPTION
     # Sync config-persisted "always" patterns so the allowlist check below sees what the runtime
     # would see (load is read-only).
     try:
@@ -133,9 +136,15 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
             detail="the hardline scan could not read the whole command, so only a human may approve "
                    "it; --yolo / approvals.mode: off (like cron/-q/unattended contexts) refuse it",
         )
-    if (approval._YOLO_MODE_FROZEN
-            or approval.is_current_session_yolo_enabled()
-            or approval_context._get_approval_mode() == "off"):
+    wiped = approval.disk_wipe(command)
+    if wiped:
+        return result(
+            "ask-approval", rule=": ".join(wiped),
+            detail="erases a disk: the runtime asks a person every time, also under --yolo / approvals.mode: off "
+                   "(no saved approval or command_allowlist entry covers it), and refuses it where nobody can "
+                   "answer (cron, -q, unattended platforms)",
+        )
+    if bypass:
         return result(
             "allow",
             detail="approval bypass active (--yolo or approvals.mode: off); "
@@ -155,6 +164,11 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
                    "once (no session/always scope; smart approval does not decide it) and refuses it "
                    "where no human can answer (cron, -q, unattended platforms)",
         )
+    if is_dangerous and pattern_key in (MIRROR_DESCRIPTION, CHECKOUT_DESCRIPTION, SWITCH_DESCRIPTION):  # refusals name their entry
+        pending = approval._unapproved_findings(command, approval._is_permanently_approved)
+        if pending is None:
+            return result("allow", detail="a rule key in command_allowlist covers it (permanently approved)")
+        pattern_key, description = pending[0][0], pending[1]
     if is_dangerous:
         return result(
             "ask-approval", rule=description,
@@ -179,12 +193,64 @@ def _render_text(verdict: dict) -> None:
         print(f"  - {v}")
 
 
+_TOOL_VERDICT_EXIT = {"allow": EXIT_ALLOW, "ask": EXIT_ASK, "deny": EXIT_DENY}
+
+
+def _coerced_like_runtime(tool_name: str, call_args: dict) -> dict:
+    """The runtime judges schema-coerced arguments (``tools.calls``), so the preview must too: a
+    JSON-encoded array string becomes a list before any ``approvals.tools`` rule sees it."""
+    from tools.arg_coercion import coerce_tool_args
+    from tools.registry import registry
+
+    if registry.get_schema(tool_name) is None:
+        importlib.import_module("tools.schemas")  # loads built-in and plugin tools, as the agent does
+    return coerce_tool_args(tool_name, call_args)
+
+
+def _tool_test_command(args) -> int:
+    """``hermes approvals test --tool NAME [--args JSON]``: preview the ``approvals.tools`` decision."""
+    from approval.tool_policy import explain_tool_call
+
+    try:
+        raw_args = getattr(args, "tool_args", None)
+        call_args = {} if raw_args is None else json.loads(raw_args)
+    except json.JSONDecodeError as exc:
+        print(f"--args must be a JSON object: {exc}")
+        return EXIT_USAGE
+    if not isinstance(call_args, dict):
+        print("--args must be a JSON object, e.g. '{\"target\": \"telegram:123\"}'")
+        return EXIT_USAGE
+    if args.tool.startswith("mcp__"):
+        importlib.import_module("tools.mcp.schema").load_cached_tool_names()
+    verdict = explain_tool_call(args.tool, _coerced_like_runtime(args.tool, call_args))
+    if getattr(args, "json", False):
+        print(json.dumps(verdict, indent=2))
+    else:
+        print(f"tool    : {verdict['invocation']}")
+        print(f"verdict : {verdict['verdict']}  (exit {_TOOL_VERDICT_EXIT[verdict['verdict']]})")
+        if verdict["deciding_rules"]:
+            print(f"rule    : {', '.join(verdict['deciding_rules'])}")
+        print(f"detail  : {verdict['detail']}")
+        print("matching approvals.tools rules (strictest wins: deny, then ask, then allow):")
+        for row in verdict["matched"] or [{"rule": "(none)", "verb": "-"}]:
+            print(f"  - {row['rule']}: {row['verb']}")
+    return _TOOL_VERDICT_EXIT[verdict["verdict"]]
+
+
 def approvals_test_command(args) -> int:
     """Handle ``hermes approvals test <command...>``. Returns the exit code."""
     words = list(getattr(args, "command_words", None) or [])
     # argparse REMAINDER keeps a leading "--" separator; it is not part of the command.
     if words and words[0] == "--":
         words = words[1:]
+    if getattr(args, "tool", None):
+        if words:
+            print("usage: pass either --tool NAME [--args JSON] or a command, not both")
+            return EXIT_USAGE
+        return _tool_test_command(args)
+    if getattr(args, "tool_args", None) is not None:
+        print("usage: --args needs --tool NAME (hermes approvals test --tool NAME --args JSON)")
+        return EXIT_USAGE
     if not words:
         print("usage: hermes approvals test [--env-type TYPE] [--json] -- <command...>")
         return EXIT_USAGE

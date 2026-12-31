@@ -2,7 +2,7 @@
 import pytest
 
 from agent import conversation_loop as cl
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.mark.parametrize("dropped", [None, ["write_file"]])

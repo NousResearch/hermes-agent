@@ -185,7 +185,17 @@ def _set_model(rid, params, key, value, session):
         failed_agent_init = (
             failed_agent_init and session.get("agent") is None and session.get("agent_error") is not None
             and session.get("agent_ready") is failed_ready and failed_ready.is_set())
-        if session.get("agent") is None and not explicit_provider.strip() and not failed_agent_init:
+        # session.create schedules the build ~50 ms later, so a pick that names a provider (Desktop always
+        # does) can land while it is in flight. Applying it with agent=None only writes ``model_override``,
+        # which the build (kwargs already captured) never sees: the session announced and ran the old model.
+        # Wait for an in-flight build so the pick switches the real agent; a not-yet-started build keeps the
+        # override-only path (the first build reads it).
+        build_in_flight = bool(
+            session.get("agent") is None and session.get("agent_build_started")
+            and session.get("agent_error") is None
+            and session.get("agent_ready") is not None and not session["agent_ready"].is_set())
+        if (session.get("agent") is None and (not explicit_provider.strip() or build_in_flight)
+                and not failed_agent_init):
             _start_agent_build(sid, session)
             if init_err := _cfgset_await_agent(session, rid):
                 return init_err
@@ -369,6 +379,27 @@ _REASONING_DISPLAY_WORDS = (
     ({"clamp", "collapse", "short"}, "clamp", {"reasoning_full": False}, "collapsed", None))
 
 
+def _reasoning_route(session) -> tuple:
+    """``(provider, model, base_url, api_mode)`` a reasoning level lands on: the session's live
+    agent, else config.yaml's model block."""
+    agent = session.get("agent") if isinstance(session, dict) else None
+    if agent is not None and getattr(agent, "model", None):
+        return (getattr(agent, "provider", None), agent.model,
+                getattr(agent, "base_url", None), getattr(agent, "api_mode", None))
+    override = (session or {}).get("model_override")
+    if isinstance(override, dict) and override.get("model"):
+        return (override.get("provider"), override["model"], override.get("base_url"), override.get("api_mode"))
+    try:
+        from hermes_cli.config import load_config_readonly
+        model_cfg = (load_config_readonly() or {}).get("model") or {}
+    except (OSError, ValueError):
+        model_cfg = {}
+    if not isinstance(model_cfg, dict):
+        model_cfg = {"default": model_cfg}
+    return (model_cfg.get("provider"), model_cfg.get("default") or model_cfg.get("model"),
+            model_cfg.get("base_url"), None)
+
+
 @_cfgset_guarded
 def _set_reasoning(rid, params, key, value, session):
     from hermes_constants import parse_reasoning_effort
@@ -381,8 +412,10 @@ def _set_reasoning(rid, params, key, value, session):
                 session["show_reasoning"] = show
             return _kv(rid, key, reported)
     parsed = parse_reasoning_effort(arg)
-    if parsed is None:
-        return _err(rid, 4002, f"unknown reasoning value: {value}")
+    from hermes_cli.reasoning_persistent import persistent_rejection
+    refusal = persistent_rejection(arg, *_reasoning_route(session)) if arg == "persistent" else None
+    if parsed is None or refusal:
+        return _err(rid, 4002, refusal or f"unknown reasoning value: {value}")
     if scope == "global" or session is None:
         _write_config_key("agent.reasoning_effort", arg)
         if session is not None:

@@ -1,7 +1,7 @@
 """Editor session metadata and commands on the shipped gateway path (tracker ACP-1/2/3/6/7/11).
 
 An actual ``hermes acp`` stdio process against an ordinary isolated gateway. Main's in-process
-server (``acp_adapter/server.py``, ``acp_adapter/commands.py``) is the reference for each reply.
+server (removed since) is the reference for each reply.
 """
 import json
 
@@ -90,7 +90,7 @@ async def test_thread_main_in_process_acp_wrote_lists_and_loads(daemon, tmp_path
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_messages, seed_session
     home = daemon[0]
-    # The row main's ``SessionManager.save_session`` wrote: source acp, no gateway route or policy.
+    # The row ACP's in-process server wrote: source acp, no gateway route or policy.
     store = open_persistence(profile_scope(home=home))
     try:
         seed_session(store, 'pre-upgrade-acp', 'acp', model='local-wire-stub',

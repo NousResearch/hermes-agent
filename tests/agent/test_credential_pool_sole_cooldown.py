@@ -125,8 +125,8 @@ def test_multi_key_429_keeps_full_bench(tmp_path, monkeypatch):
         tmp_path,
         monkeypatch,
         [
-            _entry(429, age_seconds=90, cred_id="cred-1", priority=0, access_token="sk-key-1"),
-            _entry(429, age_seconds=90, cred_id="cred-2", priority=1, access_token="sk-key-2"),
+            _entry(429, age_seconds=90, cred_id="cred-1", priority=0, access_token="test-key-1"),
+            _entry(429, age_seconds=90, cred_id="cred-2", priority=1, access_token="test-key-2"),
         ],
     )
     assert pool.has_available() is False
@@ -134,49 +134,87 @@ def test_multi_key_429_keeps_full_bench(tmp_path, monkeypatch):
 
 
 def test_twin_entries_sharing_one_key_429_recovers_after_short_cooldown(tmp_path, monkeypatch):
-    """Two entries backed by the same runtime key have nothing to rotate to
-    (marking one exhausted benches its sibling too), so the 60s sole-credential
-    cooldown must apply instead of the 1-hour bench (#169551)."""
+    """Two rows sharing one key are one rotation option, not two (#169551)."""
     from agent.credential_pool import EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+    from agent.credential_pool_selection import eligible_pool_entries
 
-    pool = _load(
-        tmp_path,
-        monkeypatch,
-        [
-            _entry(429, age_seconds=90, cred_id="cred-explicit", priority=0, access_token="sk-shared"),
-            _entry(429, age_seconds=90, cred_id="cred-model-config", priority=1, access_token="sk-shared"),
-        ],
-    )
-    assert pool.has_available() is True
+    pool = _load(tmp_path, monkeypatch, [
+        _entry(429, age_seconds=90, cred_id="explicit", priority=0, access_token="test-shared-key"),
+        _entry(429, age_seconds=90, cred_id="twin", priority=1, access_token="test-shared-key"),
+    ])
+    assert len(eligible_pool_entries(pool.entries())) == 2
+    assert pool.has_available()
     entry = pool.select()
-    assert entry is not None
-    assert entry.last_status == "ok"
+    assert entry is not None and entry.last_status == "ok"
 
-    # Also verify next_available_at respects the 60s sole cooldown for twin entries.
-    pool_recent = _load(
-        tmp_path,
-        monkeypatch,
-        [
-            _entry(429, age_seconds=10, cred_id="cred-explicit", priority=0, access_token="sk-shared"),
-            _entry(429, age_seconds=10, cred_id="cred-model-config", priority=1, access_token="sk-shared"),
-        ],
-    )
-    next_at = pool_recent.next_available_at()
+    recent = _load(tmp_path, monkeypatch, [
+        _entry(429, age_seconds=10, cred_id="explicit", priority=0, access_token="test-shared-key"),
+        _entry(429, age_seconds=10, cred_id="twin", priority=1, access_token="test-shared-key"),
+    ])
+    next_at = recent.next_available_at()
     assert next_at is not None
-    assert (next_at - time.time()) < EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+    assert 0 < next_at - time.time() < EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
 
 
-def test_keyless_live_entries_fall_back_to_entry_counting(tmp_path, monkeypatch):
-    """Live entries without a runtime key must not collapse into a single key."""
-    pool = _load(
-        tmp_path,
-        monkeypatch,
-        [
-            _entry(429, age_seconds=90, cred_id="cred-1", priority=0, access_token=""),
-            _entry(429, age_seconds=90, cred_id="cred-2", priority=1, access_token=""),
-        ],
+def test_twin_entries_repeated_transient_throttle_uses_sole_cap(tmp_path, monkeypatch):
+    """The second transient strike would otherwise bench both rows for two minutes."""
+    from agent.credential_pool import EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+    from agent.credential_pool_selection import eligible_pool_entries
+
+    token = "test-shared-key"
+    rows = [
+        _entry(429, age_seconds=90, cred_id="explicit", priority=0, access_token=token),
+        _entry(429, age_seconds=90, cred_id="twin", priority=1, access_token=token),
+    ]
+    for row in rows:
+        row.update(cooldown_kind="transient", transient_strikes=1, transient_at=time.time() - 90)
+    pool = _load(tmp_path, monkeypatch, rows)
+    assert pool.select() is not None
+    real_time = time.time
+    offset = [0.0]
+    monkeypatch.setattr(time, "time", lambda: real_time() + offset[0])
+    pool.mark_exhausted_and_rotate(
+        status_code=429, api_key_hint=token,
+        error_context={"message": "Too many requests"}, failure_reason="rate_limit",
     )
-    assert pool._is_sole_credential() is False
+    assert all(entry.transient_strikes == 2 for entry in pool.entries())
+    assert not eligible_pool_entries(pool.entries())
+    assert pool.select() is None
+    offset[0] += EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS + 1
+    assert len(eligible_pool_entries(pool.entries())) == 2
+    assert pool.select() is not None
+
+
+def test_twin_entries_keep_billing_bench_and_explicit_provider_reset(tmp_path, monkeypatch):
+    """Counting twins as one does not lift a confirmed billing bench or provider reset."""
+    from agent.credential_pool_selection import eligible_pool_entries
+
+    for error_code, failure_reason, reset_at in ((402, "billing", None), (429, None, time.time() + 600)):
+        rows = [
+            _entry(error_code, age_seconds=90, cred_id="explicit", priority=0,
+                   access_token="test-shared-key", failure_reason=failure_reason),
+            _entry(error_code, age_seconds=90, cred_id="twin", priority=1,
+                   access_token="test-shared-key", failure_reason=failure_reason),
+        ]
+        if reset_at is not None:
+            for row in rows:
+                row["last_error_reset_at"] = reset_at
+        pool = _load(tmp_path, monkeypatch, rows)
+        assert not eligible_pool_entries(pool.entries())
+        assert pool.select() is None
+
+
+def test_keyless_live_entries_fall_back_to_entry_counting():
+    """Absent runtime keys must not collapse into one rotation option."""
+    from agent.credential_pool import PooledCredential
+    from agent.credential_pool_selection import sole_credential
+
+    rows = [
+        PooledCredential.from_dict("openrouter", _entry(429, age_seconds=90, cred_id="empty-1", access_token="")),
+        PooledCredential.from_dict("openrouter", _entry(429, age_seconds=90, cred_id="empty-2", access_token="")),
+    ]
+    assert not sole_credential(rows)
+
 
 # ── #82154: UNVERIFIED billing must not keep the one-hour bench ──────────────
 # Anthropic's "out of extra usage" 400 is ambiguous: the same body is returned
@@ -216,22 +254,10 @@ def test_multi_key_unverified_billing_400_recovers_quickly(tmp_path, monkeypatch
     assert entry.last_status == "ok"
 
 def test_unverified_billing_ttl_values(tmp_path, monkeypatch):
-    """Direct TTL contract: unverified billing is transient-sized; confirmed
-    billing keeps the full bench; a true 402 wins over a stray unverified tag."""
-    from agent.credential_pool import (
-        EXHAUSTED_TTL_DEFAULT_SECONDS,
-        EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS,
-        _exhausted_ttl,
-    )
+    """Direct TTL contract: confirmed billing keeps the full bench; a true 402
+    wins over a stray unverified tag."""
+    from agent.credential_pool import EXHAUSTED_TTL_DEFAULT_SECONDS, _exhausted_ttl
 
-    assert (
-        _exhausted_ttl(400, sole_credential=True, failure_reason="billing_unverified")
-        == EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
-    )
-    assert (
-        _exhausted_ttl(400, sole_credential=False, failure_reason="billing_unverified")
-        == EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
-    )
     assert (
         _exhausted_ttl(400, sole_credential=True, failure_reason="billing")
         == EXHAUSTED_TTL_DEFAULT_SECONDS

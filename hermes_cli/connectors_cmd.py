@@ -1,7 +1,10 @@
-"""``hermes connectors``: list, connect, rename and remove hosted connector accounts."""
+"""``hermes connectors``: list, connect, rename and remove hosted connector accounts, turn apps on or
+off for one profile (agent), and run one read-only call for a script."""
 
 from __future__ import annotations
 
+import contextlib
+import json
 import re
 import sys
 import time
@@ -9,6 +12,8 @@ from typing import Any, Callable, NoReturn
 
 _POLL_SECONDS = 2.0
 _DONE_STATES = frozenset({"connected", "skipped", "failed", "expired", "not_connected"})
+# `hermes connectors call`: a person must sign in before the script can work.
+EXIT_SIGN_IN = 3
 _SIGN_IN = "Run `hermes auth upgrade` to sign in."
 
 
@@ -67,6 +72,8 @@ def _list(args) -> int:
     width = max(len(str(r.get("connector", ""))) for r in rows)
     for row in sorted(rows, key=lambda r: str(r.get("connector", ""))):
         state = "connected" if row.get("connected") else "not connected"
+        if row.get("enabled") is False:
+            state += ", off for this agent"
         print(f"{str(row.get('connector', '')).ljust(width)}  {state}")
     return 0
 
@@ -218,6 +225,45 @@ def _disconnect(args) -> int:
     return 0
 
 
+def _set_allowed(args, allowed: bool) -> int:
+    from tools.connectors.gateway.config import set_connector_allowed
+    from tools.connectors.portal.client import validate_slug
+    from tools.connectors.portal.errors import InvalidConnectorSlug
+
+    app = args.app.strip().lower()
+    try:
+        validate_slug(app)
+    except InvalidConnectorSlug:
+        _fail(f"Invalid app name {args.app!r}.")
+    set_connector_allowed(app, allowed)
+    print(f"{app} is now {'on' if allowed else 'off'} for this agent. Other agents are unchanged.")
+    return 0
+
+
+def _call(args) -> int:
+    from tools.connectors.read import ConnectorReadError, read_connector
+
+    rc = 0
+    # Only the JSON document reaches stdout, whatever a plugin or library prints meanwhile.
+    with contextlib.redirect_stdout(sys.stderr):
+        try:
+            payload = read_connector(args.connector, args.tool, args.call_args)
+        except ConnectorReadError as exc:
+            payload, rc = exc.payload(), EXIT_SIGN_IN if exc.sign_in else 1
+        except Exception:  # health: allow BLE001 -- CLI boundary: keep library diagnostics out of script output
+            payload, rc = ConnectorReadError("READ_FAILED", "The connector read failed.").payload(), 1
+    print(json.dumps(payload, ensure_ascii=False))
+    return rc
+
+
+# Actions that need no Nous sign-in, or (call) report a missing one themselves.
+_LOCAL_ACTIONS: dict[str, Callable[[Any], int]] = {
+    "call": _call,
+    "enable": lambda args: _set_allowed(args, True),
+    "disable": lambda args: _set_allowed(args, False),
+}
+
+
 _ACTIONS: dict[str, Callable[[Any], int]] = {
     "list": _list,
     "ls": _list,
@@ -232,11 +278,12 @@ def cmd_connectors(args) -> int:
     from tools.connectors import connectors_available
     from tools.connectors.gateway.errors import GatewayAuthError, ToolGatewayError
 
-    handler = _ACTIONS.get(getattr(args, "connectors_action", None) or "list")
+    action = getattr(args, "connectors_action", None) or "list"
+    handler = _ACTIONS.get(action) or _LOCAL_ACTIONS.get(action)
     if handler is None:
         print(f"Unknown connectors action: {args.connectors_action}", file=sys.stderr)
         return 2
-    if not connectors_available():
+    if action not in _LOCAL_ACTIONS and not connectors_available():
         print(f"Connectors are not available. {_SIGN_IN}", file=sys.stderr)
         return 1
     try:

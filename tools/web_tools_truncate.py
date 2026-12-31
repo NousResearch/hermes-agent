@@ -9,6 +9,7 @@ origin (tools.web_tools) logger.
 import logging
 import re
 from typing import Any, List, Optional
+from tools.results import spill_session_text
 
 logger = logging.getLogger("tools.web_tools")
 
@@ -51,27 +52,31 @@ def convert_base64_images_to_links(text: str) -> str:
     def _md_repl(m: re.Match[str]) -> str:
         return f"[IMAGE: {alt}]" if (alt := (m.group("alt") or "").strip()) else "[IMAGE]"
 
-    out = re.sub(r"!\[(?P<alt>[^\]]*)\]\(\s*data:image/[^;]+;base64,[A-Za-z0-9+/=\s]+\)", _md_repl, text)
-    out = re.sub(r"\(\s*data:image/[^;]+;base64,[A-Za-z0-9+/=\s]+\)", "[IMAGE]", out)
-    return re.sub(r"data:image/[^;]+;base64,[A-Za-z0-9+/=]+", "[IMAGE]", out)
+    # Page text is arbitrary and ``re`` holds the GIL, so every scan must stop early: the alt text ends at
+    # the next ``[``, and the subtype has only the characters of an RFC 6838 name, so never a second ``data:``.
+    data_uri = r"data:image/[A-Za-z0-9!#$&^_.+-]+;base64,"
+    out = re.sub(r"!\[(?P<alt>[^\[\]]*)\]\(\s*" + data_uri + r"[A-Za-z0-9+/=\s]+\)", _md_repl, text)
+    out = re.sub(r"\(\s*" + data_uri + r"[A-Za-z0-9+/=\s]+\)", "[IMAGE]", out)
+    return re.sub(data_uri + r"[A-Za-z0-9+/=]+", "[IMAGE]", out)
 
 
 def _store_full_text(url: str, content: str) -> Optional[str]:
-    """Write the full page to cache/web; absolute path or None (best-effort: the truncated content is still
-    returned). cache/web is mounted read-only into remote backends (credential_files _CACHE_DIRS) so
-    read_file can page the complete text on any backend."""
+    """Save the bounded page in the session container or cache/web, returning None on failure."""
     try:
+        if len(content) > MAX_STORED_TEXT_CHARS:
+            content = content[:MAX_STORED_TEXT_CHARS] + (
+                f"\n\n[... stored copy truncated at {MAX_STORED_TEXT_CHARS:,} chars "
+                f"of {len(content):,}; re-extract a more specific URL for the rest ...]"
+            )
+        from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- defer terminal tool registration until use
+        if _docker_session_isolation_enabled():
+            return spill_session_text(content)
         import hashlib
         from hermes_constants import get_hermes_dir
         from tools.web_result_cache import _host_slug
         cache_dir = get_hermes_dir("cache/web", "web_cache")
         cache_dir.mkdir(parents=True, exist_ok=True)
         path = cache_dir / f"{_host_slug(url)}-{hashlib.sha256(url.encode('utf-8')).hexdigest()[:10]}.md"
-        if len(content) > MAX_STORED_TEXT_CHARS:
-            content = content[:MAX_STORED_TEXT_CHARS] + (
-                f"\n\n[... stored copy truncated at {MAX_STORED_TEXT_CHARS:,} chars "
-                f"of {len(content):,}; re-extract a more specific URL for the rest ...]"
-            )
         from utils.spill_safety import write_text_exclusive
         # Deterministic name in a well-known dir: refuse symlinks (lstat-unlink + exclusive create);
         # same-URL re-extraction legitimately overwrites. Not private: cache/web is bind-mounted

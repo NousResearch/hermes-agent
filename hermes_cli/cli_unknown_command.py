@@ -15,7 +15,10 @@ def unknown_command_lines(typed: str, known: Iterable[str]) -> tuple[str, str]:
     commands). A close match (typo) becomes ``Did you mean /model?``; prefix expansion already ran
     before this, so only fuzzy matches are considered here.
     """
+    from agent.skill_commands import revoked_command_notice
     base = typed.split()[0] if typed.split() else typed
+    if notice := revoked_command_notice(base):
+        return notice, t("cli.command.type_help")
     close = difflib.get_close_matches(base, list(known), n=1, cutoff=0.6)
     hint = " " + t("cli.command.did_you_mean_one", suggestion=close[0]) if close else ""
     return (t("cli.command.unknown_nothing_sent", command=base, hint=hint), t("cli.command.type_help"))

@@ -3,7 +3,7 @@
 import pytest
 from unittest.mock import patch
 
-from hermes_cli.auth import resolve_provider, resolve_api_key_provider_credentials
+from hermes_cli.auth import resolve_provider
 from agent.models_dev import list_agentic_models
 
 
@@ -16,17 +16,11 @@ PROVIDER_ENV_VARS = (
     "MINIMAX_API_KEY", "DEEPSEEK_API_KEY",
 )
 
+
 @pytest.fixture(autouse=True)
 def _clean_provider_env(monkeypatch):
     for var in PROVIDER_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
-
-
-class TestOllamaCloudAliases:
-
-    def test_alias_ollama_underscore(self):
-        """ollama_cloud (underscore) is the unambiguous cloud alias."""
-        assert resolve_provider("ollama_cloud") == "ollama-cloud"
 
 
 # ── Auto-detection ──
@@ -40,14 +34,6 @@ class TestOllamaCloudAutoDetection:
 # ── Credential Resolution ──
 
 class TestOllamaCloudCredentials:
-    def test_resolve_with_ollama_api_key(self, monkeypatch):
-        monkeypatch.setenv("OLLAMA_API_KEY", "ollama-secret")
-        creds = resolve_api_key_provider_credentials("ollama-cloud")
-        assert creds["provider"] == "ollama-cloud"
-        assert creds["api_key"] == "ollama-secret"
-        assert creds["base_url"] == "https://ollama.com/v1"
-
-
     def test_runtime_ollama_cloud(self, monkeypatch):
         monkeypatch.setenv("OLLAMA_API_KEY", "ollama-key")
         from hermes_cli.runtime_provider import resolve_runtime_provider

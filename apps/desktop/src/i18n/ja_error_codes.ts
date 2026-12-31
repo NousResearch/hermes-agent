@@ -4,6 +4,11 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const jaErrorCodes: Partial<ThreadCopy['errorCodes']> = {
+  compression_deferred: {
+    title: '先にこのチャットの要約が必要です',
+    body: '長いチャットは、短くまとめてから回答します。内容は失われていません。少し待ってからもう一度送信してください。',
+    bodyNoRetry: 'すでに実行されたツールがある可能性があります。結果を確認してから続けてください。'
+  },
   cron_session_read_only: {
     title: 'このチャットはスケジュールされたジョブ用です',
     body: 'このチャットはそのジョブの実行専用のため、メッセージは実行されませんでした。送信するには新しいチャットを開始してください。'
@@ -110,7 +115,7 @@ export const jaErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'ローカルモデルサーバーに接続できません',
     body: 'ローカルモデルサーバーはまだ動作していません。起動中の可能性があります。少し待ってから再試行するか、別のモデルに切り替えてください。',
     bodyNoRetry:
-      'ローカルモデルサーバーはオフになっています。Hermes デスクトップアプリか、ターミナルの `hermes model` から起動するか、別のモデルに切り替えてください。'
+      'Hermes デスクトップアプリで「ランタイムをインストール」を選択してください。インストール済みの場合は「オンにする」を選択します。ターミナルで `hermes model` を実行するか、別のモデルに切り替えることもできます。'
   },
   data_policy_denied: {
     title: 'このチャットには、あなたのデータで学習しないモデルが必要です',

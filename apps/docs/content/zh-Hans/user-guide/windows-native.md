@@ -98,7 +98,7 @@ Windows 支持取决于功能和架构。部分可选 SDK 不支持所有 Window
 | Dashboard `/chat` 内嵌终端面板 | `pywinpty`/ConPTY | POSIX PTY |
 | 登录时自动启动                                               | ✓（schtasks）       | ✓（systemd）       |
 
-Dashboard 已有 Windows ConPTY 实现，依赖 `pywinpty`。SDK 缺失或损坏时终端仍可能不可用。原生 Windows ARM64 不包含 Mem0/Google Chat SDK、Faster-Whisper 或 openWakeWord。Sherpa 支持原生 Windows ARM64，且是该平台自动选择的唤醒词引擎。
+Dashboard 已有 Windows ConPTY 实现，依赖 `pywinpty`。SDK 缺失或损坏时终端仍可能不可用。原生 Windows ARM64 不包含 Mem0/Google Chat SDK 或 openWakeWord。本地语音转文字（TinyASR）可原生运行；可选的 Whisper 模型仅支持 `base`。Sherpa 支持原生 Windows ARM64，且是该平台自动选择的唤醒词引擎。
 
 ## Hermes 在 Windows 上如何运行 shell 命令
 
@@ -174,6 +174,8 @@ hermes gateway install
 3. 通过 **`pythonw.exe`** 以分离方式生成 gateway——而非 `python.exe`。`pythonw.exe` 没有附加控制台，可免疫来自同一进程组中兄弟进程的 `CTRL_C_EVENT` 广播（这是一个真实问题，曾导致在同一进程组中 Ctrl+C 任何进程时 gateway 被杀死）。
 
 生成时使用的标志：`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`。
+
+在终端中，`hermes gateway install` 会询问两个问题，默认都为“是”：是否立即启动 gateway，以及是否在登录时自动启动。可以用 `--start-now` / `--no-start-now` 和 `--start-on-login` / `--no-start-on-login` 预先回答，或将 `HERMES_GATEWAY_INSTALL_START_NOW` / `HERMES_GATEWAY_INSTALL_START_ON_LOGIN` 设为 `1` 或 `0`；没有终端时使用默认值。`--start-on-login --no-start-now` 只注册登录自启动，不立即启动 gateway。`--no-start-on-login` 不注册任何内容：只在后台启动 gateway（若同时传入 `--no-start-now`，则什么也不做，并提示使用 `hermes gateway run`）。
 
 ### 管理
 

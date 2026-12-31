@@ -33,6 +33,8 @@ function renderSubmenu(opts: {
   isActive?: boolean
   onSelectModel?: (model: string) => void
   onSetOptions: (patch: { effort?: string; fast?: boolean }) => void
+  persistentSupported?: boolean
+  profileEffort?: string
   reasoning: boolean
   serviceTier?: string
   ultrafastSupported?: boolean
@@ -53,6 +55,8 @@ function renderSubmenu(opts: {
             model="m1"
             onSelectModel={opts.onSelectModel ?? vi.fn()}
             onSetOptions={opts.onSetOptions}
+            persistentSupported={opts.persistentSupported}
+            profileEffort={opts.profileEffort ?? 'medium'}
             provider="p1"
             reasoning={opts.reasoning}
             serviceTier={opts.serviceTier}
@@ -103,6 +107,30 @@ describe('ModelEditSubmenu reports edits without performing them', () => {
 
     expect(onSetOptions).toHaveBeenCalledWith({ effort: 'high' })
   })
+
+  // The model's `agent.reasoning_overrides` entry is Off, or the profile default is: Off is no level to turn on to.
+  it.each([
+    { effort: '', expected: 'high', profileEffort: 'high' },
+    { effort: 'none', expected: 'high', profileEffort: 'high' },
+    { effort: '', expected: 'medium', profileEffort: 'none' }
+  ])(
+    'thinking: turns on although the row defaults to Off ($effort, $profileEffort)',
+    ({ effort, expected, profileEffort }) => {
+      const onSetOptions = vi.fn()
+      renderSubmenu({
+        defaultEffort: 'none',
+        effort,
+        fastControl: { kind: 'none' },
+        onSetOptions,
+        profileEffort,
+        reasoning: true
+      })
+
+      fireEvent.click(screen.getByRole('switch'))
+
+      expect(onSetOptions).toHaveBeenCalledWith({ effort: expected })
+    }
+  )
 
   it('variant fast: swaps the model only when the row is active', () => {
     const onSelectModel = vi.fn()
@@ -208,6 +236,15 @@ describe('the effort radio', () => {
 
     renderSubmenu({ fastControl: { kind: 'none' }, onSetOptions: vi.fn(), reasoning: true })
     expect(offered()).toHaveLength(7)
+    expect(offered()).not.toContain('Persistent')
+    cleanup()
+
+    const onSetOptions = vi.fn()
+    renderSubmenu({ fastControl: { kind: 'none' }, onSetOptions, persistentSupported: true, reasoning: true })
+    expect(offered()).toHaveLength(8)
+    expect(offered()).toContain('Persistent')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Persistent' }))
+    expect(onSetOptions).toHaveBeenCalledWith({ effort: 'persistent' })
   })
 
   it('marks the level the route sends when the effort is one the model does not offer', () => {

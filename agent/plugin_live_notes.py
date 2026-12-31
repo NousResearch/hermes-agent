@@ -46,16 +46,18 @@ def pop_plugin_notices(agent: Any) -> str:
     return redact_secret_source_values("\n\n".join(notes.values()))
 
 
-def attach_to_tool_message(agent: Any, message: dict) -> None:
-    """Append every queued notice to ``message``, the tool result about to be appended and flushed. It
-    goes after the content, so a result wrapped as untrusted data keeps the notice outside the wrapper."""
+def attach_to_tool_message(agent: Any, message: dict) -> str:
+    """Append every queued notice to ``message``, the tool result about to be appended and flushed, and
+    return them. It goes after the content, so a result wrapped as untrusted data keeps the notice outside
+    the wrapper."""
     notes = pop_plugin_notices(agent)
     if not notes:
-        return
-    _append(message, notes)
+        return ""
+    append_notices(message, notes)
     in_batch = getattr(agent, _IN_BATCH, None)
     in_batch = in_batch if isinstance(in_batch, dict) else {}
     setattr(agent, _IN_BATCH, {**in_batch, message.get("tool_call_id"): notes})
+    return notes
 
 
 def keep_after_turn_budget(agent: Any, batch: list[dict]) -> None:
@@ -68,10 +70,11 @@ def keep_after_turn_budget(agent: Any, batch: list[dict]) -> None:
     for message in batch:
         notes = in_batch.get(message.get("tool_call_id"))
         if notes and notes not in flatten_message_text(message.get("content")):
-            _append(message, notes)
+            append_notices(message, notes)
 
 
-def _append(message: dict, notes: str) -> None:
+def append_notices(message: dict, notes: str) -> None:
+    """Append ``notes`` after ``message``'s content, in the content's own shape."""
     content = message.get("content")
     if isinstance(content, list):
         message["content"] = [*content, {"type": "text", "text": notes}]

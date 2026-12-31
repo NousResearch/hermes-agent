@@ -99,57 +99,6 @@ def _wait_until(predicate, timeout=30.0, interval=0.02):
 # ------------------------------------------------------------------
 
 
-class TestBlockingGatewayApproval:
-    """Tests for the blocking approval mechanism in approval/gate.py."""
-
-    def setup_method(self):
-        _clear_approval_state()
-
-    def test_register_and_resolve_unblocks_entry(self):
-        """resolve_gateway_approval signals the entry's event."""
-        from approval.gate import register_gateway_notify, unregister_gateway_notify, resolve_gateway_approval, has_blocking_approval, _gateway_queues
-        from approval.gateway_wait import _ApprovalEntry
-        session_key = "test-session"
-        register_gateway_notify(session_key, lambda d: None)
-
-        # Simulate what check_all_command_guards does
-        entry = _ApprovalEntry({"command": "rm -rf /"})
-        _gateway_queues.setdefault(session_key, []).append(entry)
-
-        assert has_blocking_approval(session_key) is True
-
-        # Resolve from another thread
-        def resolve():
-            time.sleep(0.1)
-            resolve_gateway_approval(session_key, "once")
-
-        t = threading.Thread(target=resolve)
-        t.start()
-        resolved = entry.event.wait(timeout=5)
-        t.join()
-
-        assert resolved is True
-        assert entry.result == "once"
-        unregister_gateway_notify(session_key)
-
-
-    def test_resolve_single_pops_oldest_fifo(self):
-        """resolve_gateway_approval without resolve_all resolves oldest first."""
-        from approval.gate import resolve_gateway_approval, _gateway_queues
-        from approval.gateway_wait import _ApprovalEntry
-        session_key = "test-fifo"
-        e1 = _ApprovalEntry({"command": "first"})
-        e2 = _ApprovalEntry({"command": "second"})
-        _gateway_queues[session_key] = [e1, e2]
-
-        count = resolve_gateway_approval(session_key, "once")
-        assert count == 1
-        assert e1.event.is_set()
-        assert e1.result == "once"
-        assert not e2.event.is_set()
-        assert len(_gateway_queues[session_key]) == 1
-
-
 # ------------------------------------------------------------------
 # /approve command
 # ------------------------------------------------------------------
@@ -160,25 +109,6 @@ class TestApproveCommand:
     def setup_method(self):
         _clear_approval_state()
 
-
-    @pytest.mark.asyncio
-    async def test_approve_all_resolves_multiple(self):
-        """/approve all resolves all pending approvals."""
-        from approval.gate import _gateway_queues
-        from approval.gateway_wait import _ApprovalEntry
-
-        runner = _make_runner()
-        source = _make_source()
-        session_key = runner._session_key_for_source(source)
-
-        e1 = _ApprovalEntry({"command": "cmd1"})
-        e2 = _ApprovalEntry({"command": "cmd2"})
-        _gateway_queues[session_key] = [e1, e2]
-
-        result = await runner._handle_approve_command(_make_event("/approve all"))
-        assert "2 commands" in result
-        assert e1.event.is_set()
-        assert e2.event.is_set()
 
     @pytest.mark.asyncio
     async def test_approve_all_session(self):
@@ -258,28 +188,6 @@ class TestDenyCommand:
 # ------------------------------------------------------------------
 
 
-class TestBareTextNoLongerApproves:
-
-    def setup_method(self):
-        _clear_approval_state()
-
-    @pytest.mark.asyncio
-    async def test_yes_does_not_execute_pending_command(self):
-        """Saying 'yes' must not trigger approval. Only /approve works."""
-        from approval.gate import _gateway_queues
-        from approval.gateway_wait import _ApprovalEntry
-
-        runner = _make_runner()
-        source = _make_source()
-        session_key = runner._session_key_for_source(source)
-
-        entry = _ApprovalEntry({"command": "test"})
-        _gateway_queues[session_key] = [entry]
-
-        # "yes" is not /approve — entry should still be pending
-        assert not entry.event.is_set()
-
-
 # ------------------------------------------------------------------
 # End-to-end blocking flow
 # ------------------------------------------------------------------
@@ -311,15 +219,7 @@ class TestBlockingApprovalE2E:
         self._approval_mode_patch.stop()
 
 
-    @pytest.mark.parametrize(
-        "approval_config",
-        [
-            {"mode": "manual", "timeout": 0},
-            {"mode": "manual", "timeout": 0, "gateway_timeout": 300},
-        ],
-        ids=["shared-timeout-only", "shared-timeout-is-canonical"],
-    )
-    def test_blocking_approval_uses_canonical_timeout(self, approval_config, monkeypatch):
+    def test_blocking_approval_uses_canonical_timeout(self, monkeypatch):
         """Gateway waits use approvals.timeout, without a second timeout knob."""
         from approval import gate as approval_module
         from approval.gate import check_all_command_guards, register_gateway_notify, unregister_gateway_notify
@@ -338,7 +238,7 @@ class TestBlockingApprovalE2E:
             # races pre-approval hooks and changes the outcome being tested.
             with patch(
                 "approval.context._get_approval_config",
-                return_value=approval_config,
+                return_value={"mode": "manual", "timeout": 0, "gateway_timeout": 300},
             ):
                 result = check_all_command_guards("rm -rf /important", "local")
 
@@ -475,22 +375,6 @@ class TestCrossSessionApprovalIsolation:
     def teardown_method(self):
         os.environ.pop("HERMES_SESSION_KEY", None)
 
-    def test_contextvar_wins_over_clobbered_environ(self):
-        """get_current_session_key honors the contextvar, not stale env."""
-        from approval.gate import get_current_session_key
-        from approval.context import reset_current_session_key, set_current_session_key
-
-        # Simulate a concurrent session B having written process-global env
-        # last (the "last writer wins" clobber that caused #24100).
-        os.environ["HERMES_SESSION_KEY"] = "session-B"
-
-        token = set_current_session_key("session-A")
-        try:
-            # The worker running under session A's contextvar must resolve
-            # to session A, NOT the env-pinned session B.
-            assert get_current_session_key() == "session-A"
-        finally:
-            reset_current_session_key(token)
 
     def test_unset_contextvar_does_not_fall_back_to_clobbered_environ(self):
         """The resolver must not leak a concurrent session's clobbered

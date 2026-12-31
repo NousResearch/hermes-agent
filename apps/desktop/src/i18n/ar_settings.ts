@@ -18,6 +18,7 @@ export const arSettings = {
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
+      updateSkippedRunningWork: 'لم يُحدَّث بعد: لا يزال هناك عمل قيد التشغيل هنا',
       updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته',
       updateUpToDate: 'محدّث',
       updateAvailableShort: 'يتوفر تحديث',
@@ -195,6 +196,7 @@ export const arSettings = {
       saving: 'جارٍ الحفظ…',
       updated: 'تم تحديث العنصر المحفوظ',
       keepSecretPlaceholder: 'اتركه فارغاً للإبقاء عليه',
+      editOutdated: 'تغيّر هذا العنصر. أغلقه ثم افتحه مجددًا لتعديل أحدث إصدار.',
       editUnsupported:
         'لا يمكن لهذا الإصدار من Hermes تعديل العناصر المحفوظة بعد. حدّث Hermes، أو احذف هذا العنصر ثم أضفه من جديد.',
       otpField: 'مفتاح المصادقة',
@@ -212,7 +214,8 @@ export const arSettings = {
         notInstalled: name => `غير مكتشف. ثبّت أداة سطر الأوامر ${name} وسجّل الدخول إليها؛ سيكتشفها Hermes تلقائيًا.`,
         disabledDesc: 'مكتشف لكنه معطّل لـ Hermes.',
         lockedDesc: 'مكتشف. سيطلب منك الوكيل فتحه عند الحاجة إلى بيانات دخول، أو افتحه الآن.',
-        unlockedDesc: 'مفتوح لهذه الجلسة. يُقفل تلقائيًا بعد 30 دقيقة من الخمول أو عند إغلاق Hermes.',
+        unlockedDesc:
+          'يبقى مفتوحًا حتى تختار «قفل» أو يتوقف Hermes عن العمل، لتحتفظ المهام المجدولة والمحادثات بإمكانية الوصول. قد تنتهي جلسات 1Password التفاعلية قبل ذلك.',
         statusLocked: 'مقفل',
         statusNotDetected: 'غير مكتشف',
         statusOff: 'متوقف',
@@ -329,7 +332,9 @@ export const arSettings = {
         'يكتم تنبيهات الاكتمال وكلمة التنبيه والتفكير التلقائية والاستجابة اللمسية وأصوات إشعارات النظام. تظل معاينات الصوت والردود المنطوقة مسموعة.',
       completionSoundTitle: 'صوت الاكتمال',
       completionSoundDesc: 'يُشغّل عند انتهاء دور الوكيل. اختر إعدادا مسبقا وعاينه هنا.',
-      completionSoundPreview: 'معاينة'
+      completionSoundPreview: 'معاينة',
+      completionSoundVolumeTitle: 'مستوى صوت الاكتمال',
+      completionSoundVolumeDesc: 'يضبط مستوى صوت تنبيه انتهاء دور الوكيل.'
     },
     sections: {
       model: 'النموذج',
@@ -386,6 +391,9 @@ export const arSettings = {
       hideThreadTimelineDesc: 'إخفاء أشرطة التنقل على الحافة اليمنى لكل محادثة.',
       reasoningCollapsedTitle: 'طي التفكير افتراضيًا',
       reasoningCollapsedDesc: 'أبقِ التفكير المتدفق متاحًا دون توسيعه حتى تفتحه.',
+      turnWorkFoldTitle: 'طي الجولات المنتهية في سطر واحد',
+      turnWorkFoldDesc:
+        'عندما تنتهي الجولة، تُطوى صفوف الأدوات وما بينها من ملاحظات في سطر واحد «عمل». عطّل هذا الخيار للإبقاء على سجل العمل داخل المحادثة.',
       translucencyTitle: 'شفافية النافذة',
       translucencyDesc: 'إظهار سطح المكتب من خلال النافذة بالكامل، بما في ذلك النص.',
       translucencyGlassDesc: 'زجاج غير لامع: يظهر سطح المكتب كضبابية ناعمة بينما يبقى النص واضحًا.',
@@ -407,6 +415,10 @@ export const arSettings = {
       },
       backdropTitle: 'خلفية النافذة',
       backdropDesc: 'اختيار مقدار مزج خلفية سطح المكتب مع سطح Hermes.',
+      edgeHoverRevealTitle: 'إظهار الأشرطة الجانبية المخفية عند التحويم على الحافة',
+      edgeHoverRevealDesc: 'التحويم عند حافة النافذة يُظهر الشريط الجانبي أو لوحة الملفات المخفية. عند الإيقاف تبقى مغلقة حتى تستخدم زر التبديل أو اختصار لوحة المفاتيح.',
+      composerAutopredictTitle: 'التنبؤ التلقائي في حقل الكتابة',
+      composerAutopredictDesc: 'إظهار إكمالات نصية شبحية من الطلبات السابقة واقتراحات الرسالة التالية أثناء الكتابة.',
       userBubbleTitle: 'فقاعة الرسالة',
       userBubbleDesc: 'مدى شفافية رسائلك. معتمة عند 0؛ يبقى الإطار فقط عند 100.',
       textDirectionTitle: 'اتجاه النص',
@@ -495,6 +507,7 @@ export const arSettings = {
     },
     fieldLabels: {
       'voice.voiceChatMode': 'نوع المكالمة',
+      'voice.gptLive.model': 'نموذج GPT-Live',
       'voice.gptLive.voice': 'صوت GPT-Live',
       'voice.gptLive.instructions': 'شخصية GPT-Live',
       'voice.clientDirect': 'الاتصال بمزوّدي الصوت مباشرة',
@@ -626,6 +639,8 @@ export const arSettings = {
       'tts.xai.speed': 'سرعة التشغيل. 0.7 = أبطأ، 1.0 = عادية، 1.5 = أسرع.',
       'voice.gptLive.instructions':
         'جمل إضافية لشخصية الصوت المباشر (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
+      'voice.gptLive.model':
+        'نموذج الصوت المباشر من OpenAI. اتركه فارغًا لاستخدام gpt-live-1.2 مع أرصدة Nous وgpt-live-1.1 مع مفتاح OpenAI API؛ يستخدم تسجيل الدخول عبر ChatGPT نموذجه الخاص دائمًا. gpt-live-1 متوقف.',
       'voice.gptLive.voice': 'الصوت المستخدم في وضع GPT-Live. تُقبل معرّفات الأصوات المخصصة.',
       'voice.voiceChatMode':
         'يختار «تلقائي» أول صوت مباشر أدناه يمكنه البدء (GPT-Live ثم Grok Voice ثم Gemini Live)، وإلا فالوضع المتسلسل. يحوّل الوضع المتسلسل كلامك إلى نص لـ Hermes ثم يقرأ الرد بصوت عالٍ عبر المزوّدين أدناه. تتحدث GPT-Live وGrok Voice وGemini Live عبر نموذج صوت مباشر واحد يسلّم المهام الفعلية إلى Hermes. يعمل GPT-Live بتسجيل دخول ChatGPT أو بمفتاح OpenAI API (0.05 دولار للدقيقة لطبقة الصوت)، وGrok Voice بتسجيل دخول SuperGrok / X Premium+ أو بمفتاح xAI API، وGemini Live بمفتاح Gemini API؛ وتحدد الحسابات أدناه ما يستخدمه كل منها. لا يُستخدم ElevenLabs Realtime إلا إذا اخترته: يعمل بمفتاح ElevenLabs API ورصيد خطتك (0.08 دولار للدقيقة إضافةً إلى رموز النموذج).',
@@ -652,6 +667,8 @@ export const arSettings = {
       'checkpoints.enabled': 'ينشئ لقطات رجوع قبل تعديلات الملفات.',
       'memory.memoryEnabled': 'يحفظ ذكريات دائمة يمكن أن تساعد الجلسات القادمة.',
       'memory.userProfileEnabled': 'يحافظ على ملف مختصر لتفضيلات المستخدم.',
+      'memory.memoryCharLimit': 'ما يدوّنه Hermes عن عمله وبيئتك. يُحسب بالأحرف.',
+      'memory.userCharLimit': 'ما يعرفه Hermes عنك. يُحسب بالأحرف.',
       'context.engine': 'استراتيجية إدارة المحادثات الطويلة قرب حد السياق.',
       'compression.enabled': 'يلخص السياق الأقدم عندما تكبر المحادثات.',
       'compression.codexGpt55Autoraise': 'يرفع عتبة الضغط إلى 85٪ لنماذج ChatGPT Codex OAuth المدعومة.',
@@ -760,7 +777,29 @@ export const arSettings = {
       shortcutDesc: 'يحتاج إلى مفتاح تعديل واحد على الأقل، مثل CommandOrControl+Shift+Space.',
       active: 'الاختصار مفعّل.',
       takenBy: 'يستخدم تطبيق آخر هذا الاختصار — اختر اختصارا مختلفا.',
-      invalidShortcut: 'ليس اختصارا صالحا. أضف مفتاح تعديل واحدا على الأقل.'
+      invalidShortcut: 'ليس اختصارا صالحا. أضف مفتاح تعديل واحدا على الأقل.',
+      ask: 'اسأل Hermes…',
+      disconnected: 'غير متصل. افتح Hermes لإعادة الاتصال.',
+      sendTo: 'إرسال إلى',
+      targetSession: 'الجلسة المستهدفة',
+      currentChat: 'المحادثة الحالية',
+      newSession: 'جلسة جديدة',
+      captureExpired: 'انتهت صلاحية لقطة النافذة.',
+      unconfirmed: 'لم يتأكد الإرسال. تحقق من المحادثة قبل إعادة الإرسال. اضغط Esc للإغلاق.',
+      sendFailed: 'تعذّر إرسال الطلب.',
+      wrongChat: 'ربما وصل الطلب إلى محادثة أخرى. تحقق قبل إعادة الإرسال.',
+      attachWindow: 'نافذة…',
+      windowSearch: 'ابحث عن نافذة بالاسم',
+      windowNone: 'لا توجد نافذة مفتوحة مطابقة.',
+      windowRemove: 'إزالة النافذة',
+      windowCaptureFailed: 'تلك النافذة مغلقة أو تعذر التقاطها. لم يُرفق شيء.',
+      windowExpired: 'قائمة النوافذ قديمة. ابحث مرة أخرى.',
+      windowPermission: 'اسمح لـ Hermes بتسجيل الشاشة لالتقاط نافذة تطبيق آخر.',
+      windowOwnerUnavailable: 'تعذّر تحديد التطبيق المالك لهذه النوافذ. اختر نافذة في تطبيق آخر.',
+      windowX11FrameUnavailable: 'تعذّر التحقّق من إطارات نوافذ X11. استخدم مدير نوافذ يخصّص إطارًا لكل نافذة أو أرسل النص فقط.',
+      windowX11Unavailable: 'تعذّر عرض النوافذ. تأكد من تشغيل X11 أو XWayland وتثبيت xprop وxwininfo.',
+      windowListFailed: 'تعذر عرض النوافذ المفتوحة.',
+      windowReattach: 'لم تُرسل صورة النافذة. أرفق النافذة مرة أخرى لتضمينها.'
     },
     credentials: {
       pasteKey: 'لصق المفتاح',
@@ -782,12 +821,15 @@ export const arSettings = {
       clear: 'مسح'
     },
     gateway: {
+      sshRetryPaused: (seconds: number) => `أُوقفت إعادة المحاولة مؤقتًا لمدة ${seconds} ث.`,
       loading: 'جار تحميل إعدادات البوابة...',
       unavailableTitle: 'إعدادات البوابة غير متاحة',
       unavailableDesc: 'جسر IPC في سطح المكتب لا يوفّر إعدادات البوابة.',
       webappHostTitle: 'مضيف Hermes',
       webappHostDesc:
         'يعمل Webapp دائمًا على مضيف Hermes الذي يقدّمه. الاتصالات المحفوظة أدناه هي قائمة هذا الجهاز، مشتركة مع تطبيق Hermes Desktop؛ ويتم الوصول إلى البوابات الأخرى عبر هذا المضيف.',
+      useTokenInstead: 'استخدام رمز الجلسة بدلًا من ذلك',
+      signInInstead: 'تسجيل الدخول بدلًا من ذلك',
       webappOauthPaste: {
         title: 'إكمال تسجيل الدخول',
         description:
@@ -848,6 +890,7 @@ export const arSettings = {
       connectedTo: (baseUrl, version) => `متصل بـ ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'البوابة البعيدة قابلة للوصول',
       signedOutTitle: 'تم تسجيل الخروج',
+      signOutUnconfirmed: 'تم تسجيل الخروج محليًا. لم يتم تأكيد تسجيل الخروج عن بُعد.',
       signedOutMessage: 'تم مسح جلسة البوابة البعيدة.',
       failedLoad: 'فشل تحميل إعدادات البوابة',
       signInFailed: 'فشل تسجيل الدخول',
@@ -894,6 +937,9 @@ export const arSettings = {
         modeLanDetail: url => `تفتح الأجهزة على شبكة Wi-Fi العنوان ${url}. استخدمه على شبكة تثق بها فقط.`,
         lanUnencrypted: 'الاتصال غير مشفّر: يمكن لآخرين على هذه الشبكة قراءة ما ترسله وتستقبله.',
         noLan: 'لا يملك هذا الحاسوب عنوان شبكة يمكن للأجهزة الأخرى الوصول إليه.',
+        lanMovedTitle: 'تغيّر العنوان',
+        lanMoved: origin =>
+          `ما زال تسجيل الدخول مسجّلًا للعنوان ${origin} الذي لم يعد لهذا الحاسوب، لذلك لا تستطيع الأجهزة الأخرى تسجيل الدخول. اختر «إيقاف» ثم «تشغيل» لتسجيل العنوان الجديد.`,
         modePublic: 'عنواني الخاص',
         modePublicDetail: port =>
           `عنوان HTTPS تديره بالفعل، مثل Tailscale Serve أو نفق، يحوّل إلى http://127.0.0.1:${port}.`,
@@ -912,7 +958,8 @@ export const arSettings = {
           'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
         computerUseOn: 'التحكم في الحاسوب متاح.',
         computerUseOff: 'التحكم في الحاسوب غير مثبّت على هذا الحاسوب.',
-        failed: 'تعذر تغيير هذا الإعداد'
+        failed: 'تعذر تغيير هذا الإعداد',
+        notAsked: 'لم يُسأل بعد: سيسألك Hermes أول مرة يحاول فيها هذا الوكيل استخدام هذا الحاسوب.'
       }
     },
     keys: {
@@ -940,12 +987,27 @@ export const arSettings = {
       searchAll: 'البحث في جميع الإعدادات',
       agentPrefix: 'الوكيل'
     },
+    localModels: {
+      hardwareTitleOn: machine => `عتاد ${machine}`,
+      installDetailOn: machine =>
+        `ينزّل محرك الاستدلال llama.cpp (بضع مئات من الميغابايت) على ${machine}. تعمل النماذج التي تنزّلها بالكامل على ${machine} ودون حساب.`,
+      quickstartDetailOn: (model, size, machine) =>
+        `نقرة واحدة تُعِدّ كل شيء على ${machine}: المحرك المحلي و${model} (تنزيل ${size}) والنموذج الافتراضي للمحادثات الجديدة.`,
+      quickstartDetailReadyOn: (model, machine) =>
+        `نقرة واحدة تجعل ${model} النموذج الافتراضي للمحادثات الجديدة. يعمل كل شيء على ${machine}.`
+    },
+    customEndpoints: {
+      emptyDescription: 'لكل وكيل نقاط نهايته المخصصة. أضف أدناه نقطة نهاية متوافقة مع OpenAI.'
+    },
     profileScope: {
       appliesTo: 'ينطبق على',
       editsProfile: profile => `تنطبق التغييرات في هذه الصفحة على الملف الشخصي «${profile}».`
     },
     mcp: {
       loading: 'جار تحميل خوادم MCP...',
+      signInKept: server => `تسجيل دخولك السابق إلى ${server} لا يزال مستخدمًا.`,
+      keepSignIn: 'إبقاء',
+      signedOut: server => `تم تسجيل الخروج من ${server}.`,
       invalidJson: 'JSON الخاص بـ MCP غير صالح',
       saveFailed: 'فشل الحفظ',
       removeFailed: 'فشلت الإزالة',
@@ -1088,6 +1150,7 @@ export const arSettings = {
     },
     providers: {
       connectAccount: 'ربط حساب',
+      signInCheckFailed: 'تعذّر التحقق من تسجيل الدخول هذا',
       haveApiKey: 'لديك مفتاح API بدلاً من ذلك؟',
       intro: 'سجل الدخول باشتراكك دون نسخ مفتاح API. يشغّل Hermes تسجيل الدخول من المتصفح لك داخل التطبيق.',
       connected: 'متصل',
@@ -1150,6 +1213,28 @@ export const arSettings = {
       clearDirFailed: 'تعذر مسح المجلد الافتراضي'
     },
     backup: {
+      sourceChanged: 'تغيّر عنوان المصدر أو تعذّر التحقق منه. ابدأ من جديد لتأكيد المصدر قبل النقل.',
+      allowAccessTitle: 'السماح بالوصول إلى أجهزة Hermes Cloud الخاصة بك',
+      allowAccessHelp: 'أنت مسجّل الدخول إلى Nous Portal. اسمح لـ Hermes هذا مرة واحدة بفتح أجهزة Hermes Cloud الخاصة بك، وستظهر هنا.',
+      allowAccess: 'السماح بالوصول إلى أجهزة Hermes Cloud الخاصة بك',
+      machinesNotListed: 'تعذّر عرض أجهزتك السحابية حتى الآن.',
+      newAgentTitle: 'جهاز سحابي جديد',
+      pitchTitle: 'لماذا الانتقال إلى Hermes Cloud؟',
+      pitchPoints: [
+        'يعمل دائمًا: يواصل وكلاؤك العمل والرد وتشغيل المهام الروتينية حتى عندما يكون هذا الحاسوب في وضع السكون أو مطفأً.',
+        'سلس على تطبيق الجوال: تحدّث مع الوكلاء أنفسهم، مع سجلهم، من هاتفك.',
+        'الوكلاء أنفسهم في كل مكان: سطح المكتب والويب والجوال تتصل كلها بمكان واحد.',
+        'يبقى حاسوبك كما هو: هذا ينسخ وكلاءك ولا ينقلهم بعيدًا.'
+      ],
+      agentsTitle: 'الوكلاء المراد نسخهم',
+      collision: (cloud, name) => `لدى ${cloud} وكيل باسم ${name} بالفعل. اختر اسمًا جديدًا لهذا الوكيل.`,
+      invalidName: 'استخدم أحرفًا لاتينية صغيرة وأرقامًا و- و_ (وليس «default»).',
+      duplicateName: 'وكيل آخر هنا سيأخذ هذا الاسم بالفعل.',
+      renameLabel: agent => `اسم جديد لـ ${agent}`,
+      copyAgents: (count, cloud) => `نسخ ${count} من الوكلاء إلى ${cloud}`,
+      doneAgents: (count, cloud) => `أصبح ${count} من الوكلاء على ${cloud}، بجانب الموجودين هناك.`,
+      signInsAgain: (providers, cloud) => `سجّل الدخول مجددًا على ${cloud} إلى ${providers}: بيانات تسجيل الدخول لا تغادر هذا الحاسوب أبدًا.`,
+      notAdded: (name, error) => `لم تتم الإضافة: ${name}. ${error}`,
       unavailableHere:
         'غير متاح لهذا الوكيل: إعداداته محفوظة في تهيئة عن بُعد بدلًا من ملف إعدادات على جهازه، والنسخ الاحتياطي والنقل ينسخان ذلك الملف.'
     },
@@ -1160,11 +1245,32 @@ export const arSettings = {
         unavailableNoProfile:
           'غير متاح بعد: لم يُفتح المتصفح الافتراضي على الجهاز الذي يشغّل Hermes من قبل، لذا لا يوجد ملف تعريف لنسخه. افتحه مرة واحدة لإنشاء ملف تعريف، ثم عُد إلى هنا.',
         reimportSignins: 'إعادة استيراد تسجيلات الدخول',
+        importingSignins: 'جارٍ استيراد تسجيلات الدخول…',
         signinsImportedTitle: 'تسجيلات الدخول في المتصفح المدمج',
         signinsImported: count =>
           `تم تسجيل الدخول إلى المتصفح المدمج باستخدام ${count} من ملفات تعريف الارتباط من ملف متصفحك.`,
         signinsRemote: 'تعمل هذه الواجهة الخلفية على جهاز آخر، لذا لا يُستورد ملف متصفحها إلى المتصفح المدمج.',
-        signinsFailed: 'تعذر استيراد تسجيلات الدخول إلى المتصفح المدمج'
+        signinsFailed: 'تعذر استيراد تسجيلات الدخول إلى المتصفح المدمج',
+        picker: {
+          browserLabel: 'المتصفح',
+          browserDescription: 'المتصفح المثبّت الذي يستخدم الوكيل عمليات تسجيل الدخول منه.',
+          profileLabel: 'ملف تعريف المتصفح',
+          profileDescription: 'ملف التعريف داخل ذلك المتصفح. تحدد ملفات تعريف الارتباط فيه الحسابات التي يستخدمها الوكيل.',
+          systemDefault: 'افتراضي النظام',
+          systemDefaultNamed: (browser: string) => `افتراضي النظام (${browser})`,
+          lastUsed: 'آخر استخدام',
+          lastUsedNamed: (profile: string) => `آخر استخدام (${profile})`,
+          notInstalled: 'غير مثبّت',
+          noProfile: 'لم يُفتح قط',
+          noAccess: 'لا يمكن الوصول',
+          noAccessHelp: (browser: string) =>
+            `لا يستطيع Hermes قراءة ملفات ${browser}. أصلح أذوناتها أو اختر متصفحًا آخر.`,
+          failedLoad: 'تعذّر عرض المتصفحات على هذا الجهاز',
+          browsingAs: (target: string) => `يتصفح باسم ${target}`
+        },
+        prompt: {
+          bulletTarget: (target: string) => `يستخدم ${target}. يمكنك تغييره من الإعدادات في أي وقت.`
+        }
       },
       loadingConfig: 'جار تحميل الإعدادات',
       savedTitle: 'تم حفظ بيانات الاعتماد',

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from persistence.authority.admissions import AdmissionRecord, AdmissionResult
+from persistence.authority.admissions import AdmissionRecord, AdmissionResult, AdmissionWait, SteerEvidence, wait_view
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, PermanentStoreError
 from session_rules.api_payloads import compacted_api_payload
+from session_rules.automation import admits_identity
 
 from . import admissions_rows as rows
 from .admissions_results import load_result
@@ -75,9 +76,29 @@ class AdmissionReadsMixin:
         row = rows.lookup(self._committed(), admission_id)
         return rows.record(row) if row is not None else None
 
-    def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
+    def queue_hold(self, *, session_id: str) -> frozenset[str]:
+        return rows.held_requests(self._committed(), session_id)
+
+    def wait(self, *, admission_id: str) -> AdmissionWait | None:
+        authority = self._committed()
+        held = authority["meta"].get(rows._wait_key(admission_id))
+        row = authority["admissions"].get(rows._bound_id(admission_id))
+        if held is None or row is None:
+            return None
+        return wait_view(row["admission_id"], held, row["status"], row["owner_epoch"], row["generation"])
+
+    def steer_evidence(self, *, admission_id: str) -> SteerEvidence | None:
+        return self._committed()["meta"].get(rows._evidence_key(admission_id))
+
+    def latest_admission(self, *, session_id: str, payload_marker: str, accept: Callable[[Mapping[str, Any]], bool] | None = None) -> AdmissionRecord | None:
         selected = rows.session_rows(self._committed(), session_id)
-        row = next((r for r in reversed(selected) if isinstance(r["payload"], dict) and payload_marker in r["payload"]), None)
+        row = next((r for r in reversed(selected) if isinstance(r["payload"], dict) and payload_marker in r["payload"]
+                    and (accept is None or accept(r["payload"]))), None)
+        return rows.record(row) if row is not None else None
+
+    def admitting(self, *, session_id: str, identity: str) -> AdmissionRecord | None:
+        selected = rows.session_rows(self._committed(), session_id)
+        row = next((r for r in selected if r["principal_id"].startswith("automation:") and admits_identity(r["payload"], identity)), None)
         return rows.record(row) if row is not None else None
 
     def settled_result(self, *, admission_id: str, epoch: int | None = None, generation: int | None = None) -> AdmissionResult | None:

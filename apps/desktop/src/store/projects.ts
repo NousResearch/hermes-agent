@@ -16,7 +16,6 @@ import { translateNow } from '@/i18n'
 import { isDesktopFsRemoteMode, writeDesktopFileText } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
-import { isUnderPath } from '@/lib/path-compare'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
@@ -38,10 +37,12 @@ import {
   $newChatProfile,
   $profiles,
   $profileScope,
+  type AgentProfileRoute,
   ALL_PROFILES,
   normalizeProfileKey,
   requestFreshSession
 } from '@/store/profile'
+import { projectForCwd } from '@/store/project-cwd-match'
 import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
@@ -56,10 +57,9 @@ import {
   $removedSessionIds,
   $sessionMutationsInFlight,
   captureSessionTombstoneGenerations,
-  sessionRemovalIntersected,
+  removedFromProjectSnapshot,
   type SessionTombstoneGenerationSnapshot,
-  takeSessionRemovalOwners,
-  tombstoneRowIds
+  takeSessionRemovalOwners
 } from '@/store/session-removal'
 import type { ProjectInfo, ProjectsPayload } from '@/types/hermes'
 
@@ -212,68 +212,24 @@ export function followEnteredProjectCwd(cwd: string): void {
   setCurrentCwd(target)
 }
 
-// The project (explicit or auto) that owns `cwd`, by longest path match across
-// the live tree. Null when no project covers it (it'll surface as a fresh
-// auto-project on the next tree refresh).
+// The project (explicit or auto) that owns `cwd` (projectForCwd). Null when no
+// project covers it (it'll surface as a fresh auto-project on the next tree refresh).
 export function projectIdForCwd(cwd: string): null | string {
-  let best: null | string = null
-  let bestLen = -1
-
-  for (const project of $projectTree.get()) {
-    // Match project + repo roots AND each worktree-lane path: a linked worktree
-    // (e.g. a sibling `repo-retry`) lives OUTSIDE the repo root, so root-prefix
-    // matching alone would miss it — but it's still part of the project.
-    const paths = [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
-
-    for (const path of paths) {
-      const p = (path || '').trim()
-
-      if (p && isUnderPath(p, cwd) && p.length > bestLen) {
-        bestLen = p.length
-        best = project.id
-      }
-    }
-  }
-
-  return best
+  return projectForCwd($projectTree.get(), cwd)?.id ?? null
 }
 
-// The display NAME of the explicit, named project owning `cwd` (longest path
-// match), or null when the cwd sits in no named project. The status bar reads
-// this to label the workspace by project instead of the bare cwd leaf. We skip
-// auto-projects (a repo root promoted with no projects.db row) and the synthetic
-// Home bucket on purpose: those have no human name, so their sessions keep the
-// cwd-leaf label — matching the backend `_project_info_for_cwd`, which
-// only resolves projects.db rows, so the desktop and TUI name the same session
-// identically without threading a second per-session copy through session.info.
+// The display NAME of the explicit, named project owning `cwd`, or null when the
+// cwd sits in no named project. The status bar reads this to label the workspace
+// by project instead of the bare cwd leaf. We skip auto-projects (a repo root
+// promoted with no projects.db row) and the synthetic Home bucket on purpose:
+// those have no human name, so their sessions keep the cwd-leaf label — matching
+// the backend `_project_info_for_cwd`, which only resolves projects.db rows, so
+// the desktop and TUI name the same session identically without threading a
+// second per-session copy through session.info.
 export function projectNameForCwd(cwd: string): null | string {
-  const target = (cwd || '').trim()
+  const named = $projectTree.get().filter(project => !project.isAuto && !project.isNoProject)
 
-  if (!target) {
-    return null
-  }
-
-  let best: null | string = null
-  let bestLen = -1
-
-  for (const project of $projectTree.get()) {
-    if (project.isAuto || project.isNoProject) {
-      continue
-    }
-
-    const paths = [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
-
-    for (const path of paths) {
-      const p = (path || '').trim()
-
-      if (p && isUnderPath(p, target) && p.length > bestLen) {
-        bestLen = p.length
-        best = project.label
-      }
-    }
-  }
-
-  return best
+  return projectForCwd(named, cwd)?.label ?? null
 }
 
 // The active session's agent relocated itself (created/entered another repo or
@@ -421,7 +377,35 @@ async function activeProjectsContext(profile = projectProfile()): Promise<Active
   return { connectionId, gateway, profile, stampLocal }
 }
 
+// Whose projects the two stores hold. An agent switch kept them until the new agent answered, and a
+// gateway that is busy or restarting does not: the old agent's projects stood under the new one.
+let projectsHeldFor: null | string = null
+let projectTreeHeldFor: null | string = null
+
+const activeAgentKey = () =>
+  JSON.stringify([activeGatewayConnectionId() || 'local', normalizeProfileKey($activeGatewayProfile.get())])
+
+// All profiles shows every agent's projects, so nothing in the stores is out of place there.
+const heldForAnotherAgent = (heldFor: null | string) =>
+  heldFor !== null && heldFor !== activeAgentKey() && !viewingAllProfiles()
+
+function dropOtherAgentsProjects(): void {
+  if (heldForAnotherAgent(projectsHeldFor)) {
+    projectsHeldFor = null
+    $projects.set([])
+    $activeProjectId.set(null)
+  }
+}
+
+function dropOtherAgentsProjectTree(): void {
+  if (heldForAnotherAgent(projectTreeHeldFor)) {
+    projectTreeHeldFor = null
+    $projectTree.set([])
+  }
+}
+
 function applyPayload(payload: ProjectsPayload): void {
+  projectsHeldFor = activeAgentKey()
   $projects.set(payload.projects ?? [])
   $activeProjectId.set(payload.active_id ?? null)
 }
@@ -431,6 +415,7 @@ let projectsRefreshGeneration = 0
 // Pull the full project list + active pointer. Best-effort: a failure (gateway
 // not up yet) leaves the cached atoms intact so the sidebar doesn't flicker.
 export async function refreshProjects(): Promise<void> {
+  dropOtherAgentsProjects()
   const generation = ++projectsRefreshGeneration
   let context: ActiveProjectsContext | null = null
 
@@ -550,6 +535,7 @@ function applyProjectTreePayload(
 ): void {
   const scoped = new Set(res.scoped_session_ids ?? [])
   projectTreeConnectionId = owner.connectionId
+  projectTreeHeldFor = viewingAllProfiles() ? ALL_PROFILES : activeAgentKey()
   // The tree refreshes on every sessions.changed and window focus, and most of
   // those answers are unchanged. Keep unchanged nodes by reference so the
   // entered project doesn't refetch and rebuild on a no-op (#77591).
@@ -647,6 +633,8 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
 // sessions + the scoped-session-id set). Best-effort: a failure leaves the
 // cached tree intact so the sidebar doesn't flicker.
 export async function refreshProjectTree(): Promise<void> {
+  dropOtherAgentsProjectTree()
+
   if (viewingAllProfiles()) {
     await refreshProjectTreeAcrossProfiles()
 
@@ -719,9 +707,7 @@ function dropRemovedProjectSessions(
 
   const tombstones = $removedSessionIds.get()
 
-  return excludeProjectSessions(project, session =>
-    tombstoneRowIds(session).some(id => tombstones.has(id) || sessionRemovalIntersected(removalSnapshot, id))
-  )
+  return excludeProjectSessions(project, session => removedFromProjectSnapshot(session, removalSnapshot, tombstones))
 }
 
 // A drill-in only wants the LATEST request (an older one resolving late would
@@ -730,11 +716,7 @@ function dropRemovedProjectSessions(
 // or a drill-in elsewhere, must not silently leave the first row collapsed.
 export async function fetchProjectSessions(
   projectId: string,
-  {
-    cursor,
-    limit,
-    supersedable = true
-  }: { cursor?: null | string; limit?: number; supersedable?: boolean } = {}
+  { cursor, limit, supersedable = true }: { cursor?: null | string; limit?: number; supersedable?: boolean } = {}
 ): Promise<SidebarProjectTree | null> {
   const generation = supersedable ? ++projectSessionsRefreshGeneration : null
   const profile = projectProfile()
@@ -1337,6 +1319,7 @@ function projectInfoToTreeNode(project: ProjectInfo): SidebarProjectTree {
     color: project.color ?? null,
     icon: project.icon ?? null,
     isAuto: false,
+    folders: project.folders.map(folder => folder.path),
     repos: [],
     sessionCount: 0,
     previewSessions: []
@@ -1796,8 +1779,8 @@ export interface StartWorkSessionRequest {
   draft?: string
   /** Stack the fresh session as a tab when main already holds a chat (palette/⌘O opens-from-nowhere). */
   openTab?: boolean
-  /** The gateway the worktree was made on, when it is not the window's: the session starts there. */
-  owner?: GitOwnerRoute
+  /** Explicit destination for a session started from someone else's project. */
+  owner?: AgentProfileRoute
   /** `null` = Home: a session with no folder. */
   path: null | string
   token: number
@@ -1843,6 +1826,8 @@ export interface WorktreeDialogState {
   base?: string
   /** The gateway owning `repoPath` when it is another gateway's project: git runs there. */
   owner?: GitOwnerRoute
+  /** The agent receiving the new chat, even when Git runs on the window's gateway. */
+  sessionOwner?: AgentProfileRoute
 }
 
 export const $worktreeDialog = atom<null | WorktreeDialogState>(null)
@@ -1856,7 +1841,7 @@ let startWorkToken = 0
 export function requestStartWorkSession(
   path: string,
   draft?: string,
-  options?: { openTab?: boolean; owner?: GitOwnerRoute }
+  options?: { openTab?: boolean; owner?: AgentProfileRoute }
 ): void {
   const target = path.trim()
 
@@ -1970,7 +1955,7 @@ export async function openFolderAsProject(dir?: string): Promise<void> {
     } catch (err) {
       // Stale backend (no projects.* RPC) or a failed write: still open the
       // folder as a plain workspace session below — the project row can wait.
-      notify({ kind: 'warning', message: err instanceof Error ? err.message : String(err) })
+      notify({ kind: 'warning', durationMs: 0, message: err instanceof Error ? err.message : String(err) })
     }
   }
 

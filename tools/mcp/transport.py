@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from typing import List, Tuple
+from hermes_cli.config_env_refs import env_ref_scan_text
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
 from tools.mcp.credential_values import publish_server_credentials
 from tools.mcp.models import _env_ref_name, _prepend_path
@@ -917,7 +918,9 @@ def _tail_server_stderr(server_name: str, *, max_bytes: int = 8192, max_lines: i
         return ""
 
 
-_SAFE_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "SHELL", "TMPDIR"})
+# NODE_EXTRA_CA_CERTS only adds roots, so a Node server behind TLS inspection works. SSL_CERT_FILE and its kin
+# replace the roots a server trusts today, and a proxy address may hold a password: a server's own ``env`` names those.
+_SAFE_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "SHELL", "TMPDIR", "NODE_EXTRA_CA_CERTS"})
 
 # Windows process/location vars needed by launcher-style tools (e.g. Docker Desktop's MCP plugin discovery).
 _SAFE_ENV_KEYS_CASE_INSENSITIVE = frozenset({
@@ -1349,9 +1352,10 @@ def _interpolate_env_vars(value):
             if not resolved:
                 missed.append(m.group(0))
             return resolved or m.group(0)
-        if not _ENV_VAR_PATTERN.search(template):
+        head = env_ref_scan_text(template)  # nothing past the last ``}`` can match; rescanning it per ``${`` is quadratic
+        if not head or not _ENV_VAR_PATTERN.search(head):
             return value
-        text = _ENV_VAR_PATTERN.sub(_replace, template)
+        text = _ENV_VAR_PATTERN.sub(_replace, head) + template[len(head):]
         return _RenderedStr(text, template, missed=bool(missed), unset_ref=missed == [template])
     if isinstance(value, dict):
         return {k: _interpolate_env_vars(v) for k, v in value.items()}
@@ -1373,7 +1377,8 @@ def _require_rendered_remote(server_name: str, config: dict) -> dict:
     if "url" not in config:
         return config
     values = [config.get("url") or "", *(config.get("headers") or {}).values()]
-    unresolved = sorted({m.group(1) for value in values for m in _ENV_VAR_PATTERN.finditer(str(value))})
+    unresolved = sorted({
+        m.group(1) for value in values for m in _ENV_VAR_PATTERN.finditer(env_ref_scan_text(str(value)))})
     if unresolved:
         refs = ", ".join(f"${{{ref}}}" for ref in unresolved)
         raise _UnresolvedMcpEnvError(

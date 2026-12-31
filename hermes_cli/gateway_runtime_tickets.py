@@ -2,7 +2,9 @@
 
 ``--probe`` says what this host can mint and touches nothing. ``--serve`` stays open on one channel:
 a hello line, then one reply line per request line, so a client does not pay an SSH exec per HTTP
-call. It never starts a gateway (that is ``hermes gateway attach --start``). A ticket is a
+call. After ``IDLE_EXIT_SECONDS`` without a request it ends by itself: a dropped SSH link never closes
+stdin on this side (sshd keeps the session open for hours), and Desktop opens the command again on its next
+request. It never starts a gateway (that is ``hermes gateway attach --start``). A ticket is a
 credential for the process that asked: it goes to stdout only, never to stderr or a log.
 
 A request may name another profile of the same gateway (``"profile"``), as Desktop's local
@@ -11,7 +13,9 @@ connection does for a ``?profile=`` route (apps/desktop/electron/local-gateway.t
 and the gateway refuses a home it does not serve.
 """
 import json
+import queue
 import sys
+import threading
 from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +30,9 @@ TICKETS_PROTOCOL = 1
 TICKET_PURPOSES = ("native-http", "native-profile-create", "native-profile-registry", "interactive")
 # Longest request line ``--serve`` reads, its LF or CRLF excluded. A longer one is refused unread.
 MAX_REQUEST_LINE_BYTES = 64 * 1024
+# How long ``--serve`` waits for the next request before it ends (#178469). Long enough that a Desktop in use,
+# which asks for a ticket per HTTP request, never pays a reopen.
+IDLE_EXIT_SECONDS = 10 * 60
 PROFILE_NOT_SERVED = "profile_not_served"
 
 
@@ -43,6 +50,30 @@ def _request_lines(stream):
             over, line = True, stream.readline(limit)  # the rest of an over-long line
         body = line.removesuffix(b"\n").removesuffix(b"\r")
         yield None if over or len(body) > MAX_REQUEST_LINE_BYTES else body
+
+
+def _until_idle(lines, idle_seconds):
+    """*lines*, ending early once none arrived for *idle_seconds*. A thread reads them: a pipe cannot be waited
+    on with a timeout on Windows. The clock runs only while the caller waits, never while it answers."""
+    waiting: queue.Queue = queue.Queue(maxsize=1)  # one ahead, so a flood stays in the pipe
+    end = object()
+
+    def read():
+        try:
+            for line in lines:
+                waiting.put(line)
+        finally:
+            waiting.put(end)
+
+    threading.Thread(target=read, name="ticket-requests", daemon=True).start()
+    while True:
+        try:
+            line = waiting.get(timeout=idle_seconds)
+        except queue.Empty:
+            return
+        if line is end:
+            return
+        yield line
 
 
 def _profile_home(name: str) -> Path | None:
@@ -160,7 +191,9 @@ def cmd_gateway_tickets(args) -> None:
         try:
             _write(out, {"type": "hello", "protocol": TICKETS_PROTOCOL,
                          "endpoint": _verdict_payload(receipt)["endpoint"]})
-            for line in _request_lines(sys.stdin.buffer):
+            # A stream of the reader thread's own: Python aborts at exit when a thread is still inside sys.stdin.
+            requests = open(sys.stdin.fileno(), "rb", closefd=False)  # windows-footgun: ok — binary mode
+            for line in _until_idle(_request_lines(requests), IDLE_EXIT_SECONDS):
                 _write(out, _reply(line, mint))
         except BrokenPipeError:
             # The client closed the channel; nothing is left to answer.

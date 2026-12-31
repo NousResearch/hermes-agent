@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ コマンドを承認しました (パターンを永続的に許可) ({count} 件)。エージェントを再開しています..."
   background:
     usage: "使い方: /bg <プロンプト>\n例: /bg 今日の HN トップ記事を要約して\n\nプロンプトを別のセッションで実行します。チャットを続けられます — 完了したらここに結果が表示されます。"
+    voice_prompt: "🎙️ 音声メッセージ"
     started: "🔄 バックグラウンドタスクを開始しました: 「{preview}」\nタスク ID: {task_id}\nチャットを続けられます — 完了したらここに結果が表示されます。"
     task_finished: "✅ バックグラウンドタスクが終了しました"
     task_failed: "❌ バックグラウンドタスクが失敗しました"
@@ -821,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ このセッションの履歴が一時的に利用できないため、このメッセージは処理されませんでした。運用者に state.db の確認を依頼し、正常になってから再送信してください。/reset は意図的に新しい会話を始めたい場合のみ使ってください。"
     no_credentials: "⚠️ AI モデルサービスに接続できなかったため、このメッセージは処理されませんでした。/login で再度サインインするか、/model で別のモデルを選んでください。失敗が続く場合は、ホストで `hermes doctor` を実行してください。"
     cron_session_read_only: "⚠️ このチャットはスケジュールされたジョブ専用で、そのジョブしか実行しないため、メッセージは実行されませんでした。送信するには新しいチャットを開始してください。"
+    cron_session_continued: "↪️ このジョブの出力を引き継いで、新しいチャットで続けます。メッセージはそちらで実行中です。"
     workspace_unavailable: "⚠️ このチャットの作業フォルダーが見つかりません（{path}）。そのためメッセージは実行されませんでした。フォルダーを作り直すか、チャットを別のフォルダーへ移動してから（CLI では `/worktree new`、デスクトップアプリでは「Move to project」）、もう一度送信してください。"
     workspace_recreated: "⚠️ このチャットの worktree が見つからなかったため、Hermes が {path} に新しく作成しました。以前の worktree のコミットされていない変更は含まれていません。"
     launch_credentials_unavailable: "⚠️ このチャットは開始時の API キーをもう使えないため{detail}、このチャットでは何も実行できません。開いているチャットが自動で別のキーに切り替わることはないので、/retry でも同じように失敗します。/new で現在のキーを使う新しいチャットを始めてください。"
@@ -1590,9 +1592,6 @@ platform:
   email:
     image_line: "画像: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent をシャットダウンしています"
-    standalone_quit: "配信済み"
   relay:
     confirm_approve_once: "一度だけ承認"
     confirm_always_approve: "常に承認"
@@ -3896,7 +3895,7 @@ tips:
   t149: "cron の応答が [SILENT] で始まる場合、配信は抑制されます。監視専用のジョブに便利です。"
   t150: "cron は相対的な遅延（30m）、間隔（every 2h）、cron 式、ISO タイムスタンプに対応しています。"
   t151: "cron ジョブは完全に新しいエージェントセッションで実行されるため、プロンプトはそれ単体で完結している必要があります。"
-  t152: "faster-whisper がインストールされていれば、音声モードは API キーなしで動作します（無料のローカル音声認識）。"
+  t152: "音声モードは API キーなしで動作します。音声認識はこのマシン上で無料で実行されます。"
   t153: "TTS プロバイダーは 5 つ利用できます: Edge TTS（無料）、ElevenLabs、OpenAI、NeuTTS（無料・ローカル）、MiniMax。"
   t154: "/voice on は CLI で音声モードを有効にします。Ctrl+B でプッシュトゥトーク録音を切り替えます。"
   t155: "ストリーミング TTS は文が生成されるそばから再生するため、応答全体を待つ必要がありません。"

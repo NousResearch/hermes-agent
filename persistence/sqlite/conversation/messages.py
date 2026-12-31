@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
-from typing import Any, ContextManager, Generator, Iterator, Literal, Mapping, Optional, Sequence
+from typing import Any, ContextManager, Generator, Iterable, Iterator, Literal, Mapping, Optional, Sequence
 
 from persistence.sqlite._state.errors import classify_persistence_error
 from persistence import (
@@ -574,10 +574,13 @@ class SQLiteMessageRepository:
                               seen=bool(r.get("seen")))
                      for r in reactions)
 
-    def take_unseen_reactions(self, session_id: SessionId, *, author: str = "user") -> tuple[UnseenReaction, ...]:
+    def take_unseen_reactions(self, session_id: SessionId, *, author: str = "user", mark: bool = True,
+                              only: Optional[Iterable[UnseenReaction]] = None) -> tuple[UnseenReaction, ...]:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            pending = take_unseen_reactions(holder, session_id, author=author)
+            pending = take_unseen_reactions(
+                holder, session_id, author=author, mark=mark,
+                only=None if only is None else {(int(entry.row_id), entry.emoji) for entry in only})
         return tuple(UnseenReaction(row_id=MessageId(p["row_id"]), role=p["role"], emoji=p["emoji"], text=p["text"])
                      for p in pending)
 

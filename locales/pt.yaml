@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Comandos aprovados (padrão aprovado permanentemente) ({count} comandos). O agente está a retomar..."
   background:
     usage: "Uso: /bg <prompt>\nExemplo: /bg Resume as principais histórias do HN de hoje\n\nExecuta o prompt numa sessão separada. Podes continuar a conversar — o resultado aparecerá aqui quando estiver concluído."
+    voice_prompt: "🎙️ mensagem de voz"
     started: "🔄 Tarefa em segundo plano iniciada: \"{preview}\"\nID da tarefa: {task_id}\nPodes continuar a conversar — os resultados aparecerão aqui quando estiverem prontos."
     task_finished: "✅ Tarefa em segundo plano finalizada"
     task_failed: "❌ Tarefa em segundo plano falhou"
@@ -821,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ O histórico desta sessão está temporariamente indisponível, então esta mensagem não foi processada. Peça ao operador para inspecionar o state.db e reenvie quando estiver íntegro. Use /reset apenas se quiser intencionalmente iniciar uma nova conversa."
     no_credentials: "⚠️ Não consegui me conectar ao serviço do modelo de IA, então esta mensagem não foi processada. Use /login para entrar novamente ou /model para escolher outro modelo. Se continuar falhando, execute `hermes doctor` no host."
     cron_session_read_only: "⚠️ Este chat pertence a uma tarefa agendada e só executa essa tarefa, por isso a sua mensagem não foi executada. Inicie um novo chat para enviá-la."
+    cron_session_continued: "↪️ Isto continua em um novo chat, com a saída desta tarefa — a sua mensagem está em execução lá."
     workspace_unavailable: "⚠️ A pasta de trabalho deste chat já não existe ({path}), por isso a sua mensagem não foi executada. Recrie a pasta ou mova o chat para outra (`/worktree new` na CLI, «Move to project» na aplicação de ambiente de trabalho) e envie a mensagem novamente."
     workspace_recreated: "⚠️ O worktree deste chat já não existia, por isso o Hermes criou um novo em {path}. As alterações não confirmadas do anterior não estão nele."
     launch_credentials_unavailable: "⚠️ Este chat não pode mais usar a chave de API com que foi iniciado{detail}, então nada pode ser executado nele. Um chat aberto nunca muda sozinho para outra chave, então /retry falha da mesma forma. Use /new para começar um novo chat com sua chave atual."
@@ -1590,9 +1592,6 @@ platform:
   email:
     image_line: "Imagem: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent encerrando"
-    standalone_quit: "entregue"
   relay:
     confirm_approve_once: "Aprovar uma vez"
     confirm_always_approve: "Aprovar sempre"
@@ -3896,7 +3895,7 @@ tips:
   t149: "Se uma resposta de cron começar com [SILENT], a entrega é suprimida — útil para tarefas só de monitoramento."
   t150: "O cron suporta atrasos relativos (30m), intervalos (every 2h), expressões cron e timestamps ISO."
   t151: "Tarefas cron rodam em sessões de agente totalmente novas — os prompts precisam ser autossuficientes."
-  t152: "O modo de voz funciona sem nenhuma chave de API se o faster-whisper estiver instalado (transcrição local gratuita)."
+  t152: "O modo de voz funciona sem nenhuma chave de API: a transcrição roda de graça nesta máquina."
   t153: "Cinco fornecedores de TTS disponíveis: Edge TTS (gratuito), ElevenLabs, OpenAI, NeuTTS (local gratuito), MiniMax."
   t154: "/voice on ativa o modo de voz na CLI. Ctrl+B alterna a gravação push-to-talk."
   t155: "O TTS em streaming reproduz as frases conforme são geradas — sem esperar pela resposta completa."

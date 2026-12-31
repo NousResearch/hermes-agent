@@ -873,7 +873,7 @@ function EditSoulDialog({
       notify({ kind: 'success', title: p.soulSaved, message: profileName })
       onClose()
     } catch (err) {
-      notifyError(err, p.failedSaveSoul)
+      notifyError(err, p.failedSaveSoul, { durationMs: 0 })
     } finally {
       setSaving(false)
     }

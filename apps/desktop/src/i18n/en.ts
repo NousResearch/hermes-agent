@@ -371,6 +371,7 @@ export const en: Translations = {
     send: 'Send',
     set: 'Set',
     skip: 'Skip',
+    suggestions: 'Suggestions',
     update: 'Update',
     tryHint: term => `Try “${term}”`,
     on: 'On',
@@ -500,6 +501,7 @@ export const en: Translations = {
       microphoneStartFailed: 'Could not start microphone recording.',
       microphoneUnsupported: 'This runtime does not support microphone recording.',
       noMicrophone: 'No microphone was found.',
+      chosenMicrophoneMissing: name => `“${name}” is not connected. Using your default microphone.`,
       noSpeechDetected: 'No speech detected',
       playbackFailed: 'Voice playback failed',
       ackCode: 'Working on it.',
@@ -508,6 +510,7 @@ export const en: Translations = {
       ackWeb: 'Checking that now.',
       promptApproval: what => `Hermes wants to ${what}. Should it go ahead? Say yes or no.`,
       promptChoices: list => `Your options: ${list}.`,
+      promptNotChosen: 'I have not chosen anything.',
       fullAnswerInChat: 'The full answer is in the chat.',
       progressCode: 'Still on it, working through the details now.',
       progressCodeLater: 'Still working, putting it all together.',
@@ -746,6 +749,10 @@ export const en: Translations = {
       'composer.help': 'Quick help',
       'composer.history': 'Cycle popover / history',
       'composer.cancel': 'Close popover · cancel run',
+      'browser.reload': 'Browser page: reload',
+      'browser.hardReload': 'Browser page: reload without cache',
+      'browser.address': 'Browser page: go to the address field',
+      'browser.print': 'Browser page: print to PDF',
       'editor.save': 'Save file',
       'editor.comment': 'Comment or uncomment lines',
       'editor.indent': 'Indent lines',
@@ -1079,6 +1086,9 @@ export const en: Translations = {
       hideThreadTimelineDesc: 'Hide the navigation bars along the right edge of each conversation.',
       reasoningCollapsedTitle: 'Collapse thinking by default',
       reasoningCollapsedDesc: 'Keep streamed reasoning available without expanding it until you open it.',
+      turnWorkFoldTitle: 'Fold finished turns into one line',
+      turnWorkFoldDesc:
+        'When a turn finishes, collapse its tool rows and the notes between them into a single “Worked for” line. Turn off to keep the work log in the transcript.',
       uiScaleTitle: 'UI Scale',
       uiScaleDesc: (percent: number) =>
         `Scales text and controls across the whole app. Cmd/Ctrl with +, - and 0 also works. Current: ${percent}%.`,
@@ -1272,7 +1282,7 @@ export const en: Translations = {
       deleteFailed: 'Delete failed',
       title: 'Custom Endpoints',
       deleteEndpoint: 'Delete endpoint',
-      emptyDescription: 'Add an OpenAI-compatible endpoint below.',
+      emptyDescription: 'Each agent has its own custom endpoints. Add an OpenAI-compatible endpoint below.',
       emptyTitle: 'No custom endpoints',
       namePlaceholder: 'Axet Proxy',
       contextPlaceholder: 'Auto'
@@ -2445,7 +2455,13 @@ export const en: Translations = {
       findings: count => `${count} finding${count === 1 ? '' : 's'}`,
       noFindings: 'No security findings.',
       installStarted: name => `Installing ${name}...`,
-      uninstallStarted: name => `Uninstalling ${name}...`,
+      uninstallStarted: name => `Removing ${name}...`,
+      uninstallConfirmTitle: name => `Remove ${name}?`,
+      uninstallConfirmBody: name =>
+        `${name} will be removed from this agent. You can reinstall it from the skill hub later.`,
+      updateOneUnsupported:
+        'The Hermes this agent runs on is too old to update a single skill. Use “Update installed”, or update that Hermes.',
+      updateSkillStarted: name => `Updating ${name}...`,
       updateStarted: 'Updating installed skills...',
       actionFailed: 'Skill action failed',
       installBlockedTitle: name => `Couldn't install ${name}`,
@@ -3822,6 +3838,9 @@ export const en: Translations = {
     attach: 'Attach',
     queued: count => `${count} Queued`,
     queuedPaused: count => `${count} Queued — paused`,
+    queuedOffline: count => `${count} Queued — waiting to reconnect`,
+    queueUnconfirmedNote: 'May already have run. Check the chat before you send it again.',
+    queueNotSentNote: 'Could not be sent. Send it again.',
     queuedAutomatic: count => `${count} automatic`,
     queueAutomaticNote: 'Automatic, not from you',
     attachmentOnly: 'Attachment-only turn',
@@ -3886,6 +3905,7 @@ export const en: Translations = {
     removeAttachment: label => `Remove ${label}`,
     dictating: 'Dictating',
     preparingAudio: 'Preparing audio',
+    tapToHearReply: 'Tap to hear the reply',
     speakingResponse: 'Speaking response',
     readingAloud: 'Reading aloud',
     themeSuggestions: 'Desktop theme suggestions',
@@ -3925,7 +3945,7 @@ export const en: Translations = {
     hermesTalking: agent => `${agent} is talking…`,
     announceListening: agent => `${agent} is listening`,
     announceTalking: agent => `${agent} is talking`,
-    hermesMuted: agent => `${agent} is muted`,
+    micMuted: 'Your microphone is muted',
     voiceConversationEnded: 'Voice conversation ended',
     fileAdded: name => `${name} added`,
     voiceOptions: 'Voice options',
@@ -4073,6 +4093,8 @@ export const en: Translations = {
       continuationQueued: 'Goal resumed — continuation queued until the current turn finishes',
       continuationBusy: 'Goal resumed — session busy, stop the current reply first (Stop button or Esc) to continue',
       controlUnavailable: msg => `Session controls unavailable: ${msg}`,
+      mustUsePlatform: platform => `This is a ${platform} chat. Do this in ${platform}.`,
+      cannotControl: "This chat can't be controlled from here.",
       dismissError: 'Dismiss error',
       add: 'Add'
     },
@@ -4597,7 +4619,14 @@ export const en: Translations = {
       off: 'Off',
       offDescription: 'Run without approval prompts',
       unread: 'Unknown',
-      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet."
+      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet.",
+      managedDescription: "Set by your administrator, or by the package manager that installed Hermes, so it can't be changed here.",
+      notSaved: "The new mode couldn't be saved to this agent's settings.",
+      yoloDescription:
+        "YOLO is on for this chat, so it runs without approval prompts. Type /yolo in the chat to turn it off. The mode below is for this agent's other chats.",
+      unchangedTitle: 'Approval mode unchanged',
+      unchangedMessage: mode => `Approval mode remains ${mode}; the requested change did not take effect.`,
+      updateFailed: mode => `Approval mode remains ${mode}`
     },
     statusbar: {
       unknown: 'unknown',
@@ -4781,7 +4810,11 @@ export const en: Translations = {
     terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',
     terminalGatewayTooOldBody: 'This gateway\'s Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.',
     terminalGatewayUnresolvedBody: "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
+    terminalPasteRefused:
+      'Your browser blocked the paste. Press Shift+Insert, or allow pasting in the browser’s settings and try again.',
     terminalDisconnectedBody: 'Terminal disconnected. Press Enter to start a new shell; scrollback is preserved.',
+    terminalExitedBody: (code, signal) =>
+      `Shell ended (${code ? `exit code ${code}` : `signal ${signal}`}). Press Enter to start a new shell; scrollback is preserved.`,
     terminalDropUploadFailed: name => `Could not upload ${name}`,
     terminalDropTooLargeTitle: 'Too large to upload',
     terminalDropTooLarge: (names, limit) => `Each file can be up to ${limit}. Not uploaded: ${names}`,
@@ -4955,6 +4988,8 @@ export const en: Translations = {
     },
     page: {
       copyPageUrl: 'Copy page URL',
+      print: 'Print to PDF…',
+      saveAs: 'Save page as…',
       inspectElement: 'Inspect element'
     }
   },
@@ -4969,6 +5004,8 @@ export const en: Translations = {
       processingPrompt: 'Processing prompt',
       waitingForModel: model => `Waiting for ${model}`,
       waitingForResponse: 'Waiting for response',
+      waitingForNetwork: host =>
+        `Waiting for network: can't reach ${host}. Hermes goes on by itself when it's back. Press Stop to end.`,
       waitingSlowModel: model => `Waiting for ${model} · taking longer than usual`,
       waitingSlowResponse: 'Taking longer than usual',
       stillThinking: 'Still thinking',
@@ -5121,6 +5158,10 @@ export const en: Translations = {
     themePicker: enThemePicker,
     catalogInstall: enCatalogInstall,
     mcpSetup: {
+      signInGatewayOld: 'Hermes on the other computer is too old to finish this sign-in from here. Update it, then try again.',
+      signInNoAddress: 'The computer that runs Hermes has no public web address, so the sign-in page cannot return to this browser. Set webapp.public_url there, or sign in from Hermes Desktop.',
+      signInDeclined: 'The sign-in was declined in the browser.',
+      signInTimedOut: 'The sign-in was not finished in time.',
       installTitle: 'Add MCP servers',
       updateTitle: 'Update MCP servers',
       enableTitle: 'Enable MCP servers',
@@ -5551,7 +5592,7 @@ export const en: Translations = {
   pageDescriptions: {
     library: 'Images, files and links your agents made or saved, all in one place.',
     agent: 'What this agent can do, what it knows, and when it works on its own.',
-    providers: 'The AI services your agents run on. Sign in with an account or add a key.',
+    providers: 'The AI services this agent runs on. Sign in with an account or add a key.',
     toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',
     mainModel: 'The model new chats start with, backup models if it fails, and how hard it thinks.',
     behavior: 'How your agents talk to you and what they show in a chat.',

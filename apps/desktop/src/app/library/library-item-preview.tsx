@@ -12,26 +12,37 @@ interface PreviewedItem extends Omit<PreviewSteps, 'onIndex'> {
   kind: 'file' | 'image'
 }
 
-/** Where the previewed item stands among the listed images, or the listed files Hermes can show;
- *  null when nothing is previewed or the item left the list. */
-export function usePreviewedItem(
-  id: null | string,
-  images: readonly ArtifactRecord[],
-  rows: readonly ArtifactRecord[]
-): null | PreviewedItem {
-  const files = useMemo(() => rows.filter(item => filePreviewKind(item) !== null), [rows])
+const NO_FILES: readonly ArtifactRecord[] = []
 
-  if (id === null) {
+/** Where the previewed item stands among the listed images, or the listed files Hermes can show,
+ *  plus any `found` elsewhere (a file whose text matched the search need not be in the list);
+ *  null when nothing is previewed or the item is in neither. `keyOf` names an item, its machine
+ *  included: a copied chat can give one path the same id on two machines. */
+export function usePreviewedItem(
+  key: null | string,
+  images: readonly ArtifactRecord[],
+  rows: readonly ArtifactRecord[],
+  found: readonly ArtifactRecord[] = NO_FILES,
+  keyOf: (item: ArtifactRecord) => string = item => item.id
+): null | PreviewedItem {
+  // A file can be both listed and found by its text: one key, one step, so the arrows never repeat it.
+  const files = useMemo(() => {
+    const byKey = new Map([...rows, ...found].map(item => [keyOf(item), item]))
+
+    return [...byKey.values()].filter(item => filePreviewKind(item) !== null)
+  }, [found, keyOf, rows])
+
+  if (key === null) {
     return null
   }
 
-  const image = images.findIndex(item => item.id === id)
+  const image = images.findIndex(item => keyOf(item) === key)
 
   if (image >= 0) {
     return { index: image, items: images, kind: 'image' }
   }
 
-  const file = files.findIndex(item => item.id === id)
+  const file = files.findIndex(item => keyOf(item) === key)
 
   return file >= 0 ? { index: file, items: files, kind: 'file' } : null
 }
@@ -44,7 +55,7 @@ interface ItemPreviewProps {
   onDownload: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
   onOpenExternal: (item: ArtifactRecord) => void
-  onPreview: (id: string) => void
+  onPreview: (item: ArtifactRecord) => void
 }
 
 /** The open item, over the list or beside it. An image's full-window view lives in here, so closing
@@ -58,8 +69,10 @@ export function ItemPreview({ onOpenExternal, onPreview, previewed, ...view }: I
     index,
     items,
     onIndex: next => {
-      if (items[next]) {
-        onPreview(items[next].id)
+      const item = items[next]
+
+      if (item) {
+        onPreview(item)
       }
     }
   }

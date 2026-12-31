@@ -54,7 +54,7 @@ export function PluginPageAccess({ plugin, pluginName }: PluginPageAccessProps) 
                 if (revokePreviewScript(pluginId, origin)) {
                   notify({ kind: 'info', message: copy.previewScriptRevoked(pluginName, origin) })
                 } else {
-                  notify({ kind: 'error', message: copy.previewScriptRevokeUnsaved(pluginName, origin) })
+                  notify({ kind: 'error', durationMs: 0, message: copy.previewScriptRevokeUnsaved(pluginName, origin) })
                 }
               }}
               type="button"

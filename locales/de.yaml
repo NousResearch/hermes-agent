@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Befehle genehmigt (Muster dauerhaft genehmigt) ({count} Befehle). Der Agent wird fortgesetzt..."
   background:
     usage: "Verwendung: /bg <prompt>\nBeispiel: /bg Fasse die Top-HN-Storys von heute zusammen\n\nFührt den Prompt in einer separaten Sitzung aus. Sie können weiter chatten — das Ergebnis erscheint hier, wenn es fertig ist."
+    voice_prompt: "🎙️ Sprachnachricht"
     started: "🔄 Hintergrund-Aufgabe gestartet: \"{preview}\"\nAufgaben-ID: {task_id}\nSie können weiter chatten — die Ergebnisse erscheinen hier, wenn sie fertig sind."
     task_finished: "✅ Hintergrund-Aufgabe abgeschlossen"
     task_failed: "❌ Hintergrund-Aufgabe fehlgeschlagen"
@@ -821,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ Der Verlauf dieser Sitzung ist vorübergehend nicht verfügbar, daher wurde diese Nachricht nicht verarbeitet. Bitten Sie den Betreiber, state.db zu prüfen, und senden Sie erneut, sobald alles in Ordnung ist. Verwenden Sie /reset nur, wenn Sie bewusst eine neue Konversation beginnen möchten."
     no_credentials: "⚠️ Ich konnte keine Verbindung zum KI-Modelldienst herstellen, daher wurde diese Nachricht nicht verarbeitet. Verwenden Sie /login, um sich erneut anzumelden, oder /model, um ein anderes Modell zu wählen. Falls es weiterhin fehlschlägt, führen Sie `hermes doctor` auf dem Host aus."
     cron_session_read_only: "⚠️ Dieser Chat gehört zu einer geplanten Aufgabe und führt nur diese aus, daher wurde deine Nachricht nicht ausgeführt. Starte einen neuen Chat, um sie zu senden."
+    cron_session_continued: "↪️ Weiter geht es in einem neuen Chat, mit der Ausgabe dieser Aufgabe — deine Nachricht läuft dort."
     workspace_unavailable: "⚠️ Der Arbeitsordner dieses Chats existiert nicht mehr ({path}), daher wurde deine Nachricht nicht ausgeführt. Lege den Ordner neu an oder verschiebe den Chat in einen anderen (`/worktree new` in der CLI, „In Projekt verschieben“ in der Desktop-App) und sende deine Nachricht dann erneut."
     workspace_recreated: "⚠️ Der Worktree dieses Chats war weg, daher hat Hermes unter {path} einen neuen angelegt. Nicht committete Änderungen aus dem alten sind darin nicht enthalten."
     launch_credentials_unavailable: "⚠️ Dieser Chat kann den API-Schlüssel, mit dem er gestartet wurde, nicht mehr verwenden{detail}, daher kann darin nichts mehr ausgeführt werden. Ein offener Chat wechselt nie von selbst zu einem anderen Schlüssel, deshalb scheitert /retry genauso. Starte mit /new einen neuen Chat mit deinem aktuellen Schlüssel."
@@ -1590,9 +1592,6 @@ platform:
   email:
     image_line: "Bild: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent wird heruntergefahren"
-    standalone_quit: "zugestellt"
   relay:
     confirm_approve_once: "Einmalig genehmigen"
     confirm_always_approve: "Immer genehmigen"
@@ -3896,7 +3895,7 @@ tips:
   t149: "Beginnt eine Cron-Antwort mit [SILENT], wird die Zustellung unterdrückt — nützlich für reine Überwachungs-Jobs."
   t150: "Cron unterstützt relative Verzögerungen (30m), Intervalle (every 2h), Cron-Ausdrücke und ISO-Zeitstempel."
   t151: "Cron-Jobs laufen in völlig frischen Agenten-Sitzungen — die Prompts müssen in sich geschlossen sein."
-  t152: "Der Sprachmodus funktioniert ganz ohne API-Schlüssel, wenn faster-whisper installiert ist (kostenlose lokale Spracherkennung)."
+  t152: "Der Sprachmodus funktioniert ganz ohne API-Schlüssel: Die Spracherkennung läuft kostenlos auf diesem Rechner."
   t153: "Fünf TTS-Anbieter verfügbar: Edge TTS (kostenlos), ElevenLabs, OpenAI, NeuTTS (kostenlos, lokal), MiniMax."
   t154: "/voice on aktiviert den Sprachmodus in der CLI. Ctrl+B schaltet die Push-to-Talk-Aufnahme um."
   t155: "Streaming-TTS spielt Sätze ab, sobald sie generiert werden — Sie müssen nicht auf die vollständige Antwort warten."

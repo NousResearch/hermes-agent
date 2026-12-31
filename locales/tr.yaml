@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Komutlar onaylandı (desen kalıcı olarak onaylandı) ({count} komut). Ajan devam ediyor..."
   background:
     usage: "Kullanım: /bg <prompt>\nÖrnek: /bg Bugünün öne çıkan HN haberlerini özetle\n\nİstemi ayrı bir oturumda çalıştırır. Sohbete devam edebilirsin — sonuç tamamlandığında burada görünecek."
+    voice_prompt: "🎙️ sesli mesaj"
     started: "🔄 Arka plan görevi başlatıldı: \"{preview}\"\nGörev kimliği: {task_id}\nSohbete devam edebilirsin — sonuçlar tamamlandığında burada görünecek."
     task_finished: "✅ Arka plan görevi tamamlandı"
     task_failed: "❌ Arka plan görevi başarısız oldu"
@@ -821,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ Bu oturumun geçmişi geçici olarak kullanılamıyor; bu nedenle mesaj işlenmedi. Operatörden state.db dosyasını incelemesini isteyin, düzeldikten sonra yeniden gönderin. /reset komutunu yalnızca bilinçli olarak yeni bir konuşma başlatmak istiyorsanız kullanın."
     no_credentials: "⚠️ Yapay zekâ model servisine bağlanamadım; bu nedenle mesaj işlenmedi. Yeniden giriş yapmak için /login, farklı bir model seçmek için /model kullanın. Sorun sürerse ana makinede `hermes doctor` çalıştırın."
     cron_session_read_only: "⚠️ Bu sohbet zamanlanmış bir göreve ait ve yalnızca o görevi çalıştırıyor, bu yüzden mesajın çalıştırılmadı. Göndermek için yeni bir sohbet başlat."
+    cron_session_continued: "↪️ Bu görevin çıktısını da taşıyarak yeni bir sohbette devam ediyorum — mesajın orada çalışıyor."
     workspace_unavailable: "⚠️ Bu sohbetin çalışma klasörü artık yok ({path}), bu yüzden mesajın çalıştırılmadı. Klasörü yeniden oluştur ya da sohbeti başka bir klasöre taşı (CLI'da `/worktree new`, masaüstü uygulamasında “Move to project”), sonra mesajını yeniden gönder."
     workspace_recreated: "⚠️ Bu sohbetin worktree'si yoktu, bu yüzden Hermes {path} konumunda yenisini oluşturdu. Eskisindeki commit edilmemiş değişiklikler içinde yok."
     launch_credentials_unavailable: "⚠️ Bu sohbet, başlatıldığı API anahtarını artık kullanamıyor{detail}, bu yüzden içinde hiçbir şey çalıştırılamaz. Açık bir sohbet asla kendiliğinden başka bir anahtara geçmez, bu nedenle /retry de aynı şekilde başarısız olur. Mevcut anahtarınla yeni bir sohbet başlatmak için /new kullan."
@@ -1590,9 +1592,6 @@ platform:
   email:
     image_line: "Görüntü: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent kapatılıyor"
-    standalone_quit: "teslim edildi"
   relay:
     confirm_approve_once: "Bir Kez Onayla"
     confirm_always_approve: "Her Zaman Onayla"
@@ -3896,7 +3895,7 @@ tips:
   t149: "Bir cron yanıtı [SILENT] ile başlarsa teslimat bastırılır — yalnızca izleme amaçlı işler için kullanışlıdır."
   t150: "Cron göreli gecikmeleri (30m), aralıkları (every 2h), cron ifadelerini ve ISO zaman damgalarını destekler."
   t151: "Cron işleri tamamen yeni ajan oturumlarında çalışır — istemler kendi başına yeterli olmalıdır."
-  t152: "faster-whisper kuruluysa ses modu hiç API anahtarı olmadan çalışır (ücretsiz yerel konuşmadan yazıya dönüştürme)."
+  t152: "Ses modu hiç API anahtarı olmadan çalışır: konuşmayı yazıya dönüştürme bu makinede ücretsiz çalışır."
   t153: "Beş TTS sağlayıcısı mevcut: Edge TTS (ücretsiz), ElevenLabs, OpenAI, NeuTTS (ücretsiz yerel), MiniMax."
   t154: "/voice on, CLI'da ses modunu etkinleştirir. Ctrl+B bas-konuş kaydını açar/kapatır."
   t155: "Akışlı TTS cümleleri üretildikçe seslendirir — yanıtın tamamını beklemeniz gerekmez."

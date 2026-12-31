@@ -22,6 +22,7 @@ import {
   writeDraftStash
 } from './composer-draft-stash'
 import { recordDislike, recordFriction } from './desktop-metrics'
+import { draftedSession } from './drafted-sessions'
 import { trackUnsentInput } from './unsent-input'
 
 /** Release blob: chip previews created for OS image drops (see #63682). */
@@ -297,7 +298,27 @@ const FRESH_DRAFT_STORAGE_KEY = 'hermes.desktop.freshDraftKey'
 
 const createFreshDraftKey = (): string => `__new__:${randomUuid()}`
 
-export const $freshDraftKey = atom<string>(storedString(FRESH_DRAFT_STORAGE_KEY) ?? NEW_SESSION_DRAFT_KEY)
+// Kept by each window for itself as well: a new chat started in another window
+// must not leave this one's unsent text behind on a reload.
+const ownFreshDraftKey = (): null | string => {
+  try {
+    return window.sessionStorage.getItem(FRESH_DRAFT_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+const keepOwnFreshDraftKey = (key: string): void => {
+  try {
+    window.sessionStorage.setItem(FRESH_DRAFT_STORAGE_KEY, key)
+  } catch {
+    // The shared one above still holds the last window's.
+  }
+}
+
+export const $freshDraftKey = atom<string>(
+  ownFreshDraftKey() ?? storedString(FRESH_DRAFT_STORAGE_KEY) ?? NEW_SESSION_DRAFT_KEY
+)
 
 export const freshDraftScope = (): string => $freshDraftKey.get()
 
@@ -305,8 +326,17 @@ export const rotateFreshDraftKey = (): string => {
   const key = createFreshDraftKey()
   $freshDraftKey.set(key)
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
+  keepOwnFreshDraftKey(key)
 
   return key
+}
+
+// A key whose chat was sent names that chat: the next new one needs its own,
+// stored too, or what is typed there would be gone after another reload.
+if (draftedSession(freshDraftScope())) {
+  rotateFreshDraftKey()
+} else {
+  keepOwnFreshDraftKey(freshDraftScope())
 }
 
 // A draft key belongs to a fresh-chat lifecycle when it is the legacy shared
@@ -568,12 +598,16 @@ export function onComposerDraftSyncRequest(handler: (detail: ComposerDraftSyncDe
   return () => window.removeEventListener(DRAFT_SYNC_EVENT, listener)
 }
 
+/** Whether a draft's text was typed, line breaks included. A lone break was not: it is the one an
+ *  emptied editor keeps for its caret, and a typed break always comes with it. */
+export const hasTypedText = (text: string): boolean => text !== '\n' && /[\S\n]/.test(text)
+
 export function stashSessionDraft(scope: string | null | undefined, text: string, attachments: ComposerAttachment[]) {
   const key = draftKey(scope)
 
   draftsBySession.delete(key)
 
-  if (text.trim() || attachments.length > 0) {
+  if (hasTypedText(text) || attachments.length > 0) {
     draftsBySession.set(key, cloneDraft({ attachments, text }))
   } else if (isFreshDraftScope(key)) {
     // The fresh draft was sent or emptied — a restore notice has nothing left
@@ -634,7 +668,7 @@ export function migrateSessionDraft(fromKey: string | null | undefined, toKey: s
 
   const source = draftsBySession.get(from)
 
-  if (!source || (!source.text.trim() && source.attachments.length === 0)) {
+  if (!source || (!hasTypedText(source.text) && source.attachments.length === 0)) {
     return false
   }
 
@@ -652,8 +686,8 @@ export function migrateSessionDraft(fromKey: string | null | undefined, toKey: s
 
 /**
  * The stored id the pre-session chat is about to be re-homed onto, announced
- * by the site that assigns it (first-send `session.create`, cold-start
- * resume-last-session) and consumed by the composer's scope swap.
+ * by the site that assigns it (first-send `session.create`) and consumed by the
+ * composer's scope swap. Reopening an existing chat is not an assignment.
  *
  * The swap cannot tell an assignment apart from the user opening another
  * session from a new chat — both flip the scope from the `__new__` bucket to

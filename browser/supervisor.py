@@ -18,7 +18,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
@@ -139,6 +139,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         # Dialog auto-dismiss watchdog handles (per dialog id) + id generator.
         self._dialog_watchdogs: dict[str, asyncio.TimerHandle] = {}
         self._dialog_seq = 0
+        # Strong refs to fire-and-forget loop tasks (see ``_spawn_background``).
+        self._background_tasks: set[asyncio.Task] = set()
 
     # ── Public sync API ──────────────────────────────────────────────────────
 
@@ -555,6 +557,15 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._page_session_id = sid = attach["result"]["sessionId"]
         await self._enable_page_domains(sid, timeout=10.0)
         await self._install_dialog_bridge(sid)
+
+    def _spawn_background(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task:
+        """``create_task`` for work nobody awaits. The loop holds tasks only weakly, so a dropped
+        handle can be garbage-collected mid-flight; keep it until done. ``_thread_main`` still
+        cancels whatever is left at loop teardown."""
+        task = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
 
     async def _cdp(self, method: str, params: Optional[dict[str, Any]] = None, *,
                    session_id: Optional[str] = None, timeout: Optional[float] = 10.0) -> dict[str, Any]:

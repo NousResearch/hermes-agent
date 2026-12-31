@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
 
 import { hiddenWindowsChildOptions } from './windows-child-options'
+import { waitForWorkerExit } from './worker-exit'
 
 declare const __HERMES_TICKET_WORKER__: string
 
@@ -60,19 +61,15 @@ export interface TicketWorkerData {
 // A helper can still be closing after its generation has been retired.
 const outstanding = new Set<Promise<void>>()
 
+export const ticketWorkerActive = () => outstanding.size > 0
+
 export async function waitForTicketWorkers(): Promise<void> {
   if (outstanding.size === 0) {
     return
   }
   // An update must not proceed with the package still open, or hang on a
   // Windows process that has stopped responding to termination.
-  const deadline = Promise.withResolvers<never>()
-  const timer = setTimeout(() => deadline.reject(new Error('Gateway ticket helper failed to stop for update')), 5000)
-  try {
-    await Promise.race([Promise.all(outstanding), deadline.promise])
-  } finally {
-    clearTimeout(timer)
-  }
+  await waitForWorkerExit(Promise.all(outstanding), 'Gateway ticket helper failed to stop for update')
 }
 
 export function openTicketPipe(launch: TicketLaunch, receive: Receive, closed: () => void): TicketPipe {

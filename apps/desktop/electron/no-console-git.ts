@@ -17,6 +17,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { fileExists } from './fs-probes'
 import { GitWorker } from './git-worker-client'
 import type { PayloadInfo } from './payload-backend'
+import { waitForWorkerExit } from './worker-exit'
 
 declare const __HERMES_GIT_WORKER__: string
 
@@ -60,6 +61,7 @@ type GitPayload = Pick<PayloadInfo, 'toolsDir' | 'storePython'>
 let configuredRoots: string[] = []
 let configuredPayload: GitPayload | null = null
 let worker: GitWorker | undefined
+let shuttingDown = false
 
 export function setNoConsoleGitRoots(
   roots: Array<string | null | undefined | false>,
@@ -74,6 +76,9 @@ export function setNoConsoleGitRoots(
 export function gitWorker(): GitWorker | undefined {
   if (process.platform !== 'win32' || typeof __HERMES_GIT_WORKER__ !== 'string') {
     return undefined
+  }
+  if (shuttingDown) {
+    throw new Error('Git worker is shutting down')
   }
   if (!worker) {
     const host = configuredPayload && {
@@ -335,9 +340,18 @@ function killGroup(child: ChildProcess & { pid: number }): void {
   }
 }
 
+export const gitWorkerActive = () => worker !== undefined
+
+export async function stopGitWorkerForQuit(): Promise<void> {
+  shuttingDown = true
+  if (worker) {
+    await waitForWorkerExit(worker.stop(), 'Git worker failed to stop on quit')
+  }
+}
+
 /** Reap outstanding Git commands and Windows worker-owned reads, with their descendants, at quit. */
 export function killTimedGitChildren(workerChildren?: Iterable<ChildProcess>): void {
-  worker?.stop()
+  void worker?.stop()
   worker = undefined
   for (const child of workerChildren ?? []) {
     timedChildren.add(child)

@@ -11,6 +11,7 @@ interface Pending {
 // a partial-clone probe) must keep their per-binary caches between requests.
 export class GitWorker {
   private readonly worker: Worker
+  private readonly exited = Promise.withResolvers<void>()
   private readonly stopping = new Int32Array(new SharedArrayBuffer(4))
   private readonly pending = new Map<number, Pending>()
   private nextId = 0
@@ -48,7 +49,10 @@ export class GitWorker {
       this.pending.clear()
     }
     this.worker.once('error', fail)
-    this.worker.once('exit', () => fail(new Error('Git worker exited before finishing the request')))
+    this.worker.once('exit', () => {
+      this.exited.resolve()
+      fail(new Error('Git worker exited before finishing the request'))
+    })
     this.worker.unref()
   }
 
@@ -56,6 +60,9 @@ export class GitWorker {
     method: K,
     ...args: Parameters<GitOperations[K]>
   ): Promise<Awaited<ReturnType<GitOperations[K]>>> {
+    if (Atomics.load(this.stopping, 0)) {
+      return Promise.reject(new Error('Git worker is shutting down'))
+    }
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.worker.postMessage({ id, method, args })
@@ -64,16 +71,13 @@ export class GitWorker {
     })
   }
 
-  // will-quit and app.exit cannot await a round trip. Signal before draining
-  // so queued commands never start and a racing CreateProcess is reaped by
-  // the worker that owns its ChildProcess, not by a stale PID on main.
-  stop() {
-    if (Atomics.compareExchange(this.stopping, 0, 0, 1) !== 0) {
-      return
+  // Retire queued work immediately, but let an in-progress native launch
+  // return to its owner. Waiting on the exit event leaves Electron responsive.
+  stop(): Promise<void> {
+    if (Atomics.compareExchange(this.stopping, 0, 0, 1) === 0) {
+      this.worker.postMessage('quit')
     }
-    this.worker.postMessage('quit')
-    if (this.pending.size) {
-      Atomics.wait(this.stopping, 0, 1, 5000)
-    }
+
+    return this.exited.promise
   }
 }

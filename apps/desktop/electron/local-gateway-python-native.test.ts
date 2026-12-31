@@ -134,7 +134,7 @@ with Path(__file__).with_name('helpers').open('a') as output:
         const stalled = () =>
           mintGatewayTicketWithPython({ command: python, env: helperEnv }, root, endpoint, 'interactive')
         const failures = Promise.all([stalled(), stalled()].map(request => request.catch((error: unknown) => error)))
-        await vi.advanceTimersByTimeAsync(10_000)
+        await vi.advanceTimersByTimeAsync(60_000)
         for (const failure of await failures) {
           expect(failure).toMatchObject({ message: 'Gateway ticket helper did not start in time' })
           expect(isStaleLocalGatewayError(failure)).toBe(false)

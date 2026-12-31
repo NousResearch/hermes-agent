@@ -64,7 +64,6 @@ function reap() {
     killTimedGitChildren(children)
   } finally {
     Atomics.store(stopping, 0, 2)
-    Atomics.notify(stopping, 0)
   }
 }
 process.once('uncaughtExceptionMonitor', reap)

@@ -434,6 +434,10 @@ On timeout or error, the approval bridge denies the request. The wait is
 `approvals.timeout` from `config.yaml` (default 300 s), the same knob the CLI and
 gateway prompts use — raise it if your editor keeps approval cards open longer.
 
+Closing the card without picking an option counts as **deny** for the prompt you sent from that
+editor: the command does not run, and the agent carries on without it. Stopping the turn while a card
+is open cancels the turn instead.
+
 ### File edit approvals
 
 A patch that touches several files shows one diff per changed file (a removed file is shown emptied). When the result cannot be shown, for example on a remote terminal backend or for symlinks, binaries and files over 256 KB, the card shows the patch text instead. If any file the edit touches changes while the card is open, the approval no longer applies: nothing is written and the agent is told to read the file again.

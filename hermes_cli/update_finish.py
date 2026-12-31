@@ -82,8 +82,17 @@ def _restore_plan(data):
 
 
 def main(context: Path, result: Path) -> int:
-    request = json.loads(context.read_text(encoding="utf-8-sig"))
-    root = Path(request["root"])
+    # The frozen shim writes this file; a torn or foreign context must be a reported
+    # failure, and no result.json: the caller keeps its handoff for the next launch.
+    try:
+        request = json.loads(context.read_text(encoding="utf-8-sig"))
+        if not isinstance(request, dict) or not isinstance(request.get("root"), str) or not request["root"]:
+            raise ValueError("no checkout root")
+        root = Path(request["root"])
+    except (OSError, ValueError) as exc:
+        print(f"Update completion failed: unreadable takeover context {context}: {exc}",
+              file=sys.stderr, flush=True)
+        return 1
     sys.path.insert(0, str(root))
     from hermes_cli import update_receipt
 

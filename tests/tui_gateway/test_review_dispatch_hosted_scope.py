@@ -163,7 +163,8 @@ def test_a_hosted_prompt_refuses_before_voice_session_and_worker_access(monkeypa
     assert REFUSED in reply["error"]["message"]
 
 
-@pytest.mark.parametrize("command", ["/skills pending", "SKILLS\tdiff example", "skills approve all"])
+@pytest.mark.parametrize("command", ["/skills pending", "SKILLS\tdiff example", "skills approve all",
+                                     "/skills apply all", "/skills DENY all", "skills drop all", "skills mode off"])
 def test_slash_reviews_refuse_before_the_named_profile_is_selected(staged, reads, command):
     server._sessions[SID]["profile_home"] = str(get_hermes_home() / "profiles" / "named")
     with _hosted_turn():

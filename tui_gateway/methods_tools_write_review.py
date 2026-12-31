@@ -66,12 +66,20 @@ def _is_skills_review(arg) -> bool:
     return bool(sub) and sub[0].lower() in allowed
 
 
-def _hosted_review_refusal(name: str, arg) -> str | None:
+def _hosted_review_refusal(name: str, arg, *, slash_worker: bool = False) -> str | None:
     """Why this caller may not review staged writes: a hosted caller's are not this host's. Asked before any
     stage, so neither the profile's config nor its pending writes are read."""
     if name == "memory":
         return _tools_mod("tools.context").host_feature_refusal("builtin_memory", "/memory")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
-    if name == "skills" and _is_skills_review(arg):
+    if name != "skills":
+        return None
+    if slash_worker:
+        from hermes_cli.skills_review import SKILLS_REVIEW_VERBS
+        words = arg.split(maxsplit=1)
+        review = bool(words) and words[0].lower() in SKILLS_REVIEW_VERBS
+    else:
+        review = _is_skills_review(arg)
+    if review:
         return _tools_mod("tools.context").host_feature_refusal("skills", "/skills")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     return None
 

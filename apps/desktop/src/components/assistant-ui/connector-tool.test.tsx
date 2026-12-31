@@ -348,12 +348,13 @@ describe('ConnectorTool operation card', () => {
   })
 
   it('renders a settled operation as three words and no live controls', () => {
+    const instructions = 'Hermes can read these accounts and set up triggers on them.'
     renderOffer({
       ...REQUEST,
       settled: true,
       settledBy: 'deadline',
       targets: [
-        { ...GMAIL, state: 'connected' },
+        { ...GMAIL, instructions, state: 'connected' },
         { ...GMAIL, name: 'notion', state: 'skipped' },
         { ...GMAIL, detail: 'Access denied by user', name: 'linear', state: 'not_connected' }
       ]
@@ -370,5 +371,6 @@ describe('ConnectorTool operation card', () => {
     expect(screen.getByText('Skipped')).toBeTruthy()
     expect(screen.getByText('Not connected')).toBeTruthy()
     expect(screen.queryByText('Access denied by user')).toBeNull()
+    expect(screen.queryByText(instructions)).toBeNull()
   })
 })

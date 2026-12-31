@@ -44,11 +44,12 @@ function placeHint(editor: HTMLDivElement, text: string): HintPlacement {
   return { left: start + measureContext.measureText(text).width, lineHeight, top }
 }
 
-/** The key hint after a painted next-prompt suggestion; clicking it accepts, like Tab. */
+/** The key hint (and inline suffix while match-as-you-type is active) for a painted next-prompt suggestion. */
 export function PromptSuggestionHint({ editorRef, suggestion }: PromptSuggestionHintProps) {
   const { t } = useI18n()
-  const { accept, text } = suggestion
+  const { accept, draft, text } = suggestion
   const [placement, setPlacement] = useState<HintPlacement | null>(null)
+  const measuredText = draft ? draft : (text ?? '')
 
   useLayoutEffect(() => {
     const editor = editorRef.current
@@ -58,7 +59,7 @@ export function PromptSuggestionHint({ editorRef, suggestion }: PromptSuggestion
       return
     }
 
-    const measure = () => setPlacement(placeHint(editor, text))
+    const measure = () => setPlacement(placeHint(editor, measuredText))
 
     measure()
 
@@ -71,13 +72,43 @@ export function PromptSuggestionHint({ editorRef, suggestion }: PromptSuggestion
     observer.observe(editor)
 
     return () => observer.disconnect()
-  }, [editorRef, text])
+  }, [editorRef, measuredText, text])
 
   if (!text) {
     return null
   }
 
   const left = placement?.left
+
+  if (draft) {
+    return (
+      <span
+        className="pointer-events-none absolute flex items-center overflow-hidden whitespace-pre text-muted-foreground/60"
+        data-slot="composer-prompt-suggestion-inline"
+        style={{
+          height: placement?.lineHeight,
+          left: left == null ? undefined : `${left}px`,
+          maxWidth: left == null ? '100%' : `calc(100% - ${left}px)`,
+          top: placement?.top ?? 0
+        }}
+      >
+        <span className="truncate">{text}</span>
+        <button
+          aria-label={t.composer.useSuggestion}
+          className="pointer-events-auto flex shrink-0 cursor-pointer items-center bg-transparent p-0 ps-1.5 text-muted-foreground"
+          data-slot="composer-prompt-suggestion-hint"
+          onClick={accept}
+          onMouseDown={event => event.preventDefault()}
+          tabIndex={-1}
+          type="button"
+        >
+          <Kbd size="sm" variant="ghost">
+            Tab
+          </Kbd>
+        </button>
+      </span>
+    )
+  }
 
   return (
     <button

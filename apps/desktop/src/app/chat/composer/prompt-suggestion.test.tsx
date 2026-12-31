@@ -280,4 +280,23 @@ describe('composer next-prompt suggestion', () => {
 
     expect(editor.textContent).toBe('')
   })
+
+  it('match-as-you-type shows the remaining inline suffix on a matching prefix and accepts on Tab', async () => {
+    const { container, editor } = openComposer()
+
+    finishTurn('turn-1')
+    type(editor, 'NOW ')
+    await waitFor(() =>
+      expect(container.querySelector('[data-slot="composer-prompt-suggestion-inline"]')?.textContent).toContain(
+        SUGGESTION.slice(4)
+      )
+    )
+    expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
+
+    act(() => {
+      fireEvent.keyDown(editor, { key: 'Tab' })
+    })
+
+    expect(editor.textContent).toBe(`NOW ${SUGGESTION.slice(4)}`)
+  })
 })

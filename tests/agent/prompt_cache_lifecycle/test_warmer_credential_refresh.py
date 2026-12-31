@@ -23,6 +23,7 @@ from run_agent import AIAgent
 
 ARMED = "sk-ant-oat01-armed-test-only"
 RENEWED = "sk-ant-oat01-renewed-test-only"
+ROTATED = "sk-ant-oat01-rotated-test-only"
 _BASE = "https://api.anthropic.com"
 _REQUEST = {"model": "claude-test", "max_tokens": 64, "system": [
     {"type": "text", "text": "STABLE PREFIX", "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
@@ -222,11 +223,11 @@ def test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated(wire, bou
 
 
 def test_a_rotation_during_the_send_keeps_the_borrowed_transport_until_it_returns(wire):
-    """The turn renews the credential while the keep-alive is on the wire (a rotation between the borrow and
-    the response). Closing the client it replaced would close the transport the send is using (#180014):
-    the old client stays open for the send and is closed as it returns."""
+    """The turn renews the credential while the keep-alive is on the wire and the reply still arrives (the
+    first send serves it). Closing the client it replaced would close the transport the send is using
+    (#180014): the old client stays open for the send and is closed as it returns."""
     sent, accepted = wire
-    accepted.add(RENEWED)
+    accepted.add(ARMED)
     agent = _agent()
     warmer, run = _armed(agent)
     old_client = agent._anthropic_client
@@ -238,46 +239,78 @@ def test_a_rotation_during_the_send_keeps_the_borrowed_transport_until_it_return
     sent.on_send = rotate
 
     assert warmer._send(run).usage.cache_read_input_tokens == 5000
-    assert during == [False] and agent._anthropic_client is not old_client
+    assert len(sent) == 1 and during == [False] and agent._anthropic_client is not old_client
     assert old_client.is_closed()  # the send returned: the retired client is closed after it, never during
     assert not agent._client_retirees
 
 
-def test_a_rotation_during_a_401_keeps_the_borrowed_transport_until_the_resend(wire):
-    """The same rotation on the 401 path: the first send borrows the client it replaces, the resend goes out
-    on the renewed client, and the retired one is closed only once the first send has returned."""
+def test_a_swap_before_any_anthropic_client_exists_installs_one_and_retires_nothing():
+    """A pool row can be adopted before this agent built an Anthropic client: the swap installs the row's
+    client and retires nothing, instead of dereferencing the absent one."""
+    agent = _agent()
+    agent._anthropic_client = None
+    built = []
+
+    def build(token, base_url):
+        built.append((token, base_url))
+        return anthropic_adapter.build_anthropic_client(token, base_url)
+    agent._build_direct_anthropic_client = build
+    row = PooledCredential(
+        provider="anthropic", id="next", label="next", auth_type="oauth", priority=0, source="manual:hermes_pkce",
+        access_token=RENEWED, refresh_token="fake-refresh-next",
+        expires_at_ms=int((time.time() + 8 * 3600) * 1000), base_url=_BASE)
+
+    assert agent._swap_credential(row) is True
+    assert built == [(RENEWED, _BASE)] and agent._anthropic_api_key == RENEWED
+    assert not agent._anthropic_client.is_closed() and not getattr(agent, "_client_retirees", {})
+
+
+def test_a_rotation_during_the_401_resend_keeps_the_borrowed_transport_until_it_returns(wire, monkeypatch):
+    """The 401 path borrows its own client: the first send 401s on the armed token, the loop renews to
+    RENEWED, and the turn rotates again to ROTATED while the resend is on the wire. The resend keeps its
+    transport until it returns, and each replaced client is closed after its own send."""
     sent, accepted = wire
     accepted.add(RENEWED)
     agent = _agent()
     warmer, run = _armed(agent)
-    old_client = agent._anthropic_client
-    during = []
+    first, during, borrowed = agent._anthropic_client, [], []
+    monkeypatch.setattr(anthropic_credentials, "resolve_anthropic_token", lambda **_: agent._anthropic_api_key)
 
-    def rotate():
-        agent._adopt_anthropic_token(RENEWED)
-        during.append(old_client.is_closed())
-    sent.on_send = rotate
+    def rotate_on_resend():
+        borrowed.append(agent._anthropic_client)  # the client this resend borrowed
+        agent._adopt_anthropic_token(ROTATED)
+        during.append(borrowed[0].is_closed())
+
+    def refresh(failed):
+        assert failed == ARMED
+        sent.on_send = rotate_on_resend  # fires while the resend is on the wire
+        return RENEWED
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_token_for_failed_key", refresh)
 
     assert warmer._send(run).usage.cache_read_input_tokens == 5000
     assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
-    assert during == [False] and old_client.is_closed() and not agent._client_retirees
-    assert agent._anthropic_api_key == RENEWED
+    assert during == [False] and borrowed[0] is not first
+    assert first.is_closed() and borrowed[0].is_closed() and not agent._client_retirees
 
 
-def test_agent_teardown_closes_a_client_retired_while_borrowed():
-    """A client retired under an in-flight keep-alive that never releases it is still closed at teardown."""
+def test_teardown_shuts_the_sockets_of_a_still_borrowed_retiree_and_leaves_its_close_to_the_send():
+    """A client retired under an in-flight keep-alive is never closed on the teardown thread: that FD release
+    can land under the sending thread's live SSL BIO (#29507, #70773). Teardown shuts its sockets so the send
+    unwinds, and the send's own release closes it."""
     from types import SimpleNamespace
 
-    from agent.client_lifecycle import borrow_client, close_retired_clients, retire_client
+    from agent.client_lifecycle import borrow_client, close_retired_clients, release_client, retire_client
 
-    closed = []
+    closed, shut = [], []
     client = SimpleNamespace(close=lambda: closed.append("old"))
     agent = AIAgent.__new__(AIAgent)
     borrow_client(agent, client)
     retire_client(agent, client, client.close)
-    assert closed == [] and agent._client_retirees
 
-    close_retired_clients(agent)
+    close_retired_clients(agent, shut.append)
+
+    assert closed == [] and shut == [client] and agent._client_retirees
+    release_client(agent, client)
     assert closed == ["old"] and not agent._client_retirees
 
 

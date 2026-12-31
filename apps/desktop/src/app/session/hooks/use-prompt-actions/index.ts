@@ -5,7 +5,7 @@ import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { libraryChipSource } from '@/app/library/library-attach'
-import { type ResolvedOwner, transcribeAudio } from '@/hermes'
+import { ATTACH_REQUEST_TIMEOUT_MS, type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
@@ -144,11 +144,15 @@ async function attachFileWithLocalReadFallback(
       : fileDataUrl
         ? { data_url: fileDataUrl, ...(uploadBytes && path ? { path } : {}) }
         : { path }
-    const result = await requestGateway<FileAttachResponse>('file.attach', {
-      name: label,
-      session_id: liveSessionId,
-      ...payload
-    })
+    const result = await requestGateway<FileAttachResponse>(
+      'file.attach',
+      {
+        name: label,
+        session_id: liveSessionId,
+        ...payload
+      },
+      ATTACH_REQUEST_TIMEOUT_MS
+    )
 
     return { fileDataUrl, result }
   } catch (err) {
@@ -166,11 +170,15 @@ async function attachFileWithLocalReadFallback(
     // fallback RPC so older gateways (<= v1.0.0) decode `data_url` directly
     // instead of hitting the same TCC EPERM on the host path (#149139).
     fileDataUrl = fallbackDataUrl
-    const result = await requestGateway<FileAttachResponse>('file.attach', {
-      data_url: fallbackDataUrl,
-      name: label,
-      session_id: liveSessionId
-    })
+    const result = await requestGateway<FileAttachResponse>(
+      'file.attach',
+      {
+        data_url: fallbackDataUrl,
+        name: label,
+        session_id: liveSessionId
+      },
+      ATTACH_REQUEST_TIMEOUT_MS
+    )
 
     return { fileDataUrl, result }
   }
@@ -296,11 +304,15 @@ export async function uploadComposerAttachment(
   const stageForSession = async (liveSessionId: string): Promise<ComposerAttachment> => {
     if (attachment.kind === 'image') {
       const result = imagePayload
-        ? await requestGateway<ImageAttachResponse>('image.attach_bytes', {
-            session_id: liveSessionId,
-            content_base64: imagePayload.contentBase64,
-            filename: imagePayload.filename
-          })
+        ? await requestGateway<ImageAttachResponse>(
+            'image.attach_bytes',
+            {
+              session_id: liveSessionId,
+              content_base64: imagePayload.contentBase64,
+              filename: imagePayload.filename
+            },
+            ATTACH_REQUEST_TIMEOUT_MS
+          )
         : await requestGateway<ImageAttachResponse>('image.attach', {
             path,
             session_id: liveSessionId

@@ -20,9 +20,10 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from speech.transcription.audio import _find_whisper_binary, _prepare_local_audio, _run_quiet
+from speech.transcription.languages import language_codes, single_language
 from speech.transcription.settings import (
-    DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_STT_LANGUAGE, GROQ_MODELS, LOCAL_STT_COMMAND_ENV, RETIRED_GROQ_MODELS,
-    OPENAI_MODELS, STT_MODEL_CATALOG, _config_number, _error_result, _log_prompt_unsupported, _ok_result,
+    DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_STT_LANGUAGE, DEFAULT_WHISPER_MODEL, GROQ_MODELS, LOCAL_STT_COMMAND_ENV, RETIRED_GROQ_MODELS,
+    OPENAI_MODELS, STT_MODEL_CATALOG, TINYASR_MODEL, _config_number, _error_result, _log_prompt_unsupported, _ok_result,
     _process_error_detail)
 
 # Log-record parity with the origin module.
@@ -78,17 +79,23 @@ def _has_local_command() -> bool:
 
 
 def _normalize_local_model(model_name: Optional[str]) -> str:
-    """Return a valid faster-whisper size; cloud-only names (``whisper-1`` …) fall back to the default with a warning."""
+    """Return a valid local model; cloud-only names (``whisper-1`` …) fall back to the default with a warning."""
     if not model_name:
         return DEFAULT_LOCAL_MODEL
     if model_name in OPENAI_MODELS | GROQ_MODELS | RETIRED_GROQ_MODELS:
         logger.warning(
             "STT model '%s' is a cloud-only name and cannot be used with the local "
             "provider. Falling back to '%s'. Set stt.local.model to a valid "
-            "faster-whisper size (%s).",
+            "local model (%s).",
             model_name, DEFAULT_LOCAL_MODEL, ", ".join(STT_MODEL_CATALOG["local"]))
         return DEFAULT_LOCAL_MODEL
     return model_name
+
+
+def _whisper_model(model_name: Optional[str]) -> str:
+    """The Whisper size to run for a local model name: TinyASR's own name is not one."""
+    name = _normalize_local_model(model_name)
+    return DEFAULT_WHISPER_MODEL if name == TINYASR_MODEL else name
 
 
 # A failed on-demand install is not retried for this long: one dictation's warm-up (recording start)
@@ -126,10 +133,10 @@ def _try_lazy_install_stt() -> bool:
         # pm installs are gated by security.allow_lazy_installs; never a blocking
         # prompt mid-session. See #40490.
         import pm
-        pm.ensure_import("stt-whisper")
+        pm.ensure_import("whisper")
         if _ilu.find_spec("faster_whisper"):
             # Resolution reads the transcriber's import-time flag: once installed, status probes
-            # and the next transcription see Local Whisper without a restart.
+            # and the next transcription see it without a restart.
             from speech.transcription import transcriber  # health: allow PLC0415 -- transcriber imports this module
             transcriber._HAS_FASTER_WHISPER = True
             _install_failure = None
@@ -143,7 +150,7 @@ def _try_lazy_install_stt() -> bool:
             "When the message names a restart, this process selected its dependency generation at "
             "boot and a new one cannot take effect in-flight; otherwise the Hermes process user "
             "may not be able to write to the dependency environment. Run `hermes tools` as the "
-            "Hermes installation owner and select Local Whisper under Speech-to-Text.",
+            "Hermes installation owner and pick a Whisper model under Speech-to-Text.",
             exc)
     _install_failure = (time.monotonic(), reason)
     return False
@@ -306,7 +313,7 @@ def build_local_transcribe_kwargs(stt_config: Optional[dict[str, Any]] = None) -
     # threshold knobs were dead for that first gate (non-English speech decodes at
     # lower avg_logprob and was silently discarded). Same values feed both gates.
     kwargs["no_speech_threshold"], kwargs["log_prob_threshold"] = _confidence_thresholds(local_cfg)
-    forced_lang = _resolve_stt_language("local", stt_config)
+    forced_lang = single_language(_resolve_stt_language("local", stt_config))
     if forced_lang:
         kwargs["language"] = forced_lang
     initial_prompt = local_cfg.get("initial_prompt")
@@ -356,10 +363,11 @@ def _transcribe_local_command(
     command_template = _get_local_command_template()
     if not command_template:
         return _error_result(f"{LOCAL_STT_COMMAND_ENV} not configured and no local whisper binary was found")
-    # Language: hook override > stt.local.language > stt.language > env > "en".
+    # Language: hook override > stt.local.language > stt.language > env > "en". A whisper command cannot
+    # always detect, so of several languages it gets the first.
     configured_language = language or _resolve_stt_language("local")
-    language = _normalize_local_stt_language(configured_language) or DEFAULT_LOCAL_STT_LANGUAGE
-    normalized_model = _normalize_local_model(model_name)
+    language = _normalize_local_stt_language(next(iter(language_codes(configured_language)), None)) or DEFAULT_LOCAL_STT_LANGUAGE
+    normalized_model = _whisper_model(model_name)
     try:
         if not os.getenv(LOCAL_STT_COMMAND_ENV, "").strip():
             from speech.transcription.whisper_cpp import ensure_whisper_cpp_models, whisper_cpp_command

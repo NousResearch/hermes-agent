@@ -19,6 +19,9 @@ import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
 
+// These sockets die while the gateway itself is fine: it answers a fresh connection.
+vi.mock(import('@/api/fresh-gateway-answer'), () => ({ freshGatewayAnswer: async () => true }))
+
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
   notifyError: vi.fn()

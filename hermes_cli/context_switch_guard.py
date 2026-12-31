@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Optional
+import logging
+from typing import TYPE_CHECKING, Any, Callable, List, Optional
 
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
 from hermes_cli.model_switch import ModelSwitchResult, resolve_display_context_length
 from hermes_cli.runtime_provider_missing_key import switch_probe_key
+
+if TYPE_CHECKING:
+    from agent.compaction.context_compressor import ContextCompressor
+
+logger = logging.getLogger(__name__)
 
 
 def _append_warning(result: ModelSwitchResult, text: str) -> None:
@@ -16,23 +22,46 @@ def _append_warning(result: ModelSwitchResult, text: str) -> None:
         result.warning_message = text
 
 
-def _threshold_tokens(compressor: Any, model: str, context_length: int, provider: str = "") -> int:
+def _threshold_tokens(
+    compressor: Any, model: str, context_length: int, provider: str = "", *,
+    incoming_reservation: Callable[[], int | None],
+) -> int:
     """The trigger the engine WILL use after the switch, as the hypothetical route plan for the new window.
 
     The built-in compressor previews its own trigger (cap, model_thresholds and small-window floor
-    included), so the warning quotes the number it installs; any other engine keeps its own ratio, floored
-    at the minimum context. Either way the plan resolver caps the trigger to the new window."""
+    included) against ``incoming_reservation()``, the output cap the INCOMING route's requests carry (a
+    switch replaces the reservation before it re-derives the trigger), so the warning quotes the number it
+    installs. Any other engine (a plugin, the CLI's gateway view) keeps its own ratio, floored at the minimum
+    context, and never asks for a reservation: it has no output budget here to read or fall back to. Either
+    way the plan resolver caps the trigger to the new window."""
     from agent.compaction.context_compressor import ContextCompressor
     from agent.compaction.host_views import engine_threshold_percent
     from agent.compaction.route_plan import hypothetical_route_plan
 
     percent = engine_threshold_percent(compressor) or 0.5
+    reservation = None
     if isinstance(compressor, ContextCompressor):
-        previewed = int(compressor.preview_threshold_tokens(model, context_length, provider))
+        reservation = incoming_reservation()
+        previewed = int(compressor.preview_threshold_tokens(model, context_length, provider, reservation))
     else:
         previewed = max(int(context_length * percent), MINIMUM_CONTEXT_LENGTH)
     return hypothetical_route_plan(context_window=context_length, threshold_percent=percent,
-                                   threshold_tokens=previewed).threshold_tokens
+                                   threshold_tokens=previewed, output_reservation=reservation).threshold_tokens
+
+
+def _incoming_output_reservation(agent: Any, result: ModelSwitchResult, compressor: ContextCompressor) -> int | None:
+    """The output cap the switched-to route reserves, decided by ``switched_route_output_reservation`` (the
+    owner ``switch_model`` itself refreshes the reservation through). A host object that cannot describe
+    its route keeps the built-in compressor's current reservation: the best estimate a warning has left."""
+    from agent.compaction.output_reservation import switched_route_output_reservation
+
+    try:
+        return switched_route_output_reservation(
+            agent, model=result.new_model, provider=result.target_provider, base_url=result.base_url or "",
+            api_mode=result.api_mode or "")
+    except Exception:
+        logger.debug("switch preview: incoming output reservation unavailable; keeping the current one", exc_info=True)
+        return compressor.max_tokens
 
 
 def _estimate_tokens(agent: Any, messages: Optional[list[dict]]) -> Optional[int]:
@@ -119,7 +148,8 @@ def merge_preflight_compression_warning(
     if estimate is None:
         return
 
-    new_threshold = _threshold_tokens(cc, result.new_model, new_ctx, result.target_provider)
+    new_threshold = _threshold_tokens(cc, result.new_model, new_ctx, result.target_provider,
+                                      incoming_reservation=lambda: _incoming_output_reservation(agent, result, cc))
     if estimate < new_threshold:
         return
 

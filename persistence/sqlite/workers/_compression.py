@@ -530,5 +530,6 @@ WORKER_COMPRESSION_HANDLERS = {
     **{'compression.' + name: partial(worker_compression_counter, column=column)
        for name, column in (('fallback', 'compression_fallback_streak'),
                             ('ineffective', 'compression_ineffective_count'),
+                            ('count', 'compression_count'),
                             ('recovery', 'compression_recovery_deadline'))},
 }

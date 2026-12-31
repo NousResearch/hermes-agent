@@ -3,10 +3,12 @@ import { MessageRepository } from '@assistant-ui/core/internal'
 import { renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { syncRepositoryIncrementally } from '@/lib/incremental-external-store-runtime'
+import type { SessionMessage } from '@/types/hermes'
 
 import { useRuntimeMessageRepository } from './runtime-repository'
+import { graftRefreshedTailOntoBackfill } from './transcript-backfill'
 
 const text = (id: string, role: ChatMessage['role'], body: string): ChatMessage => ({
   id,
@@ -25,7 +27,123 @@ const feedToRepository = (repository: ExportedRepository) => {
 
 type ExportedRepository = ReturnType<typeof useRuntimeMessageRepository>
 
+const rows = (
+  [
+    { id: 1, role: 'user', content: 'Run both' },
+    {
+      id: 2,
+      role: 'assistant',
+      content: '',
+      tool_calls: ['a', 'b'].map(id => ({
+        id,
+        type: 'function',
+        function: { name: 'terminal', arguments: JSON.stringify({ command: `echo ${id}` }) }
+      }))
+    },
+    {
+      id: 3,
+      role: 'tool',
+      tool_name: 'terminal',
+      tool_call_id: 'b',
+      content: 'beta',
+      content_truncated: true
+    },
+    { id: 4, role: 'tool', tool_name: 'terminal', tool_call_id: 'a', content: 'alpha' },
+    { id: 5, role: 'assistant', content: 'Both finished' },
+    { id: 6, role: 'user', content: 'Next' }
+  ] satisfies SessionMessage[]
+).map(row => ({ ...row, timestamp: row.id, session_id: 'chat' }))
+
 describe('useRuntimeMessageRepository', () => {
+  it('keeps saved commands in call order on a clipped reread without changing the selected or live parts', () => {
+    const held = toChatMessages(rows)
+    const live: ChatMessage = {
+      id: 'stream',
+      role: 'assistant',
+      pending: true,
+      afterHiddenPrompt: true,
+      parts: [{ type: 'tool-call', toolCallId: 'a', toolName: 'terminal', args: {}, argsText: '{}' }]
+    }
+    const clipped = [...toChatMessages(rows.slice(3)), live]
+    const before = structuredClone(clipped)
+    const { result, rerender } = renderHook(({ messages, scope }) => useRuntimeMessageRepository(messages, scope), {
+      initialProps: { messages: held, scope: 'one' }
+    })
+    const commands = () =>
+      result.current.messages.flatMap(({ message }) =>
+        (message.content as readonly ChatMessage['parts'][number][]).flatMap(part =>
+          part.type === 'tool-call' ? [[part.toolCallId, part.args?.command, part.result, part.resultRowId]] : []
+        )
+      )
+    const saved = [
+      ['a', 'echo a', 'alpha', undefined],
+      ['b', 'echo b', 'beta', 3]
+    ]
+    expect(commands()).toEqual(saved)
+    for (const messages of [clipped, structuredClone(clipped)]) {
+      rerender({ messages, scope: 'one' })
+      expect(commands()).toEqual([...saved, ['a', undefined, undefined, undefined]])
+      expect(result.current.headId).toBe('stream')
+      expect(messages).toEqual(before)
+    }
+
+    // An older, unrelated partial page may be mounted ahead of this one.
+    const older = toChatMessages([
+      { ...rows[3], id: 17 },
+      { ...rows[4], id: 18 }
+    ])
+    rerender({ messages: [...older, ...clipped], scope: 'one' })
+    expect(commands().slice(1, 3)).toEqual(saved)
+
+    // The same provider call ID in a different physical row isn't overlap.
+    const moved = toChatMessages([{ ...rows[3], id: 40 }, ...rows.slice(4)])
+    rerender({ messages: moved, scope: 'one' })
+    expect(commands()).toEqual([['a', undefined, 'alpha', undefined]])
+
+    rerender({ messages: held, scope: 'one' })
+    rerender({ messages: clipped, scope: 'two' })
+    expect(commands()).toEqual([
+      ['a', undefined, 'alpha', undefined],
+      ['a', undefined, undefined, undefined]
+    ])
+  })
+
+  it.each(['reasoning', 'earlier orphan', 'regenerated answer'])('keeps the paired batch with %s', scenario => {
+    const reasoning = scenario === 'reasoning'
+    const answer = { ...rows[4], reasoning: reasoning ? 'old reasoning' : undefined }
+    const first = scenario === 'earlier orphan' ? { ...rows[3], id: 1, tool_call_id: 'z' } : rows[0]
+    const full = toChatMessages([first, ...rows.slice(1, 4), answer, rows[5]])
+    const refreshed = toChatMessages([
+      rows[3],
+      { ...answer, reasoning: reasoning ? 'new reasoning' : undefined },
+      rows[5]
+    ])
+    let held = full
+    let clipped = refreshed
+
+    if (scenario === 'regenerated answer') {
+      const branchGroupId = 'retry'
+      held = graftRefreshedTailOntoBackfill(full, [
+        full[0],
+        { ...text('old', 'assistant', 'Earlier reply'), branchGroupId, hidden: true },
+        { ...full[1], branchGroupId },
+        full[2]
+      ])
+      clipped = graftRefreshedTailOntoBackfill(refreshed, held)
+      expect(clipped.find(m => m.rowId === 5)?.branchGroupId).toBe(branchGroupId)
+    }
+
+    const { result, rerender } = renderHook((messages: ChatMessage[]) => useRuntimeMessageRepository(messages, 'one'), {
+      initialProps: held
+    })
+    rerender(clipped)
+    const parts = result.current.messages.flatMap(({ message }) => message.content as ChatMessage['parts'])
+    expect(parts.filter(p => p.type === 'tool-call').map(p => p.args?.command)).toEqual(['echo a', 'echo b'])
+    if (reasoning) {
+      expect(parts.filter(p => p.type === 'reasoning').map(p => p.text)).toEqual(['new reasoning'])
+    }
+  })
+
   it('emits each id once when the transcript repeats one', () => {
     const { result } = renderHook(() =>
       useRuntimeMessageRepository([

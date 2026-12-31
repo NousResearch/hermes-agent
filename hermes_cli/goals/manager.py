@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from home_retirement import per_home
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals import rotation
+from hermes_cli.goals.no_reply import NO_REPLY_PAUSE
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
@@ -1863,6 +1864,8 @@ class GoalManager:
 
         state.turns_used += 1
         state.last_turn_at = time.time()
+        if not last_response.strip():  # the model ended the turn with no reply: nothing to judge
+            return self._pause_decision("the model gave no reply", "no_reply", "empty response", NO_REPLY_PAUSE)
 
         # Gates run BEFORE the judge: a failing gate is deterministic evidence the goal is not done,
         # so the judge is skipped and the gate's output drives the next turn (same turn budget).

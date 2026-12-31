@@ -11,7 +11,7 @@ import {
   recordDeltaRefreshCommit
 } from '@/store/delta-refresh-watermarks'
 import { ALL_PROFILES } from '@/store/profile'
-import { carryForwardFailedProfileSessions } from '@/store/session'
+import { carryForwardFailedProfileSessions } from '@/store/session-failed-profiles'
 import {
   $removedSessionIds,
   sessionRemovalIntersected,

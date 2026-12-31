@@ -23,6 +23,16 @@ _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 _REQ_EXTRAS_RE = re.compile(r"^\s*[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*\[([^\]]+)\]")
 _REQ_PIN_RE = re.compile(r"^\s*[A-Za-z0-9][A-Za-z0-9._-]*\s*(?:\[[^\]]*\])?\s*\(?\s*==\s*([A-Za-z0-9_.!+-]+)\s*\)?\s*$")
 
+_VERSION_RE = re.compile(
+    r"v?(?:(?P<epoch>\d+)!)?(?P<release>\d+(?:\.\d+)*)"
+    r"(?:[-_.]?(?P<pre>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>\d+)?)?"
+    r"(?:-(?P<post_dash>\d+)|[-_.]?(?P<post>post|rev|r)[-_.]?(?P<post_n>\d+)?)?"
+    r"(?:[-_.]?(?P<dev>dev)[-_.]?(?P<dev_n>\d+)?)?"
+    r"(?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?")
+_PRE_NAMES = {"alpha": "a", "beta": "b", "c": "rc", "pre": "rc", "preview": "rc"}
+# uv's wheel entries: ``<version>-<python>-<abi>-<platform>``, bare or with a cache-policy or lock suffix.
+_WHEEL_ENTRY_RE = re.compile(r"([^-]+)-[^-]+-[^-]+-[^-]+?(?:\.(?:http|rev|lock|msgpack))?")
+
 
 def _normalized(name: str) -> str:
     """PEP 503 name: a ``ruamel.yaml-*.dist-info`` bucket is the lock's ``ruamel-yaml``."""
@@ -53,6 +63,68 @@ def lock_package_names(source_repo: Path) -> set[str]:
 
     data = tomllib.loads((source_repo / "uv.lock").read_text(encoding="utf-8"))
     return {_normalized(entry["name"]) for entry in data["package"]}
+
+
+def _version_key(version: str) -> tuple | None:
+    """A PEP 440 version as a comparable key (``2026.04.0`` equals ``2026.4``); None if it is not one."""
+    match = _VERSION_RE.fullmatch(version.strip().lower())
+    if match is None:
+        return None
+    release = [int(part) for part in match["release"].split(".")]
+    while len(release) > 1 and release[-1] == 0:
+        release.pop()
+    pre = match["pre"] and (_PRE_NAMES.get(match["pre"], match["pre"]), int(match["pre_n"] or 0))
+    post = int(match["post_n"] or match["post_dash"] or 0) if match["post"] or match["post_dash"] else None
+    dev = int(match["dev_n"] or 0) if match["dev"] else None
+    local = tuple(int(part) if part.isdigit() else part for part in re.split(r"[-_.]", match["local"] or "") if part)
+    return int(match["epoch"] or 0), tuple(release), pre, post, dev, local
+
+
+def _locked_versions(source_repo: Path) -> dict[str, set[tuple | None]]:
+    """Version keys per dist in the project's lock and in ``pm/uv.lock``, which installs from the same cache."""
+    import tomllib
+
+    versions: dict[str, set[tuple | None]] = {}
+    for lock in (source_repo / "uv.lock", source_repo / "pm" / "uv.lock"):
+        if lock.is_file():
+            for entry in tomllib.loads(lock.read_text(encoding="utf-8"))["package"]:
+                versions.setdefault(_normalized(entry["name"]), set()).add(_version_key(entry.get("version", "")))
+    return versions
+
+
+def _pin_admits(pin: str | None, version: str) -> bool:
+    """Whether ``==pin`` accepts *version*: ``==2.0`` admits ``2.0.0`` and ``2.0+vendor``, ``==2.0+a`` only itself."""
+    wanted, cached = _version_key(pin or ""), _version_key(version)
+    if wanted is None or cached is None:
+        return pin == version
+    return cached == wanted if wanted[-1] else cached[:-1] == wanted[:-1]
+
+
+def _exact_versions(source_repo: Path, build_requirements: set[tuple[str, str | None]],
+                    dist_info_by_name: dict[str, list[tuple[str, Path]]]) -> dict[str, set[tuple | None]]:
+    """The versions to keep of each dist whose every use is an exact pin; other dists keep all of theirs.
+
+    A dist is left out when a pin is a range or not comparable, or when no cached version is a pinned one.
+    """
+    exact = _locked_versions(source_repo)
+    for name, pin in build_requirements:
+        if name in exact:
+            exact[name].add(_version_key(pin or ""))
+            exact[name].update(_version_key(version) for version, _dist_info in dist_info_by_name.get(name, ())
+                               if _pin_admits(pin, version))
+    return {
+        name: versions for name, versions in exact.items()
+        if None not in versions
+        and any(_version_key(version) in versions for version, _dist_info in dist_info_by_name.get(name, ()))
+    }
+
+
+def _entry_version(entry: Path, *, sdist: bool) -> str:
+    """The version a cache entry under a dist's directory is for, or "" for an unrecognized name."""
+    if sdist:  # one directory per version
+        return entry.name if entry.is_dir() and not entry.is_symlink() else ""
+    match = _WHEEL_ENTRY_RE.fullmatch(entry.name)
+    return match.group(1) if match else ""
 
 
 def _build_system_requirements(source_repo: Path) -> dict[tuple[str, str | None], set[str]]:
@@ -135,14 +207,12 @@ def _metadata_requires(metadata_path: Path, active_extras: set[str]) -> dict[tup
 def _expand_build_requires(
     dist_info_by_name: dict[str, list[tuple[str, Path]]],
     roots: dict[tuple[str, str | None], set[str]],
-) -> set[str]:
+) -> set[tuple[str, str | None]]:
     """Expand ``[build-system].requires`` through cached ``METADATA`` ``Requires-Dist``.
 
-    An exact ``==`` pin whose version is cached reads only that version and its local builds
-    (``==2.0`` admits ``2.0+vendor``), so an older backend's dependencies don't outlive a bump.
-    A range, or a pin whose exact version string isn't cached (``==2.0`` also admits ``2.0.0``),
-    reads every cached version: without ``packaging`` there is no PEP 440 matching here, and
-    the prune fails open.
+    An exact ``==`` pin reads only the cached versions it admits (``_pin_admits``), so an older
+    backend's dependencies don't outlive a bump. A range, or a pin with no admitted version
+    cached, reads every cached version: ranges are not matched here, and the prune fails open.
     """
     seen: dict[tuple[str, str | None], set[str]] = {}
     queue = [(req, set(extras)) for req, extras in roots.items()]
@@ -155,15 +225,15 @@ def _expand_build_requires(
         seen[req] = merged
         name, pin = req
         cached = dist_info_by_name.get(name, [])
-        literal = any(version == pin for version, _dist_info in cached)
-        for version, dist_info in cached:
-            if literal and not (version == pin or version.startswith(f"{pin}+")):
-                continue
+        admitted = [entry for entry in cached if _pin_admits(pin, entry[0])]
+        # A version that is not PEP 440 is never pruned, so its dependencies stay too.
+        unknown = [entry for entry in cached if entry not in admitted and _version_key(entry[0]) is None]
+        for _version, dist_info in [*admitted, *unknown] if admitted else cached:
             meta = dist_info / "METADATA"
             if not meta.is_file():
                 continue
             queue.extend(_metadata_requires(meta, merged).items())
-    return {name for name, _pin in seen}
+    return set(seen)
 
 
 def _drop_dangling_links(cache: Path) -> int:
@@ -225,6 +295,10 @@ def _is_editable_bucket(bucket: Path, referenced: set[str]) -> bool:
 def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
     """Delete cache entries for dists neither the lock nor build-system requires can resolve.
 
+    A rolling cache also holds superseded versions of locked dists. Those go too, but only for a
+    dist whose every use is an exact pin (``_exact_versions``), and an entry whose name or version
+    is not recognized stays.
+
     Builder-local editable project caches (``sdists-v*/editable`` and ``archive-v0/<id>``
     buckets referenced by them or carrying a PEP 660 ``__editable__*.pth``) are pruned too:
     they bind to the builder's temp path and are rebuilt offline from the shipped project
@@ -237,7 +311,7 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
     editable_buckets = _editable_archive_buckets(cache)
 
     pruned = 0
-    buckets: list[tuple[Path, str | None]] = []
+    buckets: list[tuple[Path, str | None, str]] = []
     dist_info_by_name: dict[str, list[tuple[str, Path]]] = {}
     archive = cache / "archive-v0"
     if archive.is_dir():
@@ -249,30 +323,52 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
                 pruned += 1
                 continue
             name: str | None = None
+            version = ""
             for marker_file in bucket.glob("*.dist-info"):
                 match = _DIST_INFO_RE.match(marker_file.name)
                 if match:
-                    name = _normalized(match.group(1))
-                    dist_info_by_name.setdefault(name, []).append((match.group(2), marker_file))
+                    name, version = _normalized(match.group(1)), match.group(2)
+                    dist_info_by_name.setdefault(name, []).append((version, marker_file))
                     break
-            buckets.append((bucket, name))
+            buckets.append((bucket, name, version))
 
-    if build_roots:
-        keep |= _expand_build_requires(dist_info_by_name, build_roots)
+    build_requirements = _expand_build_requires(dist_info_by_name, build_roots) if build_roots else set()
+    keep |= {name for name, _pin in build_requirements}
+    exact = _exact_versions(source_repo, build_requirements, dist_info_by_name)
 
-    for bucket, name in buckets:
-        if name is not None and name not in keep:
+    def superseded(name: str, version: str) -> bool:
+        key = _version_key(version)
+        return key is not None and name in exact and key not in exact[name]
+
+    for bucket, name, version in buckets:
+        if name is not None and (name not in keep or superseded(name, version)):
             shutil.rmtree(long_root(bucket), ignore_errors=True)
             pruned += 1
     for editable_dir in cache.glob("sdists-v*/editable"):
         if editable_dir.is_dir():
             shutil.rmtree(long_root(editable_dir), ignore_errors=True)
             pruned += 1
-    for family_dir in (*cache.glob("wheels-v*/pypi"), *cache.glob("sdists-v*/pypi")):
+    # A named index keeps PyPI's layout under a 16-digit hash of its URL.
+    for family_dir in (family for kind in ("wheels-v*", "sdists-v*")
+                       for index in ("pypi", "index/" + "[0-9a-f]" * 16)
+                       for family in cache.glob(f"{kind}/{index}")):
         if not family_dir.is_dir():
             continue
+        sdist = family_dir.relative_to(cache).parts[0].startswith("sdists-")
         for entry in family_dir.iterdir():
-            if entry.is_dir() and _normalized(entry.name) not in keep:
+            if not entry.is_dir():
+                continue
+            name = _normalized(entry.name)
+            if name not in keep:
                 shutil.rmtree(long_root(entry), ignore_errors=True)
+                pruned += 1
+                continue
+            for child in entry.iterdir():
+                if not superseded(name, _entry_version(child, sdist=sdist)):
+                    continue
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(long_root(child), ignore_errors=True)
+                else:
+                    child.unlink()
                 pruned += 1
     return pruned + _drop_dangling_links(cache)

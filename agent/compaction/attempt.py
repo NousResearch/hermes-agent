@@ -4,9 +4,9 @@ Sections, in dependency order:
 
 * **Budget**: per-message token estimates for the tail-protection walks, per-model threshold resolution and the
   static-fallback text helpers.
-* **Tail**: lean-mode stale-tail demotion (old tail tool results become one-line recovery stubs), the tail-cut
-  pricer, unread-subagent-result cut and progress floor, and the Skill Safety Rule the handoff carries whenever its transcript holds a skill
-  prune marker.
+* **Tail**: lean-mode stale-tail demotion (old tail tool results become one-line recovery stubs) and the Skill
+  Safety Rule the handoff carries whenever its transcript holds a skill prune marker. The tail cut itself is
+  ``agent.compaction._cut_planner.plan_compaction_cut``.
 * **Rapid refill**: stop electing summaries that buy only a few calls of headroom (:class:`RefillWatch`).
 * **Durable state**: best-effort reads and writes of the bound session row's per-session compressor values
   (:class:`DurableStateMixin`).
@@ -361,25 +361,10 @@ _LEAN_TAIL_DEMOTE_MIN_CHARS = 1_500
 # id and a reload marker the stub can pass the Phase-1 prune floor, and re-summarising it would drop both pointers.
 _DEMOTED_STUB_RE = re.compile(r"\[[^\s\]]* output demoted at compaction — [\d,]+ chars preserved in session history\.")
 
-# :func:`lean_tail_budget`: the lean tail never claims more than this share of the trigger. A configured
-# ``threshold_tokens`` (or aux summariser ceiling) far below the window left the 10K floor at 83% of a 12K trigger, and
-# the 2.5%-of-window term at 216% of it on a 1M window, so head + summary + tail stayed over threshold and every pre-API
-# pass refused as "would grow" (the window-side twin is ``TAIL_MAX_CONTEXT_FRACTION``).
-TAIL_MAX_THRESHOLD_FRACTION = 0.50
-
-
 def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
     """Lean-mode tail selection budget — delegates to :func:`agent.compaction.policy.compute_tail_budget`."""
     from agent.compaction.policy import compute_tail_budget
     return compute_tail_budget(context_length, threshold_tokens)
-
-
-def lean_trigger_limit(tokens: int, threshold_tokens: int, *, floor: bool = False) -> int:
-    """Apply the same trigger share to the nominal budget and the optional whole-row allowance."""
-    from agent.compaction.context_compressor import _MIN_SUMMARY_TOKENS
-    if threshold_tokens <= 0 or (not floor and threshold_tokens <= _MIN_SUMMARY_TOKENS):
-        return tokens
-    return min(tokens, int(threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION))
 
 
 def is_demoted_stub(content: str) -> bool:
@@ -520,74 +505,6 @@ def native_anthropic_tail_prices(compressor: Any):
     return prices
 
 
-def tail_cut_pricer(compressor: Any, messages: list[dict[str, Any]], head_end: int):
-    """Tail-cut walk price ``index -> tokens`` in which rows at or before the newest handoff cost nothing.
-
-    The handoff scan folds every row up to the newest in-transcript handoff into the summary window (the tail starts
-    past it), so none of them can stay in the protected tail. Charging them let the handoff row alone break the soft
-    ceiling: the walk stopped on it, the window held only that handoff, and compress() returned the
-    ``empty_post_handoff_window`` no-op at every trigger while the session grew past its window."""
-    price = compressor._tail_row_pricer(messages)
-    newest = next(
-        (i for i in range(len(messages) - 1, head_end - 1, -1) if compressor._is_context_summary_message(messages[i])), -1,
-    )
-    return price if newest < 0 else (lambda i: 0 if i <= newest else price(i))
-
-
-def unread_delegation_result_cut(compressor: Any, messages: list[dict[str, Any]], head_end: int, cut_idx: int) -> int:
-    """Tail cut pulled back to the oldest async-delegation result that arrived after the model's last turn.
-
-    Such a row was in no request the model answered, so summarizing it hands the parent a paraphrase of a result it
-    never read. The over-ceiling guards above keep the cut inside a run of large unread results (several parallel
-    children finishing together), so the older ones were summarized while only the newest stayed verbatim. The
-    resulting tail is bounded by :data:`TAIL_MAX_THRESHOLD_FRACTION` of the trigger, so the oldest results of a pile
-    larger than that are still summarized and compaction keeps making progress."""
-    start = max(_last_index_with_role(messages, "assistant"), head_end) + 1
-    unread = [i for i in range(start, min(cut_idx, len(messages))) if _is_delegation_result(messages[i])]
-    if not unread:
-        return cut_idx
-    price, budget = compressor._tail_row_pricer(messages), int(compressor.threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION)
-    # Newest-first: extend back to the next older unread result while the whole resulting tail fits the budget.
-    keep, tail_tokens = cut_idx, sum(map(price, range(cut_idx, len(messages))))
-    for idx in reversed(unread):
-        tail_tokens += sum(map(price, range(idx, keep)))
-        if tail_tokens > budget:
-            break
-        keep = idx
-    return keep
-
-
-def _is_delegation_result(message: dict[str, Any]) -> bool:
-    if message.get("role") != "user":
-        return False
-    from session_rules.user_provenance import is_delegation_text
-    content = message.get("content")
-    return message.get("display_kind") == "async_delegation_complete" or (isinstance(content, str) and (
-        # The gateway joins results that finish separately into one row under its own header.
-        is_delegation_text(content) or " background subagent delegations completed for this session" in content[:160]))
-
-
-def tail_cut_progress_floor(compressor: Any, messages: list[dict[str, Any]], head_end: int, cut_idx: int) -> int:
-    """Lowest tail cut that leaves the summary window a row the handoff scan keeps.
-
-    The scan drops standalone handoff rows from the window, so when every row before the cut (and up to the newest
-    handoff) is a handoff, the planned window is empty and compress() no-ops with ``empty_post_handoff_window``. That
-    happens when the cut lands inside the tool group right after the handoff and is aligned back onto the group's
-    assistant. The floor then moves past that group, unless doing so would take the newest row or the active user
-    request out of the tail; those cases keep the old ``head_end + 1`` floor. ``_compress_window``'s
-    assistant/tool bridge before the active request obeys the same floor, so the two never disagree: when the floor
-    sits on the active request, the summary merges into that row instead of the bridge emptying the window."""
-    floor = head_end + 1
-    newest = next(
-        (i for i in range(len(messages) - 1, head_end - 1, -1) if compressor._is_context_summary_message(messages[i])), -1,
-    )
-    if newest < 0 or not all(map(compressor._is_context_summary_message, messages[head_end:max(cut_idx, newest + 1)])):
-        return floor
-    raised = compressor._align_boundary_forward(messages, newest + 2)
-    last_user = compressor._find_last_user_message_idx(messages, newest + 1)
-    return floor if raised >= len(messages) or 0 <= last_user < raised else raised
-
-
 def with_skill_safety_rule(
     summary: str, head: list[dict[str, Any]], tail: list[dict[str, Any]],
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
@@ -713,11 +630,15 @@ class RefillWatch:
     def note_over_threshold(self, tokens: int, threshold: int, window: int = 0) -> None:
         """A threshold crossing at ``tokens``; score the compaction it would replace (once).
 
-        A crossing at or past the whole context ``window`` lifts the pause: the request can no longer be
-        sent as is, and a provider that truncates silently never rejects it, so nothing else would start
-        recovery. Pausing is only safe while the request still fits."""
+        A crossing at or past the whole context ``window`` never leaves the pause tripped, whether it was
+        tripped earlier or by this very crossing: the request can no longer be sent as is, and a provider
+        that truncates silently never rejects it, so nothing else would start recovery. Pausing is only
+        safe while the request still fits."""
+        self._score_crossing(tokens, threshold)
         if self.tripped and window > 0 and tokens >= window:
             self.strikes, self.tripped, self.warned = 0, False, False
+
+    def _score_crossing(self, tokens: int, threshold: int) -> None:
         if not self._armed:
             return
         self._armed = False
@@ -747,6 +668,16 @@ class RefillWatch:
 
 # Lane-private store roles for the durable lineage counters (the shared store roles live in ``protocols``). Judged on
 # the class like every store capability (``class_provides``): an auto-created instance attribute is not a method.
+@runtime_checkable
+class _CompressionCountReader(Protocol):
+    def get_compression_count(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _CompressionCountWriter(Protocol):
+    def set_compression_count(self, session_id: str, count: int) -> Any: ...
+
+
 @runtime_checkable
 class _FallbackStreakReader(Protocol):
     def get_compression_fallback_streak(self, session_id: str) -> Any: ...
@@ -799,6 +730,9 @@ def _legacy(role: type, verb: Callable[[Any], Any]) -> Callable[[Any], Any]:
 
 # Each durable per-session read or write: (the verb on a writer's storage interface handle, the legacy store's method).
 _DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
+    "get_compression_count": (
+        lambda store: store.lineage.compression_count,
+        _legacy(_CompressionCountReader, lambda db: db.get_compression_count)),
     "get_compression_fallback_streak": (
         lambda store: store.lineage.compression_fallback_streak,
         _legacy(_FallbackStreakReader, lambda db: db.get_compression_fallback_streak)),
@@ -814,6 +748,9 @@ _DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
     "increment_compression_overload_streak": (
         lambda store: store.lineage.increment_compression_overload_streak,
         _legacy(_OverloadStreakIncrementer, lambda db: db.increment_compression_overload_streak)),
+    "set_compression_count": (
+        lambda store: store.lineage.set_compression_count,
+        _legacy(_CompressionCountWriter, lambda db: db.set_compression_count)),
     "set_compression_fallback_streak": (
         lambda store: store.lineage.set_compression_fallback_streak,
         _legacy(_FallbackStreakWriter, lambda db: db.set_compression_fallback_streak)),
@@ -860,6 +797,60 @@ class DurableStateMixin:
         _persistence: Any
         _session_id: str
         _fallback_compression_streak: int
+        compression_count: int
+        _ineffective_compression_count: int
+
+    # Committed compactions whose count write failed (an owner that did not take the verb, a locked store): the next
+    # successful write still stores them (#146153). Kept apart from ``compression_count``, which ``compress()``
+    # also advances for attempts the caller then refuses. Per bound session.
+    _unsaved_committed_compactions: int = 0
+
+    def _restore_compression_count(self, *, carry: bool) -> None:
+        """Restore the committed-compaction count from the bound row (#146153).
+
+        Binding another session takes that row's count: a resumed or rebuilt compressor continues it instead of
+        counting from 0. With ``carry`` (the same session again, or a commit this compressor just made) the
+        count never drops: the higher of memory and row wins and a higher memory count is written back. No row
+        (unbound, or no store) leaves memory as it was."""
+        if not carry:
+            self._unsaved_committed_compactions = 0
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        if not found:
+            return
+        stored = stored or 0
+        if not carry or stored > self.compression_count:
+            self.compression_count = stored
+        elif self.compression_count > stored and self._durable_write(
+                "set_compression_count", "compression count", self.compression_count):
+            # Memory holds every committed compaction whose own write failed: this write stored them.
+            self._unsaved_committed_compactions = 0
+
+    def carry_compression_count(self, count: int) -> None:
+        """A rotated child continues its parent's compaction count (#146153): never lower than ``count``."""
+        if count > self.compression_count:
+            self.compression_count = count
+            self.sync_durable_compression_count()
+
+    def _persist_ineffective_compression_count(self) -> None:
+        self._durable_write("set_compression_ineffective_count", "compression ineffective count", self._ineffective_compression_count)
+
+    def sync_durable_compression_count(self) -> None:
+        """Merge memory and the bound row's committed-compaction count (a rotation's carry); never lowers either."""
+        self._restore_compression_count(carry=True)
+
+    def record_committed_compaction_count(self) -> None:
+        """Count one committed compaction on the bound row (#146153): the row's count plus one becomes the count.
+
+        The row, not memory, is the base: ``compress()`` counts every attempt it summarizes, including one the
+        caller then refused or rolled back, and only committed compactions belong on the row. When the row cannot
+        be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count,
+        and the compaction waits in ``_unsaved_committed_compactions`` for the next write that succeeds."""
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        count = (stored or 0) + 1 + self._unsaved_committed_compactions
+        if found and self._durable_write("set_compression_count", "compression count", count):
+            self.compression_count, self._unsaved_committed_compactions = count, 0
+        else:
+            self._unsaved_committed_compactions += 1
 
     def _store_interface(self) -> Any:
         """The bound store's storage interface handle when it is a writer's beside it, else None."""
@@ -1366,6 +1357,7 @@ class CompactionWindowMixin:
 
     def _compress_window(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
         """Return ``(compress_start, compress_end)`` for the summarizable middle."""
+        from agent.compaction._cut_planner import progress_floor
         from agent.compaction.context_compressor import _template_visible_role
 
         head_size = self._protect_head_size(messages)
@@ -1396,7 +1388,7 @@ class CompactionWindowMixin:
                 and _template_visible_role(messages[bridge_idx]) is None
             ):
                 bridge_idx = -1
-            if bridge_idx >= tail_cut_progress_floor(self, messages, compress_start, bridge_idx):
+            if bridge_idx >= progress_floor(messages, compress_start, bridge_idx, self._is_context_summary_message):
                 compress_end = bridge_idx
         compress_end = self._user_leading_tail_cut(messages, compress_start, compress_end)
         return compress_start, compress_end
@@ -1500,12 +1492,14 @@ class CompactionWindowMixin:
 
     def _take_prepared_summary(
         self, messages: list[dict[str, Any]], compress_start: int, *, fresh: bool, provider_context: bool,
+        canonical_messages: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[PreparedSummary]:
         """The summary prepared in the background for this window, which an automatic compaction or a plain
         manual ``/compress`` splices at ITS boundary; every newer message stays outside the summary, in the
         tail. ``fresh`` compactions (a focus topic, ``/compress here N``, overflow recovery, memory-provider
         context) summarize anew, and once a memory provider supplies context no further summaries are
-        prepared (each would be thrown away)."""
+        prepared (each would be thrown away). ``canonical_messages`` (the unpruned rows, index-aligned with the
+        pruned plan *messages*) sizes the would-grow check like the commit guard does; matching stays on *messages*."""
         if self.prepared_compaction is None:
             return None
         self.prepared_compaction.restore(self)  # a summary the session's previous agent saved when it closed
@@ -1513,6 +1507,7 @@ class CompactionWindowMixin:
             self.prepared_compaction.stop_for_provider_context()
         prepared = self.prepared_compaction.take(
             messages, self._session_id, compress_start, eligible=not (fresh or provider_context),
+            canonical=canonical_messages,
         )
         if prepared is not None and self._user_leading_tail_cut(messages, compress_start, prepared.compress_end) != prepared.compress_end:
             # A newer user turn arrived after the background pass planned its cut, leaving

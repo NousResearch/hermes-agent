@@ -18,14 +18,16 @@ from typing import Any, Literal, Optional, Union
 from agent.i18n import t
 from approval import preapproved
 from agent.compaction.modes.prepared import hand_over
+from agent.redact_phone_policy import redact_for_chat_egress
 from agent.session_activity import compaction_persists_session_activity
-from agent.turn_context import extract_api_content_sidecar
+from session_rules.api_content import extract_api_content_sidecar
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
 from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
 from gateway.session_transcript import TranscriptReadError
+from gateway.telegram_identity import known_chat_ids
 from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
     BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
@@ -103,7 +105,7 @@ def _manual_compression_reply_lines(summary: dict, compression_state, focus_topi
     if facts.aborted:
         lines.append(t("gateway.compress.aborted", error=(summary_err or t("gateway.shared.unknown_error"))))
     elif facts.aux_fallback_model:
-        aux_err = facts.aux_fallback_error or t("gateway.shared.unknown_error")
+        aux_err = redact_for_chat_egress(facts.aux_fallback_error or t("gateway.shared.unknown_error"))
         lines.append(t("gateway.compress.aux_failed", model=facts.aux_fallback_model, error=aux_err))
     return lines
 
@@ -244,7 +246,7 @@ async def _compress_codex_app_server_outcome(
             lambda: agent._compress_context([], "", force=True, task_id=session_id or "default", trigger=trigger))
     except Exception as exc:
         logger.warning("Codex app-server /compress failed: %s", exc, exc_info=True)
-        return ManualCompressionOutcome(t("gateway.compress.failed", error=exc), "failed")
+        return ManualCompressionOutcome(t("gateway.compress.failed", error=redact_for_chat_egress(str(exc))), "failed")
     if (engine_outcome(compressor).compression_count or 0) > count_before:
         return ManualCompressionOutcome(t("gateway.compress.codex_compacted"), "compressed")
     return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
@@ -382,34 +384,31 @@ class GatewaySessionCommandsMixin:
 
         _old_sid = old_entry.session_id if old_entry else None
         from gateway.session_automation import move_route_wakes, route_owner_lock
-        async with route_owner_lock(self, _old_sid):
-            new_entry = await self.async_session_store.reset_session(session_key)
-            await move_route_wakes(self, session_key, _old_sid)  # main #114456: a parked wake survives /new
-            paused_count = await paused_followers(self, _old_sid)
+        # Telegram DM topic lane: the binding follows the route at once, inside the publication, so a message
+        # arriving meanwhile does not switch the topic back. The guarded bind is serialized with a handoff's:
+        # one that checked its route before this switch cannot write after it (#156538).
+        with self._telegram_topic_publication(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            async with route_owner_lock(self, _old_sid):
+                new_entry = await self.async_session_store.reset_session(session_key)
+                await move_route_wakes(self, session_key, _old_sid)  # main #114456: a parked wake survives /new
+                paused_count = await paused_followers(self, _old_sid)
+            had_session = new_entry is not None
+            if new_entry is None:  # no existing session: create one
+                new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
+            await self._bind_topic_after_reset(source, new_entry)
         await self._fire_session_reset_hooks(source, session_key, _old_sid,
-                                             new_entry.session_id if new_entry else None)
+                                             new_entry.session_id if had_session else None)
         # Scoped to the profile serving this source so a multiplexed /new banner reports the
         # profile's model, not the base config's.
         try:
             session_info = await asyncio.to_thread(self._reset_notice_session_info, source)
         except Exception:
             session_info = ""
-        if new_entry:
-            default_header = t("gateway.reset.header_default")
-        else:  # no existing session: create one
-            new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
-            default_header = t("gateway.reset.header_new")
+        default_header = t("gateway.reset.header_default" if had_session else "gateway.reset.header_new")
         header = await asyncio.to_thread(self._telegram_topic_new_header, source) or default_header
         _title_arg = event.get_command_args().strip()
         if _title_arg and self.persistence is not None and new_entry:
             header = await self._reset_titled_header(header, new_entry.session_id, _title_arg)
-        # Telegram DM topic lane: rebind (chat_id, thread_id) → session_id so the next message uses
-        # the fresh session instead of switching back to the old one.
-        if await asyncio.to_thread(self._is_telegram_topic_lane, source) and new_entry is not None:
-            try:
-                await asyncio.to_thread(self._record_telegram_topic_binding, source, new_entry)
-            except Exception:
-                logger.debug("Failed to rebind Telegram topic after /new", exc_info=True)
         _new_sid = new_entry.session_id if new_entry else None
         # Plugin on_session_reset hook (new session guaranteed to exist); best-effort.
         await self._fire_plugin_session_reset(source, session_key, _old_sid, _new_sid)
@@ -424,6 +423,15 @@ class GatewaySessionCommandsMixin:
             body += t("gateway.reset.paused_left", count=paused_count, discard=discard_command_for(source),
                       session_id=active_authority(self).logical_owner(_old_sid))
         return EphemeralReply(f"{body}{_tip_line}")
+
+    async def _bind_topic_after_reset(self, source: SessionSource, new_entry) -> None:
+        """/new's topic-binding write; best-effort, and nothing when a newer switch already took the topic."""
+        try:
+            await asyncio.to_thread(
+                self._bind_telegram_topic_if_route_holds,  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                source, new_entry, reason="/new")
+        except Exception:
+            logger.warning("Failed to rebind Telegram topic after /new", exc_info=True)
 
     async def _reset_titled_header(self, header: str, session_id: str, title_arg: str) -> str:
         """``/new <title>``: titled header on success, else the header plus a rejection note."""
@@ -465,7 +473,7 @@ class GatewaySessionCommandsMixin:
         resume another member's live session (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
-        if origin.platform != current.platform or origin.chat_id != current.chat_id:
+        if origin.platform != current.platform or origin.chat_id not in known_chat_ids(current.platform, current.chat_id):
             return False
         # Topic lanes of one Telegram private chat are the same person's own DM: /resume may move
         # a conversation between them (#57821). Every other thread is a different session.
@@ -811,7 +819,7 @@ class GatewaySessionCommandsMixin:
         def committed():
             from agent.tool_guardrails import _reset_read_dedup_caches
             _reset_read_dedup_caches(session_id, session_id=session_id)
-            self.session_store._clear_dirty_transcript(session_id)
+            self.session_store._clear_dirty_transcript(session_id, session_entry.session_key)
             session_entry.last_prompt_tokens = 0  # transcript was truncated
             self._record_model_friction("retry", event.source, session_id)
         rewrite = retry_admission.RetryRewrite(store=store, rewrite=planned, source=event.source, on_commit=committed)
@@ -960,7 +968,7 @@ class GatewaySessionCommandsMixin:
             return await self._run_manual_compression(source, session_entry, history, request)
         except Exception as e:
             logger.warning("Manual compress failed: %s", e)
-            return t("gateway.compress.failed", error=e)
+            return t("gateway.compress.failed", error=redact_for_chat_egress(str(e)))
 
     async def _run_manual_compression(self, source, session_entry, history: list, request, *,
                                       trigger: Optional[str] = None, session_agent=None) -> str:
@@ -1366,6 +1374,13 @@ class GatewaySessionCommandsMixin:
             logger.debug("Failed to resolve resume continuation for %s: %s", target_id, e)
         return target_id, name
 
+    def _resume_refused(self, source, name: str) -> str:
+        """The reply for a session the caller may not resume: the same words as for one that does not
+        exist, or any caller could learn which titles and ids other people's sessions have. A configured
+        admin can list them all with ``/resume all`` and is told the real reason."""
+        return t("gateway.resume.blocked_not_owner" if self._resume_caller_is_admin(source)
+                 else "gateway.resume.not_found", name=name)
+
     async def _resume_access_denied_reply(self, source, target_id: str, name: str, allow_all: bool,
                                           allow_cross_room: bool) -> Optional[str]:
         """IDOR guard: a session id/title is a routing handle, not authority — bind /resume to the
@@ -1377,7 +1392,7 @@ class GatewaySessionCommandsMixin:
                 return None
             # Decided before the hints below: they name the target's room and suggest the flag.
             if not await self._matrix_cross_room_allowed(source, target_origin, stored):
-                return t("gateway.resume.blocked_not_owner", name=name)
+                return self._resume_refused(source, name)
             if allow_cross_room:
                 return None
             if target_origin is None or stored is None or stored[0].chat_id != target_origin.chat_id:
@@ -1386,7 +1401,7 @@ class GatewaySessionCommandsMixin:
                      room=target_origin.chat_name or target_origin.chat_id)
         if await self._resume_target_allowed(source, target_id, allow_override=(allow_all or allow_cross_room)):
             return None
-        return t("gateway.resume.blocked_not_owner", name=name)
+        return self._resume_refused(source, name)
 
     async def _handle_resume_command(self, event: MessageEvent) -> str:
         """Handle /resume [all|full|search <q>|<number|id|title>] — list sessions or switch to one."""

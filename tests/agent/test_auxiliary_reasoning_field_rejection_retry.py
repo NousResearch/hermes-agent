@@ -64,6 +64,30 @@ def test_reasoning_effort_rejection_retries_once_without_reasoning_fields(async_
     assert retry["model"] == first["model"]
 
 
+@pytest.mark.parametrize("async_mode", [False, True], ids=["sync", "async"])
+def test_screening_422_is_a_reasoning_rejection_only_on_nvidia(async_mode):
+    """NVIDIA refuses any request carrying a reasoning field in the words of a content refusal (#176318): one
+    retry without it, and a second refusal surfaces. From another provider those words are a real refusal."""
+    rejection = RuntimeError("Error code: 422 - {'error': {'message': 'input rejected by content safety screening'}}")
+    rejection.status_code = 422
+    nvidia = "https://integrate.api.nvidia.com/v1"
+    for base_url, answers in ((nvidia, [rejection, {"ok": True}]), (nvidia, [rejection, rejection]),
+                              ("https://relay.example/v1", [rejection])):
+        client = MagicMock(base_url=base_url)
+        create = client.chat.completions.create = (AsyncMock if async_mode else MagicMock)(
+            side_effect=[*answers, AssertionError("sent once too often")])
+        if answers[-1] is rejection:
+            with pytest.raises(RuntimeError, match="content safety screening"):
+                _call(async_mode, client)
+        else:
+            assert _call(async_mode, client) == {"ok": True}
+        first, *retries = (call.kwargs for call in create.call_args_list)
+        assert first["reasoning_effort"] == "none" and len(retries) == len(answers) - 1
+        for retry in retries:
+            assert "reasoning_effort" not in retry
+            assert retry["extra_body"] == {"response_format": {"type": "json_object"}}  # unrelated fields survive
+
+
 def test_unrelated_400_does_not_strip_reasoning_fields():
     """A 400 that does not name a reasoning field must not silently drop the thinking-off encoding."""
     client = MagicMock()

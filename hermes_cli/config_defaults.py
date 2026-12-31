@@ -770,6 +770,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
     "display": {
         "compact": False,
+        "banner_hyperlinks": True,
         "personality": "",
         "resume_display": "full",
         # Recap tuning for /resume and startup resume.

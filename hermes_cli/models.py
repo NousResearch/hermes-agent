@@ -2287,10 +2287,13 @@ def probe_api_models(
 ) -> dict[str, Any]:
     """Probe a ``/models`` endpoint with light URL heuristics (``base`` then ``base±/v1``).
     ``anthropic_messages`` mode sends ``x-api-key`` + ``anthropic-version`` instead of a bearer; the
-    ``data[].id`` response shape is identical. ``models`` is None when no candidate answered."""
-    normalized = (base_url or "").strip().rstrip("/")
-    if not normalized:
+    ``data[].id`` response shape is identical. ``models`` is None when no candidate answered. A query in
+    *base_url* stays behind the path of every URL requested or returned."""
+    path, separator, query = (base_url or "").strip().partition("?")
+    path, suffix = path.rstrip("/"), separator + query
+    if not path:
         return _probe_result(None, None, "")
+    normalized = path + suffix
     from providers import profile_for_host
 
     owner = profile_for_host(normalized, metadata=True)
@@ -2298,18 +2301,15 @@ def probe_api_models(
     if owned is not None:
         return _probe_result(*owned)
 
-    alternate_base = normalized[:-3].rstrip("/") if normalized.endswith("/v1") else normalized + "/v1"
-    candidates: list[tuple[str, bool]] = [(normalized, False)]
-    if alternate_base and alternate_base != normalized:
-        candidates.append((alternate_base, True))
-
-    tried, _neg_key = [], _probe_neg_key(normalized)
+    alternate = path[:-3].rstrip("/") if path.endswith("/v1") else path + "/v1"
+    alternate_url = alternate + suffix if alternate else None
+    candidates = [(path, False), (alternate, True)] if alternate else [(path, False)]
+    unanswered = _probe_result(None, f"{path}/models{suffix}", normalized, alternate_url)
+    _neg_key = _probe_neg_key(normalized)
     if _neg_key is not None:
         _neg_seen = _probe_neg_cache.get(_neg_key)
         if _neg_seen is not None and (time.monotonic() - _neg_seen) < _PROBE_NEG_TTL:
-            return _probe_result(
-                None, normalized.rstrip("/") + "/models", normalized,
-                alternate_base if alternate_base != normalized else None)
+            return unanswered
     headers: dict[str, str] = {"User-Agent": hermes_user_agent()}
     if urllib.parse.urlparse(normalized).hostname == "generativelanguage.googleapis.com":
         headers["X-Goog-Api-Client"] = hermes_user_agent("hermes-agent")
@@ -2332,8 +2332,7 @@ def probe_api_models(
         _open_kwargs["ssl_context"] = _ssl_context
     all_timed_out, started = True, time.monotonic()
     for candidate_base, is_fallback in candidates:
-        url = candidate_base.rstrip("/") + "/models"
-        tried.append(url)
+        url = f"{candidate_base}/models{suffix}"
         try:
             data = _get_json(url, headers=headers, **_open_kwargs, timeout=max(  # one wait for both URLs
                 timeout - (time.monotonic() - started), min(timeout, 5.0)) if is_fallback else timeout)
@@ -2351,14 +2350,11 @@ def probe_api_models(
         probed = [item.get("id", "") for item in data.get("data", [])
                   if not (isinstance(item, dict) and note_catalog_item(item))]
         return _probe_result(
-            probed, url, candidate_base.rstrip("/"),
-            alternate_base if alternate_base != candidate_base else normalized, is_fallback)
+            probed, url, candidate_base + suffix, normalized if is_fallback else alternate_url, is_fallback)
 
     if _neg_key is not None and all_timed_out:
         _probe_neg_cache[_neg_key] = time.monotonic()
-    return _probe_result(
-        None, tried[0] if tried else normalized.rstrip("/") + "/models", normalized,
-        alternate_base if alternate_base != normalized else None)
+    return unanswered
 
 
 # Legacy id-regex filter for items with no surface tag; unreachable (deletable) once every catalog

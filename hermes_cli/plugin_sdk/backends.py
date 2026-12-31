@@ -205,9 +205,9 @@ def edit_user_config(dotted: str, change: Callable[[dict[str, Any]], bool | None
         raise PermissionError(config.format_managed_message(f"change {dotted}"))
     config_path = config.get_config_path()
     with config.user_config_edit(config_path) as user_config:
-        if change(user_config) is False:
-            return False
         try:
+            if change(user_config) is False:
+                return False
             with refusing_locked_omissions(dotted.partition(".")[0], *also):
                 config.atomic_config_replace(config_path, user_config)
         except ConfigLockedError as exc:

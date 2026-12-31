@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+import sys
 import time
 from pathlib import Path
 
@@ -377,6 +378,20 @@ def test_messages_headers_are_the_ones_hermes_own_client_sends(home, url, key, e
         assert handed.get(name) == sent.get(name), name
     if "oat01" in key and "Anthropic-Beta" in extra:
         assert {"oauth-2025-04-20", "mine-2026-01-01"} <= set(handed["anthropic-beta"].split(","))
+
+
+@pytest.mark.parametrize("extra", [{}, {"Authorization": "Bearer stale", "X-Api-Key": "stale", "api-key": "stale"}])
+@pytest.mark.parametrize("url, key, expected", [
+    ("https://gateway.example/anthropic", "gateway-token", {"authorization": "Bearer gateway-token"}),
+    ("https://api.anthropic.com", "sk-" + "ant-api03-" + "k" * 40, {"x-api-key": "sk-" + "ant-api03-" + "k" * 40})])
+def test_messages_key_cmd_uses_bearer_on_a_gateway(home, url, key, expected, extra):
+    _configure(home, providers={"lab": {
+        "base_url": url, "api_mode": "anthropic_messages", "models": ["m"], "extra_headers": {**extra, "X-Gateway": _GATEWAY},
+        "key_cmd": f'"{sys.executable}" -c "print(\'{key}\')"'}})  # quoted for sh and cmd.exe alike
+    _load(home, ["lab"])
+    headers = {name.lower(): value for name, value in _ask("lab")["headers"].items()}
+    assert {name: headers[name] for name in ("authorization", "x-api-key", "api-key") if name in headers} == expected
+    assert headers["x-gateway"] == _GATEWAY
 
 
 def test_a_frozen_turn_never_pairs_the_live_key_with_another_accounts_headers(tmp_path, monkeypatch):

@@ -428,11 +428,12 @@ def test_a_builtin_alias_the_plugin_also_claims_keeps_its_route(kit, offered) ->
 
 
 @in_process
-def test_a_model_is_checked_at_the_address_being_offered(kit) -> None:
+@pytest.mark.parametrize("query", ["", "?tenant=a"])
+def test_a_model_is_checked_at_the_address_being_offered(kit, query) -> None:
     class Models(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             body = json.dumps({"object": "list", "data": [{"id": "only-here", "object": "model"}]}).encode()
-            self.send_response(200 if self.path == "/v1/models" else 404)
+            self.send_response(200 if self.path == f"/v1/models{query}" else 404)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -442,7 +443,7 @@ def test_a_model_is_checked_at_the_address_being_offered(kit) -> None:
 
     with HTTPServer(("127.0.0.1", 0), Models) as listing:
         threading.Thread(target=listing.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{listing.server_port}/v1"
+        url = f"http://127.0.0.1:{listing.server_port}/v1{query}"
         before = _config(kit.home)
         assert kit.offer(model="served-nowhere", base_url=url)[0] == "ModelAssignmentRejected" and _config(kit.home) == before
         assert kit.offer(model="only-here", base_url=url) == ["kit-route", "only-here", url]
@@ -463,8 +464,8 @@ def plane(kit, monkeypatch):
 
 
 @in_process
-@pytest.mark.parametrize("locked", ["plugins", "plugins.model_offers"])
-def test_an_offer_whose_record_is_locked_changes_nothing(kit, plane, locked) -> None:
+@pytest.mark.parametrize("locked", ["plugins", "plugins.model_offers", "model", "model.provider", "model.default"])
+def test_an_offer_with_a_locked_route_or_record_changes_nothing(kit, plane, locked) -> None:
     plane.upper_locks = [{"path": locked, "level": "tenant"}]
     refused = kit.offer()
     assert refused[0] == "PermissionError" and "locked" in refused[1]

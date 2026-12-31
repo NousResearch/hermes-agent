@@ -119,7 +119,8 @@ def _failure(exc: Exception) -> str:
 
 
 def _runtime(provider: str, model: str) -> tuple[dict[str, Any], str]:
-    """The live runtime with its key as text, or `({}, why it failed)`. Refreshes a sign-in like any Hermes call."""
+    """The live runtime with its key as text, or `({}, why it failed)`. Refreshes a sign-in like any Hermes call.
+    `minted` tells a key made per request from a stored one."""
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
     try:
@@ -129,7 +130,7 @@ def _runtime(provider: str, model: str) -> tuple[dict[str, Any], str]:
             key = key()
     except Exception as exc:  # health: allow BLE001 -- the caller raises plain text, without the frames holding tokens
         return {}, _failure(exc)
-    return {**runtime, "api_key": str(key or "").strip()}, ""
+    return {**runtime, "api_key": str(key or "").strip(), "minted": callable(runtime.get("api_key"))}, ""
 
 
 def _sign_in_kind(runtime: Mapping[str, Any], key: str) -> "SignInKind":
@@ -153,10 +154,13 @@ def _sign_in_kind(runtime: Mapping[str, Any], key: str) -> "SignInKind":
     return "oauth" if registered is not None and registered.auth_type.startswith("oauth") else "api_key"
 
 
-def _anthropic_headers(key: str, base_url: str, provider: str) -> dict[str, str]:
+def _anthropic_headers(key: str, base_url: str, provider: str, *, minted: bool) -> dict[str, str]:
     from agent import anthropic_adapter as adapter
+    from agent.anthropic_credentials import is_native_anthropic_host
 
     style = adapter._auth_style(key, base_url, base_url, provider)
+    if minted and style != "oauth" and not is_native_anthropic_host(base_url):
+        style = "bearer"  # as the client's request hook sends a minted key
     credential = {"Authorization": f"Bearer {key}"} if style in ("bearer", "oauth") else {"x-api-key": key}
     return {**(credential if key else {}), **adapter.route_headers(style, base_url, base_url)}
 
@@ -175,7 +179,11 @@ def _headers(runtime: Mapping[str, Any], key: str, base_url: str) -> dict[str, s
     extra = get_custom_provider_extra_headers(configured, provider_name=custom_header_name(
         provider, str(runtime.get("requested_provider") or ""), configured, key))
     if runtime.get("api_mode") == "anthropic_messages":
-        return merge_extra_headers(_anthropic_headers(key, base_url, provider), extra)
+        minted = bool(runtime.get("minted"))
+        if minted:  # the client's request hook drops configured credentials for the minted one
+            extra = {name: value for name, value in extra.items()
+                     if name.lower() not in ("authorization", "api-key", "x-api-key")}
+        return merge_extra_headers(_anthropic_headers(key, base_url, provider, minted=minted), extra)
     client = {"default_headers": merge_headers_ci(
         {"Authorization": f"Bearer {key}"} if key else None,
         _endpoint_default_headers(configured, provider, xai=True), extra)}

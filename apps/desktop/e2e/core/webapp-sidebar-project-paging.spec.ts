@@ -433,21 +433,24 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
       await page.screenshot({ path: path.join(shotDir, '02-page1-load-older.png') })
     }
 
-    // Insert 2 brand-new chats mid-scroll BEFORE clicking "Load older" -> page 2 must NOT shift or duplicate!
-    insertFreshChats(sandbox, repoDir, projectId, 86, 2)
-
     await loadOlderBtn.click()
     await showAllLoaded(projectGroup)
-    // The two new chats arrive on top now; the last ones shown must not fold away for them.
-    await expect(projectGroup.getByText('Paged Chat #087')).toBeVisible({ timeout: 15_000 })
     await expect(projectGroup.getByText('Paged Chat #060')).toBeVisible({ timeout: 15_000 })
     await expect(projectGroup.getByText('Paged Chat #036')).toBeVisible()
+
+    // Insert 2 brand-new chats mid-scroll. They arrive on top: the last chats shown must not fold away for
+    // them, and page 3 must not shift or duplicate.
+    insertFreshChats(sandbox, repoDir, projectId, 86, 2)
+    await expect(projectGroup.getByText('Paged Chat #086')).toBeVisible({ timeout: 15_000 })
+    await expect(projectGroup.getByText('Paged Chat #087')).toBeVisible({ timeout: 15_000 })
+    await expect(projectGroup.getByText('Paged Chat #036')).toBeVisible()
+    await expect(loadOlderBtn).toBeVisible()
     if (shotDir) {
       await projectGroup.getByText('Paged Chat #060').scrollIntoViewIfNeeded()
       await page.screenshot({ path: path.join(shotDir, '03-after-load-older-page2.png') })
     }
 
-    // Assert zero duplicate titles across rendered rows and verify cursor RPC stayed anchored past mid-scroll inserts.
+    // Assert zero duplicate titles across rendered rows and the exact cursor page.
     await expect
       .poll(
         () =>
@@ -474,8 +477,6 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
     expect(page2Ids).toHaveLength(25)
     expect(page2Ids[0]).toBe('paged-060')
     expect(page2Ids[24]).toBe('paged-036')
-    expect(page2Ids).not.toContain('paged-086')
-    expect(page2Ids).not.toContain('paged-087')
 
     const expectedPage2Titles = [
       'Paged Chat #005',
@@ -523,7 +524,11 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
         typeof r.params.cursor === 'string' &&
         Boolean(r.reply?.result)
     )
+    // The cursor stayed anchored past the chats inserted before page 3.
+    expect(rpcProjectSessionIds(pagedRpcs[1])[0]).toBe('paged-035')
     const allCursorPageIds = pagedRpcs.flatMap(rpcProjectSessionIds)
+    expect(allCursorPageIds).not.toContain('paged-086')
+    expect(allCursorPageIds).not.toContain('paged-087')
     expect(new Set(allCursorPageIds).size).toBe(allCursorPageIds.length)
 
     const finalTitles = await collectVirtualizedProjectTitles(projectGroup)

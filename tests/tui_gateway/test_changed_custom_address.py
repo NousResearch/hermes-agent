@@ -1,11 +1,13 @@
 """The terminal app's side of ``tests/gateway/test_changed_custom_address.py``: a real ``tui_gateway`` process."""
-import time
-
 import pytest
 
 from tests.fixtures.local_and_custom_servers import OwnServer
-from tests.gateway.test_changed_custom_address import _configure, _origin, two_servers  # noqa: F401 -- fixture
-from tests.tui_gateway.test_local_chat_text_stays_local import rig  # noqa: F401 -- fixture
+from tests.gateway import test_changed_custom_address as gateway_side
+from tests.gateway.test_changed_custom_address import _configure, _origin
+from tests.tui_gateway import test_local_chat_text_stays_local as local_chat
+from tests.waiting import wait_until
+
+rig, two_servers = local_chat.rig, gateway_side.two_servers
 
 
 def _turn(app, sid, text, *servers):
@@ -17,13 +19,13 @@ def _turn(app, sid, text, *servers):
 
 def _pick(app, sid, model):
     """``/model`` once the turn before it has ended: until then it only queues, and is resolved at the next message."""
-    while app.call("config.set", session_id=sid, key="model", value=f"{model} --session")["result"].get("deferred"):
-        time.sleep(0.2)
+    wait_until(lambda: not app.call("config.set", session_id=sid, key="model", value=f"{model} --session")["result"].get(
+        "deferred"), timeout=60, what=f"the pick of {model}")
 
 
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("old_server, restart", [("on", False), ("off", False), ("on", True)])
-def test_an_open_chat_follows_the_changed_entry(rig, two_servers, old_server, restart):  # noqa: F811
+def test_an_open_chat_follows_the_changed_entry(rig, two_servers, old_server, restart):
     (servers, start), (old, new) = rig, two_servers
     servers.config("custom:custom")
     _configure(servers.home, old.url)
@@ -49,7 +51,7 @@ def test_an_open_chat_follows_the_changed_entry(rig, two_servers, old_server, re
 
 
 @pytest.mark.platforms("linux")
-def test_a_typed_address_ignores_the_changed_entry(rig, two_servers):  # noqa: F811
+def test_a_typed_address_ignores_the_changed_entry(rig, two_servers):
     (servers, start), (entry, moved) = rig, two_servers
     own = OwnServer()
     try:

@@ -781,7 +781,7 @@ def custom_endpoint_source() -> str:
         provider = model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else ""
         base = (base or "").strip()
         return base if base and _config_base_url_trustworthy_for_bare_custom(base, provider) else ""
-    except Exception:
+    except Exception:  # health: allow BLE001 -- a guard read: unreadable means no configured endpoint, never a failed switch
         return ""
 
 

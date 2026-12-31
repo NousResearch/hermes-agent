@@ -9,7 +9,9 @@ from types import SimpleNamespace
 import pytest
 
 from tests.fixtures.local_and_custom_servers import OwnServer
-from tests.gateway.test_local_pick_text_stays_local import gateway_chat  # noqa: F401 -- fixture
+from tests.gateway import test_local_pick_text_stays_local as local_pick
+
+gateway_chat = local_pick.gateway_chat
 
 
 def _configure(home, url, key="old-key", name="custom", **extra):
@@ -37,7 +39,7 @@ def two_servers():
 
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("old_server, restart", [("on", False), ("off", False), ("on", True)])
-def test_a_gateway_chat_follows_the_changed_entry(gateway_chat, two_servers, old_server, restart):  # noqa: F811
+def test_a_gateway_chat_follows_the_changed_entry(gateway_chat, two_servers, old_server, restart):
     servers, run = gateway_chat
     old, new = two_servers
     saved = {}
@@ -70,7 +72,7 @@ def test_a_gateway_chat_follows_the_changed_entry(gateway_chat, two_servers, old
 
 
 @pytest.mark.platforms("linux")
-def test_a_gateway_chat_on_a_typed_address_ignores_the_changed_entry(gateway_chat, two_servers):  # noqa: F811
+def test_a_gateway_chat_on_a_typed_address_ignores_the_changed_entry(gateway_chat, two_servers):
     servers, run = gateway_chat
     entry, moved = two_servers
     own, saved = OwnServer(), {}

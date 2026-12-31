@@ -54,8 +54,10 @@ def route_takes_video(agent: Any, cfg: Any) -> bool:
 
     if getattr(agent, "api_mode", "") != "chat_completions" or _route_key(agent) in (getattr(agent, "_video_refused_by", None) or ()):
         return False
-    provider, model, _ = _route_key(agent)
-    return lookup_supports_video(provider, model, cfg, requested_provider=getattr(agent, "requested_provider", "") or "") is True
+    provider, model, base_url = _route_key(agent)
+    return lookup_supports_video(
+        provider, model, cfg, requested_provider=getattr(agent, "requested_provider", "") or "",
+        base_url=base_url or None) is True
 
 
 class _Group(NamedTuple):

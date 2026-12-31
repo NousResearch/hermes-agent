@@ -137,6 +137,18 @@ def test_set_theme_applies_and_picks(window):
     assert window.agent.theme_callback({"picker": "accent"}) == {"success": True, "picked": {"accent": "violet"}}
 
 
+@pytest.mark.parametrize(("answer", "result"), [
+    ("", {"success": False, "error": "No Hermes Desktop window answered the theme request."}),
+    ("{bad", {"success": True, "text": "{bad"}),
+    ("null", {"success": True, "text": "null"}),
+    ("[]", {"success": True, "text": "[]"}),
+])
+def test_an_apply_answer_that_is_not_a_json_object_still_reaches_the_model(window, monkeypatch, answer, result):
+    monkeypatch.setattr(local_desktop_ui, "_ask", lambda turn, agent, method, params, timeout: answer)
+    local_viewer_events.wire(window.turn, window.agent)
+    assert window.agent.theme_callback({"accent": "violet"}) == result
+
+
 def test_tour_fails_fast_once_no_window_answered(window, monkeypatch):
     monkeypatch.setattr(local_desktop_ui, "_TOUR_PROBE_TIMEOUT_S", 0.3)
     window.silent.add("tour")

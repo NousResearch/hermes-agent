@@ -760,6 +760,29 @@ _TAG_REFRESH_TIMEOUT_SECONDS = 30
 _HISTORY_FETCH_TIMEOUT_SECONDS = 900
 
 
+def _release_tag_remotes(repo_root: Path, **run_kwargs) -> list[str]:
+    """Remotes to sweep version tags from, in git's configured order (#136115).
+
+    Tags are refs, not objects: a clone fetched with ``--no-tags`` carries the release commits
+    while every ``refs/tags/v*`` is absent, so the nearest-reachable-tag identity (#122208) falls
+    back to an older tag the checkout happens to hold — or to ``unknown``. Which remote publishes
+    those tags depends on the install shape: a fork-clone install keeps the official repository on
+    ``upstream`` (``_add_upstream_remote``), a mirror sees its releases on ``origin``, and the
+    hardcoded ``origin`` therefore sweeps a remote that never receives them. Ask git instead:
+    ``git remote`` lists the configured remotes in configuration order, origin-then-sidings for a
+    normal clone and initial-remote-first for a mirror.
+
+    Never raises: an unreadable remote list returns ``[]`` and the caller keeps today's behavior.
+    """
+    result = run_git(
+        ["git"], ["remote"], cwd=str(repo_root), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=30, **run_kwargs,
+    )
+    if result.returncode != 0:
+        return []
+    return [name for name in result.stdout.split() if name.strip()]
+
+
 def fetch_full_commit_graph(repo_root: Path, *extra_refspecs: str, **run_kwargs) -> bool:
     """Refresh release tags and fill shallow history before publishing identity.
 
@@ -786,15 +809,38 @@ def fetch_full_commit_graph(repo_root: Path, *extra_refspecs: str, **run_kwargs)
         repo_root, shallow_path.read_text(encoding="utf-8-sig").split()))
     if converts:
         fetch_filter = "blob:none"
+    remotes = _release_tag_remotes(repo_root, **run_kwargs) or ["origin"]
+
+    def _fetch_tags(remote: str, refspecs: tuple[str, ...]) -> Optional[subprocess.CalledProcessError]:
+        try:
+            run_git(
+                ["git"], ["fetch", "--quiet", *(["--unshallow"] if shallow else []),
+                 *([f"--filter={fetch_filter}"] if fetch_filter else []),
+                 "--no-tags", remote, "refs/tags/v*:refs/tags/v*", *refspecs],
+                cwd=str(repo_root), check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
+                timeout=_HISTORY_FETCH_TIMEOUT_SECONDS if shallow else _TAG_REFRESH_TIMEOUT_SECONDS,
+                **run_kwargs,
+            )
+            return None
+        except subprocess.CalledProcessError as exc:
+            return exc
+
     try:
-        run_git(
-            ["git"], ["fetch", "--quiet", *(["--unshallow"] if shallow else []),
-             *([f"--filter={fetch_filter}"] if fetch_filter else []),
-             "--no-tags", "origin", "refs/tags/v*:refs/tags/v*", *extra_refspecs],
-            cwd=str(repo_root), check=True, capture_output=True, text=True,
-            encoding="utf-8", errors="replace",
-            timeout=_HISTORY_FETCH_TIMEOUT_SECONDS if shallow else _TAG_REFRESH_TIMEOUT_SECONDS, **run_kwargs,
-        )
+        # Sweep every configured remote, cheapest-first, so the identity is the newest release any
+        # of them can prove — and so a siting that is unreachable (offline fork, expired credential)
+        # cannot hide a reachable one. Only the FIRST remote also carries the caller's branch
+        # refspecs (the shallow heal), so a later siting cannot pull an unrelated branch over the
+        # tracked one. When every siting fails, report the first error as the single-remote path did.
+        first_error = _fetch_tags(remotes[0], tuple(extra_refspecs))
+        for remote in remotes[1:]:
+            error = _fetch_tags(remote, ())
+            if error is None:
+                first_error = None
+            else:
+                logger.debug("release-tag fetch from '%s' failed: %s", remote, (error.stderr or "").strip())
+        if first_error is not None:
+            raise first_error
     finally:
         # git writes the partial-clone config before it fetches, so a failed fetch converts too.
         if converts:

@@ -222,12 +222,13 @@ def test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated(wire, bou
     assert posts == ["fake-refresh"] and agent._credential_pool_entry_id == "bound"
 
 
-def test_a_rotation_during_the_send_keeps_the_borrowed_transport_until_it_returns(wire):
+def test_a_rotation_during_the_send_keeps_the_borrowed_transport_until_it_returns(wire, monkeypatch):
     """The turn renews the credential while the keep-alive is on the wire and the reply still arrives (the
     first send serves it). Closing the client it replaced would close the transport the send is using
     (#180014): the old client stays open for the send and is closed as it returns."""
     sent, accepted = wire
     accepted.add(ARMED)
+    monkeypatch.setattr(anthropic_credentials, "resolve_anthropic_token", lambda **_: ARMED)
     agent = _agent()
     warmer, run = _armed(agent)
     old_client = agent._anthropic_client

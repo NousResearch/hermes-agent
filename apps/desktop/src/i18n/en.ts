@@ -371,6 +371,7 @@ export const en: Translations = {
     send: 'Send',
     set: 'Set',
     skip: 'Skip',
+    suggestions: 'Suggestions',
     update: 'Update',
     tryHint: term => `Try “${term}”`,
     on: 'On',

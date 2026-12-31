@@ -417,6 +417,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     send: string
     set: string
     skip: string
+    /** Read by screen readers only: the name of a list of completions beside a text field. */
+    suggestions: string
     update: string
     tryHint: (term: string) => string
     on: string

@@ -2115,13 +2115,15 @@ ink beside the brand pixel.
   persists per conversation and owner, not globally. Hidden sections stay
   mounted but inert so their disclosure choices survive; reduced motion is instant.
 - Popping out a composer makes it the window's only visible composer. It keeps
-  its viewport placement while hover or keyboard focus selects a chat pane;
-  moving back into the editor retains that recipient. Drafts, attachments and
+  its viewport placement while a click or keyboard focus selects a chat pane;
+  moving the pointer never does. Drafts, attachments and
   queues stay session-owned. Docking restores the individual pane composers.
-  In either placement, moving into a chat pane gives its editor typing focus
-  immediately and preserves its caret. Layout-only hover events and delayed
-  focus callbacks cannot replace that choice, and a live transcript selection
-  is never cleared by focus-follow. Movement within the same pane
+  In either placement, the pointer over another chat leaves typing focus where it
+  is: a held key, Enter above all, must never reach a chat the pointer merely
+  crossed. Moving within the chat already in use hands typing focus back to its
+  editor with its caret, unless a key is held down. Delayed focus callbacks
+  cannot replace the chosen chat, and a live transcript selection is never
+  cleared. Movement within the same pane
   must not flush React; deliberate Tab navigation and clicked controls still work.
   An inline message edit is a typing target of its own: opening one keeps focus
   in the edit editor, and neither its mount-time focus nor mouse movement while

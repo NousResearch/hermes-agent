@@ -10,14 +10,85 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import logging
 from typing import Any, Callable, Optional
 
 from agent.credential_pool import custom_provider_pool_key_candidates, load_pool
 from agent.credential_pool_plugin import runtime_row
 from agent.custom_entry_pool import entry_scoped_pool
+from hermes_constants import hermes_home_key
+from utils import base_url_hostname
 
 logger = logging.getLogger(__name__)
+
+# Per-process dedup for named custom provider placeholder-key logs; keyed by
+# (profile home, provider label, base URL, declared_key_source).
+_LOGGED_PLACEHOLDER_CUSTOM_KEY_KEYS: set[tuple[str, str, str, bool]] = set()
+
+# Explicit local/private ranges where an auth-free OpenAI-compatible server (Ollama, llama.cpp,
+# vLLM, Halogen, Tailscale LAN) is expected by design. Explicit networks avoid stdlib
+# ``ip.is_private`` quirks (e.g. cloud-metadata 169.254.0.0/16 or TEST-NET blocks).
+_AUTH_FREE_LOCAL_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "::1/128",
+    "fc00::/7",
+))
+
+
+def _is_auth_free_local_base_url(base_url: str) -> bool:
+    """True when *base_url* targets a loopback, RFC 1918/4193/6598 private, or ``.local`` host."""
+    host = base_url_hostname(base_url)
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.partition("%")[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return any(ip in net for net in _AUTH_FREE_LOCAL_NETWORKS)
+
+
+def log_named_custom_placeholder_key(
+    custom_entry: dict[str, Any],
+    provider: str,
+    custom_base: str,
+    *,
+    log: logging.Logger = logger,
+) -> None:
+    """Log placeholder ``no-key-required`` usage once per profile/provider/endpoint.
+
+    Auth-free local/private endpoints with no declared external key source log at ``DEBUG``;
+    routable endpoints and entries whose declared ``key_env`` / ``key_cmd`` resolved empty
+    keep ``WARNING`` so genuine misconfigurations surface without flooding logs on repeat calls.
+    """
+    provider_label = custom_entry.get("name") or provider
+    declared_key_source = any(
+        str(custom_entry.get(k) or "").strip() != ""
+        for k in ("key_env", "api_key_env", "key_cmd")
+    )
+    dedup_key = (hermes_home_key(), str(provider_label), custom_base, declared_key_source)
+    if dedup_key in _LOGGED_PLACEHOLDER_CUSTOM_KEY_KEYS:
+        return
+    _LOGGED_PLACEHOLDER_CUSTOM_KEY_KEYS.add(dedup_key)
+    log_fn = (
+        log.debug
+        if (_is_auth_free_local_base_url(custom_base) and not declared_key_source)
+        else log.warning
+    )
+    log_fn(
+        "resolve_provider_client: named custom provider %r has no resolvable "
+        "api_key — request will be sent with placeholder no-key-required "
+        "and will 401 on auth-required endpoints",
+        provider_label,
+    )
 
 
 def _normalize_api_key(raw: Any) -> str | Callable[[], str]:

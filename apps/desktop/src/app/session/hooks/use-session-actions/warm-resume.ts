@@ -1,4 +1,6 @@
 import type { ChatMessage } from '@/lib/chat-messages'
+import { gatewayAgentReady } from '@/store/profile'
+import type { SessionProfileRoute } from '@/store/session-request-router'
 
 import type { ClientSessionState } from '../../../types'
 
@@ -41,4 +43,23 @@ export function applyWarmEntryMessages(
   } else if (!keepsPaintedTranscript) {
     setMessages([])
   }
+}
+
+/** Whether a click can bind the warm target straight away: its transcript is proven (`warmPaintMessages`) and the
+ *  gateway of the agent that owns it is already the one in front. */
+export function bindsAtEntry<Warm extends { state: ClientSessionState }>(
+  warmAtEntry: null | Warm,
+  warmPaintMessages: ChatMessage[] | null,
+  ownerRoute: SessionProfileRoute | undefined,
+  listedStored: { connection_id?: null | string; profile?: null | string } | undefined,
+  ambientConnectionId: string
+): warmAtEntry is Warm {
+  return (
+    warmAtEntry !== null &&
+    warmPaintMessages !== null &&
+    gatewayAgentReady(
+      ownerRoute?.connectionId || listedStored?.connection_id || ambientConnectionId,
+      ownerRoute?.profile || listedStored?.profile || 'default'
+    )
+  )
 }

@@ -46,7 +46,8 @@ import {
   $newChatRoute,
   $profiles,
   ensureGatewayAgent,
-  ensureGatewayProfile
+  ensureGatewayProfile,
+  gatewayAgentReady
 } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
@@ -144,7 +145,9 @@ vi.mock('@/hermes', async importOriginal => ({
 vi.mock('@/store/profile', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ensureGatewayAgent: vi.fn().mockResolvedValue(undefined),
-  ensureGatewayProfile: vi.fn().mockResolvedValue(undefined)
+  ensureGatewayProfile: vi.fn().mockResolvedValue(undefined),
+  // jsdom has no socket in front: a test that switches within one gateway says so.
+  gatewayAgentReady: vi.fn(() => false)
 }))
 
 vi.mock('@/store/gateway', async importOriginal => {
@@ -3116,6 +3119,35 @@ describe('resumeSession warm switch away from a streaming session (#89696)', () 
     })
     expect(setItemSpy.mock.calls.filter(([k]) => String(k).includes('stored-B')).length).toBeGreaterThanOrEqual(1)
     setItemSpy.mockRestore()
+  })
+
+  it('goes straight to a loaded chat when its gateway is already in front', async () => {
+    const { harness } = await mountWithStreamingForegroundAndWarmTarget()
+
+    const transcriptProvenance = createPersistedDisplayTranscriptProvenance({
+      lineageRootId: null,
+      scope: 'default',
+      storedSessionId: 'stored-B'
+    })
+
+    act(() => {
+      harness.cache.updateSessionState('rt-B', state => ({ ...state, transcriptProvenance }), 'stored-B')
+    })
+    vi.mocked(gatewayAgentReady).mockReturnValue(true)
+    const active: (null | string)[] = []
+    const unlisten = $activeSessionId.listen(id => active.push(id))
+
+    const pending = harness.resume('stored-B', true)
+    expect($activeSessionId.get()).toBe('rt-B')
+    streamIntoA(harness)
+    await act(async () => void (await pending))
+    unlisten()
+    vi.mocked(gatewayAgentReady).mockReturnValue(false)
+
+    // Each entry redraws the window: "no active chat" in between is a redraw of its own.
+    expect(active).toEqual(['rt-B'])
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A ')
   })
 })
 

@@ -22,7 +22,7 @@ import {
   type ScrollToBottom
 } from 'use-stick-to-bottom'
 
-import { useComposerSurfaceId } from '@/app/chat/composer/scope'
+import { ComposerScopeProvider, useComposerScope, useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
@@ -51,6 +51,7 @@ import { isSecondaryWindow } from '@/store/windows'
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
+import { BranchTipProvider, useBranchTip } from './branch-tip'
 import { useFirstPaintFill } from './first-paint-fill'
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
@@ -425,23 +426,45 @@ function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
   return rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
 }
 
+/** What the mounted rows read about their chat. A chat switch moves both to the new chat before its messages
+ *  arrive; following it at once redrew every message of the chat being left, right before they unmount
+ *  (HADESK-866). The same messages follow a real change (a chat that got a new id) in a render of their own. */
+function useRowChat(transcript: string) {
+  const scope = useComposerScope()
+  const branchTip = useBranchTip()
+  const [shown, setShown] = useState({ branchTip, scope, transcript })
+
+  useEffect(() => {
+    startTransition(() => setShown({ branchTip, scope, transcript }))
+  }, [branchTip, scope, transcript])
+
+  return shown.transcript === transcript ? shown : { branchTip, scope }
+}
+
 function TranscriptRows({
   children,
   ledger,
-  onFoldToggle
+  onFoldToggle,
+  transcript
 }: {
   children: ReactNode
+  transcript: string
   ledger: TranscriptRowKeys
   onFoldToggle: (opening: boolean) => void
 }) {
   const [frames] = useState<ImageFrames>(() => new Map())
+  const { branchTip, scope } = useRowChat(transcript)
 
   return (
-    <TranscriptRowKeysContext value={ledger}>
-      <FoldToggleContext value={onFoldToggle}>
-        <ImageFramesContext value={frames}>{children}</ImageFramesContext>
-      </FoldToggleContext>
-    </TranscriptRowKeysContext>
+    <ComposerScopeProvider value={scope}>
+      <BranchTipProvider value={branchTip}>
+        <TranscriptRowKeysContext value={ledger}>
+          <FoldToggleContext value={onFoldToggle}>
+            <ImageFramesContext value={frames}>{children}</ImageFramesContext>
+          </FoldToggleContext>
+        </TranscriptRowKeysContext>
+      </BranchTipProvider>
+    </ComposerScopeProvider>
   )
 }
 
@@ -1971,7 +1994,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (
-            <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle}>{rows}</TranscriptRows>
+            <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle} transcript={structuralSignature}>{rows}</TranscriptRows>
           )}
           <TranscriptEdgeButton
             label={t.assistant.thread.showNewer}

@@ -1,39 +1,58 @@
-"""Ollama's /v1 route drops the per-request num_ctx; /api/ps tells the truth after the first response.
+"""Ollama's /v1 route drops the requested num_ctx; /api/ps shows the window it loaded (#43900, #132607)."""
 
-Covers agent/ollama_served_context.py (#43900, #132607): a served window smaller than the detected
-one must warn once and clamp the compressor; a matching window must stay silent.
-"""
-
+import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
-from agent.ollama_served_context import reconcile_served_context_after_response
+import pytest
 
-
-def _agent(believed=131072, window=131072, base_url="http://localhost:11434/v1"):
-    compressor = MagicMock()
-    compressor.context_length = window
-    return SimpleNamespace(
-        model="llama3.2:1b", base_url=base_url, api_key="ollama", provider="custom", api_mode="chat_completions",
-        _ollama_num_ctx=believed, context_compressor=compressor, _emit_warning=MagicMock(),
-    )
+from agent import ollama_served_context
+from agent.ollama_served_context import check_served_context
 
 
-def test_served_window_below_detected_warns_once_and_clamps_compressor():
+@pytest.fixture
+def ollama(monkeypatch):
+    """Per-model (loaded, detected) windows; ``gate`` holds /api/ps back."""
+    server = SimpleNamespace(windows={"big": (4096, 131072)}, gate=threading.Event(), probes=[])
+
+    def loaded(model, base_url, api_key):
+        assert server.gate.wait(10)
+        server.probes.append(model)
+        return server.windows[model][0]
+
+    monkeypatch.setattr(ollama_served_context, "query_ollama_served_context", loaded)
+    monkeypatch.setattr("agent.model_metadata.query_ollama_num_ctx", lambda model, *a, **k: server.windows[model][1])
+    return server
+
+
+def _agent():
+    agent = SimpleNamespace(model="big", base_url="http://localhost:11434/v1", api_key="ollama", _ollama_num_ctx=131072, warnings=[])
+    agent._emit_warning = agent.warnings.append
+    return agent
+
+
+def _join():
+    for thread in threading.enumerate():
+        if thread.name == "ollama-served-context":
+            thread.join(10)
+
+
+def test_a_smaller_loaded_window_warns_once_without_holding_the_reply(ollama):
     agent = _agent()
-    with patch("agent.ollama_served_context.query_ollama_served_context", return_value=4096) as probe:
-        reconcile_served_context_after_response(agent, api_call_count=1)
-        reconcile_served_context_after_response(agent, api_call_count=1)
-    probe.assert_called_once()
-    agent._emit_warning.assert_called_once()
-    message = agent._emit_warning.call_args.args[0]
-    assert "4,096" in message and "131,072" in message and "OLLAMA_CONTEXT_LENGTH=131072" in message
-    assert agent.context_compressor.update_model.call_args.kwargs["context_length"] == 4096
+    check_served_context(agent)  # returns while /api/ps still hangs
+    assert agent.warnings == []
+    ollama.gate.set()
+    _join()
+    check_served_context(agent)
+    _join()
+    assert len(agent.warnings) == 1 and "4,096" in agent.warnings[0] and "131,072" in agent.warnings[0]
 
 
-def test_served_window_matching_detected_is_silent():
-    agent = _agent(believed=65536, window=65536)
-    with patch("agent.ollama_served_context.query_ollama_served_context", return_value=65536):
-        reconcile_served_context_after_response(agent, api_call_count=1)
-    agent._emit_warning.assert_not_called()
-    agent.context_compressor.update_model.assert_not_called()
+def test_each_model_is_checked_against_its_own_window(ollama):
+    ollama.gate.set()
+    ollama.windows = {"big": (131072, 131072), "small": (8192, 8192), "cut": (4096, 65536)}
+    agent = _agent()
+    for agent.model in ("big", "small", "cut", "big"):
+        check_served_context(agent)
+        _join()
+    assert ollama.probes == ["big", "small", "cut"]
+    assert len(agent.warnings) == 1 and "65,536" in agent.warnings[0]

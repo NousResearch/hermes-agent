@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const deApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Hermes-Gateway ist nicht verbunden',
   sendFailed: 'Genehmigungsantwort konnte nicht gesendet werden',
+  alreadyAnswered: 'Diese Anfrage wurde bereits beantwortet. Ihre Auswahl wurde nicht bestätigt.',
+  permanentUnconfirmed: 'Diese Anfrage wurde bereits beantwortet. Der dauerhafte Zugriff wurde nicht bestätigt.',
   reconnect: 'Neu verbinden',
   timedOutSystemLine:
     'Die Freigabe ist abgelaufen — der Befehl wurde nicht ausgeführt. Bitten Sie Hermes, es erneut zu versuchen, oder erhöhen Sie das Limit unter Einstellungen → Sicherheit → Freigabe-Timeout.',
@@ -47,9 +49,40 @@ export const deApproval: Partial<ApprovalCopy> = {
     askTitle: (agent, machine) => `${agent} auf ${machine} diesen Computer nutzen lassen?`,
     askBody:
       'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. „Nicht erlauben“ schaltet das für diesen Agenten aus; auf seiner Seite kannst du es wieder einschalten.',
+    askBodyUnsaved:
+      'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. Deine Antwort wird nicht gespeichert: „Erlauben“ gilt für diesen Chat, „Nicht erlauben“ nur für diese Anfrage.',
     allow: 'Erlauben',
     deny: 'Nicht erlauben',
     askFailed: 'Deine Antwort konnte nicht gespeichert werden'
+  },
+  fileEdit: {
+    title: 'Diese Dateiänderung erlauben?',
+    partial: 'Diese Änderung ist zu lang, um sie ganz anzuzeigen: Der mittlere Teil fehlt.'
+  },
+  spend: {
+    title: 'Dieses kostenpflichtige Video starten?',
+    timedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — das Video wurde nicht gestartet und nichts wurde berechnet. Bitte Hermes, es erneut zu versuchen, wenn du es noch willst.'
+  },
+  schedule: {
+    title: 'Diesen Job planen?',
+    allowSession: 'Für diesen Chat erlauben',
+    alwaysAllowMenu: 'Neue Jobs immer erlauben…',
+    alwaysTitle: 'Neue geplante Jobs immer erlauben?',
+    alwaysDescription:
+      'Hermes erstellt geplante Jobs, ohne vorher zu fragen. Du kannst die Nachfrage wieder einschalten, indem du cron_create aus command_allowlist in config.yaml entfernst.',
+    timedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — der Job wurde nicht erstellt. Bitte Hermes, es erneut zu versuchen, oder erhöhe das Limit unter Einstellungen → Sicherheit → Freigabe-Zeitlimit.',
+    editTitle: 'Diesen Job ändern?',
+    editTimedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — der Job wurde nicht geändert. Bitte Hermes, es erneut zu versuchen, oder erhöhe das Limit unter Einstellungen → Sicherheit → Freigabe-Zeitlimit.',
+    batchTitle: 'Diese Jobs planen?',
+    batchSelected: (kept: number, total: number) => `${kept} von ${total} ausgewählt`,
+    batchNone: 'Wähle mindestens einen Job zum Erlauben',
+    savedJob: (name: string) => `„${name}“ gespeichert`,
+    undo: 'Rückgängig',
+    undone: 'Entfernt',
+    undoFailed: 'Entfernen fehlgeschlagen'
   },
   runsOn: {
     device: 'Läuft auf deinem Computer',

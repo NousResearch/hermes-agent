@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const esRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Esta bandeja de entrada muestra los resultados que las rutinas de este agente envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una rutina en Rutinas.',
+      'Esta bandeja de entrada muestra los resultados que las rutinas envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una rutina en Rutinas.',
     newResultsTitle: (count: number) => `${count} resultados nuevos de rutinas`
   },
   sharedMetrics: {
@@ -397,12 +397,12 @@ export const esRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         description:
-          'Copia los inicios de sesión y las cookies de tu navegador predeterminado en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a los chats nuevos.',
-        enabledMessage: 'Los chats nuevos navegarán con una instantánea de tu perfil predeterminado del navegador.',
+          'Copia los inicios de sesión y las cookies de tu navegador en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a los chats nuevos.',
+        enabledMessage: 'Los chats nuevos navegarán con una instantánea de tu perfil del navegador.',
         disabledMessage:
           'Se eliminará la instantánea del perfil y se cerrará su sesión en el navegador integrado; los chats nuevos usan un navegador limpio.',
         prompt: {
-          body: 'Deja que el agente navegue con una instantánea de tu perfil predeterminado del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.'
+          body: 'Deja que el agente navegue con una instantánea de tu perfil del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.'
         }
       },
       modelSelectedMessage: model => `${model} se aplica a los chats nuevos.`
@@ -675,6 +675,8 @@ export const esRedesign: RedesignOverlay = {
       showAllCount: (count: number) => `Mostrar los ${count} chats`
     },
     row: {
+      pinFailed: 'No se pudo fijar el chat',
+      unpinFailed: 'No se pudo desfijar el chat',
       ownedByProfile: profile => `Agente: ${profile}`,
       copyIdFailed: 'No se pudo copiar el ID del chat',
       sessionActions: 'Acciones del chat',
@@ -703,7 +705,7 @@ export const esRedesign: RedesignOverlay = {
       '/export': 'Exportar un agente (configuración, skills, tema) a un archivo compartible',
       '/import': 'Importar un archivo de agente compartido como agente nuevo',
       '/profile': 'Cambiar el agente activo',
-      '/suggestions': 'Revisar las rutinas sugeridas (aceptar/descartar)',
+      '/suggestions': 'Revisar las rutinas sugeridas',
       '/blueprint': 'Configurar una rutina a partir de una plantilla',
       '/platform': 'Pausar, reanudar o listar una plataforma de mensajería que falla',
       '/clear': 'iniciar un chat nuevo',
@@ -849,6 +851,20 @@ export const esRedesign: RedesignOverlay = {
       targetProfile: (profile: string) => `Se instala para tu agente ${profile}`
     },
     tool: {
+      cronRow: {
+        running: 'Configurando una rutina',
+        leftOutUnnamed: 'Rutina excluida',
+        done: {
+          create: name => `Configurada «${name}»`
+        },
+        unnamed: {
+          create: 'Rutina configurada',
+          update: 'Rutina actualizada',
+          remove: 'Rutina eliminada',
+          pause: 'Rutina pausada',
+          resume: 'Rutina reanudada'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Rutina',

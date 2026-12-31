@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
 import threading
 import time
 
@@ -162,15 +161,16 @@ class CLIVoiceMixin:
     def _voice_stt_model(self) -> Optional[str]:
         """STT model override from config, or None for the provider default.
 
-        For the local provider, prefer stt.local.model (default ``base``) so the CLI passes
-        a real model name into the local STT backend.
+        For the local provider, prefer stt.local.model so the CLI passes a real model name
+        into the local STT backend.
         """
         stt_config = _config_section("stt")
         if str(stt_config.get("provider") or "").strip().lower() == "local":
             local_config = stt_config.get("local") or {}
             if not isinstance(local_config, dict):
                 local_config = {}
-            return local_config.get("model") or "base"
+            from speech.transcription.settings import DEFAULT_LOCAL_MODEL
+            return local_config.get("model") or DEFAULT_LOCAL_MODEL
         return stt_config.get("model")
 
     def _voice_stt_provider(self) -> str:
@@ -330,8 +330,9 @@ class CLIVoiceMixin:
             self._voice_last_tts_text = tts_text
             # MP3 for CLI playback (afplay doesn't handle OGG well); the TTS tool may
             # auto-convert MP3->OGG but the original MP3 remains.
-            out_dir = os.path.join(tempfile.gettempdir(), "hermes_voice")
-            os.makedirs(out_dir, exist_ok=True)
+            from tools.tts_tool import tts_scratch_dir
+
+            out_dir = tts_scratch_dir()
             mp3_path = os.path.join(out_dir, f"tts_{time.strftime('%Y%m%d_%H%M%S')}.mp3")
 
             raw_result = text_to_speech_tool(text=tts_text, output_path=mp3_path)

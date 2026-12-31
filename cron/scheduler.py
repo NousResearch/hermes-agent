@@ -98,6 +98,16 @@ def _job_route_pinned(job: dict) -> bool:
     return any(isinstance(job.get(k), str) and job[k].strip() for k in ("provider", "model", "base_url"))
 
 
+def _default_alias_request(job: dict, cfg: Any) -> Optional[dict]:
+    """The resolver kwargs of the alias ``model.default`` names, for a job that runs that default: neither the job
+    nor ``cron.model`` / ``cron.model_provider`` names a route. Else None."""
+    cron = cfg.get("cron") if isinstance(cfg, dict) else None
+    if _job_route_pinned(job) or (isinstance(cron, dict) and (cron.get("model") or cron.get("model_provider"))):
+        return None
+    from hermes_cli.model_switch_providers import default_alias_request
+    return default_alias_request(cfg)
+
+
 def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
     """The fallback chain this job may walk, at credential resolution AND mid-run (#100437).
 
@@ -475,7 +485,8 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
     ``_merge_mcp_into_per_job_toolsets`` so a native-toolset allowlist does not silently strip MCP tools.
     An explicitly-set EMPTY list is a zero-toolset allowlist, not a clear to the platform default —
     it is falsy, so it must be compared with ``is not None``, else it fell through to the config
-    default and widened an unattended job back to every toolset (#82010). 2.
+    default and widened an unattended job back to every toolset (#82010). A list nobody named
+    (``TOOLSETS_DEFAULTED``) is only an upper bound: the run gets what the platform config also allows. 2.
     Mirrors gateway behavior (``_get_platform_tools(cfg, platform_key)``) so users can gate cron toolsets
     globally without recreating every job. 3. Never ``None``: AIAgent reads ``None`` as "every
     toolset", so an unreadable ``platform_toolsets.cron`` restriction would hand an unattended job
@@ -483,14 +494,19 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
     error on the job and opens an incident, so the operator sees it instead of a widened run.
     """
     per_job = job.get("enabled_toolsets")
-    if per_job is not None:
+    defaulted = per_job is not None and job.get(TOOLSETS_DEFAULTED) is True
+    if per_job is not None and not defaulted:
         if not per_job:
             # Explicit zero: no toolsets at all — no MCP merge either, else every enabled server
             # would ride back in and widen the allowlist the operator just emptied (#82010).
             return []
         return _merge_mcp_into_per_job_toolsets(list(per_job), cfg or {})
     try:
-        from tools.toolsets import _get_platform_tools  # lazy: avoid heavy import at cron module load
+        # lazy: avoid heavy import at cron module load
+        from tools.toolsets import _get_platform_tools, enabled_mcp_server_names, toolsets_within_platform
+        if defaulted:  # approved without MCP: a server named like a toolset would join it
+            servers = enabled_mcp_server_names(cfg or {})
+            return toolsets_within_platform([t for t in per_job if t not in servers], cfg or {}, "cron")
         return sorted(_get_platform_tools(cfg or {}, "cron"))
     except Exception as exc:
         raise RuntimeError(
@@ -526,6 +542,7 @@ from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
+from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron import job_args as _job_args, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
@@ -544,6 +561,7 @@ from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marke
 
 # Response marker that suppresses delivery (output is still saved locally for audit).
 SILENT_MARKER = "[SILENT]"
+
 
 def _is_cron_silence_response(text: str) -> bool:
     """True when a cron final response should suppress delivery: ``[SILENT]`` (or SILENT /
@@ -658,7 +676,7 @@ def get_running_job_ids() -> frozenset[str]:
 
 
 def get_running_job_details() -> list[dict]:
-    """Per in-flight job: ``{"job_id", "elapsed_s", "worker_pid", "restart_safe"}`` (``worker_pid``
+    """Per in-flight job: ``{"job_id", "elapsed_s", "worker_pid", "profile_home", "restart_safe"}`` (``worker_pid``
     None for in-process runs; ``restart_safe`` True iff a scoped ``no_agent`` worker owns the work).
     The drain wait publishes this so ``hermes update`` can say WHICH job it is waiting on."""
     now = time.time()
@@ -666,7 +684,7 @@ def get_running_job_details() -> list[dict]:
         return [
             {"job_id": key[1],
              "elapsed_s": round(now - _running_since[key], 1) if key in _running_since else None,
-             "worker_pid": _running_worker_pids.get(key),
+             "worker_pid": _running_worker_pids.get(key), "profile_home": str(_inflight_home_path(key[0])),
              "restart_safe": key in _scope_isolated_job_ids}
             for key in sorted(_running_job_ids | _running_fire_owners.keys())
         ]
@@ -1539,9 +1557,9 @@ class _CronJobConfig:
 
 def _load_cron_job_config(job: dict, job_id: str, job_name: str) -> _CronJobConfig:
     """Load config.yaml and resolve the run's model: per-job pin > cron.model (fleet default) >
-    the main agent model (config ``model:``, then HERMES_MODEL) > the claimed welcome trial's. Re-read
+    the main agent model (config ``model:``, then HERMES_MODEL) > ``unpicked_model``. Re-read
     every tick (no cache) so ``hermes cron edit --model`` and ``hermes model`` both apply next tick."""
-    from hermes_cli.anon_auth import trial_model
+    from hermes_cli.key_only_route import unpicked_model
     model = job.get("model") or cron_env_setting("HERMES_MODEL") or ""
     _cron_default_provider = ""
     _cfg: dict = {}
@@ -1570,7 +1588,8 @@ def _load_cron_job_config(job: dict, job_id: str, job_name: str) -> _CronJobConf
                 model = _cron_default_model or str(_main or "").strip() or model
     except Exception as e:  # ConfigBackendUnavailable is not one: run_job fails this fire, never defaults
         logger.warning("Job '%s': failed to load config.yaml, using defaults: %s", job_id, e)
-    model = (model if isinstance(model, str) else "").strip() or trial_model()
+    model = (model if isinstance(model, str) else "").strip() or unpicked_model(
+        _cfg, job.get("provider") or _cron_default_provider, job.get("base_url") or "")
     # Fail fast: an empty model otherwise reaches the provider as an opaque 400 (#23979).
     if not model:
         raise RuntimeError(
@@ -1695,6 +1714,8 @@ def _resolve_job_runtime(job: dict, job_id: str, jc: _CronJobConfig) -> tuple[di
         }
         if job.get("base_url"):  # an accepted loopback alias goes to its configured endpoint (#73694)
             runtime_kwargs["explicit_base_url"] = _job_args.cron_send_base_url(job.get("provider"), job["base_url"])
+        elif alias := _default_alias_request(job, jc.cfg):
+            runtime_kwargs, model, requested = alias, alias["target_model"], alias["requested"]
         return resolve_runtime_provider(**runtime_kwargs), model
     except Exception as resolve_exc:
         # Walk the fallback chain on AuthError AND transient network/DNS failures (e.g. during
@@ -1983,7 +2004,7 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
     final_response_text = (result.get("final_response") or "").strip()
     max_iteration_summary = is_max_iteration_handoff(result)
     if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
-        raise RuntimeError(result.get("error") or final_response_text or "agent reported failure")
+        raise _ur.failed_turn_error(result, final_response_text)
     if (err := refused_turn_error(result, result.get("final_response") or "")):
         raise RuntimeError(err)
     if max_iteration_summary:
@@ -1999,7 +2020,7 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
 
         final_response = repair_explicit_computer_use_media_paths(
             final_response, result.get("messages", []))
-    if final_response.strip() == "(No response generated)":
+    if final_response.strip() == NO_RESPONSE_PLACEHOLDER:
         final_response = ""
     # The "⚠️ No reply" turn-completion explainer would be delivered as a cron warning; detect it
     # via the same formatter and treat as empty so cron stays silent on abnormal empty turns.
@@ -2293,7 +2314,8 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     # Mid-run provider ladder: same rule as resolution above, so a pinned job cannot be swapped
     # onto the global chain by a 5xx/429 either.
     setup.fallback_model = _job_fallback_chain(job, _cfg)
-    setup.credential_pool = _load_credential_pool(setup.runtime, job_id)
+    if setup.fallback_notice or not (_default_alias_request(job, _cfg) or {}).get("explicit_api_key"):  # its own account
+        setup.credential_pool = _load_credential_pool(setup.runtime, job_id)
     # MCP servers must be registered before AIAgent is constructed.
     _init_cron_mcp_tools(job_id)
     # Only now can a requested MCP toolset be judged: its alias is process-global but its tools live
@@ -2444,7 +2466,7 @@ def run_job(
             # agent-declared failure marker keep their first-line/whole-response contract.
             final_response = f"{setup.fallback_notice}\n\n{final_response}"
         # Keep final_response clean for delivery logic (empty = no delivery).
-        logged_response = final_response if final_response else "(No response generated)"
+        logged_response = final_response if final_response else NO_RESPONSE_PLACEHOLDER
         # Text-file reads normalize newlines; count the same characters the
         # context_from reader sees so quoted markers can never become boundaries.
         framed_prompt = _normalize_newlines(prompt)
@@ -4175,6 +4197,7 @@ def _sweep_mcp_orphans_when_all_done(futures: list) -> None:
 
 
 from cron.scheduler_tick import tick
+from cron import unreachable_retry as _ur
 
 
 # ---------------------------------------------------------------------------
@@ -4191,7 +4214,7 @@ from cron.scheduler_script import (
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
     _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _guard_job_credential_exfil,
-    _job_doc_header, _parse_wake_gate,
+    NO_RESPONSE_PLACEHOLDER, _job_doc_header, _parse_wake_gate,
 )
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,

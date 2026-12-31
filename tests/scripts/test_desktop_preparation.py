@@ -164,6 +164,27 @@ def test_prepared_paths_cannot_escape_their_owned_roots(tmp_path):
                                native=external, packager=external, payload=None, native_toolchain="fixture-toolchain")
 
 
+def test_windows_light_carries_the_pinned_git_package_untouched(tmp_path):
+    import hashlib
+
+    from pm.store import Store, fetch_entry_name
+    from scripts.bundles.desktop_prepare import stage_light_git
+
+    package = b"portable git"
+    digest = hashlib.sha256(package).hexdigest()
+    source, tools = tmp_path / "source", tmp_path / "tools"
+    (source / "pm").mkdir(parents=True)
+    (source / "pm/lock.json").write_text(json.dumps({"schema": 1, "packages": {"git": {
+        "version": "2.0.0", "artifacts": {"win32-x64": {"url": "https://example.test/git.7z.exe", "sha256": digest}}}}}),
+        encoding="utf-8")
+    cached = Store(tools).entry(fetch_entry_name(digest)) / "git.7z.exe"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(package)
+
+    stage_light_git(source, tools, "win32-x64")
+    assert (source / "apps/desktop/build/portable-git.sfx").read_bytes() == package
+
+
 def test_prepared_cli_rejects_missing_result_without_provisioning(tmp_path):
     source = Path(__file__).resolve().parents[2]
     absent = tmp_path / "absent" / "prepared.json"

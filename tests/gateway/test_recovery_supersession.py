@@ -79,3 +79,19 @@ def test_one_process_records_one_restart_loop_boot():
     assert max_restarts == 3
     assert [runner._resume_pending_candidates() for _ in range(max_restarts)] == [[entry]] * max_restarts
     assert len(restart_loop_guard.record_restart_interrupted_boot(window, max_gap_seconds=max_gap)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_tripped_restart_loop_breaker_resumes_nothing_and_keeps_the_session_pending():
+    """Auto-resume is not guaranteed: a boot that completes a restart-loop chain schedules no resume
+    turn, and the interruption stays ``resume_pending`` for the user's next message."""
+    from gateway import restart_loop_guard
+    runner, adapter, entry = setup_pending()
+    max_restarts, window, max_gap = runner._restart_loop_guard_config()
+    for _ in range(max_restarts - 1):
+        restart_loop_guard.record_restart_interrupted_boot(window, max_gap_seconds=max_gap)
+
+    assert runner._schedule_resume_pending_sessions() == 0
+    await asyncio.gather(*list(runner._background_tasks))
+    adapter.handle_message.assert_not_awaited()
+    assert entry.resume_pending

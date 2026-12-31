@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.background import ADMISSION_FAILED
 from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth
+from persistence import StoreReplaced, StoreUnavailable, TransientStoreError
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -28,6 +30,15 @@ _NOT_FOUND = (
     "No finished subagent '{sid}' in this conversation's spawn tree can be continued (unknown id, not yours, or no "
     "longer retained). Spawn a new task instead."
 )
+
+
+# Storage a later try may find working. A corrupt store, an invalid record or another owner is never one of these.
+_STORAGE_OUTAGE = (OSError, StoreReplaced, StoreUnavailable, TransientStoreError)
+
+
+class _StorageUnread(str):
+    """``_start``'s refusal text when a storage outage kept it from fencing the child, so nothing ran. Its type, never
+    its words, tells an automatic continue to try again."""
 
 
 def _claim_resume(sid: str, parent_agent: Any) -> tuple[Optional[dict[str, Any]], Optional[str]]:
@@ -79,19 +90,18 @@ def _transcript_store(parent_agent: Any) -> Iterator[Any]:
         yield store
 
 
-def _conversation(store: Any, session_id: str, *, repair: bool = True) -> list[dict[str, Any]]:
+def _conversation(store: Any, session_id: str) -> list[dict[str, Any]]:
     """The child's saved transcript as the conversation its next turn replays (a user;user wedge healed)."""
     from persistence.conversation.messages import ConversationRequest
     return [m.as_openai_message() for m in store.messages.read_conversation(
-        session_id, ConversationRequest(repair_alternation=repair))]
+        session_id, ConversationRequest(repair_alternation=True))]
 
 
 def effect_fence_note(store: Any, sid: str, owner: str, session_id: str, *, home: Optional[Path] = None) -> str:
     """Fence the child's calls that may already have run before ANY resume, automatic or a parent's own continue
-    (RUN-036). Read unrepaired: the replay repair drops an assistant turn whose calls never got a result, which is
-    exactly the crash-after-effect evidence."""
-    from agent.subagents.effect_fence import fence_note, reconcile
-    return fence_note(reconcile(sid, owner, session_id, _conversation(store, session_id, repair=False), home=home))
+    (RUN-036), including calls a compaction since took out of the replayed history."""
+    from agent.subagents.effect_fence import fence_note, reconcile, saved_transcript
+    return fence_note(reconcile(sid, owner, session_id, saved_transcript(store, sid, session_id), home=home))
 
 
 def _refusal(parent_agent: Any) -> Optional[str]:
@@ -166,6 +176,11 @@ def _segment_tip(db: Any, sid: str, session_id: str) -> str:
     return stored_child_session(db, sid, [session_id]) or session_id
 
 
+def _storage_refusal(sid: str, exc: Exception) -> _StorageUnread:
+    logger.warning("delegate_task continue of %s failed before dispatch: %s", sid, exc)
+    return _StorageUnread(f"Could not continue subagent '{sid}': {exc}")
+
+
 def _start(
     sid: str, message: str, spec: dict[str, Any], parent_agent: Any, background: bool,
     record: Optional[dict[str, Any]] = None, run_origin: str = "continue",
@@ -187,8 +202,15 @@ def _start(
         if _resolve_async_wake_sid(origin[0], origin[4]) is None:
             return None, "Not continued: this session cannot receive a detached result."
     with _transcript_store(parent_agent) as db:
-        session_id = _segment_tip(db, sid, spec["session_id"])
-        history = _conversation(db, session_id) if db is not None else []
+        try:
+            session_id = _segment_tip(db, sid, spec["session_id"])
+            history = _conversation(db, session_id) if db is not None else []
+            # The row keeps the parent it was delegated from, so its marker keeps naming that parent. The rebuild
+            # would stamp the delegator's CURRENT segment, a newer id once it rotated by compression; written to the
+            # row, that reads as "a continuation of the delegator", not its child (#162922).
+            delegated_from = db.sessions.get(session_id).model_config.get("_delegate_from") if history else None
+        except _STORAGE_OUTAGE as exc:
+            return None, _storage_refusal(sid, exc)
         if not history:
             return None, f"Subagent '{sid}' has no saved transcript to continue from. Spawn a new task instead."
         err = _oneshot_spawn_budget(parent_agent, 1)
@@ -199,9 +221,14 @@ def _start(
         from agent.subagents.owner_identity import durable_owner_id, profile_home
         try:
             owner = durable_owner_id(getattr(parent_agent, "session_id", None), parent_agent, store=db, strict=True)
-        except Exception:  # health: allow BLE001 -- fail closed before persisting an unverified fence owner
-            return None, "Could not verify conversation lineage to reconcile subagent effects. Retry once storage is available."
-        message += effect_fence_note(db, sid, owner, session_id, home=profile_home(parent_agent, store=db))
+        except Exception as exc:  # health: allow BLE001 -- fail closed before persisting an unverified fence owner
+            err = "Could not verify conversation lineage to reconcile subagent effects. Retry once storage is available."
+            return None, _StorageUnread(err) if isinstance(exc, _STORAGE_OUTAGE) else err
+        try:
+            message += effect_fence_note(db, sid, owner, session_id, home=profile_home(parent_agent, store=db))
+        except _STORAGE_OUTAGE as exc:  # only here: once the child is built below, an error may leave a run behind
+            return None, _storage_refusal(sid, exc)
+        from agent.subagents.resumable import hold_claim, last_workspace
         task_list = [{"goal": message}]  # the run's user turn; the system prompt is rebuilt from the original goal
         live_home = _parent_live_home(parent_agent)
         live_id, writers, paths = create_live_transcripts(
@@ -213,20 +240,30 @@ def _start(
             max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
             live_deleg_id=live_id, live_writers=writers,
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
-                      "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint")}],
+                      "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint"),
+                      "delegated_from": delegated_from}],
         )
         if err:
             return None, err
+        # Don't materialize an archive for a failed rebuild: a retry would see an occupied path.
+        try:
+            workspace = last_workspace(parent_agent, sid)
+        except Exception:  # health: allow BLE001 -- release the rebuilt child, then propagate the refusal
+            from agent.subagents.child_run import _close_child, _detach_child
+            _detach_child(parent_agent, children[0][2])
+            _close_child(children[0][2], "Failed to close a child without its worktree")
+            raise
         db.sessions.reopen(session_id)  # its close() ended it; the continued child's close() ends it again
-        # The row keeps the parent it was delegated from, so its marker keeps naming that parent. The
-        # rebuild stamped the delegator's CURRENT segment, a newer id once it rotated by compression;
-        # written to the row, that reads as "a continuation of the delegator", not its child (#162922).
-        if delegated_from := db.sessions.get(session_id).model_config.get("_delegate_from"):
-            children[0][2]._session_init_model_config["_delegate_from"] = delegated_from
         children[0][2]._delegate_continue_history = history
+        # An unfinished run still owes the answer its task declared: validate it like the first run. A run that
+        # completed delivered it, so this message is a new request. The history already holds the contract text.
+        owed = spec if record is None else record
+        if isinstance(owed.get("output_schema"), dict) and not (
+                owed.get("outcome") == "completed" and owed.get("resume_mode") is None):
+            children[0][2]._delegate_output_schema = owed["output_schema"]
+            children[0][2]._delegate_resume["output_schema"] = owed["output_schema"]
         children[0][2]._delegate_run_origin = run_origin  # a parent's own continue ends automatic resumes of it
-        from agent.subagents.resumable import hold_claim, last_workspace
-        children[0][2]._delegate_continue_workspace = last_workspace(parent_agent, sid)
+        children[0][2]._delegate_continue_workspace = workspace
         if record is not None:  # a run that fails before it records itself hands the claim back
             hold_claim(children[0][2], parent_agent, sid, record)
         if run_origin == "auto":  # the last word is the parent's: a stop, /stop, /new or replacement since the claim
@@ -244,7 +281,6 @@ def _start(
         detached_only=run_origin == "auto",
     )
     result = _run_batch(batch, background)
-    from agent.subagents.background import ADMISSION_FAILED
     if any(entry.get("reason") == ADMISSION_FAILED for entry in batch.refused):
         _release_resume(sid, spec)
     return result, None
@@ -276,6 +312,8 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
         if record is not None and not auto:
             from agent.subagents.resumable import release
             release(parent_agent, sid, record)
+        if auto and isinstance(err, _StorageUnread):  # storage could not admit it and nothing ran: the scheduler retries
+            return tool_error(err, reason=ADMISSION_FAILED)
         return tool_error(err)
     return result
 

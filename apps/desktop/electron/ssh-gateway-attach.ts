@@ -475,7 +475,12 @@ export function createSshGatewayTickets(
       let reply: any
 
       try {
-        reply = await channel.request(body)
+        // The host ends an idle ticket command (exit 0), possibly just as a request reaches it: ask a new one.
+        reply = await channel.request(body).catch(cause => {
+          if (cause?.exitCode !== 0) { throw cause }
+
+          return channel.request(body)
+        })
       } catch (cause: any) {
         const message = String(cause?.message || cause)
 
@@ -715,20 +720,27 @@ export async function releaseSshGatewayState(state: { gateway?: SshGatewayConnec
 export async function discardDeadSshState<TState extends { ssh?: { close: () => Promise<unknown> }; gateway?: SshGatewayConnection; unregisterGatewayTickets?: () => void }>(
   states: Map<string, TState>,
   scope: string,
-  stopKeepalive: (scope: string) => void
+  stopKeepalive: (scope: string) => void,
+  expectedState?: TState
 ): Promise<void> {
   const state = states.get(scope)
 
-  if (state?.gateway) {
+  if (!state || (expectedState && state !== expectedState)) {
+    return
+  }
+
+  if (state.gateway) {
     await releaseSshGatewayState(state).catch(() => undefined)
   }
 
   try {
-    await state?.ssh?.close()
+    await state.ssh?.close()
   } catch {
     void 0
   }
 
-  stopKeepalive(scope)
-  states.delete(scope)
+  if (states.get(scope) === state) {
+    stopKeepalive(scope)
+    states.delete(scope)
+  }
 }

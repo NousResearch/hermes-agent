@@ -85,6 +85,67 @@ async def test_a_prompt_that_carries_a_credential_is_never_served(connect):
     assert entries == list(reversed(_PLAIN))
 
 
+# A field name alone is no credential: code, questions, references, empty and sample values.
+_NAMED_BUT_PLAIN = (
+    'password: string', 'def login(user):\n    password: str\n    token: str | None = None',
+    'Password: how do I change it?', 'Secret: the party is a surprise',
+    'client = OpenAI(api_key=settings.api_key) fails, why?', 'clone ssh://git@example.org/project',
+    'DB_PASSWORD=""', 'DB_PASSWORD=\nDB_HOST=localhost', 'run it with DB_PASSWORD=$DB_PASSWORD',
+    'is OPENAI_API_KEY=your-key-here right?', '{"api_key": "your-key-here"}', 'password: changeme',
+    'is postgres://user:' + 'password' + '@localhost/app the right format?')
+_FAKE = 'q8Zr' * 6
+# The same shapes with a value in them.
+_NAMED_WITH_VALUE = (
+    'password: correct horse battery staple', 'password: any horse battery staple', 'Secret: the word is swordfish',
+    'Password: how do I use ' + _KEY + '?', 'password: str\nDB_PASSWORD=' + 'hunter2-not-real',
+    'password: str = "' + 'hunter2x' + '"', 'password=xxx,' + 'hunter2x', 'DB_PASSWORD=\n' + 'hunter2-not-real',
+    'api_key=settings.api_key\nSECRET_KEY=' + _FAKE, '{"password": "xxx", "api_key": "' + _FAKE + '"}',
+    'ssh://git:' + 'hunter2-not-real' + '@example.org/project', 'https://' + _FAKE + '@example.org/project',
+    'postgres://user:' + 'hunter2x' + '@localhost/app')
+
+
+@pytest.mark.parametrize('text', [
+    pytest.param('https://' + _FAKE + ':password@example.org/repo', id='url-account'),
+    pytest.param('https://ghp_' + 'Ab12' * 9 + ':xxx@example.org/repo', id='url-token'),
+    pytest.param('DB_PASSWORD=\u00a0' + _FAKE, id='nbsp'),
+    pytest.param('Server=db;Uid=sa;Password=' + '{ExampleOnly};', id='odbc-letters'),
+    pytest.param('API_KEY=\n' + _FAKE + 'ab==', id='padded'),
+    pytest.param('API_KEY=\nabc12:' + _FAKE, id='pair'),
+    pytest.param('DB_PASSWORD=\n' + _FAKE + '#end', id='hash'),
+    pytest.param('token=' + 'hunter2x9' + '&password=xxx', id='form'),
+    pytest.param('Server=db;Uid=sa;Password={' + _FAKE + '};', id='odbc'),
+])
+@pytest.mark.asyncio
+async def test_plain_field_exceptions_keep_values_out_of_history(connect, text):
+    connect, path = connect
+    call = connect({'user_id': 'web', 'provider': 'session-token'})
+    result = await call('prompt.history.add', {'text': text})
+    assert result['result']['remembered'] is False
+    assert not path.exists()
+    FileHistory(str(path)).store_string(text)  # older versions could have saved it
+    assert (await call('prompt.history.list', {}))['result']['entries'] == []
+
+
+@pytest.mark.asyncio
+async def test_a_field_name_without_a_credential_stays_in_every_surface_history(connect):
+    """Desktop asks the owner, the CLI asks its own history: both keep and leave out the same prompts."""
+    from hermes_cli.prompt_history import CredentialSafeFileHistory
+    connect, path = connect
+    call = connect({'user_id': 'web', 'provider': 'session-token'})
+    cli_path = path.with_name('cli_history')
+    cli = CredentialSafeFileHistory(str(cli_path))
+
+    remembered = []
+    for prompt in (*_NAMED_BUT_PLAIN, *_NAMED_WITH_VALUE):
+        if (await call('prompt.history.add', {'text': prompt}))['result']['remembered']:
+            remembered.append(prompt)
+        cli.store_string(prompt)
+
+    assert remembered == list(_NAMED_BUT_PLAIN)
+    assert (await call('prompt.history.list', {}))['result']['entries'] == remembered[::-1]
+    assert list(FileHistory(str(cli_path)).load_history_strings()) == remembered[::-1]
+
+
 @pytest.mark.asyncio
 async def test_desktop_adds_no_credential_to_the_shared_file(connect):
     connect, path = connect

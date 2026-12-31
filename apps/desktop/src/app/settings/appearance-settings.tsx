@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useContext, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useDebounced } from '@/app/hooks/use-debounced'
 import { LanguageSwitcher } from '@/components/language-switcher'
@@ -24,6 +24,7 @@ import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $embedAllowed, $embedMode, clearEmbedAllowed, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
+import { $focusedWindowProfile } from '@/store/focused-agent'
 import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
 import { $modeShadowed } from '@/store/interface-mode'
@@ -33,7 +34,7 @@ import { $showModelPricing, setShowModelPricing } from '@/store/model-pricing'
 import { notifyError } from '@/store/notifications'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { $portalReadingWidth, PORTAL_READING_WIDTHS, setPortalReadingWidth } from '@/store/portal-reading-width'
-import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
+import { $profiles, normalizeProfileKey } from '@/store/profile'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
@@ -379,16 +380,33 @@ interface TranslucencySliderProps {
  * Peek while the hand is on it — the overlay (scrim + near-opaque card) ghosts
  * so the window behind IS the live preview. The pointer pair covers
  * mouse/touch drags; the keyboard path pulses per step instead, and blur ends
- * any residual hold.
+ * any residual hold. Each slider ends only its own hold: pressing one blurs the
+ * slider used before it, which must not end the preview of the new drag.
  */
 function TranslucencySlider({ label, onChange, value }: TranslucencySliderProps) {
+  const holding = useRef(false)
+
+  const hold = () => {
+    if (!holding.current) {
+      holding.current = true
+      beginTranslucencyPeek()
+    }
+  }
+
+  const release = () => {
+    if (holding.current) {
+      holding.current = false
+      endTranslucencyPeek()
+    }
+  }
+
   return (
     <>
       <Slider
         aria-label={label}
         max={TRANSLUCENCY_MAX}
         min={TRANSLUCENCY_MIN}
-        onBlur={endTranslucencyPeek}
+        onBlur={release}
         onChange={event => {
           triggerHaptic('selection')
           onChange(Number(event.target.value))
@@ -398,9 +416,9 @@ function TranslucencySlider({ label, onChange, value }: TranslucencySliderProps)
             pulseTranslucencyPeek()
           }
         }}
-        onLostPointerCapture={endTranslucencyPeek}
-        onPointerDown={beginTranslucencyPeek}
-        onPointerUp={endTranslucencyPeek}
+        onLostPointerCapture={release}
+        onPointerDown={hold}
+        onPointerUp={release}
         step={TRANSLUCENCY_STEP}
         value={value}
       />
@@ -471,7 +489,7 @@ function AppearanceThemeSettings({
   const defaultLabel = appearanceOverviewCopy(locale).defaultBadge
   const installs = useStore($marketplaceInstalls)
   const profiles = useStore($profiles)
-  const activeProfileKey = normalizeProfileKey(useStore($activeGatewayProfile))
+  const activeProfileKey = useStore($focusedWindowProfile)
   const a = t.settings.appearance
   const galleryWheelRef = useWheelHandoff<HTMLDivElement>(compact)
   // One box does double duty: filter installed themes live (below), and run a

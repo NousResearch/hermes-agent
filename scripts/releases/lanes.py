@@ -31,6 +31,7 @@ LANES = (
     Lane("macos-arm64", True, "macOS Apple Silicon DMG + ZIP"),
     Lane("termux", False, "Termux (Android aarch64) APT package"),
     Lane("linux", False, "diagnostic Linux x64 + arm64 AppImage builds (non-gating)"),
+    Lane("light", False, "Hermes Light, the remote-only Desktop, for macOS, Windows and Linux (canary only, non-gating)"),
     Lane("ci", True, "the full CI pipeline"),
     Lane("nix", True, "Nix checks"),
     Lane("docker-tests", True, "tests of the Docker image before it is published"),
@@ -78,7 +79,7 @@ DERIVED = ("bundles", "desktop-channel", "windows-build", "archive-inputs")
 # names are computed from the lanes: "bundles" is any build lane except docker, "desktop-channel"
 # is the full desktop set the protected channel serves, "windows-build" is either Windows lane (the
 # per-arch builds and the bundle assembly are shared, each lane only picks which package they make),
-# "archive-inputs" is any bundle or diagnostic Linux build that consumes pinned R2 inputs.
+# "archive-inputs" is any bundle or diagnostic build that consumes pinned R2 inputs.
 JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs in {
     "ci": ("ci",),
     "nix": ("nix",),
@@ -97,6 +98,7 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "candidates-termux": ("termux",),
     "candidates-linux-x64": ("linux",),
     "candidates-linux-arm64": ("linux",),
+    "candidates-light": ("light",),
     "smoke-darwin-arm64": ("macos-arm64", "smoke"),
     "smoke-win32-arm64": ("windows", "smoke"),
     "smoke-win32-x64": ("windows", "smoke"),
@@ -119,8 +121,8 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
 
 # Diagnostic builds run in parallel on canaries (and when opted into) without entering
 # candidate-manifest or gating publication.
-DIAGNOSTIC_LANES = frozenset({"linux"})
-DIAGNOSTIC_CALLS = frozenset({"candidates-linux-x64", "candidates-linux-arm64"})
+DIAGNOSTIC_LANES = frozenset({"linux", "light"})
+DIAGNOSTIC_CALLS = frozenset({"candidates-linux-x64", "candidates-linux-arm64", "candidates-light"})
 CANDIDATE_CALLS = tuple(job for job in JOB_LANES
                         if job.startswith("candidates-") and job not in DIAGNOSTIC_CALLS)
 
@@ -141,9 +143,10 @@ POLICY_JOBS: dict[str, frozenset[str]] = {
 # The lane set a claim of each policy starts from, and the lanes it can never run: a canary is its
 # own app identity, so no signed package of it can upgrade anything (see CANARY); a commit build
 # runs only COMMIT_ALLOWED (bundles + smoke) so untrusted branch commits never enter shared CI/
-# Docker/Nix/E2E/Store/upgrade workflows.
+# Docker/Nix/E2E/Store/upgrade workflows. Light has only canary feeds, so a stable claim, whose
+# Light builds would have nothing to update from, refuses it.
 POLICY_BASE = {"stable": DEFAULT, "canary": CANARY, "commit": COMMIT}
-POLICY_REFUSED = {"stable": frozenset(), "canary": frozenset({"upgrade"}), "commit": COMMIT_REFUSED}
+POLICY_REFUSED = {"stable": frozenset({"light"}), "canary": frozenset({"upgrade"}), "commit": COMMIT_REFUSED}
 
 # Candidate handoff group and manifest target, each with the lane that builds it.
 HANDOFF_LANE = {"win32-x64": "windows-build", "win32-arm64": "windows-build", "windows-universal": "windows-build",
@@ -204,7 +207,7 @@ def effective(lanes: Iterable[str]) -> frozenset[str]:
     return lanes | {name for name, derived in (("bundles", has_bundles(lanes)),
                                                ("desktop-channel", advances_desktop(lanes)),
                                                ("windows-build", bool(lanes & set(WINDOWS))),
-                                               ("archive-inputs", has_bundles(lanes) or "linux" in lanes)) if derived}
+                                               ("archive-inputs", has_bundles(lanes) or bool(lanes & DIAGNOSTIC_LANES))) if derived}
 
 
 def flags(lanes: Iterable[str]) -> dict[str, bool]:

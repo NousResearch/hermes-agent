@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess as sp
+from pathlib import Path
 
 import pytest
 
@@ -344,6 +347,138 @@ def test_treeless_checkout_still_outranks_a_doc_fetched_before_the_bump(tmp_path
         os.utime(p, (0, 0))
     monkeypatch.setattr(pc, "_in_tree_catalog_time", -1.0)
     assert {e.name: e.sha for e in pc.load_catalog_live()}["shared"] == old
+
+
+class _Repo:
+    def __init__(self, root: Path, *clone: str) -> None:
+        self.root = root
+        root.mkdir()
+        self.git(*(["clone", "-q", *clone, "."] if clone else ["init", "-q", "-b", "main"]))
+
+    def git(self, *args: str) -> str:
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        return sp.run(["git", *args], cwd=self.root, check=True, env=env, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, text: str, name: str = "plugin-catalog/shared.yaml") -> str:
+        path = self.root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", text)
+        return self.git("rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repos(tmp_path):
+    """``(upstream, clone)``: the published repository, and a function that clones it with extra flags."""
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+    upstream = _Repo(tmp_path / "upstream")
+    upstream.git("config", "uploadpack.allowFilter", "true")
+    return upstream, lambda *flags: _Repo(tmp_path / "checkout", *flags, upstream.root.as_uri())
+
+
+@pytest.fixture
+def pin(tmp_path, monkeypatch):
+    """Whose pin wins for *checkout*, "ours" or "theirs", against a feed built from *source_commit*."""
+    monkeypatch.setattr(pc, "load_catalog", lambda catalog_dir=None: [
+        pc.entry_from_mapping(_entry("shared", sha="a" * 40), "t")])
+    monkeypatch.setattr(pc, "_in_tree_catalog_time", -1.0)
+
+    def winner(checkout: _Repo, source_commit: str | None, generated_at: str) -> str:
+        monkeypatch.setattr(pc, "get_catalog_dir", lambda: checkout.root / "plugin-catalog")
+        _fresh_cache(tmp_path, monkeypatch, {"generated_at": generated_at, "source_commit": source_commit,
+                                             "entries": [_entry("shared", sha=SHA)], "removed": []})
+        return {SHA: "theirs", "a" * 40: "ours"}[{e.name: e.sha for e in pc.load_catalog_live()}["shared"]]
+
+    return winner
+
+
+def _site_built_late(upstream, clone):
+    feed = upstream.commit("v1")
+    upstream.commit("v2")
+    return clone(), feed
+
+
+def _change_taken_back(upstream, clone):
+    upstream.commit("v1")
+    feed = upstream.commit("v2")
+    upstream.commit("v1")
+    return clone(), feed
+
+
+def _pull_request_merged_after_the_build(upstream, clone):
+    upstream.commit("v1")
+    upstream.git("checkout", "-q", "-b", "pr")
+    upstream.commit("v2")
+    upstream.git("checkout", "-q", "main")
+    feed = upstream.commit("other", "other.txt")
+    upstream.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
+    return clone("--filter=tree:0"), feed
+
+
+def _catalog_edited_by_the_user(upstream, clone):
+    feed = upstream.commit("v1")
+    checkout = clone()
+    checkout.commit("mine")
+    return checkout, feed
+
+
+def _older_release_merged_locally(upstream, clone):
+    upstream.commit("v1")
+    checkout = clone()
+    checkout.commit("notes", "notes.txt")
+    upstream.commit("v2")
+    upstream.git("tag", "release")
+    feed = upstream.commit("v3")
+    checkout.git("fetch", "-q", "--tags", "origin")
+    checkout.git("merge", "-q", "--no-ff", "-m", "merge", "release")
+    return checkout, feed
+
+
+def _unrelated_commit_in_a_treeless_clone(upstream, clone):
+    upstream.commit("v1")
+    checkout = clone("--filter=tree:0")
+    checkout.commit("notes", "notes.txt")
+    return checkout, upstream.commit("v2")
+
+
+@pytest.mark.parametrize(("history", "wins"), [
+    (_site_built_late, "ours"), (_change_taken_back, "ours"), (_pull_request_merged_after_the_build, "ours"),
+    (_catalog_edited_by_the_user, "ours"),
+    (_older_release_merged_locally, "theirs"), (_unrelated_commit_in_a_treeless_clone, "theirs"),
+])
+def test_a_checkout_keeps_its_pins_exactly_when_it_contains_the_feeds_commit(repos, pin, history, wins):
+    """A late site build made an older catalog look newer than a fresh `hermes update`, and local commits
+    make an old one look new. Whatever the dates say, only the history tells which side has the other's changes."""
+    checkout, feed = history(*repos)
+    assert pin(checkout, feed, generated_at="2099-01-01T00:00:00Z" if wins == "ours" else "2000-01-01T00:00:00Z") == wins
+
+
+def test_a_checkout_updated_while_this_process_runs_counts_at_once(repos, pin):
+    """`hermes update` in one terminal, `/plugins update` in a chat that was already open."""
+    upstream, clone = repos
+    upstream.commit("v1")
+    checkout = clone()
+    feed = upstream.commit("v2")
+    assert pin(checkout, feed, generated_at="2000-01-01T00:00:00Z") == "theirs"
+    checkout.git("pull", "-q")
+    assert pin(checkout, feed, generated_at="2099-01-01T00:00:00Z") == "ours"
+
+
+@pytest.mark.parametrize(("flags", "source"), [
+    ([], None), ([], "main"), (["--depth=1"], "HEAD~1"), (["--depth=2"], "HEAD~1"),
+])
+def test_dates_still_decide_when_the_history_cannot_tell(repos, pin, flags, source):
+    upstream, clone = repos
+    upstream.commit("v1")
+    upstream.commit("v2")
+    checkout = clone(*flags)
+    if flags:
+        source = upstream.git("rev-parse", source)
+    assert pin(checkout, source, generated_at="2000-01-01T00:00:00Z") == "ours"
+    assert pin(checkout, source, generated_at="2099-01-01T00:00:00Z") == "theirs"
 
 
 def _redirecting_to(target: str, doc: dict):

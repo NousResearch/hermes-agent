@@ -19,7 +19,7 @@ from .sessions import bind_session
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext
     from hermes_cli.plugins_context import PluginContext
-    from hermes_sdk import Plugin, SessionService
+    from hermes_sdk import Plugin, Services, SessionService
     from hermes_sdk.commands import CliCommand, IdleTask, Rpc, SlashCommand
     from hermes_sdk.providers import Provider
     from hermes_sdk.hooks import Event, ModelOutput
@@ -72,6 +72,10 @@ def _once(callback: Callable[[], None]) -> Callable[..., None]:
     return release
 
 
+class ProviderRefused(ValueError):
+    """The registrar declined a valid provider: its install source, or a name Hermes already uses."""
+
+
 class Activation:
     def __init__(self, ctx: "Registrar") -> None:
         self.ctx = ctx
@@ -80,6 +84,10 @@ class Activation:
 
     def _is_disposed(self) -> bool:
         return self._disposed
+
+    def transport_services(self, in_use: Callable[[], bool]) -> "Services":
+        """One chat transport's own services: they outlive an unload while the gateway has it connected."""
+        return bind_services(self.ctx, is_disposed=lambda: self._disposed and not in_use())
 
     def _check_active(self) -> None:
         if self._disposed:
@@ -232,21 +240,25 @@ class Activation:
         def invoke(
             values: Mapping[str, "CliScalar | list[CliScalar] | None"],
             *,
-            cli_echo: Callable[[str], object],
+            cli_echo: Callable[..., object],
             cli_wait: Callable[[float | None], object],
             cli_choose: Callable[..., int | None],
             cli_checklist: Callable[[str, list[str], list[int]], list[int] | None],
             cli_ask: Callable[[str, str, bool], str | None],
             cli_confirm: Callable[[str, bool], bool],
             cli_model: Callable[..., str | None],
+            cli_interactive: bool = False,
+            cli_read_input: Callable[[bool, int], str] | None = None,
+            cli_open_browser: Callable[[str], bool] | None = None,
         ) -> tuple[str, int] | None:
             frozen: dict[str, CliValue] = {
                 key: tuple(value) if isinstance(value, list) else value
                 for key, value in values.items()
             }
             context = CliContext(
-                self.ctx.plugin_id, self.services, _echo=cli_echo, _wait=cli_wait,
-                ui=CliUI(cli_choose, cli_checklist, cli_ask, cli_confirm, cli_model),
+                self.ctx.plugin_id, self.services, _echo=cli_echo, _wait=cli_wait, _styled=cli_echo,
+                ui=CliUI(cli_choose, cli_checklist, cli_ask, cli_confirm, cli_model, interactive=cli_interactive,
+                         _read_input=cli_read_input, _open_browser=cli_open_browser),
             )
             result = command.callback(context, frozen)
             if result is None:
@@ -326,15 +338,19 @@ class Activation:
                         "optional": arg.optional,
                         "repeat": arg.repeat,
                         "negatable": arg.negatable,
+                        "aliases": arg.aliases,
+                        "hidden": arg.hidden,
                     }
                     for arg in item.arguments
                 ]
                 cli.setdefault(command, []).append(
                     {
                         "path": path,
+                        "aliases": item.aliases,
                         "description": item.description,
                         "fields": fields,
                         "handler": self.cli_handler(item),
+                        "terminal": True,
                     }
                 )
             else:
@@ -375,7 +391,17 @@ class Activation:
         if matched == "register_context_reference":
             return
         if handle is None:
-            raise ValueError(f"Registration refused for provider {getattr(provider, 'name', provider)}")
+            raise ProviderRefused(f"Registration refused for provider {getattr(provider, 'name', provider)}")
+
+    def _bind_optional_provider(self, provider: "Provider") -> None:
+        """Skip a provider Hermes refuses; a broken declaration (``TypeError``) still fails the load."""
+        from hermes_cli.plugin_host_wire import PluginHostUnsupported
+
+        try:
+            self.bind_provider(provider)
+        except (ProviderRefused, PluginHostUnsupported) as refusal:
+            logging.getLogger(__name__).warning(
+                "Plugin %s loads without an optional provider: %s", self.ctx.plugin_id, refusal)
 
     def bind(self, declaration: "Plugin") -> None:
         if declaration.model_factories:
@@ -387,7 +413,7 @@ class Activation:
         if declaration.platforms or declaration.endpoints:
             from hermes_cli.plugin_sdk.platform import bind_endpoints, bind_platforms
 
-            bind_platforms(self.ctx, declaration, self.services)
+            bind_platforms(self.ctx, declaration, self.services, self.transport_services)
             bind_endpoints(self.ctx, declaration, self.services)
         self.bind_extensions(declaration)
         for blueprint in declaration.blueprints:
@@ -405,8 +431,9 @@ class Activation:
             )
             if registered is None:
                 raise ValueError(f"Cannot register automation blueprint {blueprint.key}")
+        optional = {id(item) for item in declaration.optional_providers}
         for provider in declaration.providers:
-            self.bind_provider(provider)
+            (self._bind_optional_provider if id(provider) in optional else self.bind_provider)(provider)
         if declaration.provider_factories or declaration.speech_factories:
             from hermes_sdk.providers import TTSProvider, TranscriptionProvider, identity
 
@@ -419,7 +446,7 @@ class Activation:
                 if key in seen:
                     raise ValueError(f"Duplicate provider: {key[1]}")
                 seen.add(key)
-                self.bind_provider(provider)
+                (self._bind_optional_provider if id(factory) in optional else self.bind_provider)(provider)
         for tool in declaration.tools:
             self.ctx.register_tool(
                 name=tool.name,
@@ -502,8 +529,10 @@ class Activation:
         # Register dispose first so reverse-order unload runs plugin cleanup and task shutdown first,
         # then fences any retained Services/SessionService handles (including after failed setup).
         registered.append(request_dispose)
+        # Objects Hermes still holds (in the plugin host: a connected chat platform) and the callbacks a forced
+        # reload still delivers use the services until released.
         if not self._abandoned():
-            self.ctx.on_unload(request_dispose)
+            (getattr(self.ctx, "on_released", None) or self.ctx._on_released)(request_dispose)
         setup = declaration.initializer
         try:
             if setup is not None:

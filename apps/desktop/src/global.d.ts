@@ -5,16 +5,21 @@ import type { TranslucencyState } from '@hermes/shared/translucency'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
+import type { RemoteLaunchTarget } from '../electron/feature-flags'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../electron/preview-guest-leave-question'
+import type { PreviewPermissionEvent } from '../electron/preview-guest-permissions'
+import type { PreviewSignInAnswer, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
+import type { DialedGateway } from '../electron/user-device/target'
 import type { WindowSizeMode } from '../electron/window-size-types'
 
 import type { DesktopSyncReceipt } from './lib/sync-receipt'
@@ -32,6 +37,7 @@ import type {
   QuickEntrySubmitPayload,
   QuickEntrySubmitResult
 } from './store/quick-entry'
+import type { UpdateActiveWorkUnit } from './types/hermes'
 
 export {}
 
@@ -259,7 +265,9 @@ declare global {
       // Desktop only: the Webapp's own source is the gateway serving it.
       transferSource?: (profile?: null | string) => Promise<string>
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
-      applyConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
+      /** Light preflights in selection order. Only the picker can receive a failed pick. */
+      applyConnectionConfig(payload: DesktopConnectionConfigInput & { cloudSelection: DesktopCloudAgent[] }): Promise<DesktopConnectionConfig | { failedPick: number }>
+      applyConnectionConfig(payload: DesktopConnectionConfigInput): Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
       // Plugin SDK host.setProfileBackend / clearProfileBackend. Main confirms
       // natively; `confirm*` asks first and returns a one-time grant.
@@ -276,6 +284,8 @@ declare global {
       // together (local + any number of remote/cloud/ssh instances).
       connections?: {
         list: () => Promise<DesktopConnectionsRegistry>
+        /** SSH machines Desktop would refuse to update right now, by connection id. */
+        updateBlockers?: () => Promise<Record<string, DesktopMachineUpdateBlocker>>
         save: (
           payload: DesktopRegistryConnectionInput
         ) => Promise<{ ok: boolean; connection: DesktopRegistryConnection; registry: DesktopConnectionsRegistry }>
@@ -305,8 +315,10 @@ declare global {
         // secondary gateways scoped to it. Optional: older Electron mains
         // don't emit it.
         onChanged?: (
-          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) => void
+          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'signed-in' | 'updated' }) => void
         ) => () => void
+        // After 'signed-in': this window dials that machine on the confirmed login from now on.
+        adoptSignIn?: (id: string) => Promise<void>
       }
       sshConfigHosts: () => Promise<DesktopSshHostsResult>
       sshResolveHost: (host: string) => Promise<DesktopSshResolveResult>
@@ -353,11 +365,12 @@ declare global {
         // backend under the new HERMES_HOME (reloads the window). Pass null to
         // clear the preference.
         set: (name: string | null) => Promise<DesktopActiveProfile>
-        // Browser host only: stream a profile archive from the gateway and trigger a browser download.
+        // Save a profile archive from the gateway that owns it on this computer: Electron asks where
+        // (null when canceled) and streams it there, the browser host triggers a browser download.
         downloadArchive?: (
           name: string,
-          options?: { connectionId?: null | string; extraFiles?: Record<string, string> }
-        ) => Promise<{ filename: string }>
+          options?: { connectionId?: null | string; extraFiles?: Record<string, string>; title?: string }
+        ) => Promise<null | { filename: string; path?: string }>
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>
@@ -366,6 +379,7 @@ declare global {
       notifySupported?: () => Promise<boolean>
       /** Launch -> ready ms for the first caller per app launch, null afterwards. Absent on older shells. */
       claimStartupLatency?: () => Promise<null | number>
+      gatewayConnected?: () => void
       requestMicrophoneAccess: () => Promise<boolean>
       /** read_window_below tool: metadata for the OS window directly underneath this one (never pixels). */
       readWindowBelow?: () => Promise<{
@@ -382,6 +396,10 @@ declare global {
       readFileDataUrl: (filePath: string, mode?: 'automatic') => Promise<string | HermesReadFileErrorResult>
       /** Remote non-image attach: higher dedicated cap than preview/Settings default. */
       readFileDataUrlForAttach?: (filePath: string) => Promise<string | HermesReadFileErrorResult>
+      /** Upload an image or clip on this machine to the gateway's chat staging route. Main reads and
+       *  streams the file, so its bytes never cross IPC. Absent, or refused as "No handler registered",
+       *  on an older shell. */
+      uploadLocalFile?: <T>(request: HermesLocalFileUploadRequest) => Promise<T>
       /** Settings → Chat: max size for local files loaded as data URLs (attach/preview). */
       dataUrlReadMax?: {
         get: () => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
@@ -497,10 +515,16 @@ declare global {
       translucencySupported?: boolean
       /** Feature flag: the local-models UI is enabled. */
       localModelsEnabled?: boolean
+      /** Artifact capability, not a restriction on opted-in device tools. */
+      remoteOnlyBackend?: boolean
       /** Dev-only launch flag (`--fresh-install`, unpackaged builds): onboarding treats this launch as a fresh install. */
       assumeFreshInstall?: boolean
       /** Main-process fact: this app launch's id, the same in every window until the app quits. */
       launchId?: string
+      /** Main-process fact: the profile this machine serves the window's first connection as. Null when
+       *  that connection is to another machine. */
+      localProfile?: null | string
+      remoteLaunch?: null | RemoteLaunchTarget
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
@@ -517,11 +541,30 @@ declare global {
       gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
+      /** Tell main whether this window's plain F11 belongs to a renderer handler
+       *  (a saved combo, keybind recording, or the focused integrated terminal). */
+      setF11ShortcutActive?: (active: boolean) => void
       /** Tell main whether this window's archive undo should claim ⌘Z. */
       setArchiveUndoShortcutActive?: (active: boolean) => void
       /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
       onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
+      /** Tell main whether focus sits in a file preview body that owns Edit → Select All. */
+      setPreviewSelectAllActive?: (active: boolean) => void
+      /** Edit → Select All (macOS ⌘A) while this window claimed it: select the focused preview body. */
+      onPreviewSelectAll?: (callback: () => void) => () => void
       onF12Shortcut?: (
+        callback: (input: {
+          alt?: boolean
+          code?: string
+          control?: boolean
+          key: string
+          meta?: boolean
+          repeat?: boolean
+          shift?: boolean
+        }) => void
+      ) => () => void
+      /** A plain F11 the preview guest saw while this window's renderer owns it. */
+      onF11Shortcut?: (
         callback: (input: {
           alt?: boolean
           code?: string
@@ -535,10 +578,40 @@ declare global {
       setPreviewShortcutActive?: (active: boolean) => void
       /** Tell main a preview guest is off screen, so focused-guest gestures skip it. */
       setPreviewGuestHidden?: (webContentsId: number, hidden: boolean) => void
+      /** The machine of the agent this guest's tab belongs to; undefined while that is not known. */
+      setPreviewGuestMachine?: (webContentsId: number, machine: string | undefined, tabId: string) => void
       /** Wake only this window's preview guest while an automation script is pending. */
       beginPreviewGuestActivity?: (webContentsId: number) => Promise<number>
       endPreviewGuestActivity?: (token: number) => Promise<void>
       executePreviewGuestScript?: (token: number, code: string) => Promise<unknown>
+      /** A page in this window's in-app Browser asks for an HTTP password (or stopped asking). */
+      onPreviewSignIn?: (callback: (event: PreviewSignInEvent) => void) => () => void
+      /** Null is the user's Cancel, `unseen` a hidden tab's own answer. The password goes to the site's server and nowhere else. */
+      answerPreviewSignIn?: (
+        webContentsId: number,
+        id: number,
+        reply: PreviewSignInAnswer
+      ) => Promise<void>
+      /** A page in this window's in-app Browser has unsaved changes and stayed where it was. */
+      onPreviewLeave?: (callback: (event: PreviewLeaveEvent) => void) => () => void
+      /** This window is about to send a page somewhere; naming a question the user answered lets it go. */
+      announcePreviewNavigation?: (webContentsId: number, notice: PreviewNavigationNotice) => void
+      /** Leave, on a Back or Forward. False when that page is no longer in the tab's history. */
+      repeatPreviewStep?: (webContentsId: number, question: number) => Promise<boolean>
+      /** A page in this window's in-app Browser asks for the camera or microphone, was given it, or is done. */
+      onPreviewPermission?: (callback: (event: PreviewPermissionEvent) => void) => () => void
+      /** The user's own answer; null when the prompt could not be shown. */
+      answerPreviewPermission?: (webContentsId: number, id: number, allow: boolean | null) => Promise<void>
+      /** Take camera and microphone back from this guest's page, which reloads. */
+      stopPreviewCapture?: (webContentsId: number) => Promise<void>
+      /** "Open anyway": trust the certificate this guest's page just failed on, until the app quits. */
+      acceptPreviewCertificate?: (webContentsId: number) => Promise<boolean>
+      /** Run the page reader in one embedded frame of this window's preview guest. */
+      readPreviewGuestFrame?: (
+        webContentsId: number,
+        steps: { at: number; of: number }[],
+        code: string
+      ) => Promise<null | { parts: unknown; site: string }>
       openExternal: (url: string) => Promise<void>
       onExternalOpenFailed?: (callback: (payload: ExternalOpenFailedPayload) => void) => () => void
       /** The free tier's browser challenge (electron/challenge-window.ts): load
@@ -592,6 +665,12 @@ declare global {
         factor?: () => number
         setPercent: (percent: number) => void
         onChanged: (callback: (payload: { level: number; percent: number }) => void) => () => void
+      }
+      /** Zoom of one Browser page (`webContentsId` of its `<webview>`), separate from the window's. */
+      pageZoom?: {
+        get: (webContentsId: number) => Promise<number>
+        change: (webContentsId: number, action: 'zoom-in' | 'zoom-out' | 'zoom-reset') => void
+        onChanged: (callback: (payload: { percent: number; webContentsId: number }) => void) => () => void
       }
       revealLogs: () => Promise<{ ok: boolean; path: string; error?: string }>
       /** One-shot: what Hermes recovered from since the renderer last asked (renderer reload, unclean last quit). */
@@ -746,7 +825,7 @@ declare global {
         }) => Promise<HermesTerminalSession>
         write: (id: string, data: string) => Promise<boolean>
       }
-      reachPreviewUrl?: (url: string) => Promise<string>
+      reachPreviewUrl?: (url: string, owner?: { connectionId: string; profile?: string }) => Promise<string>
       // Real-profile sign-ins for the in-app browser: main reads them from the backend host's real-profile
       // browser and sets them on the preview partition. Counts only, never a cookie.
       syncPreviewSignins?: (request: {
@@ -761,6 +840,8 @@ declare global {
         newProfile: string
       }) => Promise<{ ok: boolean }>
       dropPreviewSigninsForProfile?: (request: { profile: string }) => Promise<{ ok: boolean }>
+      /** The saved gateway getConnection(profile) dials for this window, before it answers. */
+      getConnectionTarget?: (profile?: null | string) => Promise<null | string>
       setActiveConnectionRoute?: (
         route: {
           connectionId?: null | string
@@ -769,6 +850,10 @@ declare global {
         } | null
       ) => void
       onClosePreviewRequested?: (callback: () => void) => () => void
+      /** A page in the in-app Browser opened a new tab (electron/preview-guest-popups.ts). */
+      onPreviewGuestOpenTab?: (callback: (request: { guestId: number; url: string }) => void) => () => void
+      /** A page opened a popup; answering true brings it to the front. */
+      onPreviewGuestPopup?: (inFront: (guestId: number) => boolean) => () => void
       onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void
@@ -827,6 +912,12 @@ declare global {
         /** A plugin of that name is installed: Force replaces it. */
         exists?: boolean
       }>
+      /** Move the app's copy of a plugin's page to the commit an agent on another machine has. Only a copy that
+       *  follows this `follower` (or nobody yet) and came from the same repository moves; else `skipped`. */
+      followDesktopHalf?: (payload: { package: string; source: string; sha: string; follower: string }) => Promise<{
+        status: 'current' | 'failed' | 'skipped' | 'updated'
+        error?: string
+      }>
       /** Delete a STANDALONE desktop plugin folder (`<desktop-plugins root>/<name>`);
        *  Electron re-checks containment and refuses unified-package halves. */
       removeDesktopPlugin?: (payload: { name: string }) => Promise<{ ok: boolean; path?: string; error?: string }>
@@ -844,7 +935,10 @@ declare global {
       // Soft gateway-mode apply: primary backend was torn down without a window
       // reload. Wipe session lists (skeletons) and re-dial.
       // `detail.profile`: only that profile's route moved (a plugin's setProfileBackend).
-      onConnectionApplied?: (callback: (detail?: { profile?: string }) => void) => () => void
+      // `detail.renamed`: another window renamed this agent; nothing else moved.
+      onConnectionApplied?: (
+        callback: (detail?: { profile?: string; renamed?: { connectionId: string; from: string; to: string } }) => void
+      ) => () => void
       onPowerResume?: (callback: () => void) => () => void
       getOnBattery?: () => Promise<boolean>
       onBatteryChanged?: (callback: (onBattery: boolean) => void) => () => void
@@ -1146,6 +1240,8 @@ export interface DesktopUpdateStatus {
   channelSelectable?: boolean
   /** The latest release tag on a release-feed channel, e.g. `v0.18.0`. */
   latestTag?: string | null
+  /** GitHub release tag for patch-notes lookup when distinct from native latestTag (e.g. MSIX quad or vX.Y.Z+canary.*). */
+  releaseTag?: string | null
   /** Source stable: the release version the channel resolves to, e.g. `0.21.6`. */
   sourceVersion?: string
   /** Source stable: true when forward-only and proven newer than the release; null when forward-only
@@ -1166,10 +1262,14 @@ export type DesktopUpdateDirtyStrategy = 'abort' | 'stash' | 'force'
 
 export interface DesktopUpdateApplyOptions {
   dirtyStrategy?: DesktopUpdateDirtyStrategy
+  /** The user has seen the running work an `active-work` refusal named, and installs anyway. */
+  confirmActiveWork?: boolean
 }
 
 export interface DesktopUpdateApplyResult {
   ok: boolean
+  /** With error `active-work`: what this machine is running, which Windows would keep Hermes closed for. */
+  activeWork?: UpdateActiveWorkUnit[]
   /** False when the apply-time check found nothing to install. */
   updateAvailable?: boolean
   branch?: string
@@ -1219,6 +1319,9 @@ export type DesktopUpdateStage =
    *  changed — the user must update/reinstall the desktop app. Terminal,
    *  closeable; never claims the GUI was updated. (#45205) */
   | 'guiSkew'
+  /** Work that began during the download stopped the install. Nothing changed; the window that
+   *  started it asks the user. */
+  | 'activeWork'
   | 'error'
 
 export interface DesktopUpdateProgress {
@@ -1265,11 +1368,13 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
-  // An SSH connection's configured destination; `port` is absent for 22.
-  ssh?: { port?: null | number }
+  // An SSH connection's configured destination; `port` is absent for 22, and
+  // `remoteProfile` is the one remote agent it is pinned to, if any.
+  ssh?: { port?: null | number; remoteProfile?: null | string }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
-  source?: 'env' | 'local' | 'settings'
+  // 'profile': the profile's own saved override, which wins over the window's saved connection.
+  source?: 'env' | 'local' | 'profile' | 'registry' | 'settings'
   token: string
   wsUrl: string
   logs: string[]
@@ -1280,6 +1385,7 @@ export interface HermesConnection {
   // secondaries carry it directly; legacy primary remotes preserve it from
   // their selected stored route before dialing.
   connectionId?: string
+  deviceTarget?: DialedGateway // Light only
   // A desktop plugin runs this profile's backend on this computer
   // (host.setProfileBackend). It lists this host's profiles, not its own.
   launcher?: { plugin: string }
@@ -1308,6 +1414,8 @@ export interface HermesActiveWork {
   titles: string[]
   /** Speech output still consumes the frame-published transcript while streaming. */
   voiceActive?: boolean
+  /** File names with unsaved Files-pane edits; the main process asks before discarding them. */
+  unsavedFiles?: string[]
 }
 
 export interface HermesWindowState {
@@ -1467,6 +1575,10 @@ export interface DesktopRegistryConnection {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
+  /** An SSH machine saved for agent tools that has no Hermes: never an agent machine. Derived by the
+   *  registry's owner from its last probe; never sent back in a save. */
+  agentToolsOnly?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1483,6 +1595,7 @@ export interface DesktopRegistryConnection {
   // user saved by hand). See electron/cloud-machines-types.ts.
   cloudAccountId?: string
   cloudMachineId?: string
+  portalAgentId?: string
   autoDiscovered?: boolean
 }
 
@@ -1525,6 +1638,7 @@ export interface DesktopRegistryConnectionInput {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
 }
 
 // One agent in the union roster: a profile on a registered source, with the
@@ -1575,6 +1689,15 @@ export interface DesktopConnectionUpdateResult {
   reason?: string
   detail?: string
   error?: string
+  /** With reason `active-work`: what this device is running. */
+  activeWork?: UpdateActiveWorkUnit[]
+}
+
+/** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS
+ *  drain it cannot prove), reported before any update click. */
+export interface DesktopMachineUpdateBlocker {
+  reason: string
+  message: string
 }
 
 export type DesktopManagedConnectionUpdateOutcome =
@@ -1641,6 +1764,8 @@ export interface DesktopConnectionProbeResult {
   baseUrl: string
   reachable: boolean
   authMode: 'oauth' | 'token' | 'unknown'
+  /** The gateway takes a session token, even when `authMode` is `oauth`. */
+  acceptsSessionToken: boolean
   providers: DesktopAuthProvider[]
   version: string | null
   error: string | null
@@ -1672,6 +1797,8 @@ export interface DesktopOauthLoginOptions {
   kind?: DesktopConnectionKind
   /** Draft auth mode ('oauth' | 'token') the save will persist. */
   authMode?: 'oauth' | 'token'
+  /** The gateway refused the saved session: only a new one counts as signed in, and it stays until then. */
+  renew?: boolean
 }
 
 export interface DesktopOauthLoginResult {
@@ -1887,6 +2014,12 @@ export interface HermesApiRequest {
   priority?: 'foreground'
 }
 
+export interface HermesLocalFileUploadRequest extends Pick<HermesApiRequest, 'connectionId' | 'passive' | 'profile'> {
+  filePath: string
+  filename: string
+  path: '/api/chat/image-upload' | '/api/chat/media-upload'
+}
+
 export interface HermesPreviewTarget {
   binary?: boolean
   byteSize?: number
@@ -1905,6 +2038,8 @@ export interface HermesPreviewTarget {
 export interface HermesReadFileTextResult {
   binary?: boolean
   byteSize?: number
+  /** The gateway's write-text can write text as sent (`exact`). Missing on gateways that write in text mode. */
+  exactWrites?: boolean
   language?: string
   mimeType?: string
   path: string
@@ -2034,6 +2169,10 @@ export interface HermesReviewList {
   // The resolved base ref the scope diffed against (branch merge-base / turn
   // baseline), or null for the uncommitted scope.
   base: null | string
+  // Uncommitted changes in the repo when `files` is capped; absent when every change is listed.
+  total?: number
+  // How many of those changes are wholly new folders, each reported as one row ending in `/`.
+  newFolders?: number
 }
 
 // The branch's PR (if any) as reported by `gh pr view`.

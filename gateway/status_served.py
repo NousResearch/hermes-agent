@@ -12,6 +12,17 @@ from pathlib import Path
 from typing import Any, Optional
 
 
+def without_previous_roster(record: Any, pid: Any, start_time: Any) -> Any:
+    """*record* (None when it is no record) without ``served_profiles`` unless this process wrote it. The roster names
+    what its writer serves: restamped with a new gateway's identity, the previous one's would read as the new one's
+    until that publishes its own (#152451)."""
+    if not isinstance(record, dict):
+        return None
+    if (record.get("pid"), record.get("start_time")) != (pid, start_time):
+        record.pop("served_profiles", None)
+    return record
+
+
 def local_liveness_pid(liveness: Any) -> Optional[int]:
     """``liveness.pid`` when it was proven on THIS host; None for a health-probe answer, whose PID
     belongs to the remote container and may collide with an unrelated local one."""

@@ -190,10 +190,10 @@ def program_schema() -> dict[str, Any]:
         "action": {"type": "string", "enum": actions},
         "code": {"type": "string", "description": (
             "Synchronous JS, no I/O. state, var and functions persist. Read windows [{pid,window_id,app,title}], "
-            "target, elements (alias ax) [{index,role,label,bounds,center}], tree. find(text or /regex/i) returns "
+            "target, elements (alias ax) [{index,role,label,bounds,center}], tree. Skip rows with enabled===false; absence does not guarantee enabled. find(text or /regex/i) returns "
             "matching objects. Prefer var w=bindApp(); w.press('Save') for named controls. w persists; "
             "w.press(exactLabel, optionalRole) alone rechecks fresh AX on this same window; requires one match. "
-            "For pixels use click(...row.center); bounds may be native/absolute. "
+            "For pixels use click(...row.center) only if present; otherwise scroll and recapture. Bounds may be native/absolute. "
             "emit(value) prints; verify(/regex/i) checks after execution. "
             "bind(pid,window_id) alone selects a listed window. shot() or refresh() alone observes. "
             "Queue up to 16 inputs in order: press(index) first only, click(x,y), double(x,y), key(chord), "

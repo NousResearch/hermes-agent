@@ -7,6 +7,8 @@ export const zhGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes 主机',
   webappHostDesc:
     'Webapp 始终运行在提供它的 Hermes 主机上。下方已保存的连接是这台机器的列表，与 Hermes Desktop 应用共享；其他网关通过此主机访问。',
+  useTokenInstead: '改用会话 token',
+  signInInstead: '改为登录',
   webappOauthPaste: {
     title: '完成登录',
     description: '如果登录标签页停在无法打开的地址（此浏览器不在网关所在的机器上），请将该地址粘贴到这里。',
@@ -51,6 +53,9 @@ export const zhGatewayHost: GatewayHostTranslations = {
     modeLanDetail: url => `你的 Wi-Fi 中的设备可打开 ${url}。仅在你信任的网络中使用。`,
     lanUnencrypted: '连接未加密：同一网络中的其他人可能读取你发送和接收的内容。',
     noLan: '这台电脑没有其他设备可以访问的网络地址。',
+    lanMovedTitle: '地址已更改',
+    lanMoved: origin =>
+      `登录仍注册在 ${origin}，而这台电脑已不再使用该地址，因此其他设备无法登录。请先选择“停止”，再选择“启动”，以注册新地址。`,
     modePublic: '我自己的网址',
     modePublicDetail: port => `你已有的 HTTPS 地址（例如 Tailscale Serve 或隧道），并转发到 http://127.0.0.1:${port}。`,
     multiAccount: providers =>

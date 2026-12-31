@@ -19,8 +19,9 @@ import { hostHas } from '@/lib/host-capabilities'
 import { type PreviewTab, previewTabsFor } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
-import { resolveActivePreviewTab } from './preview-active-tab'
+import { activePreviewTabFor } from './preview-active-tab'
 import { nudgeOverlay } from './preview-nudge'
+import { type PlacedView, placeView, type PreviewView } from './preview-view'
 
 export interface PreviewReadOptions {
   /** Characters to return from `start` (capped at PREVIEW_READ_MAX_CHARS). */
@@ -36,7 +37,7 @@ export interface PreviewReadTabSummary {
   url: string
 }
 
-export interface PreviewReadResult {
+export interface PreviewReadResult extends PlacedView {
   /** Set when more than one preview is mounted — the tab this read used. */
   active_tab_id?: string
   end: number
@@ -60,6 +61,8 @@ interface PreviewPage {
   text: string
   title: string
   url: string
+  /** What the user has on screen and selected; absent when the page did not say. */
+  view?: null | PreviewView
 }
 
 type PageReader = () => Promise<PreviewPage>
@@ -89,14 +92,22 @@ export function registerPreviewPageReader(tabId: string, reader: PageReader): ()
 function windowText(
   base: Omit<PreviewReadResult, 'end' | 'start' | 'text' | 'total_chars'>,
   text: string,
-  opts: PreviewReadOptions
+  opts: PreviewReadOptions,
+  view?: null | PreviewView
 ): PreviewReadResult {
   const total = text.length
   const from = Math.max(0, Math.min(opts.start ?? 0, total))
   const want = Math.min(Math.max(1, opts.count ?? PREVIEW_READ_MAX_CHARS), PREVIEW_READ_MAX_CHARS)
   const to = Math.max(from, Math.min(from + want, total))
 
-  return { ...base, end: to, start: from, text: text.slice(from, to), total_chars: total }
+  return {
+    ...base,
+    ...placeView(text, from, to, view),
+    end: to,
+    start: from,
+    text: text.slice(from, to),
+    total_chars: total
+  }
 }
 
 function tabSummary(tab: PreviewTab): PreviewReadTabSummary {
@@ -129,7 +140,7 @@ export async function readActivePreview(
   sessionId?: PreviewOwner
 ): Promise<null | PreviewReadResult> {
   const tabs = previewTabsFor(sessionId)
-  const tab = resolveActivePreviewTab(tabs)
+  const tab = activePreviewTabFor(sessionId)
 
   if (!tab) {
     return null
@@ -161,7 +172,8 @@ export async function readActivePreview(
           url: page.url || target.url
         },
         page.text,
-        opts
+        opts,
+        page.view
       )
     } catch {
       // Webview not ready (still booting / just navigated) — fall through to

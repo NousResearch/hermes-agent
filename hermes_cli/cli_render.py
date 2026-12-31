@@ -19,6 +19,7 @@ from contextlib import contextmanager, suppress
 from agent.i18n import t
 from agent.think_scrubber import THINK_TAG_NAMES
 from hermes_cli.banner import format_banner_version_label
+from hermes_cli.cli_stream_output import defer_paint
 from rich.console import Console
 from rich.text import Text as _RichText
 from typing import Any
@@ -436,6 +437,7 @@ def _terminal_width_for_streaming() -> int:
 def _render_final_assistant_content(text: str, mode: str = "render"):
     """Render final assistant content as markdown, stripped text, or raw text."""
     from cli import _preserve_windows_dot_segments_for_markdown, _rich_text_from_ansi, _strip_markdown_syntax, _terminal_columns, realign_markdown_tables
+    from agent.markdown_tables import mark_line_breaks
     from rich.markdown import Markdown
 
     # 1 border cell each side + margin so resize races don't push a borderline table into soft-wrap.
@@ -444,14 +446,15 @@ def _render_final_assistant_content(text: str, mode: str = "render"):
     normalized_mode = str(mode or "render").strip().lower()
     if normalized_mode == "strip":
         # Strip first (inline markdown changes cell width), then re-align padding.
-        return _RichText(realign_markdown_tables(_strip_markdown_syntax(text), panel_width))
+        return _RichText(realign_markdown_tables(_strip_markdown_syntax(mark_line_breaks(text or "")), panel_width))
     if normalized_mode == "raw":
         return _rich_text_from_ansi(text or "")
 
     # Normalising under-padded tables up front gives narrow-panel fallbacks consistent input.
     plain = _rich_text_from_ansi(text or "").plain
     plain = _preserve_windows_dot_segments_for_markdown(plain)
-    plain = realign_markdown_tables(plain, panel_width)
+    # Rich drops <br> and glues the words around it; two trailing spaces are a Markdown line break.
+    plain = realign_markdown_tables(mark_line_breaks(plain, "  \n"), panel_width)
     return Markdown(plain)
 
 
@@ -746,7 +749,7 @@ def _paint_held(seq: int, paint, app=None) -> bool:
         return True
 
 
-def _cprint(text: str, *, raw: str = ""):
+def _cprint(text: str, *, raw: str = "", _recording: bool | None = None):
     """Print ANSI text through prompt_toolkit's renderer (patch_stdout swallows raw ANSI).
 
     From a background thread while an Application runs, a direct print races the input
@@ -755,9 +758,19 @@ def _cprint(text: str, *, raw: str = ""):
     *raw* is an escape sequence written verbatim right after *text* (an inline image's
     transmit): never parsed as ANSI, counted as zero cells, and kept out of the output
     history, so a resize replay repaints *text* alone and never crops or re-sends it.
+
+    While the worker of an interrupted turn still owes its reply box's footer, a line from
+    any other thread prints right after that footer, in order (``defer_paint``). Whether it
+    is recorded is decided at the request: *_recording* is that decision, passed back when
+    the deferred line paints (``_suspend_output_history`` may have ended by then).
     """
     from cli import _output_history_recording, _pt_print, _pt_print_ansi, _record_output_history
-    recording = _output_history_recording()
+    if _recording is None:
+        recording = _output_history_recording()
+        if defer_paint(lambda: _cprint(text, raw=raw, _recording=recording)):
+            return
+    else:
+        recording = _recording
     seq = next(_PAINT_SEQ)
 
     def _painted(paint):
@@ -940,10 +953,9 @@ def _build_compact_banner() -> str:
     line1 = t("cli.render.banner_tagline", name=tiny_line)
 
     if os.environ.get("HERMES_FAST_STARTUP_BANNER") == "1":
-        from hermes_cli import __release_date__ as _release_date
-        from hermes_cli.version_info import get_version_info
+        from hermes_cli.version_info import get_version_info, release_date_text
 
-        version_line = t("cli.render.banner_version", version=get_version_info().derived_version, date=_release_date)
+        version_line = t("cli.render.banner_version", version=get_version_info().derived_version, date=release_date_text())
     else:
         version_line = format_banner_version_label()
 

@@ -31,7 +31,6 @@ export interface ConnectionsViewProps {
   cards: readonly ConnectorCardModel[]
   controller: McpServersController
   hosted: HostedConnectorsView
-  hostedFailed?: boolean
   loading?: boolean
   notices?: ReactNode
   /** The page's machine, or this computer's internet, is out of reach. */
@@ -82,7 +81,6 @@ export function ConnectionsView({
   cards,
   controller,
   hosted,
-  hostedFailed = false,
   loading = false,
   notices,
   offline = false,
@@ -247,12 +245,15 @@ export function ConnectionsView({
           cards={cards}
           category={activeCategory}
           filter={filter}
+          loading={loading}
           mode={mode}
+          offline={offline}
           onBack={() => setActiveCategory(null)}
           onCtaClick={handleCta}
           onFilterChange={setFilter}
           onOpenCard={openSheet}
           onPrefetch={onPrefetch}
+          onRetryHosted={onRetryHosted}
           phase={hosted.phase}
         />
       ) : (
@@ -262,8 +263,8 @@ export function ConnectionsView({
           cards={cards}
           filter={filter}
           hideHeader
-          hostedFailed={hostedFailed}
           loading={loading}
+          loadingApps={hosted.phase === 'loading' && hosted.rows.length === 0}
           mode={mode}
           notices={notices}
           offline={offline}

@@ -11,7 +11,7 @@ import { $freeTierTurnCompleted, noteFreeTierAppConnected } from '@/store/free-t
 import { notifyError } from '@/store/notifications'
 import { $gatewayState } from '@/store/session'
 
-import { hostedPhase } from '../derive'
+import { catalogPhase, hostedPhase } from '../derive'
 import { toolReadStatus } from '../derive-tools'
 import type { HostedConnectorInput, HostedPhase, LocalServerInput, ToolInput, ToolsEditorStatus } from '../types'
 
@@ -166,6 +166,9 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
   })
 
   const listError = list.error === null ? null : asConnectorError(list.error)
+  // A backend without the call has no catalog to wait for or to retry.
+  const catalogError =
+    catalog.error === null || isMissingRpcMethod(catalog.error) ? null : asConnectorError(catalog.error)
   const policyError = policy.error === null ? null : asConnectorError(policy.error)
   const rulesFailed = policyError !== null
 
@@ -183,11 +186,18 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
     return { rows: joinHostedConnectors(input), titles: connectorTitles(input) }
   }, [accounts.data, catalog.data, list.data, policyView, rulesFailed])
 
-  const phase = hostedPhase({
+  const listPhase = hostedPhase({
     available: list.data?.available,
     errored: listError !== null,
     pending: list.isPending,
     reason: (listError ? listError.reason : list.data?.reason) ?? null
+  })
+
+  const phase = catalogPhase(listPhase, {
+    errored: catalogError !== null,
+    listed,
+    pending: catalog.isPending,
+    reason: catalogError?.reason ?? null
   })
 
   const blanked = phase === 'signedOut' || phase === 'unavailable'

@@ -5,10 +5,12 @@ admitted (``Gateway draining: update_paused``, ``Gateway connection failed``, ``
 missing``). Every frequent job hits that window, so one restart used to post one failure notice
 per job, each for a job that ran fine a few minutes later.
 
-The notice for such a failure is withheld while the job's current run of consecutive failures is
-younger than ``cron.restart_failure_grace_minutes``. A job still failing that way after the window
-alerts normally, so a gateway that never comes back is still reported. Only the notice is held:
-the run, the failure streak and the incident are recorded as for any other failure.
+The notice for such a failure is withheld only when the job is certain to fire again inside
+``cron.restart_failure_grace_minutes`` of its first refusal: that fire either succeeds, and nothing
+needed saying, or fails and decides again. Nothing delivers a withheld notice later, so a one-shot,
+the last run of a finite job, a paused job and a schedule whose next slot is past the window all
+alert at once. Only the notice is held: the run, the failure streak and the incident are recorded as
+for any other failure.
 
 Which failures qualify is decided where the fire is refused, never from the error text: the code
 that knows the fire was not admitted stamps ``job[NOT_ADMITTED]`` (see ``mark_not_admitted``).
@@ -16,22 +18,23 @@ A failure without the stamp alerts at once, whatever its message says, because a
 may have had side effects.
 
 A worker that dies before taking its execution (``WORKER_EXIT``) also happens with no restart
-involved, so it counts only while some job has been refused by the gateway inside the window.
+involved, so it counts only while the gateway itself has refused some job inside the window.
 
 State lives beside the incidents in ``cron/executions.db``: one row per job holding when its
-current run of restart failures began.
+current run of restart failures began and when the gateway last refused it.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime
 
 from cron import incidents
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RESTART_FAILURE_GRACE_MINUTES = 30.0
+DEFAULT_RESTART_FAILURE_GRACE_MINUTES = 30.0  # keep in sync with DEFAULT_CONFIG
 
 # Job-dict stamp: this fire failed before the owner admitted it, so no agent or script ran.
 NOT_ADMITTED = "_not_admitted"
@@ -54,6 +57,38 @@ def grace_seconds() -> float:
     return max(0.0, minutes) * 60.0
 
 
+def is_restart_refusal(exc: BaseException) -> bool:
+    """True when *exc*, raised while dialling the gateway, is what a restart or update looks like.
+
+    An allowlist: an invalid explicit URL, a protocol mismatch and the ``inaccessible`` and
+    ``incompatible`` verdicts need the operator, so they (and anything new) alert at once."""
+    from hermes_cli.gateway_client import (
+        GatewayConnectError, GatewayControlInterrupted, GatewayUnavailableError)
+
+    if isinstance(exc, GatewayUnavailableError):
+        return exc.state in {"absent", "starting", "draining"}
+    return isinstance(exc, (GatewayConnectError, GatewayControlInterrupted))
+
+
+def _fires_again_by(job_id: str, deadline: float) -> bool:
+    """True when the stored job is certain to fire again by *deadline* (epoch seconds)."""
+    from cron.jobs import _hermes_now, compute_next_run, get_job
+
+    job = get_job(job_id)
+    if job is None or not job.get("enabled", True) or job.get("state") == "paused":
+        return False
+    schedule = job.get("schedule") or {}
+    if schedule.get("kind") not in {"cron", "interval"}:
+        return False
+    repeat = job.get("repeat") or {}
+    times = repeat.get("times")
+    # This run is not counted yet (``mark_job_run`` follows delivery).
+    if times is not None and times > 0 and int(repeat.get("completed") or 0) + 1 >= times:
+        return False
+    next_run = compute_next_run(schedule, _hermes_now().isoformat(), timezone=job.get("timezone"))
+    return next_run is not None and datetime.fromisoformat(next_run).timestamp() <= deadline
+
+
 def withhold_notice(job: dict) -> bool:
     """True when this failure's notice should be held as restart noise.
 
@@ -68,37 +103,33 @@ def withhold_notice(job: dict) -> bool:
     now = time.time()
     with incidents._transaction() as conn:
         conn.execute(
-            """CREATE TABLE IF NOT EXISTS cron_restart_failures (
-                 job_id       TEXT PRIMARY KEY,
-                 started_at   REAL NOT NULL,
-                 last_seen_at REAL NOT NULL,
-                 gateway_seen INTEGER NOT NULL
+            """CREATE TABLE IF NOT EXISTS cron_restart_holds (
+                 job_id             TEXT PRIMARY KEY,
+                 started_at         REAL NOT NULL,
+                 gateway_refused_at REAL
                )"""
         )
         if cause == WORKER_EXIT and conn.execute(
-            "SELECT 1 FROM cron_restart_failures WHERE gateway_seen=1 AND last_seen_at>=?",
-            (now - grace,),
+            "SELECT 1 FROM cron_restart_holds WHERE gateway_refused_at>=?", (now - grace,),
         ).fetchone() is None:
             return False
         row = conn.execute(
-            "SELECT started_at, gateway_seen FROM cron_restart_failures WHERE job_id=?", (job_id,)
+            "SELECT started_at, gateway_refused_at FROM cron_restart_holds WHERE job_id=?", (job_id,)
         ).fetchone()
-        previous = row if int(job.get("failure_streak") or 0) > 0 else None
-        started_at = float(previous["started_at"]) if previous is not None else now
-        gateway_seen = int(
-            cause == GATEWAY_UNAVAILABLE
-            or (previous is not None and bool(previous["gateway_seen"])))
+        continues = row is not None and int(job.get("failure_streak") or 0) > 0
+        started_at = float(row["started_at"]) if continues else now
+        # Only a refusal by the gateway moves this: a worker's death is not evidence of a restart.
+        refused_at = now if cause == GATEWAY_UNAVAILABLE else (row["gateway_refused_at"] if row else None)
         conn.execute(
-            "INSERT OR REPLACE INTO cron_restart_failures VALUES (?, ?, ?, ?)",
-            (job_id, started_at, now, gateway_seen),
+            "INSERT OR REPLACE INTO cron_restart_holds VALUES (?, ?, ?)",
+            (job_id, started_at, refused_at),
         )
-    age = now - started_at
-    if age < grace:
+    if _fires_again_by(job_id, started_at + grace):
         logger.info(
             "Job '%s': holding the failure notice as gateway restart noise (%s, %.0fs into the "
-            "%.0fs grace window)", job_id, cause, age, grace)
+            "%.0fs grace window)", job_id, cause, now - started_at, grace)
         return True
     logger.warning(
-        "Job '%s': still not admitted %.0fs after the restart window opened; alerting",
-        job_id, age)
+        "Job '%s': not admitted, and no further run is due inside the restart grace window; alerting",
+        job_id)
     return False

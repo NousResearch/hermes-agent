@@ -8,6 +8,8 @@ from datetime import timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from cron import incidents
@@ -415,11 +417,35 @@ def test_alerted_gate_honours_cooldown_opt_out_and_legacy_rows(monkeypatch, tmp_
 _DRAINING = "GatewayUnavailableError: Gateway draining: update_paused"
 
 
-def _refused(**overrides):
-    """A job stamped the way the refusing code stamps it: the gateway never admitted this fire."""
-    from cron.restart_noise import GATEWAY_UNAVAILABLE, NOT_ADMITTED
+@pytest.fixture
+def store(monkeypatch, tmp_path):
+    """Throwaway job store and incident ledger: the hold reads the stored job's schedule."""
+    _point_db(monkeypatch, tmp_path)
+    with cron_jobs.use_cron_store(tmp_path):
+        yield tmp_path
 
-    return _job(**{NOT_ADMITTED: GATEWAY_UNAVAILABLE, **overrides})
+
+def _stored(schedule="every 5m", **overrides):
+    job = cron_jobs.create_job(prompt="report", schedule=schedule, deliver="local")
+    if overrides:
+        rows = cron_jobs.load_jobs()
+        next(row for row in rows if row["id"] == job["id"]).update(overrides)
+        cron_jobs.save_jobs(rows)
+    return job
+
+
+def _held(job, *, streak=0, cause="gateway_unavailable", error=_DRAINING):
+    """Whether *job*'s notice is withheld when the refusing code stamped it with *cause*."""
+    from cron.restart_noise import NOT_ADMITTED
+
+    return sched._upsert_incident_for_failure(
+        {**job, NOT_ADMITTED: cause, "failure_streak": streak}, error)[0]
+
+
+def _age_holds(minutes):
+    with incidents._transaction() as conn:
+        conn.execute("UPDATE cron_restart_holds SET started_at=started_at-?, "
+                     "gateway_refused_at=gateway_refused_at-?", (minutes * 60, minutes * 60))
 
 
 def test_fire_refused_before_admission_is_held(monkeypatch, tmp_path):
@@ -437,7 +463,7 @@ def test_fire_refused_before_admission_is_held(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gateway_client, "connect_gateway", unavailable)
     with cron_jobs.use_cron_store(tmp_path / "cron"):
-        job = cron_jobs.create_job(prompt="report", schedule="every 1h", deliver="local")
+        job = cron_jobs.create_job(prompt="report", schedule="every 5m", deliver="local")
         success, _output, _answer, error = scheduler_authority.run_canonical_job(
             job, execution_id="exec-refused")
 
@@ -476,33 +502,157 @@ def test_unknown_stage_alerts_whatever_the_text_says(monkeypatch, tmp_path):
         assert sched._upsert_incident_for_failure(_job(id=text[:12]), text)[0] is False, text
 
 
-def test_grace_window_ends_and_a_green_run_reopens_it(monkeypatch, tmp_path):
-    """A job still refused once the window has passed alerts (the gateway is not coming back);
-    after a successful run the next refusal opens a new window. ``0`` disables the hold."""
-    from cron import restart_noise
-
-    inc = _point_db(monkeypatch, tmp_path)
-    assert sched._upsert_incident_for_failure(_refused(failure_streak=0), _DRAINING)[0] is True
-    assert sched._upsert_incident_for_failure(_refused(failure_streak=1), _DRAINING)[0] is True
-
-    with inc._transaction() as conn:
-        conn.execute("UPDATE cron_restart_failures SET started_at = started_at - 31 * 60")
-    assert sched._upsert_incident_for_failure(_refused(failure_streak=2), _DRAINING)[0] is False
-
-    assert sched._upsert_incident_for_failure(_refused(failure_streak=0), _DRAINING)[0] is True
-
-    monkeypatch.setattr(restart_noise, "grace_seconds", lambda: 0.0)
-    assert sched._upsert_incident_for_failure(_refused(failure_streak=0), _DRAINING)[0] is False
+def test_grace_window_ends_and_a_green_run_reopens_it(store):
+    """A job still refused once no further run fits in the window alerts (the gateway is not coming
+    back); after a successful run the next refusal opens a new window."""
+    job = _stored()
+    assert _held(job) is True
+    assert _held(job, streak=1) is True
+    _age_holds(26)  # the next run, 5 minutes out, would land past the 30-minute window
+    assert _held(job, streak=2) is False
+    assert _held(job, streak=0) is True
 
 
-def test_worker_death_is_held_only_beside_a_gateway_refusal(monkeypatch, tmp_path):
+@pytest.mark.parametrize("schedule, overrides", [
+    ("30m", {}),  # one-shot
+    ("every 5m", {"repeat": {"times": 3, "completed": 2}}),  # last run of a finite job
+    ("every 6h", {}),  # next slot is past the window
+    ("every 5m", {"state": "paused", "enabled": False}),
+])
+def test_refusal_with_no_retry_inside_the_window_alerts_at_once(store, schedule, overrides):
+    """Nothing delivers a held notice later, so it is held only when another run will decide."""
+    assert _held(_stored(schedule, **overrides)) is False
+
+
+def test_finite_job_with_runs_left_is_held(store):
+    assert _held(_stored(repeat={"times": 3, "completed": 1})) is True
+
+
+def test_deleted_job_alerts(store):
+    assert _held(_job()) is False
+
+
+@pytest.mark.parametrize("minutes, held", [("30", True), ("0", False)])
+def test_grace_is_read_from_config_yaml(store, monkeypatch, minutes, held):
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    assert DEFAULT_CONFIG["cron"]["restart_failure_grace_minutes"] == 30
+    monkeypatch.setenv("HERMES_HOME", str(store))
+    (store / "config.yaml").write_text(
+        f"cron:\n  restart_failure_grace_minutes: {minutes}\n", encoding="utf-8")
+    assert _held(_stored()) is held
+
+
+def test_worker_death_does_not_extend_the_gateway_evidence(store):
+    """Refusal at minute 0, that job's worker dies at minute 29: at minute 31 another job's worker
+    death has no gateway refusal inside the window and alerts."""
+    first, other = _stored("every 1m"), _stored("every 1m")
+    assert _held(first) is True
+    _age_holds(28)
+    assert _held(first, streak=1, cause="worker_exit") is True
+    _age_holds(3)
+    assert _held(other, cause="worker_exit") is False
+
+
+def _dial_error(name):
+    from hermes_cli import gateway_client as gc
+
+    return {
+        "connect": lambda: gc.GatewayConnectError("Gateway connection failed; no local fallback"),
+        "starting": lambda: gc.GatewayUnavailableError("Gateway starting: deadline", "starting", "deadline"),
+        "url": lambda: gc.GatewayClientError("Invalid explicit gateway WebSocket URL; no local fallback"),
+        "protocol": lambda: gc.GatewayClientError("Gateway protocol mismatch; update/restart required"),
+        "incompatible": lambda: gc.GatewayUnavailableError(
+            "Gateway incompatible: runtime_protocol", "incompatible", "runtime_protocol"),
+        "inaccessible": lambda: gc.GatewayUnavailableError(
+            "Gateway inaccessible: authorization", "inaccessible", "authorization"),
+    }[name]()
+
+
+@pytest.mark.parametrize("name, stamped", [
+    ("connect", True), ("starting", True),
+    ("url", False), ("protocol", False), ("incompatible", False), ("inaccessible", False),
+])
+def test_only_transient_dial_failures_are_stamped(store, monkeypatch, name, stamped):
+    from cron import scheduler_authority
+    from cron.restart_noise import NOT_ADMITTED
+    from hermes_cli import gateway_client
+
+    def dial():
+        raise _dial_error(name)
+
+    monkeypatch.setattr(gateway_client, "connect_gateway", dial)
+    job = _stored()
+    assert scheduler_authority.run_canonical_job(job, execution_id="exec-dial")[0] is False
+    assert (NOT_ADMITTED in job) is stamped
+
+
+@pytest.mark.parametrize("url, handshake, expected", [
+    ("not-a-url", None, False),
+    ("ws://127.0.0.1:9/api/ws?token=x", ConnectionRefusedError(), True),
+])
+def test_real_client_errors_are_classified(monkeypatch, url, handshake, expected):
+    """The real ``connect_gateway`` raises the types the allowlist reads."""
+    import asyncio
+
+    import websockets.asyncio.client as ws_client
+
+    from cron.restart_noise import is_restart_refusal
+    from hermes_cli import gateway_client
+
+    monkeypatch.setenv("HERMES_TUI_GATEWAY_URL", url)
+    if handshake is not None:
+        def refuse(*_a, **_k):
+            raise handshake
+        monkeypatch.setattr(ws_client, "connect", refuse)
+
+    async def dial():
+        async with gateway_client.connect_gateway():
+            pass
+
+    with pytest.raises(gateway_client.GatewayClientError) as caught:
+        asyncio.run(dial())
+    assert is_restart_refusal(caught.value) is expected
+
+
+def test_connection_lost_after_the_firer_ran_its_script_is_not_stamped(store, monkeypatch):
+    """The gates run before the submit: a dial-type error from there on is no proof nothing ran."""
+    from contextlib import asynccontextmanager
+
+    from cron import scheduler_authority
+    from cron.restart_noise import NOT_ADMITTED
+    from hermes_cli import gateway_client
+
+    class Peer:
+        async def rpc(self, method, **params):
+            marker = scheduler_authority.journal_path(
+                params["job_id"], params["request_id"]).with_suffix(".pregate")
+            return {"status": "missing", "consumes_prepared": marker.read_text(encoding="utf-8")}
+
+    @asynccontextmanager
+    async def connected():
+        yield Peer()
+
+    ran = []
+
+    def pregate():
+        ran.append(True)
+        raise _dial_error("connect")
+
+    monkeypatch.setattr(gateway_client, "connect_gateway", connected)
+    job = _stored()
+    result = scheduler_authority.run_canonical_job(job, execution_id="exec-gated", pregate=pregate)
+    assert ran and result[0] is False and NOT_ADMITTED not in job
+
+
+def test_worker_death_is_held_only_beside_a_gateway_refusal(monkeypatch, tmp_path, store):
     """A worker that dies before adopting its execution also happens with no restart involved, so
     on its own it alerts; it is held only while some job was refused by the gateway."""
     from cron import executions
     from cron.restart_noise import NOT_ADMITTED, WORKER_EXIT
 
-    _point_db(monkeypatch, tmp_path)
     monkeypatch.setattr(executions, "EXECUTIONS_FILE", tmp_path / "cron" / "executions.db")
+    worker_job = _stored()
 
     def worker_died(_job):
         raise RuntimeError("cron external worker exited before ownership acknowledgement (exit 1)")
@@ -514,23 +664,29 @@ def test_worker_death_is_held_only_beside_a_gateway_refusal(monkeypatch, tmp_pat
         sched, "_deliver_result", lambda job, content, **_kw: delivered.append(content) or None)
 
     def fire():
-        job = {"id": "worker-job", "deliver": "telegram:123",
-               "execution_id": executions.create_execution("worker-job", source="builtin")["id"]}
+        job = {**worker_job, "deliver": "telegram:123",
+               "execution_id": executions.create_execution(worker_job["id"], source="builtin")["id"]}
         assert sched.run_one_job(job, adapters=None) is True
         return job
 
     assert fire()[NOT_ADMITTED] == WORKER_EXIT
     assert len(delivered) == 1, "a lone worker death alerts"
 
-    assert sched._upsert_incident_for_failure(_refused(id="sibling"), _DRAINING)[0] is True
-    sched._resolve_incidents_for_recovered_job({"id": "worker-job"})  # past the alert-once gate
+    assert _held(_stored()) is True
+    sched._resolve_incidents_for_recovered_job(worker_job)  # past the alert-once gate
     fire()
     assert len(delivered) == 1, "held while the gateway is refusing other jobs"
 
 
-def test_fire_the_owner_never_admitted_is_held_on_recovery(monkeypatch, tmp_path):
+@pytest.mark.parametrize("evidence, held", [
+    ({}, True),
+    ({"prepared": {"prerun_script": [True, "sent the invoice"]}}, False),
+    ({"receipt": {"session_id": "s", "admission_id": "a"}}, False),
+], ids=["untouched", "script-ran", "was-admitted"])
+def test_fire_the_owner_never_admitted_is_held_on_recovery(monkeypatch, tmp_path, evidence, held):
     """A firer that died between journalling and submitting leaves a receipt the next owner has
-    no admission for. Recovery books the failed run and stamps it, so its notice is held too."""
+    no admission for. Recovery books the failed run and stamps it, so its notice is held too,
+    unless the journal shows a script already ran or the owner once admitted it."""
     import json
     from contextlib import asynccontextmanager
 
@@ -550,12 +706,12 @@ def test_fire_the_owner_never_admitted_is_held_on_recovery(monkeypatch, tmp_path
 
     monkeypatch.setattr(gateway_client, "connect_gateway", connected)
     seen = []
-    held = restart_noise.withhold_notice
+    withhold = restart_noise.withhold_notice
     monkeypatch.setattr(
-        restart_noise, "withhold_notice", lambda job: seen.append(held(job)) or seen[-1])
+        restart_noise, "withhold_notice", lambda job: seen.append(withhold(job)) or seen[-1])
 
     with cron_jobs.use_cron_store(tmp_path / "cron"):
-        job = cron_jobs.create_job(prompt="report", schedule="every 1h", deliver="local")
+        job = cron_jobs.create_job(prompt="report", schedule="every 5m", deliver="local")
         execution = executions.create_execution(job["id"], source="test")
         with executions._transaction() as conn:
             conn.execute("UPDATE executions SET process_id=?,pid=? WHERE id=?",
@@ -564,10 +720,10 @@ def test_fire_the_owner_never_admitted_is_held_on_recovery(monkeypatch, tmp_path
         journal.parent.mkdir(parents=True, exist_ok=True)
         journal.write_text(json.dumps({
             "params": {"job_id": job["id"], "request_id": execution["id"], "extra_prompt": None},
-            "receipt": None}))
+            "receipt": None, **evidence}))
 
         scheduler_authority.reconcile_pending()
 
-        assert seen == [True]
+        assert seen == [held]
         assert executions.get_execution(execution["id"])["status"] == "failed"
         assert "admission missing" in cron_jobs.get_job(job["id"])["last_error"]

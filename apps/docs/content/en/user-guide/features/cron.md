@@ -693,7 +693,8 @@ not on every run. Each failure is recorded as a durable **incident**, keyed by
 the job plus a normalized signature of the error text (case, whitespace and
 measured durations such as `idle for 603s` are ignored), in the same per-agent
 ledger database as the execution history; the first failure of a signature is
-always delivered, and repeats are then withheld while the incident is `alerted`
+always delivered (except while a [gateway restart](#gateway-restarts-and-updates-a-grace-window-before-the-alert)
+holds it), and repeats are then withheld while the incident is `alerted`
 (the run is still recorded — `hermes cron runs` and the failure streak see it,
 only the ping is held back).
 
@@ -740,10 +741,12 @@ ever reaching its work, with an error such as `Gateway draining: update_paused`,
 Every frequent job hits that window, so without a hold one restart would post
 one failure notice per job, each for a job that runs fine a few minutes later.
 
-The notice for such a failure is held while the job's current run of
-consecutive failures is younger than the grace window. A job that recovers
-inside it never pings; a job still failing that way after it alerts as usual,
-so a gateway that does not come back is still reported.
+The notice for such a failure is held only when the job is due again inside the
+grace window, counted from the first refusal. If that next run succeeds you hear
+nothing; if the job is still being refused when no further run fits in the
+window, it alerts. A job with no such retry alerts at once: a one-shot, the last
+run of a job with a repeat limit, a paused job, or a schedule whose next run is
+past the window (a daily job, for example).
 
 ```yaml
 cron:
@@ -757,7 +760,10 @@ while some job has been refused by the gateway inside the window, because a
 worker can also die with no restart involved.
 
 What is held is decided by where the job failed, not by what the error says:
-only a job the gateway never admitted qualifies. A run that had started alerts
+only a job the gateway never admitted qualifies, and only while the gateway is
+absent, starting, draining or not accepting connections. An invalid gateway URL or
+a protocol mismatch alerts at once, and so does a job whose monitor or pre-run
+script had already run. A run that had started alerts
 at once, even if it ends with one of the same gateway errors or was interrupted
 by the shutdown: its work may be half done, and the notice is how you find out.
 

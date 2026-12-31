@@ -1,9 +1,9 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks + Passport A2A
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: b9f698c20681852434ea81bcc995b592b67c3aa1
+sha: 524a79fcc9d39a47b81d93b5318126e76e9a7635
 subdir: packages/webhooks
-version: "0.3.11"
+version: "0.3.13"
 description: >-
   Consolidated IdentyClaw peer platform for Hermes: RODiT-signed /hooks/wake and
   /hooks/agent (Ed25519 via the identyclaw-auth sidecar) plus Passport A2A beside
@@ -29,7 +29,11 @@ description: >-
   opt-in); A2A task handlers receive the caller identity so peers can find
   their own tasks; outbound send_rodit_webhook posts signed payloads only to https
   public hosts with hook_path hooks/wake|hooks/agent; inbound user_id is the
-  verified signer (optional IDENTYCLAW_HOOKS_ALLOWED_USERS); treat /hooks/agent
+  verified signer. IDENTYCLAW_HOOKS_ALLOWED_USERS is the gateway allowlist
+  (NEAR account hex, or *); IDENTYCLAW_HOOKS_ALLOW_ALL_USERS=true admits every
+  sidecar-verified signer, matching A2A_ALLOW_ALL_USERS. Unset allowlist and
+  unset allow-all default-deny inbound hooks after the adapter answers HTTP 200.
+  Sender delivered reports are round-trip-OK only. Treat /hooks/agent
   and inbound A2A as untrusted peer content. A2A listener default bind is
   loopback (:9900) unless A2A_HOST opts in; Passport mint is human checkout at
   purchase.identyclaw.com (this plugin does not openly issue Passports);
@@ -50,6 +54,7 @@ readme: true
 platforms: []
 known_issues:
   - Requires identyclaw-auth installed/enabled and a healthy auth sidecar before signed /hooks/* or Passport A2A work.
+  - Unset IDENTYCLAW_HOOKS_ALLOWED_USERS default-denies verified inbound hooks unless IDENTYCLAW_HOOKS_ALLOW_ALL_USERS=true (or GATEWAY_ALLOW_ALL_USERS). Set the signer allowlist, *, or the allow-all flag, then restart the gateway.
   - Hooks bind defaults to loopback; use 0.0.0.0 only behind your own reverse proxy on a trusted network.
   - Legacy standalone identyclaw-a2a installs should be disabled — A2A now registers from this plugin.
 capabilities:

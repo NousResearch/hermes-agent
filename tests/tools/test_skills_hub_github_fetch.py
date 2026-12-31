@@ -1,6 +1,6 @@
-"""GitHubSource file downloads: which host serves a skill's files."""
+"""GitHubSource manifest lookup and skill file downloads."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -52,3 +52,38 @@ def test_unreachable_raw_host_falls_back_to_the_api_and_is_tried_once(monkeypatc
     source = GitHubSource(auth)
     assert [source._fetch_file_bytes("o/r", f"s/{i}.md", ref="c" * 40) for i in range(3)] == [b"body"] * 3
     assert hosts == ["raw.githubusercontent.com"] + ["api.github.com"] * 3
+
+
+def test_single_manifest_tap_indexes_only_the_named_skill():
+    src = GitHubSource(auth=MagicMock())
+    src.taps = [tap for tap in src.DEFAULT_TAPS if tap["repo"] == "intel/dokimi"]
+    manifest = "---\nname: hermes-memory-review\ndescription: Preview memory edits.\n---\n"
+    with patch("tools.skills_hub_github._cached_metas", return_value=None), \
+         patch("tools.skills_hub_github._cache_metas"), \
+         patch.object(src, "_get_skillsh_groupings", return_value=None), \
+         patch.object(src, "_fetch_file_content", return_value=manifest) as fetch:
+        results = src.search("memory")
+    assert [(s.identifier, s.trust_level) for s in results] == [
+        ("intel/dokimi/dokimi/data/skills/hermes-memory-review", "community")
+    ]
+    fetch.assert_called_once_with("intel/dokimi", "dokimi/data/skills/hermes-memory-review/SKILL.md")
+
+
+@pytest.mark.parametrize("prefix", ["", "skills/"])
+def test_directory_tap_indexes_only_visible_child_directories(prefix):
+    src = GitHubSource(auth=MagicMock())
+    src.taps = [{"repo": "sample/catalog", "path": prefix}]
+    entries = [
+        {"type": "dir", "name": "memory-review"}, {"type": "dir", "name": ".config"},
+        {"type": "dir", "name": "_draft"}, {"type": "file", "name": "README.md"},
+    ]
+    listing = MagicMock(status_code=200)
+    listing.json.return_value = entries
+    manifest = "---\nname: memory-review\ndescription: Preview memory edits.\n---\n"
+    with patch("tools.skills_hub_github._cached_metas", return_value=None), \
+         patch("tools.skills_hub_github._cache_metas"), \
+         patch.object(src, "_github_get", return_value=listing), \
+         patch.object(src, "_get_skillsh_groupings", return_value=None), \
+         patch.object(src, "_fetch_file_content", return_value=manifest):
+        results = src.search("")
+    assert [s.identifier for s in results] == [f"sample/catalog/{prefix}memory-review"]

@@ -100,7 +100,7 @@ def _check_path_installs(should_fix: bool, f: Finding) -> None:
     ours = Path(PROJECT_ROOT).resolve()
     for index, (command, (label, install, seconds)) in enumerate(zip(commands, described)):
         where = f"→ {install}" if install else ""
-        if seconds >= _SLOW_NOTE_S:
+        if _SLOW_NOTE_S <= seconds < _VERSION_TIMEOUT_S:
             label = f"{label} (answered in {seconds:.1f} s)"
         if index == 0 and seconds >= _DESKTOP_PROBE_TIMEOUT_S:
             check_warn(f"{command} --version took {seconds:.1f} s",
@@ -108,10 +108,14 @@ def _check_path_installs(should_fix: bool, f: Finding) -> None:
                        "(HERMES_PROBE_TIMEOUT_MS raises it)")
         if install == ours:
             check_ok(f"{command}  {label}", where)
+        elif index == 0 and install is None:  # it never named its install, so it may well be this one
+            check_warn(f"{command}  {label}", "(runs first on PATH)")
+            if seconds < _VERSION_TIMEOUT_S:  # too slow is only the warning above
+                f.manual_issues.append(f"`hermes` on PATH runs {command}, which fails `--version`: repair or remove it")
         elif index == 0:
             check_warn(f"{command}  {label}", f"{where} (runs first on PATH, but is not this install: {ours})")
             f.manual_issues.append(
-                f"`hermes` on PATH runs {install or command}, not {ours}: remove the other install or put "
+                f"`hermes` on PATH runs {install}, not {ours}: remove the other install or put "
                 f"this install's command earlier on PATH"
             )
         else:

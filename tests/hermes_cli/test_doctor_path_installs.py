@@ -77,3 +77,10 @@ def test_first_command_slower_than_desktop_probe_is_flagged_not_failed(tmp_path,
 
     assert doctor.run_doctor(Namespace(fix=False)) == 0
     assert "slower than Hermes Desktop's 0 s install probe" in capsys.readouterr().out
+
+    # No answer at all: doctor cannot say whose command it is, so it never advises removing "the other install".
+    mine.write_text("#!/bin/sh\nexec /bin/sleep 60\n", encoding="utf-8")
+    monkeypatch.setattr(doctor_path_installs, "_VERSION_TIMEOUT_S", 0.5)
+    assert doctor.run_doctor(Namespace(fix=False)) == 0
+    out = capsys.readouterr().out
+    assert "no answer to --version" in out and "not this install" not in out

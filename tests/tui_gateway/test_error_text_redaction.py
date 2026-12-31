@@ -465,3 +465,40 @@ def test_a_billing_refusal_hides_the_credential_in_both_copies(client):
     assert BODY not in str(shown)
     assert shown["message"].startswith("401 for key") and shown["payload"]["message"] == shown["message"]
     assert {**shown["payload"], "message": LEAK} == body == refused.value.payload
+
+
+@pytest.mark.parametrize("text", FORMS.values(), ids=FORMS.keys())
+def test_billing_overviews_and_a_failed_mcp_sign_in_hide_the_credential(client, monkeypatch, text):
+    from agent.billing_view import build_billing_state
+    from agent.subscription_view import build_subscription_state
+    from hermes_cli import nous_billing
+    from hermes_constants import get_hermes_home
+    from tools.mcp.auth.flows import DashboardOAuthFlow
+    from tui_gateway import mcp_oauth_sessions
+
+    def fail(**_k):
+        raise nous_billing.BillingError(text)
+
+    monkeypatch.setattr(nous_billing, "get_billing_state", fail)
+    monkeypatch.setattr(nous_billing, "get_subscription_state", fail)
+    monkeypatch.setattr(mcp_oauth_sessions, "_sessions", {})
+    flow = DashboardOAuthFlow(flow_id="flow", server_name="srv", hermes_home=str(get_hermes_home()),
+                              redirect_uri="")
+    mcp_oauth_sessions.register_flow(flow)
+    assert mcp_oauth_sessions.poll_flow("flow", "srv")["error_message"] is None  # still pending
+    flow.mark_error(text)
+    shown = {
+        "billing": billing_view._serialize_billing_state(build_billing_state())["error"],
+        "subscription": billing_view._serialize_subscription_state(build_subscription_state())["error"],
+        "mcp sign-in": mcp_oauth_sessions.poll_flow("flow", "srv")["error_message"],
+    }
+    assert all(error.startswith(text.split()[0]) for error in shown.values()), shown
+    assert [name for name, error in shown.items() if BODY in error] == []
+
+
+def test_a_signed_out_billing_overview_reports_no_error(client):
+    from agent.billing_view import BillingState
+    from agent.subscription_view import SubscriptionState
+
+    assert billing_view._serialize_billing_state(BillingState(logged_in=False))["error"] is None
+    assert billing_view._serialize_subscription_state(SubscriptionState(logged_in=False))["error"] is None

@@ -110,6 +110,13 @@ def _relay_fronted_delivery_platforms(job: dict[str, Any]) -> set:
     return {t.get("platform") for t in targets if t.get("platform")} & fronted
 
 
+def _needs_a_bot(job: dict[str, Any]) -> bool:
+    """Whether a run's result goes to a chat platform (not only to local chats, rooms and the Inbox)."""
+    from cron.scheduler_delivery import BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox, _resolve_delivery_targets
+    return any(target["platform"] not in ("local", BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM)
+               for target in _resolve_delivery_targets(job))
+
+
 def _api_server_base_url() -> str:
     """``http://host:port`` of the local api_server, mirroring its bind resolution
     (extra.host -> API_SERVER_HOST -> 127.0.0.1); a wildcard bind listens on loopback too."""
@@ -873,8 +880,8 @@ def _action_run(job: dict[str, Any], a: dict[str, Any]) -> str:
         scan_error = _scan_cron_prompt(extra_prompt)
         if scan_error:
             return tool_error(scan_error, success=False)
-    if job.get("deliver") not in (None, "", "local", ["local"]) and (waiting := still_connecting()):
-        return tool_error(waiting, success=False)  # the run's result would have no bot to go through
+    if (waiting := still_connecting()) and _needs_a_bot(job):
+        return tool_error(waiting, success=False)
     # Primary-routed satellite delivery has no sender outside the gateway: hand the run to its ticker.
     handed_off = _hand_off_primary_routed_run(job, extra_prompt=extra_prompt)
     if handed_off is not None:

@@ -89,7 +89,7 @@ def owed_chats(runner) -> dict[str, Optional[frozenset[str]]]:
     saved unsent messages, handoffs, resumable turns, background results, and every chat of a chat platform, whose
     owed answers need its bot. None for an agent where a read failed or the owner of a result is unknown."""
     from gateway.config import Platform
-    from gateway.session_authorities import owner_scope, serving_authorities
+    from gateway.session_authorities import admission_owner, owner_scope, serving_authorities
     from gateway.session_persistence import authority_persistence
     from terminal_backends.process_registry import process_registry
     store, by_home = runner.session_store, {}
@@ -118,7 +118,7 @@ def owed_chats(runner) -> dict[str, Optional[frozenset[str]]]:
                     chats.add(str((data if isinstance(data, dict) else {}).get("session_id") or ""))
                 owed[authority.profile_id] = (
                     saved.admissions.pending_targets(statuses=frozenset({"queued", "started", "unknown"}))
-                    | {authority.logical_owner(chat) for chat in chats if chat})
+                    | {admission_owner(authority, chat) for chat in chats if chat})
         except Exception:  # health: allow BLE001 -- unknown means owed: that agent's chats wait for the replay
             logger.warning("Could not tell what %s owes; its chats wait for the start", authority.profile_id, exc_info=True)
     return owed
@@ -154,60 +154,62 @@ def _notice(authority, ref, text: str = "", **how) -> None:
 def replayed(runner) -> None:
     """Called once by the start, right after it replayed the saved messages: held chats run now. One that is
     still owed a background result runs once that result is queued in front of its input."""
-    from gateway.session_authorities import owner_scope
-    window = getattr(runner, "early_attach", None)
-    if window is None:
-        return
-    window.replayed = True
-    for key, (authority, ref) in window.held.items():
-        with owner_scope(authority):
-            if _owes_result(runner, authority, ref):
-                runner._retain_background_task(asyncio.create_task(_after_results(runner, window, key)))
-            else:
-                _let_go(window, key)
+    if (window := getattr(runner, "early_attach", None)) is not None:
+        window.replayed = True
+        runner._retain_background_task(asyncio.create_task(_let_go(runner, window)))
 
 
-def _let_go(window: _Window, key: tuple[str, str], text: str = "") -> None:
-    authority, ref = window.held[key]
-    window.let_go.add(key)
-    _notice(authority, ref, text, kind="ttl", ttl_ms=15000)
-    if ref.session_id in authority.sessions:
-        authority._publish_pending(ref)
-        authority._schedule(ref)
-
-
-def _owes_result(runner, authority, ref) -> bool:
-    """Whether a finished background task of this chat has not reached its queue yet."""
+async def _let_go(runner, window: _Window) -> None:
     from terminal_backends.process_registry import process_registry as registry
-    if (live := authority.sessions.get(ref.session_id)) is None:
-        return False
-    # A process is reported by its own watcher; its copy on the queue ("completion") is never taken here.
-    results = [*list(registry.completion_queue.queue), *(getattr(runner, "_async_notices_in_delivery", None) or ())]
-    watched = {watcher["session_id"] for watcher in registry.pending_watchers} | getattr(runner, "_live_process_watchers", set())
-    return any(live.route == result.get("session_key")
-               or ref.session_id in {authority.logical_owner(str(result[k])) for k in _RESULT_OWNERS if result.get(k)}
-               for result in results if isinstance(result, dict) and result.get("type") != "completion"
-               ) or any(process.exited and process.notify_on_complete and process.session_key == live.route
-                        for process in map(registry.get, watched) if process is not None)
+    waited = 0.0
+    clear = dict.fromkeys(window.held, 1)  # a chat found waiting needs two clear looks: a watcher just spawned is in neither list
+    while clear and not runner._draining:  # what is left stays queued for the next start
+        # A process is reported by its own watcher; its copy on the queue ("completion") is never taken here.
+        results = [result for result in [*list(registry.completion_queue.queue), *(getattr(runner, "_async_notices_in_delivery", None) or ())]
+                   if isinstance(result, dict) and result.get("type") != "completion"]
+        watched = {watcher["session_id"] for watcher in registry.pending_watchers} | getattr(runner, "_live_process_watchers", set())
+        routes = {result.get("session_key") for result in results} | {
+            process.session_key for process in map(registry.get, watched)
+            if process is not None and process.exited and process.notify_on_complete}
+        try:
+            owing = await asyncio.to_thread(_owing, window, routes, {str(r[k]) for r in results for k in _RESULT_OWNERS if r.get(k)})
+        except Exception:  # health: allow BLE001 -- unknown means owed, up to the limit
+            logger.warning("Could not tell which waiting chats are owed a background result", exc_info=True)
+            owing = set(clear)
+        for key in list(clear):
+            clear[key] = 0 if key in owing else clear[key] + 1
+            if clear[key] == 2 or waited >= RESULT_WAIT_S:
+                await _run_held(window, key, late=clear.pop(key) < 2)
+        await asyncio.sleep(0.25)
+        waited += 0.0 if is_open(runner) else 0.25
 
 
-async def _after_results(runner, window: _Window, key: tuple[str, str]) -> None:
+def _owing(window: _Window, routes: set, ids: set[str]) -> set[tuple[str, str]]:
+    """Blocking. The held chats with a finished background task that has not reached their queue yet."""
+    from gateway.session_authorities import admission_owner, owner_scope
+    owners = set()
+    for home, authority in {home: authority for (home, _), (authority, _ref) in window.held.items()}.items():
+        with owner_scope(authority):
+            owners |= {(home, admission_owner(authority, sid)) for sid in ids}
+    return {key for key, (authority, ref) in window.held.items()
+            if (live := authority.sessions.get(ref.session_id)) is not None and (key in owners or live.route in routes)}
+
+
+async def _run_held(window: _Window, key: tuple[str, str], *, late: bool) -> None:
     from agent.i18n import t
     from gateway.session_authorities import owner_scope
     from gateway.session_runtime_workers import tracked_write
     authority, ref = window.held[key]
     with owner_scope(authority):
-        clear, waited = 0, 0.0  # two clear looks: a watcher just spawned is in neither list for a moment
-        while clear < 2 and waited < RESULT_WAIT_S:
-            await asyncio.sleep(0.25)
-            if runner._draining:
-                return  # the input stays queued for the next start
-            waited += 0.0 if is_open(runner) else 0.25
-            clear = 0 if _owes_result(runner, authority, ref) else clear + 1
         try:
             await tracked_write(authority, lambda: _results_first(authority, ref), ordered=True)
-        finally:
-            _let_go(window, key, "" if clear == 2 else t("gateway.busy.result_late"))
+        except Exception:  # health: allow BLE001 -- the chat runs in the order it has; the others still get their turn
+            logger.warning("Could not put the results of %s in front", ref.session_id, exc_info=True)
+        window.let_go.add(key)
+        _notice(authority, ref, t("gateway.busy.result_late") if late else "", kind="ttl", ttl_ms=15000)
+        if ref.session_id in authority.sessions:
+            authority._publish_pending(ref)
+            authority._schedule(ref)
 
 
 def _results_first(authority, ref) -> None:
@@ -223,9 +225,10 @@ def _results_first(authority, ref) -> None:
 
 def answers_first(runner, session_id: str) -> bool:
     """Whether a chat with a pending handoff still has held input to answer: moving it now would fail."""
+    from gateway.session_authorities import admission_owner
     window = getattr(runner, "early_attach", None)
     return window is not None and any(
-        ref.session_id == authority.logical_owner(session_id) and (live := authority.sessions.get(ref.session_id)) is not None
+        ref.session_id == admission_owner(authority, session_id) and (live := authority.sessions.get(ref.session_id)) is not None
         and (key not in window.let_go or (live.task is not None and not live.task.done()))
         for key, (authority, ref) in window.held.items())
 

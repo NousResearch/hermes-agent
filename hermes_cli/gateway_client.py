@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 import contextvars
 import json
 import os
+import sys
 from pathlib import Path
 import time
 from urllib.parse import urlsplit
@@ -400,7 +401,8 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
     no cron ticker, no platform plugin recovery: ``gateway.run_sessions_only``), for a one-shot run
     that answers one prompt and exits. A running gateway is attached to as it is. None: this process
     is such a run (the ``-q`` path's ``HERMES_SINGLE_QUERY_SESSION`` marker).
-    ``early``: a person's chat; also attach while the chat platforms are still logging in.
+    ``early``: also attach while the chat platforms are still logging in. Only for a person at a terminal: a
+    one-shot or scripted run waits for ready, nobody is there to try again what needs a bot.
     ``subject``: mint the ticket for this principal (the caller's authenticated dashboard user)
     rather than the socket identity; only a peer the owner already trusts may name one.
     ``max_size``: the largest frame accepted; a ``session.resume`` answer carries the whole history.
@@ -432,6 +434,7 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
         # cron/kanban work or admission), and the next client starts a fresh one.
         if sessions_only is None:
             sessions_only = os.environ.get("HERMES_SINGLE_QUERY_SESSION") == "1"
+        early = early and not sessions_only and sys.stdin is not None and sys.stdin.isatty()
         result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True,
                                                     sessions_only=sessions_only, **({"early": True} if early else {}))
         if not attachable(result) or (_REFUSE_RESTART_WAIT.get() and result.state != "ready"):

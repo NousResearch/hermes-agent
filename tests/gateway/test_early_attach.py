@@ -361,3 +361,67 @@ async def test_handoff_is_refused_at_once_while_the_bots_log_in(monkeypatch):
                 await client.rpc("handoff.request", session_id=sid, platform=SLOW)
             assert t("gateway.busy.still_starting_retry") in f"{refused.value} {getattr(refused.value, 'data', None)}"
         assert authority_persistence(runner.session_authority).coordination.get_handoff(session_id=sid) is None
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_was_reset_is_found_by_its_saved_message(monkeypatch):
+    """The saved row names the reset's own id; the queue keeps the id the chat was created with."""
+    from gateway.early_attach import owed_chats
+    from gateway.shutdown_flush import spool_dropped_transcript_message
+    async with _starting(monkeypatch) as (runner, _start, _turns):
+        await _attachable(runner)
+        async with _client(runner) as client:
+            sid = await _chat(client)
+            await client.rpc("session.mutate", session_id=sid, request_id="reset", expected_revision=0,
+                             expected_generation=0, operation="reset", payload={})
+        authority = runner.session_authority
+        after_reset = next(entry.session_id for entry in runner.session_store.list_sessions())
+        assert after_reset != sid
+        spool_dropped_transcript_message(after_reset, {"role": "user", "content": "saved"})
+        assert sid in (await asyncio.to_thread(owed_chats, runner))[authority.profile_id]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_already_running_does_not_pick_up_the_message_that_waits(monkeypatch):
+    """The running queue takes its next row by itself: it never asks whether the chat may start one."""
+    async with _starting(monkeypatch) as (runner, start, turns):
+        await _attachable(runner)
+        finish = asyncio.Event()
+
+        async def turn(event, *_a, **_k):
+            if event.text == "running":
+                await finish.wait()
+            turns.append(event.text)
+            return "answer"
+
+        monkeypatch.setattr(runner, "_handle_message", turn)
+        async with _client(runner) as client:
+            sid = await _chat(client)
+            live = runner.session_authority.sessions[sid]
+            await client.rpc("prompt.submit", session_id=sid, text="running", submission_id="running")
+            await async_wait_until(lambda: runner.session_authority.executing)
+            runner.early_attach.owed = {runner.session_authority.profile_id: None}
+            await client.rpc("prompt.submit", session_id=sid, text="waits", submission_id="waits")
+            finish.set()
+            await async_wait_until(lambda: live.task.done())
+            assert turns == ["running"]
+            _SlowLogin.login.set()
+            assert await start is True
+            await async_wait_until(lambda: turns == ["running", "waits"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver, refused", [
+    ("inbox", False), ("origin", False), ("local,inbox", False), (f"local,{SLOW}:home", True), ("all", True)])
+async def test_a_job_is_refused_only_when_its_result_needs_a_bot(monkeypatch, deliver, refused):
+    from gateway import run
+    from tools import cronjob_tools
+    monkeypatch.setattr(cronjob_tools, "_try_dispatch_background_run", lambda *_a, **_k: {"dispatched": True})
+    async with _starting(monkeypatch) as (runner, _start, _turns):
+        monkeypatch.setattr(run, "_gateway_runner_ref", lambda: runner)
+        monkeypatch.setattr("cron.scheduler_delivery._expand_routing_tokens",
+                            lambda token: [f"{SLOW}:home"] if token == "all" else [token])
+        await _attachable(runner)
+        job = {"id": "job1", "name": "job1", "prompt": "x", "deliver": deliver, "origin": {"platform": "local", "chat_id": "chat1"}}
+        answer = await asyncio.to_thread(cronjob_tools._action_run, job, {"prompt": None, "session_id": None})
+        assert ("still connecting" in answer) is refused, answer

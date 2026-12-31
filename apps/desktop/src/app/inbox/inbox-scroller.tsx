@@ -4,11 +4,11 @@ import { lastInputModality } from '@/lib/input-modality'
 
 import { RouteTileContext } from '../overlays/overlay-view'
 
-/** How a list was left: the first result on screen and those under it (none at the top), how far
- *  that first one stood from the top edge, and the result on screen that had the focus. Row keys
- *  name the machine and the agent, so another agent's or machine's list matches none of them and
- *  starts at the top. */
+/** How a list was left: the first result on screen and those under it, how far that first one stood
+ *  from the top edge, and the result on screen that had the focus. Row keys name the machine and the
+ *  agent, so another agent's or machine's list matches none of them and starts at the top. */
 interface Place {
+  atTop: boolean
   focused?: string
   keys: string[]
   offset: number
@@ -27,23 +27,32 @@ function readPlace(scroller: HTMLElement): Place {
   const focused = rows.find(row => row.matches(':focus-within') && row.getBoundingClientRect().top < box.bottom)
 
   return {
-    focused: focused?.dataset.inboxKey,
     // At the top, stay at the top: results that arrive meanwhile belong on screen.
-    keys: scroller.scrollTop > 0 ? rows.map(row => row.dataset.inboxKey!) : [],
+    atTop: scroller.scrollTop <= 0,
+    focused: focused?.dataset.inboxKey,
+    keys: rows.map(row => row.dataset.inboxKey!),
     offset: rows.length ? rows[0].getBoundingClientRect().top - box.top : 0
   }
 }
 
 function restorePlace(scroller: HTMLElement, place: Place): void {
   const rows = new Map(rowsOf(scroller).map(row => [row.dataset.inboxKey, row]))
-  const anchor = rows.get(place.keys.find(key => rows.has(key)))
-  const focused = place.focused === undefined ? undefined : rows.get(place.focused)
+  const anchor = place.atTop ? undefined : rows.get(place.keys.find(key => rows.has(key)))
 
   if (anchor) {
     scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - place.offset
   }
 
-  if (focused && lastInputModality() === 'keyboard') {
+  if (place.focused === undefined || lastInputModality() !== 'keyboard') {
+    return
+  }
+
+  // Under Unread the opened result has left the list by now: go on from the one after it, else before it.
+  const at = place.keys.indexOf(place.focused)
+  const nearest = [...place.keys.slice(at), ...place.keys.slice(0, at).reverse()].find(key => rows.has(key))
+  const focused = rows.get(nearest)
+
+  if (focused) {
     focused.querySelector('button')?.focus({ preventScroll: true })
     focused.scrollIntoView({ block: 'nearest' })
   }

@@ -1,8 +1,10 @@
 """A model package manages the pooled logins of the providers it published, and nobody else's."""
 
+import contextvars
 import json
 import os
 import shutil
+import threading
 import time
 from argparse import Namespace
 from collections.abc import Iterator
@@ -17,7 +19,7 @@ from agent import credential_pool_plugin
 from agent.credential_pool import PooledCredential, load_pool
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli import plugins
-from hermes_cli.auth import _merge_disk_cooldown_state
+from hermes_cli.auth import _auth_store_lock, _merge_disk_cooldown_state
 from hermes_cli.auth_constants import AuthError
 from hermes_cli.auth_plugin_providers import plugin_auth_handler
 from hermes_cli.plugin_host_wire import PluginHostError
@@ -434,6 +436,39 @@ def test_a_sign_out_outranks_a_newer_cooldown_in_either_copy(signed_out: str) ->
         assert merged(reset) == (None, None)
     else:
         assert merged({**cooling, "access_token": "new sign-in"}) == ("exhausted", None)
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_a_removed_seeded_login_is_not_seeded_again(homes: Homes, monkeypatch: pytest.MonkeyPatch, replaced: bool) -> None:
+    released: list[str] = []
+
+    def seed(self: object, *, suppressed_sources: frozenset[str], explicitly_configured: bool) -> list[dict[str, str]]:
+        return [] if "ambient" in suppressed_sources else [{"source": "ambient", "access_token": "at-ambient"}]
+
+    def release(self: object, source: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+        def other_thread() -> None:  # a package's hook may wait for one that saves a login
+            with _auth_store_lock(timeout_seconds=1):
+                released.append(source)
+
+        if source == "ambient":
+            context = contextvars.copy_context()
+            thread = threading.Thread(target=context.run, args=(other_thread,))
+            thread.start()
+            thread.join(10)
+        return (("ambient",), ()) if source == "ambient" else None
+
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        package = type(providers.get_provider_profile("acme-plan"))
+        monkeypatch.setattr(package, "seed_pool_credentials", seed)
+        monkeypatch.setattr(package, "remove_credential_source", release)
+        [seeded] = load_pool("acme-plan").entries()
+        load_pool("acme-plan").set_extra(seeded.id, sub="acct")
+        if replaced:
+            new = homes.call("add", "at-1", kwargs={"label": "a", "subject": "acct"})
+        else:
+            assert homes.call("remove", seeded.id) is True
+        assert [entry.id for entry in load_pool("acme-plan").entries()] == ([new["id"]] if replaced else [])
+    assert released == ["ambient"]
 
 
 def test_a_package_reaches_no_provider_it_did_not_publish(homes: Homes) -> None:

@@ -21,5 +21,14 @@ export const zhPluginUpdate = {
     refusedProtected: (name: string) =>
       `${name} 不能使用该文件夹：其中包含 Hermes 的设置、密钥或插件数据。请选择不包含它们的文件夹。`,
     loadFailed: (name: string) => `无法加载与 ${name} 共享的文件夹。`
+  },
+  leftoverAccess: {
+    title: '仍有已保存的访问权限',
+    message: (name: string, ids: string) =>
+      `${name} 已移除，但仍保存着以下插件 ID 的文件夹或页面访问权限：${ids}。没有已知的已安装插件在使用它。`,
+    uncertain: '它可能属于其他插件。',
+    clear: '清除访问权限',
+    cleared: '已清除保存的访问权限。',
+    clearFailed: '无法清除已保存的访问权限'
   }
 } satisfies NonNullable<NonNullable<TranslationOverrides['skills']>['plugins']>

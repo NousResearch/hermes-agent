@@ -17,6 +17,19 @@ import type { GatewayRequest } from './utils'
 
 const prepareCalls = vi.hoisted(() => [] as unknown[][])
 
+// /undo and /retry read the owner's rows over the paginated REST transcript, not a bare session.resume.
+const rest = vi.hoisted(() => ({ rows: [] as unknown[] }))
+
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getLatestSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
+  getSessionMessages: vi.fn(async () => ({
+    capabilities: ['session-history-reads-v1'],
+    messages: rest.rows,
+    session_id: 'session'
+  }))
+}))
+
 vi.mock('./slash-message', () => ({
   createSlashMessage:
     (attachments: { path?: string }[] | undefined, sync: unknown) =>
@@ -74,7 +87,6 @@ function harness(
       getRoutedStoredSessionId: () => (deps.runtimeId === null ? null : 'stored-a'),
       getRuntimeIdForStoredSession: () => (deps.runtimeId === null ? null : 'runtime-a'),
       requestGateway,
-      resumeStoredSession: vi.fn(),
       updateSessionState: vi.fn((_sid, updater) => updater(createClientSessionState())),
       submitPromptText,
       syncAttachmentsForSubmit: syncAttachmentsForSubmit as never,
@@ -83,6 +95,7 @@ function harness(
       handleSkinCommand: () => '',
       handoffSession: async () => ({ ok: true }),
       openMemoryGraph: vi.fn(),
+      openPickedSession: vi.fn(),
       refreshSessions: async () => undefined,
       startFreshSessionDraft: vi.fn()
     })
@@ -178,14 +191,26 @@ it('returns only the attachments (not the command) after an output-only exec', a
   expect(h.calls.filter(([method]) => method === 'slash.exec')).toHaveLength(1)
 })
 
-it('hands a prefill directive the attachments back silently beside the draft', async () => {
+it('hands a prefill directive its message and the attachments back silently', async () => {
   const unconsumed = vi.fn()
   const notify = vi.spyOn(notifications, 'notify')
   const h = harness(() => ({ type: 'prefill', message: 'the backed-up message' }))
 
   expect(await h.run('/undo', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })).toBe(true)
-  expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: true })
+  expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: true, text: 'the backed-up message' })
   expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'warning' }))
+})
+
+// `/ text` parses to an empty command name on every surface (CLI parity). The composer was already
+// cleared on submit and slash input never enters the Up-arrow history, so the payload must come back.
+it('hands a degenerate slash payload back instead of losing it', async () => {
+  const unconsumed = vi.fn()
+  const h = harness(() => undefined)
+
+  await h.run('/ pasted context that must not vanish', { onAttachmentsUnconsumed: unconsumed })
+
+  expect(unconsumed).toHaveBeenCalledWith([], { prefill: true, text: '/ pasted context that must not vanish' })
+  expect(h.calls.filter(([method]) => method === 'slash.exec')).toEqual([])
 })
 
 it('follows an alias with the same attachments', async () => {
@@ -349,7 +374,9 @@ describe('attached session commands on a canonical session', () => {
       }
 
       if (method === 'session.resume') {
-        return SNAPSHOT
+        rest.rows = SNAPSHOT.messages
+
+        return {}
       }
 
       return extra(method, params)

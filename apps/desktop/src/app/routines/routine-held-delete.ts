@@ -2,7 +2,12 @@ import { randomUuid } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { type CronOwnerScope, deleteCronJob, pauseCronJob, resumeCronJob } from '@/hermes'
+import { currentRuntimeLocale } from '@/i18n'
 import { readJson, writeJson } from '@/lib/storage'
+import { notifyError } from '@/store/notifications'
+
+import { isRoutineListed } from './routine-machines'
+import { routinesCopy } from './routines-copy'
 
 // Delete with Undo. A real delete destroys the routine's run history, so Delete only HOLDS it while the
 // "deleted" banner is up: the routine is paused on its owner (it cannot fire) and hidden from the list.
@@ -22,19 +27,21 @@ export interface HeldRoutine {
   id: string
   name: string
   /** Its owner, the agent on its machine: every call (pause, resume, delete) reaches that owner. */
-  scope: { connectionId: null | string; profile: string }
+  scope: CronOwnerScope & { connectionId: null | string; profile: string }
   /** It was on, so it was paused for the hold and Undo resumes it. */
   resume: boolean
 }
 
 /** The owner calls the hold makes; the routine API in the app, fakes in tests. */
 export interface HeldDeleteBackend {
+  isListed: (id: string, scope: CronOwnerScope) => Promise<boolean>
   pause: (id: string, scope: CronOwnerScope) => Promise<unknown>
   resume: (id: string, scope: CronOwnerScope) => Promise<unknown>
   remove: (id: string, scope: CronOwnerScope) => Promise<unknown>
 }
 
 export const ROUTINE_BACKEND: HeldDeleteBackend = {
+  isListed: isRoutineListed,
   pause: pauseCronJob,
   remove: deleteCronJob,
   resume: resumeCronJob
@@ -117,6 +124,23 @@ function startBeat(routine: HeldRoutine) {
 
 const isGone = (error: unknown) => /\bjob not found\b/i.test(error instanceof Error ? error.message : String(error))
 
+/** Delete a routine whose delete may already have landed (its answer lost, or another window's): only
+ *  while its own agent still lists it. A backend that predates the exact lookup would pass a repeated
+ *  delete on to another agent holding the same id. */
+async function removeIfListed(routine: HeldRoutine, backend: HeldDeleteBackend): Promise<void> {
+  if (!(await backend.isListed(routine.id, routine.scope))) {
+    return
+  }
+
+  try {
+    await backend.remove(routine.id, routine.scope)
+  } catch (error) {
+    if (!isGone(error)) {
+      throw error
+    }
+  }
+}
+
 /** Hold `routine`'s delete. Any delete already held is made final first (one banner at a time); if
  *  that fails, its error is thrown and nothing new is held. A failed pause puts everything back. */
 export async function holdRoutineDelete(routine: HeldRoutine, backend: HeldDeleteBackend): Promise<void> {
@@ -195,16 +219,10 @@ export async function commitHeldRoutine(backend: HeldDeleteBackend): Promise<Hel
   stopBeat()
 
   try {
-    await backend.remove(held.id, held.scope)
-  } catch (error) {
-    if (!isGone(error)) {
-      dropMarker(held)
-
-      throw error
-    }
+    await removeIfListed(held, backend)
+  } finally {
+    dropMarker(held)
   }
-
-  dropMarker(held)
 
   return held
 }
@@ -240,19 +258,37 @@ export async function commitHeldRoutineOnClose(backend: HeldDeleteBackend): Prom
   }
 }
 
-/** Finish the deletes a closed or crashed window was holding (its marker stopped beating). Run once
- *  per launch. A delete that fails is dropped rather than retried later: the routine stays, paused,
- *  and a person who sees it again decides, so a stale marker never deletes it behind their back. */
+/** Finish the deletes a closed or crashed window was holding (its marker stopped beating). Every window
+ *  and every visit to Routines asks; one of them does it, taking each marker over first. A delete that
+ *  fails says so and is dropped rather than retried later: the routine stays, paused, and the person
+ *  decides, so a stale marker never deletes it behind their back. */
 export async function commitAbandonedRoutineDeletes(
   backend: HeldDeleteBackend = ROUTINE_BACKEND,
   nowMs = Date.now()
 ): Promise<void> {
-  const abandoned = readMarkers().filter(
-    marker => marker.holder !== thisWindow() && nowMs - marker.beat >= ABANDONED_AFTER_MS
-  )
+  const next = () =>
+    readMarkers().find(marker => marker.holder !== thisWindow() && nowMs - marker.beat >= ABANDONED_AFTER_MS)
 
-  for (const marker of abandoned) {
-    await backend.remove(marker.id, marker.scope).catch(() => undefined)
-    dropMarker(marker)
+  const finish = async () => {
+    for (let marker = next(); marker; marker = next()) {
+      stampMarker(marker, Date.now())
+
+      try {
+        await removeIfListed(marker, backend)
+      } catch (error) {
+        notifyError(error, routinesCopy(currentRuntimeLocale()).deleteFailed(marker.name))
+      }
+
+      dropMarker(marker)
+    }
   }
+
+  if (!next()) {
+    return
+  }
+
+  // The Webapp over plain HTTP has no locks: there the marker taken over is what keeps the others out.
+  await (navigator.locks
+    ? navigator.locks.request(`${MARKERS_KEY}.recovery`, { ifAvailable: true }, lock => (lock ? finish() : undefined))
+    : finish())
 }

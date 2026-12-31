@@ -19,9 +19,11 @@ class SubmittedPrompt(str):
     """Keep the human submission time through /queue and gateway adoption, not dequeue time."""
 
     submitted_at: float
+    literal: bool  # queued as a prompt: a leading ``/`` or ``!`` is text for the model, never a command
 
-    def __new__(cls, text: str, *, submitted_at: float | None = None):
+    def __new__(cls, text: str, *, submitted_at: float | None = None, literal: bool = False):
         item = super().__new__(cls, text)
+        item.literal = literal
         item.submitted_at = time.time() if submitted_at is None else submitted_at
         return item
 
@@ -31,10 +33,13 @@ class AutomaticPrompt(str):
 
     verify_at: float = 0.0
     human_text: str = ""
+    typed: bool = False  # a person asked for this turn: a command they typed built it (``/goal``, ``/plan``, ``/retry``)
 
     def __new__(cls, text, *, verify_at=0.0, human_text=""):
         item = super().__new__(cls, text)
         item.verify_at, item.human_text = verify_at, human_text
+        origin = _slash_origin.get()
+        item.typed = bool(human_text or (origin.typed if isinstance(origin, AutomaticPrompt) else origin))
         return item
 
 
@@ -55,11 +60,25 @@ def preserve_slash_origin(dispatch):
     return wrapped
 
 
-def queued_text(text, source=None):
+def queued_text(text, source=None, *, literal=False):
     origin = _slash_origin.get() if source is None else source
     if isinstance(origin, AutomaticPrompt):
-        return AutomaticPrompt(text)
-    return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None))
+        item = AutomaticPrompt(text)
+        item.typed = origin.typed
+        return item
+    return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None), literal=literal)
+
+
+def queue_slash_turn(cli, msg, *, in_place=True) -> None:
+    """Queue the agent turn a slash command asks for, with the images submitted on the same Enter (the
+    first queued turn takes them). ``in_place``: when the input loop runs the command (it sets the list,
+    maybe empty), that turn runs where the command stood, before what waits behind."""
+    images, cli._slash_submit_images = getattr(cli, "_slash_submit_images", None), None
+    entry = (msg, list(images)) if images else msg
+    if in_place and images is not None and not cli._pending_input.empty():
+        cli._mutate_pending_input(lambda items: [entry, *items])
+    else:
+        cli._pending_input.put(entry)
 
 
 class GoalReminder(AutomaticPrompt):
@@ -462,12 +481,14 @@ class CLILoopsMixin:
 
     def _queue_enqueue(self, text: str) -> None:
         from cli import _cprint
-        payload = queued_text(self._expand_paste_references(text), _slash_origin.get() or text)
+        from hermes_cli import gateway_queue
         store = self._gateway_queue_store() if self._agent_running else None
-        if store is not None:
+        # Held here behind a command, it still runs as the gateway would run it: as text.
+        text, source = self._expand_paste_references(text), _slash_origin.get() or text  # ty: ignore[missing-attribute]
+        payload = queued_text(text, source, literal=store is not None)
+        if store is not None and not gateway_queue.local_input_waits(self):
             # #134889 N5: the gateway's durable FIFO holds it (committed at accept, kept across an owner
             # restart, run once after the current turn), never this process.
-            from hermes_cli import gateway_queue
             try:
                 gateway_queue.submit_queued(self, store, payload)
             except gateway_queue.QueueOutcomeUnknown as exc:  # sent, no answer: it may be queued
@@ -477,7 +498,7 @@ class CLILoopsMixin:
                 _cprint(f"  {t('cli.queue.gateway_refused', error=exc)}")
                 return
         else:
-            self._pending_input.put(payload)
+            queue_slash_turn(self, payload, in_place=False)
         key = "cli.queue.queued_next_turn" if self._agent_running else "cli.queue.queued"
         _cprint(f"  {t(key, preview=_preview(payload))}")
 
@@ -571,8 +592,11 @@ class CLILoopsMixin:
             if 1 <= local <= len(items):
                 # A voice-queued item keeps its sentinel so the concise voice-response
                 # prefix still applies (#65827).
-                voice = isinstance(items[local - 1], _VoiceInputMessage)
-                items[local - 1] = _VoiceInputMessage(new_text) if voice else new_text
+                old = items[local - 1]
+                edited = queued_text(new_text, new_text, literal=getattr(old, "literal", False))
+                if isinstance(old, tuple):  # (text, images): the edit is of the text
+                    edited = (edited, old[1])
+                items[local - 1] = _VoiceInputMessage(new_text) if isinstance(old, _VoiceInputMessage) else edited
             return items
 
         before, after = self._mutate_pending_input(_edit)
@@ -655,7 +679,7 @@ class CLILoopsMixin:
                 else:  # provably not taken (the turn is past its last tool call): runs as the next message
                     self._queue_enqueue(payload)
         else:
-            self._pending_input.put(queued_text(payload))
+            queue_slash_turn(self, queued_text(payload), in_place=False)
             _cprint(f"  {t('cli.steer.no_agent_queued', preview=_preview(payload))}")
 
     # ────────────────────────────────────────────────────────────────
@@ -974,8 +998,8 @@ class CLILoopsMixin:
 
         # Empty/whitespace responses are almost always transient failures (API error,
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
-        # A failed turn (a refused one: its folder is gone) never reached the model, so the judge
-        # would grade the previous reply and burn the whole budget; same rule as the TUI's hook.
+        # A failed turn (a refused one: its folder is gone) or a cut-off one has no answer of its own, so
+        # the judge would grade the previous reply or a fragment and burn the whole budget.
         last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
         if not last_response.strip():
             if verify_at and not mgr.is_active():

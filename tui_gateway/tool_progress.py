@@ -331,6 +331,19 @@ def _prepare_tool_result_metadata(sid: str, tool_call_id: str, name: str, args: 
     return {"tool_result_metadata": metadata} if metadata else {}
 
 
+def _has_rounded_int(value) -> bool:
+    """Whether a decoded JSON *value* holds an integer that a double cannot."""
+    left = [value]  # a loop: a result may nest deeper than Python recurses
+    while left:
+        item = left.pop()
+        if isinstance(item, (dict, list)):
+            left.extend(item.values() if isinstance(item, dict) else item)
+        # The part above its trailing zero bits is what a double's 53 bits must hold.
+        elif isinstance(item, int) and item != 0 and (item // (item & -item)).bit_length() > 53:
+            return True
+    return False
+
+
 def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result: str):
     session = _sessions.get(sid)
     prepared = session.setdefault("tool_result_metadata", {}) if session is not None else {}
@@ -366,6 +379,11 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
     from tools.todo_tool import is_todo_tool_name
 
     todo_state = _normalize_todo_state(payload.get("result")) if is_todo_tool_name(name) else None
+    # JavaScript clients read numbers as doubles, which turn a 64-bit chat id into another one: send
+    # such a result as the tool's own text, the form they already take a non-JSON result in. Connector
+    # results stay structured: their secret fields are masked by key.
+    if not _connector_tool_lifecycle(name, args) and _has_rounded_int(payload["result"]):
+        payload["result"] = result
     if todo_state is not None:
         payload.update(todo_state)
         if session is not None:

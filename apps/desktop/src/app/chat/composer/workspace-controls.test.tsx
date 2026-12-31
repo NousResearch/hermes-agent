@@ -1,10 +1,15 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $approvalModes } from '@/store/approval-mode'
+import { createClientSessionState } from '@/lib/chat-runtime'
+import { $approvalModes, $approvalModesManaged, type ApprovalMode } from '@/store/approval-mode'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
-import { $currentCwd, $gatewayState } from '@/store/session'
-const setApprovalModeForOwner = vi.hoisted(() => vi.fn(async () => {}))
+import { $activeSessionId, $currentCwd, $gatewayState } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
+const setApprovalModeForOwner = vi.hoisted(() =>
+  vi.fn(async (_req: unknown, _owner: unknown, mode: ApprovalMode) => mode)
+)
 const openProjectRename = vi.hoisted(() => vi.fn())
 const openProjectAddFolder = vi.hoisted(() => vi.fn())
 const setActiveProject = vi.hoisted(() => vi.fn(async () => {}))
@@ -37,7 +42,8 @@ import { ComposerWorkspaceControls } from './workspace-controls'
 
 describe('ComposerWorkspaceControls', () => {
   beforeEach(() => {
-    setApprovalModeForOwner.mockClear()
+    setApprovalModeForOwner.mockReset()
+    setApprovalModeForOwner.mockImplementation(async (_req, _owner, mode) => mode)
     openProjectRename.mockClear()
     openProjectAddFolder.mockClear()
     setActiveProject.mockClear()
@@ -70,6 +76,8 @@ describe('ComposerWorkspaceControls', () => {
     $startWorkSessionRequest.set(null)
     $currentCwd.set('')
     $approvalModes.set({})
+    $approvalModesManaged.set({})
+    clearNotifications()
   })
 
   it('shows active project name and lets the user switch to another project via onChangeCwd', async () => {
@@ -105,7 +113,37 @@ describe('ComposerWorkspaceControls', () => {
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
 
-    await waitFor(() => expect(setApprovalModeForOwner).toHaveBeenCalledWith(expect.any(Function), { connectionId: null, profile: 'ops' }, 'smart'))
+    await waitFor(() =>
+      expect(setApprovalModeForOwner).toHaveBeenCalledWith(
+        expect.any(Function),
+        { connectionId: null, profile: 'ops' },
+        'smart'
+      )
+    )
+  })
+
+  it("names YOLO on that chat's composer only, and never over an Off or unread mode", () => {
+    $sessionStates.set({ a: { ...createClientSessionState('one'), yolo: true }, b: createClientSessionState('two') })
+    $activeSessionId.set('a')
+
+    try {
+      render(<ComposerWorkspaceControls busy={false} disabled={false} />)
+      const pill = screen.getByTestId('composer-approval-pill')
+      expect(pill.textContent).toBe('YOLO')
+      act(() => $activeSessionId.set('b'))
+      expect(pill.textContent).toBe('Smart')
+      act(() => {
+        $activeSessionId.set('a')
+        $approvalModes.set({ 'local::default': 'off' })
+      })
+      expect(pill.textContent).toBe('Off')
+      act(() => $approvalModes.set({}))
+      expect(pill.textContent).toBe('Unknown')
+    } finally {
+      cleanup()
+      $activeSessionId.set(null)
+      $sessionStates.set({})
+    }
   })
 
   it('labels an agent whose mode has not been read Unknown, never Smart', () => {
@@ -116,6 +154,60 @@ describe('ComposerWorkspaceControls', () => {
     const trigger = screen.getByTestId('composer-approval-pill')
     expect(trigger.textContent).toContain('Unknown')
     expect(trigger.textContent).not.toContain('Smart')
+  })
+
+  it('disables editing and explains when the composer approval pill is administrator-managed', async () => {
+    $approvalModes.set({ 'local::ops': 'manual' })
+    $approvalModesManaged.set({ 'local::ops': true })
+    render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} profile="ops" />)
+
+    const trigger = screen.getByTestId('composer-approval-pill')
+    expect(trigger.getAttribute('aria-label')).toContain('Set by your administrator')
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    expect(await screen.findByText(/^Set by your administrator/)).toBeTruthy()
+    const smart = await screen.findByRole('menuitemradio', { name: /Smart/i })
+    expect(smart.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(smart)
+    expect(setApprovalModeForOwner).not.toHaveBeenCalled()
+  })
+
+  it('surfaces rejection and unchanged-value notices from the composer approval pill', async () => {
+    $approvalModes.set({ 'local::ops': 'manual' })
+    setApprovalModeForOwner.mockRejectedValueOnce(
+      new Error("Cannot set 'approvals.mode': managed by your administrator")
+    )
+    render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} profile="ops" />)
+
+    const trigger = screen.getByTestId('composer-approval-pill')
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
+    await waitFor(() =>
+      expect($notifications.get()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'error',
+            title: 'Approval mode remains Manual',
+            message: expect.stringContaining('managed by your administrator')
+          })
+        ])
+      )
+    )
+
+    clearNotifications()
+    setApprovalModeForOwner.mockResolvedValueOnce('manual')
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
+    await waitFor(() =>
+      expect($notifications.get()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'warning',
+            title: 'Approval mode unchanged',
+            message: 'Approval mode remains Manual; the requested change did not take effect.'
+          })
+        ])
+      )
+    )
   })
 
   it('offers Rename and Add folder for the active explicit project', async () => {
@@ -143,7 +235,9 @@ describe('ComposerWorkspaceControls', () => {
     $currentCwd.set('')
     const onChangeCwd = vi.fn(async () => {})
 
-    render(<ComposerWorkspaceControls busy={false} cwd="" disabled={false} onChangeCwd={onChangeCwd} sessionId="s-home" />)
+    render(
+      <ComposerWorkspaceControls busy={false} cwd="" disabled={false} onChangeCwd={onChangeCwd} sessionId="s-home" />
+    )
 
     const trigger = screen.getByTestId('composer-project-pill')
     expect(trigger.textContent).toContain('Home')

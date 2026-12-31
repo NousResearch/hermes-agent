@@ -4,7 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import SessionLineageKind
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_session
@@ -93,3 +95,33 @@ def test_widening_does_not_silently_relax_an_excluded_match(tmp_path, monkeypatc
         relaxed = search("cedar memo")
         assert [r["session_id"] for r in relaxed["results"]] == ["older"]
         assert relaxed["relaxed_from"] == "cedar memo"
+
+
+@pytest.mark.parametrize("title_match", [False, True])
+def test_wider_page_keeps_a_reset_separate_but_groups_compression_segments(tmp_path, title_match):
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as db:
+        seed_session(db, "mon", "cli")
+        db.messages.append("mon", NewMessage("user", "cedarmemo Monday", timestamp=1))
+        db.sessions.end("mon", "session_reset")
+        seed_session(db, "tue", "cli", parent_session_id="mon", lineage_kind=SessionLineageKind.RESET)
+        db.messages.append("tue", NewMessage("user", "cedarmemo Tuesday", timestamp=2))
+        # A rotation copies the /new marker. Only the older conversation should take the second slot.
+        db.lineage.publish_compression_child(
+            "tue", CompressionChild("continued", "cli", model_config={"_reset_from": "mon"}),
+            [NewMessage("assistant", "summary")], require_compression_lease=False)
+        db.messages.append_batch("continued", [
+            NewMessage("user", f"cedarmemo {i}", timestamp=i + 3) for i in range(299)
+        ])
+        latest = db.messages.append("continued", NewMessage("user", "cedarmemo latest", timestamp=302))
+        if title_match:
+            db.sessions.set_title("continued", "cedarmemo")
+        result = json.loads(session_search(query="cedarmemo", sort="newest", limit=2, persistence=db))
+
+    assert [hit["session_id"] for hit in result["results"]] == ["continued", "mon"]
+    first = result["results"][0]
+    assert first["parent_session_id"] == "mon"
+    if title_match:
+        assert first["matched_role"] == "session_title"
+        assert "_conversation" not in first
+    else:
+        assert first["match_message_id"] == latest

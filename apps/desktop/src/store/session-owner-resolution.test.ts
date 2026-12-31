@@ -6,7 +6,8 @@ import { $profiles } from './profile'
 import {
   ambientGatewayOwnsEverySession,
   assertSessionOwnerResolved,
-  sessionOwnerIsKnown
+  sessionOwnerIsKnown,
+  unresolvedSessionOwnerError
 } from './session-owner-resolution'
 
 const registry = (...ids: string[]) =>
@@ -82,5 +83,19 @@ describe('session owner topology', () => {
     expect(() =>
       assertSessionOwnerResolved('loki', { method: 'session.resume', sessionId: 'legacy-profile-owner' })
     ).not.toThrow()
+  })
+
+  it('hands callers that surface a refused write the same refusal without throwing', () => {
+    $connectionsRegistry.set(registry('local', 'ssh-homelab'))
+    $profiles.set([{ name: 'default' }] as never)
+
+    const refusal = unresolvedSessionOwnerError(null, { method: 'prompt.put', sessionId: 'homeless' })
+
+    expect(refusal?.name).toBe('SessionOwnerResolutionError')
+    expect(refusal?.message).toMatch(/could not be resolved/i)
+    // A bare profile still names a backend, and a fresh draft has no session to
+    // route: neither is a refusal.
+    expect(unresolvedSessionOwnerError('default', { method: 'prompt.submit', sessionId: 's' })).toBeNull()
+    expect(unresolvedSessionOwnerError(null, { method: 'prompt.submit', sessionId: null })).toBeNull()
   })
 })

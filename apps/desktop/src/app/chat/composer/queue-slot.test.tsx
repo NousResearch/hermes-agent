@@ -248,7 +248,18 @@ it('preserves pause and queue panel state when the sibling appears or clears', a
   expect(screen.getByText('second follow-up')).toBeTruthy()
 })
 
-it('a server-queued card shows the Steer and Edit its owner serves, and never Next (RT-35)', async () => {
+it('a server-queued card can be sent next when its owner serves it (#143689)', async () => {
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'adm-1', status: 'queued', user: 'later please', controls: ['steer', 'replace', 'send_next'] }
+  ])
+  const inputs = renderSlot()
+  await expand()
+
+  fireEvent.click(rowButtons('later please').getByRole('button', { name: en.composer.queueSendNext }))
+  expect(inputs.sendQueuedNow).toHaveBeenCalledWith('adm-1')
+})
+
+it('a server-queued card shows the Steer and Edit its owner serves, and no Next from an older owner (RT-35)', async () => {
   reconcilePendingSubmissions('stored', [
     { admission_id: 'adm-1', status: 'queued', user: 'later please', controls: ['steer', 'replace'] }
   ])

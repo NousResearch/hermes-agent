@@ -725,7 +725,8 @@ describe('PreviewPane console state', () => {
           })
         }
 
-        return undefined
+        // The overlay's word that the page is covered for the picture.
+        return code.includes('Capture()') || undefined
       }),
       getWebContentsId: () => 7
     })

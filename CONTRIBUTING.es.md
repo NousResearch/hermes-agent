@@ -118,15 +118,19 @@ Para JavaScript, ejecuta `pnpm install --frozen-lockfile` en la raíz del reposi
 
 ## Estructura del Proyecto
 
+Este mapa muestra los principales puntos de entrada, no todos los archivos. El sistema de archivos es la fuente de referencia.
+
 ```
 hermes-agent/
-├── run_agent.py              # Clase AIAgent — bucle de conversación central, despacho de herramientas, persistencia de sesión
+├── run_agent.py              # Fachada AIAgent — el bucle vive en agent/conversation_loop.py y agent/turn_*.py
 ├── cli.py                    # Clase HermesCLI — TUI interactiva, integración prompt_toolkit
 ├── persistence/              # Contratos de almacenamiento; persistence/sqlite/ es el backend SQLite (búsqueda FTS5, títulos de sesión)
 ├── persistence_assembly.py   # open_persistence(): la única entrada al almacén de un perfil
 ├── batch_runner.py           # Procesamiento en lote paralelo para generación de trayectorias
 │
 ├── agent/                    # Internos del agente (módulos extraídos)
+│   ├── turn_facade.py            # Puntos de entrada AIAgent.run_conversation()/chat()
+│   ├── conversation_loop.py      # run_conversation() — bucle del agente (fases en turn_*.py)
 │   ├── prompt_builder.py         # Ensamblaje del prompt del sistema (identidad, habilidades, archivos de contexto, memoria)
 │   ├── context_compressor.py     # Auto-resumición al acercarse a los límites de contexto
 │   ├── auxiliary_client.py       # Resuelve clientes OpenAI auxiliares (resumición, visión)
@@ -158,17 +162,21 @@ hermes-agent/
 │   ├── code_execution_tool.py    # Python sandboxado con acceso a herramientas vía RPC
 │   ├── session_search_tool.py    # Búsqueda en conversaciones pasadas con FTS5 + ventanas ancladas
 │   ├── cronjob_tools.py          # Gestión de tareas programadas
-│   ├── skill_tools.py            # Búsqueda, carga y gestión de habilidades
-│   └── environments/             # Backends de ejecución del terminal
-│       ├── base.py                   # ABC BaseEnvironment
-│       ├── local.py, docker.py, ssh.py, singularity.py, modal.py, daytona.py
+│   └── skill_tools.py            # Búsqueda, carga y gestión de habilidades
+│
+├── terminal_backends/        # Backends de ejecución del terminal
+│   ├── environment.py            # ABC BaseEnvironment
+│   ├── backends.py               # Construcción y despacho de backends
+│   └── local.py, docker.py, ssh.py, modal.py, daytona.py
 │
 ├── gateway/                  # Gateway de mensajería
 │   ├── run.py                    # GatewayRunner — ciclo de vida de plataformas, enrutamiento de mensajes, cron
 │   ├── config.py                 # Resolución de configuración de plataformas
 │   ├── session.py                # Almacén de sesiones, prompts de contexto, políticas de reset
-│   └── platforms/                # Adaptadores de plataformas
-│       ├── telegram.py, discord_adapter.py, slack.py, whatsapp.py
+│   └── platforms/                # Base compartida y entrada HTTP (base.py, api_server.py, webhook_ingress.py)
+│
+├── plugins/platforms/        # Adaptadores de chat incluidos
+│   └── telegram/, discord/, slack/, whatsapp/, signal/
 │
 ├── scripts/                  # Scripts del instalador y puente
 │   ├── install.sh                # Instalador Linux/macOS
@@ -183,6 +191,10 @@ hermes-agent/
 ├── cli-config.yaml.example   # Configuración de ejemplo (copiada a ~/.hermes/config.yaml)
 └── AGENTS.md                 # Guía de desarrollo para asistentes de codificación IA
 ```
+
+El servidor MCP y el backend de terminal Singularity son ahora plugins oficiales del catálogo:
+[plugin-catalog/mcp-serve.yaml](plugin-catalog/mcp-serve.yaml) y
+[plugin-catalog/singularity.yaml](plugin-catalog/singularity.yaml).
 
 ### Configuración del usuario (almacenada en `~/.hermes/`)
 
@@ -205,7 +217,7 @@ hermes-agent/
 ### Bucle Central
 
 ```
-Mensaje del usuario → AIAgent._run_agent_loop()
+Mensaje del usuario → AIAgent.run_conversation() (agent/turn_facade.py → agent/conversation_loop.py)
   ├── Construir prompt del sistema (prompt_builder.py)
   ├── Construir kwargs de API (modelo, mensajes, herramientas, configuración de razonamiento)
   ├── Llamar al LLM (API compatible con OpenAI)

@@ -81,10 +81,16 @@ def _is_on_hold(agent, entry: dict) -> bool:
     return isinstance(holds, dict) and holds.get(_hold_key(entry), 0.0) > hermes_time.deadline_clock()
 
 
-def fallback_candidates(agent, reason: FailoverReason | None) -> Iterator[dict]:
-    """The chain entries to try next. One on hold is passed over while a later one is not; it still gets its try when
-    none of those takes the turn, or when the last of them fails in a way no wait fixes (a transient failure there
-    keeps the turn on it, for the retry ladder, as for any last fallback)."""
+def has_passed_over_fallback(agent) -> bool:
+    """True while this turn skipped an entry on hold and has not come back to it."""
+    passed = getattr(agent, "_fallback_passed_over", None)
+    return isinstance(passed, list) and bool(passed)
+
+
+def fallback_candidates(agent, reason: FailoverReason | None, last_resort: bool = False) -> Iterator[dict]:
+    """The chain entries to try next. One on hold is passed over while a later one is not; it still gets its try before
+    the turn fails: when none of those takes the turn, or when the last of them fails. A transient failure there keeps
+    the turn on it for the recovery ladder first, as for any last fallback; ``last_resort`` says the ladder is spent."""
     chain = agent._fallback_chain
     if agent._fallback_index == 0 or getattr(agent, "_fallback_passed_over", None) is None:
         agent._fallback_passed_over = []
@@ -97,7 +103,7 @@ def fallback_candidates(agent, reason: FailoverReason | None) -> Iterator[dict]:
             passing = True
         else:
             yield entry
-    if passing or (reason in _FALLBACK_HOLD_S and reason not in TRANSIENT_REASONS):
+    if passing or last_resort or reason not in TRANSIENT_REASONS:
         while passed:
             yield passed.pop(0)
 

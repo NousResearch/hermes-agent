@@ -1,9 +1,12 @@
 """A fallback that failed is tried after the others on later turns, for a bounded time (#176659)."""
 
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+from openai import APIStatusError
 
 import hermes_time
 from agent.error_classifier import FailoverReason
@@ -83,3 +86,34 @@ def test_a_temporary_402_expires_and_a_plan_refusal_waits_for_the_config(agent, 
     assert _turn(agent) == [a if back else b]
     apply_fallback_chain_to_agent(agent, [{**A, "reasoning_echo": False}, B])
     assert _turn(agent) == [a]
+
+
+@pytest.mark.parametrize("cycles", [0, 1])
+def test_a_held_fallback_answers_before_the_turn_fails(agent, clock, cycles):
+    """b is down for the whole turn; a recovered while on hold. b's retries and recovery waits run first."""
+    a, b = A["base_url"], B["base_url"]
+    down, tried = {a}, []
+
+    def call(*_a, **_kw):
+        tried.append(agent.base_url)
+        if agent.base_url in down or agent.model == "primary":
+            code = 401 if agent.model == "primary" else 429 if agent.base_url == a else 503
+            raise APIStatusError(f"HTTP {code}", body=None, response=httpx.Response(code, request=httpx.Request("POST", agent.base_url)))
+        message = SimpleNamespace(content="ok", tool_calls=None, reasoning=None, reasoning_content=None)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=message, finish_reason="stop")], model=agent.model, usage=None, id="x")
+
+    agent._auto_recovery_cycles = cycles
+    with (
+        patch.object(agent, "_interruptible_api_call", side_effect=call),
+        patch.object(agent, "_interruptible_streaming_api_call", side_effect=call),
+        patch("agent.retry_utils.jittered_backoff", return_value=0.0),
+    ):
+        assert not agent.run_conversation("one").get("failed")
+        assert tried[-1] == b
+        down.clear()
+        down.add(b)
+        tried.clear()
+        clock[0] += 6
+        assert not agent.run_conversation("two").get("failed")
+    assert tried[-1] == a and set(tried[1:-1]) == {b}

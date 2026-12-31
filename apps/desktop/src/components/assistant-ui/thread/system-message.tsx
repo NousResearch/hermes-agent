@@ -32,6 +32,12 @@ const REVIEW_NOTE_RE = /^review:(?<label>[^:\n]+):?\s*(?<detail>[\s\S]*)$/
 // A usage-window plan gauge exactly as the backend renders it: `[` + 10 cells of
 // `|` then spaces + `]`. Only a window plan's /usage output carries one.
 const USAGE_WINDOW_GAUGE_RE = /\[(?=[| ]{10}\])\|* *\]/
+// A window plan's /usage (token table + `[||||||    ]` plan gauges) only lines
+// up in a monospace face, pinned to the meta step its gauge glyphs were drawn
+// at (--conversation-meta-scale rides --chat-text-scale, so the columns still
+// grow with the chat text scale). Every other output keeps the default face.
+const TABULAR_REPORT_CLASSES =
+  'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]'
 
 interface BackgroundResultProps {
   text: string
@@ -220,6 +226,40 @@ const FailedTurnRetryNotice: FC<{
   )
 }
 
+/**
+ * A multiline report (`/memory status` pending writes, other tall slash or
+ * plain system output) as one block per line. `write_approval_commands.py`
+ * indents entries two spaces and their sub-entries six, and in a single
+ * `whitespace-pre-wrap` run a wrapped continuation starts at column 0 — the
+ * list shape collapses exactly when a line is long enough to need the wrap.
+ * Each line block carries its leading-space count as a hanging indent
+ * (`padding-left: Nch; text-indent: -Nch`): the first line starts at the row
+ * edge and a wrapped continuation aligns with the entry's text start, while
+ * the preserved leading spaces keep copy/paste verbatim.
+ */
+const MultilineReportLines: FC<{ className?: string; text: string }> = ({ className, text }) => (
+  <>
+    {text.split('\n').map((line, index) => {
+      if (line === '') {
+        // An empty line's own block would collapse to zero height.
+        return <br key={index} />
+      }
+
+      const indent = line.length - line.trimStart().length
+
+      return (
+        <span
+          className={cn('block whitespace-pre-wrap', className)}
+          key={index}
+          style={indent > 0 ? { paddingLeft: `${indent}ch`, textIndent: `-${indent}ch` } : undefined}
+        >
+          <LinkifiedText explicitOnly pretty={false} text={line} />
+        </span>
+      )
+    })}
+  </>
+)
+
 const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
@@ -306,8 +346,8 @@ const SystemMessageBody: FC = () => {
     // multiline output (catalogs, usage tables) needs left-aligned, wider room
     // or the column alignment breaks.
     const multiline = output.includes('\n')
-    // A window plan's /usage (token table + `[||||||    ]` plan gauges) only lines
-    // up in a monospace face. Every other output keeps the default face.
+    // A window plan's /usage output is the tabular gauge face (and keeps the
+    // portal meta floor — see TABULAR_REPORT_CLASSES).
     const tabular = multiline && USAGE_WINDOW_GAUGE_RE.test(output)
 
     return (
@@ -318,17 +358,16 @@ const SystemMessageBody: FC = () => {
             ? 'w-full max-w-full self-start pl-(--message-text-indent) text-sm leading-6 text-muted-foreground'
             : 'w-[60%] max-w-[44rem] self-center text-[0.6875rem] leading-5 text-muted-foreground/60 text-center'
         )}
+        data-multiline={multiline || undefined}
         data-role="system"
         data-slot="aui_system-message-root"
+        data-tabular={tabular || undefined}
       >
         <span className="font-mono text-muted-foreground/55">{slashStatus.groups.command}</span>
         {multiline ? (
-          <LinkifiedText
-            className={cn('mt-0.5 block whitespace-pre-wrap', tabular && 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]')}
-            explicitOnly
-            pretty={false}
-            text={output}
-          />
+          <div className="mt-0.5">
+            <MultilineReportLines className={tabular ? TABULAR_REPORT_CLASSES : undefined} text={output} />
+          </div>
         ) : (
           <>
             <span className="mx-1.5 text-muted-foreground/35">·</span>
@@ -350,10 +389,15 @@ const SystemMessageBody: FC = () => {
           ? 'w-full max-w-full self-start pl-(--message-text-indent) text-sm leading-6 text-muted-foreground'
           : 'w-[60%] max-w-[44rem] self-center text-[0.6875rem] leading-5 text-muted-foreground/55 text-center'
       )}
+      data-multiline={multiline || undefined}
       data-role="system"
       data-slot="aui_system-message-root"
     >
-      <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={text} />{' '}
+      {multiline ? (
+        <MultilineReportLines text={text} />
+      ) : (
+        <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={text} />
+      )}{' '}
       <MessageTimelineTimestamp className={cn(multiline ? 'mt-0.5 block' : 'ml-1.5')} />
     </MessagePrimitive.Root>
   )

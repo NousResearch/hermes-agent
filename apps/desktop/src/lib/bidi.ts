@@ -92,12 +92,18 @@ function isIsolatedElement(type: unknown, props: Record<string, unknown>): boole
  * inherit its container's direction.
  */
 export function firstStrongDirection(node: ReactNode): FirstStrongDirection | undefined {
+  return visitProse(node, firstStrongDirectionOfText)
+}
+
+/** Hand each string of a React subtree's prose to `visit`, in order, until it answers. Code and
+ *  reference chips are skipped (isolated runs). */
+export function visitProse<T>(node: ReactNode, visit: (text: string) => T | undefined): T | undefined {
   if (node === null || node === undefined || typeof node === 'boolean') {
     return undefined
   }
 
   if (typeof node === 'string') {
-    return firstStrongDirectionOfText(node)
+    return visit(node)
   }
 
   if (typeof node === 'number' || typeof node === 'bigint') {
@@ -106,10 +112,10 @@ export function firstStrongDirection(node: ReactNode): FirstStrongDirection | un
 
   if (Array.isArray(node)) {
     for (const child of node) {
-      const direction = firstStrongDirection(child)
+      const answer = visitProse(child, visit)
 
-      if (direction) {
-        return direction
+      if (answer !== undefined) {
+        return answer
       }
     }
 
@@ -126,5 +132,5 @@ export function firstStrongDirection(node: ReactNode): FirstStrongDirection | un
     return undefined
   }
 
-  return firstStrongDirection(props.children as ReactNode)
+  return visitProse(props.children as ReactNode, visit)
 }

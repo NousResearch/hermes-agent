@@ -113,6 +113,9 @@ export const JSON_RPC_INTERNAL_ERROR = -32603
 /** A window-owned request's session is not shown by any window of this client (tui_gateway/server_requests.py::NOT_SHOWN_CODE). */
 export const JSON_RPC_SESSION_NOT_SHOWN = 4404
 
+/** The window took a plugin request and gave it up: unanswered, and no other window may run it (gateway/session_plugin_rpc.py::ABANDONED_CODE). */
+export const JSON_RPC_REQUEST_ABANDONED = 4409
+
 /** Map a raw `error` member of a response frame to the typed error every surface inspects. */
 export function jsonRpcErrorFromFrame(raw: unknown, fallbackMessage = 'Hermes RPC failed'): JsonRpcGatewayError {
   const err = (raw && typeof raw === 'object' ? raw : {}) as JsonRpcErrorPayload
@@ -348,6 +351,10 @@ export class JsonRpcRequestChannel {
   private attachedAt = 0
   private backendReplayPaging = false
   private readonly answeredRequests = new Set<string>()
+  /** Requests handed out on this transport. */
+  private readonly deliveredRequests = new Set<string>()
+  /** Sessions being read on a connection that never dropped: what was handed out on it is still on screen. */
+  readonly liveReads = new Set<string>()
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
@@ -490,6 +497,8 @@ export class JsonRpcRequestChannel {
     this.backendDeviceConnections = false
     this.backendReplayPaging = false
     this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -514,6 +523,8 @@ export class JsonRpcRequestChannel {
     this.announcedTo = null
     this.backendReplayPaging = false
     this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
     this.settleReadyWaiters()
     this.rejectAllPending(error)
@@ -700,6 +711,8 @@ export class JsonRpcRequestChannel {
       return true
     }
 
+    this.deliveredRequests.add(id)
+
     let settled = false
 
     // Settles only once a frame reached a transport. With none bound (or a send that throws) the
@@ -797,6 +810,11 @@ export class JsonRpcRequestChannel {
         }
 
         const params = entry.params && typeof entry.params === 'object' ? (entry.params as ServerRequestParams) : {}
+
+        if (!authoritative && this.deliveredRequests.has(entry.id) && this.liveReads.has(String(params.session_id))) {
+          continue
+        }
+
         this.deliverRequest(entry.id, entry.method, params, true)
       }
     }

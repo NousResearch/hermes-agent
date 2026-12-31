@@ -62,6 +62,8 @@ class PendingControls:
                       'command': _redact_approval_command(data.get('command', '')),
                       'description': _redact_approval_command(data.get('description', '')),
                       'choices': choices}
+            if data.get('title'):  # a consent question that is not a shell command names itself
+                prompt['title'] = _redact_approval_command(data['title'])
             if data.get('kind') and data['kind'] != 'command':
                 prompt['approval_kind'] = data['kind']
             if data.get('jobs'):  # a batched schedule card: one row per job, answered with ``include``

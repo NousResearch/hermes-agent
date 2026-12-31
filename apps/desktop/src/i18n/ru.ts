@@ -110,6 +110,7 @@ export const ruOverrides = {
     send: 'Отправить',
     set: 'Установить',
     skip: 'Пропустить',
+    suggestions: 'Подсказки',
     update: 'Обновить',
     tryHint: term => `Попробуйте «${term}»`,
     on: 'Вкл',
@@ -1882,6 +1883,12 @@ export const ruOverrides = {
       noFindings: 'Находок безопасности нет.',
       installStarted: name => `Установка ${name}...`,
       uninstallStarted: name => `Удаление ${name}...`,
+      uninstallConfirmTitle: name => `Удалить ${name}?`,
+      uninstallConfirmBody: name =>
+        `${name} будет удалён у этого агента. Позже его можно снова установить из хаба навыков.`,
+      updateOneUnsupported:
+        'Hermes, на котором работает этот агент, слишком старый, чтобы обновить один навык. Используйте «Обновить установленные» или обновите этот Hermes.',
+      updateSkillStarted: name => `Обновление ${name}...`,
       updateStarted: 'Обновление установленных навыков...',
       actionFailed: 'Действие с навыком не удалось',
       actionLog: 'Журнал действий',
@@ -3404,6 +3411,8 @@ export const ruOverrides = {
       continuationBusy:
         'Цель возобновлена — сессия занята; сначала остановите текущий ответ (кнопка Stop или Esc), чтобы продолжить',
       controlUnavailable: msg => `Управление сессией недоступно: ${msg}`,
+      mustUsePlatform: platform => `Это чат ${platform}. Сделайте это в ${platform}.`,
+      cannotControl: 'Этим чатом нельзя управлять отсюда.',
       dismissError: 'Скрыть ошибку',
       add: 'Добавить'
     },
@@ -3997,6 +4006,8 @@ export const ruOverrides = {
       'У этого шлюза нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
     terminalGatewayTooOldBody: 'Hermes на этом шлюзе слишком старый для удалённых терминалов. Обновите там Hermes и откройте новый терминал.',
     terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
+    terminalPasteRefused:
+      'Браузер заблокировал вставку. Нажмите Shift+Insert или разрешите вставку в настройках браузера и попробуйте снова.',
     terminalDisconnectedBody:
       'Терминал отключён. Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.',
     terminalExitedBody: (code: null | number, signal: null | string) =>

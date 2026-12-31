@@ -315,6 +315,7 @@ function MainModelActionControl({
   return (
     <div className="grid w-full min-w-0 max-w-full @2xl:w-72 justify-items-end gap-2">
       <Input
+        aria-label={t.settings.credentials.pasteLabelKey(selectedProviderRow?.name ?? selectedProvider)}
         autoComplete="off"
         className={cn('min-w-0', CONTROL_TEXT)}
         onChange={event => onApiKeyDraftChange(event.target.value)}

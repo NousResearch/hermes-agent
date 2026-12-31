@@ -11050,6 +11050,18 @@
             "default": null,
             "title": "Description"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
           "approval_kind": {
             "anyOf": [
               {
@@ -50383,7 +50395,7 @@
       },
       "SideAgentCompletePayload": {
         "additionalProperties": false,
-        "description": "``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``.",
+        "description": "``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``.\n``silent``: a ``/bg`` task tagged its answer as not for the chat (its own session keeps it).",
         "properties": {
           "task_id": {
             "title": "Task Id",
@@ -50404,6 +50416,18 @@
             ],
             "default": null,
             "title": "Question"
+          },
+          "silent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Silent"
           }
         },
         "required": [

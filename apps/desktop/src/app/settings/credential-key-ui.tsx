@@ -1,6 +1,7 @@
-import { type ChangeEvent, type KeyboardEvent } from 'react'
+import { type ChangeEvent, type KeyboardEvent, useId } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { FieldLabelProvider } from '@/components/ui/field-label'
 import { Input } from '@/components/ui/input'
 import { translateNow, useI18n } from '@/i18n'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
@@ -247,6 +248,7 @@ export function CredentialKeyCard({
   stored,
   varKey
 }: CredentialKeyCardProps) {
+  const labelId = useId()
   const redesign = usePortalShell()
   const docsUrl = info.url?.trim()
   const description = info.description?.trim()
@@ -300,7 +302,10 @@ export function CredentialKeyCard({
             className={cn('size-2 shrink-0 rounded-full', info.is_set ? 'bg-primary' : 'bg-(--ui-stroke-secondary)')}
           />
 
-          <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+          <span
+            className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground"
+            id={labelId}
+          >
             {label}
           </span>
 
@@ -323,15 +328,17 @@ export function CredentialKeyCard({
             }
           }}
         >
-          <KeyField
-            expanded={open}
-            info={info}
-            placeholder={placeholder}
-            revealable
-            rowProps={rowProps}
-            stored={stored}
-            varKey={varKey}
-          />
+          <FieldLabelProvider value={labelId}>
+            <KeyField
+              expanded={open}
+              info={info}
+              placeholder={placeholder}
+              revealable
+              rowProps={rowProps}
+              stored={stored}
+              varKey={varKey}
+            />
+          </FieldLabelProvider>
         </div>
 
         {open && (
@@ -353,6 +360,7 @@ export function CredentialKeyCard({
 /** Provider API key group — collapsible card; description, docs link, and advanced fields expand on click. */
 export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps }: ProviderKeyRowsProps) {
   const { t } = useI18n()
+  const labelId = useId()
   const redesign = usePortalShell()
   const docsUrl = group.docsUrl?.trim()
   const description = group.description?.trim()
@@ -416,7 +424,10 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
             )}
           />
 
-          <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+          <span
+            className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground"
+            id={labelId}
+          >
             {group.name}
           </span>
 
@@ -454,17 +465,19 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
             }
           }}
         >
-          <KeyField
-            editKey={`${group.name}:${group.primary[0]}`}
-            expanded={expanded}
-            info={group.primary[1]}
-            placeholder={t.settings.credentials.pasteLabelKey(group.name)}
-            // The row's name line already carries the Remove button for this key; a second one
-            // trailing the field put two trash icons on the same row.
-            removeControl={false}
-            rowProps={rowProps}
-            varKey={group.primary[0]}
-          />
+          <FieldLabelProvider value={labelId}>
+            <KeyField
+              editKey={`${group.name}:${group.primary[0]}`}
+              expanded={expanded}
+              info={group.primary[1]}
+              placeholder={t.settings.credentials.pasteLabelKey(group.name)}
+              // The row's name line already carries the Remove button for this key; a second one
+              // trailing the field put two trash icons on the same row.
+              removeControl={false}
+              rowProps={rowProps}
+              varKey={group.primary[0]}
+            />
+          </FieldLabelProvider>
         </div>
 
         {expanded && (

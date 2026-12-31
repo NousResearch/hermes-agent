@@ -1592,9 +1592,6 @@ platform:
   email:
     image_line: "صورة: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "جارٍ إيقاف تشغيل Hermes Agent"
-    standalone_quit: "تم التسليم"
   relay:
     confirm_approve_once: "الموافقة مرة"
     confirm_always_approve: "الموافقة دائمًا"

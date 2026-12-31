@@ -9,6 +9,7 @@ import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
+import { cancelsTaskElsewhere } from '@/lib/voice-fixed-phrases'
 import {
   isVoiceReplyAudible,
   markVoicePlaybackInterrupted,
@@ -20,6 +21,7 @@ import {
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
 import { clearVoiceSpeechFailure, reportVoiceSpeechUnavailable } from '@/lib/voice-speech-failure'
+import type { SpokenLines } from '@/lib/voice-spoken-lines'
 import { isVoiceTaskCancel } from '@/lib/voice-stop-word'
 import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { notify, notifyError } from '@/store/notifications'
@@ -33,6 +35,7 @@ import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement, useVoiceThinkingSound } from './use-voice-acknowledgement'
 import { type AskedCard, askedPrompt, cardToRead, hearsItself, readCard, stopsChat } from './voice-conversation-card'
 import { capturedWords, type HearsItself, isDoubtAnswered, takenWords } from './voice-conversation-heard'
+import { firstAcks, useConversationLanguage } from './voice-conversation-language'
 import {
   type ConversationListener,
   createConversationListener,
@@ -197,10 +200,8 @@ async function whileBusy(busy: { current: boolean }, timeoutMs: number): Promise
   }
 }
 
-type VoiceCopy = ReturnType<typeof useI18n>['t']['notifications']['voice']
-
 /** The progress lines said while a long tool runs, by kind: its first line and the one after it. */
-const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
+const voiceProgressCopy = (voiceCopy: SpokenLines) =>
   ({
     code: [voiceCopy.progressCode, voiceCopy.progressCodeLater],
     default: [voiceCopy.progressDefault, voiceCopy.progressDefaultLater],
@@ -208,14 +209,14 @@ const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
     search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
   }) as const
 
-const voiceAckCopy = (voiceCopy: VoiceCopy) => ({
+const voiceAckCopy = (voiceCopy: SpokenLines) => ({
   code: voiceCopy.ackCode,
   default: voiceCopy.ackDefault,
   web: voiceCopy.ackWeb
 })
 
 /** Every cached line: the acknowledgements, the long-tool progress lines and the steer confirm. */
-const voiceAckLines = (voiceCopy: VoiceCopy) => [
+const voiceAckLines = (voiceCopy: SpokenLines) => [
   ...Object.values(voiceAckCopy(voiceCopy)),
   ...Object.values(voiceProgressCopy(voiceCopy)).flat(),
   voiceCopy.ackSteer
@@ -289,11 +290,13 @@ export function useVoiceConversation({
   beforeMicOpen,
   callOwner
 }: VoiceConversationOptions) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const voiceCopy = t.notifications.voice
+  // What Hermes says around the answer is in the language the user speaks, not the interface's.
+  const { heard: heardLanguage, lines: spokenLines, reset: resetLanguage } = useConversationLanguage(voiceCopy, locale)
   const { handle, levelStore } = useMicRecorder(voiceCopy)
   // What is spoken of the reply, and the answer an aside's follow-up may say again (useSpokenReply).
-  const spokenSources = { activeToolLabel, asideRows, busy, pendingReply, voiceCopy }
+  const spokenSources = { activeToolLabel, asideRows, busy, pendingReply, voiceCopy: spokenLines }
   const { held, holdForAside, pendingResponse } = useSpokenReply(spokenSources)
   // One shared mic + live-STT plumbing for the hook's lifetime; each
   // conversation opens the mic on its first listen and releases it at End.
@@ -398,11 +401,11 @@ export function useVoiceConversation({
   // The lines are pre-synthesized at start() and played from memory (lib/voice-ack-cache.ts).
   const { gate: ackGate, $phase: $ackPhase } = useVoiceAcknowledgement({
     activeTool: () => activeToolLabel?.() ?? null,
-    copy: () => voiceAckCopy(voiceCopy),
-    progressCopy: () => voiceProgressCopy(voiceCopy),
-    steerCopy: () => voiceCopy.ackSteer,
+    copy: () => voiceAckCopy(spokenLines),
+    progressCopy: () => voiceProgressCopy(spokenLines),
+    steerCopy: () => spokenLines.ackSteer,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
-    speak: text => speakVoiceAck(text, ownerRef.current, voiceAckLines(voiceCopy), timing, beginSpokenLine?.() ?? null)
+    speak: text => speakVoiceAck(text, ownerRef.current, voiceAckLines(spokenLines), timing, beginSpokenLine?.() ?? null)
   })
 
   const beforeMicOpenRef = useRef(beforeMicOpen)
@@ -695,6 +698,7 @@ export function useVoiceConversation({
 
           // Someone spoke.
           quietRef.current.since = null
+          heardLanguage(transcript, conversation.owner)
 
           if (consumeStopPhrase(transcript)) {
             return
@@ -762,6 +766,7 @@ export function useVoiceConversation({
       consumePendingResponse,
       consumeStopPhrase,
       handle,
+      heardLanguage,
       listener,
       meterGaveUp,
       onSubmit,
@@ -959,6 +964,10 @@ export function useVoiceConversation({
       const echoSource = bargeEchoTextRef.current
       const conversation = conversationRef.current
 
+      /** A card still open: "Abbrechen" may be about it. */
+      const cancelsTask = (transcript: string) =>
+        isVoiceTaskCancel(transcript) || (!voicePromptsRef.current?.pending() && cancelsTaskElsewhere(transcript))
+
       /** Words that belong to the running turn: the answer to the card just asked aloud, or (mid-turn)
        *  an aside the turn takes ("what's twelve squared?"). Only a cancel or a refused aside falls
        *  through to interrupt. True when the turn took them. */
@@ -967,7 +976,7 @@ export function useVoiceConversation({
           return live()
         }
 
-        if (!midTurn || isVoiceTaskCancel(transcript)) {
+        if (!midTurn || cancelsTask(transcript)) {
           return false
         }
 
@@ -1050,6 +1059,7 @@ export function useVoiceConversation({
 
         // Someone spoke.
         quietRef.current.since = null
+        heardLanguage(transcript, conversation.owner)
 
         const trippedMidTurn = bargedMidTurnRef.current
         const midTurn = trippedMidTurn && busyRef.current
@@ -1062,6 +1072,9 @@ export function useVoiceConversation({
             void onInterruptRef.current?.()
           }
         }
+
+        /** "Cancel that." stops the task, if it still runs, and is no request of its own. */
+        const cancelled = () => trippedMidTurn && cancelsTask(transcript)
 
         // A stop command said mid-task stops the task even when it also ends the chat.
         if (stops(transcript)) {
@@ -1086,6 +1099,19 @@ export function useVoiceConversation({
         }
 
         if (!live()) {
+          return
+        }
+
+        if (cancelled()) {
+          interruptTurn()
+          owedRef.current.aside = false
+          awaitingSpokenResponseRef.current = false
+          takeVoicePlaybackInterrupted()
+          consumePendingResponse()
+          dropSpeechSession()
+          ackGate.reset()
+          resumeListening()
+
           return
         }
 
@@ -1147,6 +1173,7 @@ export function useVoiceConversation({
       consumePendingResponse,
       consumeStopPhrase,
       focusInput,
+      heardLanguage,
       holdForAside,
       onTranscribeAudio,
       parkText,
@@ -1721,7 +1748,8 @@ export function useVoiceConversation({
     quietRef.current.since = null
     listener.probeStreaming(owner)
     whenCallCannotSpeak(conversationRef)
-    void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
+    resetLanguage()
+    void warmVoiceAcks(firstAcks(voiceCopy), owner, { fresh: true })
 
     pendingStartRef.current = true
     await startListening()
@@ -1731,12 +1759,9 @@ export function useVoiceConversation({
     listener,
     onFatalError,
     onTranscribeAudio,
+    resetLanguage,
     startListening,
-    voiceCopy.ackCode,
-    voiceCopy.ackDefault,
-    voiceCopy.ackWeb,
-    voiceCopy.configureSpeechToText,
-    voiceCopy.unavailable
+    voiceCopy
   ])
 
   const end = useCallback(async () => {

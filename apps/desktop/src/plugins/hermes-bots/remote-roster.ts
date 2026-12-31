@@ -1,4 +1,4 @@
-import { host } from '@hermes/plugin-sdk'
+import { atom, host } from '@hermes/plugin-sdk'
 
 import type { CanonicalSession, ProfileRoute, RosterRow } from './types'
 
@@ -12,6 +12,38 @@ export interface RosterWatermark {
 }
 
 export const rosterWatermarks = new Map<string, RosterWatermark>()
+
+/** The turn running in a Bot Chat of the window's own machine, by `botUnreadKey`, as its gateway confirmed it
+ *  after the chat moved. No live event of a chat nobody opened reaches this window. */
+export const $confirmedBotTurns = atom<Readonly<Record<string, 'needs-input' | 'working'>>>({})
+
+export function noteConfirmedTurn(key: string, turn?: RosterRow['remoteTurn']) {
+  const turns = $confirmedBotTurns.get()
+  const running = turn === 'needs-input' || turn === 'working' ? turn : undefined
+
+  if (turns[key] !== running) {
+    const { [key]: _ended, ...others } = turns
+    $confirmedBotTurns.set(running ? { ...others, [key]: running } : others)
+  }
+}
+
+/** Bot Chats, by `botUnreadKey`, whose machine this window lost: what the live feed last said of them may have
+ *  ended since. Each counts again from its next turn; a confirmed turn counts at once. */
+export const $lostBotFeeds = atom<Readonly<Record<string, true>>>({})
+
+/** The window's own machine is gone: nothing says its chats still work, run or wait. */
+export function dropLiveClaims(rows: readonly RosterRow[]) {
+  $confirmedBotTurns.set({})
+  $lostBotFeeds.set(Object.fromEntries(rows.filter(row => !row.remoteSource).map(row => [botUnreadKey(row), true])))
+}
+
+export function noteLiveFeed(key: string) {
+  const { [key]: lost, ...others } = $lostBotFeeds.get()
+
+  if (lost) {
+    $lostBotFeeds.set(others)
+  }
+}
 
 interface RemoteRosterSnapshot {
   install_id?: string

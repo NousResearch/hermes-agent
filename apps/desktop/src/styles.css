@@ -130,11 +130,21 @@
    every host. THAI_SANS_FALLBACK (themes/font-stacks.ts) already names it first, but a stock Linux
    has none of the faces it lists and fontconfig drew Thai in a looped TLWG face (Loma, Norasi).
    The unicode-range keeps it off Latin text and unloaded until a Thai character renders. Its licence
-   text ships as public/licenses/fonts/NotoSansThai-OFL.txt (Vite copies public/ into dist/). */
+   text ships as public/licenses/fonts/NotoSansThai-OFL.txt (Vite copies public/ into dist/).
+   Two ranges with a gap at 599, so the label weight draws at 600 (redesign/tokens/type.css). */
 @font-face {
   font-family: 'Noto Sans Thai';
   font-style: normal;
-  font-weight: 100 900;
+  font-weight: 100 598;
+  font-stretch: 62.5% 100%;
+  font-display: swap;
+  src: url('./fonts/NotoSansThai.ttf') format('truetype');
+  unicode-range: U+0E01-0E5B, U+200C-200D, U+25CC;
+}
+@font-face {
+  font-family: 'Noto Sans Thai';
+  font-style: normal;
+  font-weight: 600 900;
   font-stretch: 62.5% 100%;
   font-display: swap;
   src: url('./fonts/NotoSansThai.ttf') format('truetype');
@@ -1655,6 +1665,29 @@ textarea,
 [data-slot='aui_system-message-root'],
 [data-selectable-text='true'],
 [data-selectable-text='true'] * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* What a person quotes back to an agent or a teammate: the name of the thing a page is about (its
+   h1, or the last step of its trail), ids, paths and commands (code), and a detail list's values
+   (dd). Not inside a control: a drag there belongs to the control, and releasing it would press the
+   control anyway. */
+:is(h1, code, dd, .portal-page-breadcrumb-current):not(
+  :is(
+      a,
+      button,
+      label,
+      summary,
+      [role='button'],
+      [role='link'],
+      [role='option'],
+      [role='tab'],
+      [role^='menuitem'],
+      [draggable='true']
+    )
+    *
+) {
   -webkit-user-select: text;
   user-select: text;
 }

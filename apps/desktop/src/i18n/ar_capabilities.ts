@@ -28,6 +28,7 @@ export const arCapabilities = {
     hub: {
       uninstallConfirmTitle: name => `إزالة ${name}؟`,
       uninstallConfirmBody: name => `ستتم إزالة ${name} من هذا الوكيل. يمكنك إعادة تثبيتها لاحقًا من مركز المهارات.`,
+      uninstallStarted: name => `جارٍ إزالة ${name}…`,
       updateSkillStarted: name => `جارٍ تحديث ${name}…`
     },
     plugins: {

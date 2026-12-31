@@ -2923,7 +2923,7 @@ export const esOverrides = {
       uninstallStarted: name => `Desinstalando ${name}…`,
       uninstallConfirmTitle: name => `¿Quitar ${name}?`,
       uninstallConfirmBody: name =>
-        `${name} se desinstalará de este perfil. Puedes volver a instalarlo desde el hub de skills más tarde.`,
+        `${name} se quitará de este agente. Puedes volver a instalarlo desde el hub de skills más tarde.`,
       updateSkillStarted: name => `Actualizando ${name}…`,
       updateStarted: 'Actualizando las skills instaladas…',
       actionFailed: 'Falló la acción de la skill',

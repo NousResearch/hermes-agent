@@ -32,7 +32,12 @@ interface CatalogDetailProps {
 }
 
 /** Title, author line and outbound links at the top of the inspector. */
-function CatalogDetailHeader({ entry, action, dialog }: { entry: CatalogEntry; action: ReactNode; dialog?: boolean }) {
+function CatalogDetailHeader({
+  entry,
+  action,
+  dialog,
+  kind
+}: Pick<CatalogDetailProps, 'action' | 'dialog' | 'entry' | 'kind'>) {
   const { t } = useI18n()
   const c = t.catalog
   const Title = dialog ? DialogTitle : 'h3'
@@ -47,7 +52,8 @@ function CatalogDetailHeader({ entry, action, dialog }: { entry: CatalogEntry; a
               </div>
               <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-(--ui-text-tertiary)">
                 <span className="min-w-0 truncate">{catalogAuthor(entry)}</span>
-                <CatalogHeaderMeta entry={entry} hideUpdate />
+                {/* A hub skill's page has the Update button itself (SkillDetail). */}
+                <CatalogHeaderMeta entry={entry} hideUpdate={kind === 'skills' && !entry.provider} />
               </div>
             </div>
           </div>
@@ -105,7 +111,7 @@ export function CatalogDetail({
           src={entry.imageUrl}
         />
       )}
-      <CatalogDetailHeader action={action} dialog={dialog} entry={entry} />
+      <CatalogDetailHeader action={action} dialog={dialog} entry={entry} kind={kind} />
 
       <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)">
         {entry.description}

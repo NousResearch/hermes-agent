@@ -147,12 +147,12 @@ async function runHubAction(
 
       if (blocked) {
         throw new HubInstallBlockedError(
-          kind === 'install' ? key : (blocked.identifier ?? key),
+          key,
           blocked.findings,
           blocked.unverified,
           detail,
           scanReport(lines, start > 0),
-          pinScope(profile)
+          profile
         )
       }
 
@@ -199,13 +199,16 @@ export function uninstallHubSkill(identifier: string, name: string, profile?: Pr
   return runHubAction(identifier, 'uninstall', () => uninstallSkillFromHub(name, profile), profile)
 }
 
-export function updateHubSkills(profile?: ProfileScope): Promise<void> {
-  return runHubAction(UPDATE_ALL_KEY, 'update', () => updateSkillsFromHub(profile), profile)
+/** Update one installed hub skill. Keyed by its hub identifier, which is what "View scan" scans when
+ *  the new version is blocked. */
+export function updateHubSkill(identifier: string, name: string, profile?: ProfileScope): Promise<void> {
+  const scope = pinScope(profile)
+
+  return runHubAction(identifier, 'update', () => updateSkillsFromHub(scope, name), scope)
 }
 
-/** Update one installed hub skill by name; its own key keeps the fleet-wide "Update installed" state untouched. */
-export function updateHubSkill(name: string, profile?: ProfileScope): Promise<void> {
-  return runHubAction(`update:${name}`, 'update', () => updateSkillsFromHub(profile, name), profile)
+export function updateHubSkills(profile?: ProfileScope): Promise<void> {
+  return runHubAction(UPDATE_ALL_KEY, 'update', () => updateSkillsFromHub(profile), profile)
 }
 
 export function closeHubLog(): void {
@@ -226,40 +229,31 @@ export function closeHubLog(): void {
 //            verdict, 2 findings). Use --force to override."
 // The console may wrap the sentence, so whitespace between words is `\s+`.
 const INSTALL_BLOCKED_CURRENT_RE =
-  /Not installed:\s+the security scan found\s+(?:(?<findings>\d+)\s+)?high-risk\s+pattern(?:\(s\))?(?:\s+in\s+'(?<identifier>[\s\S]+?)'\s*\(listed\s+above\))?/gi
+  /Not installed:\s+the security scan found\s+(?:(?<findings>\d+)\s+)?high-risk\s+pattern/i
 
 const INSTALL_BLOCKED_UNVERIFIED_RE = /never\s+installs\s+unverified/i
 
 const INSTALL_BLOCKED_LEGACY_RE =
-  /Installation blocked:.*?\((?<source>[a-z_-]+) source \+ (?<verdict>[a-z_]+) verdict, (?<findings>\d+) findings?\)/gi
+  /Installation blocked:.*?\((?<source>[a-z_-]+) source \+ (?<verdict>[a-z_]+) verdict, (?<findings>\d+) findings?\)/i
 
-export function parseInstallBlocked(
-  lines: readonly string[]
-): { findings: number; identifier?: string; unverified: boolean } | null {
+export function parseInstallBlocked(lines: readonly string[]): { findings: number; unverified: boolean } | null {
   const text = lines.join('\n')
-  const current = Array.from(text.matchAll(INSTALL_BLOCKED_CURRENT_RE)).at(-1)
+  const current = text.match(INSTALL_BLOCKED_CURRENT_RE)
 
   if (current?.groups) {
-    const identifier = current.groups.identifier?.replace(/\r?\n/g, '')
-    const tail = text.slice(current.index ?? 0)
-
     return {
       findings: current.groups.findings ? Number(current.groups.findings) : 0,
-      ...(identifier ? { identifier } : {}),
-      unverified: INSTALL_BLOCKED_UNVERIFIED_RE.test(tail)
+      unverified: INSTALL_BLOCKED_UNVERIFIED_RE.test(text)
     }
   }
 
-  const legacy = Array.from(text.matchAll(INSTALL_BLOCKED_LEGACY_RE)).at(-1)
+  const legacy = text.match(INSTALL_BLOCKED_LEGACY_RE)
 
   if (!legacy?.groups) {
     return null
   }
 
-  return {
-    findings: Number(legacy.groups.findings),
-    unverified: legacy.groups.source !== 'official'
-  }
+  return { findings: Number(legacy.groups.findings), unverified: legacy.groups.source !== 'official' }
 }
 
 const ATTEMPT_STAMP_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ===$/

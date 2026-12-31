@@ -3648,6 +3648,7 @@
     "redesign.agentOverview.turnAllOff",
     "redesign.agentOverview.turnAllOn",
     "redesign.agentOverview.undo",
+    "redesign.agentOverview.undoFailed",
     "redesign.agentOverview.usage",
     "redesign.agentOverview.usageValue",
     "redesign.agentOverview.voice",

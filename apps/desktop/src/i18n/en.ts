@@ -2454,10 +2454,10 @@ export const en: Translations = {
       findings: count => `${count} finding${count === 1 ? '' : 's'}`,
       noFindings: 'No security findings.',
       installStarted: name => `Installing ${name}...`,
-      uninstallStarted: name => `Uninstalling ${name}...`,
+      uninstallStarted: name => `Removing ${name}...`,
       uninstallConfirmTitle: name => `Remove ${name}?`,
       uninstallConfirmBody: name =>
-        `${name} will be uninstalled from this agent. You can reinstall it from the skill hub later.`,
+        `${name} will be removed from this agent. You can reinstall it from the skill hub later.`,
       updateSkillStarted: name => `Updating ${name}...`,
       updateStarted: 'Updating installed skills...',
       actionFailed: 'Skill action failed',

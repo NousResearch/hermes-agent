@@ -1716,6 +1716,7 @@ export const jaOverrides = {
       installStarted: name => `「${name}」をインストール中…`,
       uninstallConfirmTitle: name => `「${name}」を削除しますか？`,
       uninstallConfirmBody: name => `「${name}」をこのエージェントからアンインストールします。後でスキルハブから再インストールできます。`,
+      uninstallStarted: name => `「${name}」を削除中…`,
       updateSkillStarted: name => `「${name}」を更新中…`
     },
     tabSkills: 'スキル',

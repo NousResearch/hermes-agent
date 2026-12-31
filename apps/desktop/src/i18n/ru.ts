@@ -1884,7 +1884,7 @@ export const ruOverrides = {
       uninstallStarted: name => `Удаление ${name}...`,
       uninstallConfirmTitle: name => `Удалить ${name}?`,
       uninstallConfirmBody: name =>
-        `${name} будет удалён из этого профиля. Позже его можно снова установить из хаба навыков.`,
+        `${name} будет удалён у этого агента. Позже его можно снова установить из хаба навыков.`,
       updateSkillStarted: name => `Обновление ${name}...`,
       updateStarted: 'Обновление установленных навыков...',
       actionFailed: 'Действие с навыком не удалось',

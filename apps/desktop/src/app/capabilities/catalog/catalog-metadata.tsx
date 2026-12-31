@@ -35,7 +35,7 @@ interface CatalogChip {
 }
 
 /** Source and version, leading the card footer. Stars sit opposite them. `hideUpdate` drops the
- *  inert Update badge where the surface offers a real Update button instead (the detail view). */
+ *  Update badge where the surface offers an Update button instead. */
 export function CatalogHeaderMeta({ entry, hideUpdate }: { entry: CatalogEntry; hideUpdate?: boolean }) {
   return (
     <span className="flex min-w-0 items-center justify-start gap-1">

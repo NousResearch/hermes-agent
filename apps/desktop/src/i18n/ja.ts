@@ -69,6 +69,10 @@ export const jaOverrides = {
       editor: 'ファイルエディター（固定キー）'
     },
     actions: {
+      'browser.reload': 'ブラウザーのページ: 再読み込み',
+      'browser.hardReload': 'ブラウザーのページ: キャッシュを使わず再読み込み',
+      'browser.address': 'ブラウザーのページ: アドレス欄へ移動',
+      'browser.print': 'ブラウザーのページ: PDF に印刷',
       'editor.save': 'ファイルを保存',
       'editor.comment': '行のコメントを切り替え',
       'editor.indent': 'インデントを増やす',
@@ -673,6 +677,9 @@ export const jaOverrides = {
       hideThreadTimelineDesc: '各会話の右端にあるナビゲーションバーを非表示にします。',
       reasoningCollapsedTitle: '思考ブロックをデフォルトで折りたたむ',
       reasoningCollapsedDesc: 'ストリーミング中の推論を、開くまで折りたたんだまま利用できるようにします。',
+      turnWorkFoldTitle: '完了したターンを1行に折りたたむ',
+      turnWorkFoldDesc:
+        'ターンが終わると、ツールの行とその間に書かれたメモを「作業しました」の1行に折りたたみます。オフにすると、作業の内容がチャットに残ります。',
       uiScaleTitle: 'UI スケール',
       uiScaleDesc: (percent: number) =>
         `アプリ全体の文字と UI を拡大縮小します。Cmd/Ctrl と +、-、0 でも変更できます。現在: ${percent}%`,
@@ -3952,6 +3959,8 @@ export const jaOverrides = {
     },
     page: {
       copyPageUrl: 'ページの URL をコピー',
+      print: 'PDF に印刷…',
+      saveAs: 'ページを保存…',
       inspectElement: '要素を調査'
     }
   },

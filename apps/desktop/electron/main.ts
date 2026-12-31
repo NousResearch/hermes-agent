@@ -74,6 +74,7 @@ import {
   packagedReleaseChannel
 } from './app-version'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
+import { watchHeldKeys } from './ask-once'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
 import {
   execText,
@@ -496,6 +497,7 @@ import { installPreviewGuestPreload } from './preview-guest-install'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow } from './preview-guest-popups'
+import { allPreviewGuests, guardBrowserWindowClose } from './preview-guest-unsaved'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -565,10 +567,10 @@ import {
   backendOwnedByApp,
   mergeActiveWork,
   normalizeActiveWork,
-  quitPromptFor,
   shouldGuardWindowClose,
   type UnsavedEditsAction
 } from './quit-guard'
+import { createQuitHold } from './quit-hold'
 import {
   backendQuitNeedsWait,
   backendTeardownOptions,
@@ -685,7 +687,7 @@ import {
 } from './translucency'
 import { tryReadUiPreferences, uiPreferencesPath, uiPreferencesRoot } from './ui-preferences'
 import { registerMachineUiPreferences } from './ui-preferences-ipc'
-import { confirmQuit, confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
+import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
 import {
   UPDATE_HANDOFF_DWELL_MS,
   UPDATE_WAIT_POLL_MS,
@@ -3525,12 +3527,6 @@ async function restoreBundledBackend(mode?: 'store-rollback'): Promise<void> {
 // actually dies and the hand-off script can proceed immediately.
 let isQuittingForHandoff = false
 
-// Quit-guard latches: one while the confirmation is on screen (a second
-// Cmd-Q must not stack dialogs), one after the user has said "quit anyway"
-// (the app.quit() that follows re-enters before-quit and must pass through).
-let quitPromptOpen = false
-let quitConfirmedWithActiveWork = false
-
 // Resolve the staged updater binary the desktop may hand an update to. On
 // Windows that binary owns ALL repo mutation — running `hermes update` +
 // rebuilding the desktop — so the desktop never touches its own bits while
@@ -5675,18 +5671,18 @@ function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
  * pane. `reload` also has an app-level fallback (reload the window); `back` and
  * `forward` mean nothing outside the browser, so the renderer just ignores them.
  */
-function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload') {
+function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload', target = mainWindow) {
   // The user is inside the page itself — main is the only party that can see
   // that, so act here and never round-trip.
   if (commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
     return
   }
 
-  if (!mainWindow || mainWindow.isDestroyed()) {
+  if (!target || target.isDestroyed()) {
     return
   }
 
-  const { webContents } = mainWindow
+  const { webContents } = target
 
   if (!webContents || webContents.isDestroyed()) {
     return
@@ -5882,8 +5878,8 @@ function buildApplicationMenu() {
     submenu: [
       // Not `role: 'reload'`: that hard-reloads the RENDERER (every pane, the
       // whole shell) and a focused in-app browser needs ⌘R to mean "reload
-      // this page", the way it does in every other browser. ⇧⌘R
-      // (`forceReload`) below stays the unconditional escape hatch.
+      // this page", the way it does in every other browser. ⇧⌘R does
+      // too (browser-nav-gestures.ts); the `forceReload` item reloads the app.
       //
       // No accelerator: ⌘R is claimed in `installPreviewShortcut`, which works
       // on every platform (this menu exists only on macOS). Declaring it here
@@ -6029,11 +6025,11 @@ function installPreviewShortcut(window) {
     // ⌘R rides here rather than on the View menu item for the same reason:
     // the application menu only exists on macOS (it is set to null elsewhere,
     // see #77845), so a menu accelerator would leave Windows and Linux with no
-    // way to reload a page at all. ⇧⌘R is left alone — that is `forceReload`,
-    // the unconditional whole-window escape hatch.
+    // way to reload a page at all. ⇧⌘R is claimed in
+    // browser-nav-gestures.ts.
     if (action === 'reload') {
       event.preventDefault()
-      sendPreviewNavCommand('reload')
+      sendPreviewNavCommand('reload', window)
     }
   })
 }
@@ -10859,13 +10855,15 @@ function installPreviewGuestEscapeHatch() {
 // builder live in session-windows.ts so they stay unit-testable.
 const sessionWindows = createSessionWindowRegistry()
 
+const showMainWindow = () =>
+  ensureMainWindow(mainWindow, { isReady: app.isReady(), createWindow, focusWindow: activateWindow })
+
 const minimizeToTray = createMinimizeToTray({
   preferencesPath: path.join(app.getPath('userData'), 'minimize-to-tray.json'),
   getIconPath: getAppIconPath,
   // A tray click is an explicit relaunch gesture (#130810): restore with
   // activation (show + focus), not the ambient showInactive path.
-  restoreMainWindow: () =>
-    ensureMainWindow(mainWindow, { isReady: app.isReady(), createWindow, focusWindow: activateWindow }),
+  restoreMainWindow: showMainWindow,
   isQuittingForHandoff: () => isQuittingForHandoff,
   log: rememberLog
 })
@@ -11047,6 +11045,7 @@ function spawnBrowserWindow(tabId) {
   })
 
   minimizeToTray.registerWindow(win)
+  guardBrowserWindowClose(win, () => quitInProgress || quitHold.isSettled())
   win.on('closed', () => {
     notifyBrowserPopoutClosed(tabId)
     // Deferred: browserWindows' own self-delete 'closed' listener is attached
@@ -16253,13 +16252,12 @@ app.whenReady().then(async () => {
   onSessionEnd({
     app,
     powerMonitor,
-    quit: () => app.quit(),
     settle: reason => {
       settleExit()
       rememberLog(`[quit] the desktop session is ending (${reason})`)
       // Windows ends the process without a quit, so the buffered line would be lost.
       flushDesktopLogBufferSync()
-      quitConfirmedWithActiveWork = true
+      quitHold.confirm()
     }
   })
   const launchGuards = await runBundleLaunchGuards({
@@ -16357,6 +16355,7 @@ app.whenReady().then(async () => {
     preloadPath: PREVIEW_GUEST_PRELOAD_PATH,
     ublock: previewUblockHost
   })
+  watchHeldKeys(app)
 
   // Before any window exists, so no Preview page loads unfiltered. After the call above: the smoke
   // run attaches its own webviews.
@@ -16531,63 +16530,44 @@ function quitStopsBackendWork(): boolean {
   return backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached })
 }
 
-// Ask before a quit kills a turn in flight. True when the quit was intercepted
-// and the confirmation is on screen; the confirm button re-enters before-quit with
-// the latch set and falls straight through to the teardown below.
-function heldQuitForActiveWork(event: Electron.Event): boolean {
-  if (SKIP_QUIT_CONFIRM || quitConfirmedWithActiveWork || isQuittingForHandoff) {
-    return false
-  }
-
-  if (quitPromptOpen) {
-    event.preventDefault()
-
-    return true
-  }
-
+// Ask before a quit kills a turn in flight, or takes a page with unsaved text (quit-hold.ts).
+const quitHold = createQuitHold({
+  hiddenWindow: () => unsavedEditsWindow() ?? [...chatWindows][0],
+  mustGo: () => SKIP_QUIT_CONFIRM || isQuittingForHandoff,
+  ownsBackend: quitStopsBackendWork,
+  pages: () => (quitInProgress ? [] : allPreviewGuests()),
+  prompts: dialog,
+  quit: () => app.quit(),
+  // A tray quit with live work still needs the ordinary visible confirmation.
+  restoreFromTray: () => {
+    if (minimizeToTray.status().available) {
+      minimizeToTray.restore()
+    }
+  },
+  showMainWindow,
+  unhide: () => app.show?.(),
+  windows: () => [focusedAppWindow(), ...BrowserWindow.getAllWindows()].filter(window => window !== null),
+  // A hidden aux window must never parent the quit prompt: the dialog would
+  // be invisible and the held quit unanswerable (#116376 §E).
+  workWindow: () =>
+    focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow(),
   // The per-webContents map can read empty at quit time even though a turn
   // is live (a stream can reload its webContents mid-turn, dropping the entry
   // before the guard runs), so merge in the cache across every window.
-  const work = mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
-
-  const prompt = quitPromptFor(work, isQuittingForHandoff, quitStopsBackendWork())
-
-  // A tray quit with live work still needs the ordinary visible confirmation.
-  if (prompt && minimizeToTray.status().available) {
-    minimizeToTray.restore()
-  }
-
-  // A hidden aux window must never parent the quit prompt: the dialog would
-  // be invisible and the held quit unanswerable (#116376 §E).
-  const parent = focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
-
-  if (!prompt || !parent || parent.isDestroyed()) {
-    return false
-  }
-
-  event.preventDefault()
-  quitPromptOpen = true
-
-  void confirmQuit(prompt, parent, dialog, Boolean(work.unsavedFiles)).then(confirmed => {
-    quitPromptOpen = false
-
-    if (confirmed) {
-      quitConfirmedWithActiveWork = true
-      app.quit()
-    }
-  })
-
-  return true
-}
+  work: () => mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
+})
 
 // Intercept the close of the LAST chat window while the window and its
 // active-work report are still alive. On Windows/Linux the primary quit
 // gesture is the title-bar close button: closing the final window destroys
 // its webContents (clearing the active-work map) BEFORE window-all-closed
-// reactively calls app.quit() — by the time before-quit runs, heldQuitForActiveWork
+// reactively calls app.quit() — by the time before-quit runs, quitHold
 // finds nothing and the app exits silently (#96139). Running the same guard
 // here, on the close event itself, catches it in time; "Quit Anyway" re-enters
 // before-quit with the latch set and falls through.
+// Browser pages count only where this close ends the app: a popped-out Browser window keeps it running.
+const endsWithChatWindow = () => browserWindows.size === 0 && quitHold.hasPages()
+
 function registerChatWindow(window: BrowserWindow) {
   chatWindows.add(window)
   window.on('close', (event: Electron.Event) => {
@@ -16600,11 +16580,11 @@ function registerChatWindow(window: BrowserWindow) {
 
     const work = mergeActiveWork(activeWorkByWebContents.values())
 
-    if (!shouldGuardWindowClose(work, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
+    if (!shouldGuardWindowClose({ ...work, unsavedPages: endsWithChatWindow() ? [''] : [] }, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
       return
     }
 
-    heldQuitForActiveWork(event)
+    quitHold.hold(event)
   })
   window.once('closed', () => {
     chatWindows.delete(window)
@@ -16635,7 +16615,7 @@ app.on('before-quit', event => {
   // Runs ahead of every teardown below, so "Keep Running" leaves the app
   // exactly as it was: a held quit is not a quit in progress, and the
   // overlay-suppression latch must not leak into the next close (#130810).
-  if (heldQuitForActiveWork(event)) {
+  if (quitHold.hold(event)) {
     appQuitting = false
     quitInProgress = false
 

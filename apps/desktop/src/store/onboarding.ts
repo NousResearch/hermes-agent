@@ -1984,7 +1984,7 @@ export async function confirmOnboardingModel(ctx: OnboardingContext) {
         return
       }
 
-      notifyError(error, 'Could not save the selected model.')
+      notifyError(error, 'Could not save the selected model.', { durationMs: 0 })
     }
   }
 

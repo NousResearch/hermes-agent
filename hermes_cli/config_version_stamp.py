@@ -91,7 +91,7 @@ def note_first_stamp(
     """``save_config`` is about to give *home*'s config.yaml (*on_disk*: missing or never stamped) its first
     ``_config_version`` outside a migration, so the steps up to that version never see this home. Do into
     *to_write* what they would have done with the home's pre-split files: record the left-core rows in use
-    (``left_core_migration.record_core_use``; a Labs row is not, a missing file proving no use), or the stamp
+    (``left_core_migration.record_core_use``; a Labs row only on its gateway's record), or the stamp
     would make a home that ran the core feature look newer than the split, and move its AGENT_BROWSER_* settings (``config_migrations_browser``), which
     nothing reads any more. Returns those browser moves."""
     if "_config_version" in on_disk or "_config_version" not in to_write:

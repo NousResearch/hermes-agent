@@ -1,6 +1,7 @@
 import { BrowserWindow, type BrowserWindowConstructorOptions, screen, type WebContents } from 'electron'
 
 import { watchPreviewGesture } from './preview-guest-gesture'
+import { watchPreviewGuestPrint } from './preview-guest-print'
 import { isPreviewGuestSession } from './preview-guest-throttle'
 import { askInOpener } from './preview-popup-handover'
 import { createWindowOpenHandler, describeDeniedUrl } from './window-open-policy'
@@ -87,6 +88,10 @@ export function installPreviewGuestPopups(guest: WebContents, embedder: WebConte
 
   function handleOpens(source: WebContents, mayOpenWindow: boolean): void {
     const gesture = watchPreviewGesture(source)
+
+    if (source === guest) {
+      watchPreviewGuestPrint(guest, gesture)
+    }
 
     source.setWindowOpenHandler(details => {
       const wanted = previewOpenVerdict(details)

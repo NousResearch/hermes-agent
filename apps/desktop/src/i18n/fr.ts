@@ -782,6 +782,10 @@ export const frOverrides = {
       'composer.help': 'Aide rapide',
       'composer.history': 'Parcourir le popover / historique',
       'composer.cancel': "Fermer le popover · annuler l'exécution",
+      'browser.reload': 'Page du navigateur : recharger',
+      'browser.hardReload': 'Page du navigateur : recharger sans le cache',
+      'browser.address': 'Page du navigateur : aller à l’adresse',
+      'browser.print': 'Page du navigateur : imprimer en PDF',
       'editor.save': 'Enregistrer le fichier',
       'editor.comment': 'Commenter ou décommenter les lignes',
       'editor.indent': 'Augmenter le retrait',
@@ -1148,6 +1152,9 @@ export const frOverrides = {
       reasoningCollapsedTitle: 'Réduire le raisonnement par défaut',
       reasoningCollapsedDesc:
         "Conserver le raisonnement diffusé en continu sans le développer tant que vous ne l'ouvrez pas.",
+      turnWorkFoldTitle: 'Réduire les tours terminés en une ligne',
+      turnWorkFoldDesc:
+        'Quand un tour se termine, ses lignes d’outils et les notes entre elles sont regroupées en une seule ligne « A travaillé ». Désactivez cette option pour garder le journal du travail dans la conversation.',
       uiScaleTitle: "Échelle de l'interface",
       uiScaleDesc: (percent: number) =>
         `Redimensionne le texte et les contrôles dans toute l'application. Cmd/Ctrl avec +, - et 0 fonctionne aussi. Actuel : ${percent}%.`,
@@ -5505,6 +5512,8 @@ export const frOverrides = {
     },
     page: {
       copyPageUrl: "Copier l'URL de la page",
+      print: 'Imprimer en PDF…',
+      saveAs: 'Enregistrer la page sous…',
       inspectElement: "Inspecter l'élément"
     }
   },

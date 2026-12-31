@@ -5,7 +5,7 @@ import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useLayoutE
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue, withoutOfflineWaits } from './canonical-group-activity'
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
-import { CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
+import { CanonicalPendingCard, useCanonicalRoomAttention, useStickToBottom } from './canonical-group-details'
 import { type CanonicalGroupWords, editedReturnedSend, useCanonicalGroupDraft } from './canonical-group-draft'
 import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
@@ -815,15 +815,10 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
   const memberById = new Map(members.map(member => [member.member_id, member]))
 
-  // The Bots list row reads this room's live state while it is open, and forgets it once it closes.
-  useEffect(() => holdCanonicalRoomLive(binding), [binding])
-
-  useEffect(() => {
-    publishCanonicalRoomLive(binding, {
-      working,
-      failed: [...statuses.values()].some(status => status.kind === 'failed' || status.kind === 'unavailable'),
-      needsYou: !!driver?.pending_actions?.length
-    })
+  useCanonicalRoomAttention(binding, paneId, driver?.pending_actions, {
+    working,
+    failed: [...statuses.values()].some(status => status.kind === 'failed' || status.kind === 'unavailable'),
+    needsYou: !!driver?.pending_actions?.length
   })
 
   const avatarFor = useCallback((name: string, size: number, member?: CanonicalRoomMember) => <RoomBotAvatar connectionId={binding.connectionId} member={member} name={name} size={size} />, [binding.connectionId])

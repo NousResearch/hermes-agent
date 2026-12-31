@@ -754,7 +754,7 @@ function ConfigSettingsInner({
         }
       } catch (err) {
         if (pending.version === v) {
-          notifyError(err, c.autosaveFailed)
+          notifyError(err, c.autosaveFailed, { durationMs: 0 })
         }
       }
     })
@@ -1022,7 +1022,7 @@ function ConfigSettingsInner({
           config={config}
           {...agentRowCopy(key)}
           onCommandProvider={value =>
-            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed))
+            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed, { durationMs: 0 }))
           }
           onOwnedKeys={registerOwnedKeys}
           onSelect={(value, write) => runBackendWrite(write, { [key]: value })}

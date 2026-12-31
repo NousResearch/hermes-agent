@@ -15,15 +15,21 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: 'サインイン',
   siteSignInPopup: 'このページが開いたウィンドウからの要求です。',
   leaveTitle: 'このページを離れますか？',
+  commentsAdded: (count, chat) =>
+    `コメント ${count} 件を「${chat}」に追加しました`,
   leaveAsk: {
     back: '戻ると、このページに入力した内容が失われる可能性があります。',
+    chat: 'このチャットを削除するとページが閉じ、入力した内容が失われる可能性があります。',
     close: 'このタブを閉じると、このページに入力した内容が失われる可能性があります。',
     forward: '進むと、このページに入力した内容が失われる可能性があります。',
+    move: 'ページは別のウィンドウで再読み込みされるため、入力した内容が失われる可能性があります。',
     open: address => `${address} を開くと、このページに入力した内容が失われる可能性があります。`,
     reload: '再読み込みすると、このページに入力した内容が失われる可能性があります。'
   },
   leaveConfirm: '離れる',
   leaveGone: '移動先のページはこのタブの履歴にもうありません。ページはそのままです。',
+  printPart: 'このページは一部だけを印刷しますが、Hermes では対応できません。印刷するにはブラウザーで開いてください。',
+  printFailed: 'このページを印刷できませんでした',
   leaveStay: 'とどまる',
   permissionAsk: {
     camera: 'このサイトがカメラの使用を求めています。',
@@ -78,6 +84,8 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   ublockPopupBlockedRequests: count => `uBlock Origin Lite のコントロールを開く — このページで${count}件をブロック`,
   ublockPopupFailed: 'uBlock のコントロールを開けませんでした',
   ublockPopupRetry: 'uBlock のコントロールを再試行',
+  expand: '作業領域いっぱいに表示',
+  restoreSize: '元のサイズに戻す',
   reload: 'ページを再読み込み',
   address: 'アドレス',
   addressPlaceholder: '検索またはアドレスを入力',

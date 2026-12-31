@@ -6,9 +6,11 @@ import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop
 import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { PageKeyEvent } from './preview-guest-keys'
 import type { PreviewLeaveEvent } from './preview-guest-leave-question'
 import type { PreviewPermissionEvent } from './preview-guest-permissions'
 import type { PreviewSignInEvent } from './preview-guest-sign-in'
+import type { PageIconEvent } from './preview-page-icon'
 import type { UserDeviceBridge } from './user-device/bridge-types'
 import { customWindowControlsEnabled } from './window-controls'
 
@@ -613,10 +615,26 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:preview-leave', listener)
   },
+  startPreviewPrint: (webContentsId, by) => ipcRenderer.invoke('hermes:preview-print:start', webContentsId, by),
+  notePreviewPrint: (webContentsId, notice) => ipcRenderer.send('hermes:preview-print', webContentsId, notice),
+  onPreviewPageKey: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PageKeyEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-page-key', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-page-key', listener)
+  },
+  onPreviewPageIcon: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PageIconEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-page-icon', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-page-icon', listener)
+  },
   announcePreviewNavigation: (webContentsId, notice) =>
     ipcRenderer.send('hermes:preview-leave:navigation', webContentsId, notice),
   repeatPreviewStep: (webContentsId, question) =>
     ipcRenderer.invoke('hermes:preview-leave:step', webContentsId, question),
+  previewPagesUnsaved: (webContentsIds, poppedTabIds) =>
+    ipcRenderer.invoke('hermes:preview-leave:unsaved', webContentsIds, poppedTabIds),
   onPreviewPermission: callback => {
     const listener = (_event: Electron.IpcRendererEvent, payload: PreviewPermissionEvent) => callback(payload)
     ipcRenderer.on('hermes:preview-permission', listener)

@@ -77,12 +77,21 @@ def test_store_operation_passes_update_sequence_and_requires_completed(checker, 
 
 class Queue(IntEnum):
     ACTIVE_DOWNLOADING = 3
+    PAUSED = 8
     PAUSED_WI_FI_REQUIRED = 13
     PAUSED_READY_TO_INSTALL = 14
 
 
-@pytest.mark.parametrize("stops_as", [Queue.PAUSED_READY_TO_INSTALL, Queue.PAUSED_WI_FI_REQUIRED])
-def test_download_ends_once_the_store_has_staged_the_package(checker, monkeypatch, stops_as):
+@pytest.mark.parametrize("moves_as, stops_as, failed_reads, ends_after", [
+    (Queue.ACTIVE_DOWNLOADING, Queue.PAUSED_READY_TO_INSTALL, (), 100),
+    (Queue.ACTIVE_DOWNLOADING, Queue.PAUSED_WI_FI_REQUIRED, (), None),
+    # Already downloaded: the prompt pauses the item, then its active phase is too short for the poll to see.
+    (Queue.PAUSED, Queue.PAUSED_READY_TO_INSTALL, (), 100),
+    # A failed read is tried again, and one during the final wait starts that wait over.
+    (Queue.ACTIVE_DOWNLOADING, Queue.PAUSED_READY_TO_INSTALL, (0, 95), 105),
+])
+def test_download_ends_once_the_store_has_staged_the_package(
+        checker, monkeypatch, moves_as, stops_as, failed_reads, ends_after):
     """The Store call stays open for good. The item is parked before the request, downloads, then parks
     again: only that last "ready to install" ends the wait, never the first one or another kind of pause."""
     clock = SimpleNamespace(now=0.0)
@@ -96,16 +105,21 @@ def test_download_ends_once_the_store_has_staged_the_package(checker, monkeypatc
             cancelled.append(clock.now)
 
     def item():
-        state = Queue.PAUSED_READY_TO_INSTALL if clock.now < 30 else Queue.ACTIVE_DOWNLOADING
+        state = Queue.PAUSED_READY_TO_INSTALL if clock.now < 30 else moves_as
         return SimpleNamespace(package_family_name="package", get_current_status=lambda: SimpleNamespace(
             package_install_extended_state=stops_as if clock.now >= 90 else state))
+
+    def read():
+        if any(start <= clock.now < start + 1 for start in failed_reads):
+            raise OSError("Store service is busy")
+        return [item()]
 
     updates = [SimpleNamespace(package=SimpleNamespace(id=SimpleNamespace(full_name="package-v2", family_name="package")))]
     context = SimpleNamespace(
         get_app_and_optional_store_package_updates_async=lambda: SimpleNamespace(status=1, get_results=lambda: updates),
         request_download_store_package_updates_async=lambda _: Pending(),
         request_download_and_install_store_package_updates_async=lambda _: Pending(),
-        get_associated_store_queue_items_async=lambda: SimpleNamespace(status=1, get_results=lambda: [item()]))
+        get_associated_store_queue_items_async=lambda: SimpleNamespace(status=1, get_results=read))
 
     def pump(*_):
         clock.now += 0.05
@@ -120,10 +134,10 @@ def test_download_ends_once_the_store_has_staged_the_package(checker, monkeypatc
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(checker, "time", SimpleNamespace(monotonic=lambda: clock.now))
 
-    if stops_as is Queue.PAUSED_READY_TO_INSTALL:
+    if ends_after:
         assert checker.perform(context, "download", checker._waiter(), State.COMPLETED) == {
             "available": True, "packages": ["package-v2"], "ok": True}
-        assert 90 < clock.now < 150 and not cancelled
+        assert ends_after <= clock.now < 150 and not cancelled
     else:
         with pytest.raises(TimeoutError, match="PAUSED_WI_FI_REQUIRED"):
             checker.perform(context, "download", checker._waiter(), State.COMPLETED)

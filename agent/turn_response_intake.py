@@ -122,7 +122,10 @@ def coerce_content_text(raw: Any) -> str:
 def _moa_aggregator_for_hook(agent: Any) -> dict[str, str] | None:
     """Provider and model that wrote a MoA turn's response, or None off the MoA path: the payload's own
     ``provider``/``model`` name the virtual preset, which has no price."""
-    slot = getattr(getattr(agent, "client", None), "last_aggregator_slot", None)
+    from agent.moa_loop import MoAClient
+
+    client = agent.client
+    slot = client.last_aggregator_slot if isinstance(client, MoAClient) else None
     if not isinstance(slot, dict) or not slot.get("model"):
         return None
     return {"provider": slot.get("provider") or "", "model": slot["model"]}

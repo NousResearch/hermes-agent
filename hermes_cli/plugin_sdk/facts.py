@@ -7,6 +7,7 @@ data without credentials, so the same object serves both plugin loaders.
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
 
@@ -69,6 +70,26 @@ def event_cost(payload: Mapping[str, object]) -> "UsageCost | None":
         str(model or ""), {str(key): value for key, value in usage.items()}, str(route.get("provider") or ""),
         base_url if isinstance(base_url, str) else None,
     )
+
+
+def readable_reasoning(message: object) -> str | None:
+    """The reasoning text of a normalized reply, as the transcript stores it: secrets redacted, and without
+    signatures or sealed blocks, which only the provider can read."""
+    from agent.agent_runtime_helpers import extract_reasoning
+    from agent.reasoning_summaries import readable_reasoning_text
+
+    def parts(value: object) -> object:
+        # The extractor prints a lone object that has no text, sealed data included. In a list it skips it.
+        return value if value is None or isinstance(value, (str, list)) else [value]
+
+    details = getattr(message, "reasoning_details", None)
+    view = SimpleNamespace(
+        content=getattr(message, "content", None),
+        reasoning=parts(getattr(message, "reasoning", None)),
+        reasoning_content=parts(getattr(message, "reasoning_content", None)),
+        reasoning_details=[{key: parts(value) for key, value in detail.items()}
+                           for detail in details if isinstance(detail, dict)] if isinstance(details, list) else [])
+    return readable_reasoning_text(extract_reasoning(None, view) or "") or None
 
 
 def _account_usage(snapshot: "AccountUsageSnapshot") -> "AccountUsage":

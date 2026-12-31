@@ -314,6 +314,32 @@ async def test_a_stop_while_the_reply_is_admitted_is_carried_to_the_new_chat(job
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('closes', ['before the claim', 'during the open'])
+async def test_a_window_closed_before_the_reply_runs_leaves_no_viewer(job_chat, monkeypatch, closes):
+    """The window that typed closed: the reply still continues in the new chat, which no dead
+    connection holds open (a dropped socket's teardown never saw this attachment)."""
+    owner, ref = job_chat.owner, SessionRef(job_chat.owner.profile_id, _JOB_CHAT)
+    connection = _desktop(owner)
+    await connection.submit(ref, {'text': 'approve', 'input_id': f'typed-{closes}'})
+    if closes == 'before the claim':
+        await connection.close()
+    else:
+        resume = connection.resume
+
+        async def closed_while_opening(*args):
+            opened = await resume(*args)
+            await connection.close()
+            return opened
+
+        monkeypatch.setattr(connection, 'resume', closed_while_opening)
+    complete, forked = await _settle(job_chat)
+
+    assert complete['status'] == 'complete' and forked is not None
+    assert [payload['text'] for _principal, payload in _admitted(job_chat, forked)] == ['approve']
+    assert not owner.sessions[forked].subscribers
+
+
+@pytest.mark.asyncio
 async def test_a_job_whose_folder_is_gone_keeps_the_card(job_chat):
     """Never another folder: a reply such as "apply those changes" would edit whatever project the
     profile's default points at. The named folder is kept, so creating the chat refuses it."""

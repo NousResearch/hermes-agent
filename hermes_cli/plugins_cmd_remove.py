@@ -206,6 +206,14 @@ def _toolset_only_of(key: str, remaining: set) -> str | None:
     return None if shared else toolset
 
 
+def _clear_update_notice(name: str) -> None:
+    """The plugin is gone: its kept update notice (a review to walk, a failure to retry) asks for a command
+    that cannot run, so it must not reach the next turn."""
+    from hermes_cli.plugins_cadence import clear_update_notices
+
+    clear_update_notices(name)
+
+
 def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
     """Shared ``remove`` tail for the CLI, the dashboard and the ``plugins.manage`` RPC.
 
@@ -228,6 +236,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
         link.unlink()
+        if link.name not in remaining:  # the tree the link pointed at stays installed with its own notice
+            _clear_update_notice(link.name)
         return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
@@ -262,6 +272,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         _pc()._toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
+    _clear_update_notice(target.name)
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
 
 
@@ -282,6 +293,7 @@ def _forget_missing_plugin(name: str, *, force: bool = False) -> dict[str, Any] 
     # An older name of this plugin can be another plugin's own: that entry stays.
     result = {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases - live_plugin_names(entries))}
     _pc()._update_install_record(name, lambda _current: None)
+    _clear_update_notice(name)
     return result
 
 

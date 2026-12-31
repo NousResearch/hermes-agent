@@ -748,6 +748,10 @@ export const en: Translations = {
       'composer.help': 'Quick help',
       'composer.history': 'Cycle popover / history',
       'composer.cancel': 'Close popover · cancel run',
+      'browser.reload': 'Browser page: reload',
+      'browser.hardReload': 'Browser page: reload without cache',
+      'browser.address': 'Browser page: go to the address field',
+      'browser.print': 'Browser page: print to PDF',
       'editor.save': 'Save file',
       'editor.comment': 'Comment or uncomment lines',
       'editor.indent': 'Indent lines',
@@ -4969,6 +4973,8 @@ export const en: Translations = {
     },
     page: {
       copyPageUrl: 'Copy page URL',
+      print: 'Print to PDF…',
+      saveAs: 'Save page as…',
       inspectElement: 'Inspect element'
     }
   },

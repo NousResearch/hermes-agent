@@ -378,6 +378,8 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
+    from session_rules.bot_chat_cron import cron_notice_view
+    from session_rules.typed_ask import typed_ask_view
     from session_rules.turns import withheld_prompt_text
     from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
 
@@ -389,6 +391,8 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         m = project_compaction_message_for_display(m)
         if m is None:
             continue
+        # An image turn's injected context, and a cron report's wrapper, ride in the content for the model.
+        m = typed_ask_view(m) or cron_notice_view(m) or m
         role = m.get("role")
         if role not in _HISTORY_ROLES:
             continue

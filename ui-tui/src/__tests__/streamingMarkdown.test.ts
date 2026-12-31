@@ -227,18 +227,18 @@ describe('advanceScan (incremental scanner)', () => {
     advanceScan('para\n\n``', state)
 
     expect(state.blocks).toEqual(['para\n\n'])
-    expect(state.codeOpen).toBe(false)
+    expect(state.fence).toBeNull()
 
     advanceScan('para\n\n```ts\ncode\n\nstill code', state)
 
     // The blank line inside the now-open fence must not commit a block.
     expect(state.blocks).toEqual(['para\n\n'])
-    expect(state.codeOpen).toBe(true)
+    expect(state.fence).not.toBeNull()
 
     advanceScan('para\n\n```ts\ncode\n\nstill code\n```\n\nafter\n\n', state)
 
     expect(state.blocks).toEqual(['para\n\n', '```ts\ncode\n\nstill code\n```\n\n', 'after\n\n'])
-    expect(state.codeOpen).toBe(false)
+    expect(state.fence).toBeNull()
   })
 
   it('does not commit whitespace-only blocks on 3+ newline runs', () => {
@@ -262,6 +262,24 @@ describe('advanceScan (incremental scanner)', () => {
     advanceScan('Title\n====\n\nbody\n\n', state)
 
     expect(state.blocks).toEqual(['Title\n====\n\n', 'body\n\n'])
+  })
+})
+
+describe('inline ```code``` lines', () => {
+  it('stay prose: later paragraphs still settle and render outside a code block', () => {
+    // A backtick fence's info string cannot contain a backtick, so this first
+    // line is an inline code span, not an unclosed fence swallowing the reply.
+    const text = '```npm test``` runs the suite.\n\nThen **check** the output.\n\n```\nreal code\n```\n\nafter'
+    const state = createScanState()
+
+    advanceScan(text, state)
+
+    expect(state.blocks.slice(0, 2)).toEqual(['```npm test``` runs the suite.\n\n', 'Then **check** the output.\n\n'])
+
+    const rendered = renderPlain(React.createElement(Md, { t: DEFAULT_THEME, text })).join('\n')
+
+    expect(rendered).toContain('Then check the output.')
+    expect(rendered).not.toContain('**check**')
   })
 })
 
@@ -316,6 +334,40 @@ describe('StreamingMd rendering equivalence', () => {
       const combined = renderPlain(React.createElement(Md, { t, text }))
 
       expect(split).toEqual(combined)
+    }
+  })
+
+  it('never splits inside a fence that <Md> still treats as open', () => {
+    // Only a bare closer of the opener's character, at least as long, ends a fence in
+    // <Md>; the scanner toggled on ANY ``` / ~~~ line, so a ````-fenced markdown
+    // example (or ```lang inside a code block) committed a block mid-fence and the
+    // streamed reply showed its code as prose until the turn finished.
+    const cases = [
+      'Example:\n\n````markdown\n# Setup\n\n```bash\nnpm install\n\nnpm test\n```\n\nDone.\n````\n\nAfter the example.\n\n',
+      '~~~\n```\ninside tilde fence\n\nstill inside\n~~~\n\nprose after\n\n',
+      '```text\nfirst\n```python\n\nstill text\n```\n\nprose after\n\n'
+    ]
+
+    const t = DEFAULT_THEME
+
+    for (const text of cases) {
+      const state = createScanState()
+
+      advanceScan(text, state)
+
+      const tail = text.slice(state.settledLen)
+
+      const split = renderPlain(
+        React.createElement(
+          Box,
+          { flexDirection: 'column' },
+          ...state.blocks.map((block, i) => React.createElement(Md, { key: i, t, text: block })),
+          tail ? React.createElement(Md, { key: 'tail', t, text: tail }) : null
+        )
+      )
+
+      expect(split).toEqual(renderPlain(React.createElement(Md, { t, text })))
+      expect(state.fence).toBeNull()
     }
   })
 })

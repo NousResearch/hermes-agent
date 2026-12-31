@@ -432,3 +432,64 @@ def test_a_retried_peer_run_is_watched_when_its_first_status_read_fails(tmp_path
     assert (watched["status"], watched["execution_generation"]) == ("indeterminate", 1)
     assert {r["dispatch"]["execution_generation"] for r in peer.recoveries} == {1}
 
+
+def test_stop_pressed_during_an_automatic_peer_retry_still_cancels_the_run(tmp_path, monkeypatch):
+    """Stop lands while the automatic retry is replaying admission and there is no receipt yet.
+    The room records the fence but stops nothing; once the replay returns and the turn reopens,
+    that fence must still stop the peer run instead of leaving it running unwatched."""
+    class Stoppable(_RecoveringPeerClient):
+        def __init__(self):
+            super().__init__()
+            self.stops = []
+
+        def stop_receipt(self, **kwargs):
+            self.stops.append((kwargs["task_id"], kwargs["execution_generation"]))
+            return {"status": "cancelled" if len(self.stops) > 1 else "running"}
+
+    peer = Stoppable()
+    service, db, identity = _deferred_peer_turn(tmp_path, peer)
+    binding = service.bindings()[0]
+    clock = [104.0]
+    service.runtime.clock = lambda: clock[0]
+    monkeypatch.setattr(peer, "prepare", lambda **_: peer.session)
+    monkeypatch.setattr(peer, "history", lambda **_: [])
+    monkeypatch.setattr(peer, "status", lambda **_: {
+        "active": True, "status": "running", "task_id": identity.task_id, "execution_generation": 1})
+    original_recover = peer.recover_dispatch
+    stopped = [False]
+
+    def recover_dispatch(**kwargs):
+        if not stopped[0]:
+            stopped[0] = True
+            assert service.stop_room("room-1", cancel_id="stop-during-auto-retry") == 0
+        return original_recover(**kwargs)
+
+    monkeypatch.setattr(peer, "recover_dispatch", recover_dispatch)
+
+    service.runtime._process_room(binding)  # arms the first automatic attempt two seconds out
+    assert peer.dispatches == []
+    clock[0] = 106.0
+    service.runtime._process_room(binding)
+
+    assert stopped[0] is True
+    assert peer.stops == [(identity.task_id, 1)] * 2
+    assert driver.get_task(db, identity, placement="profile")["status"] == "cancelled"
+
+
+def test_explicit_retry_may_revive_a_deferred_peer_turn_behind_stop_fence(tmp_path, monkeypatch):
+    """An explicit Retry is the user asking to run the turn anyway, even when an earlier Stop
+    recorded the room's durable fence over it. The automatic retry's Stop-fence check must not
+    cancel that explicit retry."""
+    peer = _RecoveringPeerClient()
+    service, db, identity = _deferred_peer_turn(tmp_path, peer)
+    monkeypatch.setattr(peer, "prepare", lambda **_: peer.session)
+    monkeypatch.setattr(peer, "history", lambda **_: [])
+    monkeypatch.setattr(peer, "status", lambda **_: {
+        "active": True, "status": "running", "task_id": identity.task_id, "execution_generation": 1})
+    assert service.stop_room("room-1", cancel_id="stop-before-retry") == 0
+
+    retried = service.retry_room_task("room-1", task_id=identity.task_id)
+
+    assert (retried["status"], retried["execution_generation"]) == ("indeterminate", 1)
+    assert driver.get_task(db, identity, placement="profile")["status"] == "indeterminate"
+

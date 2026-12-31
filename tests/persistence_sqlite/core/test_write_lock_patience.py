@@ -27,6 +27,7 @@ import pytest
 from persistence.sqlite import _holder, _schema
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import append_message, get_messages
+from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
 
 
@@ -246,3 +247,59 @@ def test_lock_lost_inside_fts_constructor_classifies_as_busy(tmp_path):
     assert "vtable constructor failed" in str(excinfo.value)
     assert is_transient_sqlite_error(excinfo.value)
     assert classify_persistence_error(excinfo.value) == "locked"
+
+
+def test_search_on_a_locked_store_raises_instead_of_reporting_no_matches(tmp_path, monkeypatch):
+    """A store held past the read budget is "could not search", never an empty result: session_search
+    and the Desktop sidebar both read ``[]`` as "nothing matches" and tell the user so."""
+    _use_delete_journal_mode(monkeypatch, tmp_path)
+    db_path = tmp_path / "state.db"
+    db = StoreHolder(db_path)
+    create_session(db, "s", "cli")
+    append_message(db, session_id="s", role="user", content="deploy the nimbus cluster 部署集群服务")
+    # One query per MATCH route: the word index, and the trigram index CJK searches use.
+    queries = ("nimbus", "部署集群")
+    assert [len(search_messages(db, query)) for query in queries] == [1, 1]  # control: the hits exist
+
+    monkeypatch.setattr(_holder, "_READ_BUSY_TIMEOUT_S", 0.2)
+    sibling = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        sibling.execute("BEGIN EXCLUSIVE")
+        for query in queries:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                search_messages(db, query)
+        sibling.execute("ROLLBACK")
+        assert [len(search_messages(db, query)) for query in queries] == [1, 1]
+    finally:
+        sibling.close()
+        db.close()
+
+
+def test_a_query_that_names_busy_is_a_bad_query_not_a_busy_store(tmp_path):
+    """FTS5 repeats the query's word in its error (``no such column: busy``); only SQLite's result code
+    tells that from a store that could not be read."""
+    db = StoreHolder(tmp_path / "state.db")
+    try:
+        create_session(db, "s", "cli")
+        append_message(db, session_id="s", role="user", content="deploy the nimbus cluster")
+        assert search_messages(db, "nimbus -busy") == search_messages(db, "nimbus -other") == []
+    finally:
+        db.close()
+
+
+def test_search_on_an_unreadable_store_raises_instead_of_reporting_no_matches(tmp_path, monkeypatch):
+    db = StoreHolder(tmp_path / "state.db")
+    try:
+        create_session(db, "s", "cli")
+        full = sqlite3.OperationalError("database or disk is full")
+        full.sqlite_errorcode = sqlite3.SQLITE_FULL
+
+        def fail(_read):
+            raise full
+
+        monkeypatch.setattr(db, "_read_retrying_ioerr", fail)
+        for query in ("nimbus", "部署集群"):
+            with pytest.raises(sqlite3.OperationalError, match="full"):
+                search_messages(db, query)
+    finally:
+        db.close()

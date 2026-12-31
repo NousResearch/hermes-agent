@@ -1,8 +1,9 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 // Relative, not `@hermes/shared`: the electron bundle is built by esbuild with
 // no tsconfig path resolution (see scripts/bundle-electron-main.mjs), so a bare
@@ -13,6 +14,7 @@ import {
   DATA_URL_READ_MAX_MAX_MB,
   DATA_URL_READ_MIN_MAX_MB
 } from '../../shared/src/data-url-read-max'
+import { withoutLineReference } from '../../shared/src/file-url'
 
 import { directoryExists, fileExists } from './fs-probes'
 import { percentDecodedResolvedPathCandidate } from './percent-path-candidate'
@@ -100,6 +102,7 @@ interface SecretFileFs {
 }
 
 type SecretFileExecFileSync = (file: string, args: readonly string[], options?: object) => Buffer | string
+type SecretFileExecFile = (file: string, args: readonly string[], options: object) => Promise<Buffer | string>
 
 interface SecretFileOptions {
   /** Test seam: use this SID instead of asking `whoami`. */
@@ -111,6 +114,13 @@ interface SecretFileOptions {
   execFileSync?: SecretFileExecFileSync
   fs?: SecretFileFs
   platform?: string
+}
+
+export type SecretFileAsyncOptions = Pick<SecretFileOptions, 'currentUserSid' | 'encoding' | 'env' | 'platform'> & {
+  /** Injectable so the Windows path is testable off Windows. */
+  execFile?: SecretFileExecFile
+  /** Once aborted, the write never replaces `targetPath`. */
+  signal?: AbortSignal
 }
 
 /** `%SystemRoot%\System32\whoami.exe`, so Git for Windows' GNU `whoami` cannot shadow it. */
@@ -131,6 +141,37 @@ function windowsFallbackUser(env: NodeJS.ProcessEnv): string {
   const domain = String(env.USERDOMAIN || '').trim()
 
   return domain ? `${domain}\\${user}` : user
+}
+
+const WHOAMI_ARGS = ['/user', '/fo', 'csv', '/nh']
+const WHOAMI_OPTIONS = { encoding: 'utf8' as const, timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true }
+
+function parseWhoamiSid(output: string): string | null {
+  const last = output.trim().split(',').pop()?.trim().replace(/^"|"$/g, '') || ''
+
+  return WINDOWS_SID_RE.test(last) ? last : (output.match(WINDOWS_SID_SCAN_RE)?.[0] ?? null)
+}
+
+/** The protected owner/SYSTEM/Administrators DACL as an icacls argv; null when nobody can be named. */
+function icaclsOwnerOnlyArgs(filePath: string, sid: string | null, env: NodeJS.ProcessEnv): string[] | null {
+  const user = sid ? `*${sid}` : windowsFallbackUser(env)
+
+  if (!user) {
+    return null
+  }
+
+  return [
+    String(filePath),
+    '/inheritance:r',
+    '/grant:r',
+    `${user}:F`,
+    '/grant:r',
+    `*${WINDOWS_SYSTEM_SID}:F`,
+    '/grant:r',
+    `*${WINDOWS_ADMINISTRATORS_SID}:F`,
+    '/L',
+    '/Q'
+  ]
 }
 
 /**
@@ -157,15 +198,11 @@ function windowsUserSid(options: SecretFileOptions): string | null {
 
   try {
     const whoami = windowsWhoamiExecutable(env)
-    const args = ['/user', '/fo', 'csv', '/nh']
-    const execOptions = { encoding: 'utf8' as const, timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true }
     const raw = options.execFileSync
-      ? options.execFileSync(whoami, args, execOptions)
-      : execFileSync(whoami, args, execOptions)
-    const output = String(raw)
-    const last = output.trim().split(',').pop()?.trim().replace(/^"|"$/g, '') || ''
+      ? options.execFileSync(whoami, WHOAMI_ARGS, WHOAMI_OPTIONS)
+      : execFileSync(whoami, WHOAMI_ARGS, WHOAMI_OPTIONS)
 
-    sid = WINDOWS_SID_RE.test(last) ? last : (output.match(WINDOWS_SID_SCAN_RE)?.[0] ?? null)
+    sid = parseWhoamiSid(String(raw))
   } catch {
     sid = null
   }
@@ -191,27 +228,13 @@ function windowsUserSid(options: SecretFileOptions): string | null {
  * fallback only exists for a host where `whoami` is unavailable.
  */
 function tightenWindowsSecretFileAcl(filePath: string, options: SecretFileOptions): boolean {
-  const env = options.env || process.env
-  const sid = windowsUserSid(options)
-  const user = sid ? `*${sid}` : windowsFallbackUser(env)
+  const args = icaclsOwnerOnlyArgs(filePath, windowsUserSid(options), options.env || process.env)
 
-  if (!user) {
+  if (!args) {
     return false
   }
 
   try {
-    const args = [
-      String(filePath),
-      '/inheritance:r',
-      '/grant:r',
-      `${user}:F`,
-      '/grant:r',
-      `*${WINDOWS_SYSTEM_SID}:F`,
-      '/grant:r',
-      `*${WINDOWS_ADMINISTRATORS_SID}:F`,
-      '/L',
-      '/Q'
-    ]
     const execOptions = { stdio: 'ignore' as const, timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true }
 
     if (options.execFileSync) {
@@ -299,6 +322,67 @@ function writeSecretFileAtomic(targetPath, data, options: SecretFileOptions = {}
   fsImpl.writeFileSync(tmp, data, { encoding: options.encoding, mode: SECRET_FILE_MODE })
   tightenSecretFileMode(tmp, options)
   fsImpl.renameSync(tmp, targetPath)
+}
+
+const execFileText: SecretFileExecFile = async (file, args, options) =>
+  (await promisify(execFile)(file, [...args], options)).stdout
+
+// Shared by concurrent first writers. The sync path's answer is reused and vice versa.
+let windowsUserSidLookup: null | Promise<null | string> = null
+
+async function windowsUserSidAsync(options: SecretFileAsyncOptions): Promise<null | string> {
+  if (options.currentUserSid !== undefined) {
+    return options.currentUserSid || null
+  }
+
+  const env = options.env || process.env
+  const run = options.execFile || execFileText
+  const lookup = () => run(windowsWhoamiExecutable(env), WHOAMI_ARGS, WHOAMI_OPTIONS).then(raw => parseWhoamiSid(String(raw)), () => null)
+
+  if (options.execFile || options.env) {
+    return lookup()
+  }
+
+  if (cachedWindowsUserSid !== undefined) {
+    return cachedWindowsUserSid
+  }
+
+  windowsUserSidLookup ??= lookup()
+  cachedWindowsUserSid = await windowsUserSidLookup
+
+  return cachedWindowsUserSid
+}
+
+/**
+ * writeSecretFileAtomic for callers that run while the app is in use. Same
+ * steps, order and result; the difference is that `icacls` (one process start
+ * per write on Windows, seconds under antivirus) never holds the main process,
+ * and with it every window. The caller must not overlap two writes of one
+ * `targetPath`: they share its temp name. That name is not the sync writer's,
+ * so a sync write may take over from one still waiting here (see `signal`).
+ */
+async function writeSecretFileAtomicAsync(targetPath: string, data: string, options: SecretFileAsyncOptions = {}): Promise<void> {
+  const tmp = targetPath + '.staged.tmp'
+
+  await fs.promises.rm(tmp, { force: true })
+  await fs.promises.writeFile(tmp, data, { encoding: options.encoding, mode: SECRET_FILE_MODE })
+
+  if ((options.platform || process.platform) === 'win32') {
+    const env = options.env || process.env
+    const args = icaclsOwnerOnlyArgs(tmp, await windowsUserSidAsync(options), env)
+
+    if (args) {
+      // A DACL that cannot be set does not lose the write, as in tightenSecretFileMode.
+      await (options.execFile || execFileText)('icacls', args, { timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true }).catch(() => '')
+    }
+  } else {
+    tightenSecretFileMode(tmp, { platform: options.platform })
+  }
+
+  // In line with the check: a rename left to the thread pool could land after a write that took over.
+  if (!options.signal?.aborted) {
+    fs.renameSync(tmp, targetPath)
+  }
 }
 
 function resolveTimeoutMs(timeoutMs, fallbackMs = DEFAULT_FETCH_TIMEOUT_MS) {
@@ -559,9 +643,27 @@ function hermesCredentialStoreReason(normalized: string): null | string {
     : null
 }
 
-function sensitiveFileBlockReason(filePath) {
+// Windows opens `name.`, `name ` and `name::$DATA` as `name`, in folder names too.
+// Elsewhere each is a file of its own, so the fold is for Windows only.
+function foldWindowsNameSpellings(normalized: string): string {
+  return normalized
+    .split('/')
+    .map(part =>
+      part === '.' || part === '..' || /^[a-z]:$/.test(part) ? part : part.replace(/:.*$/, '').replace(/[. ]+$/, '')
+    )
+    .join('/')
+}
+
+function sensitiveFileBlockReason(filePath, platform: NodeJS.Platform = process.platform) {
   const normalized = normalizeSensitivePath(filePath)
 
+  return (
+    sensitiveNameReason(normalized) ??
+    (platform === 'win32' ? sensitiveNameReason(foldWindowsNameSpellings(normalized)) : null)
+  )
+}
+
+function sensitiveNameReason(normalized: string): null | string {
   const basename = path.basename(normalized)
   const ext = path.extname(basename)
 
@@ -800,7 +902,7 @@ export function isNetworkShare(value: string): boolean {
   return /^[\\/]{2}(?!(?:wsl\$|wsl\.localhost)[\\/])/i.test(value)
 }
 
-export function resolvePreviewFilePath(
+function resolveLiteralPreviewPath(
   raw: string,
   target: string,
   base: string,
@@ -847,6 +949,28 @@ export function resolvePreviewFilePath(
   }
 
   return resolved
+}
+
+/** Agents point at code as `main.py:42`; when no file has that literal name, this is the file it names. */
+export function resolvePreviewFilePath(
+  raw: string,
+  target: string,
+  base: string,
+  home: string,
+  hermesHome: string,
+  automatic: boolean
+): string {
+  const literal = resolveLiteralPreviewPath(raw, target, base, home, hermesHome, automatic)
+  const bare = withoutLineReference(raw)
+
+  if (!bare || fileExists(literal) || directoryExists(literal)) {
+    return literal
+  }
+
+  const bareTarget = withoutLineReference(target) ?? target
+  const file = resolveLiteralPreviewPath(bare, bareTarget, base, home, hermesHome, automatic)
+
+  return fileExists(file) ? file : literal
 }
 
 async function statForIpc(fsImpl: { promises: { stat: typeof fs.promises.stat } }, resolvedPath, purpose, typeLabel) {
@@ -1151,5 +1275,6 @@ export {
   setSensitiveHermesHome,
   TEXT_PREVIEW_SOURCE_MAX_BYTES,
   tightenSecretFileMode,
-  writeSecretFileAtomic
+  writeSecretFileAtomic,
+  writeSecretFileAtomicAsync
 }

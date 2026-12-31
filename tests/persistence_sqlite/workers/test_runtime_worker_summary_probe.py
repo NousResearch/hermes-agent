@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.compaction import summary_input
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from persistence.sqlite.conversation._store.sessions import get_session_model_config_value
 from tests.persistence_sqlite.workers._runtime_worker import worker as worker  # noqa: PLC0414 -- pytest fixture import
 from tests.persistence_sqlite.workers._runtime_worker import worker_store

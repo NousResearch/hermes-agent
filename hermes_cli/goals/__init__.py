@@ -2,10 +2,12 @@
 
 - ``manager``: goal state and its persistence, the judge, completion gates and contracts, and
   ``GoalManager`` (the one object every surface drives, through ``hermes_cli.goal_command``).
+- ``judge_route``: binds an agent's own model route around a judge call that runs between its turns.
 - ``kanban_loop``: the kanban worker goal loop (a goal-mode worker driven turn by turn until it
   finishes its card), judged by ``manager``'s judge.
 - ``rotation``: a judged goal or loop write that raced a rotating compression lands on the continuation.
 """
+from hermes_cli.goals.judge_route import judge_on_agent_route
 from hermes_cli.goals.kanban_loop import (
     KANBAN_GOAL_CONTINUATION_TEMPLATE,
     KANBAN_GOAL_FINALIZE_TEMPLATE,
@@ -66,6 +68,7 @@ __all__ = [
     "gather_background_processes",
     "goal_kick_prompt",
     "judge_goal",
+    "judge_on_agent_route",
     "last_user_message_content",
     "last_user_message_from_db",
     "load_goal",

@@ -39,7 +39,7 @@ import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
 
-import { InboxCaughtUp, InboxFilterTabs } from './inbox-filter'
+import { InboxFilterTabs, InboxNoUnread } from './inbox-filter'
 import { InboxRowCard } from './inbox-row'
 import { InboxScroller } from './inbox-scroller'
 import { MarkAllReadButton } from './mark-all-read-button'
@@ -179,7 +179,7 @@ export function InboxView(props: InboxViewProps) {
         />
       </div>
     ) : rows.length === 0 ? (
-      <InboxCaughtUp />
+      <InboxNoUnread onRetry={() => void refresh()} retrying={refreshing} />
     ) : (
       <InboxScroller>
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">

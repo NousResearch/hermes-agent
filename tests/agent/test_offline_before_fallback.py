@@ -2,6 +2,7 @@
 import socket
 import threading
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -53,3 +54,30 @@ def test_an_offline_machine_waits_before_it_switches_to_the_backup(monkeypatch, 
         for server in servers:
             server.shutdown()
             server.server_close()
+
+
+def test_a_backup_reached_through_its_stored_login_is_not_held_back(monkeypatch):
+    """The login's own relay is the address the backup's client uses: its public endpoint being down is no outage."""
+    import json
+
+    from agent import turn_recovery_autorecover as ar
+    from agent.error_classifier import classify_api_error
+    from agent.turn_retry_state import TurnRetryState
+
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr("hermes_constants.OPENROUTER_BASE_URL", f"http://127.0.0.1:{_free_port()}/v1")
+    parked = []
+    monkeypatch.setattr(ar, "_await_hop", lambda *a, **k: parked.append(a) or {"action": "continue"})
+    with socket.create_server(("127.0.0.1", 0)) as relay:
+        (get_hermes_home() / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openrouter": [{
+            "id": "a", "label": "a", "auth_type": "api_key", "priority": 0, "source": "manual",
+            "access_token": "sk-or-" + "f" * 24, "base_url": f"http://127.0.0.1:{relay.getsockname()[1]}/v1"}]}}))
+        agent = SimpleNamespace(base_url=f"http://127.0.0.1:{_free_port()}/v1", _fallback_index=0, log_prefix="",
+                                _fallback_chain=[{"provider": "openrouter", "model": "m2"}], is_interrupted=False,
+                                _interrupt_requested=False, _current_streamed_assistant_text="",
+                                _has_content_after_think_block=bool)
+        error = ConnectionRefusedError("[Errno 111] Connection refused")
+        held = ar.wait_for_network(agent, error, classify_api_error(error, provider="custom"), TurnRetryState(),
+                                   messages=[], conversation_history=[], api_call_count=1, before_fallback=True)
+    assert held is None and not parked

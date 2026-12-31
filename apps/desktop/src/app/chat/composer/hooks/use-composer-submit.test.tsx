@@ -530,6 +530,19 @@ describe('useComposerSubmit external request routing', () => {
     expect(main.onSubmit).not.toHaveBeenCalled()
   })
 
+  // A caller that drops its own copy after the send asks whether the composer took it.
+  it.each([
+    ['open', false, true],
+    ['disconnected', true, false]
+  ])('tells a caller that asks whether a composer that is %s took the request', async (_state, disabled, taken) => {
+    const { onSubmit } = renderSubmitHook({ disabled })
+
+    await act(async () => {
+      expect(requestComposerSubmit('review notes', { requireAccepted: true, target: 'main' })).toBe(taken)
+    })
+    expect(onSubmit).toHaveBeenCalledTimes(taken ? 1 : 0)
+  })
+
   it('does not submit through a disabled composer', () => {
     const disabled = renderSubmitHook({ inputDisabled: true })
 

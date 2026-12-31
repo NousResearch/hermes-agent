@@ -1297,3 +1297,25 @@ class TestLargePayload:
             return render_mcp_event_prompt(adapter, route, {"event_id": "e1", "data": {"body": body}}, "t", "r", "agent")
         assert "{event_id}" + "x" * 50_000 in render("{event_id}" + "x" * 50_000)
         assert json.loads(self._saved(render("x" * 150_000))) == {"body": "x" * 150_000}
+
+
+@pytest.mark.asyncio
+async def test_blank_deliver_extra_values_stay_blank():
+    """A blank ``chat_id`` / ``thread_id`` in deliver_extra means "unset": the reply falls back to the
+    home channel with no thread, instead of targeting a chat named after the rendered payload."""
+    adapter = _make_adapter()
+    target = AsyncMock()
+    target.send = AsyncMock(return_value=SendResult(success=True))
+    runner = MagicMock()
+    runner.adapters = {Platform("telegram"): target}
+    runner._authorization_adapter = lambda platform, profile=None: runner.adapters.get(platform)
+    runner.config.get_home_channel.return_value = MagicMock(chat_id="home-42")
+    adapter.gateway_runner = runner
+    adapter._routes = {"alerts": {"secret": _INSECURE_NO_AUTH, "prompt": "disk full", "deliver": "telegram",
+                                  "deliver_only": True, "deliver_extra": {"chat_id": "", "thread_id": ""}}}
+    async with TestClient(TestServer(_create_app(adapter))) as cli:
+        resp = await cli.post("/webhooks/alerts", json={"secret_field": "s3cr3t"}, headers={"X-Request-ID": "d1"})
+        assert resp.status == 200
+    target.send.assert_awaited_once()
+    assert target.send.await_args.args[:2] == ("home-42", "disk full")
+    assert not (target.send.await_args.kwargs.get("metadata") or {}).get("thread_id")

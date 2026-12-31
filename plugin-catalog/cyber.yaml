@@ -1,0 +1,25 @@
+name: cyber
+title: Cyber
+repo: https://github.com/cyber-co-org/cyber-hermes-plugins
+sha: aa0189b90e6d00e8cb571bf16dae3fddec6d2c3e
+subdir: cyber
+description: >-
+  DeepSeek V4.1 Flash and Kimi K3.1 Pro on Cyber's OpenAI-compatible API, with the live model
+  list, reasoning levels, cost estimates and your remaining credits in /usage. Disclosure:
+  Hermes sends your prompts, tool definitions, tool results, attached images and CYBER_API_KEY
+  to models.cyber.co (or CYBER_BASE_URL). The plugin makes one request of its own, GET
+  /v1/account, to read your credit balance. It registers one model provider and nothing else:
+  no tools, hooks, background processes, telemetry or file access. Usage is billed to your
+  Cyber credits.
+maintainer: cyber-co-org
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/cyber-co-org/cyber-hermes-plugins/tree/main/cyber#readme
+version: "1.0.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - CYBER_API_KEY

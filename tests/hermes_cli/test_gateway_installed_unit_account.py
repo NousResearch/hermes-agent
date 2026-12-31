@@ -1,8 +1,11 @@
 """How the account of an installed system unit is read (``gateway_systemd_unit_text.unit_service_user``):
-systemd's line rules, the fail-closed cases, and the keys Hermes itself writes."""
+systemd's line rules, the fail-closed cases, and the keys Hermes itself writes. Also how the values of a
+generated unit are quoted, and that every reader of an installed unit gets the same value back."""
 
 from __future__ import annotations
 
+import json
+import os
 import shlex
 from pathlib import Path
 
@@ -377,3 +380,101 @@ def test_the_installed_unit_uid_needs_no_group_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
 
     assert gso._installed_unit_uid() == 31415
+
+
+def _service_home_unit(monkeypatch, home: Path, node_dir_names: list[str]) -> str:
+    """The system unit for *home*, whose store records (and holds) the named Node directories."""
+    import getpass
+
+    store = home / "tools"
+    for name in node_dir_names:
+        (store / name).mkdir(parents=True, exist_ok=True)
+    (store / "facts.json").write_text(json.dumps({"schema": 1, "packages": {"node": {
+        "entry": "node", "version": "22.0.0", "env": {"PATH": [f"{{{{store}}}}/{name}" for name in node_dir_names]},
+    }}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.setattr(gw, "_system_service_identity",
+                        lambda run_as_user=None: (getpass.getuser(), "svc", str(home.parent), os.getuid()))
+    monkeypatch.setattr(gw, "_systemd_watchdog_seconds", lambda home, uid: 30)
+    return gw.generate_systemd_unit(system=True, run_as_user=getpass.getuser())
+
+
+def test_search_dirs_a_unit_line_cannot_hold_are_left_out(tmp_path, monkeypatch):
+    """A search dir that no unit line can hold is left out; every other line and entry stays as it was."""
+    home = tmp_path / "svc" / ".hermes"
+    ordinary = _service_home_unit(monkeypatch, home, ["node-22"])
+    special = _service_home_unit(monkeypatch, home, ['node"\nNice=5\nEnvironment="A=1', "node-22"])
+
+    assert f'Environment="PATH={home}/tools/node-22:' in ordinary
+    assert special == ordinary
+
+
+def test_values_with_special_characters_read_back_unchanged(tmp_path, monkeypatch):
+    from gateway.control_socket import _system_unit_runs_home_as
+    from hermes_cli.bundle_migration.services import _parse_systemd_hermes_home
+    from hermes_cli.gateway_migrate_backends_host import unit_text_environment
+
+    home = tmp_path / 'my 100% "q" b\\ck %h' / ".hermes"
+    node_dir = 'node 5%% "x" \\'
+    unit = tmp_path / "units" / "hermes-gateway.service"
+    unit.parent.mkdir()
+    text = _service_home_unit(monkeypatch, home, [node_dir])
+    unit.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", unit.parent)
+
+    assert gw._hermes_home_pinned_by_unit(unit) == str(home)
+    assert gw._unit_environment_value(unit, "HOME") == str(home.parent)
+    assert gw._unit_environment_value(unit, "PATH").startswith(f"{home}/tools/{node_dir}:")
+    environment, problem = unit_text_environment(text)
+    assert problem is None
+    assert environment["HERMES_HOME"] == str(home)
+    assert environment["PATH"] == gw._unit_environment_value(unit, "PATH")
+    assert _parse_systemd_hermes_home(text) == home
+    assert gso.service_definition_homes(text) == [str(home)]
+    assert _system_unit_runs_home_as(home, os.getuid())
+    assert unit_text.unit_service_user(unit)[0]
+    # WorkingDirectory= takes the rest of its line without unquoting: only the percent sign is doubled.
+    assert f"WorkingDirectory={str(home).replace('%', '%%')}\n" in text
+    assert gw.systemd_unit_is_current(system=True)
+
+
+@pytest.mark.parametrize("ending", ["\\", "\\\\"], ids=["one", "two"])
+def test_a_working_directory_ending_in_a_backslash_ends_its_line(tmp_path, monkeypatch, ending):
+    """A backslash at the end of a line continues it, so the next setting would become part of the path."""
+    home = tmp_path / "svc" / f"hermes{ending}"
+    unit = tmp_path / "units" / "hermes-gateway.service"
+    unit.parent.mkdir()
+    text = _service_home_unit(monkeypatch, home, ["node-22"])
+    unit.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+
+    lines = [line for line, _ in unit_text._unit_lines(text)]
+    directory = next(line for line in lines if line.startswith("WorkingDirectory="))
+    assert directory == f"WorkingDirectory={home}/"
+    assert Path(directory.partition("=")[2]).samefile(home)
+    assert lines[lines.index(directory) + 1] == f'Environment="HOME={home.parent}"'
+    assert unit_text.unit_service_user(unit)[0]
+    assert gw._hermes_home_pinned_by_unit(unit) == str(home)
+    assert gw.systemd_unit_is_current(system=True)
+
+
+def test_a_home_no_unit_line_can_hold_is_refused(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="line break"):
+        _service_home_unit(monkeypatch, tmp_path / "two\nlines" / ".hermes", ["node-22"])
+
+
+def test_ordinary_values_are_written_as_before():
+    """Installed units are compared as text, so an ordinary unit must keep every byte."""
+    text = unit_text.render_systemd_unit(unit_text.UnitText(
+        "Gateway", unit_text.SystemIdentity("svc", "staff", "/home/svc", 1001), 0, '"/x/hermes" "gateway" "run"',
+        "/home/svc/my .hermes", "", "/home/svc/.local/bin:/mnt/c/Program Files/x:/usr/bin", "/home/svc/my .hermes",
+        "", 75, 78, '"/x/stop"', '"/x/post"', 90))
+
+    assert text.split("[Service]\n", 1)[1].split("Restart=always", 1)[0] == (
+        'Type=simple\nUser=svc\nGroup=staff\nExecStart="/x/hermes" "gateway" "run"\n'
+        'WorkingDirectory=/home/svc/my .hermes\n'
+        'Environment="HOME=/home/svc"\nEnvironment="USER=svc"\nEnvironment="LOGNAME=svc"\n'
+        'Environment="PATH=/home/svc/.local/bin:/mnt/c/Program Files/x:/usr/bin"\n\n'
+        'Environment="HERMES_HOME=/home/svc/my .hermes"\nEnvironment="HERMES_SUPERVISED_CHILD=1"\n')

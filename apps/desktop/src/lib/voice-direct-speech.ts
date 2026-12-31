@@ -1,3 +1,4 @@
+import { openPcmContext, pcm16ToFloat32, PcmPlayer, type PlayedChunk } from './pcm-player'
 import { cutSpeechChunks, sanitizeTextForSpeech } from './speech-text'
 import { markSpeechAudible } from './voice-audible-speech'
 import {
@@ -39,8 +40,13 @@ export interface DirectSpeechHost {
   onFailure: (error: unknown) => void
 }
 
+interface PcmChunk {
+  rate: number
+  samples: Float32Array
+}
+
 interface SpeechJob {
-  buffers: AudioBuffer[]
+  buffers: Array<AudioBuffer | PcmChunk>
   done: boolean
   error: unknown
   text: string
@@ -48,18 +54,6 @@ interface SpeechJob {
 
 // A wire that answers `pcm` with one of these really cannot stream: speak MP3s instead.
 const PCM_REFUSED_STATUSES = new Set([400, 404, 415, 422])
-
-function pcmToBuffer(context: AudioContext, bytes: Uint8Array, sampleRate: number): AudioBuffer {
-  const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2)
-  const buffer = context.createBuffer(1, pcm.length, sampleRate)
-  const channel = buffer.getChannelData(0)
-
-  for (let index = 0; index < pcm.length; index += 1) {
-    channel[index] = pcm[index] / 32_768
-  }
-
-  return buffer
-}
 
 /** Provider chunks are not sample-aligned: carry an odd byte into the next chunk. */
 function alignPcm(carry: Uint8Array | null, chunk: Uint8Array): [Uint8Array, Uint8Array | null] {
@@ -84,10 +78,10 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
   const audibleEnds = new Set<() => void>()
   let streamPcm = directTtsStreamsPcm(tts)
   let context: AudioContext | null = null
+  let player: null | PcmPlayer = null
   let buffer = ''
   let chunksCut = 0
   let played = 0
-  let nextStartAt = 0
   let started = false
   let finished = false
   let failed = false
@@ -104,9 +98,11 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
 
   const changed = () => new Promise<void>(resolve => (wake = resolve))
 
-  const audio = (): AudioContext => {
+  // Opened at the rate of the first audio: whole MP3s decode to the device's own.
+  const audio = (rate?: number): AudioContext => {
     if (!context) {
-      context = new AudioContext()
+      context = rate ? openPcmContext(rate) : new AudioContext()
+      player = new PcmPlayer(context, host.output(context))
 
       // A wake-word-started turn has no user gesture: resume a suspended context.
       if (context.state === 'suspended') {
@@ -146,7 +142,8 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
       timers.clear()
       audibleEnds.forEach(end => end())
       audibleEnds.clear()
-      void context?.close().catch(() => undefined)
+      player?.close()
+      player = null
       context = null
       notify()
       resolve(value)
@@ -169,7 +166,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
       carry = rest
 
       if (usable.length) {
-        job.buffers.push(pcmToBuffer(audio(), usable, sampleRate))
+        job.buffers.push({ rate: sampleRate, samples: pcm16ToFloat32(usable) })
         notify()
       }
     }
@@ -220,17 +217,15 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
     notify()
   }
 
-  const schedule = (buffer: AudioBuffer): [number, number] => {
-    const ctx = audio()
-    const source = ctx.createBufferSource()
-    source.buffer = buffer
-    source.connect(host.output(ctx))
-    const startAt = Math.max(ctx.currentTime + 0.05, nextStartAt)
-    source.start(startAt)
-    nextStartAt = startAt + buffer.duration
-    host.sounding(ctx, nextStartAt)
+  const schedule = (chunk: AudioBuffer | PcmChunk): null | PlayedChunk => {
+    const ctx = audio('rate' in chunk ? chunk.rate : undefined)
+    const played = ('rate' in chunk ? player?.play(chunk.samples, chunk.rate) : player?.playBuffer(chunk)) ?? null
 
-    return [startAt, nextStartAt]
+    if (played) {
+      host.sounding(ctx, played.end)
+    }
+
+    return played
   }
 
   // Schedules one job's chunks in order as they arrive; false when it failed.
@@ -239,15 +234,15 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
 
     for (let index = 0; !settled;) {
       if (index < job.buffers.length) {
-        const [startAt] = schedule(job.buffers[index])
+        const played = schedule(job.buffers[index])
         index += 1
 
-        if (firstStart === null) {
-          firstStart = startAt
+        if (played && firstStart === null) {
+          firstStart = played.at
 
           if (!started) {
             started = true
-            at(startAt, host.onFirstAudio)
+            at(played.at, host.onFirstAudio)
           }
         }
       } else if (job.done) {
@@ -258,7 +253,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
     }
 
     if (firstStart !== null) {
-      const endAt = nextStartAt
+      const endAt = player?.end ?? 0
 
       at(firstStart, () => {
         const end = markSpeechAudible(job.text)
@@ -271,7 +266,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
     }
 
     // The slot frees when this sentence's audio has played, not when it was scheduled.
-    at(nextStartAt, () => {
+    at(player?.end ?? 0, () => {
       played += 1
       launch()
     })
@@ -305,7 +300,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
     }
 
     // Everything scheduled has to drain before the reply counts as spoken.
-    at(nextStartAt + 0.1, () => settle(started ? 'done' : 'fallback'))
+    at((player?.end ?? 0) + 0.1, () => settle(started ? 'done' : 'fallback'))
   }
 
   const ingest = (flush: boolean) => {

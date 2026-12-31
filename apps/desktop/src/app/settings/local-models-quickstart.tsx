@@ -7,6 +7,7 @@ import type { LocalCatalogModel, LocalRuntimeJob } from '@/types/hermes'
 
 import { downloadStatusText, LocalModelDownloadActions, ProgressBar } from './local-model-download-progress'
 import { type LocalModelsActionScope, runQuickstart, useLocalModelsActionScope } from './local-models-actions'
+import { useOtherMachine } from './local-models-owner'
 import { SettingsContent } from './primitives'
 
 export interface LocalModelsQuickstartProps {
@@ -15,6 +16,8 @@ export interface LocalModelsQuickstartProps {
   job: LocalRuntimeJob | null
   heroModel: LocalCatalogModel | null
   lastError: LocalRuntimeJob | undefined
+  /** Which agent, on which machine, this sets up. */
+  note?: ReactNode
   onConfigure: () => void
 }
 
@@ -27,10 +30,12 @@ export function LocalModelsQuickstart({
   job: qJob,
   heroModel,
   lastError,
+  note,
   onConfigure
 }: LocalModelsQuickstartProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { copy, owner } = scope
+  const machine = useOtherMachine(owner.connectionId)
   // Stage rail derived from the job phase: engine -> model -> finish.
   const phase = qJob?.phase ?? ''
 
@@ -41,6 +46,7 @@ export function LocalModelsQuickstart({
   return (
     <SettingsContent>
       {header}
+      {note}
       <div className="flex min-h-[60dvh] items-center justify-center">
         <div className="w-full max-w-md text-center">
           <div className="mx-auto mb-5 flex size-14 items-center justify-center rounded-2xl bg-primary/10">
@@ -109,8 +115,12 @@ export function LocalModelsQuickstart({
             <>
               <p className="mt-2 text-[0.8rem] leading-5 text-muted-foreground">
                 {heroModel.downloaded
-                  ? copy.quickstartDetailReady(heroModel.display_name)
-                  : copy.quickstartDetail(heroModel.display_name, heroModel.size_label)}
+                  ? machine
+                    ? copy.quickstartDetailReadyOn(heroModel.display_name, machine)
+                    : copy.quickstartDetailReady(heroModel.display_name)
+                  : machine
+                    ? copy.quickstartDetailOn(heroModel.display_name, heroModel.size_label, machine)
+                    : copy.quickstartDetail(heroModel.display_name, heroModel.size_label)}
               </p>
 
               <div className="mt-6 flex items-center justify-center gap-3">

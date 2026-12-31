@@ -1,9 +1,11 @@
-"""``compression.*`` and the context window parsed once into a frozen ``CompactionPolicy``."""
+"""``compression.*`` and the context window parsed once into a frozen ``CompactionPolicy``; re-exports the
+pure cut planner (``agent.compaction._cut_planner``) that turns a transcript snapshot plus that policy into a
+``CutPlanFact``."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 # Re-exported API; in-tree callers import agent.compaction._in_place directly (its docstring says why).
@@ -11,13 +13,29 @@ from agent.compaction._in_place import (
     IN_PLACE_DEPRECATION_WARNING,
     in_place_compaction,
 )
+# Re-exported API; in-tree callers import agent.compaction._tail_limits directly (its docstring says why).
+from agent.compaction._tail_limits import (
+    MAX_TAIL_MESSAGE_FLOOR,
+    MIN_SUMMARY_TOKENS as _MIN_SUMMARY_TOKENS,
+    TAIL_MAX_THRESHOLD_FRACTION,
+    lean_trigger_limit,
+    min_tail_rows,
+    tail_soft_ceiling,
+)
+# Re-exported API; in-tree callers import agent.compaction._cut_planner directly (its docstring says why).
+from agent.compaction._cut_planner import (
+    ROW_OVERHEAD_TOKENS,
+    CutPlanFact,
+    plan_compaction_cut,
+    plan_head_end,
+)
 
 FALLBACK_CONTEXT_LENGTH = 256_000  # when neither config nor the provider row knows the window
 _MIN_CONTEXT = 64_000  # trigger never sits below this unless the window is smaller
 _SMALL_WINDOW, _SMALL_WINDOW_RATIO = 512_000, 0.75
 _MIN_TRIGGER_RATIO = 0.85
-_TAIL_FLOOR, _TAIL_CAP, _TAIL_SHARE = 10_000, 25_000, 0.20
-_MIN_SUMMARY_TOKENS, _SUMMARY_CEILING = 2_000, 10_000
+_TAIL_FLOOR, _TAIL_CAP = 10_000, 25_000
+_SUMMARY_CEILING = 10_000
 DEFAULT_IMAGE_COST = 1_500  # tokens per picture until provider usage teaches a better price
 
 
@@ -87,6 +105,14 @@ def compute_tail_budget(context_length: int, threshold: int) -> int:
     return max(floor_lim, win_lim)
 
 
+def _require_int(owner: object, name: str, value: object, lo: int) -> None:
+    # Not imported from ``_cut_planner``: a policy cached before the update validates without that module.
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{type(owner).__name__}.{name} must be int, got {type(value).__name__}")
+    if value < lo:
+        raise ValueError(f"{type(owner).__name__}.{name} must be >= {lo}, got {value}")
+
+
 @dataclass(frozen=True, slots=True)
 class CompactionPolicy:
     """``compression.*``, ``model.context_length`` and ``agent.max_tokens``, parsed once per session."""
@@ -101,6 +127,13 @@ class CompactionPolicy:
     abort_on_failure: bool  # a failed summary leaves the rows unchanged instead of a fallback
     input_window: int  # the window minus the output reservation
     image_cost: int = DEFAULT_IMAGE_COST  # tokens one picture costs on this route
+
+    def __post_init__(self) -> None:
+        for name in ("enabled", "abort_on_failure"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"CompactionPolicy.{name} must be bool, got {type(getattr(self, name)).__name__}")
+        for name, lo in _POLICY_INT_FLOORS.items():
+            _require_int(self, name, getattr(self, name), lo)
 
     @classmethod
     def from_config(
@@ -149,7 +182,7 @@ class CompactionPolicy:
     @property
     def soft_ceiling(self) -> int:
         """Optional tail rows may overrun the budget by half, never past a fifth of the window."""
-        return max(min(int(self.tail_budget * 1.5), int(self.context_length * _TAIL_SHARE)), self.tail_budget)
+        return tail_soft_ceiling(self.tail_budget, self.context_length)
 
     @property
     def max_summary_tokens(self) -> int:
@@ -158,6 +191,13 @@ class CompactionPolicy:
     def summary_budget(self, input_tokens: int) -> int:
         """Target token budget for a summary given the rough token count of the summarized slice."""
         return max(_MIN_SUMMARY_TOKENS, min(int(max(0, input_tokens) * 0.20), self.max_summary_tokens))
+
+
+# A plugin engine may report a zero window, trigger, budget or row count; none may be negative.
+_POLICY_INT_FLOORS: dict[str, int] = {
+    "context_length": 0, "threshold": 0, "tail_budget": 0, "protect_first_n": 0, "protect_last_n": 0,
+    "max_attempts": 1, "input_window": 0, "image_cost": 1,
+}
 
 
 # Where providers state their window in an overflow error, most specific first (vLLM's
@@ -184,7 +224,21 @@ _STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
     r">\s*(\d{4,})\s*(?:max|limit|token)",  # "250000 tokens > 200000 maximum"
     r"(\d{4,})\s*(?:max(?:imum)?)\b",  # "200000 maximum"
     r"supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})",
+    # llama.cpp "available|max context size (N tokens)", Kimi "the model's context length (N tokens)", LM Studio "context
+    # length of only N tokens". A bare "context length (N tokens) exceeds ..." is the request's own size, not the window.
+    r"(?:(?:available|max(?:imum)?|model['’]s)\s+context\s+(?:length|size|window)\s*\(|context\s+length\s+of\s+only)\s*(\d{4,})\b",
+    r"\bn_ctx\s*[:=(]\s*(\d{4,})",  # LM Studio "(n_keep: 14558 >= n_ctx: 8192)", "n_keep (15028) >= n_ctx (7424)"
+    r"max(?:imum)?(?:\s+allowed)?\s+input\s+length\s+(?:of\s+)?(\d{4,})",  # Together, DeepInfra
+    r"less\s+than\s+max_seq_len\s*\(\s*(\d{4,})",  # SiliconFlow
+    r"range\s+of\s+input\s+length\s+should\s+be\s*\[\s*\d+\s*,\s*(\d{4,})\s*\]",  # DashScope
+    r"`inputs`\s+must\s+have\s+less\s+than\s+(\d{4,})\s+tokens",  # HF TGI
 )))
+
+# A cap on how MANY messages one request may carry, whatever their size. OpenAI (16,384) and Azure OpenAI
+# (2,048): "Invalid 'messages': array too long. Expected an array with maximum length 16384, but got ...";
+# the Responses API names 'input'. The quotes keep 'tools' and 'messages[3].tool_calls' out: compacting
+# history cannot shorten those.
+MESSAGE_COUNT_LIMIT = re.compile(r"'(?:messages|input)': array too long")
 
 
 def stated_window(message: str) -> int | None:
@@ -193,6 +247,8 @@ def stated_window(message: str) -> int | None:
     The single parser for provider-stated windows: ``CompactionSession.on_overflow`` clamps with
     it and ``agent.model_metadata.parse_context_limit_from_error`` delegates to it."""
     lowered = message.lower()
+    if MESSAGE_COUNT_LIMIT.search(lowered):
+        return None  # "maximum length 2048" counts messages; read as tokens it would shrink a 1M window to 2K
     patterns = _STATED_WITH_QUOTA if _QUOTA_WORDS.search(lowered) else _STATED
     for match in filter(None, (pattern.search(lowered) for pattern in patterns)):
         # A bare prompt maximum can echo the TPM/output cap: trust it only when its value is
@@ -201,6 +257,8 @@ def stated_window(message: str) -> int | None:
             surrounding = lowered[:match.start()] + " " + lowered[match.end():]
             if re.search(rf"\b{match.group(1)}\b", surrounding):
                 continue
+        if re.match(r"\s*(?:char|byte)", lowered[match.end(1):]):  # a text or payload cap, not a token window
+            continue
         limit = int(match.group(1))
         if 1024 <= limit <= 10_000_000:
             return limit

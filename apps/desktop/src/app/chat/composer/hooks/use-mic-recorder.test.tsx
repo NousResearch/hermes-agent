@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createSharedMic } from '@/lib/voice-shared-mic'
+import { $voiceInputDevice } from '@/store/voice-prefs'
 
 import { type MicRecorderErrorCopy, type MicRecording, useMicRecorder } from './use-mic-recorder'
 
@@ -165,6 +166,62 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+describe('useMicRecorder voice.input_device hint', () => {
+  afterEach(() => {
+    $voiceInputDevice.set(null)
+  })
+
+  const stubMediaDevices = (gUM: ReturnType<typeof vi.fn>) => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: gUM,
+        enumerateDevices: vi.fn(async () => [
+          { kind: 'audioinput', deviceId: 'default', label: 'Default' },
+          { kind: 'audioinput', deviceId: '253bc697', label: 'HyperX QuadCast S Analog Stereo' },
+          { kind: 'audiooutput', deviceId: 'spk', label: 'Speakers' }
+        ])
+      }
+    })
+  }
+
+  const startOnce = async () => {
+    const { result } = renderHook(() => useMicRecorder(copy))
+    await act(async () => {
+      await result.current.handle.start()
+    })
+  }
+
+  it('requests the configured device by exact ID when the hint matches a name', async () => {
+    $voiceInputDevice.set('quadcast')
+    const gUM = vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] }))
+    stubMediaDevices(gUM)
+    await startOnce()
+    expect(gUM).toHaveBeenCalledWith({
+      audio: expect.objectContaining({ deviceId: { exact: '253bc697' } })
+    })
+  })
+
+  it('prefers an exact device ID over a name match', async () => {
+    $voiceInputDevice.set('253bc697')
+    const gUM = vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] }))
+    stubMediaDevices(gUM)
+    await startOnce()
+    expect(gUM).toHaveBeenCalledWith({
+      audio: expect.objectContaining({ deviceId: { exact: '253bc697' } })
+    })
+  })
+
+  it('falls back to the system default when the hint matches nothing', async () => {
+    $voiceInputDevice.set('does-not-exist')
+    const gUM = vi.fn(async (_constraints: MediaStreamConstraints) => ({ getTracks: () => [{ stop: vi.fn() }] }))
+    stubMediaDevices(gUM)
+    await startOnce()
+    expect(gUM).toHaveBeenCalledTimes(1)
+    expect(gUM.mock.calls[0]?.[0]).toEqual({ audio: { echoCancellation: true, noiseSuppression: true } })
+  })
 })
 
 describe('useMicRecorder level meter', () => {

@@ -54,10 +54,23 @@ def _make_agent(
         base_url=base_url,
         api_mode=api_mode,
         codex_responses_native_compaction=native_mode,
+        _native_compaction_rejected=False,
         codex_responses_compact_threshold=None,
+        runtime_capabilities=None,
+        capabilities={},
+        _prompt_cache_scope=None,
+        _prepare_messages_for_non_vision_model=lambda api_messages: api_messages,
         compression_enabled=compression_enabled,
         compression_checkpoint_required=checkpoint_required,
         compression_in_place=True,
+        # Always set on a real AIAgent (agent_init) or declared on it by CompactionHostDefaults.
+        _compression_lock_refresh_interval=None, _hard_interrupt_requested=None, _persist_disabled=False,
+        _persist_user_message_idx=None, _active_session_turn_lease_holder=None, _compaction_prompt_drift_logged=False,
+        _last_compression_lock_error_sid=None, _last_compression_lock_warning_sid=None,
+        _last_compression_summary_warning=None, _last_aux_fallback_warning_key=None,
+        _last_memory_context_unsupported_engine=None, _compression_skipped_due_to_lock=None,
+        _compression_blocked_transient=None, _compression_activity_heartbeat_interval=60.0,
+        _active_compression_lock_holder=None,
         context_compressor=compressor,
         client=client,
         tools=None,
@@ -72,15 +85,16 @@ def _make_agent(
         _todo_store=SimpleNamespace(format_for_injection=lambda: "", has_items=lambda: False),
         _memory_manager=None,
         _compression_feasibility_checked=True,
+        _compression_feasibility_route=None, _last_compression_timed_out=None,
         _retain_seeded_system_prompt=True,
         _invalidate_system_prompt=lambda: None,
         _build_system_prompt=lambda **_kw: "System prompt",
         _clear_preflight_cache=lambda: None,
         _notify_context_engine_compression=lambda *_a, **_kw: None,
         _is_using_custom_context_engine=False,
-        _ephemeral_system_prompt=None,
+        ephemeral_system_prompt=None,
         _prompt_builder_snapshot=None,
-        commit_memory_session=lambda *_a, **_kw: None,
+        flush_memory_session=lambda *_a, **_kw: None,
         _db_message_count=0,
         _last_flushed_message_count=0,
     )
@@ -95,7 +109,8 @@ def _sample_messages() -> list[dict[str, Any]]:
     ]
 
 
-def test_manual_native_compaction_preserves_plaintext_and_replays_checkpoint():
+@pytest.mark.parametrize("force", [True, False], ids=["manual", "automatic"])
+def test_native_compaction_preserves_plaintext_and_replays_checkpoint(force):
     captured: list[dict[str, Any]] = []
 
     def fake_create(**kwargs):
@@ -115,7 +130,7 @@ def test_manual_native_compaction_preserves_plaintext_and_replays_checkpoint():
     msgs = _sample_messages()
 
     compacted = try_native_manual_compaction(
-        agent, msgs, system_message="System prompt", force=True, focus_topic=None,
+        agent, msgs, system_message="System prompt", force=force, focus_topic=None,
     )
 
     assert compacted is not None
@@ -226,10 +241,53 @@ def test_local_compress_followed_by_native_compress_commits_through_compress_con
     assert any(i.get("type") == "compaction" and i.get("encrypted_content") == "enc_blob_after_local_456" for i in items)
 
 
+@pytest.mark.parametrize("must_shorten", [
+    {"bypass_cooldown": True, "trigger": "overflow"}, {"trigger": "gateway_hygiene"}], ids=["overflow", "row_limit"])
+def test_callers_that_count_rows_get_a_summary_not_a_checkpoint(must_shorten):
+    """Overflow recovery and the gateway's message limit judge the stored rows. A checkpoint keeps them all:
+    the first would end the turn as "no progress", the second would compact again before every reply."""
+    asked = []
+
+    def fake_create(**kwargs):
+        asked.append(kwargs)
+        return SimpleNamespace(status="completed", output=[
+            SimpleNamespace(type="compaction", id="cmp_1", encrypted_content="enc_blob")])
+
+    agent = _make_agent(responses_create=fake_create)
+    agent.context_compressor.compress = lambda m, **_kw: [{"role": "user", "content": "Short summary."}]
+    automatic, _ = compress_context(agent, _sample_messages(), "System prompt", trigger="post_tool")
+    assert len(asked) == 1 and len(automatic) == len(_sample_messages())
+
+    shortened, _ = compress_context(agent, _sample_messages(), "System prompt", **must_shorten)
+    assert len(asked) == 1 and len(shortened) < len(_sample_messages())
+
+
+def test_checkpoint_request_sends_the_instructions_of_a_normal_turn():
+    """Other instructions mean another cache key (the whole chat is read again uncached) and, for a
+    subagent, a checkpoint written without its task."""
+    from agent.turn_context import effective_system_prompt
+
+    asked = []
+
+    def fake_create(**kwargs):
+        asked.append(kwargs)
+        return SimpleNamespace(status="completed", output=[
+            SimpleNamespace(type="compaction", id="cmp_1", encrypted_content="enc_blob")])
+
+    agent = _make_agent(responses_create=fake_create)
+    agent.ephemeral_system_prompt = "You are in a Telegram chat."
+    assert try_native_manual_compaction(
+        agent, _sample_messages(), system_message="Caller fragment", force=False, focus_topic=None) is not None
+    sent = {**asked[0], **(asked[0].get("extra_body") or {})}
+    assert sent["input"][0]["role"] == "developer"
+    assert sent["input"][0]["content"][0]["text"] == effective_system_prompt(agent, agent._cached_system_prompt)
+
+
 @pytest.mark.parametrize(
     ("kwargs", "agent_overrides"),
     [
-        ({"force": False, "focus_topic": None}, {}),
+        # Automatic compaction off the Codex subscription is the server's own (compact_threshold).
+        ({"force": False, "focus_topic": None}, {"provider": "openai", "base_url": "https://api.openai.com/v1"}),
         ({"force": True, "focus_topic": "focus on SQLite"}, {}),
         ({"force": True, "focus_topic": None}, {"native_mode": False}),
         ({"force": True, "focus_topic": None}, {"checkpoint_required": True}),

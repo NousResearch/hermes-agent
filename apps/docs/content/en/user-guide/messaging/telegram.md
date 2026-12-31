@@ -374,6 +374,33 @@ Then:
 If you already have a `docker_volumes:` section, add the new mount to the same
 list. YAML duplicate keys silently override earlier ones.
 
+### Masking internal text in Telegram replies and notices
+
+To keep organization-specific references out of outbound Telegram text, configure
+`platforms.telegram.extra.outbound_redact_patterns` as a list of Python regular
+expressions. Each match is replaced with `REDACTED` before Telegram formatting.
+Use trusted, narrowly scoped patterns that don't require expensive backtracking.
+Match an entire URL (or Markdown link) before matching a bare identifier so the
+link isn't merely renamed. For example, with a reserved example domain:
+
+```yaml
+platforms:
+  telegram:
+    extra:
+      outbound_redact_patterns:
+        - '\[[^\[\]\n]+\]\(https://work\.example\.invalid/[^)\s]+\)'
+        - 'https://work\.example\.invalid/[^\s<>\])"'']+'
+        - '\bCASE-[0-9]+\b'
+```
+
+The default is an empty list. A configured bot buffers the model reply instead of
+showing partial drafts or commentary: an incomplete reference could otherwise
+be shown before it matches a rule. Status updates still work, and ordinary text,
+caption text and generated long-reply Markdown are filtered. Files supplied as
+attachments aren't scanned. This setting does not change chat or topic routing,
+allowlists, or other platforms. A malformed rule is an error, not permission to
+send the original text.
+
 ### Supported `MEDIA:` file extensions
 
 The gateway extracts `MEDIA:/path/to/file` tags from agent replies and ships the referenced file as a platform-native attachment. Supported extensions across all gateway platforms:

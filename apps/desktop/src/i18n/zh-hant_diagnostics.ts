@@ -3,6 +3,9 @@ import type { TranslationOverrides } from './define-locale'
 export const zhHantDiagnostics = {
   notifications: {
     region: '通知',
+    providerAuth: {
+      signInExpired: provider => `${provider} 登入已過期。請重新登入。`
+    },
     hide: '隱藏',
     show: '顯示',
     more: count => `另外 ${count} 則通知`,

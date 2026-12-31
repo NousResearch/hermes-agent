@@ -19,6 +19,7 @@ import {
 } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
 import { loginOwnerName } from '@/store/connection-names'
 import { dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -97,7 +98,7 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
     (unreachable
       ? `Could not reach ${label} to verify sign-in. Click Refresh to retry.`
       : terminal
-        ? `${label} sign-in expired. Sign in again.`
+        ? translateNow('notifications.providerAuth.signInExpired', label)
         : `${label} sign-in expired. Sign in again, then click Refresh.`)
   const id = toastId(entry.provider, profile, connectionId)
 

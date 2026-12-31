@@ -10,6 +10,7 @@ import { findSlashCommand } from '../app/slash/registry.js'
 import { tuiOffersSlashCommand } from '../app/slashOffer.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import type * as EnvModule from '../config/env.js'
+import { toTranscriptMessages } from '../domain/messages.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import { applyLocale, resetLocale, t } from '../i18n/runtime.js'
@@ -57,6 +58,69 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toHaveLength(1)
   })
 
+  it.each(['/undo', '/retry'])('%s keeps a new prompt when the rewind reply arrives late', async command => {
+    patchUiState({ sid: 'owner' })
+    const ctx = buildCtx()
+    const prompt: Msg = { role: 'user', text: 'same' }
+    const next = { ...prompt }
+    const echo: Msg = { kind: 'slash', role: 'system', text: command }
+    const notice: Msg = { role: 'system', text: 'notice' }
+    const previous: Msg = { kind: 'trail', role: 'system', text: '', tools: ['earlier'] }
+    const rows: Msg[] = [
+      previous,
+      prompt,
+      { kind: 'trail', role: 'system', text: '', thinking: 'reasoning', tools: ['read'] },
+      notice,
+      { images: ['output.png'], kind: 'image', role: 'system', text: '' },
+      { role: 'assistant', text: 'answer' },
+      echo
+    ]
+    ctx.local.getHistoryItems.mockReturnValue(rows)
+    ctx.local.getLastUserMsg.mockReturnValue(prompt.text)
+    ctx.transcript.trimLastExchange.mockImplementation((items: Msg[]) =>
+      items.slice(0, items.findLastIndex(row => row.role === 'user'))
+    )
+    ctx.gateway.rpc.mockResolvedValue({ removed: 2 })
+
+    createSlashHandler(ctx)(command)
+    rows.push(next)
+    await new Promise(resolve => setImmediate(resolve))
+
+    const [update] = ctx.transcript.setHistoryItems.mock.calls[0]!
+    const kept = update(rows)
+    expect(kept).toEqual([previous, notice, echo, next])
+    expect(kept.at(-1)).toBe(next)
+  })
+
+  it.each(['/undo', '/retry'])('%s removes clarification answers with the prompt but keeps shell output', async command => {
+    patchUiState({ sid: 'owner' })
+    const ctx = buildCtx()
+    const content = JSON.stringify({
+      outcome: 'submitted',
+      responses: [{ question: 'Where?', status: 'answered', user_response: 'here' }]
+    })
+    const rows = toTranscriptMessages([
+      { role: 'user', text: 'earlier' },
+      { role: 'assistant', text: 'kept' },
+      { role: 'user', text: '!pwd' }, // Literal prompt, not the shell echo below.
+      { content, name: 'clarify', role: 'tool' },
+      { role: 'assistant', text: 'done' }
+    ])
+    const shell: Msg = { role: 'user', text: '!pwd', userSource: 'shell' }
+    const output: Msg = { role: 'system', text: '/work' }
+    const kept = [...rows.slice(0, 2), shell, output]
+    rows.push(shell, output)
+    ctx.local.getHistoryItems.mockReturnValue(rows)
+    ctx.local.getLastUserMsg.mockReturnValue('!pwd')
+    ctx.gateway.rpc.mockResolvedValue({ removed: 4 })
+
+    createSlashHandler(ctx)(command)
+    await new Promise(resolve => setImmediate(resolve))
+
+    const [update] = ctx.transcript.setHistoryItems.mock.calls[0]!
+    expect(update(rows)).toEqual(kept)
+  })
+
   it('opens the unified sessions overlay for /resume', () => {
     const ctx = buildCtx()
 
@@ -82,13 +146,13 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toEqual([])
   })
 
-  it('blocks immediate resume-by-id while a turn is busy', () => {
+  it('resumes by id while the current session is busy', () => {
     patchUiState({ busy: true, sid: 'sid-abc' })
-    const ctx = buildCtx({ session: { ...buildSession(), guardBusySessionSwitch: vi.fn(() => true) } })
+    const ctx = buildCtx()
 
     expect(createSlashHandler(ctx)('/resume sid-old')).toBe(true)
-    expect(ctx.session.guardBusySessionSwitch).toHaveBeenCalled()
-    expect(ctx.session.resumeById).not.toHaveBeenCalled()
+    expect(ctx.session.guardBusySessionSwitch).not.toHaveBeenCalled()
+    expect(ctx.session.resumeById).toHaveBeenCalledWith('sid-old')
   })
 
   it('opens the grid-test overlay locally', () => {
@@ -279,6 +343,27 @@ describe('createSlashHandler', () => {
     expect(writeClipboardText).not.toHaveBeenCalled()
   })
 
+  it('bare /copy skips interrupt markers and failure cards for the last real answer', async () => {
+    const writeClipboardText = vi.spyOn(ClipboardModule, 'writeClipboardText').mockResolvedValue(true)
+    vi.spyOn(TerminalSetupModule, 'isRemoteShellSession').mockReturnValue(false)
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [
+          { role: 'assistant', text: 'the real answer' },
+          { noAnswer: true, role: 'assistant', text: '*[interrupted]*' },
+          { noAnswer: true, role: 'assistant', text: 'Provider error: 503' }
+        ])
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/copy')).toBe(true)
+    await vi.waitFor(() => {
+      expect(writeClipboardText).toHaveBeenCalledWith('the real answer')
+    })
+  })
+
   it('keeps native-first copy in local tmux sessions', async () => {
     const tmuxBackup = process.env.TMUX
     process.env.TMUX = '/tmp/tmux-123/default,1,0'
@@ -411,6 +496,17 @@ describe('createSlashHandler', () => {
       action: 'install',
       query: 'foo'
     })
+  })
+
+  it('shows what /skills install installed: the scan report the gateway returned', async () => {
+    const log = 'Fetching: owner/repo/foo\nScan: foo (owner/repo/community)  Verdict: SAFE'
+    const rpc = vi.fn(() => Promise.resolve({ installed: true, log, name: 'foo' }))
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/skills install foo')).toBe(true)
+    await vi.waitFor(() =>
+      expect(ctx.transcript.panel).toHaveBeenCalledWith(t('slashCmd.ops.skills.installed', 'foo'), [{ text: log }])
+    )
   })
 
   it('opens the pet picker for /pet list only', () => {
@@ -1571,6 +1667,7 @@ const buildCtx = (overrides: CtxOverrides = {}): Ctx => {
 
 const buildComposer = () => ({
   appendPaste: vi.fn(async () => {}),
+  submitAfterPaste: vi.fn(),
   appendText: vi.fn(),
   attachClipboardImage: vi.fn(),
   attachImagePath: vi.fn(),

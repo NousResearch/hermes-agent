@@ -3,7 +3,7 @@ import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { catalogProviderMatches } from '@/lib/model-options'
+import { catalogProviderMatches, compareCatalogProviders } from '@/lib/model-options'
 import { withCustomModels } from '@/store/custom-models'
 import type { ModelFamily } from '@/store/model-visibility'
 
@@ -216,6 +216,7 @@ export function useSelectModelFamily({
       // is applied through setOptions below instead.
       const variantFast = !(caps?.fast ?? false) && !!family.fastId
       const targetId = variantFast && preset.fast === true ? family.fastId! : family.id
+      const configuredEffort = (provider.capabilities?.[targetId] ?? caps)?.configured_effort
       const pickToken = controller.beginSelect?.()
 
       trackSelection('attempt')
@@ -239,11 +240,15 @@ export function useSelectModelFamily({
 
       controller.applyPreset(
         {
-          effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
+          effort: (caps?.reasoning ?? true) ? (preset.effort ?? configuredEffort ?? defaultEffort) : undefined,
           ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
         },
         { model: family.id, provider: provider.slug },
-        pickToken
+        pickToken,
+        {
+          inheritEffort: preset.effort === undefined,
+          inheritSpeed: (preset.serviceTier ?? preset.fast) === undefined
+        }
       )
 
       if (recordRecent) {
@@ -262,27 +267,30 @@ export function useSelectModelFamily({
 /** The catalog's provider rows, custom models merged in, resolved once. */
 export function usePickerProviders({
   customModels,
+  includeMoa,
   localModelsShown,
   providers
 }: {
   customModels: Parameters<typeof withCustomModels>[1]
+  includeMoa: boolean
   localModelsShown: boolean
   providers: readonly ModelOptionProvider[] | undefined
 }): readonly ModelOptionProvider[] {
   const resolved = useMemo(
     () =>
-      withCustomModels(
+      // Nous first, then alphabetical: the provider filter list and every group below follow it.
+      [...withCustomModels(
         providers?.filter(
           provider =>
-            provider.slug.toLowerCase() !== 'moa' &&
+            (includeMoa || provider.slug.toLowerCase() !== 'moa') &&
             // Strict --local gate on native Desktop: staged local models exist
             // on disk, but without the flag the GUI doesn't offer them. The
             // Webapp has no flag and offers what the backend advertises.
             (localModelsShown || provider.slug !== LOCAL_PROVIDER_SLUG)
         ) ?? [],
         customModels
-      ),
-    [providers, localModelsShown, customModels]
+      )].sort(compareCatalogProviders),
+    [providers, includeMoa, localModelsShown, customModels]
   )
 
   useEffect(() => setWebTelemetryProviderCount(resolved.length), [resolved.length])
@@ -304,7 +312,8 @@ export function useCustomSlugProviders({
     () =>
       customSlug
         ? providers
-            .filter(provider => (provider.models ?? []).length > 0)
+            // A MoA preset name is not a model id: no custom slug goes there.
+            .filter(provider => (provider.models ?? []).length > 0 && provider.slug.toLowerCase() !== 'moa')
             .sort(
               (a, b) =>
                 Number(catalogProviderMatches(b, currentProvider)) -

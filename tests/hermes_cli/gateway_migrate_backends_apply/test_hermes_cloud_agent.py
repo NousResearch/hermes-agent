@@ -14,7 +14,7 @@ import pytest
 
 from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli.gateway_migrate_backends import BackendItem
-from hermes_cli.gateway_migrate_backends_plan import BackendPlan, HERMES_CLOUD_REFUSAL, format_plan
+from hermes_cli.gateway_migrate_backends_plan import BackendPlan, format_plan
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, _args, _files
 
 SENTENCE = "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here."
@@ -31,10 +31,6 @@ class ImageHost(FakeHost):
 def _run(host, capsys, **kw):
     code = engine.cmd_apply(host, _args(**kw))
     return code, capsys.readouterr().out
-
-
-def test_the_sentence_is_the_agreed_one():
-    assert HERMES_CLOUD_REFUSAL == SENTENCE
 
 
 @pytest.mark.parametrize("stamp", ["nous_cloud", " NOUS_CLOUD "])
@@ -114,17 +110,9 @@ def test_a_move_made_before_the_stamp_is_still_undone_and_reported(home, capsys,
     assert engine.status_payload(FakeHost(home))["state"] == "restored"
 
 
-def test_format_plan_omits_steps_heading_when_steps_are_empty_regardless_of_string_identity(home):
+def test_format_plan_prints_the_steps_heading_only_with_steps(home):
     item = BackendItem(supervisor="systemd", unit="hermes-dashboard.service", running=True, pid=1234,
                        hermes_home=str(home), this_home=True)
-    reconstructed = "".join(list(HERMES_CLOUD_REFUSAL))
-    assert reconstructed == HERMES_CLOUD_REFUSAL and reconstructed is not HERMES_CLOUD_REFUSAL
-
-    reconstructed_plan = BackendPlan(home=str(home), unsupported=[(item, reconstructed, [])])
-    reconstructed_out = "\n".join(format_plan(reconstructed_plan, dry_run=True))
-    assert SENTENCE in reconstructed_out
-    assert "Steps" not in reconstructed_out, reconstructed_out
-
     withheld_plan = BackendPlan(home=str(home), unsupported=[(item, "Manual migration withheld.", [])])
     withheld_out = "\n".join(format_plan(withheld_plan, dry_run=True))
     assert "Manual migration withheld." in withheld_out

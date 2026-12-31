@@ -16,6 +16,7 @@ import pm
 from hermes_cli.local_runtime import binaries
 from hermes_cli.web_routers import local_models as lm
 from pm import paths
+from pm.artifact_mirror import resolve_artifacts
 from pm.lock import Facts, Lockfile
 
 
@@ -30,7 +31,8 @@ def test_live_pinned_cuda_download_pause_resume_and_execute(tmp_path, monkeypatc
     monkeypatch.setattr(lm, "_RUNNING", {})
     app = FastAPI()
     app.include_router(lm.router)
-    pinned = Lockfile(paths.lockfile_path()).artifacts("llamacpp-cuda", pm.current_target())
+    target = pm.current_target()
+    pinned = resolve_artifacts(Lockfile(paths.lockfile_path()).artifacts("llamacpp-cuda", target), target)
     flowing = threading.Event()
     release = threading.Event()
     snapshots = []
@@ -95,7 +97,7 @@ def test_live_pinned_cuda_download_pause_resume_and_execute(tmp_path, monkeypatc
     assert fact["artifacts"] == [asset["sha256"] for asset in pinned]
     assert [done for done, _ in snapshots] == sorted(done for done, _ in snapshots)
     assert completed["done_bytes"] == completed["total_bytes"] > 0
-    receipt = {"target": pm.current_target(), "tag": engine.tag,
+    receipt = {"target": target, "tag": engine.tag,
                "download_bytes": completed["done_bytes"], "pause_bytes": paused["done_bytes"],
                "artifacts": pinned, "binary": str(engine.binary), "commands": {}}
     for argument in ("--version", "--list-devices"):

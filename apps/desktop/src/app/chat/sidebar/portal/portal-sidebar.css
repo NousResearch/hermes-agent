@@ -14,8 +14,7 @@
   margin-top: 0;
   min-width: 0;
   overflow: hidden;
-  /* Translucent shell token: the window's artwork shows through (Panel 16292:18203). The zone clips the
-     outer corner, so the seam with the stage stays square. */
+  /* Translucent shell token: the window's artwork shows through (Panel 16292:18203). */
   background: var(--artwork-panel-noise), var(--portal-sidebar-panel-background);
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -58,11 +57,12 @@
     calc(var(--portal-sidebar-head-bottom) - var(--portal-sidebar-actions-gap));
 }
 
-/* Desktop only: the sidebar becomes a sheet drawer below 640px, where the band above it already
-   carries the window controls and a drag region inside the sheet would be wrong. */
+/* Desktop widths (wide docked sidebar and medium >= 640px sheet): below 640px the compact top
+   band carries the window controls and the sidebar lives inside a mobile drawer. */
 @media (min-width: 640px) {
-  :root[data-shell='portal']:not([data-portal-sheet='sessions']) .portal-sidebar-head {
+  :root[data-shell='portal'] .portal-sidebar-head {
     -webkit-app-region: drag;
+    user-select: none;
   }
 }
 
@@ -404,8 +404,100 @@
 }
 
 .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
+  position: relative;
   flex: 0 1 auto;
   max-height: 45%;
+}
+
+/* Pinned ↔ Agents sash: an 8px strip centred in the section gap under Pinned. The hairline only
+   shows on hover, focus or drag, so the resting sidebar looks unchanged. */
+.portal-sidebar .portal-pinned-resize {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  bottom: calc(-0.5 * var(--portal-sidebar-section-gap) - 0.25rem);
+  height: 0.5rem;
+  cursor: row-resize;
+  /* A vertical touch drag belongs to the strip, not to the page's pan. */
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+.portal-sidebar .portal-pinned-resize::after {
+  position: absolute;
+  inset-inline: var(--portal-sidebar-bleed, 0.75rem);
+  top: 50%;
+  height: 1px;
+  background: var(--ui-stroke-tertiary);
+  content: '';
+  opacity: 0;
+  transform: translateY(-50%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .portal-sidebar .portal-pinned-resize::after {
+    transition: opacity var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+
+.portal-sidebar .portal-pinned-resize:is(:hover, :active)::after {
+  opacity: 1;
+}
+
+.portal-sidebar .portal-pinned-resize:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(-1 * var(--portal-focus-ring-width));
+}
+
+/* Once Pinned has been sized by hand (or while it is), Agents keeps only its caption and a peek of
+   its list, so a short window can hand nearly the whole column to Pinned. The strip reads this
+   floor from here, so where it stops on screen is where it saves. Touch keeps the stock floor,
+   which its taller caption needs. */
+@media (hover: hover) and (pointer: fine) {
+  .portal-sidebar [data-slot='pinned-section']:is([data-resized], [data-resizing]) ~ [data-slot='agent-section'] {
+    min-height: 3rem;
+  }
+}
+
+/* Touch: the strip shows its line at rest and takes a full touch target of its own, reserved
+   under Pinned's rows. A centred 44px halo on the 8px gap would reach up into the last row (and
+   its ellipsis) and down into Agents' caption (and its plus); the padding gives the sash its own
+   strip instead, so the target touches neither. Pinned measures the strip as part of its saved
+   height, so the column still stops where it looks like it stops. */
+@media (hover: none), (pointer: coarse) {
+  /* When the section floors no longer fit, scroll the column instead of losing rows. */
+  .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']) {
+    min-height: 0;
+    overflow-y: auto;
+    /* Agents' scroller overhangs the column by the machine pad on each side: take it in here too, or
+       this column scrolls sideways by it. */
+    margin-inline: calc(-1 * var(--portal-sidebar-machine-pad));
+    padding-inline: var(--portal-sidebar-machine-pad);
+    --portal-section-floor: calc(
+      var(--portal-sidebar-label-top) + var(--portal-touch-target) + var(--portal-sidebar-label-bottom)
+    );
+  }
+
+  .portal-sidebar [data-slot='pinned-section'][data-open='true'] ~ [data-slot='group-chats-section'] {
+    min-height: var(--portal-section-floor);
+  }
+
+  .portal-sidebar [data-slot='pinned-section'][data-open='true'] ~ [data-slot='group-chats-section'][data-open='true'] {
+    min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row));
+  }
+
+  .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
+    min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row) + var(--portal-touch-target));
+    padding-block-end: var(--portal-touch-target);
+  }
+  .portal-sidebar .portal-pinned-resize {
+    bottom: 0;
+    height: var(--portal-touch-target);
+  }
+
+  .portal-sidebar .portal-pinned-resize::after {
+    opacity: 1;
+  }
 }
 
 /* An empty Pinned (HADESK-132): the section stands down, but its drop target stays mounted — out of
@@ -553,6 +645,28 @@ button.portal-section-title:hover {
   color: var(--ui-text-primary);
 }
 
+/* Pinned's details eye: out of sight until the caption is hovered or keyboard-focused, and always
+   in view while it hides the rows' agent and machine. Without a fine hovering pointer (touch) it
+   always shows, the same split the agent rows' actions use. */
+@media (hover: hover) and (pointer: fine) {
+  .portal-sidebar [data-slot='pinned-section']:not([data-details-hidden]) .portal-pinned-details-toggle {
+    opacity: 0;
+  }
+
+  .portal-sidebar
+    [data-slot='pinned-section']:not([data-details-hidden])
+    .portal-section-header:is(:hover, :has(:focus-visible))
+    .portal-pinned-details-toggle {
+    opacity: 1;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .portal-sidebar .portal-pinned-details-toggle {
+    transition: opacity var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+
 /* An action that waits (a machine that cannot take an agent yet) stays in place, stepped back. */
 .portal-sidebar .portal-section-action[aria-disabled='true'] {
   background: none;
@@ -571,25 +685,28 @@ button.portal-section-title:hover {
 .portal-sidebar [data-slot='agent-section'] .portal-section-scroll {
   flex: 1 1 auto;
   /* An open machine's card is wider than the rows by its pad on each side: the scroller takes that
-     pad itself, so the card is neither clipped nor scrollable sideways. Hiding the scrollbar keeps
-     the card flush against both edges so the 12px top radius clips BOTH top corners cleanly while
-     scrolling without clipping a scrollbar thumb. */
+     pad itself, so the card is neither clipped nor scrollable sideways.
+     The list takes the same bar as the Group Chat section instead of hiding it: the sidebar's
+     scroll cue is the hover fade, not a page's resting bar (portal-controls.css), and a second
+     list must not drop it. Linux trackpads get the same visible scroll affordance here as on
+     Group chats (HADESK-1363). Overlay scrollbars paint over this scroller's own pad and take no
+     width from the card; a classic bar reserves the same thin gutter Group chats already gives
+     up. */
   margin-inline: calc(-1 * var(--portal-sidebar-machine-pad));
   padding-inline: var(--portal-sidebar-machine-pad);
   padding-bottom: 1.25rem;
-  border-radius: var(--portal-sidebar-machine-radius) var(--portal-sidebar-machine-radius) 0 0;
-  scrollbar-width: none;
   /* Only the bottom edge fades: an open machine's header sticks to the top edge and must stay
-     legible over the agents scrolling under it. */
+     legible over the agents scrolling under it. Never round or corner-mask this scroller: a classic
+     bar pushes the card in by the bar's own width, so a radius here lands on the bar's gutter (its
+     track corner cut clean through at scrollTop=0, RTL's edge included) instead of on the card's
+     corners. The card keeps them itself — the sticky heading below is rounded, and every row inside
+     a machine sits --portal-sidebar-machine-pad + --portal-sidebar-agent-inset (11px) in from the
+     card's edge, past where the 12px radius leaves a spandrel to bleed into. */
   mask-image: linear-gradient(
     to bottom,
     var(--portal-raw-black) calc(100% - (var(--scroll-fade-pad) + var(--scroll-fade-size)) * var(--scroll-fade-bottom)),
     transparent calc(100% - var(--scroll-fade-pad) * var(--scroll-fade-bottom))
   );
-}
-
-.portal-sidebar [data-slot='agent-section'] .portal-section-scroll::-webkit-scrollbar {
-  display: none;
 }
 
 /* ── Rows: pinned chats, group chats and machines (item 16292:15532 / 16292:15572) ────────────── */
@@ -634,6 +751,20 @@ button.portal-section-title:hover {
 
 .portal-branch-list .portal-row-mark:empty {
   display: none;
+}
+
+/* A branch of a branch indents one half-step further per level under its own parent, as classic's
+   depth-first list nests it; level 4 and deeper share the last step so titles stay readable. */
+.portal-branch-list .portal-session-item[data-branch-depth='2'] {
+  padding-inline-start: calc(var(--portal-sidebar-branch-indent) / 2);
+}
+
+.portal-branch-list .portal-session-item[data-branch-depth='3'] {
+  padding-inline-start: var(--portal-sidebar-branch-indent);
+}
+
+.portal-branch-list .portal-session-item[data-branch-depth='4'] {
+  padding-inline-start: calc(var(--portal-sidebar-branch-indent) * 1.5);
 }
 
 /* A nested branch's 16px marker slot: the corner arrow is decorative and never shrinks, so a long
@@ -815,6 +946,10 @@ button.portal-section-title:hover {
 
 .portal-session-row[aria-current='page']::after {
   opacity: 1;
+  /* HADESK-861 "After B": the open chat's Solid Slate pill carries its own top highlight, inner rim
+     and short drop (the token holds the whole list). Light and a custom skin keep the crisp single
+     inset rule (HADESK-834). A dragged row keeps its wider hover rule from the rule below. */
+  box-shadow: var(--portal-sidebar-row-selected-shadow);
 }
 
 /* A row lifted to be reordered rides over its neighbours wearing the hover rule. */
@@ -987,6 +1122,13 @@ button.portal-section-title:hover {
   white-space: nowrap;
 }
 
+.portal-session-row[data-archived='true'] .portal-session-title {
+  /* An archived chat a search found steps back behind the active matches above it (HADESK-792):
+     full ink quieted to the readable floor, never a pale ink faded again (DESIGN.md LB-08). */
+  color: var(--ui-text-primary);
+  opacity: var(--portal-text-quiet-opacity);
+}
+
 .portal-session-meta-sep,
 .portal-session-meta time {
   flex-shrink: 0;
@@ -1012,8 +1154,8 @@ button.portal-section-title:hover {
   height: var(--portal-sidebar-dot);
 }
 
-.portal-row-mark > span:not(.portal-indicator-dot),
-.portal-row-mark > span:not(.portal-indicator-dot) > span {
+.portal-row-mark > span:not(.portal-indicator-dot):not(.portal-indicator-layer),
+.portal-row-mark > span:not(.portal-indicator-dot):not(.portal-indicator-layer) > span {
   display: block;
   width: 100%;
   height: 100%;
@@ -1240,11 +1382,12 @@ button.portal-section-title:hover {
   stroke-width: 1.5;
 }
 
-/* HADESK-436: the caret flattens and flips vertically; it never rotates, spins or leaves its slot. */
+/* HADESK-436: the caret flattens and flips vertically; it never rotates, spins or leaves its slot.
+   Omit permanent will-change: transform so idle sidebar carets do not promote sibling overlap layers;
+   useCaretFlip drives a WAAPI transform animation, which Chromium promotes while running. */
 .portal-caret-flip {
   display: inline-flex;
   transform-origin: center;
-  will-change: transform;
 }
 
 .portal-sidebar .portal-machine-row:focus-visible {
@@ -1486,12 +1629,15 @@ button.portal-section-title:hover {
   --portal-agent-card-rule: var(--portal-sidebar-agent-rule);
   --portal-agent-card-hover: transparent;
   /* The card's own layers, named so the CRT texture (below) can dodge into an identical ground
-     inside its own paint rather than into a compositor backdrop it does not own. The fill is
-     see-through, so the sidebar's opaque colour stays the dodge's floor: a dodge over a see-through
-     backdrop leaves the raw texture showing (grey metal in light). */
+     inside its own paint rather than into a compositor backdrop it does not own. The fill is now an
+     IMAGE layer (a gradient in Portal dark, HADESK-861), so it joins the ground unwrapped: wrapping
+     it in `linear-gradient(var(--portal-agent-card-fill), …)` would nest a gradient inside a
+     gradient and invalidate the whole declaration. The hover wash stays wrapped because it is a
+     plain colour, and the sidebar's opaque colour stays the dodge's floor: a dodge over a
+     see-through backdrop leaves the raw texture showing (grey metal in light). */
   --portal-agent-card-ground:
-    linear-gradient(var(--portal-agent-card-hover), var(--portal-agent-card-hover)),
-    linear-gradient(var(--portal-agent-card-fill), var(--portal-agent-card-fill)), var(--portal-sidebar-background);
+    linear-gradient(var(--portal-agent-card-hover), var(--portal-agent-card-hover)), var(--portal-agent-card-fill),
+    var(--portal-sidebar-background);
 
   position: relative;
   display: flex;
@@ -1510,8 +1656,8 @@ button.portal-section-title:hover {
   outline-offset: -1px;
 }
 
-/* The CRT texture (Nous / Wallpaper / CRT / Dark, 16292:15600) dodges into the card's fill at
-   Figma's 306px width. The dodge is this pseudo's own `background-blend-mode` over a copy of the
+/* The CRT texture (Nous / Wallpaper / CRT / Dark, 16292:15600; HADESK-549) cover-fits the card so
+   widening the sidebar never leaves blank side bands. The dodge is this pseudo's own `background-blend-mode` over a copy of the
    card's ground: a `mix-blend-mode` layer instead takes its backdrop from the compositor, and when
    the card's collapse/expand animation promotes a layer inside the isolated heading (its `will-change`
    caret, its WAAPI outline and height) the backdrop can drop for a frame — that frame paints the raw
@@ -1523,7 +1669,7 @@ button.portal-section-title:hover {
   inset: 0;
   z-index: -1;
   background:
-    url('../../../../assets/sidebar-agent-crt.avif') center / 19.125rem auto no-repeat,
+    url('../../../../assets/sidebar-agent-crt.avif') center / cover no-repeat,
     var(--portal-agent-card-ground);
   background-blend-mode: color-dodge, normal, normal, normal;
   opacity: var(--portal-sidebar-agent-texture-opacity);
@@ -1533,6 +1679,14 @@ button.portal-section-title:hover {
 .portal-sidebar [data-slot='agent-heading'][data-active-agent] {
   --portal-agent-card-fill: var(--portal-sidebar-agent-fill-open);
   --portal-agent-card-rule: var(--portal-sidebar-agent-rule-open);
+}
+
+/* HADESK-861 "After B": an agent whose own Bot Chat is the focused tab wears the deeper solid Bot
+   Mode cobalt, so the card reads differently from the open-chat Brand Tint above. Driven directly
+   from SimplifiedBotChatRow's aria-current="page" rather than duplicating store subscriptions. */
+.portal-sidebar [data-slot='agent-heading'][data-active-agent]:has(> .portal-agent-chat[aria-current='page']) {
+  --portal-agent-card-fill: var(--portal-sidebar-agent-fill-bot);
+  --portal-agent-card-rule: var(--portal-sidebar-agent-rule-bot);
 }
 
 .portal-sidebar [data-slot='agent-heading']:hover {
@@ -1644,7 +1798,10 @@ button.portal-section-title:hover {
 .portal-sidebar
   [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))
   :is(.portal-agent-new, .portal-agent-menu-trigger),
-.portal-sidebar .portal-agent-collapse {
+.portal-sidebar .portal-agent-collapse,
+/* A new chat still being created stays shown, so the pointer leaving the card cannot hide the
+   only sign the click landed. */
+.portal-sidebar .portal-agent-new[data-creating] {
   opacity: 1;
 }
 
@@ -1667,6 +1824,29 @@ button.portal-section-title:hover {
 :is(.portal-agent-collapse, .portal-agent-new, .portal-agent-menu-trigger) svg {
   width: 0.875rem;
   height: 0.875rem;
+}
+
+/* The arrow's slot. While a search holds the card open the arrow is disabled and this wrapper takes
+   the hover and focus its tip needs (a disabled button gets neither). */
+.portal-sidebar .portal-agent-collapse-hold {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-inline-start: var(--portal-sidebar-agent-action-gap);
+  border-radius: var(--portal-radius-control);
+}
+
+/* The slot owns the gap so its focus ring hugs the arrow on both sides. */
+.portal-sidebar .portal-agent-collapse-hold > .portal-agent-collapse {
+  margin-inline-start: 0;
+}
+
+.portal-sidebar .portal-agent-collapse-hold > .portal-agent-collapse:disabled {
+  pointer-events: none;
+}
+
+.portal-sidebar .portal-agent-collapse-hold:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
 }
 
 /* No hover on touch: the menu shows and carries the new chat, so the plus steps aside. */
@@ -1900,6 +2080,25 @@ button.portal-section-title:hover {
   padding-inline: 0.5rem;
 }
 
+/* HADESK-837: in a paged expansion Show more, Load more and Show less share one row. Show more
+   tightens its lead inset and takes the room the secondary actions leave; the row wraps a whole
+   action to a second line when the narrowest sidebar cannot hold all three, never clipping one. */
+.portal-session-more-row[data-paged='true'] {
+  flex-wrap: wrap;
+  gap: 0.125rem;
+}
+
+.portal-session-more-row[data-paged='true'] > .portal-session-more:first-child {
+  flex: 1 0 auto;
+  padding-inline: 0.5rem 0.25rem;
+}
+
+.portal-session-more-row[data-paged='true'] > .portal-session-load,
+.portal-session-more-row[data-paged='true'] > .portal-session-less {
+  flex: none;
+  padding-inline: 0.125rem;
+}
+
 .portal-session-more-row > .portal-session-less:only-child {
   flex: 1;
   padding-inline: var(--portal-sidebar-chat-title) var(--portal-sidebar-chat-end);
@@ -1959,7 +2158,7 @@ button.portal-section-title:hover {
 }
 
 /* The renderer pause flag settles the same chrome without racing Web Animations. */
-:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, [data-slot='agent-heading']) {
+:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, .portal-agent-heading) {
   transition: none;
 }
 
@@ -2410,6 +2609,19 @@ button.portal-section-title:hover {
   letter-spacing: var(--portal-tracking-caption);
 }
 
+/* Shared across agents: a small count badge using the same readable meta tone as the chat
+   count. `--portal-sidebar-meta` is the AA-contrast caption role in both palettes. */
+.portal-project-shared {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.125rem;
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-caption-size);
+  font-variant-numeric: tabular-nums;
+}
+
 .portal-project-chevron {
   width: 0.75rem;
   height: 0.75rem;
@@ -2424,6 +2636,7 @@ button.portal-section-title:hover {
 
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
+.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-shared,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
   opacity: 0;
 }
@@ -2449,6 +2662,11 @@ button.portal-section-title:hover {
   opacity: 1;
 }
 
+/* The third action must not paint over the project name on a narrow sidebar. */
+.portal-project-item:has(.portal-project-worktree):is(:hover, :focus-within, :has([data-state='open'])) > .portal-project-row {
+  padding-inline-end: 5.125rem;
+}
+
 /* No hover on touch: keep the project menu visible (it carries New chat), drop the separate plus
    button as agent cards do, and reserve the trailing lane so count and chevron stay legible. */
 @media (hover: none), (pointer: coarse) {
@@ -2462,12 +2680,18 @@ button.portal-section-title:hover {
 
   .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
   .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-shared,
   .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
     opacity: 1;
   }
 
   .portal-project-row {
     padding-inline-end: 2.5rem;
+  }
+
+  .portal-project-item:has(.portal-project-worktree) > .portal-project-row,
+  .portal-project-item:has(.portal-project-worktree):is(:hover, :focus-within, :has([data-state='open'])) > .portal-project-row {
+    padding-inline-end: calc(var(--portal-touch-target) + 2rem);
   }
 
   html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-actions {
@@ -2482,6 +2706,10 @@ button.portal-section-title:hover {
 
   html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-row {
     padding-inline-end: var(--portal-touch-target);
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-item:has(.portal-project-worktree) > .portal-project-row {
+    padding-inline-end: calc(var(--portal-touch-target) + 2rem);
   }
 }
 
@@ -2708,6 +2936,7 @@ button.portal-section-title:hover {
 }
 
 .portal-device-detail-label {
+  flex: none;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-compact-size);
   font-weight: var(--portal-sidebar-row-weight);
@@ -2733,6 +2962,9 @@ button.portal-section-title:hover {
 }
 
 .portal-device-address {
+  flex-direction: row-reverse;
+  min-width: 0;
+  text-align: start;
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-control);
@@ -2851,4 +3083,47 @@ button.portal-section-title:hover {
 :root[data-renderer-animations-paused] .portal-session-row::before,
 :root[data-renderer-animations-paused] .portal-session-row::after {
   transition: none;
+}
+
+/* Shared-project checklist (project share dialog + New project). Token-backed type, spacing and
+   contrast so both palettes keep AA text. */
+.portal-share-agents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding-block: 0.25rem;
+}
+
+.portal-share-agent-row {
+  display: flex;
+  cursor: pointer;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: var(--portal-radius-control);
+  padding: 0.375rem 0.5rem;
+}
+
+.portal-share-agent-row:hover {
+  background: var(--portal-sidebar-hover);
+}
+
+.portal-share-agent-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--portal-type-ui-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-share-agent-profile {
+  flex-shrink: 0;
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-caption-size);
+}
+
+.portal-share-agent-required {
+  color: var(--portal-text-danger);
+  font-size: var(--portal-type-caption-size);
 }

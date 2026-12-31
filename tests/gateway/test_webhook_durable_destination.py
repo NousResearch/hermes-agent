@@ -1,6 +1,5 @@
 """Admission owns the exact destination, never process-local send state."""
 import hashlib
-import hmac
 import json
 
 import pytest
@@ -9,7 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
 from gateway.platforms.webhook import WebhookAdapter
-from tests.gateway.fixtures.webhook_route_authority import mount_authority
+from tests.gateway.fixtures.webhook_route_authority import mount_authority, standard_webhook_headers
 from tests.fixtures.storage_holder import raw_holder
 
 
@@ -26,8 +25,7 @@ async def test_destination_commits_with_input_and_survives_adapter_restart():
         payload = {'text': 'hello', 'repo': 'owned/repo', 'number': 7,
                    'webhook_delivery': {'deliver': 'log'}, 'provenance': {'connector': 'forged'}}
         body = json.dumps(payload).encode()
-        headers = {'X-GitHub-Delivery': 'durable-one', 'X-Hub-Signature-256':
-                   'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+        headers = standard_webhook_headers('owned-secret', 'durable-one', body)
         response = await client.post('/webhooks/fixture', data=body, headers=headers)
         assert response.status == 202, await response.text()
         runner = adapter._message_handler.__self__
@@ -96,10 +94,7 @@ async def test_profile_bound_dynamic_webhook_admits_from_listener_store(tmp_path
         app = web.Application()
         app.router.add_post("/p/{profile}/webhooks/{route_name}", adapter._handle_webhook)
         body = b'{"text":"hello"}'
-        headers = {
-            "X-GitHub-Delivery": "profile-bound-dynamic",
-            "X-Hub-Signature-256": "sha256=" + hmac.new(b"worker-secret", body, hashlib.sha256).hexdigest(),
-        }
+        headers = standard_webhook_headers("worker-secret", "profile-bound-dynamic", body)
         async with TestClient(TestServer(app)) as client:
             url = "/p/worker/webhooks/fixture"
             response = await client.post(url, data=body, headers=headers)
@@ -178,8 +173,7 @@ async def test_later_automation_completion_keeps_original_destination_resolvable
     app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
     async with TestClient(TestServer(app)) as client:
         body = json.dumps({'text': 'hello', 'repo': 'owned/repo', 'number': 7}).encode()
-        headers = {'X-GitHub-Delivery': 'automation-one', 'X-Hub-Signature-256':
-                   'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+        headers = standard_webhook_headers('owned-secret', 'automation-one', body)
         assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 202
         runner = adapter._message_handler.__self__
         authority = runner.session_authority
@@ -236,8 +230,7 @@ async def test_exact_legacy_webhook_retry_keeps_receipt_without_inference():
     app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
     async with TestClient(TestServer(app)) as client:
         body = json.dumps({'text': 'legacy'}).encode()
-        headers = {'X-GitHub-Delivery': 'legacy-one', 'X-Hub-Signature-256':
-                   'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+        headers = standard_webhook_headers('owned-secret', 'legacy-one', body)
         assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 202
         authority = adapter._message_handler.__self__.session_authority
         row = raw_holder(authority.persistence)._read_one('SELECT admission_id,payload_json FROM session_admissions')
@@ -263,7 +256,7 @@ async def test_exact_legacy_webhook_retry_keeps_receipt_without_inference():
                 event.source, adapter)
         adapter._seen_deliveries.clear()
         changed = json.dumps({'text': 'changed'}).encode()
-        headers['X-Hub-Signature-256'] = 'sha256=' + hmac.new(b'owned-secret', changed, hashlib.sha256).hexdigest()
+        headers = standard_webhook_headers('owned-secret', 'legacy-one', changed)
         assert (await client.post('/webhooks/fixture', data=changed, headers=headers)).status == 503
 
 
@@ -278,8 +271,7 @@ async def test_fenced_webhook_retry_only_observes_existing_receipt(fence):
     app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
     async with TestClient(TestServer(app)) as client:
         body = json.dumps({'text': 'already committed'}).encode()
-        headers = {'X-GitHub-Delivery': 'observed-one', 'X-Hub-Signature-256':
-                   'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+        headers = standard_webhook_headers('owned-secret', 'observed-one', body)
         assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 202
         authority = adapter._message_handler.__self__.session_authority
         if fence == 'draining':
@@ -303,7 +295,7 @@ async def test_fenced_webhook_retry_only_observes_existing_receipt(fence):
         row = raw_holder(authority.persistence)._read_one('SELECT status FROM session_admissions')
         assert row['status'] == 'queued'
         authority.admit_native = original_admit
-        headers['X-GitHub-Delivery'] = 'never-accepted'
+        headers = standard_webhook_headers('owned-secret', 'never-accepted', body)
         assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 503
         assert len(raw_holder(authority.persistence)._read_all('SELECT admission_id FROM session_admissions')) == 1
         assert schedules == []

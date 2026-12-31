@@ -63,7 +63,7 @@ LOCK_FILENAME = ".pm-write.lock"
 _LOCK_HELD = threading.local()
 
 # Scoped current receipt — per-context (threads get their own via
-# context isolation), same pattern as agent/context_compressor's pin.
+# context isolation), same pattern as agent/compaction/context_compressor's pin.
 _current: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
     "pm_receipt_current", default=None
 )

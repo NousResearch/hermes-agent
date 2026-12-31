@@ -4,24 +4,13 @@
    The tone rides --kanban-tone, set inline from the column meta. Painted as an
    overlay ring (mask keeps only the border band) so the card stays flat. */
 
-@property --kanban-arc-angle {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 0deg;
-}
-
 .kanban-arc {
   pointer-events: none;
   position: absolute;
   inset: -1px; /* sit on the card's own border line */
+  overflow: hidden;
   border-radius: inherit;
   padding: 1.5px; /* arc thickness */
-  background: conic-gradient(
-    from var(--kanban-arc-angle),
-    transparent 0deg,
-    var(--kanban-tone, var(--ui-stroke-primary)) 55deg,
-    transparent 110deg
-  );
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
@@ -30,17 +19,40 @@
     linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
+}
+
+/* The sweep: a still conic gradient turned by `transform`, which the compositor
+   does alone. Animating the gradient's own angle repainted every ring on every
+   frame. A square centred on the card, wide enough that its sides stay outside
+   the card's corners at every angle (for a card up to 1.7 times taller than wide). */
+.kanban-arc::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 200%;
+  aspect-ratio: 1;
+  margin: -100% 0 0 -100%; /* percentages of the card's width: half this square */
+  background: conic-gradient(
+    transparent 0deg,
+    var(--kanban-tone, var(--ui-stroke-primary)) 55deg,
+    transparent 110deg
+  );
+  will-change: transform;
   animation: kanban-arc-spin 2.2s linear infinite;
 }
 
 /* Running but no heartbeat: amber crawl — still claimed, health unknown. */
 .kanban-arc--stale {
   --kanban-tone: #fbbf24;
+}
+
+.kanban-arc--stale::before {
   animation-duration: 6s;
 }
 
 @keyframes kanban-arc-spin {
   to {
-    --kanban-arc-angle: 360deg;
+    transform: rotate(360deg);
   }
 }

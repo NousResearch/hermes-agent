@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -81,7 +82,8 @@ def test_stdlib_description_has_stable_allowlisted_paths_before_bootstrap(tmp_pa
     assert set(description["paths"]) == expected
     assert json.loads(outputs["cache-paths"]) == description["paths"]
     assert outputs["cache-key"] == description["key"]
-    assert outputs["restore-prefix"] == description["restore_keys"][-1]
+    assert outputs["restore-prefix"] == description["restore_keys"][1]
+    assert outputs["target-prefix"] == description["restore_keys"][2]
     assert outputs["input-prefix"] == description["restore_keys"][0]
     assert description["target"] == current_target()
     assert not cache.exists()
@@ -126,8 +128,12 @@ def test_keys_follow_dependency_inputs_not_checkout_or_release_identity(tmp_path
     assert rerun["key"] != first["key"]
     assert rerun["restore_keys"] == first["restore_keys"]
     monkeypatch.setenv("ImageVersion", "different-image")
-    assert describe_cache(source, cache, "desktop-production")["restore_keys"][1] != first["restore_keys"][1]
-    assert describe_cache(source, cache, "payload-only")["restore_keys"][1] != rerun["restore_keys"][1]
+    new_image = describe_cache(source, cache, "desktop-production")
+    assert new_image["restore_keys"][1] != first["restore_keys"][1]
+    # A runner-image update still restores the previous image's candidates last.
+    assert new_image["restore_keys"][2] == first["restore_keys"][2]
+    assert first["restore_keys"][1].startswith(first["restore_keys"][2])
+    assert describe_cache(source, cache, "payload-only")["restore_keys"][2] != new_image["restore_keys"][2]
 
 
 # The Python entry points of desktop preparation. Importing them shows their module-level imports
@@ -404,7 +410,7 @@ def test_restored_pnpm_store_installs_offline_and_excludes_job_secrets(tmp_path)
     assert (restored_source / "node_modules/left-pad/package.json").is_file()
 
 
-def test_prepare_save_skips_unchanged_exact_hit_and_prunes_stale_runtime_partitions(tmp_path):
+def test_prepare_save_skips_exact_hit_that_built_nothing_and_prunes_stale_runtime_partitions(tmp_path):
     from scripts.ci.desktop_build_cache import prepare_save, record_restore, restore_state_path
 
     cache = tmp_path / "cache"
@@ -412,35 +418,58 @@ def test_prepare_save_skips_unchanged_exact_hit_and_prunes_stale_runtime_partiti
     runtime = cache / "python/runtime"
     active = "a" * 32
     stale = "b" * 32
-    (runtime / active).mkdir(parents=True)
-    (runtime / active / "wheel.whl").write_bytes(b"cached")
+    built = runtime / active / "sdists-v10/pypi/obstore/0.11.1/id"
+    built.mkdir(parents=True)
+    (built / "obstore-0.11.1-cp314-cp314-win_arm64.whl").write_bytes(b"compiled")
     (runtime / "archive-v0").mkdir(parents=True)
     (runtime / "archive-v0/bootstrap").write_bytes(b"keep")
-    paths = [cache / "tools", runtime]
     prefix = "desktop-inputs-v1-prod-target-host-deadbeef-"
 
-    state = record_restore(work, paths, matched_key=f"{prefix}run1", input_prefix=prefix)
+    state = record_restore(cache, work, matched_key=f"{prefix}run1", input_prefix=prefix)
     assert state["exact_input_hit"] is True
     assert not work.exists()
     assert restore_state_path(work).is_file()
 
-    unchanged = prepare_save(cache, work, paths, input_prefix=prefix)
-    assert unchanged["needs_save"] is False
-    assert unchanged["pruned"] == 0
+    # What a warm preparation rewrites anyway must not cost a multi-GB re-upload.
+    (runtime / active / "interpreter-v4").mkdir()
+    (runtime / active / "interpreter-v4/info.msgpack").write_bytes(b"refreshed")
+    (cache / "native/prerequisites/build-tools").mkdir(parents=True)
+    (cache / "native/prerequisites/build-tools/build.log").write_text("this run", encoding="utf-8")
+    (cache / "pnpm/store/index").mkdir(parents=True)
+    (cache / "pnpm/store/index/meta.json").write_text("{}", encoding="utf-8")
+    os.utime(built / "obstore-0.11.1-cp314-cp314-win_arm64.whl", (1, 1))
+    # The checkout's editable build is rebuilt by every preparation, and unpacked sources and
+    # build scratch sit beside wheels: none of them is a compiled dependency.
+    editable = runtime / active / "sdists-v10/editable/0f1e2d/hermes_agent-1.0.0-py3-none-any.whl"
+    editable.parent.mkdir(parents=True)
+    editable.write_bytes(b"this build's editable wheel")
+    (built / "src").mkdir()
+    (built / "src/setup.py").write_text("scratch", encoding="utf-8")
+    unchanged = prepare_save(cache, work, input_prefix=prefix)
+    assert unchanged == {"needs_save": False, "pruned": 0, "reason": "exact-input-hit-built-nothing"}
 
-    (runtime / active / "new-wheel.whl").write_bytes(b"added")
-    updated = prepare_save(cache, work, paths, input_prefix=prefix)
-    assert updated["needs_save"] is True
+    # A compile is what the cache exists to keep: a new built wheel, toolchain
+    # partition or vcpkg archive is saved.
+    for top, added in ((runtime / active / "sdists-v10/pypi/cryptography", "50.0.2/id/cryptography.whl"),
+                       (runtime / ("c" * 32), "sdists-v10/pypi/x/1/id/x.whl"),
+                       (cache / "native/vcpkg-archives", "ab/openssl.zip")):
+        (top / added).parent.mkdir(parents=True)
+        (top / added).write_bytes(b"new")
+        assert prepare_save(cache, work, input_prefix=prefix)["needs_save"] is True, top
+        shutil.rmtree(top)
+
+    # Only an exact-input hit may skip: a fallback restore always saves.
+    record_restore(cache, work, matched_key="desktop-inputs-v1-prod-target-host-other-run1", input_prefix=prefix)
+    assert prepare_save(cache, work, input_prefix=prefix)["needs_save"] is True
 
     (runtime / stale).mkdir(parents=True)
     (runtime / stale / "dead.whl").write_bytes(b"old")
     work.mkdir(parents=True)
     (work / "prepared.json").write_text(json.dumps({"native_toolchain": active}), encoding="utf-8")
-    record_restore(work, paths, matched_key=f"{prefix}run1", input_prefix=prefix)
-    pruned = prepare_save(cache, work, paths, input_prefix=prefix)
+    record_restore(cache, work, matched_key=f"{prefix}run1", input_prefix=prefix)
+    pruned = prepare_save(cache, work, input_prefix=prefix)
     assert pruned["pruned"] == 1
     assert pruned["needs_save"] is True
     assert not (runtime / stale).exists()
     assert (runtime / active).is_dir()
     assert (runtime / "archive-v0/bootstrap").is_file()
-

@@ -182,8 +182,9 @@ class LlamaServerSupervisor:
         self._watchdog: threading.Thread | None = None
         self._log_handle = None
         self._idle_since: dict[str, float] = {}
+        self._idle_totals: dict[str, tuple[str, ...]] = {}
         # Launch budget the preset file was last planned against (bootstrap.refit_idle_presets).
-        self._refit_usable: int | None = None
+        self._refit_budget: tuple[int, int | None] | None = None
 
     # ── endpoints ────────────────────────────────────────────
 
@@ -457,7 +458,8 @@ class LlamaServerSupervisor:
 
     def sweep_idle(self, now: float | None = None) -> list[str]:
         """Unload models idle past IDLE_UNLOAD_S; returns their ids. Idle = no busy slots and no
-        queued work, tracked per model across calls; a model seen busy resets its clock. A
+        queued work, tracked per model across calls; a model seen busy, or whose token counters
+        moved since the sweep before (a reply that fit between two sweeps), restarts its clock. A
         failed telemetry probe is neither idle nor busy: the clock is kept, so a flaky probe
         cannot pin a resident model (and its VRAM) indefinitely."""
         now = time.monotonic() if now is None else now
@@ -469,8 +471,9 @@ class LlamaServerSupervisor:
         for model_id, status in statuses.items():
             if status not in _RESIDENT:
                 self._idle_since.pop(model_id, None)
+                self._idle_totals.pop(model_id, None)
                 continue
-            probe = self._probe_idle(model_id)
+            probe = self._probe_idle(model_id, sweep_at=now)
             if probe is None:
                 logger.info("idle probe for %s failed; keeping idle clock (idle %ds)", model_id,
                             int(now - self._idle_since.get(model_id, now)))
@@ -521,7 +524,18 @@ class LlamaServerSupervisor:
         without, every loaded child."""
         return self._probe_idle(model_id) is True
 
-    def _probe_idle(self, model_id: str | None = None) -> bool | None:
+    def _observe_totals(self, model_id: str, text: str, now: float) -> None:
+        # A whole generation can fit between idle snapshots. Only sweeps consume
+        # these per-child counters so a separate idle check cannot hide a turn.
+        counters = ("llamacpp:prompt_tokens_total ", "llamacpp:tokens_predicted_total ")
+        totals = tuple(sorted(line for line in text.splitlines() if line.startswith(counters)))
+        if totals:
+            previous = self._idle_totals.get(model_id)
+            self._idle_totals[model_id] = totals
+            if previous is not None and previous != totals:
+                self._idle_since[model_id] = now
+
+    def _probe_idle(self, model_id: str | None = None, *, sweep_at: float | None = None) -> bool | None:
         """Tri-state idle probe for the sweeper: True = confirmed idle, False = confirmed
         busy, None = the probe itself failed. The sweeper must never mistake a dead probe
         for activity — that resets the idle clock and pins the model's VRAM. A model that
@@ -540,6 +554,8 @@ class LlamaServerSupervisor:
                     return False
                 with self._open(f"/metrics?{child_query(mid)}", timeout_s=10, json_type=False) as r:
                     text = r.read().decode()
+                if sweep_at is not None:
+                    self._observe_totals(mid, text, sweep_at)
                 for line in text.splitlines():
                     if (line.startswith("llamacpp:requests_processing")
                             and float(line.split()[-1]) != 0.0):

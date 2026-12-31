@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import logging
 import os
 import re
 import sys
-import tempfile
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -109,7 +109,7 @@ def format_voice_record_key_for_status(raw: Any) -> str:
     return prefix + key[0].upper() + key[1:]
 
 
-from speech.voice_mode_transcript import is_voice_stop_phrase, is_whisper_hallucination
+from speech.voice_mode_transcript import is_voice_stop_phrase
 from speech.voice.mode import create_audio_recorder, play_audio_file, transcribe_recording
 
 logger = logging.getLogger(__name__)
@@ -170,8 +170,8 @@ def _transcribe_wav(wav_path: str, fail_msg: str, debug_prefix: Optional[str] = 
     """Transcribe ``wav_path``, unlink it, and return the cleaned transcript (or None).
 
     transcribe_recording returns {"success", "transcript", "error"?} — NOT {"text"}; the wrong key
-    silently masqueraded as "not hearing the user". Empty text and Whisper hallucinations are
-    dropped; failures are logged with ``fail_msg``.
+    silently masqueraded as "not hearing the user". It has already dropped Whisper hallucinations;
+    failures are logged with ``fail_msg``.
     """
     try:
         result = transcribe_recording(wav_path)
@@ -179,7 +179,7 @@ def _transcribe_wav(wav_path: str, fail_msg: str, debug_prefix: Optional[str] = 
         text = (result.get("transcript") or "").strip()
         if debug_prefix:
             _debug(f"{debug_prefix}: transcribe -> success={success} text={text!r} err={result.get('error')!r}")
-        if success and text and not is_whisper_hallucination(text):
+        if success and text:
             return text
     except Exception as e:
         logger.warning(fail_msg, e)
@@ -210,6 +210,10 @@ _continuous_active = False
 _continuous_stopping = False
 _continuous_auto_restart: bool = True
 _continuous_recorder: Any = None
+# The caller's contextvars at ``start_continuous``: the recorder fires its silence callback on an
+# audio thread, and the forced-stop transcription runs on a thread of its own, neither of which
+# inherits them, so a profile-scoped caller's transcription resolved the launch profile's STT.
+_continuous_ctx: Optional[contextvars.Context] = None
 
 # TTS-vs-STT feedback guard: TTS over the speakers lands in the live mic and gets transcribed as
 # user input — an infinite loop the agent happily joins. Mirrors cli.py:_voice_tts_done: cleared
@@ -343,7 +347,7 @@ def start_continuous(
     ``on_partial`` receives live STT text while the user speaks (``stt.streaming``).
     """
     global _continuous_active, _continuous_recorder, _continuous_auto_restart, _continuous_no_speech_count
-    global _continuous_callbacks
+    global _continuous_callbacks, _continuous_ctx
 
     with _continuous_lock:
         if _continuous_active:
@@ -353,6 +357,7 @@ def start_continuous(
             _debug("start_continuous: stop/transcribe in progress — busy")
             return False
         _continuous_active = True
+        _continuous_ctx = contextvars.copy_context()
         _continuous_auto_restart = auto_restart
         _continuous_callbacks = (on_transcript, on_status, on_silent_limit, on_stop_phrase)
         if auto_restart:
@@ -373,7 +378,7 @@ def start_continuous(
     # conflict on macOS.
     _play_beep(frequency=880, count=1)
     try:
-        rec.start(on_silence_stop=_continuous_on_silence)
+        rec.start(on_silence_stop=_scoped_on_silence)
     except Exception as e:
         logger.error("failed to start continuous recording: %s", e)
         _debug(f"start_continuous: rec.start raised {type(e).__name__}: {e}")
@@ -416,7 +421,8 @@ def stop_continuous(force_transcribe: bool = False) -> None:
                 _safe_call(rec.cancel, warn="failed to cancel recorder: %s")
                 wav_path = None
             threading.Thread(
-                target=_finish_forced_stop, args=(wav_path, callbacks, track_no_speech), daemon=True
+                target=_in_continuous_scope, args=(_finish_forced_stop, wav_path, callbacks, track_no_speech),
+                daemon=True,
             ).start()
             return
         # cancel() (not stop()) discards buffered frames — the loop is over, we don't want to
@@ -459,6 +465,17 @@ def is_continuous_active() -> bool:
     """Whether a continuous voice loop is currently running."""
     with _continuous_lock:
         return _continuous_active
+
+
+def _in_continuous_scope(fn: Callable[..., Any], *args: Any) -> Any:
+    """Run ``fn`` under the contextvars ``start_continuous`` was called with (a fresh copy per call:
+    one Context cannot be entered by two threads at once)."""
+    ctx = _continuous_ctx
+    return ctx.copy().run(fn, *args) if ctx is not None else fn(*args)
+
+
+def _scoped_on_silence() -> None:
+    _in_continuous_scope(_continuous_on_silence)
 
 
 def _continuous_on_silence() -> None:
@@ -534,7 +551,7 @@ def _rearm_after_turn(rec: Any, on_status, no_speech: int) -> None:
     _debug(f"_continuous_on_silence: restarting loop (no_speech={no_speech})")
     _play_beep(frequency=880, count=1)
     try:
-        rec.start(on_silence_stop=_continuous_on_silence)
+        rec.start(on_silence_stop=_scoped_on_silence)
     except Exception as e:
         logger.error("failed to restart continuous recording: %s", e)
         _debug(f"_continuous_on_silence: restart raised {type(e).__name__}: {e}")
@@ -588,8 +605,9 @@ def _speak_streaming(text: str, stop_event: Optional[threading.Event]) -> bool:
     return done_event.is_set()
 
 
-def _speak_whole_file(text: str) -> None:
-    """Sync path: clean, synthesize to a temp MP3 via ``text_to_speech_tool``, play, unlink."""
+def _speak_whole_file(text: str, stop_event: Optional[threading.Event] = None) -> None:
+    """Sync path: clean, synthesize to a temp MP3 via ``text_to_speech_tool``, play, unlink.
+    ``stop_event`` set while synthesizing (record key, barge-in) means nothing is played."""
     from tools.tts_tool import text_to_speech_tool
 
     # Shared cleaner (markdown, emoji, ⋗ blocks, verifier footer, units); the TTS tool owns
@@ -607,8 +625,10 @@ def _speak_whole_file(text: str) -> None:
 
     # Pre-chosen MP3 path so we can play MP3 even when text_to_speech_tool auto-converts to OGG
     # for messaging platforms (afplay's OGG is flaky).
-    os.makedirs(os.path.join(tempfile.gettempdir(), "hermes_voice"), exist_ok=True)
-    mp3_path = os.path.join(tempfile.gettempdir(), "hermes_voice", f"tts_{time.strftime('%Y%m%d_%H%M%S')}.mp3")
+    from tools.tts_tool import tts_scratch_dir
+
+    voice_dir = tts_scratch_dir()
+    mp3_path = os.path.join(voice_dir, f"tts_{time.strftime('%Y%m%d_%H%M%S')}.mp3")
     _debug(f"speak_text: synthesizing {len(tts_text)} chars -> {mp3_path}")
     raw_result = text_to_speech_tool(text=tts_text, output_path=mp3_path)
     try:
@@ -620,6 +640,8 @@ def _speak_whole_file(text: str) -> None:
     play_paths = tts_result.get("file_paths") or [tts_result.get("file_path") or mp3_path]
     played_any = False
     for play_path in play_paths if tts_result.get("success") else []:
+        if stop_event is not None and stop_event.is_set():
+            break
         if os.path.isfile(play_path) and os.path.getsize(play_path) > 0:
             _debug(f"speak_text: playing {play_path} ({os.path.getsize(play_path)} bytes)")
             play_audio_file(play_path)
@@ -662,7 +684,7 @@ def speak_text(text: str, stop_event: Optional[threading.Event] = None) -> None:
                 return
         except Exception as e:
             _debug(f"speak_text: streaming dispatch unavailable ({e}); using sync path")
-        _speak_whole_file(text)
+        _speak_whole_file(text, stop_event)
     except Exception as e:
         logger.warning("Voice TTS playback failed: %s", e)
         _debug(f"speak_text raised {type(e).__name__}: {e}")
@@ -675,7 +697,7 @@ def speak_text(text: str, stop_event: Optional[threading.Event] = None) -> None:
             with _continuous_lock:
                 if _continuous_active and _continuous_recorder is not None:
                     try:
-                        _continuous_recorder.start(on_silence_stop=_continuous_on_silence)
+                        _continuous_recorder.start(on_silence_stop=_scoped_on_silence)
                         _debug("speak_text: recording resumed after TTS")
                     except Exception as e:
                         logger.warning("failed to resume recorder after TTS: %s", e)

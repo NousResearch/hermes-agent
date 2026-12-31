@@ -30,7 +30,7 @@ the steps below.
 ## Step 1: Create a Slack App
 
 The fastest path is to paste a manifest Hermes generates for you. It
-declares every built-in slash command (`/btw`, `/stop`, `/model`, …),
+declares the most-used slash commands (`/btw`, `/stop`, `/model`, …),
 every required OAuth scope, every event subscription, and enables Socket
 Mode — all at once.
 
@@ -253,16 +253,21 @@ The bot will **not** automatically join channels. You must invite it to each cha
 
 ## Slash Commands
 
-Every Hermes command (`/btw`, `/stop`, `/new`, `/model`, `/help`, ...)
-is a native Slack slash command — exactly the way they work on Telegram
-and Discord. Type `/` in Slack and the autocomplete picker lists every
-Hermes command with its description.
+Hermes commands (`/btw`, `/stop`, `/new`, `/model`, ...) are native Slack
+slash commands, the way they work on Telegram and Discord. Type `/` in
+Slack and the autocomplete picker lists them with their descriptions.
 
-Under the hood: Hermes ships with a generated Slack app manifest (see
-Step 1, Option A) that declares every command in
-[`COMMAND_REGISTRY`](https://github.com/NousResearch/hermes-agent/blob/main/hermes_cli/commands.py)
-as a slash command. In Socket Mode, Slack routes the command event
-through the WebSocket regardless of the manifest's `url` field.
+Slack allows at most **25 slash commands per app**, and Hermes has more
+commands than that. The generated manifest (see Step 1, Option A) therefore
+declares `/hermes` plus up to 24 of the most-used commands (`/new`,
+`/stop`, `/btw`, `/queue`, `/steer`, `/model`, `/resume`, `/approve`, ...).
+Every other command is reached through `/hermes <command>` — for example
+`/hermes usage`, `/hermes title My session`, `/hermes help` — or with the
+`!` prefix (`!usage`). An app created when Slack allowed more commands keeps
+its extra slashes declared, and Hermes still answers them; one that has since been
+renamed (`/sessions`, `/topup`) replies with the new name. In Socket Mode,
+Slack routes the command event through the WebSocket regardless of the
+manifest's `url` field.
 
 ### Agent messaging experience
 
@@ -281,6 +286,12 @@ identify a Messages-tab DM and receive the user's active Slack context with a
 turn. Hermes only supplies that context as a label; it does not read the viewed
 channel's history.
 
+The Agent manifest also subscribes to `agent_session_stopped`, which makes
+Slack show its native **Stop** button while Hermes is working. Clicking it acts
+like typing `/stop`, for that thread only: the turn running there is interrupted
+and the thread's working status clears. Apps on an older manifest can add the
+`agent_session_stopped` bot event by hand under **Event Subscriptions**.
+
 ### Refreshing slash commands after updates
 
 When Hermes adds new commands (e.g. after `hermes update`), regenerate
@@ -298,9 +309,10 @@ Then in Slack:
 4. **Save**. Slack will prompt to reinstall the app if scopes or slash
    commands changed.
 
-### Legacy `/hermes <subcommand>` still works
+### `/hermes <subcommand>` reaches every command
 
-For backward compatibility with older manifests, you can still type
+Commands that don't get one of the 25 native slots are always reachable as
+`/hermes <command>`. Any command works this way, so you can also type
 `/hermes bg run the tests` — Hermes routes it the same way as `/bg
 run the tests`. Free-form questions also work: `/hermes what's the
 weather?` is treated as a regular message.
@@ -330,16 +342,45 @@ with `!approve` / `!deny` — the form that works inside threads.
 
 ### Slash replies are ephemeral
 
-Replies to a native slash command (e.g. `/status`, `/help`) are delivered
-**ephemerally** — "Only visible to you" — so command output never spams the
-channel. The "Running /cmd…" placeholder is replaced with the real reply; long
-replies are chunked into follow-up ephemeral messages. Slack caps the reply
-flow at 5 posts, so extremely long output is closed with an explicit
-truncation notice rather than silently dropped. If the primary ephemeral path
-fails, Hermes retries via a second ephemeral API path — a slash reply is never
-posted publicly to the channel as a fallback. (Commands typed as regular
-messages — `!cmd` in threads, `@Hermes /cmd` — reply as normal visible
-messages instead.)
+Live text replies to a native slash command (e.g. `/status`, `/help`) are
+delivered **ephemerally** — "Only visible to you" — so command output never
+spams the channel. The "Running /cmd…" placeholder is replaced with the real
+reply; long replies are chunked into follow-up ephemeral messages. Slack allows
+5 posts per command's response URL: a reply that does not fit in the posts left
+is closed with an explicit truncation notice rather than silently dropped, and
+replies after those posts go through `chat.postEphemeral`. If the response URL
+fails, Hermes sends the reply through `chat.postEphemeral` — a slash reply is
+never posted publicly to the channel as a fallback. In a channel this covers
+the replies Hermes delivers while the command runs, such as `/plan`'s
+acknowledgement and its answer, also when the answer is slow or other commands
+overlap, and a command that arrives while the gateway starts up and waits in
+memory until it is ready. Each command that waits in the session queue behind
+other turns uses its own private lane while the gateway runs, for the text its
+turn sends and for its answer, also when the queue runs it before the command's
+own handler resumes. A command still waiting in that queue when the gateway
+restarts is answered with `chat.postEphemeral`. A `/steer` that
+runs as its own queued turn answers privately to its sender; text steered into
+a turn that is already running is answered in that turn's lane, or in the
+channel when it runs after that turn as a turn of its own. When a gateway
+restart interrupts a channel slash command, also one the session queue is
+running in its private lane, the gateway's restart recovery does not resume it
+or redeliver its reply; run it again. A message that runs right after such a
+command in the same turn is not recovered after an unclean restart either;
+resend it. If the gateway cannot clear an earlier turn's restart record, a
+channel slash command that starts its own turn is not started and you are
+asked to resend it.
+Files in a private answer go to your direct message with Hermes, because Slack
+cannot show a file to one person in a channel. What the command leaves running,
+such as a background process or a subagent, also reports to your direct
+message, text and files: it can finish much later, and Slack does not keep an
+ephemeral message for someone who is away.
+These still post in the channel: the work of `/goal` and `/loop`, scheduled
+jobs and Kanban cards, approval requests, the model picker and confirmation
+buttons. A command Hermes runs again after the conversation ran out of room and
+could not be compressed may post there too. In a DM, which is already private, only a first
+reply within two minutes replaces the placeholder. (Commands typed as regular
+messages — `!cmd` in threads, `@Hermes /cmd` — reply as normal visible messages
+instead.)
 
 ### Clarify prompts (one-tap buttons)
 
@@ -673,6 +714,19 @@ slack:
     - "hermes,"
 ```
 
+Each of these keys also has an environment variable for the agent's `.env`, and a few more Slack switches exist only as config key + env pair:
+
+| Config key (`slack:`) | Environment variable | Effect |
+|---|---|---|
+| `strict_mention` | `SLACK_STRICT_MENTION` | See above |
+| `thread_require_mention` | `SLACK_THREAD_REQUIRE_MENTION` | See the table below |
+| `ignore_other_user_mentions` | `SLACK_IGNORE_OTHER_USER_MENTIONS` | See below |
+| `require_mention_channels` | `SLACK_REQUIRE_MENTION_CHANNELS` | See above |
+| `mention_patterns` | `SLACK_MENTION_PATTERNS` | JSON list, or newline/comma-separated regexes |
+| `disable_dms` | `SLACK_DISABLE_DMS` | `true` ignores 1:1 direct messages to the bot |
+| `ignored_channels` | `SLACK_IGNORED_CHANNELS` | Comma-separated channel IDs the bot never responds in |
+| `reactions` | `SLACK_REACTIONS` | `false` turns off the `:eyes:` / outcome reactions (default `true`) |
+
 :::tip[When to use `strict_mention`]
 Set this to `true` in busy workspaces where Slack's default "the bot remembers this thread" behavior surprises users — for example, a long tech-support thread where the bot helped at the start and you'd rather it stay silent unless explicitly pinged again. DMs and active interactive sessions are unaffected.
 :::
@@ -730,6 +784,7 @@ How `mentions` mode gates:
 - A peer-bot message is accepted **only when the message itself contains a current `@mention` of this bot** — in its text or its Block Kit blocks. Thread history does not count: a bot having been mentioned earlier in the thread, replies to the bot's own messages, and active thread sessions do **not** admit later unmentioned peer-bot messages. This is deliberate — it is what breaks agent-to-agent ack/status loops.
 - Human messages are unaffected; normal mention gating applies to them.
 - Hermes always ignores its own messages, in every mode, to prevent self-echo loops.
+- An admitted bot can talk to the agent, but it runs a slash command (`@hermes /new`, `/approve`, ...) only if `group_allow_admin_from` names it or `group_user_allowed_commands` lists the command. See [Other bots in a chat](./index.md#other-bots-in-a-chat).
 
 `mentions` is the recommended mode for bot-to-bot collaboration: each agent must explicitly summon the other per turn. Avoid `all` unless every peer bot's own reply policy is loop-safe — two bots that answer everything will answer each other forever. Detection covers labeled bot messages (`bot_id`, `subtype: bot_message`), app-originated events, and unlabeled bot *users* (probed via `users.info`), so peer Hermes agents are filtered consistently across workspaces.
 
@@ -1010,7 +1065,7 @@ Tokens from this file are merged with any tokens specified via `SLACK_BOT_TOKEN`
 
 Hermes supports voice on Slack:
 
-- **Incoming:** Voice/audio messages are automatically transcribed using the configured STT provider: local `faster-whisper`, Groq Whisper (`GROQ_API_KEY`), or OpenAI Whisper (`VOICE_TOOLS_OPENAI_KEY`)
+- **Incoming:** Voice/audio messages are automatically transcribed using the configured STT provider: local transcription (the default, no key), Groq Whisper (`GROQ_API_KEY`), or OpenAI Whisper (`VOICE_TOOLS_OPENAI_KEY`)
 - **Outgoing:** TTS responses are sent as audio file attachments
 
 ---

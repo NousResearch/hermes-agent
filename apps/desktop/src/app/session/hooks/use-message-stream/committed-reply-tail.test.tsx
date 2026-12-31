@@ -126,4 +126,125 @@ describe('a live row that adopted the stored reply', () => {
 
     expect(replies()).toEqual([renderMediaTags(raw)])
   })
+
+  // Regression for #179022: when the stored reply and raw stream disagree on
+  // boundary whitespace (e.g. `\n\n` vs `\n`, or extra trailing whitespace),
+  // adopting the stored tail must not overshoot `storedTail.end` and slice the
+  // first 1–2 characters off the following sentence.
+  it('keeps the leading characters of the next sentence when trailing boundary whitespace differs', async () => {
+    const { delta, flush, reconnect, replies, send, stream } = harness()
+    const storedPage: ChatMessage[] = [
+      page[0],
+      {
+        id: '17-assistant',
+        role: 'assistant',
+        rowId: 17,
+        parts: [{ type: 'text', text: 'Result.\nFinished.', sourceRowId: 17 }]
+      }
+    ]
+
+    await send('message.start', { turn_id: TURN })
+    await delta('Result.', 0)
+    await flush()
+    const baseline = stream.state().messages
+    await delta('\n\n', 7)
+    await flush()
+
+    reconnect(storedPage, baseline)
+
+    await delta('Finished.', 9)
+    await delta(' Morning! One note.', 18)
+    await flush()
+
+    expect(replies()).toEqual(['Result.\nFinished. Morning! One note.'])
+  })
+
+  it('never slices unmatched leading characters when the stored reply holds extra boundary newlines', async () => {
+    const { delta, flush, reconnect, replies, send, stream } = harness()
+    const storedPage: ChatMessage[] = [
+      page[0],
+      {
+        id: '17-assistant',
+        role: 'assistant',
+        rowId: 17,
+        parts: [{ type: 'text', text: 'Result.\n\nWorld! ', sourceRowId: 17 }]
+      }
+    ]
+
+    await send('message.start', { turn_id: TURN })
+    await delta('Result.', 0)
+    await flush()
+    const baseline = stream.state().messages
+    await delta('\n', 7)
+    await flush()
+
+    reconnect(storedPage, baseline)
+
+    // Wire only sent one newline before "World! ", so offset 8..15 is "World! "
+    // and offset 15 is the next sentence "Done — the Christmas tree."
+    await delta('World! ', 8)
+    await delta('Done — the Christmas tree.', 15)
+    await flush()
+
+    expect(replies()).toEqual(['Result.\n\nWorld! Done — the Christmas tree.'])
+  })
+
+  it('keeps the next sentence intact even when the preceding chunk was lost and storedTail.end overshot by 1–2 chars', async () => {
+    const { delta, flush, reconnect, replies, send, stream } = harness()
+    const storedPage: ChatMessage[] = [
+      page[0],
+      {
+        id: '17-assistant',
+        role: 'assistant',
+        rowId: 17,
+        parts: [{ type: 'text', text: 'Result.\n\nWorld! ', sourceRowId: 17 }]
+      }
+    ]
+
+    await send('message.start', { turn_id: TURN })
+    await delta('Result.', 0)
+    await flush()
+    const baseline = stream.state().messages
+    await delta('\n', 7)
+    await flush()
+
+    reconnect(storedPage, baseline)
+
+    // "World! " at offset 8..15 was lost to the reconnect; next stamped delta
+    // lands at offset 15 while storedTail.end was 16 (due to `\n\n` vs `\n`).
+    await delta('Morning! One note.', 15)
+    await flush()
+
+    expect(replies()).toEqual(['Result.\n\nWorld! Morning! One note.'])
+  })
+
+  it('drops a partial chunk past a lost gap inside a whitespace-shifted stored tail without duplicating it', async () => {
+    const { delta, flush, reconnect, replies, send, stream } = harness()
+    const storedPage: ChatMessage[] = [
+      page[0],
+      {
+        id: '17-assistant',
+        role: 'assistant',
+        rowId: 17,
+        parts: [{ type: 'text', text: 'Result.\n\nWorld! ', sourceRowId: 17 }]
+      }
+    ]
+
+    await send('message.start', { turn_id: TURN })
+    await delta('Result.', 0)
+    await flush()
+    const baseline = stream.state().messages
+    await delta('\n', 7)
+    await flush()
+
+    reconnect(storedPage, baseline)
+
+    // "Wor" at offset 8..11 was lost to the reconnect; "ld! " arrives at offset 11
+    // against storedTail `{ end: 16, text: "\nWorld! " }`, then the next sentence lands at 15.
+    await delta('ld! ', 11)
+    await delta('Morning! One note.', 15)
+    await flush()
+
+    expect(replies()).toEqual(['Result.\n\nWorld! Morning! One note.'])
+  })
 })

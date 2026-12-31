@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
+from hermes_constants import get_default_hermes_root
+
 # Dependency generations, downloaded tools, and partial transfers belong to this machine.
 PM_RUNTIME_ROOT_DIRS = frozenset({"installs", "tools", "cache"})
 
@@ -37,6 +39,9 @@ LEGACY_SECRET_CACHE_PATHS = (
 )
 # Credential stores for every guard that lists them.
 SECRET_CACHE_STORES = (*SECRET_CACHE_FILES, *LEGACY_SECRET_CACHE_PATHS)
+# `hermes proxy start`'s caller token and the ``.proxy_token.<random>.tmp`` file it stages beside it
+# (hermes_cli.proxy.cli). Valid only for the proxy that wrote it, so a backup neither archives nor restores them.
+PROXY_TOKEN_FILE = "proxy_token"
 # The home's dotenv files: provider secrets, and the 1Password service-account token that
 # load_hermes_dotenv() bootstraps from (it resolves every op:// reference the account can read).
 HOME_ENV_FILES = (".env", ".op.env")
@@ -76,3 +81,55 @@ def profile_root_entry(parts: tuple[str, ...]) -> str | None:
     if len(parts) >= 3 and parts[0] == "profiles":
         return parts[2]
     return parts[0] if parts else None
+
+
+def is_proxy_token_path(parts: tuple[str, ...]) -> bool:
+    """True for a home-relative path inside the proxy token or its staging file, at the Hermes root
+    or a ``profiles/<name>/`` root; other ``.tmp`` names and same-named entries deeper in a tree are
+    not matched. Case-folded like the profile credential paths: on a case-insensitive filesystem
+    ``Profiles/work/PROXY_TOKEN`` IS the token."""
+    folded = tuple(part.casefold() for part in parts)
+    name = folded[2] if len(folded) >= 3 and folded[0] == "profiles" else (folded[0] if folded else "")
+    return name == PROXY_TOKEN_FILE or (name.startswith(f".{PROXY_TOKEN_FILE}.") and name.endswith(".tmp"))
+
+
+def _directory_identity(path: Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of an existing ``path``, None when it does not exist; other errors propagate."""
+    try:
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _home_relative_by_identity(dest: Path, hermes_root: Path) -> tuple[str, ...] | None:
+    """Parts of ``dest`` below the Hermes home, found by the directory identity of ``dest``'s existing
+    parents. On a case-insensitive POSIX volume ``resolve()`` may keep another spelling of the home,
+    which reaches the same directory without being its textual ancestor. ``profiles/<name>`` needs
+    no anchor of its own: the walk passes it on the way to the home, and the remainder is case-folded."""
+    home = _directory_identity(hermes_root)
+    for parent in dest.parents:
+        if home is not None and _directory_identity(parent) == home:
+            return dest.relative_to(parent).parts
+    return None
+
+
+def is_proxy_token_under(target: Path, hermes_root: Path) -> bool:
+    """:func:`is_proxy_token_path` for an absolute destination: True when ``target`` lands on the
+    proxy token (or inside it) under ``hermes_root``. Only the parent is resolved, so a link already
+    at the token path still counts as the token. Ancestry is textual first, then by directory
+    identity; a path outside the Hermes root is never one. Resolution errors propagate."""
+    dest = target.parent.resolve() / target.name
+    try:
+        parts: tuple[str, ...] | None = dest.relative_to(hermes_root.resolve()).parts
+    except ValueError:
+        parts = _home_relative_by_identity(dest, hermes_root.resolve())
+    return parts is not None and is_proxy_token_path(parts)
+
+
+def external_lands_on_proxy_token(target: Path, hermes_root: Path) -> bool:
+    """True when ``target``, the absolute destination of an ``_external/`` backup member, is a proxy
+    token under ``hermes_root`` or under the installation root holding it: a profile's import must
+    not replace the default profile's or another profile's token either. The one decision the
+    import's plan and every full backup's ``_external/`` files use. Resolution errors propagate."""
+    return any(is_proxy_token_under(target, root) for root in {hermes_root, get_default_hermes_root(home=hermes_root)})

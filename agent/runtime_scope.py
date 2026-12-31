@@ -13,8 +13,9 @@ those setters cannot split it: a call that names another profile rebinds the who
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Iterator, Mapping, Optional
 
 from hermes_scope import (
     LOCAL_OWNER,
@@ -25,15 +26,21 @@ from hermes_scope import (
     ScopeSwitchRefused,
     StateToken,
     TurnScope,
+    carry,
     current_scope,
     current_state,
     push_state,
 )
 from hermes_cli.profile_env import is_process_home
 
+if TYPE_CHECKING:
+    from hermes_cli.config_store import ConfigStore
+    from hermes_cli.home_layout import HomeLayout, ProfileState
+    from hermes_cli.secret_snapshot import ProfileSecretSnapshot
+
 __all__ = [
-    "bind_profile_scope", "bind_state", "bind_terminal_policy", "bind_turn", "claim_fence", "legacy_switch",
-    "scope_for_profile",
+    "Profile", "bind_profile_scope", "bind_state", "bind_terminal_policy", "bind_turn", "carry",
+    "claim_fence", "legacy_switch", "scope_for_profile",
 ]
 
 
@@ -172,13 +179,14 @@ def _bind_whole_profile(
 
 
 @contextmanager
-def bind_profile_scope(home: str | Path, *, hydrate_secrets: bool = True) -> Iterator[Scope]:
+def bind_profile_scope(home: str | Path, *, hydrate_secrets: bool = True,
+                       defer_terminal: bool = False) -> Iterator[Scope]:
     """Run a body for local profile *home*: home, secrets and terminal policy bound together.
 
     The replacement for calling the legacy setters directly. A turn inside it is marked with
-    :func:`bind_turn`. Refuses inside a hosted scope."""
+    :func:`bind_turn`. ``defer_terminal`` is :func:`bind_state`'s. Refuses inside a hosted scope."""
     scope = scope_for_profile(home)
-    with _bind_whole_profile(scope, hydrate_secrets=hydrate_secrets):
+    with _bind_whole_profile(scope, hydrate_secrets=hydrate_secrets, defer_terminal=defer_terminal):
         yield scope
 
 
@@ -242,3 +250,88 @@ def bind_terminal_policy(policy: Mapping[str, str], *, profile_home: str | Path 
     with another profile's backend. To run under another profile's policy, bind that profile."""
     from terminal_backends.terminal_scope import set_terminal_scope
     return set_terminal_scope(dict(policy), profile_home=profile_home)
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    """Unified owner for one local Hermes profile (#151791 Step 11).
+
+    Composes :class:`~hermes_cli.home_layout.HomeLayout` (paths & lifecycle state),
+    :class:`~hermes_cli.config_store.ConfigStore` (config reads & atomic key-level writes),
+    :class:`~hermes_cli.secret_snapshot.ProfileSecretSnapshot` (layered secret resolution),
+    and :func:`bind_profile_scope` (runtime binding for the process or a routed gateway turn).
+    """
+
+    name: str
+    layout: HomeLayout
+    config: ConfigStore
+
+    @property
+    def home(self) -> Path:
+        return self.layout.home
+
+    @classmethod
+    def for_home(cls, home: str | Path) -> Profile:
+        from hermes_cli.config_store import ConfigStore
+        from hermes_cli.home_layout import HomeLayout
+        from hermes_constants import profile_name_for_home
+
+        layout = HomeLayout.for_home(home)
+        return cls(
+            name=profile_name_for_home(layout.home) or "default",
+            layout=layout,
+            config=ConfigStore.for_home(layout.home),
+        )
+
+    @classmethod
+    def for_name(cls, name: str, *, root: str | Path | None = None) -> Profile:
+        from hermes_cli.config_store import ConfigStore
+        from hermes_cli.home_layout import HomeLayout
+        from hermes_cli.profiles import normalize_profile_name
+
+        canonical = normalize_profile_name(name)
+        layout = HomeLayout.for_profile(canonical, root=root)
+        return cls(name=canonical, layout=layout, config=ConfigStore.for_home(layout.home))
+
+    @classmethod
+    def current(cls) -> Profile:
+        """The currently bound local profile, or the active ``get_hermes_home()`` when unbound."""
+        _refuse_inside_hosted("Profile.current()")
+        scope = current_scope()
+        if scope is not None and (home := scope.home()) is not None:
+            return cls.for_home(home)
+        from hermes_constants import get_hermes_home
+
+        return cls.for_home(get_hermes_home())
+
+    def state(self) -> ProfileState:
+        return self.layout.profile_state()
+
+    def is_live(self) -> bool:
+        from hermes_cli.home_layout import ProfileState
+
+        return self.state() is ProfileState.LIVE
+
+    def secrets(
+        self,
+        *,
+        process_home: Optional[bool] = None,
+        template_env: Optional[dict[str, str]] = None,
+        launch_env: Optional[Mapping[str, str]] = None,
+    ) -> ProfileSecretSnapshot:
+        from hermes_cli.secret_snapshot import build_profile_secret_snapshot
+
+        return build_profile_secret_snapshot(
+            self.home,
+            process_home=process_home,
+            template_env=template_env,
+            launch_env=launch_env,
+        )
+
+    def scope(self) -> Scope:
+        return scope_for_profile(self.home)
+
+    @contextmanager
+    def bind(self, *, hydrate_secrets: bool = True) -> Iterator[Scope]:
+        with bind_profile_scope(self.home, hydrate_secrets=hydrate_secrets) as bound:
+            yield bound

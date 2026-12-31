@@ -88,7 +88,8 @@ def test_local_relative_path_still_anchors_on_the_process_cwd(monkeypatch, host_
     import os
 
     import tools.schemas  # registers the tools dispatched through the registry
-    from tools import file_tools, terminal_tool
+    from tools import terminal_tool
+    from tools.builtin.files import tool as file_tools
 
     _, host_cwd = host_paths
     monkeypatch.setenv("TERMINAL_ENV", "local")

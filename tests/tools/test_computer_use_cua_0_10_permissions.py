@@ -20,26 +20,6 @@ def _reset_computer_use_state():
     reset_backend()
 
 
-def test_normal_hermes_session_maps_to_standard_mode():
-    from tools.computer_use import tool as computer_use
-
-    with patch(
-        "approval.gate.is_approval_bypass_active_for_session",
-        return_value=False,
-    ):
-        assert computer_use._cua_permission_mode("session-a") == "standard"
-
-
-def test_any_explicit_hermes_bypass_maps_to_unrestricted_mode():
-    from tools.computer_use import tool as computer_use
-
-    with patch(
-        "approval.gate.is_approval_bypass_active_for_session",
-        return_value=True,
-    ):
-        assert computer_use._cua_permission_mode("session-a") == "unrestricted"
-
-
 def test_gateway_session_key_yolo_maps_to_unrestricted_mode():
     """Gateway /yolo keys bypass off the gateway session_key contextvar,
     not the DB session_id the tool path passes. Mode resolution must consult

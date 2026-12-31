@@ -90,14 +90,28 @@ def _folder(root: str) -> dict[str, str]:
     return {"name": os.path.basename(root.rstrip(os.sep)) or root, "uri": file_uri(root)}
 
 
+def _windows_drive_path(raw: str, *, upper: bool = False) -> str:
+    """``/c:/foo`` → ``c:/foo`` for a DECODED ``file://`` URI body; anything else unchanged.
+
+    *upper* also upper-cases the drive. Servers that normalize URIs through vscode-uri send
+    ``/c%3A/...``: encoded colon, drive lowercased whatever the client opened. Document keys keep the
+    case the file was opened with, normally ``C:``.
+    """
+    if raw.startswith("/") and len(raw) > 2 and raw[2] == ":":
+        return (raw[1].upper() if upper else raw[1]) + raw[2:]
+    return raw
+
+
 def uri_to_path(uri: str) -> str:
     """Inverse of :func:`file_uri`."""
     if not uri.startswith("file://"):
         return uri
-    raw = uri[len("file://"):]
-    if os.name == "nt" and raw.startswith("/") and len(raw) > 2 and raw[2] == ":":
-        raw = raw[1:]  # strip leading slash before drive letter
-    return os.path.normpath(unquote(raw))
+    body = uri[len("file://"):]
+    raw = unquote(body)
+    if os.name == "nt":
+        # A literal colon is our own URI echoed back: keep its drive case, or a file opened as ``c:`` misses.
+        raw = _windows_drive_path(raw, upper=body[2:5].lower() == "%3a")
+    return os.path.normpath(raw)
 
 
 def _end_position(text: str) -> dict[str, int]:
@@ -263,7 +277,8 @@ class LSPClient:
         from terminal_backends.local import hermes_subprocess_env
         cmd = self._command
         if sys.platform == "win32" and cmd[0].lower().endswith((".cmd", ".bat")):
-            cmd = ["cmd.exe", "/c", *cmd]  # CreateProcess can't run .cmd/.bat shims directly
+            from hermes_platform.resolver.windows_system import system_tool
+            cmd = [system_tool("cmd"), "/c", *cmd]  # CreateProcess can't run .cmd/.bat shims directly
         try:
             # start_new_session=True gives the server its own process group; otherwise it inherits
             # the gateway's pgid and tools.mcp's orphan sweeper can killpg() the TUI parent with it.
@@ -845,9 +860,9 @@ def _dedupe(*lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _diagnostic_key(d: dict[str, Any]) -> str:
-    """Content-equality key: severity + code + source + message + range.  Shared with the manager's
-    cross-edit delta filter (``_diag_key``) so both layers agree on identity.  Range is included so an
-    identical error at a second site still surfaces as new (the manager line-shifts its baseline first)."""
+    """Content-equality key: severity + code + source + message + range.  Shared with the edit check's
+    cross-edit delta filter (``agent.lsp.edit_check``) so both layers agree on identity.  Range is included
+    so an identical error at a second site still surfaces as new (the check line-shifts its baseline first)."""
     rng = d.get("range") or {}
     start = rng.get("start") or {}
     end = rng.get("end") or {}

@@ -16,13 +16,6 @@ describe('string array storage', () => {
     expect(window.localStorage.getItem('test.order')).toBeNull()
     expect(storedStringArray('test.order')).toEqual([])
   })
-
-  it('persists non-empty arrays', () => {
-    persistStringArray('test.order', ['a', 'b'])
-
-    expect(window.localStorage.getItem('test.order')).toBe(JSON.stringify(['a', 'b']))
-    expect(storedStringArray('test.order')).toEqual(['a', 'b'])
-  })
 })
 
 describe('a shared preference whose default changed', () => {

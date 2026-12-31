@@ -109,8 +109,26 @@ hermes profile create backup --clone-all
 Copies **everything** — config, API keys, personality, all memories, skills, plugins. A complete working snapshot. Per-agent history is excluded (session history, `state.db`, `backups/`, `state-snapshots/`, `checkpoints/`) — these belong to the source agent and can reach tens of GB. When cloning from the default agent, the local-model runtime trees (`models/`, `runtimes/`, `node/` — downloaded weights and managed binaries, re-fetched on demand) are skipped too, as `hermes backup` already does, along with the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). Same-named folders inside a skill or a named agent are still copied. **Cron jobs are not cloned** either: they are scheduled work bound to the source agent and its delivery channel, and a clone that inherited them would run every job twice (two gateways, same job ids). The new agent starts with an empty `cron/`. For a full backup including history and cron jobs, use `hermes profile export` or `hermes backup` instead.
 
 :::note[OAuth logins are shared, not copied]
-Anthropic (Claude Pro/Max), OpenAI Codex, xAI OAuth, and Nous Portal logins use **single-use refresh tokens** — a copy of one is not a second credential, it is the same credential with two owners, and the first agent to refresh it revokes it for every other copy. `--clone-all` (and a logins copy made by `--isolated-auth` or from a named agent) therefore drops those OAuth rows from the copy. The new agent keeps reading the login from the root `~/.hermes/auth.json` unless the copy's saved logins (`auth.json`) kept another credential for that provider (a stored API key, or for Nous an agent key), which it uses instead. A key in the agent's `.env` does not shadow the root login. A token refresh performed inside any agent is written back to root, so all agents stay signed in. Static API keys are copied as usual. To give an agent its own separate OAuth login, run `hermes -p <name> auth add <provider>` inside it. That login is saved in the agent's own `auth.json`, also when root has no login for the provider yet, and from then on the agent uses it instead of the root login; root's `auth.json` is not changed. If the login cannot be saved, the command fails with an error instead of printing `Added`.
+Anthropic (Claude Pro/Max), OpenAI Codex, xAI OAuth, and Nous Portal logins use **single-use refresh tokens** — a copy of one is not a second credential, it is the same credential with two owners, and the first agent to refresh it revokes it for every other copy. `--clone-all` (and a logins copy made by `--isolated-auth` or from a named agent) therefore drops those OAuth rows from the copy. The new agent keeps reading the login from the root `~/.hermes/auth.json` unless the copy's saved logins (`auth.json`) kept another credential for that provider (a stored API key, or for Nous an agent key), which it uses instead. A key in the agent's `.env` does not shadow the root login. A token refresh performed inside any agent is written back to root, so all agents stay signed in. Static API keys are copied as usual. To give an agent its own separate OAuth login, run `hermes -p <name> auth add <provider>` inside it. That login is saved in the agent's own `auth.json`, also when root has no login for the provider yet, and from then on the agent uses it instead of the root login; root's `auth.json` is not changed. `hermes -p <name> auth list` and `hermes -p <name> auth status <provider>` print `inherited from the default profile` while the agent still uses root's login; [`auth.inherit_default_logins: false`](#own-logins-only) stops the sharing. If the login cannot be saved, the command fails with an error instead of printing `Added`.
 :::
+
+### Keep an agent on its own logins [#own-logins-only]
+
+A named agent uses the default agent's logins and stored API keys for every provider it has none for, so those requests run and bill on the default agent's account. To stop that for one agent, set `auth.inherit_default_logins` to `false` (default: `true`) in its config and sign it in itself:
+
+```bash
+hermes -p work config set auth.inherit_default_logins false
+hermes -p work auth add openai-codex
+```
+
+- A provider the agent has no login or key for now reads as signed out. Keys in the agent's own `.env` keep working.
+- The Nous Portal sign-in that agents share is not offered to this agent, and signing it in or out of Nous leaves the shared one alone. That includes a login this agent itself shared before the setting was turned off: the other agents can still use it after `hermes -p work auth logout nous`.
+- Logins and keys already copied into the agent's `auth.json` stay. Check with `hermes -p work auth list` and drop them with `hermes -p work auth remove`. Drop a copied OAuth login before the agent uses it: as each refresh of one copy revokes the other, it could sign the default agent out. A Nous login imported from the shared one is still the same account: sign the agent in to Nous again right after turning the setting off.
+- Restart the agent's gateway and start new chats after changing the setting: a chat that is already running can keep sending the login it holds. A session with a frozen config, such as a Kanban worker's, keeps the value it started with.
+- `hermes -p work cloud ...` always uses the default agent's Nous login, and a run with `--ignore-user-config` or `--safe-mode` ignores this setting like any other.
+- With [Remote Config](./remote-config.md), the login that fetches the agent's settings at startup is chosen before this setting is known, so it can still be the shared one. After that the agent needs its own Nous login: without one it cannot save settings or receive changes until it restarts.
+
+The setting does nothing in the default agent. It separates accounts and billing; it is not a security boundary, since agents of one OS user can read each other's files.
 
 ### Clone from a specific agent [#clone-from-a-specific-profile]
 
@@ -260,12 +278,14 @@ Also note:
 
 ## Running gateways
 
-Each agent runs its own gateway as a separate process with its own bot token:
+One gateway per machine serves every agent. Run it from the default agent; it connects each agent's own bot tokens and keeps each agent's sessions, memory and config separate:
 
 ```bash
-coder gateway start           # starts coder's gateway
-assistant gateway start       # starts assistant's gateway (separate process)
+hermes gateway start          # the host gateway: serves default, coder, assistant, ...
+hermes gateway status
 ```
+
+A named agent does not get a gateway of its own: `coder gateway start` or `coder gateway install` is refused and points you at the host gateway. If an older install still runs one gateway per agent, fold them onto one with `hermes gateway migrate --multiplex`. See [Running many gateways at once](./multi-profile-gateways.md#no-new-per-profile-gateways) for the details and the remaining exceptions.
 
 ### Different bot tokens
 
@@ -286,11 +306,10 @@ If two agents accidentally use the same bot token, the second gateway will be bl
 ### Persistent services
 
 ```bash
-coder gateway install         # creates hermes-gateway-coder systemd/launchd service
-assistant gateway install     # creates hermes-gateway-assistant service
+hermes gateway install        # creates the hermes-gateway systemd/launchd service (Scheduled Task on Windows)
 ```
 
-Each agent gets its own service name. They run independently.
+That one service serves every agent. A separate per-agent service (`hermes-gateway-<name>`) is only for a fleet split across UNIX users or a `HERMES_HOME` outside `profiles/`, and needs `--force`: `hermes -p coder gateway install --force`.
 
 :::note[Inside the official Docker image]
 Per-agent gateways are supervised by [s6-overlay](https://github.com/just-containers/s6-overlay) (PID 1 in the container), so `hermes profile create <name>` automatically registers an s6 service slot at `/run/hermes-service/gateway-<name>/`. `hermes -p <name> gateway start/stop/restart` dispatches to `s6-svc` instead of spawning a bare process — crashes are auto-restarted and `docker restart` preserves the previously-running set of gateways. See [Per-agent gateway supervision](./docker.md#per-profile-gateway-supervision) for details.
@@ -355,11 +374,11 @@ hermes profile show coder     # detailed info for one profile
 hermes profile rename coder dev-bot   # rename (updates alias; removes the old name's gateway service)
 hermes profile migrate-identity coder dev-bot   # retry a rename's identity migration
 hermes profile purge-identity dev-bot   # retry a delete's identity purge
-hermes profile export coder   # pack into coder.tar.gz (shareable; keys stripped)
+hermes profile export coder   # pack into ~/.hermes/profile-exports/coder-<timestamp>.tar.gz (shareable; keys stripped)
 hermes profile import coder.tar.gz   # install an archive as a new profile
 ```
 
-In chat, the same two live as `/export` and `/import` — and in the desktop app as **⌘K → Export agent…** / **Import agent…**. See [Sharing an agent](#sharing-a-profile).
+In chat, the same two live as `/backup export` and `/backup import` — and in the desktop app as **⌘K → Export agent…** / **Import agent…**. See [Sharing an agent](#sharing-a-profile).
 
 ### Naming the default agent [#naming-the-default-profile]
 
@@ -443,7 +462,7 @@ The default agent is simply `~/.hermes` itself. No migration needed — existing
 
 An agent you built on one machine can go to another — your own workstation, a teammate's laptop, or the community. Two paths:
 
-**Send a file.** `/export` packs the agent into one `.tar.gz` — skills, memory, persona, crons, plugins, settings, and (from the desktop) your theme and layout. API keys are stripped. The recipient runs `/import`.
+**Send a file.** `/backup export` packs the agent into one `.tar.gz` — skills, memory, persona, crons, plugins, settings, and (from the desktop) your theme and layout. API keys are stripped. The recipient runs `/backup import`. Approvals stay with the machine that gave them: an imported agent starts without shell-hook approvals (`shell-hooks-allowlist.json`, `hooks_auto_accept`), plugin capability grants or saved `command_allowlist` entries, even when moving your own agent. The same goes for the directories you trusted (`skills.trusted_project_dirs`, `lsp.trusted_workspaces`) and for the settings that run a program while Hermes loads the agent's keys (`secrets.command`, `secrets.onepassword.binary_path`), and for the server that receives your Bitwarden or 1Password Connect token (`secrets.bitwarden.server_url`, or `BWS_SERVER_URL`, `BWS_CONFIG_FILE` and `OP_CONNECT_HOST`, also in the archive's `.env` or `.op.env`). When the shared agent named such a server, `secrets.bitwarden.enabled` or `secrets.onepassword.enabled` is left out too, so set the server before you turn that source back on. A `PATH` in the archive's `.env` or `.op.env` is not copied either. The import names the ones it left out, so you can set them again. Other names in these two files, and at the top level of `config.yaml`, are copied as shipped and not listed. That includes names the Bitwarden and 1Password programs use too, such as `HOME`, `BWS_PROFILE`, `OP_CONFIG_DIR` and the proxy and certificate settings. If the agent comes from someone else, read these files before you start it with your own Bitwarden or 1Password token. To review a user plugin’s capabilities, run `hermes -p <name> plugins enable <plugin>` interactively. Noninteractive sessions skip unapproved hooks. When replacing an existing distribution config, Hermes stops if either config cannot be read or parsed. Correct the file and retry to keep the recipient’s approvals.
 
 Machine-specific PM state is not portable. Export, import, and distribution
 install exclude `installs/`, `tools/`, and `cache/` at an agent's root.
@@ -455,7 +474,7 @@ through [PM](../reference/package-management.md), rather than copying environmen
 
 ```bash
 # In chat, run /export, hand over the file, and they run /import on it
-hermes profile export coder
+hermes profile export coder -o ./coder.tar.gz
 hermes profile import ./coder.tar.gz --name coder
 ```
 

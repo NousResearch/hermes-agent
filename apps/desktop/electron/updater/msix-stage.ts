@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { type NativeCommandResult, READ_SAFE_XML_PS, runChannelPowerShell } from './channel-native'
 import { channelPublicBase } from './channel-protocol'
 import { POWERSHELL_PATH } from './relaunch-waiter'
+import { copyScriptBytes } from './script-copy'
 
 export const STAGE_MSIX_SCRIPT = 'stage-msix-update.ps1'
 
@@ -263,7 +264,7 @@ export async function stageMsixPackage(
   const copiedScript = path.join(stageDir, STAGE_MSIX_SCRIPT)
 
   try {
-    await fs.promises.copyFile(options.scriptPath, copiedScript)
+    await copyScriptBytes(options.scriptPath, copiedScript)
 
     const args = buildStageMsixArgs(copiedScript, descriptor)
 

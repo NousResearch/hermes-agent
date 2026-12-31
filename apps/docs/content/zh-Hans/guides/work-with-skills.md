@@ -26,10 +26,12 @@ hermes skills list
 
 输出包含名称和描述的紧凑列表：
 
+此示例包含可选技能。使用相关命令前请先安装 `ascii-art` 和 `excalidraw`。
+
 ```
 ascii-art         Generate ASCII art using pyfiglet, cowsay, boxes...
 arxiv             Search and retrieve academic papers from arXiv...
-github-pr-workflow Full PR lifecycle — create branches, commit...
+github            GitHub via gh CLI: PRs, issues, reviews, repos, auth.
 plan              Plan mode — inspect context, write a markdown...
 excalidraw        Create hand-drawn style diagrams using Excalidraw...
 ```
@@ -64,7 +66,7 @@ excalidraw        Create hand-drawn style diagrams using Excalidraw...
 # 加载 skill 并指定任务
 /ascii-art Make a banner that says "HELLO WORLD"
 /plan Design a REST API for a todo app
-/github-pr-workflow Create a PR for the auth refactor
+/github Create a PR for the auth refactor
 
 # 只输入 skill 名称（不带任务）会加载它并让你描述需求
 /excalidraw

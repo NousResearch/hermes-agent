@@ -4,6 +4,8 @@ import logging
 import subprocess
 import sys
 
+from hermes_cli import gateway_service_owner
+
 logger = logging.getLogger(__name__)
 
 _PROBE_ERRORS = (OSError, subprocess.TimeoutExpired, RuntimeError)
@@ -26,6 +28,10 @@ def record_service_choice(choice: str, config: dict | None = None) -> None:
 
     if choice not in {"install", "decline"}:
         raise ValueError("service_install_choice must be install or decline")
+    if user := gateway_service_owner.adopted_foreign_service_account():
+        # The active home is another account's system unit home: saving would rewrite its config.
+        print(f"Gateway service choice not saved: this home belongs to {user}.")
+        return
     current = load_config()
     current.setdefault("gateway", {})["service_install_choice"] = choice
     save_config(current)
@@ -66,6 +72,7 @@ def with_service_choice(cmd_gateway):
     """``gateway install|uninstall`` with ``--decline``: install records the opt-out and installs
     nothing; uninstall records it once login start is off. ``uninstall --keep-running`` turns off
     login start only. Without either flag: ``cmd_gateway``."""
+    @gateway_service_owner.service_operation()  # the choice recorded after the uninstall is part of it
     def run(args):
         from hermes_cli import gateway as gw
         from hermes_cli.config import is_managed, managed_error
@@ -327,7 +334,7 @@ def _recorded_choice():
     """Effective ``gateway.service_install_choice``: config.yaml, ``${VAR}`` expansion and the
     managed overlay, read without creating anything under HERMES_HOME (no dirs, no backups).
     Raises on unreadable or invalid config so callers never mistake a read error for ``None``."""
-    from hermes_cli.config import _expand_env_vars, get_config_path
+    from hermes_cli.config import expand_config_refs, get_config_path
     from hermes_cli.config_backend import config_exists, read_config_doc
     from hermes_cli.managed_scope import apply_managed_overlay
 
@@ -335,7 +342,7 @@ def _recorded_choice():
     raw = read_config_doc(path) if config_exists(path) else {}
     base = _expand_choice_from_dotenv(raw) if isinstance(raw, dict) else {}
     # Same order as load_config: user ${VAR} expansion first, then the managed overlay wins.
-    data = apply_managed_overlay(_expand_env_vars(base))
+    data = apply_managed_overlay(expand_config_refs(base))
     gateway_cfg = data.get("gateway")
     return gateway_cfg.get("service_install_choice") if isinstance(gateway_cfg, dict) else None
 

@@ -290,6 +290,38 @@ def test_chromium_autoinstall_is_one_shot(browser_store, monkeypatch, fails):
     assert calls == [("ensure", {"name": "chromium", "explicit": False})]
 
 
+@pytest.mark.parametrize("declined", [
+    {"security": {"allow_lazy_installs": False}},
+    {"browser": {"executable_path": "no-such-browser"}},
+])
+def test_a_profile_that_declines_the_download_leaves_it_for_another_profile(browser_store, monkeypatch, tmp_path,
+                                                                           declined):
+    """One process serves several profiles: a launch that policy refuses has not used the one attempt."""
+    import pm.client
+    from agent.runtime_scope import bind_profile_scope
+
+    _, _, publish = browser_store
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+    calls = []
+
+    def request(operation, payload, **kwargs):
+        calls.append(operation)
+        publish("chromium")
+
+    monkeypatch.setattr(pm.client, "_request", request)
+    other = tmp_path / "other-profile"
+    other.mkdir()
+    (other / "config.yaml").write_text(json.dumps(declined), encoding="utf-8")
+    with bind_profile_scope(other, hydrate_secrets=False):
+        assert launcher.chromium_ready()[0] is False
+    assert calls == []
+
+    assert launcher.chromium_installs_on_first_use() is True
+    assert launcher.chromium_ready() == (True, "")
+    assert calls == ["ensure"]
+
+
 @pytest.mark.parametrize("policy", ["docker", "disabled", "termux", "override"])
 def test_chromium_acquisition_policy(browser_store, monkeypatch, policy, tmp_path):
     import pm.client

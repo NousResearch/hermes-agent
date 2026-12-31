@@ -224,11 +224,13 @@ def _chromium_autoinstall_allowed() -> bool:
 def _maybe_autoinstall_chromium() -> bool:
     """One-shot ``pm.ensure("chromium")`` (a failed ~170 MB download must not retry per call)."""
     global _autoinstall_attempted
-    if _autoinstall_attempted:
+    # Only an eligible launch spends the attempt: another profile in this process may be allowed to download.
+    if _autoinstall_attempted or not _chromium_autoinstall_allowed():
         return False
-    _autoinstall_attempted = True
-    if not _chromium_autoinstall_allowed():
-        return False
+    with _lock:
+        if _autoinstall_attempted:
+            return False
+        _autoinstall_attempted = True
     from pm import InstallError, ensure
     logger.info("browser: installing PM's pinned Chromium")
     try:

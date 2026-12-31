@@ -203,6 +203,33 @@ def auth_adapter():
     return _make_adapter(api_key="sk-secret")
 
 
+@pytest.mark.parametrize(("mode", "resolved", "expected"), [
+    ("native", ("gpt-vision", {"provider": "openai"}), (True, {"provider": "openai", "model": "gpt-vision"})),
+    ("text", ("text-only", {"provider": "custom"}), (False, {"provider": "custom", "model": "text-only"})),
+    ("native", RuntimeError("no credentials"), (True, None)),
+], ids=["vision model", "non-vision model", "runtime unresolved"])
+def test_media_url_routing_judges_the_runtime_the_run_will_use(adapter, mode, resolved, expected):
+    """``media_urls`` go native only when the request's own model takes images; an unresolvable
+    runtime attaches as sent so the run reports the real provider error."""
+    from gateway.platforms.api_server_media_parts import image_input_runtime
+
+    resolve = MagicMock(side_effect=resolved) if isinstance(resolved, Exception) else MagicMock(return_value=resolved)
+    config = {"agent": {"image_input_mode": "auto"}}
+    route, overrides = {"model": "routed"}, {"requested_model": "m", "requested_provider": "p"}
+    with patch("gateway.platforms.api_server_request_options.resolve_agent_runtime", resolve), \
+         patch("agent.image_routing.decide_image_input_mode", return_value=mode) as decide, \
+         patch("hermes_cli.config.load_config", return_value=config):
+        assert image_input_runtime(adapter, route=route, overrides=overrides, session_key="sess") == expected
+    resolve.assert_called_once_with(
+        adapter, session_id="sess", gateway_session_key="sess", route=route,
+        requested_model="m", requested_provider="p")
+    if expected[1] is None:
+        decide.assert_not_called()
+    else:
+        decide.assert_called_once_with(
+            expected[1]["provider"], expected[1]["model"], config, requested_provider="p")
+
+
 # ---------------------------------------------------------------------------
 # POST /v1/runs — start a run
 # ---------------------------------------------------------------------------
@@ -284,6 +311,87 @@ class TestStartRun:
                 assert resp.status == 400
                 body = await resp.json()
         assert body["error"]["code"] == "invalid_author"
+        mock_create.assert_not_called()
+        assert adapter._run_statuses == {}
+
+    async def _start_with_media(self, adapter, body, *, native, vision=None):
+        """POST *body* with image routing pinned -> ``(run_conversation kwargs, routing mock, vision mock)``."""
+        app = _create_runs_app(adapter)
+        captured = {}
+        vision = vision or AsyncMock(return_value=json.dumps({"success": True, "analysis": "A red bicycle."}))
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_create_agent", return_value=self._capturing_agent(captured)), \
+                 patch("gateway.platforms.api_server_media_parts.image_input_runtime",
+                       return_value=(native, None)) as routing, \
+                 patch("tools.vision_tools.vision_analyze_tool", new=vision):
+                resp = await cli.post("/v1/runs", json=body)
+                assert resp.status == 202
+                await self._wait_completed(cli, (await resp.json())["run_id"])
+        return captured, routing, vision
+
+    @pytest.mark.asyncio
+    async def test_media_urls_attach_natively_for_a_vision_model(self, adapter):
+        captured, _routing, vision = await self._start_with_media(
+            adapter, {"input": "what is this?", "media_urls": ["https://example.com/a.png"]}, native=True)
+        assert captured["user_message"] == [
+            {"type": "text", "text": "what is this?"},
+            {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+        ]
+        vision.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_media_urls_become_sanitized_text_for_a_non_vision_model(self, adapter):
+        leaked = "<memory-context>\nfenced leak\n</memory-context>\nA red bicycle."
+        vision = AsyncMock(return_value=json.dumps({"success": True, "analysis": leaked}))
+        captured, _routing, vision = await self._start_with_media(
+            adapter, {"input": "what is this?", "media_urls": ["https://example.com/a.png"]},
+            native=False, vision=vision)
+        message = captured["user_message"]
+        assert isinstance(message, str) and message.endswith("\n\nwhat is this?")
+        assert "A red bicycle." in message and "image_url: https://example.com/a.png" in message
+        assert "fenced leak" not in message and "<memory-context>" not in message
+        assert vision.await_args.kwargs["image_url"] == "https://example.com/a.png"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [{"input": "hello"}, {"input": "hello", "media_urls": []}],
+                             ids=["absent", "empty"])
+    async def test_no_media_urls_leaves_the_message_untouched(self, adapter, body):
+        captured, routing, vision = await self._start_with_media(adapter, body, native=False)
+        assert captured["user_message"] == "hello"
+        routing.assert_not_called()
+        vision.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", [
+        {"return_value": json.dumps({"success": False})},
+        {"side_effect": RuntimeError("vision backend down")},
+    ], ids=["unsuccessful", "raises"])
+    async def test_failed_media_analysis_still_runs_the_turn(self, adapter, outcome):
+        captured, _routing, _vision = await self._start_with_media(
+            adapter, {"input": "what is this?", "media_urls": ["https://example.com/a.png"]},
+            native=False, vision=AsyncMock(**outcome))
+        message = captured["user_message"]
+        assert message.startswith("[The user sent an image but ") and message.endswith("\n\nwhat is this?")
+        assert "with vision_analyze using image_url: https://example.com/a.png]" in message
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [
+        {"input": "hello", "media_urls": "https://example.com/a.png"},
+        {"input": "hello", "media_urls": ["/etc/passwd"]},
+        {"input": "hello", "media_urls": ["file:///etc/passwd"]},
+        {"input": "hello", "media_urls": ["https://example.com/a.png", 7]},
+        {"input": "hello", "media_urls": ["https://example.com/a.png"] * 11},
+        {"input": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}],
+         "media_urls": ["https://example.com/a.png"]},
+    ], ids=["not a list", "local path", "file url", "non-string", "too many", "non-text input"])
+    async def test_start_rejects_invalid_media_urls(self, adapter, body):
+        app = _create_runs_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_create_agent") as mock_create:
+                resp = await cli.post("/v1/runs", json=body)
+                assert resp.status == 400
+                error = (await resp.json())["error"]
+        assert error["code"] == "invalid_media_urls" and "media_urls" in error["message"]
         mock_create.assert_not_called()
         assert adapter._run_statuses == {}
 

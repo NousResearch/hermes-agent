@@ -901,6 +901,11 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     if input_err is not None:
         return input_err
     try:
+        from gateway.platforms.api_server_media_parts import attach_run_media, parse_run_media_urls
+        media_urls = parse_run_media_urls(body, user_message)
+    except ValueError as exc:
+        return _json_error(_openai_error, str(exc).partition(":")[2], code="invalid_media_urls", status=400)
+    try:
         turn_author = _api_server._request_turn_author(body)
     except ValueError as exc:
         return _json_error(_openai_error, str(exc), code="invalid_author", status=400)
@@ -930,6 +935,11 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     limited = self._concurrency_limited_response()
     if limited is not None:
         return limited
+    if media_urls:
+        # Before admission: the live Bot Chat and session-authority paths take the turn's content there.
+        user_message = await attach_run_media(
+            self, user_message, media_urls, route=route, overrides=agent_overrides,
+            session_key=gateway_session_key or session_id)
     run_id = f"run_{uuid.uuid4().hex}"
     self._run_owners[run_id] = self._run_idempotency_scope(request)
     # Same precedence as /v1/responses: body session_id > response chain > X-Hermes-Session-Key

@@ -110,3 +110,68 @@ def audio_input_native(adapter: Any, *, route: Optional[dict[str, Any]], overrid
         "audio", str(rk.get("provider") or ""), str(model or ""), load_config(),
         requested_provider=str(overrides.get("requested_provider") or ""),
         api_mode=str(rk.get("api_mode") or "")) == "native"
+
+
+# POST /v1/runs ``media_urls``: images sent beside a text ``input``.
+MAX_RUN_MEDIA_URLS = 10
+
+
+def parse_run_media_urls(body: dict[str, Any], user_message: Any) -> list[str]:
+    """Validated ``media_urls`` of a POST /v1/runs body ([] when absent); raises ValueError.
+
+    Only http(s) URLs: the caller is remote, so a local path would be a file read on this host."""
+    raw = body.get("media_urls")
+    if raw is None or raw == []:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_RUN_MEDIA_URLS:
+        raise ValueError(f"invalid_media_urls:'media_urls' must be a list of at most {MAX_RUN_MEDIA_URLS} image URLs.")
+    urls = [item.strip() for item in raw if isinstance(item, str)]
+    if len(urls) != len(raw) or not all(u.lower().startswith(("http://", "https://")) for u in urls):
+        raise ValueError("invalid_media_urls:'media_urls' entries must be http(s) image URLs.")
+    if not isinstance(user_message, str):
+        raise ValueError("invalid_media_urls:'media_urls' needs a text 'input'; send image content parts instead.")
+    return urls
+
+
+def image_input_runtime(adapter: Any, *, route: Optional[dict[str, Any]], overrides: dict[str, Any],
+                        session_key: Optional[str]) -> tuple[bool, Optional[dict[str, Any]]]:
+    """``(native, runtime)``: whether the model this request runs on takes images natively
+    (``agent.image_routing.decide_image_input_mode``), and the runtime a text-mode analysis binds.
+    Blocking, like ``audio_input_native``: call it off the event loop."""
+    from agent.image_routing import decide_image_input_mode
+    from gateway.platforms.api_server_request_options import resolve_agent_runtime
+    from hermes_cli.config import load_config
+
+    try:
+        model, rk, *_ = resolve_agent_runtime(
+            adapter, session_id=session_key, gateway_session_key=session_key, route=route,
+            requested_model=overrides.get("requested_model"), requested_provider=overrides.get("requested_provider"))
+    except Exception:  # provider auth failure: attach as sent, so the run reports the real error
+        logger.debug("image routing: runtime resolution failed; deferring to the run", exc_info=True)
+        return True, None
+    try:
+        mode = decide_image_input_mode(
+            str(rk.get("provider") or ""), str(model or ""), load_config(),
+            requested_provider=str(overrides.get("requested_provider") or ""))
+    except Exception:
+        logger.debug("image routing: decision failed, falling back to text", exc_info=True)
+        mode = "text"
+    return mode == "native", {**rk, "model": model}
+
+
+async def attach_run_media(adapter: Any, user_message: str, media_urls: list[str], *, route, overrides,
+                           session_key: Optional[str]) -> Any:
+    """The user turn for a run with ``media_urls``, routed like inbound platform images: image
+    parts for a model that takes them, else ``vision_analyze`` descriptions prepended as text."""
+    import asyncio
+
+    native, runtime = await asyncio.to_thread(
+        image_input_runtime, adapter, route=route, overrides=overrides, session_key=session_key)
+    if native:
+        return [{"type": "text", "text": user_message},
+                *({"type": "image_url", "image_url": {"url": url}} for url in media_urls)]
+    from agent.auxiliary_client import scoped_runtime_main
+    from gateway.vision import enrich_message_with_vision
+
+    with scoped_runtime_main(runtime):
+        return await enrich_message_with_vision(user_message, media_urls)

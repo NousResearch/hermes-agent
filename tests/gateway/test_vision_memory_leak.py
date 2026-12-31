@@ -52,3 +52,15 @@ class TestEnrichMessageWithVision:
         assert "photograph of a dog" in out
         assert "fenced leak" not in out
         assert "<memory-context>" not in out
+
+    def test_shared_helper_strips_fenced_leak(self):
+        """``gateway.vision`` is the one copy the gateway and POST /v1/runs both call."""
+        from gateway.vision import enrich_message_with_vision
+
+        leaked = "<memory-context>\nfenced leak\n</memory-context>\nA photograph of a dog."
+        fake_result = json.dumps({"success": True, "analysis": leaked})
+        with patch("tools.vision_tools.vision_analyze_tool", new=AsyncMock(return_value=fake_result)):
+            out = _run(enrich_message_with_vision("caption", ["/tmp/img.jpg"]))
+        assert "photograph of a dog" in out and out.endswith("\n\ncaption")
+        assert "fenced leak" not in out
+        assert "<memory-context>" not in out

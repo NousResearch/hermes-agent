@@ -24,7 +24,8 @@
 import type { PersistedTurn } from '@hermes/shared'
 
 import { isRowId, isTurnUserBubble, receiptUserRowIds } from '@/app/session/hooks/use-message-stream/receipt-user-rows'
-import { storedReplyRows, transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
+import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
+import { pageReplacesReply } from '@/app/session/hooks/use-session-actions/replaced-reply'
 import { type ChatMessage, isLocalSystemNotice, isTurnPrompt } from '@/lib/chat-messages'
 
 /** Index of the turn's prompt in the window, by the receipt's own identity. */
@@ -93,6 +94,18 @@ function windowTurnIndices(window: ChatMessage[], end: number, first: number, la
   return indices
 }
 
+/** Stored ids of the reply text rows the page paints (an answer or a stopped partial, never a tool row). */
+const pageReplyRows = (page: ChatMessage[]): Set<number> =>
+  new Set(
+    page.flatMap(message =>
+      message.role === 'assistant'
+        ? message.parts.flatMap(part =>
+            part.type === 'text' && part.sourceRowId !== undefined ? [part.sourceRowId] : []
+          )
+        : []
+    )
+  )
+
 /**
  * Whether the page's copy of the turn includes its reply. A receipt that is not `complete` can
  * address only the rows that were stored (agent/persisted_turn_receipt.py): when the final answer
@@ -104,36 +117,36 @@ function pageHoldsTheReply(message: ChatMessage, last: number, replyRows: Set<nu
   return Boolean(message.persistedTurn?.complete || message.interrupted) || replyRows.has(last)
 }
 
-/**
- * Whether the answer the receipt names was stored and the page, which runs past it, has no such row any
- * more: a later compaction saved the turn's kept rows again under new ids, and the page holds those.
- */
-function answerWasSavedAgain(receipt: PersistedTurn, last: number, pageRows: Set<number>): boolean {
-  return receipt.final_assistant_row_id === last && !pageRows.has(last)
-}
-
 /** Window indices of the receipt turn ending at `end` that the page holds whole. */
 function receiptTurnIndices(
   window: ChatMessage[],
   end: number,
+  page: ChatMessage[],
   pageRows: Set<number>,
   replyRows: Set<number>
 ): number[] {
   const bounds = receiptBounds(window[end])
 
-  if (
-    !bounds ||
-    !pageRows.has(bounds.first) ||
-    Math.max(...pageRows) < bounds.last ||
-    !(
-      pageHoldsTheReply(window[end], bounds.last, replyRows) ||
-      answerWasSavedAgain(bounds.receipt, bounds.last, pageRows)
-    )
-  ) {
+  if (!bounds || !pageRows.has(bounds.first) || Math.max(...pageRows) < bounds.last) {
     return []
   }
 
-  return windowTurnIndices(window, end, bounds.first, bounds.last, bounds.receipt)
+  const indices = windowTurnIndices(window, end, bounds.first, bounds.last, bounds.receipt)
+
+  if (pageHoldsTheReply(window[end], bounds.last, replyRows)) {
+    return indices
+  }
+
+  // A compaction can save the end of the turn again under new ids. The page then has to show all of it.
+  const turn = indices.map(index => window[index])
+  const replies = turn.filter(message => message.role === 'assistant')
+  const prompts = turn.slice(1).filter(message => message.role !== 'assistant')
+
+  return !window[end].error &&
+    prompts.every(message => message.rowId !== undefined && pageRows.has(message.rowId)) &&
+    pageReplacesReply(replies, bounds.receipt, page)
+    ? indices
+    : []
 }
 
 /** The window without the turns the page holds whole, and where their notices go. */
@@ -198,14 +211,14 @@ export function dropReceiptTurnsThePageHolds(window: ChatMessage[], page: ChatMe
   }
 
   const dropped = new Set<number>()
-  const replyRows = storedReplyRows(page)
+  const replyRows = pageReplyRows(page)
 
   window.forEach((message, index) => {
     if (!message.persistedTurn || message.pending) {
       return
     }
 
-    const indices = receiptTurnIndices(window, index, pageRows, replyRows)
+    const indices = receiptTurnIndices(window, index, page, pageRows, replyRows)
 
     indices.forEach(at => dropped.add(at))
 

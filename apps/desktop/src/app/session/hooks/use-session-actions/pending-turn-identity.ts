@@ -1,6 +1,8 @@
 import { type ChatMessage, chatMessageText, spliceOlderPreservedRows } from '@/lib/chat-messages'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
+import { pageReplacesReply } from './replaced-reply'
+
 /** A hydrated bubble can contain several source rows, including the final reply. */
 export function transcriptRowIds(message: ChatMessage): number[] {
   const ids = message.parts.flatMap(part => (part.sourceRowId !== undefined ? [part.sourceRowId] : []))
@@ -11,19 +13,6 @@ export function transcriptRowIds(message: ChatMessage): number[] {
 /** The stored row of a completed reply's answer, which need not be the row its bubble is addressed by. */
 export function finalReplyRowId(message: ChatMessage): number | undefined {
   return message.persistedTurn?.final_assistant_row_id ?? message.rowId
-}
-
-/** Stored rows the page shows as reply text: an answer or narration, never a tool row. */
-export function storedReplyRows(page: ChatMessage[]): Set<number> {
-  return new Set(
-    page.flatMap(message =>
-      message.role === 'assistant'
-        ? message.parts.flatMap(part =>
-            part.type === 'text' && part.sourceRowId !== undefined ? [part.sourceRowId] : []
-          )
-        : []
-    )
-  )
 }
 
 /** Unknown identity is not a match, but remains eligible for legacy live projection. */
@@ -95,19 +84,6 @@ export function acknowledgedTranscriptBoundary(next: ChatMessage[], previous: Ch
   return { localIndex: -1, storedIndex: -1 }
 }
 
-/** Whether a reply on the page has all the words this one ends on: a live reply can hold text nothing stored. */
-function showsAnswerOf(message: ChatMessage, page: ChatMessage[]): boolean {
-  const last = message.parts.findLast(part => part.type === 'text')
-  const words = last?.type === 'text' ? last.text.trim() : ''
-
-  return (
-    words !== '' &&
-    page.some(
-      row => row.role === 'assistant' && row.parts.some(part => part.type === 'text' && part.text.includes(words))
-    )
-  )
-}
-
 /** A settled live reply whose receipt shows that the store owns it, or has rewritten it. A turn stopped before
  *  it began has no receipt: its reply is the notice its stored greyed prompt (`greyedPrompts`) carries. */
 export function receiptRetiresReply(
@@ -135,27 +111,7 @@ export function receiptRetiresReply(
     return true
   }
 
-  // A reply the provider cut off and continued is stored in pieces, so its receipt names no single final
-  // row. The page showing the turn's last stored row as reply text has all of it.
-  if (
-    typeof receipt.final_assistant_row_id !== 'number' &&
-    !message.interrupted &&
-    !message.error &&
-    storedReplyRows(page).has(receipt.row_ids.at(-1) ?? -1)
-  ) {
-    return true
-  }
-
-  // A compaction can save only the end of a turn again: the page still holds earlier rows of the turn and
-  // runs past its answer, but knows the answer by a new id. Kept, this copy trails below every newer turn.
-  const answer = receipt.final_assistant_row_id
-
-  if (
-    typeof answer === 'number' &&
-    answer < lastStoredRowId &&
-    receipt.row_ids.some(rowId => rowId < answer && storedRowIds.has(rowId)) &&
-    showsAnswerOf(message, page)
-  ) {
+  if (!message.interrupted && !message.error && pageReplacesReply([message], receipt, page)) {
     return true
   }
 

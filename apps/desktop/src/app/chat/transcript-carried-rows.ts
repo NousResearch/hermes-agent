@@ -59,11 +59,20 @@ export function withCurrentRowIds(previous: ChatMessage[], page: ChatMessage[]):
   })
 }
 
+/** What identifies a line or tool call of a reply; undefined for the parts a reader can do without. */
+function contentKey(part: ChatMessage['parts'][number]): string | undefined {
+  if (part.type === 'tool-call') {
+    return `tool ${part.toolCallId}`
+  }
+
+  return part.type === 'text' ? `text ${part.sourceRowId ?? part.text}` : undefined
+}
+
 /**
  * `page` with its opening reply joined to the part of that reply the window holds. A page can open inside
  * a long turn the window already holds up to an earlier row: both copies share rows, neither carries the
  * other, and the merge would draw the shared ones twice. The window's part runs to the first shared row
- * and the page's copy continues from there.
+ * and the page's copy continues from there, unless that would leave out a line or tool call of either.
  */
 export function withOpeningReplyJoined(page: ChatMessage[], window: ChatMessage[]): ChatMessage[] {
   const at = page.findIndex(message => message.rowId !== undefined)
@@ -93,6 +102,12 @@ export function withOpeningReplyJoined(page: ChatMessage[], window: ChatMessage[
 
     const { id, rowId, messageUid } = held
     const parts = [...held.parts.slice(0, heldRows.indexOf(rows[from])), ...opening.parts.slice(from)]
+
+    const kept = new Set([undefined, ...parts.map(contentKey)])
+
+    if (![...held.parts, ...opening.parts].every(part => kept.has(contentKey(part)))) {
+      return page
+    }
 
     return page.map((message, index) => (index === at ? { ...opening, id, rowId, messageUid, parts } : message))
   }

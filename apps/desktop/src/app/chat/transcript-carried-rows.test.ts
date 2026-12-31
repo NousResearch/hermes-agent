@@ -171,3 +171,89 @@ describe('a reply the provider cut off and continued', () => {
     expect(shown).toContain('first half second half')
   })
 })
+
+describe('a finished reply the refreshed page does not have', () => {
+  const refresh = (page: ChatMessage[], held: ChatMessage[]) =>
+    lines(preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, held), held))
+
+  const live = (id: number, text: string, receipt: Partial<NonNullable<ChatMessage['persistedTurn']>>) =>
+    ({
+      id: `assistant-stream-${id}`,
+      role: 'assistant',
+      rowId: receipt.final_assistant_row_id,
+      parts: [{ type: 'text', text, sourceRowId: receipt.final_assistant_row_id }],
+      durableComplete: receipt.complete,
+      persistedTurn: { complete: false, row_ids: [], ...receipt }
+    }) as ChatMessage
+
+  it.each([
+    ['an earlier turn', 'All done.', 'other answer', false],
+    ['an earlier turn, complete receipt', 'All done.', 'other answer', true],
+    ['a later turn', 'first answer', 'I am not done.', false],
+    ['a later turn, complete receipt', 'first answer', 'I am not done.', true],
+    ['a later turn in the very same words', 'first answer', 'done.', false]
+  ])('stays when its words only appear in %s', (_, first, later, complete) => {
+    const held = [
+      ...toChatMessages([user(1, 'ask'), reply(2, first), user(8, 'continue')]),
+      live(1, 'done.', { complete, final_assistant_row_id: 10, row_ids: [8, 10], user_row_id: 8 })
+    ]
+
+    const page = toChatMessages([
+      user(1, 'ask'),
+      reply(2, first),
+      user(8, 'continue'),
+      user(11, 'again'),
+      reply(12, later)
+    ])
+
+    expect(refresh(page, held).filter(line => line === 'done.')).toHaveLength(later === 'done.' ? 2 : 1)
+  })
+
+  it('stays when the page runs past its row without any copy of it', () => {
+    const older = [user(1, 'older ask'), ...step(2, 'one'), ...step(4, 'two'), reply(6, 'older answer')]
+
+    const held = [
+      ...toChatMessages([...older, user(7, 'ask')]),
+      {
+        id: 'assistant-stream-1',
+        role: 'assistant',
+        interim: true,
+        parts: [{ type: 'text', text: 'three' }]
+      } as ChatMessage,
+      live(2, 'Unique conclusion', { final_assistant_row_id: 10, row_ids: [7, 8, 9, 10], user_row_id: 7 }),
+      ...toChatMessages([user(11, 'next ask')])
+    ]
+
+    const page = toChatMessages([
+      ...older.slice(3),
+      user(7, 'ask'),
+      ...step(8, 'three'),
+      user(11, 'next ask'),
+      reply(12, 'next')
+    ])
+    const shown = refresh(page, held)
+
+    expect(shown).toContain('Unique conclusion')
+    expect(shown.indexOf('Unique conclusion')).toBeLessThan(shown.indexOf('next ask'))
+  })
+
+  it.each([false, true])('stays when only its first part was saved (with its tool card: %s)', withTool => {
+    const rows = [user(1, 'ask'), ...step(2, 'Checking'), reply(4, 'First part')]
+    const answer = live(3, 'First part plus an unsaved conclusion', { row_ids: [1, 2, 3, 4], user_row_id: 1 })
+    const [, checking] = toChatMessages(rows.slice(0, 3))
+    const tool = checking.parts.filter(part => part.type === 'tool-call')
+
+    const held = [
+      ...toChatMessages(rows.slice(0, 1)),
+      {
+        id: 'assistant-stream-2',
+        role: 'assistant',
+        interim: true,
+        parts: [{ type: 'text', text: 'Checking' }]
+      } as ChatMessage,
+      withTool ? { ...answer, parts: [...tool, ...answer.parts] } : answer
+    ]
+
+    expect(refresh(toChatMessages(rows), held)).toContain('First part plus an unsaved conclusion')
+  })
+})

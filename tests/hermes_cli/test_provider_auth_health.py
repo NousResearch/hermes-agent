@@ -411,3 +411,44 @@ def test_surface_filter_file_watch_rotation_and_multiprofile_queue(tmp_path):
         assert observed == [("from-A", str(home_a)), ("from-B", str(home_b))]
     finally:
         unsub()
+
+
+def test_root_borrowed_login_publishes_once_under_root(tmp_path, monkeypatch):
+    """A profile that only borrows root's login reports it under root, not once per profile."""
+    from agent.runtime_scope import bind_profile_scope
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "a", "refresh_token": "r"}}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    root_key = mon._home_key_and_profile(root)[0]
+
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        borrowed = report_provider_auth_failure("nous", "HTTP 401")
+        assert borrowed.profile is None
+        assert (root_key, "nous") in mon._slots
+        assert {key[0] for key in mon._slots if key[1] == "nous"} == {root_key}
+        assert {h.provider: h.profile for h in snapshot_provider_auth_health()}["nous"] is None
+
+        evaluated = []
+
+        def _evaluate(provider, **kwargs):
+            evaluated.append(kwargs["profile"])
+            return make_health(provider, AuthHealthStatus.HEALTHY, profile=kwargs["profile"])
+
+        with patch("hermes_cli.provider_auth_monitor.evaluate_provider_auth_health", side_effect=_evaluate):
+            mon._evaluate_home_once(profile, attempt_refresh=False, changed_providers={"nous"})
+        assert evaluated == [None]
+
+    # A provider with the profile's own login keeps its profile-scoped payload.
+    (profile / "auth.json").write_text(
+        json.dumps({"providers": {"anthropic": {"tokens": {"access_token": "p", "refresh_token": "r"}}}}),
+        encoding="utf-8",
+    )
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        own = report_provider_auth_failure("anthropic", "HTTP 401")
+        assert own.profile == "coder"
+        assert (mon._home_key_and_profile(profile)[0], "anthropic") in mon._slots

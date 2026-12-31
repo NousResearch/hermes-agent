@@ -75,6 +75,26 @@ def _register_watched_home(home: Optional[Path] = None) -> tuple[str, Optional[s
     return key, prof
 
 
+def _health_owner(
+    provider: str, home_key: str, profile: Optional[str], home: Path
+) -> tuple[str, Optional[str], Path]:
+    """Identity to publish *provider*'s health under while *home* is bound.
+
+    A named profile with no login of its own shows root's through the root fallback, and root owns
+    that one login's lifecycle: report it once under root instead of once per borrowing profile.
+    """
+    if not profile:
+        return home_key, profile, home
+    from hermes_cli.login_inheritance import login_inherited_from_root, root_auth_file_path
+
+    if not login_inherited_from_root(provider):
+        return home_key, profile, home
+    root_auth = root_auth_file_path()
+    assert root_auth is not None  # an inherited login means the root store exists
+    root_home = root_auth.parent
+    return _register_watched_home(root_home)[0], None, root_home
+
+
 def _store_files_signature(home: Path) -> tuple[object, object]:
     from utils.files import file_signature
 
@@ -189,14 +209,16 @@ def _publish_if_changed(
 
 
 def snapshot_provider_auth_health() -> list[ProviderAuthHealth]:
-    home_key, prof = _register_watched_home()
+    home = _current_home_path()
+    home_key, prof = _register_watched_home(home)
     out: list[ProviderAuthHealth] = []
     for provider in WATCHED_OAUTH_PROVIDERS:
-        key = (home_key, provider)
+        owner_key, owner_prof, _ = _health_owner(provider, home_key, prof, home)
+        key = (owner_key, provider)
         with _state_lock:
             cached = _slots[key].health if key in _slots else None
         if cached is None:
-            evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=prof)
+            evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=owner_prof)
             with _state_lock:
                 slot = _slots.setdefault(key, _KeySlot())
                 if slot.health is None:
@@ -211,9 +233,11 @@ def report_provider_auth_failure(
     provider: str, detail: str = "", *, reason: StaleReason = StaleReason.API_REJECTED_401
 ) -> ProviderAuthHealth:
     slug = (provider or "").strip().lower()
-    home_key, prof = _register_watched_home()
+    home = _current_home_path()
+    home_key, prof = _register_watched_home(home)
+    home_key, prof, owner_home = _health_owner(slug, home_key, prof, home)
     health = make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=detail, profile=prof)
-    _publish_if_changed(home_key, health)
+    _publish_if_changed(home_key, health, owner_home=owner_home)
     return health
 
 
@@ -254,7 +278,9 @@ def notify_failed_turn_result(result: object) -> None:
 
 def report_provider_auth_restored(provider: str) -> ProviderAuthHealth:
     slug = (provider or "").strip().lower()
-    home_key, prof = _register_watched_home()
+    home = _current_home_path()
+    home_key, prof = _register_watched_home(home)
+    home_key, prof, owner_home = _health_owner(slug, home_key, prof, home)
     key = (home_key, slug)
     with _state_lock:
         slot = _slots.setdefault(key, _KeySlot())
@@ -263,7 +289,10 @@ def report_provider_auth_restored(provider: str) -> ProviderAuthHealth:
         with _state_lock:
             rev_before = _slots[key].rev if key in _slots else 0
         health = verify_and_restore_provider_auth(slug, profile=prof)
-        if not _publish_if_changed(home_key, health, force=(health.status == AuthHealthStatus.HEALTHY), expected_rev=rev_before):
+        if not _publish_if_changed(
+            home_key, health, force=(health.status == AuthHealthStatus.HEALTHY),
+            expected_rev=rev_before, owner_home=owner_home,
+        ):
             with _state_lock:
                 committed = _slots[key].health if key in _slots else None
             if committed is not None:
@@ -279,15 +308,17 @@ def _evaluate_home_once(home: Path, *, attempt_refresh: bool, changed_providers:
         targets = tuple(p for p in WATCHED_OAUTH_PROVIDERS if changed_providers is None or p in changed_providers)
         with bind_profile_scope(home):
             for provider in targets:
-                key = (home_key, provider)
+                owner_key, owner_prof, owner_home = _health_owner(provider, home_key, prof, home)
+                key = (owner_key, provider)
                 with _state_lock:
                     rev_before = _slots[key].rev if key in _slots else 0
                 try:
                     health = evaluate_provider_auth_health(
-                        provider, attempt_refresh=attempt_refresh, profile=prof, raise_on_transient=True
+                        provider, attempt_refresh=attempt_refresh, profile=owner_prof, raise_on_transient=True
                     )
                     _publish_if_changed(
-                        home_key, health, preserve_stale=(changed_providers is None), expected_rev=rev_before, owner_home=home
+                        owner_key, health, preserve_stale=(changed_providers is None),
+                        expected_rev=rev_before, owner_home=owner_home,
                     )
                 except TransientAuthEvalError:
                     continue

@@ -1,0 +1,46 @@
+{
+  "name": "Hermes Agent",
+  "image": "mcr.microsoft.com/devcontainers/python:3.14",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "26"
+    },
+    "ghcr.io/devcontainers/features/git:1": {}
+  },
+  "postCreateCommand": "pip install uv && uv sync --locked --python 3.14 --extra all --group dev --extra anthropic --extra mistral --extra fal --extra modal --extra daytona --extra parallel-web --extra keychain && npm install -g pnpm@12.15.0 && pnpm install --frozen-lockfile && npm ci --prefix apps/docs",
+  "containerEnv": {
+    "SHELL": "/bin/bash",
+    "LANG": "C.UTF-8",
+    "TZ": "UTC"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "charliermarsh.ruff",
+        "tamasfe.even-better-toml",
+        "yzhang.markdown-all-in-one"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": ".venv/bin/python",
+        "python.terminal.activateEnvironment": true,
+        "ruff.importStrategy": "fromExtension",
+        "editor.formatOnSave": true,
+        "editor.codeActionsOnSave": {
+          "source.organizeImports": "explicit"
+        }
+      }
+    }
+  },
+  "portsAttributes": {
+    "8642": {
+      "label": "Hermes Gateway",
+      "onAutoForward": "notify"
+    },
+    "3000": {
+      "label": "Dashboard",
+      "onAutoForward": "notify"
+    }
+  }
+}

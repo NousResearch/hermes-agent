@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 from gateway import platform_registry as _registry
 from gateway.config_env import seeded_platform_config
+from gateway.early_attach import still_connecting
 from gateway.outbound.targets import (
     _HOME_CHANNEL_ENV_OVERRIDES, resolve_send_target, unknown_platform_error,
 )
@@ -554,7 +555,6 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
     except Exception:
         sender = None
     if sender is None:
-        from gateway.early_attach import still_connecting
         if waiting := still_connecting(platform):
             return {"error": waiting}
         return {"error": (f"No live adapter for platform '{platform_name}'. Is the gateway running with this platform "

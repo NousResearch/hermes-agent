@@ -70,6 +70,7 @@ from cron.job_args import (
     _validate_cron_script_path)
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
+from gateway.early_attach import still_connecting
 from cron import scheduler_preflight, scheduler_provider
 from agent.subagents.config import _get_max_async_children
 from tools.registry import registry, tool_error
@@ -872,11 +873,8 @@ def _action_run(job: dict[str, Any], a: dict[str, Any]) -> str:
         scan_error = _scan_cron_prompt(extra_prompt)
         if scan_error:
             return tool_error(scan_error, success=False)
-    from cron.scheduler import _normalize_deliver_value
-    if _normalize_deliver_value(job.get("deliver", "local")) != "local":
-        from gateway.early_attach import still_connecting
-        if waiting := still_connecting():  # the run's result would have no bot to go through
-            return tool_error(waiting, success=False)
+    if job.get("deliver") not in (None, "", "local", ["local"]) and (waiting := still_connecting()):
+        return tool_error(waiting, success=False)  # the run's result would have no bot to go through
     # Primary-routed satellite delivery has no sender outside the gateway: hand the run to its ticker.
     handed_off = _hand_off_primary_routed_run(job, extra_prompt=extra_prompt)
     if handed_off is not None:

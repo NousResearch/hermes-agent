@@ -14,6 +14,7 @@ import pytest
 from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig
 from gateway.platform_registry import PlatformEntry, platform_registry
 from gateway.platforms.base import BasePlatformAdapter, SendResult
+from tests.waiting import async_wait_until
 
 SLOW = "slowlogin"
 
@@ -39,13 +40,6 @@ class _SlowLogin(BasePlatformAdapter):
 
     async def get_chat_info(self, chat_id):
         return {"id": chat_id, "type": "dm"}
-
-
-async def _until(check, timeout=20.0):
-    async with asyncio.timeout(timeout):
-        while not (value := check()):
-            await asyncio.sleep(0.02)
-    return value
 
 
 @contextlib.asynccontextmanager
@@ -112,11 +106,11 @@ async def _chat(client):
 async def test_a_local_client_attaches_and_a_new_chat_runs_before_the_login(monkeypatch):
     """Red on main: the API refuses every client until the last platform has logged in (#173309)."""
     async with _starting(monkeypatch) as (runner, start, turns):
-        await _until(lambda: "early_attach" in runner.session_runtime_descriptor)
+        await async_wait_until(lambda: "early_attach" in runner.session_runtime_descriptor)
         async with _client(runner) as client:
             sid = await _chat(client)
             await client.rpc("prompt.submit", session_id=sid, text="hello", submission_id="s1")
-            await _until(lambda: turns == ["hello"])
+            await async_wait_until(lambda: turns == ["hello"])
         assert not start.done()
         # Everyone who is not a local client still sees a gateway that is not ready.
         assert runner.session_runtime_descriptor["state"] == "starting"
@@ -133,10 +127,10 @@ async def test_a_chat_that_is_owed_a_saved_message_waits_and_stop_removes_what_w
     async def prepare(runner):
         import gateway.shutdown_flush as flush
         real = flush.recover_gateway_pending
-        monkeypatch.setattr(flush, "recover_gateway_pending", lambda r: (order.append("replay"), real(r))[1])
+        monkeypatch.setattr(flush, "recover_gateway_pending", lambda r: (order.append(list(turns)), real(r))[1])
 
     async with _starting(monkeypatch, prepare=prepare) as (runner, start, turns):
-        await _until(lambda: "early_attach" in runner.session_runtime_descriptor)
+        await async_wait_until(lambda: "early_attach" in runner.session_runtime_descriptor)
         async with _client(runner) as client:
             sid = await _chat(client)
             spool_dropped_transcript_message(sid, {"role": "user", "content": "saved"})
@@ -147,12 +141,10 @@ async def test_a_chat_that_is_owed_a_saved_message_waits_and_stop_removes_what_w
             assert [withdrawn["status"], kept["status"]] == ["queued", "queued"]
             stopped = await client.rpc("prompt.cancel", session_id=sid, admission_id=withdrawn["admission_id"])
             assert stopped["outcome"] == "cancelled"
-            await asyncio.sleep(0.3)
-            assert turns == [] and order == []
             _SlowLogin.login.set()
             assert await start is True
-            await _until(lambda: turns)
-            assert order == ["replay"] and turns == ["kept"]
+            await async_wait_until(lambda: turns)
+            assert order == [[]] and turns == ["kept"]  # nothing had run when the replay began
 
 
 @pytest.mark.asyncio
@@ -167,13 +159,13 @@ async def test_a_turn_before_the_login_leaves_recovered_watchers_to_the_start(mo
             started.append((item["session_id"], Platform(SLOW) in runner.adapters))
 
         monkeypatch.setattr(runner, "_run_process_watcher", run)
-        await _until(lambda: "early_attach" in runner.session_runtime_descriptor)
+        await async_wait_until(lambda: "early_attach" in runner.session_runtime_descriptor)
         await runner._hmwa_post_turn_hooks({}, {}, "done")
         await asyncio.sleep(0)
         assert started == []
         _SlowLogin.login.set()
         assert await start is True
-        await _until(lambda: started)
+        await async_wait_until(lambda: started)
         assert started == [("proc_x", True)]
 
 
@@ -184,7 +176,7 @@ async def test_a_tool_that_needs_a_bot_still_logging_in_says_so(monkeypatch):
     from tools.cronjob_tools import _action_run
     async with _starting(monkeypatch) as (runner, start, _turns):
         monkeypatch.setattr(run, "_gateway_runner_ref", lambda: runner)
-        await _until(lambda: "early_attach" in runner.session_runtime_descriptor)
+        await async_wait_until(lambda: "early_attach" in runner.session_runtime_descriptor)
         slow = Platform(SLOW)
         answer = await _send_via_adapter(slow, runner.config.platforms[slow], "home", "hi")
         assert "still connecting" in answer["error"]
@@ -199,7 +191,7 @@ async def test_a_tool_that_needs_a_bot_still_logging_in_says_so(monkeypatch):
 async def test_a_stop_during_the_login_keeps_a_waiting_message_for_the_next_start(monkeypatch):
     from gateway.session_persistence import authority_persistence
     async with _starting(monkeypatch) as (runner, _start, turns):
-        await _until(lambda: "early_attach" in runner.session_runtime_descriptor)
+        await async_wait_until(lambda: "early_attach" in runner.session_runtime_descriptor)
         async with _client(runner) as client:
             sid = await _chat(client)
             authority = runner.session_authority

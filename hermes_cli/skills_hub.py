@@ -1594,16 +1594,6 @@ def do_tap(action: str, repo: str = "", console: Optional[Console] = None) -> Op
         c.print(f"[bold red]Unknown tap action:[/] {action}. Use: list, add, remove\n")
 
 
-def _read_frontmatter(skill_md: str) -> dict:
-    """YAML frontmatter of a SKILL.md body ({} when absent/invalid)."""
-    import hermes_yaml as yaml
-    match = re.search(r'\n---\s*\n', skill_md[3:]) if skill_md.startswith("---") else None
-    try:
-        return (yaml.safe_load(skill_md[3:match.start() + 3]) or {}) if match else {}
-    except yaml.YAMLError:
-        return {}
-
-
 def do_publish(skill_path: str, target: str = "github", repo: str = "",
                console: Optional[Console] = None) -> None:
     """Publish a local skill to a registry (GitHub PR or ClawHub submission)."""
@@ -1618,7 +1608,8 @@ def do_publish(skill_path: str, target: str = "github", repo: str = "",
         _print_error(c, f"No SKILL.md found at {path}")
         return
     skill_md = (path / "SKILL.md").read_text(encoding="utf-8-sig").lstrip("\ufeff")  # tolerate BOM
-    fm = _read_frontmatter(skill_md)
+    from hermes_cli.skill_catalog.frontmatter import read_frontmatter
+    fm = read_frontmatter(skill_md)
     name = fm.get("name", path.name)
     if not fm.get("description", ""):
         _print_error(c, "SKILL.md must have a 'description' in frontmatter.")

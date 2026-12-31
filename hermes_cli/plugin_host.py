@@ -517,7 +517,7 @@ class PluginHost:
             return ModelSecrets(loaded(), get_secret).get(name)
 
         def require_host() -> ModelHost:
-            return ProfileModelHost(loaded())
+            return ProfileModelHost(loaded(), Path(plugin_dir))
 
         entries = [] if manifest is None else [*manifest.requires_env, *manifest.optional_env]
         env_names = [entry.get("name") if isinstance(entry, dict) else entry for entry in entries]
@@ -1060,6 +1060,7 @@ def _model_host_refs(host: Callable[[], ModelHost]) -> dict[str, tuple[int, Call
         "plugin_setting": lambda key: host().plugin_setting(key),
         "process_env": lambda keep: host().process_env(tuple(keep)),
         "env_present": lambda names: host().env_present(tuple(names)),
+        "logins": lambda provider, operation, arguments: host().logins(provider, operation, arguments),
     }
     return {name: (-1 - secrets.randbits(128), fn) for name, fn in facts.items()}
 

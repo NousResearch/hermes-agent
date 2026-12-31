@@ -1,6 +1,6 @@
 """Publish the profiles a model-provider package declares into its caller's registry."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING
@@ -49,6 +49,10 @@ class _GatedModelHost:
         self._guard()
         return self._inner.env_present(names)
 
+    def logins(self, provider: str, operation: str, arguments: Mapping[str, object]) -> object:
+        self._guard()
+        return self._inner.logins(provider, operation, arguments)
+
 
 def publish_profiles(
     module: object, publish: Callable[["ProviderProfile"], None], *,
@@ -83,6 +87,7 @@ def publish_profiles(
         or declaration.speech_factories
     ):
         raise ValueError("A model-provider package may declare only model profiles")
+    seen: set[str] = set()
     profiles: list[object] = [*declaration.providers]
     clients = any(isinstance(p, ModelProvider) and isinstance(p.transport, ExternalProcess)
                   for p in profiles)
@@ -95,7 +100,7 @@ def publish_profiles(
         if not isinstance(module, ModuleType) or not module.__file__:
             raise ValueError("Model providers require a package directory")
         manifest = manifest or model_manifest(Path(module.__file__).parent, installed)
-        host = host or ProfileModelHost(manifest)
+        host = host or ProfileModelHost(manifest, installed or Path(module.__file__).parent, seen)
         state = PluginState(manifest.key)
         in_factory = True
         secret_reader = get_secret if read_secret is None else read_secret
@@ -111,7 +116,6 @@ def publish_profiles(
             profiles.extend(factory(services) for factory in declaration.model_factories)
         finally:
             in_factory = False
-    seen: set[str] = set()
     for declared in profiles:
         profile = declared.profile() if isinstance(declared, ModelProvider) else declared
         if not isinstance(profile, ProviderProfile):

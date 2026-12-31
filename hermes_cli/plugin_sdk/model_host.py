@@ -1,9 +1,11 @@
 """Host facts for model-provider packages: manifest, declared secrets, settings and child environment."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, time
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
+
+from .owned_logins import ModelPackage
 
 if TYPE_CHECKING:
     from hermes_cli.plugins_manifest import PluginManifest
@@ -69,12 +71,21 @@ class ModelHost(Protocol):
 
     def env_present(self, names: tuple[str, ...]) -> frozenset[str]: ...
 
+    def logins(self, provider: str, operation: str, arguments: Mapping[str, object]) -> object: ...
+
 
 class ProfileModelHost:
-    """Answers for one model package from the profile scope bound to the calling thread."""
+    """Answers for one model package from the profile scope bound to the calling thread.
 
-    def __init__(self, manifest: "PluginManifest") -> None:
+    *installed* is the package's installed directory when *manifest* was read from a copy. *published* names
+    the profiles it registered.
+    """
+
+    def __init__(self, manifest: "PluginManifest", installed: Path | None = None,
+                 published: Collection[str] = ()) -> None:
         self._manifest = manifest
+        # Resolved now: a profile link renamed later still leads to the same package.
+        self._package = ModelPackage(manifest, (installed or Path(manifest.path or "")).resolve(), published)
 
     def login_dir(self) -> Path:
         from hermes_cli.plugins_state import _plugin_data_namespace
@@ -100,6 +111,9 @@ class ProfileModelHost:
 
     def env_present(self, names: tuple[str, ...]) -> frozenset[str]:
         return env_present(names, self._manifest)
+
+    def logins(self, provider: str, operation: str, arguments: Mapping[str, object]) -> object:
+        return self._package.logins(provider, operation, arguments)
 
 
 def owner_setting(package: str, key: str) -> tuple[object, ...]:

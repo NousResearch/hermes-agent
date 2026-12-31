@@ -35,6 +35,7 @@ import signal
 import sys
 import threading
 import types
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
@@ -49,7 +50,7 @@ from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_sdk import (declared_computer_use, declared_engine, legacy_entry, memory_registration,
                                    publish_profiles, registration)
 from hermes_cli.plugin_host_wire import (
-    Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
+    Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, Record, bind_serving_request,
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
     serving_request,
 )
@@ -1027,6 +1028,18 @@ class _RelayedModelHost:
 
     def env_present(self, names: tuple[str, ...]) -> frozenset[str]:
         return frozenset(self._fact("env_present")(names))
+
+    def logins(self, provider: str, operation: str, arguments: Mapping[str, object]) -> object:
+        return _owned_logins(self._fact("logins")(provider, operation, dict(arguments)))
+
+
+def _owned_logins(value: Any) -> object:
+    """A pooled-login answer with its records and tuples rebuilt."""
+    from hermes_sdk.models import OwnedLogin
+
+    if isinstance(value, Record):
+        return OwnedLogin(**value)
+    return tuple(map(_owned_logins, value)) if isinstance(value, list) else value
 
 
 def _host_unsupported_reason(profile: Any) -> str | None:

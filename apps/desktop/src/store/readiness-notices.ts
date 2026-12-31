@@ -2,7 +2,7 @@ import { translateNow } from '@/i18n'
 import { providerDisplayName } from '@/lib/model-status-label'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { $localModelsEnabled } from '@/store/local-models-flag'
-import { $notifications, dismissNotification, notify } from '@/store/notifications'
+import { dismissNotification, notify } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { setModelPickerOpen } from '@/store/session'
 
@@ -22,28 +22,34 @@ export function isLocalRuntimeUnavailable(runtime: RuntimeReadinessResult | null
   return runtime?.ready === false && runtime.errorCode === LOCAL_RUNTIME_UNAVAILABLE
 }
 
-const shownOtherProvider = () => $notifications.get().find(item => item.id === OTHER_PROVIDER_NOTICE_ID)
+// What the "other provider" notice last said. A closed one stays closed while the checks keep saying the same.
+let announcedOtherProvider: null | string = null
 
-/** Drops what the latest answered check no longer supports. An "other provider" notice still on view follows it. */
-export function settleReadinessNotices(runtime: RuntimeReadinessResult) {
+function dropOtherProviderNotice() {
+  announcedOtherProvider = null
+  dismissNotification(OTHER_PROVIDER_NOTICE_ID)
+}
+
+/** Brings the notices in line with the latest answered check. `mayOffer`: the app is open, not about to show setup, so
+ *  a confirmed other provider is announced, once. That holds in the boot grace too, where setup stays closed. */
+export function settleReadinessNotices(runtime: RuntimeReadinessResult, mayOffer: boolean) {
   const other = isLocalRuntimeUnavailable(runtime) || runtime.ready ? undefined : runtime.otherProvider
-  const shown = shownOtherProvider()
 
   if (!isLocalRuntimeUnavailable(runtime)) {
     dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
   }
 
-  if (!other) {
-    dismissNotification(OTHER_PROVIDER_NOTICE_ID)
-  } else if (shown) {
-    notifyOtherProvider(runtime, other)
+  if (!other || !runtime.provider) {
+    dropOtherProviderNotice()
+  } else if (mayOffer) {
+    notifyOtherProvider(runtime.provider, other)
   }
 }
 
 /** None of them holds any more: the route works, setup opens, or another profile is in front. */
 export function dismissReadinessNotices() {
   dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
-  dismissNotification(OTHER_PROVIDER_NOTICE_ID)
+  dropOtherProviderNotice()
 }
 
 // The Webapp has no Local models pane (the flag is Electron-only), so there the way forward it can
@@ -70,15 +76,16 @@ export function notifyLocalRuntimeDown() {
 }
 
 /** The chosen provider lost its login while another connected one works: say so and offer its models. */
-export function notifyOtherProvider(runtime: RuntimeReadinessResult, other: string) {
+function notifyOtherProvider(chosen: string, other: string) {
   const message = translateNow('onboarding.otherProvider.message', other)
-  const title = translateNow('onboarding.otherProvider.title', providerDisplayName(runtime.provider ?? ''))
-  const shown = shownOtherProvider()
+  const title = translateNow('onboarding.otherProvider.title', providerDisplayName(chosen))
+  const text = `${title}\n${message}`
 
-  if (shown?.message === message && shown.title === title) {
+  if (announcedOtherProvider === text) {
     return
   }
 
+  announcedOtherProvider = text
   notify({
     action: { label: translateNow('onboarding.otherProvider.chooseModel'), onClick: () => setModelPickerOpen(true) },
     id: OTHER_PROVIDER_NOTICE_ID,

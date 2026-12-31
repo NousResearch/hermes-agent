@@ -180,8 +180,10 @@ export function useStatusSnapshot(
         // of flashing "Inference not ready" during a gateway flap.
         publishInferenceStatus(inference)
 
-        // Keeping the app open skips onboarding, so no onboarding round clears its notice.
-        settleReadinessNotices(inference)
+        // Keeping the app open skips onboarding, so no onboarding round clears its notice, or raises the one a
+        // round in the boot grace could not.
+        const { configured, requested } = $desktopOnboarding.get()
+        settleReadinessNotices(inference, configured === true && !requested)
 
         setFreeTierRoute(inference.freeTier)
       }

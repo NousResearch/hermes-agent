@@ -51,7 +51,6 @@ import {
   dismissReadinessNotices,
   isLocalRuntimeUnavailable,
   notifyLocalRuntimeDown,
-  notifyOtherProvider,
   settleReadinessNotices
 } from '@/store/readiness-notices'
 import { $connection } from '@/store/session'
@@ -1020,7 +1019,7 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
     return false
   }
 
-  settleReadinessNotices(runtime)
+  settleReadinessNotices(runtime, !state.requested)
   const reason = runtime.reason || state.reason || DEFAULT_ONBOARDING_REASON
 
   if (isLocalRuntimeDown(runtime, state)) {
@@ -1041,7 +1040,6 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
   if (runtime.otherProvider && runtime.provider && !state.requested) {
     // First-time setup would hide a working provider and every chat behind a sign-in (#176266).
     keepConfigured(reason)
-    notifyOtherProvider(runtime, runtime.otherProvider)
 
     return false
   }

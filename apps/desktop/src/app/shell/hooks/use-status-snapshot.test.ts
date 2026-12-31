@@ -477,6 +477,37 @@ describe('useStatusSnapshot', () => {
     expect(notice()).toBeUndefined()
   })
 
+  it('names the other provider by the next check when the boot-grace one could not, never beside setup', async () => {
+    const dead = { error: 'No access token found.', ok: false, provider: 'nous' }
+    let answer: Record<string, unknown> = dead
+
+    const requestGateway = vi.fn(async (method: string) =>
+      method === 'setup.runtime_check' ? answer : { provider_configured: true }
+    ) as unknown as GatewayRequester
+
+    const notice = () => $notifications.get().find(item => item.id === 'chosen-provider-unavailable')
+    const before = $desktopOnboarding.get()
+    markOnboardingDecided()
+    $desktopOnboarding.set({ ...before, configured: true, requested: false })
+    renderHook(() => useStatusSnapshot('open', requestGateway))
+    await act(async () => notifySetupReady())
+    await refreshOnboarding({ requestGateway })
+    await flushAsync()
+    expect(notice()).toBeUndefined()
+
+    answer = { ...dead, other_provider: 'deepseek', other_provider_label: 'DeepSeek' }
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), configured: false })
+    await act(async () => notifySetupReady())
+    await flushAsync()
+    expect(notice()).toBeUndefined()
+
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), configured: true })
+    await act(async () => notifySetupReady())
+    await flushAsync()
+    expect(notice()?.message).toMatch(/DeepSeek/)
+    $desktopOnboarding.set(before)
+  })
+
   it('backs off re-checking a local model server that stays down, and resets on a model switch', async () => {
     // Enabled but unable to boot (no staged model): every check kicks a boot and blocks for seconds.
     const requestGatewayMock = vi.fn(

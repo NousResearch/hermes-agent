@@ -5,7 +5,14 @@ import * as notifications from '@/store/notifications'
 import { markOnboardingDecided } from '@/store/onboarding-presence'
 import { $modelPickerOpen } from '@/store/session'
 
-import { $desktopOnboarding, type DesktopOnboardingState, refreshOnboarding } from './onboarding'
+import { notifySetupReady } from './live-sync'
+import {
+  $desktopOnboarding,
+  type DesktopOnboardingState,
+  refreshOnboarding,
+  resetBootRaceWindowForTests
+} from './onboarding'
+import { dismissReadinessNotices } from './readiness-notices'
 
 markOnboardingDecided()
 
@@ -31,6 +38,8 @@ const check = (runtimeCheck: Record<string, unknown>) =>
   })
 
 beforeEach(() => {
+  resetBootRaceWindowForTests()
+  dismissReadinessNotices()
   notifications.clearNotifications()
   window.localStorage.clear()
   $desktopOnboarding.set(setUp())
@@ -90,4 +99,22 @@ it('shows one readiness notice, and only while the latest check supports it', as
   await check(DEAD_NOUS)
   expect($desktopOnboarding.get().configured).toBe(false)
   expect(shown()).toEqual([])
+})
+
+it('a returning user is told in the boot grace, once, and setup stays closed', async () => {
+  notifySetupReady()
+  await check(DEAD_NOUS)
+  expect($desktopOnboarding.get().configured).toBe(true)
+  expect(shown()).toEqual([])
+
+  await check(WITH('DeepSeek'))
+  expect($desktopOnboarding.get().configured).toBe(true)
+  expect(shown()).toEqual([expect.stringMatching(/Nous Portal.*DeepSeek/)])
+
+  // Closed by the user: the same answer does not bring it back, another one does.
+  notifications.dismissNotification('chosen-provider-unavailable')
+  await check(WITH('DeepSeek'))
+  expect(shown()).toEqual([])
+  await check(WITH('OpenRouter'))
+  expect(shown()).toEqual([expect.stringMatching(/OpenRouter/)])
 })

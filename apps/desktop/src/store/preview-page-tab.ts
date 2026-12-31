@@ -97,23 +97,26 @@ export function openTabFromPage(openerId: string | undefined, url: string): bool
     noteUserOpen(url)
   }
 
-  holdTabOpeners(() => {
-    updateTabs(offscreen, () => {
-      setPendingRuntime(id, $pendingRuntimeByTab.get().get(opener) ?? null)
-      $previewTabs.set(tabs.toSpliced(at + 1, 0, tab))
-    })
+  holdTabOpeners(
+    () => {
+      updateTabs(offscreen, () => {
+        setPendingRuntime(id, $pendingRuntimeByTab.get().get(opener) ?? null)
+        $previewTabs.set(tabs.toSpliced(at + 1, 0, tab))
+      })
 
-    if (offscreen) {
-      rememberActiveTab(sessionId ?? null, id)
-      $offscreenPreviewOpen.set({ id })
+      if (offscreen) {
+        rememberActiveTab(sessionId ?? null, id)
+        $offscreenPreviewOpen.set({ id })
 
-      return
-    }
+        return
+      }
 
-    noteExplicitPreviewOpen(id)
-    selectRightRailTab(id)
-    $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
-  }, () => $layoutTree.get())
+      noteExplicitPreviewOpen(id)
+      selectRightRailTab(id)
+      $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+    },
+    () => $layoutTree.get()
+  )
 
   return true
 }

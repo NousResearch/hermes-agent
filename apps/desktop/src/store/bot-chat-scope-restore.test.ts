@@ -147,42 +147,45 @@ describe('the profile-keyed lifecycle', () => {
     expect(after.$botChatSessionIds.get().has(STORED_ID)).toBe(true)
   })
 
-  it.each(['local', 'studio'])('a renamed agent on %s keeps its name on its tabs after a relaunch', async connectionId => {
-    const key = (profile: string) => `bot:${connectionId}::${profile}`
-    const scopeOf = (profile: string) => ({
-      ownerRoute: { connectionId, profile },
-      workspaceMode: 'bots' as const,
-      workspaceOwnerKey: key(profile),
-      workspaceTabTitle: CANONICAL_TITLE
-    })
-    const before = await launch()
-    const { setWorkspaceOwnerChats } = await import('@/components/pane-shell/workspace-scope')
-    before.setWorkspaceOwnerLabel(key('nora'), 'Nora')
-    setWorkspaceOwnerChats(key('nora'), [STORED_ID])
-    before.setSessionTileWorkspaceScope(STORED_ID, scopeOf('nora'))
-    before.openSessionTile('side', 'center', undefined, undefined, scopeOf('nora'))
+  it.each(['local', 'studio'])(
+    'a renamed agent on %s keeps its name on its tabs after a relaunch',
+    async connectionId => {
+      const key = (profile: string) => `bot:${connectionId}::${profile}`
+      const scopeOf = (profile: string) => ({
+        ownerRoute: { connectionId, profile },
+        workspaceMode: 'bots' as const,
+        workspaceOwnerKey: key(profile),
+        workspaceTabTitle: CANONICAL_TITLE
+      })
+      const before = await launch()
+      const { setWorkspaceOwnerChats } = await import('@/components/pane-shell/workspace-scope')
+      before.setWorkspaceOwnerLabel(key('nora'), 'Nora')
+      setWorkspaceOwnerChats(key('nora'), [STORED_ID])
+      before.setSessionTileWorkspaceScope(STORED_ID, scopeOf('nora'))
+      before.openSessionTile('side', 'center', undefined, undefined, scopeOf('nora'))
 
-    if (connectionId === 'local') {
-      await before.migrateTilesForProfile('nora', 'nadia')
-    } else {
-      before.migrateRemoteAgentTabs({ connectionId, from: 'nora', to: 'nadia' })
+      if (connectionId === 'local') {
+        await before.migrateTilesForProfile('nora', 'nadia')
+      } else {
+        before.migrateRemoteAgentTabs({ connectionId, from: 'nora', to: 'nadia' })
+      }
+
+      const after = await launch()
+      const { $workspaceOwnerChats, $workspaceOwnerLabels } = await import('@/components/pane-shell/workspace-scope')
+      expect(after.$botChatScopes.get()[STORED_ID]).toMatchObject(scopeOf('nadia'))
+      expect(after.$sessionTiles.get().find(tile => tile.storedSessionId === 'side')).toMatchObject({
+        ownerRoute: { connectionId, profile: 'nadia' },
+        workspaceOwnerKey: key('nadia')
+      })
+      expect($workspaceOwnerLabels.get()).toEqual({ [key('nadia')]: 'Nora' })
+      expect($workspaceOwnerChats.get()).toEqual({ [key('nadia')]: [STORED_ID] })
+      // The roster then publishes the new name under the new key.
+      after.setWorkspaceOwnerLabel(key('nadia'), 'Nadia')
+      expect(after.mainTabCaption(STORED_ID, CANONICAL_TITLE)).toBe('Nadia')
+
+      after.dropTilesForProfile('nadia', { connectionId, profile: 'nadia' })
+      expect($workspaceOwnerLabels.get()).toEqual({})
+      expect($workspaceOwnerChats.get()).toEqual({})
     }
-
-    const after = await launch()
-    const { $workspaceOwnerChats, $workspaceOwnerLabels } = await import('@/components/pane-shell/workspace-scope')
-    expect(after.$botChatScopes.get()[STORED_ID]).toMatchObject(scopeOf('nadia'))
-    expect(after.$sessionTiles.get().find(tile => tile.storedSessionId === 'side')).toMatchObject({
-      ownerRoute: { connectionId, profile: 'nadia' },
-      workspaceOwnerKey: key('nadia')
-    })
-    expect($workspaceOwnerLabels.get()).toEqual({ [key('nadia')]: 'Nora' })
-    expect($workspaceOwnerChats.get()).toEqual({ [key('nadia')]: [STORED_ID] })
-    // The roster then publishes the new name under the new key.
-    after.setWorkspaceOwnerLabel(key('nadia'), 'Nadia')
-    expect(after.mainTabCaption(STORED_ID, CANONICAL_TITLE)).toBe('Nadia')
-
-    after.dropTilesForProfile('nadia', { connectionId, profile: 'nadia' })
-    expect($workspaceOwnerLabels.get()).toEqual({})
-    expect($workspaceOwnerChats.get()).toEqual({})
-  })
+  )
 })

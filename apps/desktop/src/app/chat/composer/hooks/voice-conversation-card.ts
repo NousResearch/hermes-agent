@@ -82,7 +82,5 @@ export function hearsItself(
 
 /** A stop phrase, unless it names an option of the card asked aloud ("Cancel" of Cancel / Send). */
 export function stopsChat(transcript: string, prompts: undefined | VoicePrompts, asked: AskedCard): boolean {
-  return (
-    isVoiceStopCommand(transcript) && spokenChoice(transcript, askedPrompt(prompts, asked)?.choices ?? []) === null
-  )
+  return isVoiceStopCommand(transcript) && spokenChoice(transcript, askedPrompt(prompts, asked)?.choices ?? []) === null
 }

@@ -43,7 +43,12 @@ function mount(resetsAt?: number) {
       display_metadata: {
         error: 'HTTP 429: free model limit',
         error_surface: {
-          billing_url: portal, code: 'free_plan_limit', layer: 'provider', org_id: orgId, resets_at: resetsAt, retryable: true
+          billing_url: portal,
+          code: 'free_plan_limit',
+          layer: 'provider',
+          org_id: orgId,
+          resets_at: resetsAt,
+          retryable: true
         }
       },
       timestamp: 2

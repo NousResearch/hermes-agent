@@ -52,8 +52,9 @@ class _Chat:
                                payload=payload, expected_revision=snap["revision"],
                                expected_generation=snap["execution_generation"])
 
-    async def open(self, **pick):
-        self.sid = (await self.call("session.create", source="tui", request_id="chat", toolsets=[]))["session_id"]
+    async def open(self, *, launch=None, **pick):
+        self.sid = (await self.call("session.create", **{"source": "tui", "request_id": "chat", "toolsets": [],
+                                                         **(launch or {})}))["session_id"]
         await self.turn("WARM")
         await self.call("prompt.submit", session_id=self.sid, input_id="held", text=HOLD)
         assert await asyncio.to_thread(self.servers.custom.held.wait, 30)
@@ -99,8 +100,8 @@ def gateway_chat(tmp_path):
     env = hermes_child_env(("PATH", "LANG", "TZ"))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root), PYTHONUNBUFFERED="1")
 
-    def run(drive, *, confirm_tokens=0, main="custom:custom"):
-        servers.config(main, confirm_tokens=confirm_tokens)
+    def run(drive, *, confirm_tokens=0, main="custom:custom", managed=False):
+        servers.config(main, confirm_tokens=confirm_tokens, managed=managed)
 
         async def session(desc):
             async with websocket(home, desc) as ws:
@@ -133,6 +134,27 @@ def test_local_picked_during_a_reply_with_its_server_off(gateway_chat, pick):
         assert f'"model": "{SPARK}"' in servers.local_text().replace('":"', '": "')  # never the alias itself
         assert "PRIVATE" not in servers.custom_text()
     run(drive)
+
+
+@pytest.mark.platforms("linux")
+def test_a_turn_in_a_managed_worker_is_held_for_local_too(gateway_chat):
+    """``gateway.managed_workers``: the turn runs in a child process, which knows the committed route only."""
+    servers, run = gateway_chat
+    launch = {"source": "cli", "cwd": str(servers.home), "model": REMOTE_MODEL, "provider": "custom",
+              "base_url": servers.custom_url, "api_key": "remote-key"}
+
+    async def drive(chat):
+        await chat.open(launch=launch, model=SPARK, provider="llamacpp")
+        await chat.finish_reply()
+        await chat.turn("PRIVATE later")
+        assert "PRIVATE" not in servers.custom_text()
+        assert chat.failed[-1]["code"] == "local_runtime_unavailable" and chat.failed[-1]["model"] == SPARK, chat.failed
+        with sqlite3.connect(chat.home / "state.db") as db:  # still on screen after a reload
+            assert db.execute("SELECT 1 FROM messages WHERE content = 'PRIVATE later'").fetchone()
+        await chat.model(model="reset")  # the user goes back to the remote model: it must not read what was refused
+        await chat.turn("for the remote model")
+        assert "for the remote model" in servers.custom_text() and "PRIVATE" not in servers.custom_text()
+    run(drive, managed=True)
 
 
 @pytest.mark.platforms("linux")

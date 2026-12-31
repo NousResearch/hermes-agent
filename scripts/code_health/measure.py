@@ -123,13 +123,14 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
 
 
 # Each rule's own directive, naming no code: beside code, and the forms that cover a whole file from a line
-# of their own (a plain `# noqa` or `# pyright: ignore` there suppresses nothing).
-_BLANKET = {"PGH003": r"#\s*(?:type|pyright|ty):\s*ignore\b(?!\[)", "PGH004": r"#\s*(?:(?:ruff|flake8):\s*)?noqa\b(?!:)"}
-_BLANKET_FILE = {"PGH003": r"#\s*type:\s*ignore\s*(?:#|-|$)", "PGH004": r"#\s*(?:ruff|flake8):\s*noqa\b(?!:)"}
+# of their own. The other way round (`# noqa` alone on a line, `# ruff: noqa` beside code) suppresses nothing.
+_NO_CODE = r"(?=\s*(?:#|$)|\s+[^\s:\[#])"  # `noqa : F401` and `ignore [rule]` name one, `noqa-like` is a word
+_BLANKET = {"PGH003": r"#\s*(?:type|pyright|ty):\s*ignore" + _NO_CODE, "PGH004": r"#\s*(?i:noqa)" + _NO_CODE}
+_BLANKET_FILE = {"PGH003": r"#\s*type:\s*ignore(?:\s*(?:#|$)|\s+-)", "PGH004": r"#\s*(?:ruff|flake8):\s*(?i:noqa)" + _NO_CODE}
 # What may stand before it: the other kind of suppression, with nothing else said. A second one of the same kind
 # is prose, because the tool has already taken the first.
-_BEFORE = {"PGH003": r"(?:#\s*noqa(?::\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*)?",
-           "PGH004": r"(?:#\s*(?:type|pyright|ty):\s*ignore(?:\[[^\]]*\])?\s*)*"}
+_BEFORE = {"PGH003": r"(?:#\s*(?i:noqa)(?:\s*:\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*)?",
+           "PGH004": r"(?:#\s*(?:type|pyright|ty):\s*ignore(?:\s*\[[^\]]*\])?\s*)*"}
 
 
 def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
@@ -137,9 +138,9 @@ def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
     of these names also report prose that mentions one; here a directive that follows prose is let through."""
     comment = fm.comments.get(line, "")
     if fm.code_line(line):
-        return bool(re.match(_BEFORE[code] + _BLANKET[code], comment, re.IGNORECASE))
+        return bool(re.match(_BEFORE[code] + _BLANKET[code], comment))
     # Type checkers honour the file-wide form above the first code only.
-    return bool(re.match(_BLANKET_FILE[code], comment, re.IGNORECASE)) and (
+    return bool(re.match(_BLANKET_FILE[code], comment)) and (
         code == "PGH004" or not any(fm.code_line(n) for n in range(1, line)))
 
 

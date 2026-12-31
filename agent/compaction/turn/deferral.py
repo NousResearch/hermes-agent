@@ -16,6 +16,8 @@ import logging
 import time
 from typing import Any
 
+from agent.iteration_budget import take_back_iteration
+
 logger = logging.getLogger(__name__)
 
 _POLL_SECONDS = 0.25
@@ -33,18 +35,6 @@ def _other_compaction_runs(agent: Any, store: Any) -> bool:
     if is_deferred_prepared_active(agent):
         return True
     return store is not None and store.coordination.get_compression_lock_holder(session_id=agent.session_id) is not None
-
-
-def _take_back_iteration(agent: Any, state: Any) -> None:
-    """The next iteration makes the call this one got no answer for: undo what ``begin_iteration`` took, or a wait on
-    the last allowed call ends in the iteration-limit wrap-up. A refused unsent request has its charge back already."""
-    calls, was_grace = state._iteration_start
-    state.api_call_count = agent._api_call_count = calls
-    if state._iteration_budget_charged:
-        agent.iteration_budget.refund()
-        state._iteration_budget_charged = False
-    elif was_grace:
-        agent._budget_grace_call = True
 
 
 def wait_out_running_compaction(agent: Any) -> bool:
@@ -96,7 +86,9 @@ def resume_after_compaction(agent: Any, state: Any, result: dict[str, Any]) -> b
     state.thinking_spinner = stop_thinking_spinner(agent, state.thinking_spinner)
     if not wait_out_running_compaction(agent):
         return False
-    _take_back_iteration(agent, state)
+    # The next iteration makes the call this one got no answer for (a refused unsent request has its charge back).
+    state.api_call_count = take_back_iteration(agent, state._iteration_start, state._iteration_budget_charged)
+    state._iteration_budget_charged = False
     return True
 
 

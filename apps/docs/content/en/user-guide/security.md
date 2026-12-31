@@ -311,6 +311,7 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `>` / `>>` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via redirection |
 | `git checkout --force`, `git switch --discard-changes` / `--force` | Discards uncommitted changes |
 | `git push --mirror` / `--prune` (not with `--dry-run`) | Deletes remote branches missing locally |
+| `git push --delete` / `-d`, `git push <remote> :<branch>` (not with `--dry-run`) | Deletes a remote branch or tag |
 | `xargs rm` | xargs with rm |
 | `find -exec rm` / `find -delete` | Find with destructive actions, in any `-exec` and behind a wrapper (`-exec sudo rm`) |
 | `cp`/`mv`/`install` to `/etc/` | Copy/move file into system config |
@@ -341,6 +342,10 @@ The entry also applies when the checkout follows other harmless commands, as in 
 For a mirror or prune push the refusal names the entry to add. `git push --all/--mirror (includes the default branch)`
 allows `git push --mirror`, and `git push --mirror/--prune (deletes remote branches missing locally)` is needed for
 `--prune`. **Upgrading:** a mirror job you already allowed with the first entry keeps running unchanged.
+
+A job that cleans up remote branches (`git push origin --delete old-branch`, `git push origin :old-branch`) is refused
+until you allow it with `git push --delete (deletes a remote branch or tag)`. Deleting `main` or `master` from a cron job
+also needs the entry of the section below.
 
 ### Remote repository writes with nobody present
 
@@ -380,7 +385,7 @@ To let an unattended job run a refused command, add its rule key (shown in the r
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
 
 All of this comes on top of the dangerous-command rules above, which still apply to every push, your own `-q` runs
-included: a force, mirror or prune push asks first, and is refused where nobody can answer.
+included: a force, mirror, prune or delete push asks first, and is refused where nobody can answer.
 
 ### What a connected-app action will do
 

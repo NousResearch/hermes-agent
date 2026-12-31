@@ -41,7 +41,7 @@ from approval.context import (
     _should_fall_through_to_cli_approval,
     get_current_session_key,
 )
-from approval.detection.git_discard import MIRROR_DESCRIPTION
+from approval.detection.git_discard import REMOTE_DELETIONS
 from approval.detection.patterns import (
     DISK_WIPE_DESCRIPTIONS, NEVER_SAVED_DESCRIPTIONS, disk_wipe,
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
@@ -1067,7 +1067,7 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
         return []
-    first = [(pattern_key, description)] if pattern_key != MIRROR_DESCRIPTION else [
+    first = [(pattern_key, description)] if pattern_key not in REMOTE_DELETIONS else [
         (key, key) for key in _mirror_push_keys(command, _is_permanently_approved)]
     findings = first + [(key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
     if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):

@@ -466,10 +466,9 @@ export function registerLayoutResetHandler(fn: () => void): () => void {
  *  satisfy `eligible` to claim the keys, so a pointer parked somewhere that
  *  can't serve the verb — the sidebar, the titlebar, a single-pane rail —
  *  hands off to the next rung instead of swallowing the keystroke. Hover-first
- *  is what makes ⌘1…⌘9 land in the pane you're pointing at without clicking
- *  into it; the rungs below are why the keys still work when you're pointing
- *  at nothing. One resolver so the number keys, ⌃Tab, and the ⌘W / ⌘T family
- *  can never disagree about which zone is "the" zone. */
+ *  makes ⌘1…⌘9 land in the panel you're pointing at without clicking into it.
+ *  Between two chats the one in use wins: the pointer never closes or switches
+ *  the other. One resolver for the number keys, ⌃Tab and the ⌘W / ⌘T family. */
 export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
   const tree = $layoutTree.get()
 
@@ -477,9 +476,10 @@ export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNo
     return null
   }
 
-  for (const groupId of [$hoveredTreeGroup.get(), $activeTreeGroup.get()]) {
-    const group = groupId ? findGroup(tree, groupId) : null
+  const [hovered, active] = [$hoveredTreeGroup.get(), $activeTreeGroup.get()].map(id => (id ? findGroup(tree, id) : null))
+  const showsChat = (group: GroupNode | null) => Boolean(group && isSessionStripPane(displayedPaneInGroup(group)))
 
+  for (const group of showsChat(hovered) && showsChat(active) ? [active] : [hovered, active]) {
     if (group && eligible(group)) {
       return group
     }

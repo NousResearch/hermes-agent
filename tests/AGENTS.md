@@ -123,7 +123,7 @@ Other single-marker forms (each is a complete marker on its own):
 (anywhere except macOS), `platforms("windows", arch="arm64")` (native Windows
 on arm64), `platforms("posix")` (Linux or macOS).
 
-Specs: `linux`, `macos`, `windows`, `posix`, `any`, and `not <spec>`.
+Specs: `linux`, `macos`, `windows`, `freebsd`, `posix`, `any`, and `not <spec>`.
 
 **Live Windows process-topology E2E: the `wine2e` lane.** For claims about
 real Windows process behavior that mocks cannot reproduce (venv-holder

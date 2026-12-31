@@ -29,6 +29,22 @@ _SCHEME_RE = re.compile(r"[A-Za-z][\w.+-]*\s+(?=\S)")
 _KNOWN_SCHEMES = frozenset({
     "bearer", "basic", "bot", "token", "digest", "negotiate", "ntlm", "oauth", "apikey", "hawk", "aws4-hmac-sha256"})
 _WORD_SPLIT_RE = re.compile(r"[\s,;\"'\\]+")
+
+# ``"Bearer " + "<token>"`` (#180714): the scheme word and the token are two separate strings, so
+# the quoted value after the header name holds no credential and the next string is never seen.
+# ``***`` is the already-masked scheme word the Python repr pass leaves behind
+# (``{'Authorization': '***' + '<token>'}``).
+_SCHEME_LITERAL_RE = re.compile(
+    r"(?:(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth|apikey|hawk)[ \t]*"
+    r"(?:(?:%(?:\([A-Za-z_]\w*\))?[sdr]|\{[A-Za-z_0-9]*\})[ \t]*)?|\*{3})",
+    re.IGNORECASE,
+)
+# A separator between the header name and its first value string: ``Name: "value"``,
+# ``headers["Name"] = "value"``, ``add_header("Name", "value")``.
+_AUTH_SEPARATOR_RE = re.compile(rf"{_GAP}(?::|\]{_GAP}={_GAP}|,){_GAP}")
+# What joins the scheme literal to the credential: ``+``, ``%``, ``.format(``, or nothing
+# (adjacent string literals).
+_CONTINUED_LITERAL_RE = re.compile(rf"{_GAP}(?:\+{_GAP}|%{_GAP}|\.{_GAP}format{_GAP}\({_GAP})?")
 # An identifier or sample with a short number: ``oauth2ClientCredentials``, ``test-token-123``. A short acronym
 # counts in front of a capitalized word: ``OpenIDConnect``, ``HTTPBearerAuth``, ``HmacSHA256Signature``.
 _IDENTIFIER_RE = re.compile(
@@ -166,10 +182,33 @@ def _value_spans(text: str, pos: int, depth: "int | None") -> "list[tuple[int, i
     return spans
 
 
+def _split_literal_spans(text: str, pos: int, depth: "int | None") -> "list[tuple[int, int, str]]":
+    """``(start, end, scheme)`` of the credential string when a header's quoted value is an auth scheme
+    literal composed with the next quoted string (``"Bearer " + "<token>"``, ``"Bearer %s" % "<token>"``,
+    ``"Bearer {}".format("<token>")``, ``"Bearer " "<token>"``). The scheme is kept so the Basic
+    ``user:password`` shape, which the single-string path recognizes by its scheme word, still masks.
+    Empty otherwise."""
+    opening = _OPEN_RE.match(text, pos)
+    if not opening or depth not in (None, len(opening.group(1))):
+        return []
+    run = len(opening.group(1))
+    end = _string_end(text, opening.end(), run, opening.group(2))
+    scheme = text[opening.end():end]
+    if not _SCHEME_LITERAL_RE.fullmatch(scheme):
+        return []
+    joined = _CONTINUED_LITERAL_RE.match(text, end + run + 1)
+    opened = _OPEN_RE.match(text, joined.end()) if joined else None
+    if not opened or depth not in (None, len(opened.group(1))):
+        return []
+    next_run = len(opened.group(1))
+    next_end = _string_end(text, opened.end(), next_run, opened.group(2))
+    return [(opened.end(), next_end, scheme)]
+
+
 def redact_quoted_authorization(text: str, mask, is_reference, is_opaque) -> str:
     """Mask quoted Authorization values with *mask*; references, samples and prose stay. The value checks
     are the caller's own, passed in so this module never imports the facade back."""
-    spans: list[tuple[int, int]] = []
+    spans: list[tuple[int, int, str]] = []
     walked: set[tuple[int, int]] = set()  # the strings of the object read last, and its fields
     fields: dict[str, tuple[int, int]] = {}
     # Objects nested in one another are each walked, and a brace can be far back: both bounded for crafted input.
@@ -187,7 +226,8 @@ def redact_quoted_authorization(text: str, mask, is_reference, is_opaque) -> str
                 continue
             after = close.end()
         if colon := _COLON_RE.match(text, after):
-            spans += _value_spans(text, colon.end(), depth if quoted else None)
+            splits = _split_literal_spans(text, colon.end(), depth if quoted else None)
+            spans += splits or [(start, end, "") for start, end in _value_spans(text, colon.end(), depth if quoted else None)]
         elif (quoted and budget > 0 and (key := _PAIR_NAME_RE.search(text[max(0, before - depth - 64):before - depth]))
                 and key.group(1) == text[before] and len(key.group(2)) == depth):
             if name.span() not in walked:
@@ -199,11 +239,30 @@ def redact_quoted_authorization(text: str, mask, is_reference, is_opaque) -> str
                 fields = {text[a:b].lower(): value for (a, b), value in pairwise(strings)
                           if (m := _COLON_RE.match(text, b + depth + 1)) and m.end() == value[0] - depth - 1}
             if any(fields.get(key) == name.span() for key in _PAIR_NAME_KEYS) and "value" in fields:
-                spans.append(fields["value"])
+                value = fields["value"]
+                spans.append((value[0], value[1], ""))
+        elif sep := _AUTH_SEPARATOR_RE.match(text, after):
+            splits = _split_literal_spans(text, sep.end(), depth if quoted else None)
+            spans += splits or [(start, end, "") for start, end in _value_spans(text, sep.end(), depth if quoted else None)]
         floor = name.end()
     out, pos = [], 0
-    for start, end in sorted(set(spans)):
-        if start >= pos and (masked := _masked(text[start:end], mask, is_reference, is_opaque)) is not None:
+    for start, end, scheme in sorted(set(spans)):
+        if start >= pos and (masked := _masked_split_token(text[start:end], scheme, mask, is_reference, is_opaque)) is not None:
             out += [text[pos:start], masked]
             pos = end
     return "".join(out) + text[pos:] if out else text
+
+
+def _masked_split_token(value: str, scheme: str, mask, is_reference, is_opaque) -> "str | None":
+    """The credential part of a split auth literal, masked; the scheme literal stays written.
+    ``***`` is a scheme word an earlier pass already masked (the Python repr pass), so the
+    string beside it is the credential itself."""
+    masked = _masked(value, mask, is_reference, is_opaque)
+    if masked is not None:
+        return masked
+    # A Basic ``user:password`` pair can be shorter than the generic opaque floor; the scheme
+    # word is what lets the single-string rule recognize it, and the pair shape is the proof.
+    # ``***`` stands for whichever scheme word the repr pass masked, so it counts for both.
+    if scheme.strip().lower() in ("basic", "***") and not _is_marked(value) and _is_basic_pair(value) and not is_reference(value):
+        return mask(value)
+    return None

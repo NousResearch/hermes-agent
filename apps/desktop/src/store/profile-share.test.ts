@@ -346,7 +346,7 @@ describe('importProfileBundle', () => {
     expect(window.localStorage.getItem(folderKey('imported'))).toBe('/srv/deleted-imported')
     expect(window.localStorage.getItem(startupKey)).not.toBeNull()
 
-    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toBe('imported')
+    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toMatchObject({ name: 'imported' })
     expect(window.localStorage.getItem(folderKey('imported'))).toBeNull()
     expect(window.localStorage.getItem(startupKey)).toBeNull()
     expect(window.localStorage.getItem(folderKey('other'))).toBe('/srv/other')
@@ -357,7 +357,7 @@ describe('importProfileBundle', () => {
     Object.assign(window, { __HERMES_BASE_PATH__: '/hermes' })
     seedLeftovers()
 
-    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toBe('imported')
+    await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toMatchObject({ name: 'imported' })
     expect(window.localStorage.getItem(folderKey('imported'))).toBe('/srv/deleted-imported')
     expect(window.localStorage.getItem(startupKey)).not.toBeNull()
   })

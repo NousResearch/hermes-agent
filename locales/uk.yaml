@@ -806,6 +806,7 @@ gateway:
     stopped_before_finishing: "⚠️ Мені довелося зупинитися, не завершивши{reason}. Скористайтеся /retry, щоб повторити, або /compress, якщо ця розмова стала дуже довгою."
     no_response: "⚠️ Обробку завершено, але відповідь не згенеровано. Можливо, це тимчасова помилка — спробуйте надіслати повідомлення ще раз."
     previous_turn_cleanup: "⚠️ Ваше повідомлення не оброблено (попередній хід ще завершувався). Надішліть його ще раз."
+    public_run_failed: "⚠️ Цей автоматичний запуск завершився помилкою. Причину можна знайти в журналі шлюзу в того, хто керує цим ботом."
     unexpected_silence: "⚠️ Модель повернула лише маркер мовчання на повідомлення, яке потребувало відповіді. Спробуйте ще раз або переформулюйте."
     empty_response_model_label: "Модель"
     empty_response_final: "{model} цього разу не дала остаточної відповіді навіть після повторних спроб. Надішліть `continue`, щоб спробувати ще раз, або змініть модель через /model."
@@ -2195,8 +2196,9 @@ cli:
     approval_view: "Показати команду повністю"
     approval_title: "⚠️  Небезпечна команда"
     approval_choose_full: "… (виберіть {label})"
-    approval_command_truncated: "… (команду скорочено — повний текст: /logs або /debug)"
+    approval_command_truncated: "… (команду скорочено — повний текст виведено вище)"
     approval_description_truncated: "… (опис скорочено)"
+    approval_description_printed_above: "… (опис скорочено — повний текст виведено вище)"
     approval_schedule_truncated: "… (повне завдання виведено вище)"
     approval_title_schedule: "⏰  Запланувати це завдання?"
     approval_title_schedule_batch: "⏰  Запланувати ці завдання?"
@@ -2991,6 +2993,7 @@ cli:
     import:
       usage: "Використання: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Профіль '{name}' імпортовано до {path}"
+      left_out: "Не скопійовано зі спільного config.yaml (за потреби задайте самостійно): {settings}"
       wrapper_created: "Обгортку створено: {path}"
       use_it: "Використання: hermes -p {name}"
     stop:

@@ -118,6 +118,26 @@ describe('orderAgentChats', () => {
 
     expect(order.ids).toEqual(ids(chats))
   })
+
+  it('stamps a finite time when a chat has no timestamps, so newer chats still rise above the arrangement', () => {
+    const undated = makeSessionInfo({
+      id: 'chat-undated',
+      connection_id: 'local',
+      profile: 'default',
+      last_active: undefined,
+      started_at: undefined
+    } as unknown as Partial<SessionInfo>)
+    const arranged = [chats[1], undated, chats[0]]
+    const order = arrangeAgentChats(arranged, 1_000)
+
+    expect(order.at).toBe(400_000)
+    expect(Number.isFinite(arrangeAgentChats([undated], 1_000).at)).toBe(true)
+    expect(arrangeAgentChats([undated], 1_000).at).toBe(1_000)
+
+    const newer = chat(4, 500)
+
+    expect(ids(orderAgentChats([newer, ...chats, undated], { ...order, ids: ids(arranged) }))[0]).toBe('chat-4')
+  })
 })
 
 describe('reordering a chat list', () => {

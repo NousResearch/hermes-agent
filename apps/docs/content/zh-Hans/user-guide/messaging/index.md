@@ -20,7 +20,7 @@ description: "通过 Telegram、Discord、Slack、WhatsApp、Signal、SMS、Emai
 | Google Chat | — | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
 | Signal | — | ✅ | ✅ | — | — | ✅ | — |
-| SMS | — | — | — | — | — | — | — |
+| SMS（Labs 插件） | — | — | — | — | — | — | — |
 | Email | — | ✅ | ✅ | ✅ | — | — | — |
 | Home Assistant（插件） | — | — | — | — | — | — | — |
 | Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
@@ -51,7 +51,7 @@ flowchart TB
             sl[Slack]
             gc[Google Chat]
             sig[Signal]
-            sms[SMS]
+            sms["SMS (plugin)"]
             em[Email]
             ha[Home Assistant]
             mm[Mattermost]
@@ -432,7 +432,7 @@ launchd plist 是静态的——如果你在配置网关后安装了新工具（
 | Slack | `hermes-slack` | 完整工具，包括终端 |
 | Google Chat | `hermes-google_chat` | 完整工具，包括终端 |
 | Signal | `hermes-signal` | 完整工具，包括终端 |
-| SMS | `hermes-sms` | 完整工具，包括终端 |
+| SMS（Labs 插件） | `hermes-sms` | 完整工具，包括终端，由 `sms` Hermes Labs 插件提供 |
 | Email | `hermes-email` | 完整工具，包括终端 |
 | Home Assistant（插件） | `hermes-homeassistant` | 完整工具 + HA 设备控制（ha_list_entities、ha_get_state、ha_call_service、ha_list_services），由插件目录中的 `homeassistant` 插件提供 |
 | Mattermost | `hermes-mattermost` | 完整工具，包括终端 |
@@ -556,7 +556,7 @@ display:
 - [Google Chat 配置](google_chat.md)
 - [WhatsApp 配置](whatsapp.md)
 - [Signal 配置](signal.md)
-- [SMS 配置（Twilio）](sms.md)
+- [SMS（Twilio）](sms.md)（Hermes Labs 插件）
 - [Email 配置](email.md)
 - [Home Assistant 集成](homeassistant.md)（插件目录）
 - [Mattermost 配置](mattermost.md)

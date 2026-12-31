@@ -387,7 +387,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def has_credentials(self) -> bool:
         with self._lock:
-            return bool(self._entries)
+            return bool(self._usable_rows())
 
     def has_available(self, *, model: Optional[str] = None) -> bool:
         """True if at least one entry is not currently in exhaustion cooldown.
@@ -405,7 +405,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         of the entries serving it, if one does). The lift ``select()`` performs, without leasing an entry. ``has_available``
         and ``next_available_at`` never run the early-reopen probe."""
         with self._lock:
-            endpoint_url = _endpoint_scope(self._entries, endpoint_url)
+            endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
             available, pending = self._available_entries(clear_expired=True, model=model)
         if (renew := _serving(pending, endpoint_url)) and not _serving(available, endpoint_url):  # a cooling row whose expired token the probe needs rotated first
             self._refresh_pending_entries(renew)
@@ -421,7 +421,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         Runs under ``self._lock`` for the same reason as ``has_available``.
         """
         with self._lock:
-            endpoint_url = _endpoint_scope(self._entries, endpoint_url)
+            endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
             available, _pending = self._available_entries(model=model, new_selection=True)
             if _serving(available, endpoint_url):
                 return None
@@ -432,14 +432,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 until
                 for until in (
                     _exhausted_until(entry, sole_credential=sole_credential)
-                    for entry in _serving(self._entries, endpoint_url)
+                    for entry in _serving(self._usable_rows(), endpoint_url)
                     if entry.last_status == STATUS_EXHAUSTED
                 )
                 if until is not None
             ]
             candidates.extend(
                 until
-                for entry in _serving(self._entries, endpoint_url)
+                for entry in _serving(self._usable_rows(), endpoint_url)
                 if entry.last_status != STATUS_DEAD
                 for until in (model_cooldown_until(entry, model),)
                 if until is not None
@@ -448,13 +448,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def entries(self) -> list[PooledCredential]:
         with self._lock:
-            return list(self._entries)
+            return list(self._usable_rows())
 
     def _is_sole_credential(self) -> bool:
-        return sole_credential(self._entries)
+        return sole_credential(self._usable_rows())
 
     def _find(self, predicate: Callable[[PooledCredential], bool]) -> Optional[PooledCredential]:
-        return next((e for e in self._entries if predicate(e)), None)
+        return next((e for e in self._usable_rows() if predicate(e)), None)
 
     def _current_unlocked(self) -> Optional[PooledCredential]:
         if not self._current_id:
@@ -477,7 +477,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 return current.id
             if api_key_hint is None:
                 return None
-            matches = [e for e in self._entries if e.runtime_api_key == api_key_hint]
+            matches = [e for e in self._usable_rows() if e.runtime_api_key == api_key_hint]
             return matches[0].id if len(matches) == 1 else None
 
     # ---- mutation primitives (self-locking) --------------------------------
@@ -504,8 +504,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # Self-locking: snapshotting self._entries must not race a rotation; the store's own changes since this pool's
         # last look (removals, benches) are taken first, and its order unless this write is a deliberate reorder.
         with self._lock, self._store_synced(counters=preserve_disk_order):
+            rows = self._savable_rows()
+            if self._entries and not rows and not removed_ids:
+                return
             written = persist_pool_entries(
-                self.provider, [entry.to_dict() for entry in self._entries], removed_ids=removed_ids,
+                self.provider, [entry.to_dict() for entry in rows], removed_ids=removed_ids,
                 status_cleared_ids=status_cleared_ids, token_bases=self._persisted_token_pairs,
                 preserve_disk_order=preserve_disk_order)
             if written is not None:
@@ -897,7 +900,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True,
                        recheck: Optional[Callable[[PooledCredential], Optional[PooledCredential]]] = None):
-        if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):
+        if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry) or (
+                entry.id in self._lent_ids and self._lending_ended()):
             if force:
                 self._mark_exhausted(entry, None)
             return None
@@ -1443,7 +1447,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
         self._maybe_hydrate_claude_code_row(new_selection)
-        for entry in self._entries:
+        for entry in self._usable_rows():
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
@@ -1661,6 +1665,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     ) -> tuple[Optional[str], list[PooledCredential]]:
         with self._lock:
             if credential_id:
+                if credential_id in self._lent_ids and self._lending_ended():
+                    return None, []
                 self._active_leases[credential_id] = self._active_leases.get(credential_id, 0) + 1
                 self._current_id = credential_id
                 return credential_id, []

@@ -127,8 +127,8 @@ _WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.t
 # (``_has_any_provider_configured`` never creates or refreshes a credential) and ``inbox.list`` is two
 # queries. ``setup.runtime_check`` is NOT one: resolving a runtime can refresh and save a token.
 _WS_OWNER_READ_METHODS = frozenset({
-    "subagent.list", "process.list", "config.get", "commands.catalog", "complete.path", "session.active_list",
-    "model.options", "complete.slash", "setup.status", "inbox.list",
+    "session.info", "subagent.list", "process.list", "config.get", "commands.catalog", "complete.path",
+    "session.active_list", "model.options", "complete.slash", "setup.status", "inbox.list",
 })
 # What may leave the ordered chain (``_WSDispatchLanes._place``): requests that name one chat this authority
 # owns and can neither save a default nor change the connection or another chat, so only that chat's
@@ -196,8 +196,9 @@ _WS_COMPRESS_OVERTAKERS = frozenset({"session.resume", "session.control.read", "
 _WS_PROFILE_START_WAIT_S = 20.0
 # A viewer's answer to an open server→client request (its response frame, a batch clarify's
 # ``clarify.lock``) settles in memory and never queues: the serial lane may be running the very handler
-# that waits for it (a plugin slash command's ``ctx.ask_choice`` under ``slash.exec``).
-_WS_ANSWER_METHODS = frozenset({"clarify.lock"})
+# that waits for it (a plugin slash command's ``ctx.ask_choice`` under ``slash.exec``). So does the
+# card's ``clarify.activity`` while they are still filling it in.
+_WS_ANSWER_METHODS = frozenset({"clarify.lock", "clarify.activity"})
 
 
 def _answers_open_request(req: Any) -> bool:

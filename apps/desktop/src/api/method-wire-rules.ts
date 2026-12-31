@@ -15,6 +15,7 @@ export const ATTACH_REQUIRED = new Set([
   'approval.respond',
   'clarify.respond',
   'clarify.lock',
+  'clarify.activity',
   'session.interrupt',
   'session.redirect',
   'session.steer',

@@ -24,6 +24,7 @@ from agent.credential_pool.entries import (
     AUTH_TYPE_OAUTH,
     CREDENTIAL_PERSIST_FAILED_REASON,
     DEAD_MANUAL_PRUNE_TTL_SECONDS,
+    EXPLICIT_SIGN_OUT,
     NO_AVAILABLE_ENTRIES_LOG_THROTTLE_SECONDS,
     STATUS_DEAD,
     STATUS_EXHAUSTED,
@@ -31,7 +32,8 @@ from agent.credential_pool.entries import (
     PooledCredential,
     _codex_entry_tracks_singleton,
     _exhausted_until,
-    _is_manual_source,
+    _prunable_manual_login,
+    _signed_out_on_request,
 )
 from agent.credential_pool.providers import get_pool_strategy
 from agent.credential_pool_admin import CredentialPoolAdminMixin
@@ -623,8 +625,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # rotation every hour and fails immediately until the user removes it (#32849); a row whose refresh grant just
         # went DEAD stays DEAD on the 401 that follows. A ``bench`` (refresh-cap) verdict skips the terminal check:
         # its reason (Codex ``token_invalidated``) names the access token, not the grant.
-        terminal = entry.last_status == STATUS_DEAD or (
-            not bench and self._is_terminal_auth_failure(status_code, normalized_error))
+        rejected = not bench and self._is_terminal_auth_failure(status_code, normalized_error)
+        terminal = entry.last_status == STATUS_DEAD or rejected
+        if _signed_out_on_request(entry) and not rejected:
+            failure_reason = EXPLICIT_SIGN_OUT  # a request already under way hit a limit: the grant did not fail
         _kind, reset_at, updated_extra = bench_fields(entry.extra, status_code, normalized_error, failure_reason)
         return self._adopt(
             entry,
@@ -1459,7 +1463,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return entry
         reset = self._reset_cleared_after(entry)
         if reset is not None:
-            return self._adopt(entry, persist=False, **_MARK_OK, **reset)
+            extra = {k: v for k, v in entry.extra.items() if k != "failure_reason"}  # as the reset itself does
+            return self._adopt(entry, persist=False, extra=extra, **_MARK_OK, **reset)
         if entry.source != _RESYNC_SOURCE.get(self.provider):
             return entry
         if self.provider == "anthropic":
@@ -1517,7 +1522,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 # re-create them anyway). DEAD never re-enters via TTL — only a
                 # write-side re-auth sync clears it. Agent-CLI logins stay: an emptied pool reads as
                 # "none configured" and the CLI would quietly run on its default login.
-                if _is_manual_source(entry.source) and not auth_mod.pool_is_per_profile(self.provider):
+                if _prunable_manual_login(entry):
                     dead_at = entry.last_status_at or 0
                     if dead_at and now - dead_at > DEAD_MANUAL_PRUNE_TTL_SECONDS:
                         logger.warning(

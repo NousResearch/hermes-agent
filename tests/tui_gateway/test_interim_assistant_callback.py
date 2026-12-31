@@ -41,3 +41,25 @@ def test_agent_cbs_includes_interim_callback_when_enabled():
     assert emitted[0][1] == "test-session"
     assert emitted[0][2]["text"] == "hello world"
     assert emitted[0][2]["already_streamed"] is True
+
+
+def test_agent_cbs_keeps_clarify_context_callback_when_interim_disabled():
+    """clarify_context_callback stays wired even when display.interim_assistant_messages is false."""
+    from tui_gateway.server import _agent_cbs
+
+    emitted: list[tuple] = []
+
+    def fake_emit(event_type, sid, payload=None):
+        emitted.append((event_type, sid, payload))
+
+    with patch("tui_gateway.server._load_cfg", return_value={"display": {"interim_assistant_messages": False}}), \
+         patch("tui_gateway.server._emit", side_effect=fake_emit):
+        cbs = _agent_cbs("test-session")
+
+        assert "interim_assistant_callback" not in cbs
+        assert "clarify_context_callback" in cbs
+        cbs["clarify_context_callback"]("decision background", already_streamed=False)
+
+    assert emitted == [
+        ("message.interim", "test-session", {"text": "decision background", "already_streamed": False})
+    ]

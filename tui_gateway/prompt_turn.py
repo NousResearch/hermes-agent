@@ -998,6 +998,7 @@ def _invoke_agent(
         _emit("message.interim", sid, {"text": text, "already_streamed": already_streamed})
     agent.interim_assistant_callback = (
         _interim_assistant_cb if _load_interim_assistant_messages() else None)
+    agent.clarify_context_callback = _interim_assistant_cb
     # A synthesized turn is typed at turn START so a crash persist writes a timeline event,
     # not a raw user bubble; the post-turn stamp is the fallback for an older agent.
     from tui_gateway.session_history import _persist_turn_message
@@ -1517,6 +1518,7 @@ def _run_prompt_submit(
                 reset_transport(transport_token)
                 # A stale interim closure must not fire during a later turn.
                 st.agent.interim_assistant_callback = None
+                st.agent.clarify_context_callback = None
                 with session["history_lock"]:
                     session["running"] = False
                     if claim is not None and session.get("_turn_claim") is claim:

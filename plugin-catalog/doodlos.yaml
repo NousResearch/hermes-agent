@@ -1,0 +1,38 @@
+name: doodlos
+title: Doodlos AI Video
+repo: https://github.com/novabiz-enterprise/doodlos-mcp
+sha: 126a9877b0ef4c25b4cb83d3f6aa219cbf6c5f82
+subdir: hermes-plugin
+description: >-
+  Create finished 1080p videos from a text brief with Doodlos: AI script, visuals,
+  voice-over, music and 3D motion design (16:9, 9:16 or 1:1; 20-360 s), with two MCP
+  tools (generate_video, get_video) and one workflow skill. Portable Agent Plugins v1
+  package (plugin.json + mcp.json + skills/), configuration only. Each generate_video
+  call costs 0.025 USDC per second on Base via x402 (20 s = 0.50 USDC, 360 s = 9 USDC,
+  per-call cap 10 USDC) paid from the user's wallet, or spends Doodlos API credits when
+  a DOODLOS_API_KEY is set instead. Disclosure - runs the pinned doodlos-mcp@1.0.2 npm
+  package locally over stdio through npx (Node.js 20+ and npm required; the package and
+  its dependencies are downloaded from npm on first start, and the tools come from that
+  pinned npm version, not from this repository's source tree). Every tool call goes to
+  doodlos.com; generate_video sends the video brief (prompt, duration, aspect ratio,
+  language, voice, music) and spends USDC or credits. The package marks the server
+  untrusted, so Hermes asks before every tool call and refuses them in unattended runs,
+  and declares generate_video as costing 0.50-9 USDC so the approval prompt shows the
+  price. X402_PRIVATE_KEY (a hot Base wallet private key holding USDC and a little ETH)
+  or DOODLOS_API_KEY is read from the user's .env through ${VAR} placeholders in
+  mcp.json and never shipped in the package; optional DOODLOS_MAX_PRICE_USDC caps a
+  single payment (default 10). get_video is free and returns job status and content_url;
+  completed video links are kept 30 days.
+maintainer: Novabiz
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+docs_url: https://doodlos.com
+version: "1.0.2"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [X402_PRIVATE_KEY, DOODLOS_API_KEY]

@@ -134,9 +134,8 @@ def get_active_config_parse_failure() -> Optional[str]:
     """Return the recorded parse error while the ACTIVE config.yaml is still byte-identical
     (``file_cache_version`` with its content digest) to the file that failed to parse; else None.
     A failed file that can no longer be checked (it or its directory became unreadable) still counts as failed."""
-    from hermes_cli.config import _CONFIG_LOCK, get_config_path
+    from hermes_cli.config import get_config_path
     from hermes_cli.config_backend import versioned_cache_value
-    from hermes_cli.config_store import _evict_caches
 
     path = get_config_path()
     path_key = str(path)
@@ -146,10 +145,8 @@ def get_active_config_parse_failure() -> Optional[str]:
     try:
         version = _failure_version(path)
     except FileNotFoundError:
-        # Drop the cached fallback too: if the same file returns, a cache hit would not record its failure again.
-        with _CONFIG_LOCK:
-            if _CONFIG_PARSE_FAILURES.get(path_key) is recorded:  # not a newer failure
-                _evict_caches(path_key, keep_lkg=True)
+        # Keep the record: the same file may return (a mount that dropped), and a cached or frozen config
+        # is served without a parse that would record the failure again.
         return None
     except OSError:
         return recorded[-1]

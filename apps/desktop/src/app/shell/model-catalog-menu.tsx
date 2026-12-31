@@ -101,7 +101,7 @@ import {
 } from './model-edit-submenu'
 import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-decorations'
 import { HiddenModelsRow, ModelPickerHeaderControls } from './model-picker/filter-controls'
-import { providerDisplayName } from './model-picker/filter-state'
+import { describeHidingFilters, providerDisplayName } from './model-picker/filter-state'
 import { ModelCatalogFooter } from './model-picker/model-catalog-footer'
 import {
   LOCAL_PROVIDER_SLUG,
@@ -456,15 +456,23 @@ export function ModelCatalogMenu({
   // so the composer pill, session tiles and the kanban override all show the same Favorites section.
   const favoriteKeys = useFavoriteKeys(pickerProviders)
 
+  const current = controller.current
+
   const hasRows = useCallback(
-    (list: readonly ModelOptionProvider[]) => paintsModelRows(list, search, shownKeys, favoriteKeys),
-    [search, shownKeys, favoriteKeys]
+    (list: readonly ModelOptionProvider[], query: string, favoritesOnly: boolean) =>
+      paintsModelRows(
+        list,
+        query,
+        { model: current.model, provider: current.provider },
+        shownKeys,
+        favoriteKeys,
+        !favoritesOnly
+      ),
+    [current.model, current.provider, shownKeys, favoriteKeys]
   )
 
   const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } =
     useModelPickerFilterState(portal, search, pickerProviders, Boolean(providers), favoriteKeys, hasRows)
-
-  const current = controller.current
 
   const q = normalize(search)
 
@@ -511,6 +519,7 @@ export function ModelCatalogMenu({
   )
 
   const hideCatalog = slugEntry && !search
+  const hidingReason = describeHidingFilters(filterState, pickerProviders, filteredProviders, pickerCopy)
 
   // The scrolling catalog list only mounts when it has rows; otherwise a
   // section below it (custom slug) would sit under two separators.
@@ -549,12 +558,14 @@ export function ModelCatalogMenu({
   // One flat list mirroring EXACTLY what's rendered (Favorites section,
   // collapse, filter), so the selection can never sit on a hidden row.
   type KbRow =
+    | { key: string; kind: 'show-all' }
     | { key: string; kind: 'reauth'; provider: ModelOptionProvider }
     | { key: string; kind: 'custom'; provider: ModelOptionProvider; slug: string }
     | { family: ModelFamily; key: string; kind: 'family'; provider: ModelOptionProvider }
 
   const kbRows = useMemo<KbRow[]>(
     () => [
+      ...(hidingReason && !hideCatalog ? [{ key: 'show-all', kind: 'show-all' } as const] : []),
       ...expired.map((provider): KbRow => ({ key: `reauth:${provider.slug}`, kind: 'reauth', provider })),
       ...favoriteRows.map(({ family, provider }): KbRow => ({
         family,
@@ -581,16 +592,19 @@ export function ModelCatalogMenu({
           }))
         : [])
     ],
-    [expired, favoriteRows, groups, collapsedProviders, search, customSlug, customProviders]
+    [hidingReason, hideCatalog, expired, favoriteRows, groups, collapsedProviders, search, customSlug, customProviders]
   )
 
-  useModelPickerSearchTelemetry({ pickerOpenId, portal, resultCount: kbRows.length, search })
+  // Show all is on the way of the arrow keys, but no result: Enter never lands on it by itself.
+  const firstResult = kbRows.filter(row => row.kind === 'show-all').length
+
+  useModelPickerSearchTelemetry({ pickerOpenId, portal, resultCount: kbRows.length - firstResult, search })
 
   const [kbOverride, setKbOverride] = useState<null | string>(null)
 
   // A refresh can reorder matches before the first arrow press. Never let Enter pick a replacement.
-  if (q && kbOverride === null && kbRows.length > 0) {
-    setKbOverride(kbRows[0].key)
+  if (q && kbOverride === null && kbRows.length > firstResult) {
+    setKbOverride(kbRows[firstResult].key)
   }
 
   const rowIsCurrent = (row: KbRow) =>
@@ -607,15 +621,27 @@ export function ModelCatalogMenu({
       return
     }
 
-    const from = kbIndex >= 0 ? kbIndex : delta === 1 ? -1 : 0
+    const from = kbIndex >= 0 ? kbIndex : delta === 1 ? firstResult - 1 : 0
 
     setKbOverride(kbRows[(from + delta + kbRows.length) % kbRows.length].key)
+  }
+
+  const showAll = () => {
+    changeFilterState({ favoritesOnly: false, providerId: null })
+    setKbOverride(null)
+    searchRef.current?.focus()
   }
 
   const commitKbRow = () => {
     const row = kbIndex >= 0 ? kbRows[kbIndex] : undefined
 
     if (!row) {
+      return
+    }
+
+    if (row.kind === 'show-all') {
+      showAll()
+
       return
     }
 
@@ -813,16 +839,7 @@ export function ModelCatalogMenu({
       {!hideCatalog && (
         <>
           <DropdownMenuSeparator className="mx-0" />
-          <HiddenModelsRow
-            copy={pickerCopy}
-            onFilterStateChange={next => {
-              changeFilterState(next)
-              searchRef.current?.focus()
-            }}
-            providers={pickerProviders}
-            shown={filteredProviders}
-            state={filterState}
-          />
+          <HiddenModelsRow onShowAll={showAll} reason={hidingReason} {...kbRowProps('show-all')} />
         </>
       )}
 
@@ -1042,17 +1059,19 @@ function resolveFavoriteRows(
   return [...byProvider.values()].flat()
 }
 
-/** Whether these providers paint a model to pick; a sign-in row is none. */
+/** Whether these providers paint a model to pick, the active one included as in the list; a sign-in row is none. */
 function paintsModelRows(
   providers: readonly ModelOptionProvider[],
   search: string,
+  current: { model: string; provider: string },
   visible: Set<string>,
-  favoriteKeys: readonly string[]
+  favoriteKeys: readonly string[],
+  includeCurrent: boolean
 ): boolean {
   const { available } = splitExpiredProviders(providers, '')
 
   return (
-    groupModels(available, search, { model: '', provider: '' }, visible, null).some(group => group.families.length > 0) ||
+    groupModels(available, search, current, visible, null, includeCurrent).some(group => group.families.length > 0) ||
     (!normalize(search) && resolveFavoriteRows(available, favoriteKeys).length > 0)
   )
 }

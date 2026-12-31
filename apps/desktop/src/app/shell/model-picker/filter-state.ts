@@ -58,29 +58,33 @@ export function initialModelPickerFilterState(): ModelPickerFilterState {
   }
 }
 
-/**
- * The filter this opening uses. A remembered one that leaves no model to pick, or that hides every match of a
- * search, is ignored as long as the catalog has some. The saved choice stays: it fits another agent, or this one
- * once the provider is signed in again. `hasRows` says whether a list paints any model row.
- */
-export function usableFilterState(
-  state: ModelPickerFilterState,
-  { favoriteKeys, hasRows, providers, search }: {
-    favoriteKeys: readonly string[]
-    hasRows: (providers: readonly ModelOptionProvider[]) => boolean
-    providers: readonly ModelOptionProvider[]
-    search: string
-  }
-): ModelPickerFilterState {
-  const everyProvider = { ...state, providerId: null }
-  const everyModel = { ...everyProvider, favoritesOnly: false }
-  const wider = search.trim() ? [everyModel] : [everyProvider, everyModel]
+/** What one control changes; the other fields keep what the person chose before. */
+export type ModelPickerFilterChange = Partial<ModelPickerFilterState>
 
-  return (
-    [state, ...wider].find(candidate =>
-      hasRows(applyModelPickerFilters({ favoriteKeys, providers, state: candidate }))
-    ) ?? state
-  )
+/**
+ * The filter applied right now, which is not always the one the person chose. A field `set` in this opening does
+ * what it says. A remembered one is ignored while it leaves nothing to pick, each on its own: the provider when it
+ * can show no model at all, then the favorites when none is in that provider. A search whose matches the remembered
+ * fields hide looks through the whole catalog. `hasRows` says whether a filter paints any model row.
+ */
+export function appliedFilterState(
+  chosen: ModelPickerFilterState,
+  set: ModelPickerFilterChange,
+  hasRows: (state: ModelPickerFilterState, search: string) => boolean,
+  search: string
+): ModelPickerFilterState {
+  const everyModel = { ...chosen, favoritesOnly: false, providerId: null, ...set }
+  const applied = { ...chosen }
+
+  if (set.providerId === undefined && !hasRows({ ...chosen, favoritesOnly: false }, '')) {
+    applied.providerId = null
+  }
+
+  if (set.favoritesOnly === undefined && !hasRows(applied, '')) {
+    applied.favoritesOnly = false
+  }
+
+  return search.trim() && !hasRows(applied, search) && hasRows(everyModel, search) ? everyModel : applied
 }
 
 export function rememberModelPickerFilters({ favoritesOnly, providerId, sort }: ModelPickerFilterState): void {

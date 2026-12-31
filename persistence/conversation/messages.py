@@ -758,7 +758,7 @@ class ResumeConversations:
 
 @dataclass(frozen=True, slots=True)
 class ConversationRevision:
-    """A fingerprint of what a live replay read would load: the lineage ids, the active row count, the highest active id and the summed per-session ``transcript_revision``."""
+    """A fingerprint of what a live replay read would load: the lineage ids, the active row count, the highest active id and the summed per-session ``transcript_revision``. A ``DISPLAY`` revision counts the shown rows instead (live plus compaction-archived, over the lineage a display page crosses)."""
 
     lineage_ids: tuple[SessionId, ...]
     active_count: int
@@ -1281,11 +1281,11 @@ class MessageRepository(Protocol):
         ...
 
     def record_compression_cooldown(self, session_id: SessionId, until: float, error: Optional[str] = None) -> None:
-        """Record a compression-failure cooldown: the deadline keeps the later of the stored and given one, the error takes the latest. Store failures are logged, never raised."""
+        """Record a compression-failure cooldown: the deadline keeps the later of the stored and given one, the error takes the latest. A store failure raises, so the caller knows the row was not written."""
         ...
 
     def clear_compression_cooldown(self, session_id: SessionId) -> None:
-        """Clear the cooldown deadline and error. Store failures are logged, never raised."""
+        """Clear the cooldown deadline and error. A store failure raises."""
         ...
 
     def restore_compression_cooldown(self, session_id: SessionId, snapshot: CooldownSnapshot) -> None:
@@ -1324,8 +1324,9 @@ class MessageRepository(Protocol):
         """How many logical messages a display read of this session shows."""
         ...
 
-    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False) -> ConversationRevision:
-        """The fingerprint of the session's live rows (with ``include_lineage``, of its resume lineage); any append, rewind, compaction or in-place rewrite changes it."""
+    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False,
+                              view: TranscriptView = TranscriptView.ACTIVE) -> ConversationRevision:
+        """The fingerprint of the rows ``view`` reads (with ``include_lineage``, of the lineage a display page crosses, overflow resets included); any append, rewind, compaction or in-place rewrite changes it. ``DISPLAY`` also counts the compaction-archived rows such a page still shows."""
         ...
 
     def read_conversation(self, session_id: SessionId, request: ConversationRequest = ConversationRequest()) -> tuple[ConversationMessage, ...]:

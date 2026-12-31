@@ -299,7 +299,7 @@ function ScopedSkillsTab({
       onRefresh()
     } catch (err) {
       if (mounted.current) {
-        notifyError(err, editor.name)
+        notifyError(err, editor.name, { durationMs: 0 })
       }
     } finally {
       saving.current = false

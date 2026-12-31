@@ -892,7 +892,8 @@ class HandoffAndInflightMixin:
         if carrier_idx < 0:
             return compressed
         present = self._requests_after_summary(compressed, carrier_idx)
-        missing = [unit for unit in dict.fromkeys(turn.units) if unit not in present]
+        missing = [unit for unit in dict.fromkeys(turn.units)
+                   if unit not in present and self._without_own_recall(unit, turn.ask) not in present]
         if not missing:
             return compressed
         restated = _INFLIGHT_TASK_REPLAY_HEADER + "\n" + "\n\n".join(missing)
@@ -977,13 +978,25 @@ class HandoffAndInflightMixin:
         units = _request_units(text)
         if not units or units[0] != missing[0] or len(units) != 1:
             return None
-        return _INFLIGHT_TASK_REPLAY_HEADER + "\n" + text
+        # Hermes' own recall stays in the row's ``api_content``: a later request takes ``content`` for text that came
+        # in with the message, and adds the turn's recall again. A second compaction restates the ask from ``content``,
+        # so the rest stays: expanded text has no other source, and the row does not say which part is plugin context.
+        return _INFLIGHT_TASK_REPLAY_HEADER + "\n" + self._without_own_recall(text, turn.ask)
+
+    @staticmethod
+    def _without_own_recall(text: str, ask: dict[str, Any]) -> str:
+        """*text* of *ask* without the memory blocks Hermes itself recalled into that row."""
+        from agent.memory_context import _RECALL_BLOCK_RE, _recall_digest, recall_origin_digests
+
+        own = recall_origin_digests(ask)
+        return _RECALL_BLOCK_RE.sub(lambda block: "" if _recall_digest(block[1]) in own else block[0], text).strip()
 
     @staticmethod
     def _standalone_restatement(turn: _TurnRequests, ask_copy: Optional[str], restated: str) -> dict[str, Any]:
         """The user row restating the turn's lost requests: a framed copy of the ask with its identity (uid,
         typed-ask stamp, client send ids) and the whole restatement as ``api_content``; model-only when it
         cannot be the ask's copy."""
+        from agent.memory_context import RECALL_ORIGIN, recall_origin_digests
         from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
         from session_rules.turns import message_uid_or_none, submission_fields
 
@@ -999,7 +1012,10 @@ class HandoffAndInflightMixin:
         replay["content"] = ask_copy
         if ask_copy != restated:
             replay["api_content"] = restated
-        if metadata := {**(typed_ask_fields(ask) or {}), **submission_fields(ask)}:
+        metadata = {**(typed_ask_fields(ask) or {}), **submission_fields(ask)}
+        if own := recall_origin_digests(ask):  # the next compaction must still tell Hermes' recall from the ask
+            metadata[RECALL_ORIGIN] = own
+        if metadata:
             replay["display_metadata"] = metadata
         if uid := message_uid_or_none(ask):
             replay[MESSAGE_UID] = uid

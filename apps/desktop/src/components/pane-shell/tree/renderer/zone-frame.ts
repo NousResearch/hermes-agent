@@ -5,6 +5,7 @@ import { useRootAttribute } from '@/lib/root-attribute'
 
 import type { Rect } from '../../geometry'
 
+import { useZoneExpansion } from './expanded-zone'
 import { paneChrome } from './track-model'
 
 /** Which window edges a zone touches. The split passes left/right in DOM order (inline start/end). */
@@ -62,7 +63,9 @@ export function useZoneFrameAttrs(input: ZoneFrameAttrsInput) {
   useRootAttribute('data-sessions-corner-top', dockedSessions && edges.top && !headerVisible)
   useRootAttribute('data-sessions-corner-bottom', dockedSessions && Boolean(edges.bottom))
 
-  return zoneFrameAttrs(input)
+  const { covered, expanded } = useZoneExpansion(activeId, minimized)
+
+  return { ...zoneFrameAttrs(input), 'data-pane-expanded': expanded || undefined, inert: covered || undefined }
 }
 
 interface ZoneFrameStyleInput {
@@ -91,8 +94,14 @@ export function zoneFrameStyle({
   }
 
   if (verticalCollapse) {
-    return { paddingTop: titlebarHeight }
+    // A rail under the self-drawn window buttons starts below them (window-controls-reserve.ts).
+    return { paddingTop: portal ? `var(--zone-controls-reach, ${titlebarHeight}px)` : titlebarHeight }
   }
 
   return portal ? ({ '--zone-band-height': '0px' } as CSSProperties) : undefined
+}
+
+/** `zoneFrameStyle` for a mounted zone, which may be the one filling the work area. */
+export function useZoneFrameStyle({ activeId, minimized, ...input }: ZoneFrameStyleInput & Pick<ZoneFrameAttrsInput, 'activeId' | 'minimized'>) {
+  return { ...zoneFrameStyle(input), ...useZoneExpansion(activeId, minimized).style }
 }

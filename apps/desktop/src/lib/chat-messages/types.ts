@@ -32,6 +32,8 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** Logical assistant row retained when compaction reissues the physical row. */
+  sourceMessageUid?: string
   /** The source row is compaction-archived: shown from display history, but no longer in the
    *  active transcript, so nothing can be branched through it. */
   sourceRowArchived?: true
@@ -350,6 +352,8 @@ export type GatewayEventPayload = {
   // message.complete — an interrupted turn its interrupter continues by itself (store/paused-replies.ts).
   paused?: MessageCompletePayload['paused']
   persisted_turn?: PersistedTurn | null
+  // message.complete — the new chat a reply typed into a scheduled job's chat runs in.
+  continued_session_id?: MessageCompletePayload['continued_session_id']
   // message.complete — history-commit note the gateway surfaced instead of dropping.
   warning?: string
   // message.complete with status "error" — `text` is streamed partial output

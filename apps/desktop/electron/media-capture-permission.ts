@@ -2,7 +2,8 @@ import type {
   FilesystemPermissionRequest,
   MediaAccessPermissionRequest,
   OpenExternalPermissionRequest,
-  PermissionRequest
+  PermissionRequest,
+  SystemPreferences
 } from 'electron'
 
 /**
@@ -100,4 +101,13 @@ export function isMediaCapturePermission(
   }
 
   return mediaTypes.includes('audio') || mediaTypes.includes('video')
+}
+
+/** macOS asks the user once per device for the whole app; elsewhere there is nothing to ask. */
+export async function askSystemForCapture(
+  kind: 'camera' | 'microphone',
+  system: Partial<Pick<SystemPreferences, 'askForMediaAccess'>>,
+  platform: string = process.platform
+): Promise<boolean> {
+  return platform === 'darwin' && system.askForMediaAccess ? system.askForMediaAccess(kind) : true
 }

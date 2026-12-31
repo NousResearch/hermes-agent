@@ -9,14 +9,14 @@ import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
  *  is not client-callable. Same ladder as the main composer's
  *  `transcribeVoiceAudio`. `owner` is the recording's owner, resolved when its
  *  mic opened; its speech-to-text switch gates the take like the composer's. */
-export async function transcribeVoiceClip(audio: Blob, owner?: ResolvedOwner): Promise<string> {
+export async function transcribeVoiceClip(audio: Blob, owner?: ResolvedOwner, handsFree = false): Promise<string> {
   await assertOwnerSttEnabled(owner)
 
-  const direct = await transcribeAudioClientDirect(audio, owner)
+  const direct = await transcribeAudioClientDirect(audio, owner, handsFree)
 
   if (direct !== null) {
     return direct
   }
 
-  return (await transcribeAudio(await blobToDataUrl(audio), audio.type, owner)).transcript
+  return (await transcribeAudio(await blobToDataUrl(audio), audio.type, owner, handsFree)).transcript
 }

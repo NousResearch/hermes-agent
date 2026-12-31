@@ -1039,7 +1039,7 @@ class _CodexSkip:
     failure_class: str
 
 
-def _codex_compaction_skip(agent: Any, *, force: bool) -> Optional[_CodexSkip]:
+def _codex_compaction_skip(agent: Any, session: Any, *, force: bool) -> Optional[_CodexSkip]:
     from agent.compaction.route_plan import codex_app_server_mode
 
     if not force:
@@ -1051,7 +1051,7 @@ def _codex_compaction_skip(agent: Any, *, force: bool) -> Optional[_CodexSkip]:
         remaining = _codex_compaction_cooldown_remaining(agent)
         if remaining > 0:
             return _CodexSkip(f"failure cooldown active for {remaining:.0f}s", "blocked", "blocked:cooldown")
-    if agent._codex_session is None:
+    if session is None:
         return _CodexSkip("no active codex thread", "skipped", "codex_no_thread")
     return None
 
@@ -1090,7 +1090,8 @@ def _compress_context_via_codex_app_server(
         )
 
     sid, tokens = agent.session_id or "none", f"{approx_tokens:,}" if approx_tokens else "unknown"
-    skip = _codex_compaction_skip(agent, force=force)
+    session = agent._codex_session  # read once: a teardown can clear it on the agent while this attempt runs
+    skip = _codex_compaction_skip(agent, session, force=force)
     if skip is not None:
         _codex_logger.info("codex app-server compaction skipped: %s (session=%s messages=%d tokens=~%s)", skip.reason,
                            sid, len(messages), tokens)
@@ -1105,7 +1106,7 @@ def _compress_context_via_codex_app_server(
         persist_activity=compaction_persists_session_activity(agent, attempt_seed.get("trigger_source")),
     ).start()
     try:
-        result = agent._codex_session.compact_thread()
+        result = session.compact_thread()
     except BaseException as exc:
         heartbeat.stop("context compression failed")
         # Same class shape as the Hermes route's raising exits; the caller still gets the original error.

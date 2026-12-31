@@ -103,3 +103,38 @@ it('unsubscribing one subscriber neither silences the others nor clears the buff
   bridge.onState(payload => late.push(payload))
   expect(late).toEqual([{ connected: false }])
 })
+
+it('replays the current state once to a listener that joins during a fan-out', async (): Promise<void> => {
+  const quickEntry = await loadQuickEntryBridge()
+  const received: unknown[] = []
+  let joined = false
+
+  quickEntry.onState(() => {
+    if (joined) {
+      return
+    }
+
+    joined = true
+    quickEntry.onState(payload => received.push(payload))
+  })
+
+  emit('hermes:quick-entry:state', { connected: true })
+
+  expect(received).toEqual([{ connected: true }])
+})
+
+it('skips a subscriber removed by an earlier listener during the same push', async (): Promise<void> => {
+  const quickEntry = await loadQuickEntryBridge()
+  const removed: unknown[] = []
+  const kept: unknown[] = []
+  let stopRemoved: (() => void) | undefined
+
+  quickEntry.onState(() => stopRemoved?.())
+  stopRemoved = quickEntry.onState(payload => removed.push(payload))
+  quickEntry.onState(payload => kept.push(payload))
+
+  emit('hermes:quick-entry:state', { connected: true })
+
+  expect(removed).toEqual([])
+  expect(kept).toEqual([{ connected: true }])
+})

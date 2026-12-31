@@ -187,9 +187,12 @@ def profile_inherits_login(home: str | Path, provider_id: str) -> bool:
     """Whether the profile at ``home`` shows the default profile's *provider_id* login."""
     from agent.runtime_scope import bind_profile_scope
 
+    slug = (provider_id or "").strip().lower()
+    if slug == "anthropic" and (Path(home) / ".anthropic_oauth.json").is_file():
+        return False
     try:
-        with bind_profile_scope(home):
-            return login_inherited_from_root(provider_id)
+        with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
+            return login_inherited_from_root(slug)
     except (OSError, RuntimeError, TypeError, ValueError):
         return False
 

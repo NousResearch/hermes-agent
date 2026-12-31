@@ -133,8 +133,11 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
                         except Exception:
                             logger.debug("Peer write failed for provider.auth.changed", exc_info=True)
                 return
+        stdio_owner = owner_key == launch_key or (
+            owner_is_root and profile_inherits_login(get_process_hermes_home(), health.provider)
+        )
         _emit = globals().get("_emit")
-        if owner_key == launch_key and globals().get("_stdio_is_rpc_channel") and callable(_emit):
+        if stdio_owner and globals().get("_stdio_is_rpc_channel") and callable(_emit):
             _emit("provider.auth.changed", "", payload)
     except Exception:
         logger.warning("Scoped provider.auth.changed routing failed; failing closed", exc_info=True)

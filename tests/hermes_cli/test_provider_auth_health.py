@@ -540,3 +540,46 @@ def test_profile_anthropic_oauth_file_keeps_login_profile_owned(tmp_path, monkey
         assert report_provider_auth_failure("anthropic", "HTTP 401").profile == "coder"
         assert (profile_key, "anthropic") in mon._slots
         assert (root_key, "anthropic") not in mon._slots
+
+
+def test_profile_inherits_login_honors_own_anthropic_login(tmp_path, monkeypatch):
+    from hermes_cli.login_inheritance import profile_inherits_login
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"anthropic": {"tokens": {"access_token": "root", "refresh_token": "r"}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    assert profile_inherits_login(profile, "anthropic") is True
+    (profile / ".anthropic_oauth.json").write_text("{}", encoding="utf-8")
+    assert profile_inherits_login(profile, "anthropic") is False
+
+
+def test_borrowed_profile_file_change_keeps_root_active_401(tmp_path, monkeypatch):
+    from agent.runtime_scope import bind_profile_scope
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "a", "refresh_token": "r"}}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        assert report_provider_auth_failure("nous", "HTTP 401").profile is None
+    root_key = mon._home_key_and_profile(root)[0]
+
+    with patch(
+        "hermes_cli.provider_auth_monitor.evaluate_provider_auth_health",
+        return_value=make_health("nous", AuthHealthStatus.HEALTHY),
+    ):
+        mon._evaluate_home_once(profile, attempt_refresh=False, changed_providers={"nous"})
+
+    health = mon._slots[(root_key, "nous")].health
+    assert health.status is AuthHealthStatus.STALE
+    assert health.reason is StaleReason.API_REJECTED_401

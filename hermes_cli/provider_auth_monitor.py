@@ -346,7 +346,8 @@ def _evaluate_home_once(home: Path, *, attempt_refresh: bool, changed_providers:
                             provider, attempt_refresh=attempt_refresh, profile=owner_prof, raise_on_transient=True
                         )
                     _publish_if_changed(
-                        owner_key, health, preserve_stale=(changed_providers is None),
+                        owner_key, health,
+                        preserve_stale=(changed_providers is None or owner_key != home_key),
                         expected_rev=rev_before, owner_home=owner_home,
                     )
                 except TransientAuthEvalError:

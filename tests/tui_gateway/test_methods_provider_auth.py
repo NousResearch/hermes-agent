@@ -166,6 +166,22 @@ def test_root_events_and_hot_swap_reach_borrowing_named_profiles(tmp_path: Path,
         deliver(health, root)
     assert p_unbound.write.call_count == 1
 
+    emit = MagicMock()
+    stdio = {
+        "_live_transports": [],
+        "_live_transports_lock": threading.Lock(),
+        "_event_frame": lambda *_args: None,
+        "_stdio_is_rpc_channel": True,
+        "_emit": emit,
+    }
+    with patch("hermes_constants.get_process_hermes_home", return_value=borrowed), patch.dict(gw_server.__dict__, stdio):
+        deliver(health, root)
+    assert emit.call_count == 1
+    emit.reset_mock()
+    with patch("hermes_constants.get_process_hermes_home", return_value=own), patch.dict(gw_server.__dict__, stdio):
+        deliver(health, root)
+    emit.assert_not_called()
+
     borrowed_session = SimpleNamespace(provider="openai-codex", _try_refresh_codex_client_credentials=MagicMock(return_value=True))
     own_session = SimpleNamespace(provider="openai-codex", _try_refresh_codex_client_credentials=MagicMock(return_value=True))
     borrowed_cached = SimpleNamespace(provider="openai-codex", _try_refresh_codex_client_credentials=MagicMock(return_value=True))

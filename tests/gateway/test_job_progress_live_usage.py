@@ -239,16 +239,21 @@ def test_iteration_summary_reports_its_usage():
 
 
 def test_length_continuation_preserves_only_visible_fragments_across_retries():
-    from agent.turn_truncation import _continue_text
+    from agent.turn_retry_state import TurnRetryState
+    from agent.turn_truncation import PARTIAL_STREAM_STUB_ID, _Trunc, _continue_text
 
     agent = _agent(_build_assistant_message=lambda *args: {"role": "assistant", "content": "private"},
                    _strip_think_blocks=lambda s: s, _vprint=lambda *a, **k: None, log_prefix="")
-    st = SimpleNamespace(agent=agent, messages=[], length_continue_retries=0, is_stub=True, finish_reason="length",
-                         response=SimpleNamespace(), truncated_response_parts=[], window_filled=None, done=lambda x: x)
+    st = _Trunc(
+        agent=agent, messages=[], length_continue_retries=0, finish_reason="length",
+        response=SimpleNamespace(id=PARTIAL_STREAM_STUB_ID), truncated_response_parts=[],
+        truncated_tool_call_retries=0, retry_count=0, compression_attempts=0, conversation_history=[],
+        api_call_count=1, effective_task_id=None, current_turn_user_idx=0,
+    )
     with _job(agent) as progress:
         start_job_call(agent)
         progress.delta("visible ")
-        _continue_text(st, SimpleNamespace(), SimpleNamespace(content="private"))
+        _continue_text(st, TurnRetryState(), SimpleNamespace(content="private"))
         start_job_call(agent)
         progress.delta("failed attempt")
         start_job_call(agent)

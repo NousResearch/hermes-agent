@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from agent.child_identity import ChildIdentity
 from agent.i18n import t
+from agent.memory_delta import dropped_changes_note
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
 from agent.thread_scoped_output import thread_scoped_silence
 from agent.turn_surface_tools import request_tools
@@ -440,10 +441,11 @@ def _msg_text(m: dict) -> str:
     return c.strip() if isinstance(c, str) else ""
 
 
-def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]:
+def _digest_history(messages_snapshot: list[dict], tail: int = 24, memory_prompt: Optional[str] = None) -> list[dict]:
     """Compact replay for the routed (different-model) path only: keep the recent ``tail``
     messages verbatim (extended so the kept run never starts on a tool result) and collapse older
-    turns into one synthetic user-role digest, preserving role alternation."""
+    turns into one synthetic user-role digest, preserving role alternation. ``memory_prompt`` (the
+    parent's system prompt, for a review that may change memory) also keeps what those turns changed there."""
     msgs = list(messages_snapshot or [])
     while len(msgs) > tail:
         keep = msgs[-tail:]
@@ -470,6 +472,12 @@ def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]
         "review's cold-write cost on the routed aux model. Recent turns "
         "follow verbatim below.]\n" + "\n".join(lines)
     )
+    if memory_prompt:
+        # Replay repair joins two adjacent user rows and drops what rode on them, so join them here first.
+        joined = keep[0].get("role") == "user" and isinstance(keep[0].get("content"), str)
+        text, rest = (f"{digest}\n\n{keep[0]['content']}", keep[1:]) if joined else (digest, keep)
+        if note := dropped_changes_note(memory_prompt, msgs[:-len(rest)]):
+            return [{"role": "user", "content": text, "api_content": f"{text}\n\n{note}"}] + rest
     return [{"role": "user", "content": digest}] + keep
 
 
@@ -1165,6 +1173,7 @@ def build_cache_parity_fork(
         # The parent's markers as they are now (5m before its first pause, 1h after): same bytes, same cache.
         review_agent._cache_ttl = agent._cache_ttl
     review_agent._memory_store = agent._memory_store
+    review_agent.skip_memory_prompt = getattr(agent, "skip_memory_prompt", False)
     review_agent._memory_enabled = agent._memory_enabled
     review_agent._user_profile_enabled = agent._user_profile_enabled
     review_agent._memory_nudge_interval = review_agent._skill_nudge_interval = 0
@@ -1560,7 +1569,10 @@ def _run_review_fork(
                     "management tools. Other tools will be denied "
                     "at runtime — do not attempt them." + prompt_extra
                 ), media),
-                conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
+                conversation_history=_digest_history(
+                    messages_snapshot,
+                    memory_prompt=getattr(agent, "_cached_system_prompt", None) if review_memory else None,
+                ) if _routed else messages_snapshot,
             )
             if review_run is not None and isinstance(result, dict) and result.get("completed"):
                 review_run.examined = True

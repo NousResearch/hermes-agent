@@ -330,7 +330,12 @@ function ProjectMenu({ chat, disabled, filingUnknown = false, folder, projectId 
               disabled={disabled || working}
               type="button"
             >
-              <Codicon aria-hidden name={current || folder ? 'folder' : 'new-folder'} size="0.875rem" />
+              <Codicon
+                aria-hidden
+                className="shrink-0"
+                name={current || folder ? 'folder' : 'new-folder'}
+                size="0.875rem"
+              />
               <span className="portal-project-tab-name">{label}</span>
               {folder && <span className="portal-project-tab-path">{shortPath}</span>}
               <Codicon aria-hidden className="portal-project-tab-chevron" name="chevron-down" size="0.75rem" />

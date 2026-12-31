@@ -24,6 +24,8 @@ Fresh install, no configuration — these protections are active:
 
 **Secrets are redacted from output.** `security.redact_secrets` is on by default: patterns that look like API keys, tokens, and passwords in tool output are redacted before they enter the conversation context and logs.
 
+**Credentials stay out of the prompt history.** The interactive CLI and the TUI remember what you typed in `~/.hermes/.hermes_history` for Up-arrow recall. A prompt that the redaction layer would mask (a vendor-prefixed token, a bearer header, a private key, a credential inside a URL) is answered normally but is not written to that file, and the file itself is created owner-only (`0600`). Up-arrow still brings such a prompt back until you quit. This holds even with `redact_secrets: false`. Prompts saved by an older version stay in the file, so delete it if you once pasted a key. A TUI attached to another gateway with `HERMES_TUI_GATEWAY_URL` still saves every prompt.
+
 **Your data goes only where you point it.** API calls go **only to the LLM provider you configure**. Hermes Agent does not collect telemetry, usage data, or analytics. Your conversations, memory, and skills are stored locally in `~/.hermes/`. See the [FAQ](../reference/faq.md#is-my-data-sent-anywhere).
 
 :::info

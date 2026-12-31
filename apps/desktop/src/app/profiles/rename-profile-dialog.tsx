@@ -17,7 +17,9 @@ import { renameProfile } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
 import { slug } from '@/lib/sanitize'
+import { announceAgentChange } from '@/store/agent-change'
 import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preferences'
+import { moveRecentPages, recentPagesOwner } from '@/store/browser-recents'
 import { retireLocalProfileGateways } from '@/store/gateway'
 import { rekeyPortalAgentProjects } from '@/store/portal-projects'
 import { migrateTilesForProfile } from '@/store/session-states'
@@ -35,6 +37,13 @@ async function migrateRenamedProfileState(
   nextName: string,
   target: { local: boolean; owner?: ProfileOwnerRoute; scope?: ProfileScope }
 ): Promise<void> {
+  const scoped = target.owner ?? (typeof target.scope === 'object' ? target.scope : null)
+  moveRecentPages(
+    recentPagesOwner(currentName, scoped?.connectionId),
+    recentPagesOwner(nextName, scoped?.connectionId)
+  )
+  announceAgentChange(scoped?.connectionId, currentName, nextName)
+
   if (target.local) {
     await migrateTilesForProfile(currentName, nextName)
 

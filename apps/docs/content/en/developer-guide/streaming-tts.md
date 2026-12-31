@@ -86,7 +86,8 @@ sentence buffer, stop events, and audio sink for free.
 
 ## Plugin providers
 
-A plugin `TTSProvider` (registered with `ctx.register_tts_provider()`) joins this
+A plugin [`TTSProvider`](./plugins/sdk/providers.md#ttsprovider), declared with `plugin.speech(...)` or
+`plugin.provider(...)` (see the [Python SDK guide](./plugins/sdk-guide.md#bind-speech-providers-to-a-profile)), joins this
 path without core changes. It sets `streams_pcm = True` and a positive
 `stream_sample_rate`, and its `stream(text, format="pcm", voice=, model=, speed=)`
 yields int16 mono PCM. `resolve_streaming_provider` adapts it

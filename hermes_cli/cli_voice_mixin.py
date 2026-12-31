@@ -161,15 +161,16 @@ class CLIVoiceMixin:
     def _voice_stt_model(self) -> Optional[str]:
         """STT model override from config, or None for the provider default.
 
-        For the local provider, prefer stt.local.model (default ``base``) so the CLI passes
-        a real model name into the local STT backend.
+        For the local provider, prefer stt.local.model so the CLI passes a real model name
+        into the local STT backend.
         """
         stt_config = _config_section("stt")
         if str(stt_config.get("provider") or "").strip().lower() == "local":
             local_config = stt_config.get("local") or {}
             if not isinstance(local_config, dict):
                 local_config = {}
-            return local_config.get("model") or "base"
+            from speech.transcription.settings import DEFAULT_LOCAL_MODEL
+            return local_config.get("model") or DEFAULT_LOCAL_MODEL
         return stt_config.get("model")
 
     def _voice_stt_provider(self) -> str:

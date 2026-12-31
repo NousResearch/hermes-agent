@@ -42,12 +42,15 @@ class LocalSessionAdapter(BasePlatformAdapter):
         return detached_route_of(source) or source.chat_id
 
     def authorize_source(self, source):
+        from gateway.session_detached import detached_route_of, detached_session_id
         saved = self.sources.get(self._source_key(source))
         if saved is None:
             return False
         original, identity = saved
+        route = detached_route_of(source)
+        live = self.authority.sessions.get(detached_session_id(route) if route is not None else source.chat_id)
         return (source is original and self._identity(source) == identity
-                and any(live.source is source for live in self.authority.sessions.values()))
+                and live is not None and live.source is source)
 
     @staticmethod
     def _identity(source):
@@ -785,10 +788,8 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
     row = None
     with contextlib.suppress(Exception):
         row = store.sessions.get(stored_id)
-    yolo = bool(policy is not None and getattr(policy, 'yolo', False))
-    with contextlib.suppress(Exception):
-        from approval.gate import is_session_yolo_enabled
-        yolo = yolo or is_session_yolo_enabled(live.route)
+    from gateway.session_approval_mode import session_yolo
+    yolo = session_yolo(authority.runner, live.route, policy)
     api_mode = getattr(agent, 'api_mode', None) if agent is not None else None
     if api_mode is None and policy is not None:
         with contextlib.suppress(Exception):

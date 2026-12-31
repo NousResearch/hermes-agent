@@ -6,8 +6,8 @@ sidebar_label: Delegation provider plugins
 # Delegation Provider Plugins
 
 :::caution[Legacy native API]
-`ctx.register_delegation_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`DelegationProvider`](./plugins/sdk/providers.md#delegation-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Existing plugins keep loading, and this page documents their API.
+`ctx.register_delegation_provider` is deprecated for Python plugins. Use `plugin.provider(...)` with [`DelegationProvider`](./plugins/sdk/providers.md#delegation-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin).
 :::
 
 A delegation provider decides **how each `delegate_task` task becomes a child run**: which model,

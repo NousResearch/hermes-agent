@@ -3,8 +3,7 @@ request drivers, request kwargs builder, assistant-message materializer,
 provider-fallback activator, max-iterations handler, per-turn resource cleanup.
 
 Each function takes the parent ``AIAgent`` as ``agent``; AIAgent keeps thin
-forwarders. Symbols tests patch on ``run_agent`` (``cleanup_vm`` /
-``cleanup_browser``) are resolved through :func:`_ra` at call time.
+forwarders.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     _extract_status_code, is_cert_verify_failure, server_forbids_retry)
-from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform, bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
@@ -39,7 +38,7 @@ from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, St
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.iteration_summary import managed_summary_call
-from agent.reasoning_effort import clamp_config_to_levels
+from agent.reasoning_effort import clamp_config_to_levels, is_gpt6_family
 from agent.turn_request_assembly import project_wire_messages
 from agent.conversation_loop import _apply_context_engine_selection
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
@@ -52,7 +51,7 @@ from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from session_rules.tool_call_entries import is_no_arguments
 from agent.message_metadata import append_message, drop_request_reasoning_tokens, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
-    _sanitize_surrogates, _repair_tool_call_arguments,
+    _sanitize_surrogates, _repair_tool_call_arguments, repair_would_run_a_cut_call,
     PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
@@ -65,7 +64,8 @@ from agent.codex_responses_adapter import classify_responses_route, downgrade_pe
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from agent.turn_surface_tools import request_tools
 from agent.turn_tool_validation import fallback_call_id
-from terminal_backends.lifecycle import is_persistent_env
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm, is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 
 logger = logging.getLogger(__name__)
@@ -97,12 +97,6 @@ def _join_worker_for_relay_teardown(worker, *, label: str) -> None:
     if worker.is_alive():
         logger.warning("%s worker still alive after interrupt abort (2.0s join "
             "timeout); Relay teardown will best-effort drain orphaned scopes (#81521).", label)
-
-
-def _ra():
-    """Lazy ``run_agent`` reference so ``patch("run_agent.cleanup_vm")`` etc. intercept."""
-    import run_agent
-    return run_agent
 
 
 class ProviderStreamError(Exception):
@@ -1796,8 +1790,8 @@ def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_
     """Re-detect api_mode from provider / resolved base URL / model when the hint pass
     landed on the chat_completions default (never called for an explicit api_mode)."""
     from hermes_cli.runtime_provider_custom import _opencode_family_for_custom, is_builtin_xai_route
-    if fb_provider == "openai-codex" or is_builtin_xai_route(fb_provider):  # agent_init pins these to Responses (#54671)
-        return "codex_responses"
+    if fb_provider == "openai-codex" or is_builtin_xai_route(fb_provider) or (fb_provider == "azure-foundry" and is_gpt6_family(fb_model)):
+        return "codex_responses"  # agent_init pins these to Responses (#54671)
     from hermes_cli.models import opencode_model_api_mode
     opencode_family = _opencode_family_for_custom(fb_provider, fb_base_url)
     if opencode_family is not None:
@@ -2093,7 +2087,7 @@ def _summary_text(agent, response, **normalize_kwargs) -> str:
         # No summary path executes tool calls; log so a tool-only response that falls into the
         # empty-summary retry is diagnosable.
         logger.warning("Iteration summary emitted tool calls; discarding them")
-    return (normalized.content or "").strip()
+    return "" if getattr(normalized, "finish_reason", None) in PROVIDER_ERROR_FINISH_REASONS else (normalized.content or "").strip()
 
 
 def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
@@ -2211,8 +2205,8 @@ def cleanup_task_resources(agent, task_id: str) -> None:
         return is_headed_mode()
 
     for label, skip, skip_what, cleanup in (
-        ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: _ra().cleanup_vm(task_id)),
-        ("browser", lambda _tid: _headed(), "cleanup_browser for headed session", lambda: _ra().cleanup_browser(task_id)),
+        ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: cleanup_vm(task_id)),
+        ("browser", lambda _tid: _headed(), "cleanup_browser for headed session", lambda: cleanup_browser(task_id)),
     ):
         try:
             if skip(task_id):
@@ -2953,9 +2947,9 @@ class _StreamingCall(StreamingWaitMonitor):
             return self._open_chat_stream({**next_api_kwargs, "stream": True, "timeout": timeout})
 
         def _flush_pending_stream_text():
-            pending_parts = list(pending_text_parts)
-            pending_text_parts.clear()
-            for text in pending_parts:
+            pending_parts, pending_text_parts[:] = pending_text_parts[:], []
+            # Blank text alone delivers nothing: a drop after it is a failed request, not a partial reply.
+            for text in pending_parts if self.deltas_were_sent["yes"] or "".join(pending_parts).strip() else ():
                 (self._route_suppressed_text if tool_calls_acc else self._emit_text)(text)
 
         from agent import relay_llm
@@ -3070,11 +3064,11 @@ class _StreamingCall(StreamingWaitMonitor):
                         # A shim cannot follow text already released to the display, so the
                         # whole-content re-join runs only until the first emitted delta.
                         or (not self.deltas_were_sent["yes"] and router_timeout_shim_may_follow("".join(content_parts)))):
+                    # No ``continue``: this chunk can also open a tool call (#158731).
                     pending_text_parts.append(delta_content)
                     pending = "".join(pending_text_parts)
                     if not (_provider_stream_text_may_be_sse(pending) or router_timeout_shim_may_follow(pending)):
                         _flush_pending_stream_text()
-                    continue
                 else:
                     self._emit_text(delta_content)
 
@@ -3173,7 +3167,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     else:
                         # Repair before flagging (GLM via Ollama); unrepairable = cutoff only if cut-shaped (router-rewritten "length"), else per-id validation judges it.
                         repaired = _repair_tool_call_arguments(arguments, tc["function"]["name"] or "?")
-                        if repaired != "{}":
+                        if repaired != "{}" and not repair_would_run_a_cut_call(arguments, tc["function"]["name"]):
                             arguments = repaired
                         elif not arguments.rstrip().endswith(("}", "]")):
                             has_truncated_tool_args = True
@@ -3285,7 +3279,7 @@ class _StreamingCall(StreamingWaitMonitor):
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
             final_kwargs = {**stream_timeout_kwargs(self.agent, self._stream_stale_timeout), **next_api_kwargs}
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
-            manager = _stream_context["manager"] = request_client.messages.stream(**final_kwargs)
+            manager = _stream_context["manager"] = request_client.messages.stream(**bypass_anthropic_sdk_request_transform(final_kwargs, request_client))
             return normalize_stream_usage(api_timed_open(self.agent, manager.__enter__))  # sends on __enter__
 
         def _anthropic_stream_created(raw_stream: Any) -> None:
@@ -3498,7 +3492,8 @@ class _StreamingCall(StreamingWaitMonitor):
             # Marker explains the re-streamed preamble (``_emit_stream_drop`` logs the WARNING);
             # reset the streamed-text buffer so it isn't double-recorded; fresh accumulators.
             if self.agent._warning_presentation_enabled():
-                self._quiet(self.agent._fire_stream_delta, "\n\n⚠ Connection dropped mid tool-call; reconnecting…\n\n")
+                from agent.turn_failure_copy import STREAM_RECONNECTING_NOTICE
+                self._quiet(self.agent._fire_stream_delta, f"\n\n{STREAM_RECONNECTING_NOTICE}\n\n")
             self._quiet(self.agent._reset_stream_delivery_tracking)
             self.deltas_were_sent["yes"] = False
             self.first_delta_fired["done"] = False
@@ -3669,11 +3664,8 @@ class _StreamingCall(StreamingWaitMonitor):
         _partial_names = list(self.result.get("partial_tool_names") or [])
         if _partial_names:
             # User-visible warning so the user and model both know what was attempted.
-            _name_str = ", ".join(_partial_names[:3])
-            if len(_partial_names) > 3:
-                _name_str += f", +{len(_partial_names) - 3} more"
-            _warn = (f"\n\n⚠ Stream stalled mid tool-call ({_name_str}); the action was not executed. "
-                     f"Ask me to retry if you want to continue.")
+            from agent.turn_failure_copy import stalled_tool_notice
+            _warn = f"\n\n{stalled_tool_notice(_partial_names)}"
             _partial_text = (_partial_text or "") + _warn  # model/result bookkeeping, never gated
             if self.agent._warning_presentation_enabled():
                 self._quiet(self.agent._fire_stream_delta, _warn)  # visible immediately

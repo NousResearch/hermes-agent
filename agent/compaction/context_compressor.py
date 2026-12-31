@@ -41,8 +41,9 @@ from agent.compaction.attempt import (
     _last_assistant_index, _last_index_with_role, _memory_provider_section, _model_threshold_key_rank,
     _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get, _tool_calls_by_id,
     resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset, summary_view,
-    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, elide_keeping_skill_safety_rule,
-    with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
+    demote_stale_tail_tools, lean_tail_budget, is_demoted_stub, elide_keeping_skill_safety_rule,
+    with_skill_safety_rule, without_skill_safety_rule, _caller_attempt_is_current,
+    _raise_if_stale_attempt,
 )
 from agent.compaction.media import (
     _MAX_KEEP_TOOL_IMAGES,
@@ -79,7 +80,7 @@ from agent.compaction.summary import (
     SummaryGenerationMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
 from agent.compaction.summary_input import (
-    TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
+    TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, call_arguments, typed_summary_messages,
 )
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
@@ -94,6 +95,10 @@ from agent.compaction.policy import (
     DEFAULT_IMAGE_COST as _POLICY_DEFAULT_IMAGE_COST,
     CompactionPolicy,
     compute_threshold as _policy_compute_threshold,
+)
+from agent.compaction._tail_limits import (
+    MAX_TAIL_MESSAGE_FLOOR as _MAX_TAIL_MESSAGE_FLOOR,
+    tail_soft_ceiling as _policy_tail_soft_ceiling,
 )
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, stamp_data_use
@@ -238,10 +243,6 @@ _AUTO_FOCUS_MAX_TURNS = 3
 _AUTO_FOCUS_TURN_MAX_CHARS = 260
 _AUTO_FOCUS_MAX_CHARS = 700
 _ACTIVE_TASK_MAX_CHARS = 1400
-# Hard floor of verbatim recent messages when the budget is exhausted; using the
-# full protect_last_n would recreate the nothing-compactable large-tool-output case.
-_MAX_TAIL_MESSAGE_FLOOR = 8
-
 # Under pressure, demote large tool outputs even inside the protected region but
 # keep this many trailing messages verbatim.
 _PRESSURE_KEEP_RECENT_MESSAGES = 3
@@ -909,7 +910,9 @@ class ContextCompressor(
                                   else self._effective_threshold_percent(resolved, self._base_threshold_percent))
         # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
         self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
-        self.protect_last_n = protect_last_n
+        # A negative count always meant 0; clamp it here so the validated CompactionPolicy (which still rejects
+        # negatives and non-ints) never sees one.
+        self.protect_last_n = max(0, protect_last_n)
         # Proactive prune runs independently of the full-compression trigger. 0 = disabled.
         self.proactive_prune_tokens = int(proactive_prune_tokens or 0)
         # Floor at 200 chars: below that a summary can exceed what it replaces and pass 2 re-summarizes
@@ -1054,7 +1057,7 @@ class ContextCompressor(
         )
         # Aux summariser window installed by the feasibility probe; None until it runs.
         self._aux_context_ceiling: int | None = None
-        self.protect_first_n = protect_first_n
+        self.protect_first_n = max(0, protect_first_n)
         # Rearm after a committed prune only once the prompt regrows; cold prunes credit the next warm gate.
         self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
         # Dedup key for the over-threshold "reclamation no-oped" warning
@@ -1396,11 +1399,7 @@ class ContextCompressor(
         """Optional tail rows may overrun the budget by 1.5x so whole rows are kept, but never past
         ``TAIL_MAX_CONTEXT_FRACTION`` of the window — on a small window the overrun alone was a third
         of the request. Required anchors and atomic tool groups may still exceed it."""
-        ceiling = int(token_budget * 1.5)
-        ctx = self._known_context_length() or 0
-        if ctx > 0:
-            ceiling = min(ceiling, int(ctx * TAIL_MAX_CONTEXT_FRACTION))
-        return max(ceiling, token_budget)
+        return _policy_tail_soft_ceiling(token_budget, self._known_context_length() or 0)
 
     def _prune_old_tool_results(
         self, messages: list[dict[str, Any]], protect_tail_count: int,
@@ -1535,7 +1534,9 @@ class ContextCompressor(
         # Redact the FULL args before cutting: delimited secrets (PEM BEGIN…END) only match whole, so a
         # pre-redaction cut would leave a key body straddling the cut unredacted in the persisted summary.
         args = _redact_compaction_text(arguments or "")
-        return args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
+        args = args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
+        # Legacy records carry the JSON form typed input sends, so the input cap counts its escaped quotes too.
+        return call_arguments(args) if self.tail_mode == "legacy" else args
 
     def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
         return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
@@ -1652,8 +1653,6 @@ class ContextCompressor(
         # Roll back the self-heal rehydration so the aborted attempt is a true no-op (#57835). Only the
         # attempt still owning summary work may roll back: a detached stale attempt (reachable here via
         # the deterministic summary pin) must not revert the fallback's _previous_summary.
-        from agent.compaction.conversation_compression import _caller_attempt_is_current
-
         if _caller_attempt_is_current(self):
             self._previous_summary = previous_summary_before_scan
         if not self.quiet_mode:
@@ -1857,8 +1856,6 @@ class ContextCompressor(
         """
         # A detached stale attempt must not even reset per-call state the fallback owns. Staleness that
         # arises mid-compress is caught by the write-point gates below; this covers stale-at-entry.
-        from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
         _raise_if_stale_attempt(self)
         telemetry = self._begin_compress_attempt(current_tokens, force)
         telemetry["has_focus_topic"] = bool(focus_topic)
@@ -1924,8 +1921,6 @@ class ContextCompressor(
         # Choke point for staleness that arose during phases 1-2: everything below writes shared state
         # (feasibility counters, fallback diagnostics, finalize's cursor/rearm resets), and the inner
         # _summarize_window/_generate_summary gates cover staleness arising during the LLM call itself.
-        from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
         _raise_if_stale_attempt(self)
         feasibility_skip = not (force or prepared) and (
             self._fallback_streak_skip(telemetry)

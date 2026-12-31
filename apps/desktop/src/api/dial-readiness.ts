@@ -7,6 +7,7 @@ import { type ConnectionState, GatewayTransportError, requestTimedOutText } from
 import { TimeoutError } from '@/lib/with-timeout'
 
 export const GATEWAY_NOT_CONNECTED_MESSAGE = 'Hermes gateway is not connected'
+export const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000
 
 // A public dial counts its readiness wait inside the shared client's 15 s connect budget, so a
 // peer that opens but never sends `gateway.ready` fails as fast as one that never opens.
@@ -45,6 +46,13 @@ function createDial(generation: number, ready: boolean): Dial {
   }
 
   return dial
+}
+
+// The shared channel arms no timer for a nonpositive timeout. The onboarding due check uses zero.
+export function requestDeadline(timeoutMs: number | undefined): number {
+  const budget = timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
+
+  return budget > 0 ? Date.now() + budget : Number.POSITIVE_INFINITY
 }
 
 export function remainingRequestBudget(deadline: number, signal?: AbortSignal): number {
@@ -146,7 +154,7 @@ export class DialReadiness {
     deadline: number,
     signal: AbortSignal | undefined,
     method: string,
-    timeoutMs: number,
+    timeoutMs: number | undefined,
     afterReady?: () => Promise<void>
   ): Promise<void> {
     remainingRequestBudget(deadline, signal)
@@ -161,10 +169,9 @@ export class DialReadiness {
 
       if (deadline !== Number.POSITIVE_INFINITY) {
         // Match the channel's timeout text, which callers such as plugins.manage recognize.
+        const seconds = Math.round((timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) / 1000)
         const timer = setTimeout(
-          () => {
-            reject(new GatewayTransportError('no_reply', requestTimedOutText(Math.round(timeoutMs / 1000), method)))
-          },
+          () => reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method))),
           Math.max(0, deadline - Date.now())
         )
         stops.push(() => clearTimeout(timer))

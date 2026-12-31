@@ -32,7 +32,13 @@ import {
   recordCanonicalOwner,
   splitRewindSubmit
 } from './canonical-protocol'
-import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
+import {
+  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  DialReadiness,
+  GATEWAY_NOT_CONNECTED_MESSAGE,
+  remainingRequestBudget,
+  requestDeadline
+} from './dial-readiness'
 import {
   ATTACH_REQUIRED,
   isFirstProjectPage,
@@ -64,7 +70,6 @@ import { QuestionSets, reportAnswerReceipt } from './prompt-answers'
 // global default: interactive/runtime calls and the liveness poll (/api/status)
 // keep the short default so a genuinely-dead backend is still detected fast.
 export const STARTUP_REQUEST_TIMEOUT_MS = 60_000
-const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000
 // prompt.submit is effectively fire-and-forget: turn completion is signaled by
 // stream / message.complete events, NOT by the RPC return. A long turn (MoA
 // presets running references + aggregator in series, deep reasoning, large tool
@@ -94,14 +99,6 @@ const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting
 // segment id exists in both a named launch profile and the explicit `'default'` profile.
 function resumedOwnerKey(sessionId: string, profile: unknown): string {
   return JSON.stringify([typeof profile === 'string' && profile ? profile : '', sessionId])
-}
-
-// A caller timeout of 0 (or less) means no deadline, as in the shared channel, which arms no timer
-// The onboarding due check can pass 0 while its boot-overlay way out remains available.
-function requestDeadline(timeoutMs: number | undefined): number {
-  const budget = timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
-
-  return budget > 0 ? Date.now() + budget : Number.POSITIVE_INFINITY
 }
 
 export type GatewaySessionWire = 'canonical' | 'legacy'
@@ -817,9 +814,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const deadline = requestDeadline(timeoutMs)
     // The first project read may open its own socket. Use its capability answer within the request budget.
     if (isFirstProjectPage(method, params)) {
-      await this.readiness.wait(deadline, signal, method, timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, () =>
-        this.waitForCapabilities()
-      )
+      await this.readiness.wait(deadline, signal, method, timeoutMs, () => this.waitForCapabilities())
       this.requireConnectionGeneration(generation)
       params = projectPageParams(method, params, this.projectSessionsPaging)
     }
@@ -872,7 +867,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   ): Promise<T> {
     // Once readiness has settled (always, on a native dial) a request sends at once, as on main.
     if (!this.readiness.ready) {
-      await this.readiness.wait(deadline, signal, method, timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS)
+      await this.readiness.wait(deadline, signal, method, timeoutMs)
       this.requireConnectionGeneration(generation)
     }
 

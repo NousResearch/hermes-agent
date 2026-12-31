@@ -106,9 +106,9 @@ RULES: tuple[Rule, ...] = (
     Rule("F401", "unused import", "delete it; a deliberate re-export goes in `__all__`", "ruff",
          exclude=("__init__.py", "*/__init__.py"), blocking=WARN_UNTIL_REPLAYED),
     # Suppressions: one without a code hides every later mistake on its line too.
-    Rule("PGH003", "blanket `type: ignore`", "name the diagnostic: `# ty: ignore[<rule>]`", "ruff",
+    Rule("PGH003", "blanket `type: ignore`", "name the diagnostic: `# ty: ignore[<rule>]`", "ast",
          exclude=()),
-    Rule("PGH004", "blanket `noqa`", "name the code: `# noqa: <CODE>`", "ruff", exclude=()),
+    Rule("PGH004", "blanket `noqa`", "name the code: `# noqa: <CODE>`", "ast", exclude=()),
     # The one finding a tool may fix unattended: see ``redundant_waivers`` in measure.py.
     Rule(REDUNDANT_WAIVER, "waiver that waives nothing", "drop `health: allow <RULE> --` and keep the reason"
          " as a plain comment: the rule has no hit in this file, and a stale waiver would hide the next one",

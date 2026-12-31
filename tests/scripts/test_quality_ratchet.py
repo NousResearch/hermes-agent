@@ -290,6 +290,7 @@ def test_an_unparseable_file_is_a_new_error(repo):
     ("pkg/b.py", "import yaml  # type: ignore\n\nyaml.dump(1)\n", "PGH003", True),
     ("pkg/b.py", "# ruff: noqa because it is generated\n", "PGH004", True),
     ("pkg/b.py", "# type: ignore\nX = 1\n", "PGH003", True),
+    ("pkg/b.py", "X = 1  # ty: ignore\n", "PGH003", True),
     ("pkg/b.py", "import yaml  # noqa\n\nyaml.dump(1)\n", "PGH004", True),
     ("pkg/b.py", "for x in (1, 2):\n    try:\n        print(x)\n    except Exception:\n        continue\n", "S112", False),
     ("pkg/b.py", "try:\n    print(1)\nexcept OSError:\n    raise ValueError('x')\n", "B904", False),
@@ -321,6 +322,12 @@ def test_prose_about_a_suppression_is_not_one(repo):
     assert _report(repo, "--base", "HEAD") == (0, [])
     (repo / "pkg/b.py").write_text(prose + "Y = 1  # noqa # why\nZ = 1  # noqa: E501 # type: ignore\n", encoding="utf-8")
     assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 14), ("PGH003", 15)]
+
+
+def test_prose_added_to_an_old_suppression_is_not_a_second_one(repo):
+    base = _commit(repo, {"pkg/b.py": "X = 1  # type: ignore\n"})
+    (repo / "pkg/b.py").write_text("X = 1  # type: ignore # Prefer a cast to # type: ignore\n", encoding="utf-8")
+    assert _report(repo, "--base", base) == (0, [])
 
 
 def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):

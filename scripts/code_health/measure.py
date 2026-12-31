@@ -133,8 +133,8 @@ _BEFORE = {"PGH003": r"(?:#\s*noqa(?::\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*)?",
 
 
 def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
-    """Whether the comment on ``line`` opens with the blanket suppression ``code`` is about. Ruff also reports
-    prose that mentions one; a directive that follows prose is let through with it."""
+    """Whether the comment on ``line`` opens with the blanket suppression ``code`` is about. Ruff's own rules
+    of these names also report prose that mentions one; here a directive that follows prose is let through."""
     comment = fm.comments.get(line, "")
     if fm.code_line(line):
         return bool(re.match(_BEFORE[code] + _BLANKET[code], comment, re.IGNORECASE))
@@ -229,14 +229,16 @@ class Measurer:
         else:
             _own_complexity(fm, ruff_file.cc_by_line)
             for code, row in ruff_file.hits:
-                if code in _BLANKET and not _suppresses(fm, code, row):
-                    continue
                 if code in RULES_BY_ID and applies(RULES_BY_ID[code], fm.path):
                     fm.add_hit(code, scopes.scope(row), row)
         for rule_id, checker in py_rules.CHECKERS.items():
             if applies(RULES_BY_ID[rule_id], fm.path):
                 for row in sorted(set(checker(rules_tree, self.ctx))):
                     fm.add_hit(rule_id, scopes.scope(row), row)
+        for code in _BLANKET:
+            for row in fm.comments if applies(RULES_BY_ID[code], fm.path) else ():
+                if _suppresses(fm, code, row):
+                    fm.add_hit(code, scopes.scope(row), row)
         self._regex(fm, scopes, text, tree, applies)
         if fm.error is None:  # without ruff's hits every ruff waiver would look redundant
             for row, rule_id in redundant_waivers(fm, applies):

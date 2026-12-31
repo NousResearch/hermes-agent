@@ -297,6 +297,19 @@ def test_summary_usage_does_not_replace_the_active_turn(monkeypatch):
     assert (result["api_calls"], result["total_tokens"], result["usage_incomplete"]) == (2, 119, False)
 
 
+def test_summary_receipt_skips_other_engines_and_keeps_missing_usage_incomplete():
+    from agent.turn_usage import call_job_summary
+
+    compressor = SimpleNamespace(provider="custom", api_mode="chat_completions")
+    with _job(_agent(context_compressor=compressor)) as progress:
+        payload = {"usage": {"prompt_tokens": 7, "completion_tokens": 3}}
+        assert call_job_summary(object(), lambda: payload, {}) is payload
+        assert call_job_summary(compressor, lambda: payload, {}) is payload
+        assert call_job_summary(compressor, lambda: None, {}) is None
+        receipt = progress.finish()
+    assert (receipt["api_calls"], receipt["total_tokens"], receipt["usage_incomplete"]) == (2, 10, True)
+
+
 def test_malformed_usage_does_not_abort_the_stream_or_complete_the_receipt():
     from agent.turn_usage import publish_anthropic_event_usage
     agent = _agent()

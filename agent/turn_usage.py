@@ -89,12 +89,17 @@ class ResponseUsageOutcome:
     rearmed: bool = False
 
 
+def _reported_usage(response: Any) -> Any:
+    """Usage is optional on provider responses, including auxiliary summaries."""
+    return response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
+
+
 def note_response_reasoning_tokens(agent: Any, response: Any) -> None:
     """Record *response*'s own reported reasoning count; ``_build_assistant_message`` stamps it on
     every row the response becomes (the replay price of its encrypted reasoning, replayed_reasoning.py).
     Set once per response, before any row is built, so a row never carries an earlier response's count.
     ``response.usage`` is the aggregator's own usage: MoA advisors' thinking never replays."""
-    usage = getattr(response, "usage", None)
+    usage = _reported_usage(response)
     agent._last_response_reasoning_tokens = (
         normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode).reasoning_tokens if usage else 0
     )
@@ -520,13 +525,15 @@ def publish_anthropic_event_usage(agent, seen: dict, event_type: str | None, eve
 
 def call_job_summary(compressor, call, kwargs):
     """Count only the bound agent's compression, including a call still in flight at the deadline."""
+    from agent.compaction.host_views import agent_engine
+
     bound = job_capture.get()
-    if bound is None or getattr(bound[0], "context_compressor", None) is not compressor:
+    if bound is None or agent_engine(bound[0]) is not compressor:
         return call(**kwargs)
     progress = bound[1]
     progress.start_auxiliary()
     response = call(**kwargs)
-    raw = getattr(response, "usage", None)
+    raw = _reported_usage(response)
     if raw:
         route = kwargs.get("route_info") or {}
         progress.record_reported(normalize_usage(raw, provider=route.get("provider") or compressor.provider,

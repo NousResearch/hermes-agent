@@ -1,12 +1,14 @@
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
+import { answerCounted, answerCounts } from '@/api/prompt-answers'
+
 import { $clarifyRequest, $clarifyRequests } from './clarify'
 import { $deviceConsents, dropDeviceConsents } from './device-consents'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { scheduleSelection } from './schedule-selection'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
-import { setSessionsWaitingOnCard } from './session-card-wait'
+import { $userRequest, setSessionsWaitingOnCard } from './session-card-wait'
 import { ambientRequestFor } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
 
@@ -627,6 +629,10 @@ export async function receiveApprovalRequest(gateway: ApprovalGateway | null, re
 
   setApprovalRequest(request)
 
+  if (!current && request.sessionId) {
+    $userRequest.set({ sessionId: request.sessionId })
+  }
+
   if (gateway && request.requestId && request.sessionId) {
     try {
       await requestForOwnedSession(request.sessionId, ambientRequestFor(gateway), 'approval.received', {
@@ -740,15 +746,16 @@ function isRequestTimeoutError(error: unknown): boolean {
 
 /** `reason`: why the user denied a folder or site card, passed back with the
  *  answer. Command approvals never send one. `include`: the 1-based jobs an
- *  allow of a batched schedule card keeps (absent = every job). */
-export async function answerApproval(
+ *  allow of a batched schedule card keeps (absent = every job). `given` in the
+ *  result: whether the gateway used the answer; it had not if the request ended first. */
+export async function sendApprovalAnswer(
   gateway: ApprovalGateway | null,
   request: Pick<ApprovalRequest, 'jobs' | 'requestId' | 'serverRequestId' | 'sessionId'>,
   choice: string,
   all = false,
   reason?: string,
   include?: number[]
-): Promise<void> {
+): Promise<{ given: Promise<boolean> }> {
   // A batched schedule card's allow always names the jobs it keeps, from the card's own selection
   // when the caller passes none (a native notification's Allow): the gateway refuses an allow of a
   // card that lists jobs without `include` rather than reading it as every job.
@@ -760,7 +767,7 @@ export async function answerApproval(
   }
 
   if (respondToServerRequest(request.serverRequestId, { choice, ...(all ? { all: true } : {}), ...why })) {
-    return
+    return { given: answerCounted(request.serverRequestId) }
   }
 
   if (!gateway) {
@@ -775,29 +782,31 @@ export async function answerApproval(
     session_id: request.sessionId ?? undefined
   }
 
-  try {
-    await requestForOwnedSession(
+  const send = () =>
+    requestForOwnedSession(
       request.sessionId,
       ambientRequestFor(gateway),
       'approval.respond',
       params,
       APPROVAL_RESPOND_REQUEST_TIMEOUT_MS
     )
-  } catch (error) {
+
+  const reply = await send().catch(error => {
     if (!isRequestTimeoutError(error)) {
       throw error
     }
 
     // The deadline fired while the approval may still be pending server-side
     // (WS stall behind a long LLM stream). Resolve is idempotent: re-send once.
-    await requestForOwnedSession(
-      request.sessionId,
-      ambientRequestFor(gateway),
-      'approval.respond',
-      params,
-      APPROVAL_RESPOND_REQUEST_TIMEOUT_MS
-    )
-  }
+    return send()
+  })
+
+  return { given: Promise.resolve(answerCounts(reply)) }
+}
+
+/** `sendApprovalAnswer` for a surface that says nothing about the outcome itself. */
+export async function answerApproval(...answer: Parameters<typeof sendApprovalAnswer>): Promise<void> {
+  await sendApprovalAnswer(...answer)
 }
 
 /** The prompt request for one specific session — the tile counterpart of the

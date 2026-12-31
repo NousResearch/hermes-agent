@@ -1,10 +1,12 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
+import { JsonRpcGatewayClient } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import type * as MotionReact from 'motion/react'
 import type * as React from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import type { HermesGateway } from '@/api/client'
+import { HermesGateway } from '@/api/client'
+import { registerFloatingComposer } from '@/app/chat/composer/floating-target'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import { handleInputRequestEvent } from '@/app/session/hooks/use-message-stream/gateway-event/input-requests'
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
@@ -123,7 +125,6 @@ describe.each([
     fireEvent.click(run('B'))
     expect(answers).toEqual([])
     expect(card('B')!.hasAttribute('inert')).toBe(true)
-    expect(window.document.querySelector('[aria-live="polite"]')?.textContent).toContain('command B')
 
     await waitFor(() => expect(card('A')).toBeNull())
     const alone = performance.now()
@@ -321,4 +322,134 @@ it('a card replaced in another chat does not stop the key held in this one', asy
   spendHeldApprovalKey(window.document.createElement('div'))
   press('Enter', true)
   await waitFor(() => expect(answers.map(([id]) => id)).toEqual(['A', 'B']))
+})
+
+describe('a replaced card, the screen reader and the other chats', () => {
+  const spoken = () =>
+    Array.from(window.document.querySelectorAll('[aria-live] p'), line => line.textContent)
+
+  it('speaks the request behind an expired one once, and one asked for only after that', async () => {
+    park('speech-A')
+    park('speech-B')
+    render(<Panel />)
+    settle('speech-A')
+    await live('speech-B')
+    settle('speech-B')
+    act(() => park('speech-C'))
+    await live('speech-C')
+    expect(spoken()).toEqual([
+      'Approval needed: Hermes asks to run a command · 1 of 2',
+      'Approval needed: Hermes asks to run a command · 2 of 2',
+      'Approval needed: Hermes asks to run a command'
+    ])
+  })
+
+  it('speaks a replacement that carries no approval id', async () => {
+    const ask = (serverRequestId: string) =>
+      setApprovalRequest({ command: serverRequestId, description: '', serverRequestId, sessionId: 's' })
+
+    ask('old-gateway-A')
+    render(<Panel />)
+    act(() => {
+      clearAllPrompts('s')
+      ask('old-gateway-B')
+    })
+    await waitFor(() => expect(spoken()).toHaveLength(2))
+  })
+
+  it.each([
+    ['ended first', { resolved: 0 }, []],
+    ['was still open', { resolved: 1 }, ['Approved once: command']]
+  ])('calls an answer given only if its request %s', async (_, reply, lines) => {
+    const request = vi.fn(async (method: string) => (method === 'approval.respond' ? reply : {}))
+    $gateway.set({ request } as unknown as HermesGateway)
+    setApprovalRequest({ command: 'command', description: '', requestId: `late-${_}`, sessionId: 's' })
+    render(<Panel />)
+    fireEvent.click(window.document.querySelector<HTMLElement>('[data-approval-run]')!)
+    await waitFor(() => expect(request.mock.calls.map(([method]) => method)).toContain('approval.respond'))
+    await pause(50)
+    expect(spoken().slice(1)).toEqual(lines)
+  })
+
+  it.each([
+    ['already_resolved', []],
+    ['resolved', ['Approved once: command']]
+  ])('waits for the session owner’s receipt (%s) before calling a live card answered', async (status, lines) => {
+    const id = `receipt-${status}`
+    const client = new HermesGateway()
+    onTestFinished(() => {
+      client.close()
+      vi.restoreAllMocks()
+    })
+    vi.spyOn(JsonRpcGatewayClient.prototype, 'connect').mockResolvedValue()
+    vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockImplementation(async method => {
+      if (method === 'approval.respond') {
+        return { prompt_id: id, status } as never
+      }
+
+      const prompt = { choices: ['once', 'deny'], command: 'command', execution_generation: 2, kind: 'approval', prompt_id: id }
+
+      return { execution_generation: 2, prompts: [prompt], revision: 1, session_id: 's' } as never
+    })
+    client.onRequest(request => {
+      rememberServerRequest(request)
+      setApprovalRequest({ command: 'command', description: '', requestId: id, serverRequestId: id, sessionId: 's' })
+    })
+    $gateway.set(client)
+    await client.connect('ws://localhost/api/ws?native_dial=fixture&ticket=test')
+    await client.request('session.resume', { session_id: 's' })
+    render(<Panel />)
+    fireEvent.click(run(id))
+    await waitFor(() => expect(card(id)).toBeNull())
+    await pause(50)
+    expect(spoken().slice(1)).toEqual(lines)
+  })
+
+  it('keeps the keyboard and its keys in this chat while the card waits, though another chat holds the message box', async () => {
+    const elsewhere = vi.fn()
+    // Voice input can pin the message box to one chat while the keyboard is on the other chat's card.
+    const unregister = registerFloatingComposer('tile:a', { groupId: 'zone', target: 'tile:a' })
+    park('A')
+    park('B')
+    render(
+      <>
+        <section data-composer-surface-id="tile:a" data-composer-target="tile:a">
+          <div data-approval-stack="">
+            <article data-stack-active="true">
+              <button data-approval-deny="" onClick={elsewhere} />
+              <button data-approval-run="" onClick={elsewhere} />
+            </article>
+          </div>
+        </section>
+        <section data-composer-surface-id="tile:b" data-composer-target="tile:b">
+          <Panel />
+        </section>
+      </>
+    )
+    window.document.elementFromPoint = () => card('B')
+
+    const pressFocused = (key: string) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key })
+      const target = window.document.activeElement!
+      target.addEventListener('keydown', () => act(() => void handleApprovalKey(event)), { once: true })
+      target.dispatchEvent(event)
+      releaseApprovalKey()
+
+      return event.defaultPrevented
+    }
+
+    act(() => run('A').focus())
+    settle('A')
+    await waitFor(() => expect(card('A')).toBeNull())
+    expect([pressFocused('Enter'), pressFocused('Escape')]).toEqual([true, true])
+    expect(elsewhere, 'the key went on to the other chat').not.toHaveBeenCalled()
+    expect(answers).toEqual([])
+
+    await live('B')
+    await waitFor(() => expect(card('B')!.contains(window.document.activeElement)).toBe(true))
+    pressFocused('Enter')
+    await waitFor(() => expect(answers).toEqual([['B', { choice: 'once' }]]))
+    expect(elsewhere).not.toHaveBeenCalled()
+    unregister()
+  })
 })

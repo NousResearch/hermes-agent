@@ -907,6 +907,15 @@ def _arm_split_failure_cooldown(agent: Any, error: Exception) -> None:
             _SPLIT_FAILURE_COOLDOWN_SECONDS, f"session_split_failed: {error}")
 
 
+def _refuse_unmeasurable_candidate(agent: Any, error: Exception, *, attempt: _Attempt) -> None:
+    """A candidate row the size estimator cannot read (a plugin engine's malformed row): a failed attempt with a
+    cooldown, never a failed turn. Shared by every pass that sizes the candidate before it is stored; each caller
+    logs the traceback in its own handler."""
+    _arm_split_failure_cooldown(agent, error)
+    _emit_aborted_attempt_telemetry(agent, attempt.started_at, "session_split_failed", attempt.seed)
+    _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
+
+
 def _salvage_or_refuse_grown_transcript(
     agent: Any, messages: list, compressed: list, messages_before_compression: Optional[list], *, attempt: _Attempt,
 ) -> tuple[Optional[list], set[int]]:
@@ -938,9 +947,7 @@ def _salvage_or_refuse_grown_transcript(
                     _rough_out = _salv_est
     except Exception as e:  # a plugin engine's malformed row: a failed attempt, never a failed turn
         logger.warning("Compression candidate not measurable (session=%s)", agent.session_id or "none", exc_info=True)
-        _arm_split_failure_cooldown(agent, e)
-        _emit_aborted_attempt_telemetry(agent, attempt.started_at, "session_split_failed", attempt.seed)
-        _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
+        _refuse_unmeasurable_candidate(agent, e, attempt=attempt)
         return None, set()
     if _rough_out > _rough_in:
         logger.warning(
@@ -1715,9 +1722,17 @@ def compress_context(
         # separately: the head's last assistant is an OLD reply the user explicitly asked to
         # fold, not the just-delivered one (which lives in the verbatim tail), so the guard
         # must not undo the compression it was asked for.
-        reinserted_reply = None if verbatim_tail else _ensure_compressed_keeps_last_assistant_reply(
-            messages, compressed, session_id=agent.session_id, agent=agent, system_message=system_message,
-        )
+        # The re-anchor sizes the candidate for its shrink check, so an unmeasurable row is refused here exactly as
+        # the anti-growth guard below would refuse it.
+        try:
+            reinserted_reply = None if verbatim_tail else _ensure_compressed_keeps_last_assistant_reply(
+                messages, compressed, session_id=agent.session_id, agent=agent, system_message=system_message,
+            )
+        except Exception as e:
+            logger.warning("Compression candidate not measurable (session=%s)", agent.session_id or "none", exc_info=True)
+            _refuse_unmeasurable_candidate(agent, e, attempt=attempt)
+            _restore_messages_snapshot(messages, messages_before_compression)
+            return messages, _existing_system_prompt(agent, system_message)
         if reinserted_reply is not None:
             logger.info(
                 "Compression: engine folded away the just-delivered assistant reply; reinserted it into the "

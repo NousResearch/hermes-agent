@@ -343,6 +343,10 @@ def _set_yolo(rid, params, key, value, session):
     # (Shift+click the zap) flips persistent approvals.mode between "off" and "manual".
     scope = _word(params.get("scope") or "session")
     raw = _word(value)
+    # A mistyped "off" must not toggle approvals off.
+    if raw and raw not in _BOOL_WORDS:  # ty: ignore[unresolved-reference]  # rebound from server.py
+        from approval.yolo import YOLO_USAGE
+        return _err(rid, 4002, YOLO_USAGE)  # ty: ignore[unresolved-reference]  # rebound from server.py
     if scope == "global":
         from approval.context import _normalize_approval_mode
         appr = _load_cfg().get("approvals")

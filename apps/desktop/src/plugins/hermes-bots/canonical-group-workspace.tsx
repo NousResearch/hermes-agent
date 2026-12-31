@@ -5,7 +5,7 @@ import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useLayoutE
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue, withoutOfflineWaits } from './canonical-group-activity'
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
-import { CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
+import { CanonicalPendingCard, useCanonicalRoomAttention, useStickToBottom } from './canonical-group-details'
 import { type CanonicalGroupWords, editedReturnedSend, useCanonicalGroupDraft } from './canonical-group-draft'
 import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
@@ -13,6 +13,7 @@ import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
 import { keepRoomLog, proveKeptLog, type ReadLogPage, readNewEvents, useAppliedLog, useLogBackfill } from './canonical-group-log'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
+import { useShownMembers } from './canonical-group-names'
 import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
 import { $roomMenuAction, canonicalGroupKey, endCanonicalGroup, refreshGatewayGroupRooms, registerCanonicalGroup } from './canonical-group-registry'
@@ -809,21 +810,16 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   const composerLocked = !restored || busy || !!pending
   const driver = state?.driver_status
-  const members = useSameValue(state?.room.members ?? NO_MEMBERS)
+  const members = useShownMembers(binding.connectionId, useSameValue(state?.room.members ?? NO_MEMBERS))
   const live = useMemo(() => withoutOfflineWaits(driver), [driver])
   const { cycle, statuses, working } = useCanonicalRoomLive(events, live, members, reply?.thread)
   const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
   const memberById = new Map(members.map(member => [member.member_id, member]))
 
-  // The Bots list row reads this room's live state while it is open, and forgets it once it closes.
-  useEffect(() => holdCanonicalRoomLive(binding), [binding])
-
-  useEffect(() => {
-    publishCanonicalRoomLive(binding, {
-      working,
-      failed: [...statuses.values()].some(status => status.kind === 'failed' || status.kind === 'unavailable'),
-      needsYou: !!driver?.pending_actions?.length
-    })
+  useCanonicalRoomAttention(binding, paneId, driver?.pending_actions, {
+    working,
+    failed: [...statuses.values()].some(status => status.kind === 'failed' || status.kind === 'unavailable'),
+    needsYou: !!driver?.pending_actions?.length
   })
 
   const avatarFor = useCallback((name: string, size: number, member?: CanonicalRoomMember) => <RoomBotAvatar connectionId={binding.connectionId} member={member} name={name} size={size} />, [binding.connectionId])
@@ -972,12 +968,12 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         onSubmit={send}
         sendLabel={pending ? labels.retry : labels.send}
         status={<CanonicalGroupCycle cycle={cycle} driver={live} labels={labels} members={members} statuses={statuses} />}>
-        <GroupMentionInput aria-label={labels.groupMessage} className={ROOM_COMPOSER_INPUT_CLASS} disabled={composerLocked} handleFor={member => member.handle}
+        <GroupMentionInput aria-label={labels.groupMessage} className={ROOM_COMPOSER_INPUT_CLASS} disabled={composerLocked} handleFor={member => member.handle} labelFor={member => member.display_name}
           members={mentionMembers} onChange={setDraft} onSubmitDraft={send} placeholder={labels.composerPlaceholder} ref={composerInput} value={draft} />
       </RoomComposer>
       </div>
     </div>
-    {state?.room && <CanonicalGroupRoomSettingsDialog autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} members={state.room.members} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterChange} open={settingsOpen} />}
+    {state?.room && <CanonicalGroupRoomSettingsDialog autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} members={members} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterChange} open={settingsOpen} />}
     {memberEditor}
   </section>
 }

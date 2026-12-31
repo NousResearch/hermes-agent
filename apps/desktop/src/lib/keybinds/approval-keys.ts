@@ -23,14 +23,25 @@ export function spendHeldApprovalKey(within: Element | null): void {
 /** The stack's front card has just been replaced and nothing in it takes input yet (`CardStack.onReplaced`). */
 const isWaiting = (stack: HTMLElement | undefined): boolean => Boolean(stack?.querySelector('[data-stack-waiting]'))
 
-function activeApprovalStack(): HTMLElement | undefined {
+/** A front card that takes the approval keys, or one still waiting, which swallows them. */
+const TAKES_KEYS = '[data-stack-active="true"], [data-stack-waiting]'
+
+function activeApprovalStack(focused: HTMLElement | null): HTMLElement | undefined {
+  // A key pressed on a card answers that card's chat, whichever chat holds the message box. While that
+  // card waits, the key stops there: it never goes on to another chat's card.
+  const own = focused?.closest<HTMLElement>('[data-approval-stack]')
+
+  if (own?.querySelector(TAKES_KEYS)) {
+    return own
+  }
+
   const target = getActiveComposer('approval')
 
   return queryAllVisible<HTMLElement>('[data-approval-stack]').find(stack => {
     const surface = stack.closest<HTMLElement>('[data-composer-target]')
 
     return (
-      Boolean(stack.querySelector('[data-stack-active="true"], [data-stack-waiting]')) &&
+      Boolean(stack.querySelector(TAKES_KEYS)) &&
       !stack.closest('[inert]') &&
       (!surface || surface.dataset.composerTarget === target)
     )
@@ -95,8 +106,8 @@ export function handleApprovalKey(event: KeyboardEvent): boolean {
     return false
   }
 
-  const stack = activeApprovalStack()
   const target = event.target instanceof HTMLElement ? event.target : null
+  const stack = activeApprovalStack(target)
   const runTarget = target?.closest<HTMLElement>('[data-approval-run]')
   const waiting = isWaiting(stack)
 

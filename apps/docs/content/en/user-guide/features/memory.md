@@ -528,7 +528,7 @@ cloud-scale default would never bite. If the window cannot be resolved, a
 conservative 120,000-token fallback applies. Note the key lives under
 `auxiliary:`; a top-level `background_review:` block is not read.
 
-Fork usage is persisted in `session_model_usage` with `task='background_review'`
+Fork usage, and that of the small question that [may come before it](./skills.md#when-the-background-review-runs), is persisted in `session_model_usage` with `task='background_review'`
 and a completion line is written to `agent.log`
 (`Background review complete: thread=bg-review calls=… in=… out=… result=…`).
 

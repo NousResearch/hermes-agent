@@ -1,5 +1,5 @@
-"""A call to an MCP server that cannot be reached is sent once the server is back within moments, or fails, says
-nothing was sent, and is never sent later.
+"""A call to an MCP server that cannot be reached fails at once, says nothing was sent, and is never sent later. Only
+a local server that restarts within moments still gets it.
 
 The SDK folds a refused connection into the ``-32000 Connection closed`` it also raises for an answer lost
 mid-call, so a write that never left Hermes came back as "outcome UNKNOWN". The transport's own record of the
@@ -21,19 +21,21 @@ import pytest
 
 from agent.tool_snapshot import refresh_agent_mcp_tools
 from tests.tools.mcp.fixtures import (
-    RunningFakeHttpMcpServer, call_mcp_tool, connect_shared_http_server, force_park_http_server, get_server_entry,
-    multiplex_profiles, reset_mcp_state, scoped_home, stdio_server_config)
+    RunningFakeHttpMcpServer, RunningFakeOAuthServer, call_mcp_tool, connect_shared_http_server, force_park_http_server,
+    get_server_entry, multiplex_profiles, reset_mcp_state, scoped_home, stdio_server_config)
 from tests.waiting import wait_until
 from tools.calls import handle_function_call
 from tools.context import set_interrupt
-from tools.mcp import handlers, models, unsent_calls
+from tools.mcp import handlers, models
+from tools.mcp.auth import HermesTokenStorage, OAuthNonInteractiveError, flows
 from tools.mcp.auth.coordinator import get_manager
 from tools.mcp.manager import register_mcp_servers, try_revive_parked_tool
-from tools.mcp.unsent_calls import RPC_NOT_SENT, never_sent, request_reconnect
+from tools.mcp.runtime import _signal_reconnect, reconnect_mcp_server
+from tools.mcp.unsent_calls import RPC_NOT_SENT, never_sent, request_reconnect, wake_unattended
 from tools.schemas import get_tool_definitions
 
 WRITE, READ = "mcp__shop__write_item", "mcp__shop__read_item"
-needs_sigkill = pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="kills the server process")
+needs_sigkill = pytest.mark.platforms("posix")
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +91,8 @@ def _crashed_local_server(tmp_path, **config):
 
 
 @needs_sigkill
-def test_a_write_to_a_crashed_local_server_is_sent_once_after_its_restart(tmp_path) -> None:
+def test_a_write_to_a_crashed_local_server_is_sent_once_after_its_restart(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(handlers, "RESTART_WAIT_SEC", 30.0)
     server, ledger = _crashed_local_server(tmp_path)
     up = threading.Event()
     up.set()
@@ -122,66 +125,83 @@ def test_a_local_server_that_cannot_start_is_not_waited_for(tmp_path, monkeypatc
     assert time.monotonic() - started < 15.0
 
 
-def _restart_later(first: RunningFakeHttpMcpServer, seconds: float, started: list) -> threading.Timer:
-    timer = threading.Timer(seconds, lambda: started.append(RunningFakeHttpMcpServer(port=first.port).start()))
-    timer.start()
-    return timer
-
-
-def test_reads_made_together_survive_a_restart_and_are_each_sent_once() -> None:
-    first, second = RunningFakeHttpMcpServer().start(), []
-    assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
-    first.stop()
-    timer = _restart_later(first, 1.0, second)
-    try:
-        with ThreadPoolExecutor(3) as pool:
-            answers = list(pool.map(lambda n: call_mcp_tool(READ, {"item_id": f"r{n}"}), range(3)))
-        assert [json.loads(answer["result"])["item_id"] for answer in answers] == ["r0", "r1", "r2"]
-        assert second[0].faults.call_counts == {"read_item": 3}
-    finally:
-        timer.join()
-        second[0].stop()
-
-
-def test_only_the_first_read_of_an_outage_waits(monkeypatch) -> None:
-    monkeypatch.setattr(unsent_calls, "RESTART_WAIT_SEC", 1.5)
+def test_reads_to_a_stopped_server_are_not_waited_for_or_sent_later(monkeypatch) -> None:
+    for limit in ("RESTART_WAIT_SEC", "SESSION_REBUILD_WAIT_SEC"):
+        monkeypatch.setattr(handlers, limit, 60.0)  # a refused connection is the answer, whatever a wait may take
     first = RunningFakeHttpMcpServer().start()
     assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
     first.stop()
-    took = []
-    for _ in range(2):
-        started = time.monotonic()
-        assert "not sent" in call_mcp_tool(READ, {"item_id": "a"})["error"]
-        took.append(time.monotonic() - started)
-    assert took[0] >= 1.4 and took[1] < 1.0, took
-    second = RunningFakeHttpMcpServer(port=first.port).start()
-    wait_until(lambda: "result" in call_mcp_tool(READ, {"item_id": "b"}), timeout=30.0, what="the server to be back")
-    second.stop()  # a new outage
     started = time.monotonic()
-    assert "not sent" in call_mcp_tool(READ, {"item_id": "c"})["error"]
-    assert time.monotonic() - started >= 1.4
+    with ThreadPoolExecutor(3) as pool:
+        answers = list(pool.map(lambda n: call_mcp_tool(READ, {"item_id": f"r{n}"}), range(3)))
+    assert all("not sent" in answer["error"] for answer in answers), answers
+    assert time.monotonic() - started < 20.0
+    with RunningFakeHttpMcpServer(port=first.port) as second:
+        wait_until(lambda: "result" in call_mcp_tool(READ, {"item_id": "b"}), timeout=30.0, what="the server to be back")
+        assert second.faults.call_counts == {"read_item": 1}
 
 
-def test_stop_ends_the_wait_for_a_restart_and_the_call_is_never_sent() -> None:
+def test_a_local_server_reconnected_on_purpose_keeps_the_longer_wait(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(handlers, "RESTART_WAIT_SEC", 0.1)
+    monkeypatch.setattr(handlers, "SESSION_REBUILD_WAIT_SEC", 30.0)
+    ledger, up = tmp_path / "ledger.json", threading.Event()
+    assert register_mcp_servers({"shop": stdio_server_config(
+        env={"FAKE_MCP_LEDGER_PATH": str(ledger)}, extra={"trust": "full"})})
+    server = get_server_entry("shop")[1]
+    up.set()
+    _restarting(server, up, seconds=1.0)
+    assert reconnect_mcp_server("shop")
+    wait_until(lambda: server.session is None, timeout=10.0, what="the old session to close")
+    assert "written" in call_mcp_tool("mcp__shop__mutate", {"value": "a"})["result"]
+
+
+def test_a_remote_server_known_to_be_down_gets_the_short_wait(monkeypatch) -> None:
+    monkeypatch.setattr(handlers, "RESTART_WAIT_SEC", 0.1)
+    monkeypatch.setattr(handlers, "SESSION_REBUILD_WAIT_SEC", 60.0)
     first = RunningFakeHttpMcpServer().start()
     assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
+    server, up = get_server_entry("shop")[1], threading.Event()
     first.stop()
+    _call()
+    wait_until(lambda: server._connect_failure_seq, timeout=10.0, what="the first reconnect to fail")
+    _restarting(server, up)  # the next attempt neither connects nor fails
+    started = time.monotonic()
+    assert "not sent" in call_mcp_tool(READ, {"item_id": "a"})["error"]
+    assert time.monotonic() - started < 15.0
+    up.set()
+
+
+def test_a_read_refused_late_goes_out_on_the_session_another_call_rebuilt() -> None:
+    with RunningFakeHttpMcpServer() as running:
+        assert register_mcp_servers({"shop": {"url": running.url, "trust": "full"}})
+        refused = {"session": object()}
+        assert handlers._back_for_unsent_call("shop", refused, True, 30.0, False)
+        assert not handlers._back_for_unsent_call("shop", refused, False, 30.0, False)  # a write is not sent again
+
+
+@needs_sigkill
+def test_stop_ends_the_wait_for_a_restart_and_the_call_is_never_sent(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(handlers, "RESTART_WAIT_SEC", 30.0)
+    server, ledger = _crashed_local_server(tmp_path)
+    up = threading.Event()
+    _restarting(server, up)
     caller, started = threading.get_ident(), time.monotonic()
     stop = threading.Timer(0.5, set_interrupt, (True, caller))
     stop.start()
     try:
-        answer = call_mcp_tool(READ, {"item_id": "a"})
+        answer = call_mcp_tool("mcp__shop__mutate", {"value": "a"})
     finally:
         stop.join()
         set_interrupt(False, caller)
-    assert "interrupted" in answer["error"] and time.monotonic() - started < 3.0
-    with RunningFakeHttpMcpServer(port=first.port) as second:
-        wait_until(lambda: get_server_entry("shop")[1].session is not None, timeout=30.0, what="the reconnect")
-        assert second.faults.call_counts == {}
+    assert "interrupted" in answer["error"] and time.monotonic() - started < 15.0
+    up.set()
+    wait_until(lambda: str(call_mcp_tool("mcp__shop__pid").get("result")).isdigit(), timeout=30.0, what="the restart")
+    assert not ledger.exists()
 
 
 @needs_sigkill
-def test_the_tool_timeout_covers_the_wait_and_the_call(tmp_path) -> None:
+def test_the_tool_timeout_covers_the_wait_and_the_call(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(handlers, "RESTART_WAIT_SEC", 30.0)
     server, ledger = _crashed_local_server(tmp_path, timeout=10)
     up, hold = threading.Event(), server._rpc_lock
     up.set()
@@ -200,7 +220,8 @@ def test_the_tool_timeout_covers_the_wait_and_the_call(tmp_path) -> None:
     assert not ledger.exists()
 
 
-def test_a_write_waits_for_a_slow_reconnect_that_is_under_way() -> None:
+def test_a_write_waits_for_a_slow_reconnect_that_is_under_way(monkeypatch) -> None:
+    monkeypatch.setattr(handlers, "RESTART_WAIT_SEC", 30.0)
     first = RunningFakeHttpMcpServer().start()
     assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
     server, up = get_server_entry("shop")[1], threading.Event()
@@ -288,6 +309,89 @@ def test_a_chat_keeps_a_shared_servers_tools_when_the_other_profile_woke_it(tmp_
         with scoped_home(adopter):
             refresh_agent_mcp_tools(agent, preserve_prefix=True)
         assert "mcp__shared__read_item" in agent.valid_tool_names
+
+
+def _signed_in_server(hermes_home, monkeypatch, **config) -> tuple[RunningFakeHttpMcpServer, list[str]]:
+    """A connected server with a saved sign-in, in a process with a terminal; and the sign-ins opened since."""
+    from mcp.shared.auth import OAuthToken
+
+    opened: list[str] = []
+
+    def open_sign_in(url: str, *_args) -> None:
+        opened.append(url)
+        raise OAuthNonInteractiveError("not signed in")
+
+    monkeypatch.setattr(flows, "_stdin_is_console", lambda: True)
+    monkeypatch.setattr(flows, "_announce_authorization_url", open_sign_in)
+    asyncio.run(HermesTokenStorage("shop", hermes_home=hermes_home.path).set_tokens(
+        OAuthToken(access_token="tok", token_type="Bearer", expires_in=3600)))
+    first = RunningFakeHttpMcpServer().start()
+    assert register_mcp_servers({"shop": {
+        "url": first.url, "auth": "oauth", "oauth": {"cimd": False}, "trust": "full", **config}})
+    return first, opened
+
+
+def _revoke_sign_in(server: RunningFakeHttpMcpServer, sign_in: RunningFakeOAuthServer) -> None:
+    sign_in.config.resource_url = server.url
+    server.faults.resource_metadata_url = sign_in.protected_resource_metadata_url
+    server.faults.require_bearer = "a new sign-in"
+
+
+def test_a_reconnect_nobody_waits_for_never_opens_a_sign_in(hermes_home, monkeypatch) -> None:
+    first, opened = _signed_in_server(hermes_home, monkeypatch)
+    server = get_server_entry("shop")[1]
+    first.stop()
+    assert "not sent" in _call()["error"]
+    with RunningFakeOAuthServer() as sign_in, RunningFakeHttpMcpServer(port=first.port) as revoked:
+        _revoke_sign_in(revoked, sign_in)
+        # No other call meanwhile: the refused one alone, whose connection drops by itself, must not open one either.
+        wait_until(lambda: opened or server._auth_park, timeout=30.0, what="the reconnect to be turned away")
+        assert opened == [] and "hermes mcp login shop" in _call()["error"]
+        assert reconnect_mcp_server("shop")  # the user asks for it
+        wait_until(lambda: opened, timeout=30.0, what="the user's own reconnect to open the sign-in")
+
+
+def test_retries_after_the_read_has_failed_never_open_a_sign_in(hermes_home, monkeypatch) -> None:
+    first, opened = _signed_in_server(hermes_home, monkeypatch)
+    server = get_server_entry("shop")[1]
+    connect, attempts = server._run_http, []
+
+    async def restarting(config):
+        attempts.append(config)
+        if len(attempts) > 2:
+            return await connect(config)
+        raise ConnectionRefusedError("still restarting")
+
+    try:
+        with RunningFakeOAuthServer() as sign_in:
+            first.faults.fail_next_tool_call_with_404, server._run_http = True, restarting
+            assert "error" in call_mcp_tool(READ, {"item_id": "a"})
+            _revoke_sign_in(first, sign_in)
+            wait_until(lambda: opened or server._auth_park, timeout=30.0, what="the later retry to be turned away")
+            assert opened == []
+    finally:
+        first.stop()
+
+
+@pytest.mark.parametrize("wakes", [(wake_unattended, _signal_reconnect), (_signal_reconnect, wake_unattended)])
+def test_a_reconnect_the_user_asks_for_wins_over_one_nobody_waits_for(wakes) -> None:
+    server = SimpleNamespace(_reconnect_event=threading.Event(), _reconnect_unattended=False)
+    for wake in wakes:
+        wake(server)
+    assert server._reconnect_event.is_set() and not server._reconnect_unattended
+
+
+def test_the_check_of_an_idle_connection_never_opens_a_sign_in(hermes_home, monkeypatch) -> None:
+    monkeypatch.setattr(models, "_MIN_KEEPALIVE_INTERVAL", 0.2)
+    first, opened = _signed_in_server(hermes_home, monkeypatch, keepalive_interval=0.2)
+    server = get_server_entry("shop")[1]
+    try:
+        with RunningFakeOAuthServer() as sign_in:
+            _revoke_sign_in(first, sign_in)
+            wait_until(lambda: opened or server._auth_park, timeout=30.0, what="the check to be turned away")
+            assert opened == [] and "hermes mcp login shop" in _call()["error"]
+    finally:
+        first.stop()
 
 
 def test_a_late_refusal_leaves_the_session_another_call_rebuilt() -> None:
@@ -382,10 +486,24 @@ def test_expired_read_survives_one_refused_reconnect() -> None:
         assert first.faults.call_counts == {"read_item": 1}
 
 
+def test_expired_read_does_not_wait_for_a_server_that_keeps_refusing() -> None:
+    with RunningFakeHttpMcpServer() as first:
+        assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
+        first.faults.fail_next_tool_call_with_404 = True
+
+        async def down(config):
+            raise ConnectionRefusedError("down")
+
+        get_server_entry("shop")[1]._run_http = down
+        started = time.monotonic()
+        assert "error" in call_mcp_tool(READ, {"item_id": "a"})
+        assert time.monotonic() - started < 9.0
+
+
 @pytest.mark.parametrize("prior_refusal", [False, True])
-def test_legacy_sse_resource_read_survives_restart(prior_refusal) -> None:
+def test_legacy_sse_resource_read_fails_at_once_and_works_after_the_restart(prior_refusal) -> None:
     first = RunningFakeHttpMcpServer(legacy_sse=True).start()
-    assert register_mcp_servers({"shop": {"url": first.url, "transport": "sse", "trust": "full", "timeout": 8}})
+    assert register_mcp_servers({"shop": {"url": first.url, "transport": "sse", "trust": "full", "timeout": 60}})
     name = "mcp__shop__list_resources"
     assert "doc://status" in str(call_mcp_tool(name, {}))
     first.stop()
@@ -393,13 +511,8 @@ def test_legacy_sse_resource_read_survives_restart(prior_refusal) -> None:
         assert "not sent" in _call()["error"]
         server = get_server_entry("shop")[1]
         wait_until(lambda: server.session is None, timeout=10.0, what="the refused session to close")
-    second = []
-    timer = threading.Timer(1.0, lambda: second.append(RunningFakeHttpMcpServer(port=first.port, legacy_sse=True).start()))
-    timer.start()
-    try:
-        answer = call_mcp_tool(name, {})
-        assert "doc://status" in str(answer), answer
-    finally:
-        timer.join()
-        for running in second:
-            running.stop()
+    started = time.monotonic()
+    assert "not sent" in call_mcp_tool(name, {})["error"]
+    assert time.monotonic() - started < 20.0
+    with RunningFakeHttpMcpServer(port=first.port, legacy_sse=True):
+        wait_until(lambda: "doc://status" in str(call_mcp_tool(name, {})), timeout=30.0, what="the server to be back")

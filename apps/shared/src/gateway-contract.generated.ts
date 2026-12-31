@@ -6002,6 +6002,7 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
+  title?: string | null
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
@@ -6623,7 +6624,7 @@ export interface ReadRangeRequestParams {
   room_id?: string | null
   profile?: string | null
 }
-/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. */
+/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. With an empty ``room_id`` it is an ordinary chat's (``gateway/local_desktop_ui.py``). */
 export interface PreviewTabRequestParams {
   session_id: string
   action: 'open' | 'close' | 'claim'
@@ -6973,6 +6974,7 @@ export interface MessageCompletePayload {
   partial?: boolean | null
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
+  continued_session_id?: string | null
   unsaved?: string | null
   silent?: boolean | null
   runtime_footer?: string | null

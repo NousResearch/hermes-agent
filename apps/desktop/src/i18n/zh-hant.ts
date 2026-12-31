@@ -46,6 +46,10 @@ export const zhHantOverrides = {
       editor: '檔案編輯器（固定按鍵）'
     },
     actions: {
+      'browser.reload': '瀏覽器頁面：重新載入',
+      'browser.hardReload': '瀏覽器頁面：忽略快取重新載入',
+      'browser.address': '瀏覽器頁面：前往網址列',
+      'browser.print': '瀏覽器頁面：列印為 PDF',
       'editor.save': '儲存檔案',
       'editor.comment': '註解或取消註解行',
       'editor.indent': '增加縮排',

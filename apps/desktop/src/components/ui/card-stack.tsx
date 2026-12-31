@@ -26,7 +26,9 @@ interface CardStackProps<T> {
   /** Set for cards that ask for consent. When the front card leaves without this window's answer, its
    *  replacement takes no input until it alone has been in view for `REPLACED_PAUSE_MS`, so a press
    *  meant for the old card never lands on the new one. Called with the new front key, if any, and the stack. */
-  onReplaced?: (key: string | undefined, stack: Element | null) => void
+  onReplaced?: (key: string | undefined, stack: HTMLElement | null) => void
+  /** That pause is over: the replacement takes input, or the stack stayed empty. */
+  onReplacedLive?: (stack: HTMLElement | null) => void
   /** Whether the first front card already replaced one while this stack was not mounted. */
   startsReplaced?: (item: T) => boolean
 }
@@ -71,6 +73,7 @@ export function CardStack<T>({
   swipeDirections = NO_SWIPES,
   onSwipe,
   onReplaced,
+  onReplacedLive,
   startsReplaced
 }: CardStackProps<T>) {
   const paneVisible = usePaneVisible()
@@ -129,6 +132,7 @@ export function CardStack<T>({
 
       if (seen >= REPLACED_PAUSE_MS) {
         setLiveKey(currentKey)
+        onReplacedLive?.(host.current)
       } else if (alone) {
         frame = requestAnimationFrame(look)
       } else {
@@ -146,14 +150,14 @@ export function CardStack<T>({
       window.clearTimeout(timer)
       cancelAnimationFrame(frame)
     }
-  }, [currentKey, onReplaced, paneVisible, waiting])
+  }, [currentKey, onReplaced, onReplacedLive, paneVisible, waiting])
 
   const shown = expanded ? items : front ? [front] : []
   const reduced = useReducedMotion()
 
   return (
     <div
-      className={cn('relative isolate min-w-0', expanded && 'flex flex-col gap-2')}
+      className={cn('relative isolate min-w-0 outline-none', expanded && 'flex flex-col gap-2')}
       data-expanded={expanded}
       data-slot="card-stack"
       data-stack-count={items.length}
@@ -166,6 +170,7 @@ export function CardStack<T>({
         minHeight: items.length ? height + (expanded ? 0 : 8) : 0,
         transition: !items.length && !reduced ? 'min-height 220ms ease-in-out' : undefined
       }}
+      tabIndex={onReplaced && -1}
     >
       {!expanded && items.length > 1 && (
         <motion.div

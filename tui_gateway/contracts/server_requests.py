@@ -356,7 +356,8 @@ server_request("preview.read", params=ReadRangeRequestParams, result=ValueResult
 class PreviewTabRequestParams(ServerRequestParams):
     """``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and
     ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim``
-    changes nothing: of the windows showing the group chat, the first to answer it gets the real request."""
+    changes nothing: of the windows showing the group chat, the first to answer it gets the real request.
+    With an empty ``room_id`` it is an ordinary chat's (``gateway/local_desktop_ui.py``)."""
 
     action: Literal["open", "close", "claim"]
     room_id: str

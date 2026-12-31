@@ -1258,7 +1258,11 @@ ClawRouter requires a USDC-funded wallet on Base or Solana for payment. All requ
 [AIHubMix](https://aihubmix.com) fronts models from many vendors behind a single
 OpenAI-compatible endpoint and a single API key. Create the key in the AIHubMix
 dashboard, then check its model list for the exact IDs available to your
-account.
+account. There are two ways to connect, and each reads the key from a
+different place.
+
+**Custom endpoint** — no plugin needed. The key goes in `config.yaml` with the
+rest of the `custom` provider settings:
 
 ```yaml
 model:
@@ -1268,15 +1272,28 @@ model:
   api_key: your-aihubmix-key
 ```
 
-A community model-provider plugin,
-[hermes-provider-aihubmix](https://github.com/AIhubmix/hermes-provider-aihubmix),
-registers it as a named `aihubmix` provider instead, so `--provider aihubmix`
-works and the `/model` picker is filtered to entries that advertise tool
-calling. Install it with
-`hermes plugins install AIhubmix/hermes-provider-aihubmix/aihubmix` (the plugin
-lives in the repo's `aihubmix/` subdirectory); the provider registry discovers
-the installed plugin, and it changes no core files. See
-[Model Provider Plugins](/developer-guide/model-provider-plugin).
+**Community plugin** — the
+[`aihubmix`](https://hermesagent.com/marketplace/aihubmix) entry in the
+[plugin catalog](../user-guide/features/plugin-catalog.md) registers a named
+`aihubmix` provider, so `--provider aihubmix` works and the `/model` picker is
+filtered to entries that advertise tool calling. Install it by name; the
+catalog pins the reviewed commit and subdirectory:
+
+```bash
+hermes plugins install aihubmix
+```
+
+The plugin does not use the `custom` settings above. It requires
+`AIHUBMIX_API_KEY`, so add it to `~/.hermes/.env`:
+
+```bash
+AIHUBMIX_API_KEY=your-aihubmix-key
+```
+
+Then start Hermes with `--provider aihubmix` (for example
+`hermes --provider aihubmix --model gpt-5.6-sol`); `hermes doctor` checks the
+key. See
+[Model Provider Plugins](../developer-guide/model-provider-plugin.md).
 
 ---
 

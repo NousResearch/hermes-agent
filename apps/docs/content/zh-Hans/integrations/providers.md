@@ -999,7 +999,9 @@ ClawRouter 需要在 Base 或 Solana 上有 USDC 充值的钱包用于支付。�
 
 ### AIHubMix — 多提供商聚合
 
-[AIHubMix](https://aihubmix.com) 将多家厂商的模型汇聚到单个 OpenAI 兼容端点，使用同一个 API key。请在 AIHubMix 控制台创建 key，并在其模型列表中确认你的账号可用的模型 ID。
+[AIHubMix](https://aihubmix.com) 将多家厂商的模型汇聚到单个 OpenAI 兼容端点，使用同一个 API key。请在 AIHubMix 控制台创建 key，并在其模型列表中确认你的账号可用的模型 ID。有两种接入方式，各自从不同位置读取 key。
+
+**自定义端点**——无需插件。key 与 `custom` 提供商的其他设置一起写在 `config.yaml` 中：
 
 ```yaml
 model:
@@ -1009,7 +1011,19 @@ model:
   api_key: your-aihubmix-key
 ```
 
-社区 model provider 插件 [hermes-provider-aihubmix](https://github.com/AIhubmix/hermes-provider-aihubmix) 会将其注册为具名的 `aihubmix` 提供商，从而支持 `--provider aihubmix`，并将 `/model` 选择器过滤为声明支持工具调用的条目。用 `hermes plugins install AIhubmix/hermes-provider-aihubmix/aihubmix` 安装（插件位于仓库的 `aihubmix/` 子目录）；安装后 provider 注册表即可发现它，不改动任何核心文件。参见[模型提供商插件](/developer-guide/model-provider-plugin)。
+**社区插件**——插件目录中的 [`aihubmix`](https://hermesagent.com/marketplace/aihubmix) 条目会注册具名的 `aihubmix` 提供商，从而支持 `--provider aihubmix`，并将 `/model` 选择器过滤为声明支持工具调用的条目。按名称安装即可，目录会锁定经过审核的提交和子目录：
+
+```bash
+hermes plugins install aihubmix
+```
+
+插件不使用上面的 `custom` 设置，它需要 `AIHUBMIX_API_KEY`，请将其写入 `~/.hermes/.env`：
+
+```bash
+AIHUBMIX_API_KEY=your-aihubmix-key
+```
+
+然后用 `--provider aihubmix` 启动 Hermes（例如 `hermes --provider aihubmix --model gpt-5.6-sol`）；`hermes doctor` 会检查该 key。参见[模型提供商插件](../developer-guide/model-provider-plugin.md)。
 
 ---
 

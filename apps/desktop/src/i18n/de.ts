@@ -5316,6 +5316,8 @@ export const deOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell beendet (${code ? `Exit-Code ${code}` : `Signal ${signal}`}). Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.`,
     addToChat: 'Zum Chat hinzufügen'
   },
   preview: {

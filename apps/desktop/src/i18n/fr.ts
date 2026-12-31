@@ -5325,6 +5325,8 @@ export const frOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Le shell s’est arrêté (${code ? `code de sortie ${code}` : `signal ${signal}`}). Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.`,
     addToChat: 'Ajouter à la conversation'
   },
   preview: {

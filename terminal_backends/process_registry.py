@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
+from terminal_backends.environment_session_env import refuse_git_prompts
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
 from terminal_backends.local import _find_shell, _prepare_background_command, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
@@ -803,11 +804,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # Pipe path (non-PTY or PTY fallback).
         _popen_kwargs = {"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}
         unit_suffix = f"{session.id}-pipe-fallback" if pty_scope_attempted else session.id
-        spawn_argv = self._scope_argv(session, record_exit_command(log, safe_command) if log else safe_command,
-                                      unit_suffix, "Local")
+        safe_command = refuse_git_prompts(safe_command)
+        spawn_argv = self._scope_argv(session, record_exit_command(log, safe_command) if log else safe_command, unit_suffix, "Local")
         spawn_env = self._spawn_env(env_vars)
-        if session.systemd_unit:
-            spawn_env = systemd_user_bus_env(spawn_env)
+        spawn_env = systemd_user_bus_env(spawn_env) if session.systemd_unit else spawn_env
         # start_new_session is REQUIRED with systemd-run --scope too: the scope does not
         # give the worker a new session, so from an interactive TUI the worker would
         # share the foreground process group and background spawns would stop the whole
@@ -872,7 +872,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         temp_dir, q = self._env_temp_dir(env), shlex.quote
         log_path, pid_path, exit_path = (f"{temp_dir}/hermes_bg_{session.id}.{ext}" for ext in ("log", "pid", "exit"))
         bg_command = (
-            f"mkdir -p {q(temp_dir)} && {{ set -m; ( nohup bash -lc {q(_prepare_background_command(command, '', 'bash'))} > {q(log_path)} 2>&1; "  # own group
+            f"mkdir -p {q(temp_dir)} && {{ set -m; ( nohup bash -lc {q(refuse_git_prompts(_prepare_background_command(command, '', 'bash')))} > {q(log_path)} 2>&1; "  # own group
             f"rc=$?; printf '%s\\n' \"$rc\" > {q(exit_path)} ) </dev/null >/dev/null 2>&1 & "  # never holds exec's pipes
             f"echo $! > {q(pid_path)} && cat {q(pid_path)}; }}")
         result = env.execute(bg_command, cwd=cwd or "", timeout=timeout, rewrite_compound_background=False, allow_cwd_fallback=allow_cwd_fallback)

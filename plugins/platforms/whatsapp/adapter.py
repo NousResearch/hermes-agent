@@ -1610,6 +1610,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             quoted = bool(data.get("hasQuotedMessage"))
             raw_reply_id = data.get("quotedMessageId") if quoted else None
             quoted_media = self._quoted_media(data, raw_reply_id) if quoted else []
+            typed_text, media_origin = body, {path: "quoted" for path, _ in quoted_media}
+            if data.get("isForwarded"):
+                media_origin.update(dict.fromkeys(cached_urls, "forwarded"))
             cached_urls += [path for path, _ in quoted_media]
             media_types += [mime for _, mime in quoted_media]
             media_text_inlined: list[bool] = []
@@ -1631,6 +1634,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return MessageEvent(
                 text=body, message_type=msg_type, source=source, raw_message=data, message_id=data.get("messageId"),
                 media_urls=cached_urls, media_types=media_types, media_text_inlined=media_text_inlined, metadata=metadata,
+                typed_text=typed_text, media_origin=media_origin,
                 reply_to_message_id=str(raw_reply_id) if raw_reply_id is not None else None,
                 reply_to_text=str(data.get("quotedText") or "").strip() or None,
                 reply_to_author_id=(self._normalize_whatsapp_id(data.get("quotedParticipant")) or None) if quoted else None,

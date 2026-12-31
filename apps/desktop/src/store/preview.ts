@@ -110,6 +110,9 @@ export interface PreviewTarget {
    *  open for the session showing an explicit "file no longer exists" state,
    *  but is dropped at the next restore so day-2 boots stop re-probing it. */
   missing?: boolean
+  /** The gateway whose localhost `url` means, when that is not the tab's own chat's: a link from a
+   *  terminal tab or a pinned note. */
+  machine?: { connectionId: string; profile?: string }
   source: string
   /** Runtime-only target that cannot be restored from persisted state. */
   transient?: boolean
@@ -1637,9 +1640,9 @@ export function newBrowserTab() {
  *  tabs, but picking the menu row is asking for another one: it used to
  *  replace the page already open. The fresh tab is the active Browser, so the
  *  open lands in it. */
-export function openUrlInNewBrowserTab(url: string, label: string) {
+export function openUrlInNewBrowserTab(url: string, label: string, target?: PreviewTarget) {
   newBrowserTab()
-  openPreview({ kind: 'url', label, source: url, url })
+  openPreview({ kind: 'url', source: url, ...target, label, url })
 }
 
 /** Pin or unpin a preview tab. Pinned tabs render in EVERY session — the

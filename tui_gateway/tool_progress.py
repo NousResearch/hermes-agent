@@ -414,14 +414,25 @@ def _progress_tool_progress(sid, name, preview, kw):
         _emit("tool.progress", sid, tool_progress_payload(name, preview, kw))
 
 
+def _output_risk_payload(name, kw) -> dict | None:
+    """The ``tool.output_risk`` payload for one progress callback, else ``None`` when it carries no risk metadata.
+
+    gateway/local_viewer_events.publish_progress reuses it so a gateway-owned run emits the identical shape.
+    """
+    metadata = kw.get("risk_metadata")
+    if not isinstance(metadata, dict):
+        return None
+    return {
+        "tool_id": str(kw.get("tool_call_id") or ""), "name": str(name), "risk": str(metadata.get("risk") or "low"),
+        "findings": [str(item) for item in metadata.get("findings", [])], "redacted": bool(metadata.get("redacted", False)),
+    }
+
+
 def _progress_output_risk(sid, name, preview, kw):
     # A risk badge on a tool row: tool chrome, so it follows display.tool_progress.
-    metadata = kw.get("risk_metadata")
-    if isinstance(metadata, dict) and _tool_progress_enabled(sid):
-        _emit("tool.output_risk", sid, {
-            "tool_id": str(kw.get("tool_call_id") or ""), "name": str(name), "risk": str(metadata.get("risk") or "low"),
-            "findings": [str(item) for item in metadata.get("findings", [])], "redacted": bool(metadata.get("redacted", False)),
-        })
+    payload = _output_risk_payload(name, kw)
+    if payload is not None and _tool_progress_enabled(sid):
+        _emit("tool.output_risk", sid, payload)
 
 
 def _progress_reasoning(sid, name, preview, kw):

@@ -58,6 +58,17 @@ def _route_paths(policy):
     return paths
 
 
+def _on_default_alias(policy):
+    """*policy* on the route of the alias its unpicked default names, so that alias's key counts as its route's own."""
+    from dataclasses import replace
+    from gateway.session_policy import picks_own_route
+    from hermes_cli.model_switch_providers import expand_default_alias
+    config = json.loads(policy.config_json)
+    if picks_own_route(policy, config, json.loads(policy.request_json)):
+        return policy
+    return replace(policy, config_json=json.dumps(expand_default_alias(config)))
+
+
 # Request-header blocks a route sends next to its key. One the profile REMOVED is simply no longer sent
 # (as a new session would not send it): no other credential fills a missing header, unlike a missing key.
 _HEADER_BLOCKS = ('headers', 'extra_headers')
@@ -429,7 +440,7 @@ def recover_config_secrets(authority, policy, skip=None):
             actual = None if value is _ABSENT else _fingerprint(value)
             if actual is None or not hmac.compare_digest(actual, fingerprint):
                 if route is None:
-                    route = _route_paths(policy)
+                    route = _route_paths(_on_default_alias(policy))
                 _refuse_or_drop(path, value, route, source.get('session'), dropped, reported_as)
                 continue
             values[tuple(path)] = value

@@ -3996,6 +3996,8 @@ export const ruOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
     terminalDisconnectedBody:
       'Терминал отключён. Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Оболочка завершилась (${code ? `код выхода ${code}` : `сигнал ${signal}`}). Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.`,
     addToChat: 'Добавить в чат'
   },
   preview: {

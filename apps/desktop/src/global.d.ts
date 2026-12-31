@@ -836,7 +836,7 @@ declare global {
         }) => Promise<HermesTerminalSession>
         write: (id: string, data: string) => Promise<boolean>
       }
-      reachPreviewUrl?: (url: string) => Promise<string>
+      reachPreviewUrl?: (url: string, owner?: { connectionId: string; profile?: string }) => Promise<string>
       // Real-profile sign-ins for the in-app browser: main reads them from the backend host's real-profile
       // browser and sets them on the preview partition. Counts only, never a cookie.
       syncPreviewSignins?: (request: {

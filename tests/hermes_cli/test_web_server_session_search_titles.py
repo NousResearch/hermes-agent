@@ -62,6 +62,13 @@ def test_search_finds_session_by_partial_title(db_path_for_profile):
     assert row["title"] == "Building the Modpack Server"
 
 
+@pytest.mark.parametrize("query", ["modpack notes.\n", '"modpack build".', "build `modp`..."])
+def test_search_ignores_a_closing_full_stop_and_backticks(db_path_for_profile, query):
+    """The route adds a prefix star to each word, which would leave them inside the query (#146747)."""
+    response = asyncio.run(_rt_sessions.search_sessions(q=query, limit=20))
+    assert [row["session_id"] for row in response["results"]] == ["content_session"]
+
+
 def test_search_title_lane_keeps_content_hits_priority(db_path_for_profile):
     """Content hits keep their BM25 priority; the title lane only fills
     remaining slots and dedupes by lineage root against earlier lanes."""

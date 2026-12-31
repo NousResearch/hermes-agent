@@ -7,11 +7,14 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from hermes_cli.auth_constants import jwt_expiring
 from hermes_constants import get_hermes_home
-from tools.tool_backend_helpers import managed_nous_tools_enabled
+from tools.tool_backend_helpers import _AccountInfoUnset, _ACCOUNT_INFO_UNSET, managed_nous_tools_enabled
+
+if TYPE_CHECKING:
+    from hermes_cli.nous_account import NousPortalAccountInfo
 
 logger = logging.getLogger(__name__)
 
@@ -188,9 +191,11 @@ def _vendor_gateway(vendor: str, gateway_builder, token_reader) -> Optional[Mana
 
 def resolve_managed_tool_gateway(
     vendor: str, gateway_builder: Optional[Callable[[str], str]] = None,
-    token_reader: Optional[Callable[[], Optional[str]]] = None) -> Optional[ManagedToolGatewayConfig]:
+    token_reader: Optional[Callable[[], Optional[str]]] = None, *,
+    account_info: Optional[NousPortalAccountInfo] | _AccountInfoUnset = _ACCOUNT_INFO_UNSET,
+) -> Optional[ManagedToolGatewayConfig]:
     """Resolve shared managed-tool gateway config for a vendor (entitled accounts only)."""
-    if not managed_nous_tools_enabled():
+    if not managed_nous_tools_enabled(account_info=account_info):
         return None
     return _vendor_gateway(vendor, gateway_builder, token_reader)
 
@@ -205,11 +210,14 @@ def resolve_free_search_gateway(token_reader: Optional[Callable[[], Optional[str
 
 def is_managed_tool_gateway_ready(
     vendor: str, gateway_builder: Optional[Callable[[str], str]] = None,
-    token_reader: Optional[Callable[[], Optional[str]]] = None) -> bool:
+    token_reader: Optional[Callable[[], Optional[str]]] = None, *,
+    account_info: Optional[NousPortalAccountInfo] | _AccountInfoUnset = _ACCOUNT_INFO_UNSET) -> bool:
     """True when a gateway URL and a likely-usable Nous token are present. Defaults to
     :func:`peek_nous_access_token` (no OAuth refresh); callers about to make a real request use
     :func:`resolve_managed_tool_gateway` instead."""
-    return resolve_managed_tool_gateway(vendor, gateway_builder=gateway_builder, token_reader=token_reader or peek_nous_access_token) is not None
+    return resolve_managed_tool_gateway(
+        vendor, gateway_builder=gateway_builder, token_reader=token_reader or peek_nous_access_token,
+        account_info=account_info) is not None
 
 
 @dataclass(frozen=True)

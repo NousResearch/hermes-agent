@@ -5,10 +5,13 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active
 from utils import is_truthy_value
+
+if TYPE_CHECKING:
+    from hermes_cli.nous_account import NousPortalAccountInfo
 
 logger = logging.getLogger(__name__)
 _DEFAULT_BROWSER_PROVIDER = "local"
@@ -16,16 +19,39 @@ _DEFAULT_MODAL_MODE = "auto"
 _VALID_MODAL_MODES = {"auto", "direct", "managed"}
 
 
-def managed_nous_tools_enabled(*, force_fresh: bool = False) -> bool:
+class _AccountInfoUnset:
+    """No account snapshot was supplied: resolve the Portal account here (the legacy call shape)."""
+
+    __slots__ = ()
+
+
+_ACCOUNT_INFO_UNSET = _AccountInfoUnset()
+
+
+def _fetch_nous_portal_account(force_fresh: bool) -> Optional[NousPortalAccountInfo]:
+    # Portal client pulls the CLI stack (auth); tools startup stays free of it.
+    from hermes_cli.nous_account import get_nous_portal_account_info  # health: allow PLC0415 -- optional Portal client, keeps tools import-light
+    # Branched call, not ``force_fresh=force_fresh``: tests stub the reader with zero-arg lambdas.
+    return (get_nous_portal_account_info(force_fresh=True) if force_fresh
+            else get_nous_portal_account_info())
+
+
+def managed_nous_tools_enabled(
+    *,
+    force_fresh: bool = False,
+    account_info: Optional[NousPortalAccountInfo] | _AccountInfoUnset = _ACCOUNT_INFO_UNSET,
+) -> bool:
     """Coarse gate: entitled to the Nous Tool Gateway (paid Portal access OR a live free
     pool). Fails closed on unknown/error — never blocks startup. Callers narrow per category
-    via ``tool_gateway_entitled_for``; ``force_fresh`` is for flows needing a just-bought grant."""
+    via ``tool_gateway_entitled_for``; ``force_fresh`` is for flows needing a just-bought grant.
+    A prefetched ``account_info`` (``None`` = signed out) avoids the Portal request, so a config
+    span lock never waits on it."""
     try:
-        from hermes_cli.nous_account import get_nous_portal_account_info
-        # Branched call, not ``force_fresh=force_fresh``: tests stub the reader with zero-arg lambdas.
-        account_info = (get_nous_portal_account_info(force_fresh=True) if force_fresh
-                        else get_nous_portal_account_info())
-        return bool(account_info.logged_in) and account_info.tool_gateway_entitled
+        account: Optional[NousPortalAccountInfo] = (
+            _fetch_nous_portal_account(force_fresh) if isinstance(account_info, _AccountInfoUnset)
+            else account_info
+        )
+        return bool(account and account.logged_in and account.tool_gateway_entitled)
     except Exception:
         return False
 

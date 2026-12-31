@@ -22,7 +22,7 @@ from hermes_cli.web_server_memory import (
     _coerce_bool, _field_default, _field_is_set, _field_value, _field_visible, _load_memory_provider, _memory_provider_manifest, _memory_provider_setup_info, _memory_provider_setup_manifest, _normalize_memory_provider_schema, _read_memory_provider_existing_values, _require_memory_provider_ready, _run_setup_command,
 )
 from hermes_cli.web_models import MemoryProviderConfigUpdate, MemoryProviderSetupRequest
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+from hermes_cli.config_backend import config_mutation_lock
 from hermes_cli.web_routers._common import (
     config_write_allowed_or_409, env_write_allowed_or_409, scoped_to_thread,
 )
@@ -322,7 +322,7 @@ def _update_memory_provider_config(provider: ProviderConfigSchema, values: dict[
         raise ValueError(f"Memory provider {provider.name} declares unsupported config storage {provider.storage!r}")
     _require_secret_envs_writable(_submitted_secrets(provider, values))
     writer(provider, values)
-    with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
+    with config_mutation_lock():  # RMW span vs. the dashboard's config autosave
         config = load_config()
         memory_config = _memory_section(config)
         if memory_config.get("provider") != provider.name:
@@ -475,7 +475,7 @@ def _save_memory_provider_native_config(name: str, provider: Any, values: dict[s
         if _BaseMemoryProvider is None or type(provider).save_config is not _BaseMemoryProvider.save_config:
             provider.save_config(values, str(get_hermes_home()))
             return
-    with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
+    with config_mutation_lock():  # RMW span vs. the dashboard's config autosave
         cfg = load_config()
         memory_cfg = _memory_section(cfg)
         current = memory_cfg.get(name)
@@ -594,7 +594,7 @@ async def update_memory_provider_config(
         with SAVE_GATE.save():
             _write_memory_provider_config_values(name, provider, values)
             _require_memory_provider_ready(name)
-            with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
+            with config_mutation_lock():  # RMW span vs. the dashboard's config autosave
                 config = load_config()
                 _memory_section(config)["provider"] = name
                 save_config(config)

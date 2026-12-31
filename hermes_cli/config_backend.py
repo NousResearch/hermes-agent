@@ -410,10 +410,36 @@ class FileBackend:
 
 
 _FILE_BACKEND = FileBackend()
-# Held across a config.yaml load -> mutate -> save span by writers on worker threads. ``config._CONFIG_LOCK``
-# covers each call only, and every on-loop reader takes it, so holding THAT across a span would stall
-# the event loop. Re-entrant because nested writers take it again.
+# Held across a config.yaml load -> mutate -> save span by writers on worker threads (through
+# ``config_mutation_lock`` below). Anything that may load a plugin or call the network (plugin aux
+# tasks, switch_model probes, Portal entitlement) resolves its inputs BEFORE taking it: a plugin's
+# config read runs on another thread and would wait on ``config._CONFIG_LOCK``. Re-entrant because
+# nested writers take it again.
 CONFIG_MUTATION_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def config_mutation_lock():
+    """Serialize a config read-modify-write span against every other writer, in this process AND others.
+
+    Lock order: ``CONFIG_MUTATION_LOCK`` → ``config._CONFIG_LOCK`` → ``path_write_lock(config.yaml)``,
+    the order ``save_config``/``patch_keys`` already take (both re-entrant per thread), so a caller may
+    hold this across load → mutate → save. Another process's writer blocks on the same advisory lock
+    file, which closes the gap an in-process-only lock leaves: it can no longer load the pre-update
+    snapshot and save it over this span. ``get_config_path()`` is resolved here, not at import, so each
+    profile locks its own file.
+    """
+    from hermes_cli.config import _CONFIG_LOCK, get_config_path
+
+    with CONFIG_MUTATION_LOCK, _CONFIG_LOCK:
+        target = get_config_path()
+        if supports_file_tooling():
+            with path_write_lock(target, "config"):
+                yield
+        else:
+            yield
+
+
 # Reentrant: publishing the deployment can import modules whose import-time config read selects
 # the backend again on the SAME thread (``_BOOTSTRAP_OWNER``); every other thread waits for it.
 _BOOTSTRAP_LOCK = threading.RLock()

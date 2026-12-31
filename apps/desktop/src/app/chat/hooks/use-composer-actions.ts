@@ -4,6 +4,7 @@ import { useCallback } from 'react'
 import { requestComposerFocus, requestComposerInsert, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { oversizedPasteBytes, pasteSizeLabel, pasteTitlePreview } from '@/app/chat/composer/large-paste'
+import type { LibraryPick } from '@/app/library/library-attach'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -125,6 +126,8 @@ export interface DroppedFile {
   line?: number
   /** Last line number for line-range drags (`line..lineEnd` inclusive). */
   lineEnd?: number
+  /** Items dragged from the Library, checked against this composer's owner before they attach. */
+  library?: readonly LibraryPick[]
   /** A link dragged out of a browser (`text/uri-list`). Path-less; becomes an `@url:` chip. */
   url?: string
 }
@@ -679,7 +682,7 @@ export function useComposerActions({
         const savedPath = await window.hermesDesktop?.saveImageBuffer(data, BLOB_MIME_EXTENSION[blobMime(blob)] || '.png', name)
 
         if (!savedPath) {
-          notify({ kind: 'error', title: copy.imageAttach, message: copy.imageWriteFailed })
+          notify({ kind: 'error', durationMs: 0, title: copy.imageAttach, message: copy.imageWriteFailed })
 
           return false
         }
@@ -689,7 +692,7 @@ export function useComposerActions({
         // not leak the attach: attach only while still current.
         return isCurrent() ? attachImagePath(savedPath, blob) : false
       } catch (err) {
-        notifyError(err, copy.imageAttachFailed)
+        notifyError(err, copy.imageAttachFailed, { durationMs: 0 })
 
         return false
       }
@@ -717,7 +720,7 @@ export function useComposerActions({
     } catch (err) {
       // The browser stages a pick before returning its path; a refused stage (an image over the
       // upload limit) is reported here, not left as an unhandled rejection.
-      notifyError(err, copy.imageAttachFailed)
+      notifyError(err, copy.imageAttachFailed, { durationMs: 0 })
 
       return
     }
@@ -759,7 +762,7 @@ export function useComposerActions({
         return true
       } catch (err) {
         if (!silent) {
-          notifyError(err, copy.clipboardPasteFailed)
+          notifyError(err, copy.clipboardPasteFailed, { durationMs: 0 })
         }
 
         return false
@@ -800,7 +803,11 @@ export function useComposerActions({
         }
 
         // Over savePastedText's cap: drop it after the toast, as an attachable chat does.
-        notifyError(new Error(`Pasted text is too large (${pasteSizeLabel(text, oversized)})`), copy.pasteAttachFailed)
+        notifyError(
+          new Error(`Pasted text is too large (${pasteSizeLabel(text, oversized)})`),
+          copy.pasteAttachFailed,
+          { durationMs: 0 }
+        )
 
         return true
       }
@@ -824,7 +831,7 @@ export function useComposerActions({
 
         return true
       } catch (err) {
-        notifyError(err, copy.pasteAttachFailed)
+        notifyError(err, copy.pasteAttachFailed, { durationMs: 0 })
 
         // IPC rejections lose `code`, so match the main-process cap's message. The browser bridge's
         // 16 MiB refusal says "larger than" and still falls back to inline insertion, as on main.
@@ -872,7 +879,7 @@ export function useComposerActions({
       } catch (err) {
         // As in pickImages: the browser stages a pick before returning its path, and a refused
         // stage (a file over the upload limit) is reported here, not left as an unhandled rejection.
-        notifyError(err, copy.attachFailed)
+        notifyError(err, copy.attachFailed, { durationMs: 0 })
 
         return
       }
@@ -1005,7 +1012,7 @@ export function useComposerActions({
       }
 
       if (failures.length) {
-        notify({ kind: 'warning', title: copy.dropFiles, ...dropWarning(failures, copy.dropFilesMore) })
+        notify({ kind: 'warning', durationMs: 0, title: copy.dropFiles, ...dropWarning(failures, copy.dropFilesMore) })
       }
 
       return attached

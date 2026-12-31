@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+import zipfile
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,7 +17,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from pm.uv_cache_archive import verify_archive
 from scripts.bundles import native
+from scripts.bundles.native_prepared import _check_links
+from tests.scripts.test_baked_bytecode import _make_payload, _staged_python
 
 
 def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_path, monkeypatch):
@@ -570,17 +574,21 @@ def test_linked_payload_cache_seeds_an_offline_rebuild_without_the_payload(tmp_p
     assert uv, "native bundle test requires uv"
     dist = tmp_path / "dist"
     dist.mkdir()
-    wheel = _wheel(dist, "link_proof", extra={"link_proof/core.py": "VALUE = 'from the seeded cache'\n"})
-    index = dist / "simple" / "link-proof"
-    index.mkdir(parents=True)
-    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    (index / "index.html").write_text(f'<a href="../../{wheel.name}#sha256={digest}">{wheel.name}</a>',
-                                      encoding="utf-8")
+    for name, extra in (
+        ("link_proof", {"link_proof/core.py": "VALUE = 'from the seeded cache'\n"}),
+        ("slack_bolt", {"slack_bolt/core.py": "VALUE = 'packed'\n", "slack_bolt/py.typed": "marker"}),
+    ):
+        wheel = _wheel(dist, name, extra=extra)
+        index = dist / "simple" / name.replace("_", "-")
+        index.mkdir(parents=True)
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        (index / "index.html").write_text(f'<a href="../../{wheel.name}#sha256={digest}">{wheel.name}</a>',
+                                          encoding="utf-8")
     project = tmp_path / "project"
     project.mkdir()
     (project / "pyproject.toml").write_text(
         '[project]\nname="link-proof-app"\nversion="1.0"\nrequires-python=">=3.11"\n'
-        'dependencies=["link-proof==1.0"]\n[tool.uv]\npackage=false\n',
+        'dependencies=["link-proof==1.0", "slack-bolt==1.0"]\n[tool.uv]\npackage=false\n',
         encoding="utf-8",
     )
     cache = tmp_path / "build-cache"
@@ -600,15 +608,31 @@ def test_linked_payload_cache_seeds_an_offline_rebuild_without_the_payload(tmp_p
         server.server_close()
         thread.join(timeout=5)
 
-    payload = tmp_path / "payload"
-    shutil.copytree(project / ".venv", payload / "venv", symlinks=True)
+    payload = _make_payload(tmp_path / "payload")
+    python = _staged_python(payload)
     site = next((payload / "venv").glob("lib/python*/site-packages"))
-    native.stage_uv_cache(cache, payload / "uv-cache")
-    assert native.link_cache_to_venv(payload / "uv-cache", site) > 0
-    module = next((payload / "uv-cache" / "archive-v0").glob("*/link_proof/core.py"))
+    shutil.copytree(next((project / ".venv").glob("lib/python*/site-packages")), site, dirs_exist_ok=True)
+    shipped = payload / "uv-cache"
+    native.stage_uv_cache(cache, shipped)
+    native._seal_prepared_site(out=payload, site=site, payload_cache=shipped, python_bin=python, target="darwin-arm64")
+    assert not (site / "slack_bolt").exists()
+    assert not (site / "slack_bolt-1.0.dist-info").exists()
+    _check_links(shipped, payload)
+    cached = next((shipped / "archive-v0").glob("*/slack_bolt/core.py"))
+    assert cached.is_file() and not cached.is_symlink()
+    module = next((shipped / "archive-v0").glob("*/link_proof/core.py"))
     assert module.is_symlink() and module.resolve().is_relative_to(site.resolve())
 
-    (payload / "tools").mkdir()
+    subprocess.run([str(python), "-I", "-S", "-c", (
+        "import importlib.metadata, importlib.resources, site, sys\n"
+        "site.addsitedir(sys.argv[1])\n"
+        "import slack_bolt.core as sdk\n"
+        "assert sdk.__file__.endswith('slack_bolt.hpkg/slack_bolt/core.pyc')\n"
+        "assert sdk.VALUE == 'packed'\n"
+        "assert importlib.metadata.version('slack-bolt') == '1.0'\n"
+        "assert importlib.resources.files('slack_bolt').joinpath('py.typed').read_bytes() == b'marker'\n"
+    ), str(site)], check=True, timeout=30)
+
     monkeypatch.setattr(paths, "store_root", lambda: payload / "tools")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     machine = packages.uv_cache_dir()
@@ -623,10 +647,48 @@ def test_linked_payload_cache_seeds_an_offline_rebuild_without_the_payload(tmp_p
     )
     assert rebuilt.returncode == 0, rebuilt.stderr
     probe = subprocess.run(
-        [str(project / ".venv" / "bin" / "python"), "-I", "-c", "import link_proof.core as c; print(c.VALUE)"],
+        [str(project / ".venv" / "bin" / "python"), "-I", "-c",
+         "import link_proof.core as c, slack_bolt.core as sdk; print(c.VALUE, sdk.VALUE)"],
         cwd=tmp_path, capture_output=True, text=True, check=True, timeout=30,
     )
-    assert probe.stdout.strip() == "from the seeded cache"
+    assert probe.stdout.strip() == "from the seeded cache packed"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("target, reader", [
+    ("darwin-arm64", True), ("linux-x64", True), ("win32-arm64", True),
+    ("win32-arm64", False),  # a --ref build of a revision that cannot read borrowed files
+])
+def test_seal_limits_packing_to_audited_packages_for_the_target(tmp_path, target, reader):
+    from tests.pm._fixtures import _wheel
+
+    payload = _make_payload(tmp_path / "payload")
+    site = next((payload / "venv").glob("lib/python*/site-packages"))
+    for name in ("lark_oapi", "openpyxl", "botocore", "googleapiclient"):
+        with zipfile.ZipFile(_wheel(tmp_path, name)) as wheel:
+            for member in wheel.namelist():
+                wheel.extract(member, site)
+    with (site / "lark_oapi" / "__init__.py").open("a", encoding="utf-8") as module:
+        module.write("ONLY_IN_LARK = True\n")
+    if reader:
+        (payload / "hermes-agent" / "pm").mkdir(parents=True, exist_ok=True)
+        (payload / "hermes-agent" / "pm" / "uv_cache_archive.py").touch()
+    cached = payload / "uv-cache" / "archive-v0" / "lark" / "lark_oapi" / "__init__.py"
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(site / "lark_oapi" / "__init__.py", cached)
+    native._seal_prepared_site(out=payload, site=site, payload_cache=payload / "uv-cache",
+                               python_bin=_staged_python(payload), target=target)
+    assert (site / "lark_oapi.hpkg").exists() == target.startswith(("darwin-", "win32-"))
+    assert (site / "openpyxl.hpkg").exists() == target.startswith("darwin-")
+    assert (site / "botocore" / "__init__.py").is_file()
+    assert (site / "googleapiclient" / "__init__.py").is_file()
+    archive = payload / "uv-cache.hpkg"
+    assert archive.exists() == target.startswith("win32-") != (payload / "uv-cache").exists()
+    if archive.exists():  # packed after the site, so it can point into lark_oapi.hpkg
+        with zipfile.ZipFile(archive) as packed:
+            assert ("archive-v0/lark/lark_oapi/__init__.py" in packed.namelist()) is not reader
+            assert (".venv-files.json" in packed.namelist()) is reader
+        assert verify_archive(archive) > 0
 
 
 SELF_BUILD_BACKEND = '''import os, zipfile

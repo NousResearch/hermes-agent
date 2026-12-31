@@ -16,7 +16,7 @@ import {
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { ComposerSurfaceBacking } from '@/app/redesign/composer-surface-backing'
-import { composerFloatingStrip, composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
+import { composerFloatingStrip, composerSurfaceRing } from '@/components/chat/composer-dock'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { OnboardingSkip } from '@/components/onboarding/skip-setup'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
@@ -96,6 +96,7 @@ import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
 import { useComposerSubmit } from './hooks/use-composer-submit'
 import { useComposerSurfaceFocus } from './hooks/use-composer-surface-focus'
+import { useComposerTextRequests } from './hooks/use-composer-text-requests'
 import { triggerKeyUpHandler, triggerMouseUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
@@ -110,12 +111,13 @@ import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
-import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
+import { chipPastedRefs, chipTypedPathOnSpace } from './path-refs'
 import { pausedReplyControls, queueableReplyPause } from './paused-reply'
 import { ClassicComposerBody } from './portal/classic-composer-body'
 import { usePortalAnnouncer } from './portal/portal-announcer'
 import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
 import { PortalComposerHost } from './portal/portal-composer-host'
+import { PortalProjectTab } from './portal/portal-project-tab'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { PromptSuggestionHint } from './prompt-suggestion-hint'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
@@ -141,7 +143,6 @@ import { isRedoShortcut, isUndoShortcut } from './undo-history'
 import { UrlDialog } from './url-dialog'
 import {
   chipTypedUrlOnSpace,
-  linkifyUrls,
   markdownLinkFor,
   resolveExactLinkPaste,
   selectionLinkLabel
@@ -673,6 +674,7 @@ export const ChatBar = memo(function ChatBar({
   })
 
   useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
+  useComposerTextRequests(scope.target, onAttachPastedText, activeQueueSessionKey)
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.
@@ -1042,7 +1044,7 @@ export const ChatBar = memo(function ChatBar({
         }
 
         recordUndoPoint()
-        insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), openDirectiveScope(editor))
+        insertComposerContentsAtCaret(editor, chipPastedRefs(pastedText, editor), openDirectiveScope(editor))
         scheduleFlushEditorToDraft(editor)
       })
 
@@ -1058,7 +1060,7 @@ export const ChatBar = memo(function ChatBar({
     const scope = openDirectiveScope(event.currentTarget)
 
     recordUndoPoint()
-    insertComposerContentsAtCaret(event.currentTarget, pathifyRefs(linkifyUrls(pastedText)), scope)
+    insertComposerContentsAtCaret(event.currentTarget, chipPastedRefs(pastedText, event.currentTarget), scope)
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
@@ -1734,6 +1736,13 @@ export const ChatBar = memo(function ChatBar({
             />
           </SessionStatusDrawer>
           <ComposerReplyBar sessionKey={replySessionKey} />
+          <PortalProjectTab
+            busy={busy}
+            disabled={composerControlsDisabled}
+            guidedChat={guidedChat}
+            loading={sessionLoading}
+            portal={surfaceMode.portal}
+          />
           <ComposerPrimitive.Root
             className={cn(
               'group/composer relative w-full overflow-visible rounded-2xl',
@@ -1975,23 +1984,4 @@ export const ChatBar = memo(function ChatBar({
   )
 })
 
-export function ChatBarFallback() {
-  return (
-    <div
-      className={cn(
-        'group/composer absolute bottom-0 left-1/2 z-30 w-[min(var(--composer-width),calc(100%-2rem))] max-w-full -translate-x-1/2 rounded-2xl pt-2 pb-[var(--composer-shell-pad-block-end)]',
-        'bg-linear-to-b from-transparent to-background/55'
-      )}
-      data-slot="composer-root"
-    >
-      <div
-        className={cn(
-          'composer-fallback-surface relative isolate h-(--composer-fallback-height) w-full rounded-[inherit]',
-          composerSurfaceRing
-        )}
-      >
-        <div aria-hidden className={composerInputBacking} />
-      </div>
-    </div>
-  )
-}
+export { ChatBarFallback } from './chat-bar-fallback'

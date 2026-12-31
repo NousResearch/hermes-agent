@@ -11,6 +11,7 @@ from typing import Any, Optional
 from datetime import UTC
 
 from agent.allowance.route import SessionUsageRoute
+from hermes_cli.model_data_policy_guard import data_training_warning
 
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
@@ -205,8 +206,21 @@ def build_models_payload(
     from hermes_cli.models_validate import drop_unofferable_model_ids
 
     drop_unofferable_model_ids(rows)
+    if picker_hints:
+        _apply_selection_warnings(rows)
 
     return {"providers": rows, "model": ctx.current_model, "provider": ctx.current_provider}
+
+
+def _apply_selection_warnings(rows: list[dict]) -> None:
+    """Add ``selection_warnings`` (offered model -> confirm text) to rows with a model that trains on user data.
+    A pick for a new chat has no session whose switch could ask (session.create applies it unasked), so the
+    picker gets the text with the final list. Only the data-policy rule: it needs no pricing lookup."""
+    for row in rows:
+        warnings = {model: warning.message for model in row.get("models") or []
+                    if (warning := data_training_warning(model, provider=row["slug"]))}
+        if warnings:
+            row["selection_warnings"] = warnings
 
 
 def _strip_aggregator_overlaps(rows: list[dict]) -> None:
@@ -738,12 +752,14 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
-    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
+    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then.
+    ``configured_effort`` is the user's ``agent.reasoning_overrides`` level for the model, present only then."""
     from agent.codex_service_tiers import (
         daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
     )
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, normalize_provider, resolve_fast_mode_overrides
+    from hermes_constants import resolve_per_model_reasoning_effort
 
     effort_entries_for = _effort_entries_reader(metadata_config)
 
@@ -764,6 +780,9 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     _model_cfg = (metadata_config or {}).get("model")
     _app_server = isinstance(_model_cfg, dict) and str(
         _model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
+
+    _agent_cfg = (metadata_config or {}).get("agent")
+    _effort_overrides = _agent_cfg.get("reasoning_overrides") if isinstance(_agent_cfg, dict) else None
 
     for row in rows:
         slug = row.get("slug") or ""
@@ -815,6 +834,11 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                     entry["reasoning"] = False
                 elif detail:
                     entry["can_disable_reasoning"] = not detail.get("mandatory")
+
+            # After the serving catalog's verdict: a route without reasoning controls has no level to show.
+            if entry["reasoning"] and (override := resolve_per_model_reasoning_effort(model, _effort_overrides)):
+                # What a chat that picks no level runs at (hermes_constants.resolve_reasoning_config).
+                entry["configured_effort"] = override["effort"] if override.get("enabled") else "none"
 
             caps[model] = entry
 
@@ -956,7 +980,11 @@ def _append_unconfigured_rows(
         if current_only and entry.slug.lower() != cur:
             continue
         if entry.slug.lower() == cur:
-            saved_model = "" if _model_requires_account_discovery(entry.slug, cur_model) else cur_model
+            from hermes_cli.model_switch_providers import _entry_base_url
+
+            named = (ctx.user_providers or {}).get(entry.slug)
+            route = ctx.current_base_url or (_entry_base_url(named) if isinstance(named, dict) else "")
+            saved_model = "" if _model_requires_account_discovery(entry.slug, cur_model, route) else cur_model
             auth_type, key_env = _provider_auth_hint(entry.slug)
             tail = (
                 "Astra requires successful account-scoped model discovery."

@@ -353,7 +353,7 @@ function useGroupItemRows(group: ActiveGroupOverview, labels: CanonicalGroupLabe
 
             void fetchCanonicalGroupAttachment(group.binding, eventId, attachmentId).then(
               result => downloadCanonicalAttachment(result.bytes, result.name, result.mime),
-              error => host.notifyError(error, labels.download)
+              error => host.notifyError(error, labels.download, { durationMs: 0 })
             )
           },
           title: attachment.name

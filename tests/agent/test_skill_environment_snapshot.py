@@ -70,7 +70,7 @@ def _roots(tier, tmp_path, skills):
 def test_path_moved_during_scan_and_restored_is_not_cached(tmp_path, monkeypatch, tier, present_at_manifest, what):
     """A skill directory, a whole root, or a second link to a listed skill, moved out (or in) after the
     file versions were read and put back after the build, leaves the same versions as before. Neither
-    cache may keep the index the scan saw."""
+    cache may keep an index that does not match them. One moved in after the walk waits for the next walk."""
     pb, skills, _ = _setup(tmp_path, monkeypatch, "kanban")
     root, roots = _roots(tier, tmp_path, skills)
     _write_skill(root, "moved-guide")
@@ -93,8 +93,8 @@ def test_path_moved_during_scan_and_restored_is_not_cached(tmp_path, monkeypatch
     pb.clear_skills_system_prompt_cache(clear_snapshot=True)
     manifest, fired = pb._build_skills_manifest, []
 
-    def move_after_manifest(path):
-        result = manifest(path)
+    def move_after_manifest(path, *args):
+        result = manifest(path, *args)
         if path == root and not fired:
             fired.append(True)
             move()
@@ -102,7 +102,7 @@ def test_path_moved_during_scan_and_restored_is_not_cached(tmp_path, monkeypatch
 
     try:
         monkeypatch.setattr(pb, "_build_skills_manifest", move_after_manifest)
-        assert build() != expected
+        assert (build() != expected) == present_at_manifest
         assert fired
         move()  # restore the tree the versions describe
         assert build() == expected  # same process: LRU

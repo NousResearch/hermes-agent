@@ -288,6 +288,10 @@ def _filter_read_blocked_search_results(result, paths: ResultPaths) -> int:
         result.files = [f for f in result.files if _allowed(f)]
     if getattr(result, "counts", None):
         result.counts = {f: c for f, c in result.counts.items() if _allowed(f)}
+    if getattr(result, "zero_match_hints", None):
+        # A hint is steering text, not a result row: a denied hit leaves it silently (no
+        # "_omitted" line), or a match count that tracks a guess would still be an oracle.
+        result.drop_hint_paths(paths.blocked)
     return omitted
 
 
@@ -726,6 +730,8 @@ def _unread_reply(result, result_dict: dict, path: str, resolved_str: str, task_
     err = result_dict.get("error") or ""
     if isinstance(err, str) and err.startswith("File not found:"):
         result_dict.update(expired_archive_fields(path))
+        if "\n\n" in err:  # a missing-folder note: a cached miss rechecks only the file, so the note could go stale
+            return json.dumps(result_dict, ensure_ascii=False)
         _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
     if err or result_dict.get("is_binary"):
         return json.dumps(result_dict, ensure_ascii=False)
@@ -985,7 +991,8 @@ def _patch_preview(path: str | None, old_string: str | None, new_string: str | N
         old, new = old_string or "", new_string or ""
         current = _current_text(target, task_id)
         if current:
-            edited, found, _, error = fuzzy_find_and_replace(current, old, new, replace_all, keep_line_endings=True)
+            edited, found, _, error = fuzzy_find_and_replace(current, old, new, replace_all, path=target,
+                                                            keep_line_endings=True)
             if found and not error:  # else the edit will be refused: the two strings are all there is to show
                 old, new = current, edited
         return _write_guards._protected_instruction_preview(

@@ -48,6 +48,18 @@ function installedElectronDist(source) {
   return path.join(pinnedPackageRoot(source, 'electron'), 'dist')
 }
 
+/**
+ * The digests the lock-pinned electron package ships for its release files, which its own install.js
+ * checks downloads against. Without them @electron/get fetches SHASUMS256.txt from the host that served
+ * the zip, so an ELECTRON_MIRROR would vouch for itself. install.js's opt-out for a mirror that serves
+ * its own Electron build applies here too.
+ * @param {string} source @returns {{ checksums: Record<string, string> } | undefined}
+ */
+function lockedElectronChecksums(source) {
+  if (process.env.electron_use_remote_checksums || process.env.npm_config_electron_use_remote_checksums) return undefined
+  return { checksums: JSON.parse(fs.readFileSync(path.join(pinnedPackageRoot(source, 'electron'), 'checksums.json'), 'utf8')) }
+}
+
 /** @param {string} from @param {string} to @returns {string} */
 function copyTool(from, to) {
   fs.rmSync(to, { recursive: true, force: true })
@@ -202,7 +214,8 @@ async function acquirePackagingTools({ source, out, cache, target, formats, buil
   const [archive, archiveTool, iconTools] = await Promise.all([
     hostRuntime ? null : load('util/electronGet.js').then(electronGet =>
       electronGet.downloadElectronArtifactZip({ version: config.electronVersion, platformName: process.platform,
-        arch: packagingTargetArch(target), artifactName: 'electron', cacheDir: path.join(cache, 'electron') })),
+        arch: packagingTargetArch(target), artifactName: 'electron', cacheDir: path.join(cache, 'electron'),
+        options: lockedElectronChecksums(source) })),
     unpackedOnly ? null : load('toolsets/7zip.js').then(sevenZip => sevenZip.getPath7za()),
     unpackedOnly ? null : load('toolsets/icons.js').then(icons => icons.getIconsToolsetPath(config.toolsets?.icons, resourcesDir)),
   ])

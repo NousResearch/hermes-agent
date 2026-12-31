@@ -4,6 +4,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
+import { libraryChipSource } from '@/app/library/library-attach'
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -142,7 +143,7 @@ async function attachFileWithLocalReadFallback(
     const payload = stagedUpload
       ? { staged_upload: stagedUpload }
       : fileDataUrl
-        ? { data_url: fileDataUrl, ...(uploadBytes ? { path } : {}) }
+        ? { data_url: fileDataUrl, ...(uploadBytes && path ? { path } : {}) }
         : { path }
     const result = await requestGateway<FileAttachResponse>('file.attach', {
       name: label,
@@ -176,9 +177,36 @@ async function attachFileWithLocalReadFallback(
   }
 }
 
-function needsUpload(attachment: ComposerAttachment, path: string, opts: { backendCwd?: null | string; remote: boolean; terminalBackend?: string }) {
-  return opts.remote || attachmentPathNeedsUpload(path, opts.backendCwd, opts.terminalBackend) ||
-    (attachment.kind === 'image' && needsLegacyImageSniffing(path))
+const readsFromLibrary = (attachment: ComposerAttachment) => Boolean(attachment.libraryRevision)
+
+/** Whether the gateway gets the file's bytes rather than a path it can open itself. */
+const sendsBytes = (
+  attachment: ComposerAttachment,
+  remote: boolean,
+  ...path: Parameters<typeof attachmentPathNeedsUpload>
+): boolean => remote || readsFromLibrary(attachment) || attachmentPathNeedsUpload(...path) ||
+  (attachment.kind === 'image' && needsLegacyImageSniffing(path[0]))
+
+interface FileSource {
+  dataUrl: string | null
+  path: string
+  recheck?: () => Promise<void>
+}
+
+async function fileSource(attachment: ComposerAttachment, path: string, sendsTo: string): Promise<FileSource> {
+  if (readsFromLibrary(attachment)) {
+    const source = await libraryChipSource(attachment, sendsTo)
+
+    return 'path' in source ? { ...source, dataUrl: null } : { ...source, path: '' }
+  }
+
+  const dataUrl = await readFileDataUrlForAttach(path)
+
+  if (!dataUrl) {
+    throw new Error(`Could not read ${attachment.label || pathLabel(path)}`)
+  }
+
+  return { dataUrl, path }
 }
 
 /**
@@ -209,7 +237,7 @@ export async function uploadComposerAttachment(
     terminalBackend?: string
   }
 ): Promise<ComposerAttachment> {
-  const { storedSessionId, onRecovered, onSessionRecovered } = opts
+  const { backendCwd, remote, storedSessionId, onRecovered, onSessionRecovered, terminalBackend } = opts
 
   const destination = captureSubmissionDestination(storedSessionId ?? opts.sessionId, opts.requestGateway, undefined, {
     ambient: opts.ambientRequestGateway
@@ -231,7 +259,7 @@ export async function uploadComposerAttachment(
     throw new Error(`Could not attach ${label}: staged source changed; select the file again`)
   }
 
-  const uploadBytes = !stagedUpload && needsUpload(attachment, path, opts)
+  const uploadBytes = !stagedUpload && sendsBytes(attachment, remote, path, backendCwd, terminalBackend)
 
   if (isMediaAttachmentKind(attachment.kind)) {
     return uploadComposerMedia(attachment, { ...opts, destination, label, path, requestGateway, uploadBytes })
@@ -250,21 +278,20 @@ export async function uploadComposerAttachment(
   // dropped once a thumbnail exists, so it cannot be trusted to hold the
   // full-resolution bytes the model needs.
   let imagePayload: Awaited<ReturnType<typeof readImageForRemoteAttach>> | null = null
-  let fileDataUrl: null | string = null
+  let source: FileSource = { dataUrl: null, path }
 
   if (uploadBytes) {
     try {
       if (attachment.kind === 'image') {
         imagePayload = await readImageForRemoteAttach(path)
+        if (!imagePayload) {
+          throw new Error(`Could not read ${label}`)
+        }
       } else {
-        fileDataUrl = await readFileDataUrlForAttach(path)
+        source = await fileSource(attachment, path, storedSessionId ?? opts.sessionId)
       }
     } catch (err) {
       throw friendlyRemoteAttachError(err, label)
-    }
-
-    if (attachment.kind === 'image' ? !imagePayload : !fileDataUrl) {
-      throw new Error(`Could not read ${label}`)
     }
   }
 
@@ -297,15 +324,16 @@ export async function uploadComposerAttachment(
     }
 
     const attached = await attachFileWithLocalReadFallback({
-      fileDataUrl,
+      fileDataUrl: source.dataUrl,
       label,
       liveSessionId,
-      path,
+      path: source.path,
       requestGateway,
       stagedUpload,
       uploadBytes
     })
-    fileDataUrl = attached.fileDataUrl
+    await source.recheck?.()
+    source.dataUrl = attached.fileDataUrl
     const result = attached.result
 
     if (!result.attached || !result.ref_text) {
@@ -341,6 +369,10 @@ export async function uploadComposerAttachment(
 
   return result
 }
+
+/** Whether a send must still stage this attachment into `liveSessionId`. */
+export const needsStaging = (attachment: ComposerAttachment, liveSessionId: string): boolean =>
+  Boolean(attachment.path || readsFromLibrary(attachment)) && attachment.attachedSessionId !== liveSessionId
 
 interface PromptActionsOptions {
   activeSessionId: string | null
@@ -547,12 +579,13 @@ export function usePromptActions({
           attachment = $composerAttachments.get().find(item => item.id === attachment.id) ?? attachment
         }
 
-        // Already-synced or pathless refs (terminal, url, etc.) pass through.
+        // Already-synced or pathless refs (terminal, url, etc.) pass through; a Library chip has no
+        // path here but is staged from its source chat.
         // A drop-time eager upload may already have staged this one (matching
         // attachedSessionId) — don't re-upload it. Compare against the LIVE id:
         // after a mid-loop recovery an earlier chip's attachedSessionId points
         // at the dead runtime and must be re-staged.
-        if (!attachment.path || attachment.attachedSessionId === liveSessionId) {
+        if (!needsStaging(attachment, liveSessionId)) {
           synced.push(attachment)
 
           continue
@@ -912,7 +945,7 @@ export function usePromptActions({
         )
 
         if (stopHoldNotStored(reply)) {
-          notify({ kind: 'warning', message: copy.stopHoldNotStored })
+          notify({ kind: 'warning', durationMs: 0, message: copy.stopHoldNotStored })
         }
 
         // A new send while the Stop was pending owns the chat now: leave its panels and busy flag.
@@ -1553,7 +1586,7 @@ export function usePromptActions({
         if (planned === null || planned === 'moved') {
           if (planned === 'moved') {
             // The edited turn moved while the confirm was open: nothing was sent.
-            notify({ kind: 'warning', message: copy.editFailed })
+            notify({ kind: 'warning', durationMs: 0, message: copy.editFailed })
           }
 
           // Nothing was cut. A turn the backend accepted meanwhile (another window, a queued
@@ -1634,7 +1667,7 @@ export function usePromptActions({
 
       if (planned === 'moved') {
         // The edited turn moved while the confirm was open: nothing was sent.
-        notify({ kind: 'warning', message: copy.editFailed })
+        notify({ kind: 'warning', durationMs: 0, message: copy.editFailed })
       }
 
       if (!planned || planned === 'moved') {
@@ -1707,7 +1740,7 @@ export function usePromptActions({
         rollBackEdit(sessionId, messages)
 
         if (!isDeepTruncateRefusal(surfaced) || surfacedConfirmed) {
-          notifyError(surfaced, unavailable ? copy.editTurnUnavailable : copy.editFailed)
+          notifyError(surfaced, unavailable ? copy.editTurnUnavailable : copy.editFailed, { durationMs: 0 })
         } else if ((await confirmDeep()) && activeSessionIdRef.current === sessionId) {
           // Re-run from the top: the session is re-read and re-validated after this wait. The answer
           // belongs to this session (a switch during the dialog drops it) and to *planning*: after a

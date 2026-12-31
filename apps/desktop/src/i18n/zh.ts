@@ -334,6 +334,7 @@ export const zhOverrides = {
       microphoneStartFailed: '无法开始麦克风录音。',
       microphoneUnsupported: '当前运行环境不支持麦克风录音。',
       noMicrophone: '未找到麦克风。',
+      chosenMicrophoneMissing: name => `“${name}”未连接，正在使用默认麦克风。`,
       noSpeechDetected: '没有检测到语音',
       playbackFailed: '语音播放失败',
       ackCode: '正在处理。',
@@ -342,6 +343,7 @@ export const zhOverrides = {
       ackWeb: '我这就查一下。',
       promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
       promptChoices: list => `选项：${list}。`,
+      promptNotChosen: '我还没有选择任何选项。',
       fullAnswerInChat: '完整回答在聊天里。',
       progressCode: '还在处理，正在看细节。',
       progressCodeLater: '还在处理，正在整理到一起。',
@@ -385,6 +387,8 @@ export const zhOverrides = {
       scheduleTitleNamed: session => `Hermes 想要安排一个任务 — ${session}`,
       scheduleEditTitle: 'Hermes 想要修改一个计划任务',
       scheduleEditTitleNamed: session => `Hermes 想要修改一个计划任务 — ${session}`,
+      spendTitle: 'Hermes 想要开始生成一个付费视频',
+      spendTitleNamed: session => `Hermes 想要开始生成一个付费视频 — ${session}`,
       allowAction: '允许',
       denyAction: '拒绝',
       inputTitle: '需要输入',
@@ -459,7 +463,8 @@ export const zhOverrides = {
       profiles: '配置',
       session: '会话',
       navigation: '导航',
-      view: '视图'
+      view: '视图',
+      editor: '文件编辑器（固定按键）'
     },
     actions: {
       'keybinds.openPanel': '打开键盘快捷键',
@@ -521,6 +526,7 @@ export const zhOverrides = {
       'view.findInPage': '页面内查找',
       'view.findNext': '查找下一个',
       'view.findPrevious': '查找上一个',
+      'view.editPreview': '编辑预览中的文件',
       'appearance.toggleMode': '切换浅色/深色',
       'profile.default': '切换到默认配置',
       'profile.switch.1': '切换到配置 1',
@@ -555,7 +561,20 @@ export const zhOverrides = {
       'composer.slash': '斜杠命令面板',
       'composer.help': '快速帮助',
       'composer.history': '切换弹窗/历史',
-      'composer.cancel': '关闭弹窗·取消运行'
+      'composer.cancel': '关闭弹窗·取消运行',
+      'browser.reload': '浏览器页面：重新加载',
+      'browser.hardReload': '浏览器页面：忽略缓存重新加载',
+      'browser.address': '浏览器页面：转到地址栏',
+      'browser.print': '浏览器页面：打印为 PDF',
+      'editor.save': '保存文件',
+      'editor.comment': '注释或取消注释行',
+      'editor.indent': '增加缩进',
+      'editor.outdent': '减少缩进',
+      'editor.moveLine': '上移 / 下移行',
+      'editor.deleteLine': '删除行',
+      'editor.undo': '撤销',
+      'editor.redo': '重做',
+      'editor.cancel': '取消编辑'
     }
   },
 
@@ -1263,7 +1282,9 @@ export const zhOverrides = {
       },
       memory: {
         memoryEnabled: '保存有助于未来会话的持久记忆。',
-        userProfileEnabled: '维护一份精简的用户偏好画像。'
+        userProfileEnabled: '维护一份精简的用户偏好画像。',
+        memoryCharLimit: 'Hermes 对其工作和你的环境所做的笔记。按字符计数。',
+        userCharLimit: 'Hermes 对你的了解。按字符计数。'
       },
       context: {
         engine: '在接近上下文上限时管理长对话的策略。'
@@ -1404,7 +1425,7 @@ export const zhOverrides = {
       deleteFailed: '删除失败',
       title: '自定义端点',
       deleteEndpoint: '删除端点',
-      emptyDescription: '在下方添加兼容 OpenAI 的端点。',
+      emptyDescription: '每个智能体都有自己的自定义端点。在下方添加兼容 OpenAI 的端点。',
       emptyTitle: '暂无自定义端点',
       namePlaceholder: '我的代理',
       contextPlaceholder: '自动'
@@ -3093,6 +3114,7 @@ export const zhOverrides = {
     importProfile: '导入配置档案…',
     exportProfile: '导出配置档案…',
     imported: '配置档案已导入',
+    importLeftOut: '未从共享的 config.yaml 复制（如有需要请自行设置）',
     exported: '配置档案已导出',
     failedImport: '导入配置档案失败',
     failedExport: '导出配置档案失败',
@@ -3771,7 +3793,7 @@ export const zhOverrides = {
       '/hatch': '生成新的宠物（打开宠物生成器）',
       '/learn': '从你描述的任何内容（目录、URL、此聊天、笔记）学习可复用的技能',
       '/init': '扫描仓库并生成或更新 AGENTS.md 项目指引',
-      '/suggestions': '查看建议的自动化项目（接受或跳过）',
+      '/suggestions': '查看建议的自动化项目',
       '/blueprint': '使用 blueprint 模板设置自动化',
       '/browser': '管理智能体浏览器 [connect|disconnect|status]',
       '/palette': '打开模糊搜索命令面板（也可使用 Ctrl+P）',
@@ -3798,6 +3820,9 @@ export const zhOverrides = {
     attach: '附加',
     queued: count => `${count} 条排队`,
     queuedPaused: count => `${count} 条排队 — 已暂停`,
+    queuedOffline: count => `${count} 条排队 — 等待重新连接`,
+    queueUnconfirmedNote: '可能已经运行。再次发送前请先查看对话。',
+    queueNotSentNote: '未能发送，请重新发送。',
     queuedAutomatic: count => `${count} 条自动`,
     queueAutomaticNote: '自动添加，并非由你发送',
     attachmentOnly: '仅附件回合',
@@ -4310,7 +4335,7 @@ export const zhOverrides = {
   pageDescriptions: {
     library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
     agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
-    providers: '你的智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
+    providers: '此智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
     toolsKeys: '让你的智能体使用外部工具（如网页搜索或语音）的密钥。',
     mainModel: '新对话开始使用的模型，以及它的思考强度。',
     behavior: '你的智能体如何与你交流，以及在对话中显示什么。',
@@ -4500,7 +4525,14 @@ export const zhOverrides = {
       off: '关闭',
       offDescription: '不显示审批提示，直接运行',
       unread: '未知',
-      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。'
+      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。',
+      managedDescription: '由管理员或安装 Hermes 的软件包管理器设定，无法在此处更改。',
+      notSaved: '无法将新模式保存到此智能体的设置中。',
+      yoloDescription:
+        '此对话已开启 YOLO，运行时不会请求审批。在对话中输入 /yolo 即可关闭。下方的模式适用于此智能体的其他对话。',
+      unchangedTitle: '审批模式未更改',
+      unchangedMessage: mode => `审批模式仍为${mode}，所请求的更改未生效。`,
+      updateFailed: mode => `审批模式仍为${mode}`
     },
     statusbar: {
       unknown: '未知',
@@ -4683,6 +4715,8 @@ export const zhOverrides = {
     terminalGatewayTooOldBody: '此网关上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
     terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的网关，此终端暂时无法打开。加载完成后会自动打开。',
     terminalDisconnectedBody: '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell 已结束（${code ? `退出码 ${code}` : `信号 ${signal}`}）。按 Enter 启动新的 shell；滚动记录会保留。`,
     addToChat: '添加到对话'
   },
 
@@ -4724,6 +4758,8 @@ export const zhOverrides = {
     saveScopeChanged: '请切换回原来的连接和配置文件以保存此草稿。',
     diskChangedTitle: '文件已在磁盘上更改',
     diskChangedBody: '此文件自打开以来已更改。用你的版本覆盖，还是放弃你的编辑并重新加载？',
+    diskChangedKeepBoth: '你编辑时，Hermes 或其他程序更改了此文件。双方改动的位置不同，因此可以都保留。',
+    keepBoth: '两者都保留',
     overwrite: '覆盖',
     discardReload: '放弃并重新加载',
     console: {
@@ -4843,6 +4879,8 @@ export const zhOverrides = {
     },
     page: {
       copyPageUrl: '复制页面 URL',
+      print: '打印为 PDF…',
+      saveAs: '页面另存为…',
       inspectElement: '检查元素'
     }
   },
@@ -4857,11 +4895,13 @@ export const zhOverrides = {
       processingPrompt: '正在处理提示词',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回复',
+      waitingForNetwork: host => `正在等待网络：无法连接 ${host}。恢复后 Hermes 会自动继续。按“停止”可结束。`,
       waitingSlowModel: model => `正在等待 ${model} · 耗时较平时更长`,
       waitingSlowResponse: '耗时较平时更长',
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在分析工具输出',
       continuingWithModel: model => `正在使用 ${model} 继续`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '后台任务完成后将自动继续' : `${count} 个后台任务完成后将自动继续`,
       thinking: '思考中',
@@ -5049,6 +5089,10 @@ export const zhOverrides = {
       credentialsHeading: '凭据'
     },
     mcpSetup: {
+      signInGatewayOld: '另一台机器上的 Hermes 版本过旧，无法从这里完成登录。请更新后重试。',
+      signInNoAddress: '运行 Hermes 的机器没有公开网址，登录页面无法返回到此浏览器。请在该机器上设置 webapp.public_url，或从 Hermes Desktop 登录。',
+      signInDeclined: '登录在浏览器中被拒绝。',
+      signInTimedOut: '登录未在规定时间内完成。',
       installTitle: '添加 MCP 服务器',
       enableTitle: '启用 MCP 服务器',
       authorizeTitle: '授权 MCP 服务器',
@@ -5092,6 +5136,16 @@ export const zhOverrides = {
       copyPath: '复制路径',
       failedCalls: (count: number) => `${count} 次工具调用失败`,
       notRecordedCalls: (count: number) => `另有 ${count} 次工具调用未记录`,
+      drafting: {
+        browser: '正在准备浏览器操作…',
+        command: '正在编写命令…',
+        delegate: '正在准备任务…',
+        edit: '正在准备编辑…',
+        lookup: '正在准备查找文件…',
+        other: '正在准备工具调用…',
+        page: '正在准备打开页面…',
+        search: '正在准备搜索…'
+      },
       skillActivity: {
         loading: '正在加载技能',
         loaded: '已加载技能',
@@ -5132,6 +5186,39 @@ export const zhOverrides = {
       loadingFullOutput: '加载中…',
       loadFullOutputFailed: '无法加载完整输出',
       retryLoadFullOutput: '重试',
+      inputLabel: '输入',
+      outputLabel: '输出',
+      noOutput: '无输出。',
+      copyInput: '复制输入',
+      inputTruncated: (shown, total) => `…（已显示 ${shown}/${total} 个字符 — 使用“复制输入”获取完整值）`,
+      usingIntegration: service => `正在使用 ${service}`,
+      usedIntegration: service => `已使用 ${service}`,
+      usedIntegrationsTwo: (first, second) => `已使用 ${first} 和 ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `已使用 ${first}、${second} 及另外 ${extra} 项`,
+      nativeTitles: {
+        delegate_task: { done: '已委派任务', pending: '正在委派任务' },
+        desktop_project: { done: '已更新工作区', pending: '正在更新工作区' },
+        kanban_attach: { done: '已将文件附加到任务', pending: '正在将文件附加到任务' },
+        kanban_attach_url: { done: '已将链接附加到任务', pending: '正在将链接附加到任务' },
+        kanban_attachments: { done: '已查看任务附件', pending: '正在查看任务附件' },
+        kanban_block: { done: '已阻塞任务', pending: '正在阻塞任务' },
+        kanban_comment: { done: '已评论任务', pending: '正在评论任务' },
+        kanban_complete: { done: '已完成任务', pending: '正在完成任务' },
+        kanban_create: { done: '已创建任务', pending: '正在创建任务' },
+        kanban_heartbeat: { done: '已更新任务进度', pending: '正在更新任务进度' },
+        kanban_link: { done: '已关联任务', pending: '正在关联任务' },
+        kanban_list: { done: '已查看任务', pending: '正在查看任务' },
+        kanban_request_changes: { done: '已请求修改任务', pending: '正在请求修改任务' },
+        kanban_request_review: { done: '已请求审阅任务', pending: '正在请求审阅任务' },
+        kanban_schedule: { done: '已安排任务', pending: '正在安排任务' },
+        kanban_show: { done: '已打开任务', pending: '正在打开任务' },
+        kanban_unblock: { done: '已解除任务阻塞', pending: '正在解除任务阻塞' },
+        manage_connections: { done: '已检查连接', pending: '正在检查连接' },
+        session_search: { done: '已搜索历史对话', pending: '正在搜索历史对话' },
+        skill_manage: { done: '已更新技能', pending: '正在更新技能' },
+        skill_view: { done: '已加载技能', pending: '正在加载技能' },
+        skills_list: { done: '已查看技能', pending: '正在查看技能' }
+      },
       actions: {
         read: '已读取',
         reading: '正在读取',
@@ -5191,7 +5278,12 @@ export const zhOverrides = {
         cronjob: { done: 'Cron 任务', pending: '正在安排 Cron 任务', pendingAction: '正在安排' },
         edit_file: { done: '已编辑文件', pending: '正在编辑文件', pendingAction: '正在编辑' },
         execute_code: { done: '已运行代码', pending: '正在编写脚本', pendingAction: '正在编写脚本' },
-        image_generate: { done: '已生成图片', pending: '正在生成图片', pendingAction: '正在生成' },
+        image_generate: {
+          done: '已生成图片',
+          failed: '未能生成图片',
+          pending: '正在生成图片',
+          pendingAction: '正在生成'
+        },
         list_files: { done: '已列出文件', pending: '正在列出文件', pendingAction: '正在列出' },
         memory: { done: '已保存到记忆', pending: '正在保存到记忆', pendingAction: '正在保存' },
         patch: { done: '已修补文件', pending: '正在修补文件', pendingAction: '正在修补' },

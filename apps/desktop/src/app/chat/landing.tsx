@@ -4,6 +4,7 @@ import { type ReactNode, useMemo, useRef, useState } from 'react'
 import { LandingGreeting } from '@/app/discovery/starter-ideas'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { $backdrop } from '@/store/backdrop'
 import { $launchRestore } from '@/store/launch-restore'
 import { $introView } from '@/store/onboarding-intro'
 import { $freshDraftKey, $freshDraftReady } from '@/store/session'
@@ -95,4 +96,16 @@ export function useComposerLanding(
   )
 
   return { around, disabled: !gatewayOpen && !signUpRequired }
+}
+
+/** What the page behind the composer looks like, for the composer's cover (stage.css): where the new
+ *  chat's composer stands, whether there is any text to cover, and whether the Backdrop image is on. */
+export function useChatPageAttributes(centered: boolean, empty: boolean) {
+  const backdrop = useStore($backdrop)
+
+  return {
+    'data-chat-backdrop': backdrop ? '' : undefined,
+    'data-chat-empty': empty ? '' : undefined,
+    'data-chat-landing': centered
+  }
 }

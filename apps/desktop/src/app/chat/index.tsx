@@ -78,7 +78,7 @@ import { type DroppedFile } from './hooks/use-composer-actions'
 import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
-import { useChatLanding, useClassicIntro, useComposerLanding, useLaunchDraft } from './landing'
+import { useChatLanding, useChatPageAttributes, useClassicIntro, useComposerLanding, useLaunchDraft } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
@@ -753,7 +753,7 @@ const ChatViewContent = memo(function ChatViewContent({
         'relative isolate flex h-full min-w-0 flex-col overflow-hidden bg-(--ui-chat-surface-background)',
         className
       )}
-      data-chat-landing={landing.centered}
+      {...useChatPageAttributes(landing.centered, composerEmpty)}
       data-chat-surface=""
       {...surfaceAttention(groupId, surfaceFocused, surfaceHovered)}
       {...composerSurfaceAttributes(composerScope.target, composerSurfaceId, queueSessionKey)}

@@ -581,6 +581,11 @@ the stage (white on light), with no shadow, and its resting prompt is the card's
 tertiary ink, not Figma's full ink: a hint in the ink of typed text reads as already typed; Figma's dim second line ("Prompt suggestions or processing...") is template
 copy and is not built, with model/effort as quiet right-aligned text above the input and attachment, microphone, and labeled Send
 controls below. Browser touch targets keep their larger accessibility sizing.
+A new chat's project tab and the card are one outline, like the status tray and the card: the card's
+fill and its hairline in each state, no line between them. The dock paints nothing
+that shows on the page: on a plain page its floor is the page's own layers, on a page with a picture or
+texture (artwork, Backdrop, Glass, another theme's CSS) the transcript fades out behind it instead, and
+an empty chat has neither (`app/chat/stage.css`).
 Gateway menus distinguish connection from inference
 readiness. Simple mode keeps reconnect and lazy recent activity; Advanced adds
 system/restart/logs, with 28px icon controls and destructive restart styling at rest.

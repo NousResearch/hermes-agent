@@ -221,6 +221,7 @@ class AIAgent(
     _base_url: str = ""
     max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
     _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
+    daybreak_surface: Optional[bool] = None  # the gateway's verdict that this is the owner's own chat (None: not judged)
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "

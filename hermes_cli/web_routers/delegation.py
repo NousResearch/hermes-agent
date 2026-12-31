@@ -513,7 +513,7 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, tuple[dict, d
     # The backend's own keys (DelegationProvider.route_keys, e.g. a ``daybreak`` opt-in) are kept as sent; the
     # backend validates them. Presence decides, not the value: null is a value, absent = the editor turned it off.
     for field in declared:
-        if field not in row and field not in ROUTE_KEYS and field in entry:
+        if field not in row and field not in validated and field in entry:
             row[field] = entry[field]
     # A route the renderer came from (a rename names it in original_name; once that save landed, it is stored
     # under its new name).

@@ -271,6 +271,16 @@ class ModelFacts(Protocol):
         """
         ...
 
+    def daybreak_offered(self, provider: str, model: str, *, base_url: str | None = None) -> bool:
+        """Whether a delegation route on *provider* and *model* may set `daybreak`: the ChatGPT/Codex subscription,
+        when the signed-in account's Codex catalog lists OpenAI Daybreak for the model.
+
+        False when the catalog cannot be read, and always for a plugin that is neither bundled nor installed from
+        the plugin catalog at tier verified or official. Hermes checks again when the subagent starts, and then
+        also that the chat is the owner's own.
+        """
+        ...
+
     def route(self) -> ModelRoute:
         """The profile's main provider and model."""
         ...

@@ -122,6 +122,13 @@ A route is a dict with any of:
   same gates as `/fast` (and, for `ultrafast`, the signed-in Codex account's catalog). A tier the
   route does not offer refuses the task; otherwise it applies to that child only and is re-applied
   after the child is built, so a custom provider's `extra_body` cannot restore another tier.
+- `daybreak`: `True` runs the child with OpenAI Daybreak, independent of the main chat's `agent.daybreak`
+  switch. Core accepts it only from bundled backends and plugins installed from the Hermes plugin catalog at
+  tier verified or official. It refuses the task unless the delegating chat is the owner's own CLI, TUI or
+  Desktop chat (never cron, messaging or a hosted room), the route resolves to `openai-codex`, and the
+  account's Codex catalog lists Daybreak for the model. A child that later falls back to a model or account
+  without Daybreak continues without it, as a chat does. An agent route with `daybreak` is refused. SDK
+  plugins call `ctx.services.models.daybreak_offered(provider, model)` before offering the switch.
 - `profile`: the name of a Hermes agent. The child runs **as that agent**: its `config.yaml`,
   primary model and credentials (a `model.default` alias or named provider resolves exactly as at
   CLI startup), credential pool, fallback chain, reasoning (`agent.reasoning_effort` and

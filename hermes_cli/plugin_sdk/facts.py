@@ -14,6 +14,7 @@ from .adapters import _public_url, _rebuilt
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
+    from hermes_cli.plugins_manifest import PluginManifest
     from hermes_cli.providers import ProviderDef
     from hermes_sdk.models import AccountUsage, CostBreakdown, ModelRoute, ProviderRow, UsageCost
     from .activation import Registrar
@@ -204,8 +205,9 @@ def _is_main_route(provider: str, main: Mapping[str, object]) -> bool:
 class HostModels:
     """`hermes_sdk.models.ModelFacts` for the profile at *home*, plus call pricing for the SDK adapter."""
 
-    def __init__(self, home: Callable[[], Path]) -> None:
+    def __init__(self, home: Callable[[], Path], manifest: "PluginManifest | None" = None) -> None:
         self._home = home
+        self._manifest = manifest
 
     def _rows(self, provider: str = "", model: str = "", base_url: str = "") -> list[dict[str, object]]:
         """The picker's rows, with the caller's current route in place of the profile's main one.
@@ -322,6 +324,28 @@ class HostModels:
             offered = resolve_fast_mode_overrides(model, provider=route, base_url=url, tier=wire)
         return service_tier_word(wire) if offered else None
 
+    def daybreak_offered(self, provider: str, model: str, *, base_url: str | None = None) -> bool:
+        from agent.codex_headers import is_official_codex_base_url
+        from agent.codex_service_tiers import daybreak_offered
+        from agent.subagents.route_daybreak import DAYBREAK_ROUTE_RULE
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
+
+        with _serving_scope(self._home()):
+            if self._manifest is None or login_backend_provenance_error(self._manifest, rule=DAYBREAK_ROUTE_RULE):
+                return False
+            config = load_config_readonly() or {}
+            # The Codex app-server runtime never sends the request field.
+            if str(_main_model(config).get("openai_runtime") or "").strip().lower() == "codex_app_server":
+                return False
+            route = self.normalize_provider(provider)
+            if route in ("", "custom") and is_official_codex_base_url(base_url or ""):
+                route = "openai-codex"  # what the endpoint alone resolves to
+            if route != "openai-codex":
+                return False
+            return daybreak_offered(
+                model, provider=route, base_url=base_url or _builtin_endpoint(route, model, config)[1])
+
     def route(self) -> "ModelRoute":
         from agent.auxiliary_client import _read_main_model, _read_main_provider, _runtime_main_value
         from hermes_cli.config import load_config_readonly
@@ -405,6 +429,10 @@ class _Models:
         self._check()
         offered = self._ctx.models.service_tier(provider, model, tier, base_url=base_url)
         return None if offered is None else str(offered)
+
+    def daybreak_offered(self, provider: str, model: str, *, base_url: str | None = None) -> bool:
+        self._check()
+        return self._ctx.models.daybreak_offered(provider, model, base_url=base_url) is True
 
     def route(self) -> "ModelRoute":
         from hermes_sdk.models import ModelRoute

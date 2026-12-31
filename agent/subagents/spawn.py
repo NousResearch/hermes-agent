@@ -61,7 +61,9 @@ from tools.delegate_tool_tasks import (
     continue_route_refusal,
 )
 from agent.inline_tool_executors import share_preview_bridge
+from agent.session_source import turn_daybreak_surface
 from agent.subagents.resumable import refused_start
+from agent.subagents.route_daybreak import pin_child_daybreak
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
     DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools, child_role,
@@ -438,6 +440,7 @@ def _build_child_agent(
     # Not in another profile: saved logins the chat filled are hidden from page reads per profile.
     if not leaves_profile(profile_home):
         share_preview_bridge(parent_agent, child)
+    child.daybreak_surface = turn_daybreak_surface()  # the child's own subagents answer to the same chat
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,
@@ -633,6 +636,7 @@ def _build_children(
             # tee, a resumed child's route write) must release child ``i`` too, not only 0..i-1.
             children.append((i, t, child))
             pin_child_service_tier(child, route.creds)
+            pin_child_daybreak(child, route.creds)
             if isinstance(getattr(child, "_delegate_resume", None), dict):
                 child._delegate_resume["route"] = route
             if _task_schema is not None:

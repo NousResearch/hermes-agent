@@ -24,6 +24,7 @@ from hermes_cli.fallback_config import get_fallback_chain
 from hermes_cli.model_normalize import startup_model, startup_spelling
 from agent.subagents.config import _resolve_delegation_credentials, child_api_mode, child_endpoint
 from agent.subagents.route_alias import alias_credentials, names_alias
+from agent.subagents.route_daybreak import daybreak_credentials, wants_daybreak
 from tools.delegate_tool_tasks import named_route_fields, names_route
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -262,6 +263,7 @@ def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -
 
 
 def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
+    daybreak = wants_daybreak(route)
     if route.get("profile"):
         return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
     instructions, toolsets = _route_persona(route)
@@ -271,6 +273,8 @@ def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> Ta
     if route.get("service_tier") not in (None, ""):
         from agent.subagents.tuning import task_service_tier
         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
+    if daybreak:
+        creds = daybreak_credentials(creds, backend, route_context())
     return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend,
                      instructions=instructions, toolsets=toolsets, configured_provider=configured_provider)
 

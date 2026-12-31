@@ -75,7 +75,8 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
   const daybreakFor = (provider: string, model: string) =>
     daybreakSupported && resolveProvider(provider)?.capabilities?.[model]?.daybreak === true
 
-  const daybreakOffered = daybreakFor(draft.provider, draft.model)
+  // An alias route shows no model to look up, so a stored opt-in stands; Hermes checks it when a subagent starts.
+  const daybreakOffered = alias ? daybreakSupported && draft.daybreak : daybreakFor(draft.provider, draft.model)
 
   const daybreakHint = !daybreakSupported
     ? r.daybreakNeedsPlugin

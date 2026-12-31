@@ -94,12 +94,12 @@ export function activateTreeTabSlot(slot: number): null | string {
  *  caller falls back to the recent-session switcher when no zone qualifies.
  *  `onlyGroupId`: the key was pressed in that zone's page, wherever the pointer is. */
 export function cycleTreeTabInFocusedZone(direction: 1 | -1, onlyGroupId?: null | string): null | string {
-  const group = tabTargetGroup(
-    candidate =>
-      (!onlyGroupId || candidate.id === onlyGroupId) &&
-      isVisibleTabStrip(candidate) &&
-      !shownPanesInGroup(candidate).every(isHideOnlyPane)
-  )
+  const qualifies = (candidate: GroupNode) =>
+    isVisibleTabStrip(candidate) && !shownPanesInGroup(candidate).every(isHideOnlyPane)
+
+  const tree = $layoutTree.get()
+  const only = onlyGroupId && tree ? findGroup(tree, onlyGroupId) : null
+  const group = onlyGroupId ? (only && qualifies(only) ? only : null) : tabTargetGroup(qualifies)
 
   if (!group) {
     return null

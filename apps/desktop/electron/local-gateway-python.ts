@@ -2,7 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import path from 'node:path'
 
-import { type GatewayTicketPurpose, TICKET_RUNTIME_UNAVAILABLE } from './local-gateway'
+import { type GatewayTicketPurpose, TICKET_RUNTIME_UNAVAILABLE, TICKET_TIMED_OUT } from './local-gateway'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 interface TicketEndpoint {
@@ -45,6 +45,8 @@ while True:
         reply = {'id': request['id'], 'ticket': ticket}
     except DiscoveryError as exc:
         reply = {'id': request['id'], 'error': exc.reason}
+    except TimeoutError:
+        reply = {'id': request['id'], 'error': '${TICKET_TIMED_OUT}'}
     except Exception:
         reply = {'id': request['id'], 'error': 'ticket_failed'}
     print(json.dumps(reply), flush=True)
@@ -105,7 +107,7 @@ class TicketBridge {
       if (!this.pending.delete(id)) { return }
 
       this.withdrawn.add(id)
-      reject(new Error('Gateway ticket request timed out'))
+      reject(Object.assign(new Error('Gateway ticket request timed out'), { reason: TICKET_TIMED_OUT }))
     }, 10_000)
 
     this.pending.set(id, { resolve, reject, timer })

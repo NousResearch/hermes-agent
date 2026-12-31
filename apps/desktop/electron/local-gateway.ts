@@ -353,6 +353,10 @@ const unservedProfileError = (home: string) => new Error(`The gateway does not s
  *  says nothing about the gateway, so starting it again cannot help. */
 export const TICKET_RUNTIME_UNAVAILABLE = 'ticket_runtime_unavailable'
 
+/** `reason` of a ticket the gateway did not answer in time. It is there but busy (still starting, a loaded
+ *  machine); a gone one refuses at once. The runtime ticket client names it the same. */
+export const TICKET_TIMED_OUT = 'ticket_timed_out'
+
 export function isStaleLocalGatewayError(error: unknown): boolean {
   if ((error as { reason?: string } | null)?.reason === TICKET_RUNTIME_UNAVAILABLE) {return false}
   const message = error instanceof Error ? error.message : String(error ?? '')
@@ -815,9 +819,21 @@ export function ticketScope(purpose: GatewayTicketPurpose): { scope?: 'host' } {
   return purpose === 'interactive' ? { scope: 'host' } : {}
 }
 
+/** A busy gateway is asked once more: its caller would take the failure for a gone gateway and run the
+ *  whole start again (#170866). */
 export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose: GatewayTicketPurpose = 'interactive'): Promise<string> {
   assertLocalGatewayAction(endpoint, 'a local control-socket ticket')
 
+  try {
+    return await askForLocalTicket(endpoint, purpose)
+  } catch (error) {
+    if ((error as { reason?: string } | null)?.reason !== TICKET_TIMED_OUT) {throw error}
+
+    return askForLocalTicket(endpoint, purpose)
+  }
+}
+
+async function askForLocalTicket(endpoint: GatewayEndpoint, purpose: GatewayTicketPurpose): Promise<string> {
   if (process.platform === 'win32') {
     if (!pythonTicketClient) {throw new Error('Gateway ticket client is not configured')}
 
@@ -853,7 +869,11 @@ export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose:
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath)
     let buffer = ''
-    const deadline = setTimeout(() => socket.destroy(new Error('Gateway ticket deadline')), 5000)
+    const deadline = setTimeout(() => {
+      reject(Object.assign(new Error('Gateway ticket request timed out'), { reason: TICKET_TIMED_OUT }))
+      socket.destroy()
+    }, 5000)
+
     socket.on('error', () => reject(new Error('Gateway ticket bootstrap failed')))
     socket.on('close', () => { clearTimeout(deadline); reject(new Error('Gateway ticket connection closed')) })
     socket.on('connect', () => socket.write(JSON.stringify({ protocol: 1, id: 1, verb: 'session-ticket', params: { profile_id: home, instance_id: endpoint.instance_id, purpose, ...ticketScope(purpose) } }) + '\n'))

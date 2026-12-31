@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 
 from speech.command_provider import _get_provider_section as _get_stt_section
 from speech.transcription.languages import language_codes, single_language
+from utils import base_url_host_matches, is_truthy_value
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -161,6 +162,33 @@ def openai_language_fields(model: str, language: Optional[str]) -> dict[str, Any
     if model in OPENAI_LANGUAGE_LIST_MODELS:
         return {"languages": codes} if (codes := language_codes(language)) else {}
     return {"language": code} if (code := single_language(language)) else {}
+
+
+def elevenlabs_request_fields(cfg: dict[str, Any]) -> dict[str, str]:
+    """The ``stt.elevenlabs`` switches as form fields, for the relay and the desktop's direct request alike.
+    Always sent: ElevenLabs labels noises ("[clicking]") when ``tag_audio_events`` is missing."""
+    return {key: str(is_truthy_value(cfg.get(key, False))).lower() for key in ("tag_audio_events", "diarize")}
+
+
+def xai_request_fields(cfg: dict[str, Any], language: Optional[str]) -> dict[str, str]:
+    """The ``stt.xai`` switches as form fields, for the relay and the desktop's direct request alike.
+    ``format`` (inverse text normalization) requires ``language``; /v1/stt answers HTTP 400
+    "Field 'language' is required when 'format' is true" otherwise, so with stt.language ""
+    (auto-detect) the flag is dropped instead of failing every transcription."""
+    flags = ((("format", True),) if language else ()) + (("diarize", False),)
+    return {flag: "true" for flag, default in flags if is_truthy_value(cfg.get(flag, default))}
+
+
+def served_stt_model(provider: str, model: str, base_url: Optional[str]) -> str:
+    """*model*, or the provider's default when *model* belongs to the other vendor or was shut down.
+    Only on the vendor's own host: any other endpoint may serve the configured name."""
+    host, foreign, default = {
+        "groq": ("api.groq.com", OPENAI_MODELS, DEFAULT_GROQ_STT_MODEL),
+        "openai": ("api.openai.com", GROQ_MODELS, DEFAULT_STT_MODEL)}.get(provider, ("", frozenset(), model))
+    if model not in foreign | RETIRED_GROQ_MODELS or not base_url_host_matches(base_url or OPENAI_BASE_URL, host):
+        return model
+    logger.info("Model %s not available on %s, using %s", model, stt_provider_label(provider), default)
+    return default
 
 
 def _config_number(cfg: dict[str, Any], key: str, default, cast=float):

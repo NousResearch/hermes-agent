@@ -1,0 +1,17 @@
+name: postory
+title: Postory
+repo: https://github.com/postory-io/postory-hermes-plugin
+sha: 210c0143c25231e38e336bf2629c0d80f96b4df8
+version: "1.0.0"
+description: "Create posts, images and short videos, then schedule and publish them to X, Instagram, TikTok, LinkedIn, YouTube, Facebook Pages, Threads, Bluesky, Pinterest, Mastodon, Telegram and Discord through Postory's hosted MCP server (remote streamable-http at https://postory.io/mcp, OAuth sign-in, no keys in config). Agent Plugins v1 package, configuration only. Disclosure — every tool call goes to postory.io and acts on the user's own Postory account and connected social channels; the tool set is served at runtime and is not covered by the pinned sha; posts and replies go out when the user or a task they scheduled asks (a setting in Postory can require manual approval of immediate publishing); AI images, videos and some other actions spend the plan's credits; file uploads go to Postory's storage (Cloudflare R2) by a short-lived link; Hermes stores the OAuth tokens. Postory is paid, with a 7-day free trial that needs a card."
+maintainer: Postory
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://postory.io/integrations/hermes-agent
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

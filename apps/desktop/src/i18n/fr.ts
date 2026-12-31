@@ -4617,13 +4617,6 @@ export const frOverrides = {
       includeCommentInSend: 'Inclure dans le prochain envoi',
       commentOutdated: 'Obsolète',
       commentOutdatedHint: 'Le code visé par ce commentaire a changé depuis. Il est envoyé marqué comme obsolète.',
-      markViewed: 'Marquer comme vu',
-      markUnviewed: 'Marquer comme non vu',
-      viewed: 'Vu',
-      viewedCount: (viewed, total) => `${viewed} sur ${total} vus`,
-      nextUnviewed: 'Suivant non vu',
-      viewedRenamedHint: (from) =>
-        `Même contenu que ${from}, que vous avez marqué comme vu. Il a peut-être été renommé : la marque n'est pas reportée.`,
       newBranch: 'Nouvelle branche',
       branchOffFrom: base => `Nouvelle branche à partir de ${base}`,
       switchTo: branch => `Basculer vers ${branch}`,

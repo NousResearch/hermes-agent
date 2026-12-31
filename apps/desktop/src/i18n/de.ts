@@ -4609,13 +4609,6 @@ export const deOverrides = {
       includeCommentInSend: 'Beim nächsten Senden mitschicken',
       commentOutdated: 'Veraltet',
       commentOutdatedHint: 'Der Code unter diesem Kommentar hat sich seitdem geändert. Er wird als veraltet markiert gesendet.',
-      markViewed: 'Als angesehen markieren',
-      markUnviewed: 'Als nicht angesehen markieren',
-      viewed: 'Angesehen',
-      viewedCount: (viewed, total) => `${viewed} von ${total} angesehen`,
-      nextUnviewed: 'Nächste nicht angesehene',
-      viewedRenamedHint: (from) =>
-        `Gleicher Inhalt wie ${from}, das du als angesehen markiert hast. Vielleicht umbenannt: Die Markierung wird nicht übernommen.`,
       newBranch: 'Neuer Branch',
       branchOffFrom: base => `Neuer Branch von ${base}`,
       switchTo: branch => `Zu ${branch} wechseln`,

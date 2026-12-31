@@ -1,5 +1,5 @@
 // Unified-diff parsing shared by the diff renderers and review-pane state
-// (comment anchors, viewed revisions). Pure: no React, no highlighting, so
+// (comment anchors). Pure: no React, no highlighting, so
 // stores can depend on it without pulling in rendering code.
 
 export type DiffKind = 'add' | 'context' | 'remove'

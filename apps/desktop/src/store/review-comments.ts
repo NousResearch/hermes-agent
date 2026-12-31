@@ -83,8 +83,6 @@ export interface ReviewCommentOwner {
   target: string
   /** Stored id of the owning chat; '' while the main chat is an unsaved draft. */
   chatId: string
-  /** The owning chat's agent (profile). */
-  profile: string
   cwd: string
   /** Checked-out branch: a branch switch is a new review. */
   branch: string
@@ -93,7 +91,7 @@ export interface ReviewCommentOwner {
 
 /** Map key for an owner (parked queues, in-flight read checks). */
 function ownerKey(owner: ReviewCommentOwner): string {
-  return JSON.stringify([owner.target, owner.chatId, owner.profile, owner.cwd, owner.branch, owner.scope])
+  return JSON.stringify([owner.target, owner.chatId, owner.cwd, owner.branch, owner.scope])
 }
 
 export function sameReviewCommentOwner(a: ReviewCommentOwner, b: ReviewCommentOwner): boolean {

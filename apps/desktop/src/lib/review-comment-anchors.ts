@@ -1,6 +1,6 @@
 import { type DiffLine, parseDiff } from '@/lib/diff-parse'
 
-// Revision identity for review-pane state (line comments, viewed marks).
+// Revision identity for review-pane line comments.
 //
 // A file's diff is identified by its git blob pair (`index <old>..<new>`),
 // which git prints for worktree, staged, untracked (`--no-index`) and
@@ -46,13 +46,6 @@ export function diffRevision(diff: string): string {
   const index = /^index ([0-9a-f]+)\.\.([0-9a-f]+)/m.exec(diff)
 
   return index ? `${index[1]}..${index[2]}` : `h:${fnv1a(diff)}`
-}
-
-/** The new-side blob of a revision (null for a text-hash revision). */
-export function revisionNewBlob(revision: string): null | string {
-  const match = /^[0-9a-f]+\.\.([0-9a-f]+)$/.exec(revision)
-
-  return match && !/^0+$/.test(match[1]) ? match[1] : null
 }
 
 function rowNumber(row: DiffLine, side: ReviewSide): number | undefined {

@@ -38,6 +38,31 @@ def test_paused_creation_is_inert_until_operator_action(tmp_path, monkeypatch, m
         assert jobs.claim_job_for_fire(forced["job_id"], force=True) is True
 
 
+def test_paused_tool_guidance_matches_manual_run(tmp_path):
+    registry = cronjob_tools.registry
+    with jobs.use_cron_store(tmp_path / "cron"):
+        created = json.loads(registry.dispatch("cronjob_manage", {
+            "action": "create", "schedule": "0 19 * * *", "prompt": "Post the digest",
+            "deliver": "inbox", "paused": True,
+        }))
+        assert created["success"], created
+        run = json.loads(registry.dispatch("cronjob_manage", {
+            "action": "run", "job_id": created["job_id"], "prompt": "Preview the digest",
+        }))["job"]
+        assert run["executed"] is False
+        assert "resume" in run["execution_skipped"].lower()
+        stored = jobs.get_job(created["job_id"])
+        assert stored is not None
+        assert stored["state"] == "paused" and stored["next_run_at"] is None
+
+    definition = registry.definition_for("cronjob_manage")
+    assert definition is not None
+    paused = definition["function"]["parameters"]["properties"]["paused"]
+    for guidance in (created["message"], paused["description"]):
+        assert "resume before" in guidance.lower()
+        assert "manual" in guidance.lower()
+
+
 def test_invalid_creation_is_rejected_without_writes(tmp_path):
     with jobs.use_cron_store(tmp_path / "cron"):
         for flags in ({"paused": "yes"}, {"paused": None}, {"paused": 1},

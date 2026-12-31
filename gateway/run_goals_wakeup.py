@@ -42,6 +42,7 @@ class GatewayGoalsWakeupMixin:
         session that has ended (the CLI quit) keeps its automation dormant rather than waking a closed chat.
         """
         from gateway.session_authorities import active_authority
+        from gateway.session_viewer_close import ended_without_a_close
         from gateway.session_viewer_automation import viewer_driven
         from hermes_cli.goals.manager import _get_session_db
         from persistence.core.identity import SessionId
@@ -54,7 +55,11 @@ class GatewayGoalsWakeupMixin:
         if source is None:
             return None, None
         row = (db := _get_session_db()) and db.sessions.get(SessionId(sid))
-        if row is None or row.ended_at is not None or viewer_driven(active_authority(self), source.chat_id):
+        if row is None or viewer_driven(active_authority(self), source.chat_id):
+            return None, None
+        # A viewer that vanished (a dropped socket, a killed terminal) never closed this chat: its end stamp
+        # is the orphan reaper's, and the goal a wait left parked still belongs to that conversation.
+        if row.ended_at is not None and not ended_without_a_close(row.end_reason):
             return None, None
         if profile and not getattr(source, "profile", None):
             source.profile = profile  # the injected turn's runtime scope, as ``_loop_route_source`` pins it

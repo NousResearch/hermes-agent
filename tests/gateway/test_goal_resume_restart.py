@@ -598,3 +598,41 @@ class TestIdleParkedGoalWake:
 
         assert run_idle_exit._store_gates_busy([wait_env]) is None
         assert _goal_state().waiting_until  # the row stays for a manual resume, just not this process's work
+
+    @pytest.mark.asyncio
+    async def test_a_vanished_viewers_parked_goal_still_wakes_and_holds_idle_exit(self, wait_env, monkeypatch):
+        from gateway import run_idle_exit
+        from hermes_cli.goals import store_has_parked_goal
+        from persistence.core.identity import SessionId
+
+        runner, _adapter = _wait_runner()
+        _park_goal(time.time() - 1)
+        # Losing the viewer socket starts the orphan timer, which ends the row with this reason. Nobody
+        # closed the chat, so its parked goal still belongs to this gateway.
+        goals._get_session_db().sessions.end(SessionId(_WAIT_SID), "ws_orphan_reap")
+        calls = _admissions(monkeypatch)
+
+        assert store_has_parked_goal(goals._get_session_db(), live_sessions_only=True) is True
+        assert run_idle_exit._store_gates_busy([wait_env]) == f"active goal in {wait_env}"
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert len(calls) == 1
+        assert _goal_state().waiting_until == 0.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reason", ["new_session", "tui_close"])
+    async def test_a_closed_chats_parked_goal_stays_closed(self, wait_env, monkeypatch, reason):
+        from hermes_cli.goals import store_has_parked_goal
+        from persistence.core.identity import SessionId
+
+        runner, _adapter = _wait_runner()
+        _park_goal(time.time() - 1)
+        goals._get_session_db().sessions.end(SessionId(_WAIT_SID), reason)
+        calls = _admissions(monkeypatch)
+
+        assert store_has_parked_goal(goals._get_session_db(), live_sessions_only=True) is False
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert calls == []
+        assert _goal_state().waiting_until  # saved for a manual resume, never woken by this process

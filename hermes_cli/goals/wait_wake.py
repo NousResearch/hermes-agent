@@ -101,8 +101,10 @@ def store_has_parked_goal(db: Any, *, live_sessions_only: bool = False) -> bool:
     caller keeps its full scan). Unlike :func:`list_parked_goals` this takes the store explicitly and
     propagates read errors, so an idle gate can tell "empty" from "unavailable".
 
-    ``live_sessions_only``: count only a goal whose session is still open. An ended session's parked goal is
-    resumed by hand, never by an idle wake, so it must not hold an idle-exiting gateway awake."""
+    ``live_sessions_only``: count only a goal whose session is still open. A closed session's parked goal is
+    resumed by hand, never by an idle wake, so it must not hold an idle-exiting gateway awake; a session
+    ended by a vanished viewer (an orphan reap) never was closed and still counts."""
+    from gateway.session_viewer_close import ended_without_a_close
     from persistence.core.identity import SessionId
 
     for entry in db.state_meta.list_prefix(_META_PREFIX):
@@ -118,6 +120,6 @@ def store_has_parked_goal(db: Any, *, live_sessions_only: bool = False) -> bool:
             return True
         session_id = entry.key[len(_META_PREFIX):]
         row = db.sessions.get(SessionId(session_id)) if session_id else None
-        if row is not None and row.ended_at is None:
+        if row is not None and (row.ended_at is None or ended_without_a_close(row.end_reason)):
             return True
     return False

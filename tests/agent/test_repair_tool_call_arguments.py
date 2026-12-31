@@ -76,6 +76,29 @@ class TestRepairToolCallArguments:
     def test_misnested_closer_is_inserted_before_the_misplaced_one(self, raw, expected):
         assert json.loads(_repair_tool_call_arguments(raw, "t")) == expected
 
+    def test_tool_call_repair_keeps_a_present_name(self):
+        raw = '{"calls": [{"name": "a", "arguments": {"x": 1}}, {"name": "b", "arguments": {"y": 2}}}'
+        assert json.loads(_repair_tool_call_arguments(raw, "tool_call")) == {
+            "calls": [{"name": "a", "arguments": {"x": 1}}, {"name": "b", "arguments": {"y": 2}}],
+        }
+
+    def test_tool_call_repair_refuses_a_nameless_batch_entry(self):
+        # GLM-style key order puts arguments before name. A cut after the arguments
+        # object repairs into valid JSON whose calls[0] lost name (#163330).
+        payload = {
+            "calls": [{
+                "arguments": {"method": "POST", "path": "/v1/batch", "body": "N" * 3000},
+                "name": "identyclaw_request",
+            }]
+        }
+        raw = json.dumps(payload, separators=(",", ":"))
+        cut = raw[: raw.rfind(',"name"')]
+        assert _repair_tool_call_arguments(cut, "tool_call") == "{}"
+        # Other tools still close a truncated object; the name-drop guard is bridge-only.
+        assert json.loads(_repair_tool_call_arguments('{"calls": [{"arguments": {"x": 1}', "t")) == {
+            "calls": [{"arguments": {"x": 1}}],
+        }
+
     # -- Valid JSON passthrough (this path is via except, but still works) --
 
 

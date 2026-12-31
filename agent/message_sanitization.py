@@ -18,6 +18,7 @@ from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, h
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from agent.vision_message_prep import _provider_model_key, _reset_computer_use_dedup
 from session_rules.recovery import tool_may_have_side_effect
+from session_rules.tool_call_entries import TOOL_CALL_NAME
 from session_rules.turns import _tc_field, coalesce_tool_call_id
 from session_rules.turns import _IMAGE_PART_TYPES
 from persistence.workers.vocabulary import REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY
@@ -256,6 +257,45 @@ def repair_would_run_a_cut_call(raw_args: str, tool_name: str) -> bool:
     return parts is not None and bool(parts[1])
 
 
+def _tool_call_repair_dropped_name(repaired: str) -> bool:
+    """True when repaired ``tool_call`` JSON parses but a batch entry has no ``name``.
+
+    GLM-style emitters often put ``arguments`` before ``name``. A cut after the
+    arguments object can be closed into valid JSON whose ``calls[0]`` lost
+    ``name`` (#163330). That repair must not be treated as a successful call.
+    """
+    try:
+        obj = json.loads(repaired)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return False
+    if not isinstance(obj, dict):
+        return False
+    calls = obj.get("calls")
+    if calls is None:
+        return "arguments" in obj and not str(obj.get("name") or "").strip()
+    if isinstance(calls, str):
+        try:
+            calls = json.loads(calls, strict=False)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return False
+    if isinstance(calls, dict):
+        calls = [calls]
+    if not isinstance(calls, list):
+        return False
+    return any(isinstance(raw, dict) and not str(raw.get("name") or "").strip() for raw in calls)
+
+
+def _accept_tool_call_repair(raw_stripped: str, tool_name: str, repaired: str) -> str | None:
+    """Return *repaired* unless a ``tool_call`` repair dropped a required ``name``."""
+    if tool_name == TOOL_CALL_NAME and _tool_call_repair_dropped_name(repaired):
+        logger.warning(
+            "Refusing tool_call argument repair that dropped a call name (was: %s)",
+            raw_stripped[:80],
+        )
+        return None
+    return repaired
+
+
 def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     """Repair malformed tool_call argument JSON (truncation, trailing commas, Python ``None``,
     control chars); ``"{}"`` if unrepairable so the request succeeds. Repairs log at WARNING."""
@@ -295,17 +335,19 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
         fixed = fixed[:-1]
 
     if _loads_ok(fixed):
-        logger.warning("Repaired malformed tool_call arguments for %s: %s → %s", tool_name, raw_stripped[:80], fixed[:80])
-        return fixed
+        if accepted := _accept_tool_call_repair(raw_stripped, tool_name, fixed):
+            logger.warning("Repaired malformed tool_call arguments for %s: %s → %s", tool_name, raw_stripped[:80], fixed[:80])
+            return accepted
 
     # Pass 5: escape control chars inside strings (strict=False alone fails when other
     # malformations are present too), then retry.
     escaped = _escape_invalid_chars_in_json_strings(fixed)
     if escaped != fixed and _loads_ok(escaped):
-        logger.warning(
-            "Repaired control-char-laced tool_call arguments for %s: %s → %s", tool_name, raw_stripped[:80], escaped[:80],
-        )
-        return escaped
+        if accepted := _accept_tool_call_repair(raw_stripped, tool_name, escaped):
+            logger.warning(
+                "Repaired control-char-laced tool_call arguments for %s: %s → %s", tool_name, raw_stripped[:80], escaped[:80],
+            )
+            return accepted
 
     logger.warning(
         "Unrepairable tool_call arguments for %s — replaced with empty object (was: %s)",

@@ -63,7 +63,11 @@ def normalize_tool_call_entries(args: dict) -> tuple[list[dict], str | None]:
             return [], f"tool_call calls[{position}] must be an object with 'name' and 'arguments'"
         name = str(raw.get("name") or "").strip()
         if not name:
-            return [], f"tool_call calls[{position}] requires a 'name'"
+            return [], (
+                f"tool_call calls[{position}] requires a 'name'. "
+                "Resend each entry as {\"name\": \"<tool>\", \"arguments\": {...}}. "
+                "If a long arguments payload was cut off, retry with one named call or a smaller body."
+            )
         if name in BRIDGE_TOOL_NAMES:
             return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
         raw_args = raw.get("arguments")

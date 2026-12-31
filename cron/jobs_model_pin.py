@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 from typing import Optional
 
+from cron.job_model import alias_request
 from hermes_constants import get_hermes_home
 
 
@@ -29,6 +30,8 @@ def _main_model_pin() -> tuple[Optional[str], Optional[str]]:
     model = _normalize_job_optional_text(model)
     if not model:
         return None, None
+    if alias_request({"model": model}, cfg):  # the alias is the whole route; a provider beside it would override it
+        return None, model
     provider = None
     with contextlib.suppress(Exception):
         from hermes_cli.runtime_provider import resolve_runtime_provider

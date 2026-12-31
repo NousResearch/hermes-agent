@@ -68,6 +68,7 @@ from cron.job_args import (
     _validate_context_from_refs,
     _validate_cron_base_url,
     _validate_cron_script_path)
+from cron.job_model import expand_short_name
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
 from cron import scheduler_preflight, scheduler_provider
@@ -782,7 +783,8 @@ def _action_create(a: dict[str, Any]) -> str:
                      else _inbox_default_deliver(_resolve_cron_context_deliver(deliver))),
             origin=_origin_from_env(a["schedule"], _normalize_optional_job_value(a["timezone"])),
             skills=canonical_skills,
-            model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
+            model=expand_short_name(_normalize_optional_job_value(a["model"]), a["provider"]),
+            provider=_normalize_optional_job_value(a["provider"]),
             base_url=_normalize_optional_job_value(a["base_url"], strip_trailing_slash=True),
             script=_normalize_optional_job_value(script), context_from=context_from,
             # [] is an explicit zero-tool allowlist, not a clear back to the unrestricted default (#82010).
@@ -984,6 +986,8 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
         updates["model"] = _normalize_optional_job_value(a["model"])
     if a["provider"] is not None:
         updates["provider"] = _normalize_optional_job_value(a["provider"])
+    if "model" in updates:  # here, not under the jobs lock: it may read a model catalog
+        updates["model"] = expand_short_name(updates["model"], _pick(updates, job, "provider"))
     if a["pinned"] is not None:
         updates["pinned"] = bool(a["pinned"])
     if a["base_url"] is not None:

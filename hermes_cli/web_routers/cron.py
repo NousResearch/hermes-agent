@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from hermes_cli.web_deps import late
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
-    _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
+    _create_cron_job_sync, _cron_optional_text, _cron_string_list, _expand_cron_model, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
 )
 from hermes_cli.web_server_sessions import drop_dead_turn_clock
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
@@ -738,6 +738,8 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
                 effective["skill"] = None
             _validate_dashboard_cron_effective_job(effective)
         _validate_dashboard_cron_security(profile_name, effective, updates)
+        if "model" in updates:
+            updates["model"] = _expand_cron_model(profile_name, updates["model"], effective.get("provider"))
         job = _mutate_cron_for_profile(profile_name, "update_job", job_id, updates)
     except HTTPException:
         raise

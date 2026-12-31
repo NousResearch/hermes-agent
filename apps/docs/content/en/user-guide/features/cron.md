@@ -69,6 +69,8 @@ It also stops new suggested automations (`/suggestions`) from being added on the
 - **`cron.model` / `cron.model_provider`** — a cron-fleet default: every unpinned job runs on this model, independent of your chat model. Set it once (`hermes config set cron.model <name>`) and switching your chat model with `hermes model` or `/model` never touches your cron fleet.
 - **Main agent model** — when neither of the above is set, a job runs on whatever `hermes model` / `/model` is set to **at the moment it fires**. Change your main model and every unpinned job follows on its next run.
 
+A job's model, `cron.model` and the main model can each name an entry of your `model_aliases:`. The job keeps the name and looks it up on every run, so it uses that entry's model, endpoint and key, and follows later edits to it. A provider set beside the name (`--provider`, or `cron.model_provider` for `cron.model`) wins: then only the entry's model name is used. `--model` also takes the built-in short names `/model` knows, such as `kimi`; the job is saved with the full name, and a short name that means several models is refused with the list to pick from.
+
 Whichever provider a job resolves to, its provider-specific request settings (e.g. `request_overrides` such as `extra_body`/`extra_headers` for custom providers) carry into the scheduled run just like an interactive session.
 
 `hermes setup --portal` is the lowest-friction option for unattended runs since OAuth refresh is automatic. See [Nous Portal](../../integrations/nous-portal.md).

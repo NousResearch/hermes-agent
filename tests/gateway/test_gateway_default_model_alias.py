@@ -1,5 +1,6 @@
 """``model.default: <alias>`` runs the alias's own model, endpoint and key on every surface (#154786), and only
-when nobody chose a route: a launch pick, a ``/model`` or a job's own model is never re-read as an alias."""
+when nobody chose a route: a launch pick or a ``/model`` is never re-read as an alias. A cron job stores the
+name it was given, so its own model is one (#126655)."""
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -48,6 +49,9 @@ def test_a_surface_running_the_default_expands_it_and_a_chosen_model_stays(surfa
     model, runtime = surface()
     assert (model, runtime["base_url"], runtime["api_key"]) == ROUTE
     model, runtime = surface("myalias")
+    if surface is _cron:
+        assert (model, runtime["base_url"], runtime["api_key"]) == ROUTE
+        return
     assert model == "myalias" and runtime["api_key"] == "sk-or-default"
 
 

@@ -554,7 +554,7 @@ The response has the shape below. Every node carries `id` and `board`; `fields` 
   ],
   "edges": [],
   "counts": {"total": 1, "returned": 1, "truncated": false},
-  "boards": {"ops-sandbox": 1},
+  "boards": {"default": 0, "ops-sandbox": 1},
   "truncated": false,
   "next_offset": null,
   "errors": []
@@ -582,8 +582,8 @@ The response uses `pattern: "graph"` and also carries `seed` and `board`. The se
 
 - **Read-only.** Each board is opened through a separate SQLite `mode=ro` connection with `PRAGMA query_only=ON`. The tool never creates, migrates, or writes a database.
 - **Bounded output.** `limit` defaults to 25 and accepts 1 to 100; `offset` accepts 0 to 10000. Responses are capped at 40,000 characters with deterministic tail trimming. When `truncated` is true, call again with `next_offset`.
-- **Partial board failures.** An unreadable or unknown board is reported under `errors` without hiding results from the other boards. `ok: false` means the query itself could not run.
-- **Worker scope.** When `HERMES_KANBAN_TASK` is set, the query is pinned to the worker's board. `boards: "all"` and mixed board lists are refused before any board is read. Parameter validation runs before that guard.
+- **Partial board failures.** An unreadable or unknown board, or a board whose page rows fail to load (for example on a partial schema), is reported under `errors` without hiding results from the other boards; its nodes and counts are omitted from the page. `ok: false` means the query itself could not run.
+- **Worker scope.** When `HERMES_KANBAN_TASK` is set, or when a delegated descendant inherits a `HERMES_KANBAN_DB` pin, the query is pinned to the pinned board. `boards: "all"` and mixed board lists are refused before any board is read. Parameter validation runs before that guard.
 - **Allowed node fields.** `title`, `status`, `assignee`, `priority`, `tenant`, `block_kind`, `parents`, `children`, `unsatisfied_parents`, `last_failure_error`, `result_preview`, `comment_count`, `updated_at`, `body_preview`.
 
 :::note[Benchmark scope]

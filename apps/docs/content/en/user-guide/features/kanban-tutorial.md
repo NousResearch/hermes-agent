@@ -294,16 +294,16 @@ The result returns compact nodes with their board attached:
   ],
   "edges": [],
   "counts": {"total": 1, "returned": 1, "truncated": false},
-  "boards": {"ops-sandbox": 1},
+  "boards": {"default": 0, "ops-sandbox": 1},
   "truncated": false,
   "next_offset": null,
   "errors": []
 }
 ```
 
-`boards="all"` selects the active boards; naming an archived board returns an isolated `board is archived` error. `include_archived` controls archived tasks. `search` matches the title or body and escapes SQL wildcards, so a literal `%` or `_` behaves as text. `status` accepts one status or a list. If a board cannot be read, its error appears under `errors` while the other boards still answer.
+`boards="all"` selects the active boards; naming an archived board returns an isolated `board is archived` error. The `boards` map lists every board that was read, including boards with zero matches. `include_archived` controls archived tasks. `search` matches the title or body and escapes SQL wildcards, so a literal `%` or `_` behaves as text. `status` accepts one status or a list. If a board cannot be read, its error appears under `errors` while the other boards still answer.
 
-Next, ask which tasks are waiting on unfinished parents. In the multi-board example the parent could be on any of the selected boards:
+Next, ask which tasks are waiting on unfinished parents. In the multi-board example a task's parents live on the same board as the task: `task_links` is stored per board, so a parent is never on a different board than its child:
 
 ```python
 kanban_query(
@@ -339,7 +339,7 @@ kanban_query(boards="all")
 # -> {"ok": false, "error": "boards is restricted to the worker's pinned board (default)", "errors": []}
 ```
 
-The restriction is deliberate: a worker cannot read another board, and the guard fires before any board is opened. Parameter validation still runs first, so a malformed `limit` or `seed` is reported as a validation error for everyone.
+The restriction is deliberate: a worker cannot read another board, and the guard fires before any board is opened. A delegated descendant that inherits the dispatcher's `HERMES_KANBAN_DB` pin is held to the same restriction. Parameter validation still runs first, so a malformed `limit` or `seed` is reported as a validation error for everyone.
 
 For a single-board ready list, `kanban_list` is still the cheaper choice. `kanban_query` pays off when the task spans boards, filters on unsatisfied parents, or needs a bounded graph around a seed. In the benchmark summarized in [Choosing a read tool](./kanban.md#kanban-query), each question asked for the exact set of task ids matching its condition: the `kanban_query` arm matched the expected sets more reliably than the existing tools on multi-board and graph questions and used fewer prompt tokens, while on the simple ready-list scenario its extra schema surface cost more prompt tokens than `kanban_list`. The benchmark harness and raw results are not stored in this repository, so the exact figures are omitted.
 

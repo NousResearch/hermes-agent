@@ -5,6 +5,9 @@ from contextlib import closing
 from dataclasses import asdict, replace
 import threading
 import json
+import logging
+import math
+import time
 from pathlib import Path
 import sqlite3
 
@@ -280,8 +283,6 @@ def _worker_workspace(frame):
 
 def _credential_failure_meta(exc):
     """Structured ``(failure_reason, failure_resets_at)`` for a rate-limited credential ``AuthError``."""
-    import math
-    import time
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
     seen = set()
     while exc is not None and id(exc) not in seen:
@@ -304,9 +305,6 @@ def _quota_reset(agent, provider, model, last_reset):
     The last failed credential need not be the first one back in rotation. ``cleared`` says a
     local retry timer on the route reopens earlier than the reported reset, so the receipt must
     stay undated and must not let the reset sentence in its text re-assert the window."""
-    import logging
-    import math
-    import time
     from agent.custom_entry_pool import pool_matches_runtime
     pool = getattr(agent, '_credential_pool', None)
     endpoint = getattr(agent, 'base_url', None)
@@ -422,7 +420,6 @@ def _record_worker_result(
     provider=None, model=None,
 ):
     _TURNS_DONE.set()
-    import math
     import os
     from hermes_cli.kanban_db_connect import connect_closing
     from hermes_cli import kanban_db as kb
@@ -475,7 +472,6 @@ def record_worker_loss(policy, reason, *, pid=None, bound=False):
                               'run_id': run_id, 'pid': pid, 'bound': bool(bound)},
                              run_id=run_id)
     except Exception:
-        import logging
         logging.getLogger(__name__).exception('kanban worker_lost record failed')
 
 

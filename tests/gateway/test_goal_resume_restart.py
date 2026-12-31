@@ -382,6 +382,29 @@ def _admissions(monkeypatch, *, admit=True, refuses=""):
     return calls
 
 
+def _checkpoint_log(name: str):
+    """A checkpointed output log inside this profile's process-output directory (``adoptable_log``)."""
+    from terminal_backends.process_registry_output_log import output_dir
+
+    directory = output_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    log = directory / name
+    log.write_text("polling\n", encoding="utf-8")
+    return log
+
+
+def _write_checkpoint(session_id: str, pid: int, log=None) -> None:
+    """The profile's ``processes.json`` as a managed worker's registry writes it."""
+    import json
+
+    from hermes_constants import get_hermes_home
+
+    entry = {"session_id": session_id, "pid": pid, "pid_scope": "host"}
+    if log is not None:
+        entry["output_log"] = str(log)
+    (get_hermes_home() / "processes.json").write_text(json.dumps([entry]), encoding="utf-8")
+
+
 async def _local_restarted(hermes_home, tmp_path, monkeypatch, end_reason: str):
     """A local chat *end_reason* stamped, seen by a restarted gateway that restored it: boot restores open
     rows only, so its routing entry is pruned and its adapter never registered. ``(runner, authority, sid)``."""
@@ -843,6 +866,20 @@ class TestIdleParkedGoalWake:
         assert adapter.sent and "turns used" in adapter.sent[-1]
 
     @pytest.mark.asyncio
+    async def test_an_exhausted_goal_never_pauses_over_an_in_flight_turn(self, wait_env, monkeypatch):
+        """A turn owns the idle boundary: its own post-turn judgment decides the goal, so the wake must
+        not pause it mid-turn just because the budget is spent."""
+        runner, _adapter = _wait_runner()
+        self._park_exhausted(budget=2, used=2)
+        runner._running_agents[_WAIT_KEY] = object()  # a turn owns the idle boundary
+        calls = _admissions(monkeypatch)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert calls == []
+        assert _goal_state().status == "active"  # untouched until the turn settles
+
+    @pytest.mark.asyncio
     async def test_a_parked_goal_with_budget_left_still_wakes(self, wait_env, monkeypatch):
         runner, _adapter = _wait_runner()
         self._park_exhausted(budget=3, used=2)
@@ -943,3 +980,90 @@ class TestIdleParkedGoalWake:
 
         assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
         assert _goal_state().waiting_until == 0.0
+
+    def _park_on_worker(self, session_id: str) -> None:
+        mgr = goals.GoalManager(_WAIT_SID)
+        mgr.set("ship the benchmark")
+        mgr.wait_on_session(session_id, reason="waiting on the worker's poller")
+
+    @pytest.mark.asyncio
+    async def test_a_checkpointed_log_process_counts_only_while_its_pid_lives(self, wait_env, monkeypatch):
+        """A worker log's presence is not proof of work: without a recorded exit the host PID decides,
+        and the log's own exit file is what lifts the wait."""
+        import sys
+
+        from terminal_backends.process_registry_output_log import _exit_path
+
+        log = _checkpoint_log("goal-wait-log.log")
+        worker = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(60)")
+        try:
+            _write_checkpoint("goal-wait-log", worker.pid, log)
+            self._park_on_worker("goal-wait-log")
+            runner, _adapter = _wait_runner()
+            calls = _admissions(monkeypatch)
+
+            await GatewayRunner._parked_goal_wakeup(runner, None, set())
+            assert calls == [] and _goal_state().waiting_on_session == "goal-wait-log"  # PID still owns it
+
+            _exit_path(log).write_text("0\n", encoding="utf-8")  # the job recorded its own exit
+            await GatewayRunner._parked_goal_wakeup(runner, None, set())
+            assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
+            assert _goal_state().waiting_until == 0.0
+        finally:
+            if worker.returncode is None:
+                worker.kill()
+                await worker.wait()
+
+    @pytest.mark.asyncio
+    async def test_a_sigkilled_checkpointed_log_process_lifts_the_wait(self, wait_env, monkeypatch):
+        """A SIGKILLed job never writes its exit file: the dead host PID must lift the wait on its own."""
+        import sys
+
+        log = _checkpoint_log("goal-wait-killed.log")
+        worker = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(60)")
+        worker.kill()
+        await worker.wait()
+        _write_checkpoint("goal-wait-killed", worker.pid, log)
+        self._park_on_worker("goal-wait-killed")
+        runner, _adapter = _wait_runner()
+        calls = _admissions(monkeypatch)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
+        assert _goal_state().waiting_until == 0.0  # no exit file, but the process is gone
+
+    @pytest.mark.asyncio
+    async def test_a_published_delegation_does_not_hold_the_wait(self, wait_env, monkeypatch):
+        """The completion reached the queue but its durable row still reads running (a failed write). The
+        in-memory tracker decides: the unit is not owed, so the wait must lift."""
+        from agent.subagents import background
+        from tests.fixtures.storage_holder import raw_holder
+
+        runner, _adapter = _wait_runner()
+        mgr = goals.GoalManager(_WAIT_SID)
+        mgr.set("ship the benchmark")
+        mgr.wait_for_seconds(3600, reason="waiting on a subagent", on_delegations=1)
+        db = goals._get_session_db()
+        now = time.time()
+
+        def insert(conn):
+            conn.execute("INSERT INTO async_delegations (delegation_id, origin_session, state, dispatched_at, "
+                         "updated_at, parent_session_id) VALUES (?, ?, 'running', ?, ?, ?)",
+                         ("deleg_published_1", _WAIT_KEY, now, now, _WAIT_SID))
+
+        raw_holder(db)._execute_write(insert)
+        with background._records_lock:
+            background._records["deleg_published_1"] = {
+                "delegation_id": "deleg_published_1", "status": "running", "parent_session_id": _WAIT_SID}
+        try:
+            background._mark_result_published("deleg_published_1")  # the result already went to the queue
+            calls = _admissions(monkeypatch)
+
+            await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+            assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
+            assert _goal_state().waiting_until == 0.0
+        finally:
+            with background._records_lock:
+                background._records.pop("deleg_published_1", None)

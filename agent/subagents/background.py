@@ -1522,6 +1522,13 @@ def _mark_result_published(delegation_id: Optional[str]) -> None:
             _records[delegation_id]["_result_published"] = True
 
 
+def published_delegation_ids() -> frozenset[str]:
+    """Ids whose completion THIS process already delivered. A durable row that still reads running
+    (a failed completion write) must not hold its parent's goal wait once the result reached the queue."""
+    with _records_lock:
+        return frozenset(rid for rid, record in _records.items() if record.get("_result_published"))
+
+
 def _push_completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> None:
     """Push a type='async_delegation' event onto the shared completion queue. Batch records
     (``is_batch``) carry the per-task ``results`` list (plus live transcript paths, the

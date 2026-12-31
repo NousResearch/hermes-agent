@@ -27,8 +27,11 @@ def checkpoint_session_waiting(session_id: str) -> bool:
             continue
         if entry.get("pid_scope", "host") != "host":
             continue  # an in-sandbox PID means nothing to this host
-        if log := adoptable_log(entry.get("output_log")):
-            return not _exit_path(log).exists()  # the log's reader collects the recorded exit itself
+        log = adoptable_log(entry.get("output_log"))
+        if log and _exit_path(log).exists():
+            return False  # the recorded exit landed: the wait may lift
+        # No exit file (a SIGKILLed job never writes one) still needs its host PID: a log outliving the
+        # process is not proof the work is alive.
         return process_registry._detached_host_fate(
             entry.get("pid"), entry.get("host_start_time")) == "running"
     return False
@@ -38,13 +41,20 @@ def durable_delegation_count(session_id: str) -> int:
     """Running delegation rows *session_id* still owns in the profile's ledger (fail-safe 0).
 
     A restarted profile holds none of a worker's records: the row outlives the process and still owes
-    its result, so the wait stays parked until it completes."""
+    its result, so the wait stays parked until it completes. A unit whose result this process already
+    delivered is not owed even while its row still reads running (a failed completion write)."""
     from hermes_cli.goals.manager import _get_session_db
 
     try:
         db = _get_session_db()
         rows: Any = db.coordination.list_inflight_delegations() if db is not None else ()
-        return sum(1 for row in rows
-                   if str(getattr(row, "parent_session_id", "") or "") == str(session_id))
     except Exception:  # health: allow BLE001 -- an unreadable ledger owes nothing it can prove
         return 0
+    try:
+        from agent.subagents.background import published_delegation_ids
+        published = published_delegation_ids()
+    except Exception:  # health: allow BLE001 -- no tracker here: nothing was published by this process
+        published = frozenset()
+    return sum(1 for row in rows
+               if str(getattr(row, "parent_session_id", "") or "") == str(session_id)
+               and str(getattr(row, "delegation_id", "") or "") not in published)

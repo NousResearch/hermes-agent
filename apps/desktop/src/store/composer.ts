@@ -5,7 +5,7 @@ import type { HermesStagedUpload } from '@/global'
 import { deriveDraftTitle } from '@/lib/draft-title'
 import { triggerHaptic } from '@/lib/haptics'
 import { forgetSentImageSource } from '@/lib/sent-image-sources'
-import { persistString, persistStringRecord, storedString, storedStringRecord } from '@/lib/storage'
+import { persistString, storedString } from '@/lib/storage'
 
 import {
   adoptLegacyEdits,
@@ -21,7 +21,6 @@ import {
   type StashEntry,
   writeDraftStash
 } from './composer-draft-stash'
-import { recordDislike, recordFriction } from './desktop-metrics'
 import { trackUnsentInput } from './unsent-input'
 
 /** Release blob: chip previews created for OS image drops (see #63682). */
@@ -295,10 +294,6 @@ export interface SessionDraft {
 // cannot bleed into the next lifecycle.
 const FRESH_DRAFT_STORAGE_KEY = 'hermes.desktop.freshDraftKey'
 
-// Whose text the fresh draft holds, when a gone chat's was restored into it. Kept apart from the
-// notice: closing that, or a relaunch, must not turn the text into anyone's.
-const RESTORED_DRAFT_OWNER_KEY = 'hermes.desktop.restoredDraftOwner'
-
 const createFreshDraftKey = (): string => `__new__:${randomUuid()}`
 
 export const $freshDraftKey = atom<string>(storedString(FRESH_DRAFT_STORAGE_KEY) ?? NEW_SESSION_DRAFT_KEY)
@@ -309,10 +304,6 @@ export const rotateFreshDraftKey = (): string => {
   const key = createFreshDraftKey()
   $freshDraftKey.set(key)
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
-  // The restored text stays with the new chat that got it; the next one starts without the notice.
-  $restoredDraftNotice.set(null)
-  persistString(RESTORED_DRAFT_OWNER_KEY, null)
-  heldGoneDraftsDue = true
 
   return key
 }
@@ -328,17 +319,6 @@ export const isFreshDraftScope = (key: string | null | undefined): boolean =>
 // lifecycle's own key so every stash/read/migrate consumer below addresses the
 // active fresh bucket instead of the shared legacy one.
 export const draftKey = (scope: string | null | undefined) => scope?.trim() || freshDraftScope()
-
-/** Inline "Restored your unsent message" notice for the fresh draft (see
- *  `adoptGoneSessionDraft`). `null` = nothing to show. */
-export interface RestoredDraftNotice {
-  /** The dead stored-session key the text came from. */
-  fromKey: string
-  /** The text as restored — Undo only applies while the draft still equals it. */
-  text: string
-}
-
-export const $restoredDraftNotice = atom<RestoredDraftNotice | null>(null)
 
 const cloneDraft = (draft: SessionDraft): SessionDraft => ({
   attachments: draft.attachments.map(attachment => ({ ...attachment })),
@@ -369,6 +349,20 @@ const draftsBySession = new Map<string, SessionDraft>(
     .filter((entry): entry is [string, StashEntry & { text: string }] => entry[1].text !== null)
     .map(([key, { text }]) => [key, { attachments: [], text }])
 )
+
+// A gone chat's unsent text waits under one of these (store/gone-drafts.ts). Shaped like a fresh-draft
+// key, so the dead-session prune, which would drop it with the chat, leaves it alone.
+export const GONE_DRAFT_PREFIX = `${NEW_SESSION_DRAFT_KEY}:gone:`
+
+const heldGoneDraftKeys = (): string[] => [...draftsBySession.keys()].filter(key => key.startsWith(GONE_DRAFT_PREFIX))
+
+export const $goneDraftKeys = atom<string[]>(heldGoneDraftKeys())
+
+function publishGoneDraft(key: string): void {
+  if (key.startsWith(GONE_DRAFT_PREFIX)) {
+    $goneDraftKeys.set(heldGoneDraftKeys())
+  }
+}
 
 // Drafts of chats that are not on screen; each mounted composer reports its own.
 trackUnsentInput(() => [...draftsBySession.values()].some(draft => draft.attachments.length > 0))
@@ -477,6 +471,7 @@ function applyStoredDraft(key: string, entry: StashEntry): void {
   }
 
   publishDraftTitle(key, deriveDraftTitle(entry.text ?? ''))
+  publishGoneDraft(key)
 }
 
 /** Merge storage with this window's copy (plus `local`, this window's new save) and write back what storage lacks. */
@@ -583,16 +578,9 @@ export function stashSessionDraft(scope: string | null | undefined, text: string
 
   if (text.trim() || attachments.length > 0) {
     draftsBySession.set(key, cloneDraft({ attachments, text }))
-  } else if (isFreshDraftScope(key)) {
-    // The fresh draft was sent or emptied — a restore notice has nothing left
-    // to undo.
-    $restoredDraftNotice.set(null)
-
-    if (key === freshDraftScope()) {
-      persistString(RESTORED_DRAFT_OWNER_KEY, null)
-    }
   }
 
+  publishGoneDraft(key)
   const saved = draftsBySession.get(key)?.text || null
   const previous = persistedDrafts.get(key)
 
@@ -697,163 +685,6 @@ export function adoptNewSessionDraft(toKey: string | null | undefined): boolean 
   }
 
   migrateSessionDraft(null, toKey)
-
-  return true
-}
-
-/**
- * Recovery for the unsent text of a session that turned out to be GONE
- * (#111868): deleted, or a stale id from a wiped / renamed backend.
- *
- * The resume path already drops such a window to a fresh draft without
- * toasting or looping (62af32efe7c, bounded by `goneSessionVerdict`). The
- * composer's draft stash is keyed per stored session, so the text the user
- * typed into the dead id is not lost — but nothing will ever open that key
- * again, so it is invisible. The gone verdict announces the dead key here;
- * the composer's scope swap (concrete id → the `__new__` bucket) consumes
- * it AFTER the outgoing cleanup stashed the live editor text, so even
- * keystrokes still inside the persist debounce ride along.
- *
- * Offer, don't hijack: the fresh draft is seeded and an inline notice with
- * Undo is published — no navigation, no focus steal, no toast. Fires once:
- * the source key is cleared by the move, so re-opening the dead id later
- * finds nothing to restore.
- */
-let announcedGoneSessionDraft: { agent?: string; key: string } | null = null
-
-/** Only a new chat the user opens offers a held draft: at boot the agent behind the fresh draft can still change. */
-let heldGoneDraftsDue = false
-
-/** `agent` is the gone chat's own agent (`agentKey`). */
-export function announceGoneSessionDraft(fromKey: string | null | undefined, agent?: string): void {
-  const key = fromKey?.trim()
-  announcedGoneSessionDraft = key ? { agent, key } : null
-}
-
-// Text of a gone chat waits here for the next new chat with ITS agent. A fresh-draft key, so the
-// dead-session prune keeps it; persisted with the other drafts, so it outlives a restart.
-const heldGoneDraftPrefix = (agent: string): string => `${NEW_SESSION_DRAFT_KEY}:gone:${encodeURIComponent(agent)}:`
-
-const holdGoneDraft = (agent: string, deadKey: string, fromKey: string | null): boolean =>
-  migrateSessionDraft(fromKey, heldGoneDraftPrefix(agent) + encodeURIComponent(deadKey))
-
-/** The gone chat whose text the open new chat with `agent` may show, and where that text is stashed. */
-function takeGoneDraftSource(agent?: string): { agent?: string; from: string; key: string } | null {
-  const announced = announcedGoneSessionDraft
-  const heldDue = heldGoneDraftsDue
-  announcedGoneSessionDraft = null
-  heldGoneDraftsDue = false
-
-  if (announced?.agent && announced.agent !== agent) {
-    holdGoneDraft(announced.agent, announced.key, announced.key)
-  } else if (announced && takeSessionDraft(announced.key).text.trim()) {
-    return { ...announced, from: announced.key }
-  }
-
-  const prefix = agent && heldDue ? heldGoneDraftPrefix(agent) : null
-  const from = prefix && [...draftsBySession.keys()].find(key => key.startsWith(prefix))
-
-  return prefix && from ? { agent, from, key: decodeURIComponent(from.slice(prefix.length)) } : null
-}
-
-/**
- * Consume the announcement when a composer enters the fresh-draft scope of a
- * new chat with `agent`. Moves the dead key's draft into the `__new__` bucket
- * and publishes the notice. Text written for another agent is held for a new
- * chat with that agent instead: Enter here would send it to the wrong one.
- * Declines (no notice) when nothing was announced or held, the key holds no
- * text, or the user is already composing a new chat — never clobber what
- * they are typing. Keyed on the announcement, not on the composer observing
- * an id → fresh transition: the composer can remount across the drop (a
- * loading route mounts no composer), so the dead scope may never have been
- * this instance's previous scope.
- */
-export function adoptGoneSessionDraft(agent?: string): boolean {
-  const gone = takeGoneDraftSource(agent)
-  const source = gone && draftsBySession.get(gone.from)
-
-  if (!gone || !source?.text.trim()) {
-    return false
-  }
-
-  const dest = draftsBySession.get(freshDraftScope())
-
-  if (dest && (dest.text.trim() || dest.attachments.length > 0)) {
-    return false
-  }
-
-  const { attachments, text } = source
-  stashSessionDraft(null, text, attachments)
-  clearSessionDraft(gone.from)
-  $restoredDraftNotice.set({ fromKey: gone.key, text })
-
-  if (gone.agent) {
-    persistStringRecord(RESTORED_DRAFT_OWNER_KEY, {
-      agent: gone.agent,
-      fromKey: gone.key,
-      scope: freshDraftScope(),
-      text
-    })
-  }
-
-  return true
-}
-
-/** The open new chat now belongs to `agent`: untouched restored text written for another agent goes
- *  back to waiting for its own. Returns whether the fresh draft was emptied (the caller repaints). */
-export function releaseRestoredDraft(agent: string, liveText: string): boolean {
-  const owner = storedStringRecord(RESTORED_DRAFT_OWNER_KEY)
-
-  if (!owner.agent || owner.agent === agent || owner.scope !== freshDraftScope() || owner.text !== liveText) {
-    return false
-  }
-
-  return holdGoneDraft(owner.agent, owner.fromKey, null)
-}
-
-/** An agent was renamed (`to`) or deleted (null): the texts waiting for it follow, or go with it. */
-export function rekeyGoneDrafts(agent: string, to: string | null): void {
-  const prefix = heldGoneDraftPrefix(agent)
-
-  for (const key of [...draftsBySession.keys()].filter(held => held.startsWith(prefix))) {
-    if (to) {
-      migrateSessionDraft(key, heldGoneDraftPrefix(to) + key.slice(prefix.length))
-    } else {
-      clearSessionDraft(key)
-    }
-  }
-
-  const owner = storedStringRecord(RESTORED_DRAFT_OWNER_KEY)
-
-  if (to && owner.agent === agent) {
-    persistStringRecord(RESTORED_DRAFT_OWNER_KEY, { ...owner, agent: to })
-  }
-}
-
-export function dismissRestoredDraftNotice(): void {
-  recordFriction('notice_dismissed', 'restored_draft')
-  $restoredDraftNotice.set(null)
-}
-
-/**
- * Undo the restore: put the text back under the dead key (where it was,
- * still recoverable by the same path) and empty the fresh draft. Only while
- * the live text is still exactly what was restored — once the user has
- * edited it, Undo would destroy their work, so it only dismisses the notice.
- * Returns whether the fresh draft was emptied (the caller repaints).
- */
-export function undoRestoredDraft(liveText: string): boolean {
-  const notice = $restoredDraftNotice.get()
-  $restoredDraftNotice.set(null)
-
-  if (!notice || liveText !== notice.text) {
-    return false
-  }
-
-  const current = draftsBySession.get(freshDraftScope())
-  stashSessionDraft(notice.fromKey, notice.text, current?.attachments ?? [])
-  clearSessionDraft(null)
-  recordDislike('undo', 'restored_draft')
 
   return true
 }

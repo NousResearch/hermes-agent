@@ -3,20 +3,19 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 
 import { announceAgentChange } from './agent-change'
-import { agentKey } from './agent-key'
 import { clearRecentPages, recentPagesOwner } from './browser-recents'
-import { rekeyGoneDrafts } from './composer'
-import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
-import { dropComposerReasoningForProfile, migrateComposerReasoningForProfile } from './composer-reasoning-effort'
+import { dropQueuedLaunchPicksForProfile } from './composer-queued-pick'
+import { dropComposerReasoningForProfile } from './composer-reasoning-effort'
 import { composerSpeed } from './composer-speed'
 import { activeGatewayConnectionId } from './gateway'
+import { dropGoneDrafts } from './gone-drafts'
 import { dropPreviewTabsForProfile } from './preview'
 import { normalizeProfileKey } from './profile'
-import { dropResumeLastSessionForProfile, migrateResumeLastSessionForProfile } from './resume-last-session'
+import { dropResumeLastSessionForProfile } from './resume-last-session'
 
 /** The other profile-keyed families a deleted profile leaves behind: a later same-named profile must
  *  not inherit its browser tabs, browser prefs, saved Library items, launch, effort and speed picks, cached resume
- *  preference or waiting text. */
+ *  preference or waiting unsent text. */
 export function dropProfileKeyedFamilies(
   name: string,
   route?: { connectionId?: string; profile?: string; targetProfile?: string }
@@ -33,18 +32,7 @@ export function dropProfileKeyedFamilies(
   dropComposerReasoningForProfile(name, route ? (route.connectionId ?? '') : undefined)
   composerSpeed.drop(name, route ? (route.connectionId ?? '') : undefined)
   dropResumeLastSessionForProfile(target, route ? (route.connectionId ?? '') : undefined)
-  // A route-less delete ran on the active backend.
-  rekeyGoneDrafts(
-    agentKey({ connectionId: route ? connection : activeGatewayConnectionId(), profile: target }),
-    null
-  )
-}
-
-/** Rename counterpart (local connection only, like the tiles it joins). */
-export function migrateProfileKeyedFamilies(from: string, to: string): void {
-  migrateQueuedLaunchPicksForProfile(from, to)
-  migrateComposerReasoningForProfile(from, to)
-  composerSpeed.migrate(from, to)
-  migrateResumeLastSessionForProfile(from, to)
-  rekeyGoneDrafts(agentKey({ profile: from }), agentKey({ profile: to }))
+  // A route-less delete ran on the active machine.
+  const machine = (route ? connection : activeGatewayConnectionId()) || LOCAL_CONNECTION_ID
+  dropGoneDrafts({ connectionId: machine, profile: target, targetProfile: target })
 }

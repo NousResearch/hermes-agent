@@ -1,7 +1,5 @@
-import { agentKey } from '@/store/agent-key'
-import { announceGoneSessionDraft } from '@/store/composer'
-import { activeGatewayConnectionId } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
+import { announceGoneSessionDraft, goneChatOwner } from '@/store/gone-drafts'
 import { $activeGatewayProfile, $gatewaySwapTarget, normalizeProfileKey } from '@/store/profile'
 import { setResumeFailedSessionId } from '@/store/session'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
@@ -29,13 +27,7 @@ export async function recoverGoneResume({
   storedSessionId
 }: GoneResumeRecovery) {
   const sessionProfile = stored?.profile
-  // With no owner on record, the agent this window asked is the one that answered "gone".
-  const agent = agentKey(
-    ownerRoute ?? {
-      connectionId: stored?.connection_id || activeGatewayConnectionId(),
-      profile: sessionProfile || $activeGatewayProfile.get()
-    }
-  )
+  const owner = goneChatOwner(ownerRoute, stored)
 
   // A 404 is only trustworthy from the backend that owns the session. A
   // cross-profile open races the gateway swap (#88540); re-resolve before
@@ -65,9 +57,7 @@ export async function recoverGoneResume({
     return
   }
 
-  // A definitively gone session's unsent text still belongs to the draft.
-  // The composer's swap carries it over with an undoable notice (#111868), into a new
-  // chat with this chat's own agent only: the open one can belong to another.
-  announceGoneSessionDraft(storedSessionId, agent)
+  // A definitively gone session's unsent text waits for a new chat with the same agent (#111868).
+  announceGoneSessionDraft(storedSessionId, owner)
   onDraft()
 }

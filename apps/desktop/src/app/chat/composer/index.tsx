@@ -257,33 +257,29 @@ function ComposerAboveStrip({
 
 function ComposerSurfaceBanners({
   activeQueueSessionKey,
-  clearDraft,
   editingQueuedPrompt,
   exitQueuedEdit,
   queueEdit,
+  restoreGoneDraft,
   sessionId,
   showVoiceActivity,
-  syncDraftFromEditor,
   voiceActivityState
 }: {
   activeQueueSessionKey: string | null
-  clearDraft: () => void
   editingQueuedPrompt: boolean
   exitQueuedEdit: Parameters<typeof QueuedEditBanner>[0]['onExit']
   queueEdit: unknown
+  restoreGoneDraft: (key: string) => void
   sessionId: string | null | undefined
   showVoiceActivity: boolean
-  syncDraftFromEditor: () => string
   voiceActivityState: Parameters<typeof VoiceActivity>[0]['state']
 }) {
   return (
     <>
       <ComposerTopSlot sessionId={sessionId} />
-      <RestoredDraftNotice
-        freshDraft={!activeQueueSessionKey || isFreshDraftScope(activeQueueSessionKey)}
-        onUndone={clearDraft}
-        readLiveText={syncDraftFromEditor}
-      />
+      {isFreshDraftScope(activeQueueSessionKey) && !editingQueuedPrompt && (
+        <RestoredDraftNotice onRestore={restoreGoneDraft} />
+      )}
       {/* Portal draws dictation inside its own strip; read-aloud never has one, so its
           playback bar stays here for BOTH bodies (HADESK-378 #16). */}
       {showVoiceActivity && <VoiceActivity state={voiceActivityState} />}
@@ -657,6 +653,7 @@ export const ChatBar = memo(function ChatBar({
     requestMainFocus,
     sessionIdRef,
     setComposerText,
+    restoreGoneDraft,
     stashAt,
     syncDraftFromEditor,
     takeDraftRetry
@@ -1869,13 +1866,12 @@ export const ChatBar = memo(function ChatBar({
                     All four render nothing until something contributes. */}
                   <ComposerSurfaceBanners
                     activeQueueSessionKey={activeQueueSessionKey}
-                    clearDraft={clearDraft}
                     editingQueuedPrompt={Boolean(editingQueuedPrompt)}
                     exitQueuedEdit={exitQueuedEdit}
                     queueEdit={queueEdit}
+                    restoreGoneDraft={restoreGoneDraft}
                     sessionId={sessionId}
                     showVoiceActivity={surfaceMode.showClassicVoiceActivity}
-                    syncDraftFromEditor={syncDraftFromEditor}
                     voiceActivityState={voiceActivityState}
                   />
                   {surfaceMode.portal ? (

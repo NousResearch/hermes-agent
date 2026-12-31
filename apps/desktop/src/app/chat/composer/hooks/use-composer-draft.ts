@@ -1,6 +1,5 @@
 import { useAui, useAuiState, useComposerRuntime } from '@assistant-ui/react'
 import { SLASH_COMMAND_RE } from '@hermes/shared'
-import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
@@ -9,9 +8,9 @@ import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
-  adoptGoneSessionDraft,
   adoptNewSessionDraft,
   advanceMainDraftGeneration,
+  clearSessionDraft,
   type ComposerAttachment,
   type ComposerDraftSyncMode,
   draftKey,
@@ -20,7 +19,6 @@ import {
   mainComposerScope,
   newSessionDraftAnnouncedFor,
   onComposerDraftSyncRequest,
-  releaseRestoredDraft,
   reloadPersistedDrafts,
   savedDraftAt,
   stashSessionDraft,
@@ -39,7 +37,7 @@ import { isBrowsingHistory } from '@/store/composer-input-history'
 import { adoptInterruptedSend, type InterruptedSendHandlers, restoreInterruptedSend } from '@/store/composer-outbox'
 import { $composerPopout } from '@/store/composer-popout'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
-import { $newChatAgentKey, newChatAgentKey } from '@/store/new-chat-agent'
+import { holdAnnouncedGoneDraft, offeredGoneDraft } from '@/store/gone-drafts'
 import { notify } from '@/store/notifications'
 import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $portalShell } from '@/store/shell-variant'
@@ -556,6 +554,22 @@ export function useComposerDraft({
     }
   }, [setComposerText, target])
 
+  // The user took the offered draft of a gone chat: it joins whatever this new chat already holds. Saved
+  // here before it stops waiting, so no moment has it nowhere.
+  const restoreGoneDraft = (key: string) => {
+    // Asked again at the click: the new chat may have moved to another agent since the offer was drawn.
+    if (offeredGoneDraft() !== key) {
+      return
+    }
+
+    const held = takeSessionDraft(key)
+    const text = [syncDraftFromEditor(), held.text].filter(part => part.trim()).join('\n\n')
+    const attachments = [...attachmentScope.$attachments.get(), ...held.attachments]
+    stashAt(draftScopeRef.current, text, attachments)
+    clearSessionDraft(key)
+    loadIntoComposer(text, attachments)
+  }
+
   // Schedule the debounced per-session stash of `text`. Browsing history /
   // editing a queued prompt suppress it so recalled text never clobbers the
   // draft. A text already scheduled for this scope keeps its timer: typed text
@@ -814,15 +828,11 @@ export function useComposerDraft({
       }
     }
 
-    if (!activeQueueSessionKey || isFreshDraftScope(activeQueueSessionKey)) {
-      // The reverse handoff: a session the user was typing into turned out
-      // to be gone and the window dropped to a fresh draft (#111868). The
-      // outgoing composer's cleanup has already stashed the live text under
-      // the dead key — whether that was this instance's previous scope or an
-      // unmounted one's — so move it into the fresh draft when the gone
-      // verdict announced it. No announcement, no-op. Never an `else` of the
-      // forward handoff: a composer mounting on the fresh key passes both.
-      adoptGoneSessionDraft(newChatAgentKey())
+    if (isFreshDraftScope(activeQueueSessionKey)) {
+      // The reverse case: the session on screen turned out to be gone and the window dropped to a new
+      // chat (#111868). The outgoing composer's cleanup has stashed its live text by now, whether that
+      // was this instance or an unmounted one, so this is the first moment all of it can be put aside.
+      holdAnnouncedGoneDraft()
     }
 
     draftScopeRef.current = activeQueueSessionKey
@@ -948,19 +958,6 @@ export function useComposerDraft({
     }
   }, [activeQueueSessionKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Restored text belongs to the agent it was written for: when the open new chat is
-  // re-pointed at another one, untouched text leaves the box and waits for its own.
-  const newChatAgent = useStore($newChatAgentKey)
-
-  useLayoutEffect(() => {
-    const scope = draftScopeRef.current
-    const fresh = !scope || isFreshDraftScope(scope)
-
-    if (newChatAgent && fresh && releaseRestoredDraft(newChatAgent, syncDraftFromEditor())) {
-      loadIntoComposer('', [])
-    }
-  }, [newChatAgent]) // eslint-disable-line react-hooks/exhaustive-deps
-
   // The HUD handoff's two verbs. Entering HUD mode flushes this editor's text
   // into the shared stash so the HUD's composer boots with it; leaving repaints
   // from the stash so whatever the HUD typed (or sent, clearing it) is what the
@@ -1061,6 +1058,7 @@ export function useComposerDraft({
     loadIntoComposer,
     rememberDraftRetry,
     requestMainFocus,
+    restoreGoneDraft,
     sessionIdRef,
     setComposerText,
     stashAt,

@@ -1,32 +1,45 @@
 import { useStore } from '@nanostores/react'
+import { computed } from 'nanostores'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
-import { $restoredDraftNotice, dismissRestoredDraftNotice, undoRestoredDraft } from '@/store/composer'
+import { $goneDraftKeys, clearSessionDraft, takeSessionDraft } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { recordFriction } from '@/store/desktop-metrics'
+import { $fleetRoster } from '@/store/fleet-roster'
+import { offeredGoneDraft } from '@/store/gone-drafts'
+import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
+import { $connection } from '@/store/session'
 
-interface RestoredDraftNoticeProps {
-  /** The composer is showing the fresh draft (no session scope). */
-  freshDraft: boolean
-  /** Clear the editor after Undo emptied the fresh draft. */
-  onUndone: () => void
-  /** Latest live editor text — Undo only applies while it is still what was restored. */
-  readLiveText: () => string
-}
+// Every store the answer is read from: the waiting texts, the new chat's agent, and who an alias stands for.
+const $offeredGoneDraft = computed(
+  [
+    $goneDraftKeys,
+    $newChatRoute,
+    $newChatProfile,
+    $newChatConnectionId,
+    $activeGatewayProfile,
+    $connection,
+    $connectionsRegistry,
+    $fleetRoster
+  ],
+  offeredGoneDraft
+)
 
 /**
- * "Restored your unsent message" strip above the fresh draft's input
- * (#111868). Offers, never hijacks: no focus move, no navigation, no toast —
- * the text is simply in the composer with a way to put it back. Renders
- * nothing outside the fresh draft, so opening another session hides it
- * without consuming the Undo.
+ * Offers the unsent message of a chat that no longer exists (#111868) above a
+ * new chat with the same agent. Never fills the box by itself: the text waits
+ * until the user restores or discards it.
  */
-export function RestoredDraftNotice({ freshDraft, onUndone, readLiveText }: RestoredDraftNoticeProps) {
-  const notice = useStore($restoredDraftNotice)
+export function RestoredDraftNotice({ onRestore }: { onRestore: (key: string) => void }) {
+  const key = useStore($offeredGoneDraft)
   const { t } = useI18n()
 
-  if (!notice || !freshDraft) {
+  if (!key) {
     return null
   }
+
+  const { attachments, text } = takeSessionDraft(key)
 
   return (
     <div
@@ -34,28 +47,31 @@ export function RestoredDraftNotice({ freshDraft, onUndone, readLiveText }: Rest
       data-slot="composer-restored-draft"
       role="status"
     >
-      <div className="min-w-0 text-[0.7rem] text-muted-foreground/88">{t.composer.restoredDraftNotice}</div>
+      <div className="min-w-0 text-[0.7rem] text-muted-foreground/88">
+        <div>{t.composer.unsentDraftNotice}</div>
+        <div className="truncate text-foreground">
+          {text.trim() || attachments.map(attachment => attachment.label).join(', ')}
+        </div>
+      </div>
       <div className="flex shrink-0 items-center gap-1">
         <Button
           className="h-6 rounded-md px-2 text-[0.68rem]"
+          onClick={() => onRestore(key)}
+          type="button"
+          variant="ghost"
+        >
+          {t.zones.restore}
+        </Button>
+        <Button
+          className="h-6 rounded-md px-2 text-[0.68rem]"
           onClick={() => {
-            if (undoRestoredDraft(readLiveText())) {
-              onUndone()
-            }
+            void recordFriction('notice_dismissed', 'restored_draft')
+            clearSessionDraft(key)
           }}
           type="button"
           variant="ghost"
         >
-          {t.composer.restoredDraftUndo}
-        </Button>
-        <Button
-          aria-label={t.common.close}
-          className="h-6 rounded-md px-2 text-[0.68rem]"
-          onClick={dismissRestoredDraftNotice}
-          type="button"
-          variant="ghost"
-        >
-          ×
+          {t.composer.queueLostDiscard}
         </Button>
       </div>
     </div>

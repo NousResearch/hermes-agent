@@ -303,17 +303,13 @@ def build_model_options_payload(
         return on_demand_usage_payload(
             skip=lambda slug: route is not None and _row_follows_session_route(slug, route, ctx.current_provider, 1))
     refresh = bool(refresh)
-    from hermes_cli.catalog_answers import collect_catalog_answers, refresh_failure
-    with collect_catalog_answers() as answers:
-        payload = build_models_payload(
-            ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
-            picker_hints=True, canonical_order=True, pricing=True, pricing_cache_only=not refresh,
-            capabilities=True, featured=True, for_picker=True, fast_custom_probe=False,
-            refresh=refresh, probe_custom_providers=refresh, probe_current_custom_provider=not refresh,
-            non_blocking_catalogs=not refresh,
-        )
-    if refresh and (failure := refresh_failure(answers, [_slug(row) for row in payload["providers"]])):
-        payload["refresh_failure"] = failure
+    payload = build_models_payload(
+        ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
+        picker_hints=True, canonical_order=True, pricing=True, pricing_cache_only=not refresh,
+        capabilities=True, featured=True, for_picker=True, fast_custom_probe=False,
+        refresh=refresh, probe_custom_providers=refresh, probe_current_custom_provider=not refresh,
+        non_blocking_catalogs=not refresh,
+    )
     _apply_limits(payload["providers"])
     _apply_usage(payload["providers"], context=ctx)
     if ctx.serving_fallback:

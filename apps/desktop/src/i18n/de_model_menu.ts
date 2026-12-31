@@ -8,7 +8,7 @@ export const deModelMenu = {
   refreshModelsUpdated: 'Modellliste aktualisiert.',
   refreshModelsUnchanged: 'Keine Änderungen an der Modellliste.',
   refreshModelsFailed: 'Die Modellliste konnte nicht aktualisiert werden.',
-  refreshModelsPartial: 'Einige Modelle konnten nicht aktualisiert werden.',
+  refreshModelsUnreachable: (names: string) => `Nicht erreichbar: ${names}`,
   favorites: 'Favoriten',
   addFavorite: 'Zu Favoriten hinzufügen',
   removeFavorite: 'Aus Favoriten entfernen',

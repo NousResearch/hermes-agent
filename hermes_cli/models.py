@@ -26,9 +26,8 @@ from typing import Any, NamedTuple, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
-from hermes_cli.catalog_answers import note_catalog_answer
+from hermes_cli.catalog_reach import catalog_request
 from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry, discovery_route
-from hermes_cli.models_detect import _relay_model_catalog
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -73,7 +72,7 @@ logger = logging.getLogger(__name__)
 
 def _urlopen_model_catalog_request(req: urllib.request.Request, *, timeout: float, ssl_context=None):
     """Open catalog requests without forwarding headers across origins."""
-    return open_credentialed_url(req, timeout=timeout, ssl_context=ssl_context)
+    return catalog_request()(open_credentialed_url)(req, timeout=timeout, ssl_context=ssl_context)
 
 
 def _get_json(
@@ -87,7 +86,6 @@ def _get_json(
         if req.get_header("Accept-encoding") == "gzip" and resp.headers.get("Content-Encoding", "").lower() == "gzip":
             body = gzip.decompress(body)
         return json.loads(body.decode())
-
 
 
 def _read_json_cache(path: Path, *, errors=Exception) -> Optional[dict]:
@@ -673,7 +671,6 @@ def fetch_openrouter_models(
     previous = list(snapshot.curated) if snapshot is not None else None
 
     live = _fetch_live_catalog_index(_OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request)
-    note_catalog_answer("openrouter", live is not None)
     if live is None:
         return previous or fallback
     live_items, live_by_id = live
@@ -1563,7 +1560,6 @@ def _profile_live_catalog(normalized: str) -> Optional[list[str]]:
             live = profile.fetch_models()
         except Exception as exc:  # a failed subprocess launch degrades to the curated list, like api_key below
             logger.debug("external_process catalog fetch failed for %s: %s", normalized, exc)
-            note_catalog_answer(normalized, False)
             live = None
         # Same merge as setup (`_model_flow_plugin_provider`) so /model, the Desktop picker and
         # `hermes model` offer one list: live ids plus any pinned id the probe omitted.
@@ -1583,8 +1579,6 @@ def probe_profile_catalog(normalized: str, profile, api_key: Optional[str], base
             live = profile.fetch_models(api_key=api_key, base_url=base_url)
         except Exception:
             live = None
-        if profile.supports_model_listing:
-            note_catalog_answer(normalized, live is not None)
     return merge_profile_catalog(normalized, profile, live)
 
 
@@ -1665,6 +1659,26 @@ def _configured_relay_base_url(provider: str, *, respect_opt_in: bool = True) ->
     return "" if normalize_route_base_url(base_url) in canonical else base_url
 
 
+def _relay_model_catalog(normalized: str, relay: str) -> Optional[list[str]]:
+    """Live catalog probed at a configured ``model.base_url`` relay, or None to fall through.
+
+    Returns only the relay's live ids (no curated merge): a relay user must see the relay's
+    catalog, and a failed/empty probe degrades to the canonical fetchers untouched.
+    """
+    try:
+        from providers import get_provider_profile
+
+        profile = get_provider_profile(normalized)
+        if profile is None or getattr(profile, "auth_type", "") != "api_key":
+            return None
+        from hermes_cli.auth_declared_providers import relay_probe_api_key
+        api_key = relay_probe_api_key(normalized, relay, *_api_key_credentials(normalized))
+        live = profile.fetch_models(api_key=api_key, base_url=relay)
+        return [str(m) for m in (live or []) if m] or None
+    except Exception:
+        return None
+
+
 # Registry ids with no profile whose fetcher resolves `model.base_url` itself (`_openai_catalog` via
 # `_openai_discovery_base_url`); profiles declare it with ``ProviderProfile.relay_aware_catalog``.
 _RELAY_AWARE_CATALOG_FETCHERS = frozenset({"openai", "openai-api"})
@@ -1699,9 +1713,7 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
     fetch, then the static list (merged with models.dev for ``_MODELS_DEV_PREFERRED`` providers)."""
     requested = str(provider or "").strip().lower()
     if requested == "ollama":
-        models = _ollama_local_catalog(force_refresh)
-        note_catalog_answer("ollama", bool(models) or _ollama_native_probe_reachable())
-        return models
+        return _ollama_local_catalog(force_refresh)
 
     normalized = normalize_provider(provider)
     # A configured `model.base_url` relay is TERMINAL for live catalog egress: the picker must
@@ -1712,7 +1724,6 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
     relay = _configured_relay_base_url(provider or "")
     if relay:
         relayed = _relay_model_catalog(normalized, relay)
-        note_catalog_answer(normalized, bool(relayed))
         if relayed:
             return _chat_catalog_rows(relayed)
         return _static_catalog(normalized, _catalog_fetcher(normalized))
@@ -1720,7 +1731,6 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
     if fetcher is not None:
         models = fetcher(normalized, force_refresh)
         if models is not None:
-            note_catalog_answer(normalized, bool(models) and not isinstance(models, CuratedFallbackModels))
             return _chat_catalog_rows(models)
         if _configured_relay_base_url(provider or "", respect_opt_in=False):  # declined relay: no vendor egress
             return _static_catalog(normalized, fetcher)
@@ -1728,9 +1738,6 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
         models = _profile_live_catalog(normalized)
     except Exception:
         models = None
-    # The built-in fetcher declined and no profile probe noted an answer. Azure's Anthropic routes have no listing.
-    if normalized in _PROVIDER_CATALOG_FETCHERS and normalized != "azure-foundry":
-        note_catalog_answer(normalized, False)
     return _chat_catalog_rows(models) if models is not None else _static_catalog(normalized, fetcher)
 
 

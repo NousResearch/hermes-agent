@@ -8,7 +8,7 @@ export const ruModelMenu = {
   refreshModelsUpdated: 'Список моделей обновлён.',
   refreshModelsUnchanged: 'В списке моделей нет изменений.',
   refreshModelsFailed: 'Не удалось обновить список моделей.',
-  refreshModelsPartial: 'Не удалось обновить некоторые модели.',
+  refreshModelsUnreachable: (names: string) => `Не удалось подключиться: ${names}`,
   favorites: 'Избранное',
   addFavorite: 'Добавить в избранное',
   removeFavorite: 'Убрать из избранного',

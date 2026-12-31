@@ -10,7 +10,7 @@ export const enModelMenu: Translations['shell']['modelMenu'] = {
   refreshModelsUpdated: 'Model list updated.',
   refreshModelsUnchanged: 'No changes to the model list.',
   refreshModelsFailed: 'Could not refresh models.',
-  refreshModelsPartial: 'Could not refresh some models.',
+  refreshModelsUnreachable: (names: string) => `Could not reach: ${names}`,
   favorites: 'Favorites',
   addFavorite: 'Add to favorites',
   removeFavorite: 'Remove from favorites',

@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hermes_cli.catalog_answers import note_catalog_answer
 from hermes_cli.version_info import hermes_user_agent
 from utils import atomic_json_write
 
@@ -393,7 +392,6 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     if not force_refresh and copy is None and _backing_off("manifest", cfg["url"]):
         return {}
     outcome = _revalidate(cfg["url"], DEFAULT_FETCH_TIMEOUT, copy)
-    note_catalog_answer("nous", not _backing_off("manifest", cfg["url"]))  # Nous rows come from the manifest
     if (new_copy := _read_disk_cache()) is not None:
         return _remember(new_copy.body, new_copy.mtime)
     if isinstance(outcome, Changed):  # the cache write failed; serve what was fetched
@@ -424,8 +422,9 @@ def refresh_catalogs() -> bool:
     """The explicit refresh behind ``/model --refresh``, ``hermes model --refresh`` and ``model.options
     {refresh: true}``: drop every cached provider list and fetch backoff, then revalidate the manifest
     now (a 304 still counts as fresh). Blocking."""
-    from hermes_cli.models import clear_provider_models_cache
+    from hermes_cli.models import _probe_neg_cache, clear_provider_models_cache
     clear_provider_models_cache()
+    _probe_neg_cache.clear()  # also ask servers again that timed out a moment ago
     return bool(get_catalog(force_refresh=True))
 
 

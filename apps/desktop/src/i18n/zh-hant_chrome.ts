@@ -311,7 +311,7 @@ export const zhHantChrome = {
       refreshModelsUpdated: '模型清單已更新。',
       refreshModelsUnchanged: '模型清單沒有變更。',
       refreshModelsFailed: '無法重新整理模型清單。',
-      refreshModelsPartial: '部分模型無法重新整理。',
+      refreshModelsUnreachable: (names: string) => `無法連線：${names}`,
       favorites: '我的最愛',
       addFavorite: '加入我的最愛',
       removeFavorite: '從我的最愛移除',

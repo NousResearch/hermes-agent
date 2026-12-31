@@ -8,7 +8,7 @@ export const frModelMenu = {
   refreshModelsUpdated: 'Liste des modèles mise à jour.',
   refreshModelsUnchanged: 'Aucun changement dans la liste des modèles.',
   refreshModelsFailed: 'Impossible d’actualiser les modèles.',
-  refreshModelsPartial: 'Impossible d’actualiser certains modèles.',
+  refreshModelsUnreachable: (names: string) => `Impossible de joindre : ${names}`,
   favorites: 'Favoris',
   addFavorite: 'Ajouter aux favoris',
   removeFavorite: 'Retirer des favoris',

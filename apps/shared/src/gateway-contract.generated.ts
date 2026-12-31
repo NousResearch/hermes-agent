@@ -933,7 +933,6 @@ export interface ModelOptionsResult {
   model?: string
   provider?: string
   serving_fallback?: PickerFallbackRoute | null
-  refresh_failure?: 'some' | 'all' | null
 }
 /** One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path, ``usage_pending`` a single login whose usage is still being read in the background). */
 export interface ModelOptionProvider {
@@ -964,6 +963,7 @@ export interface ModelOptionProvider {
   usage_basis?: string | null
   usage_basis_name?: string | null
   usage_free_models?: string[] | null
+  unreachable?: boolean | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
   selection_warnings?: Record<string, string> | null

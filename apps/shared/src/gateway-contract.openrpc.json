@@ -29686,6 +29686,18 @@
             "default": null,
             "title": "Usage Free Models"
           },
+          "unreachable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unreachable"
+          },
           "limit": {
             "anyOf": [
               {
@@ -29813,22 +29825,6 @@
               }
             ],
             "default": null
-          },
-          "refresh_failure": {
-            "anyOf": [
-              {
-                "enum": [
-                  "some",
-                  "all"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Refresh Failure"
           }
         },
         "required": [

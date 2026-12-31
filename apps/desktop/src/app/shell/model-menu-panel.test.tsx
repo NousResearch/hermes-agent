@@ -86,7 +86,7 @@ function renderPanel(onSelectModel = vi.fn(), onFollowDefaultModel?: () => void)
     </QueryClientProvider>
   )
 
-  return { onSelectModel, content }
+  return { client, onSelectModel, content }
 }
 
 describe('ModelMenuPanel MoA presets', () => {
@@ -563,21 +563,39 @@ describe('ModelMenuPanel provider collapse', () => {
     expect($currentProvider.get()).toBe('deepseek')
   })
 
-  it.each([
-    ['all', 'Could not refresh models.'],
-    ['some', 'Could not refresh some models.']
-  ])('does not call a refresh in which %s providers stayed silent a success (#169200)', async (failure, text) => {
+  it('names only the servers that were off, next to what is true of the list (#169200)', async () => {
+    const studio = { models: ['hermes-4-70b'], name: 'Studio server', slug: 'studio', unreachable: true }
+    const saved = [...MOCK_PROVIDERS, { ...studio, unreachable: undefined }]
+    let refreshed = [...MOCK_PROVIDERS, studio]
     getGlobalModelOptions.mockImplementation(async (params?: { refresh?: boolean }) => ({
-      providers: MOCK_PROVIDERS,
-      ...(params?.refresh ? { refresh_failure: failure } : {})
+      providers: params?.refresh ? refreshed : saved
     }))
 
     const { content } = renderPanel()
+    await content.findByText('Studio server')
+    fireEvent.click(await content.findByText('Refresh models'))
+    expect(await content.findByText('Could not reach: Studio server')).toBeTruthy()
+    expect(content.getByRole('status').textContent).toContain('No changes to the model list.')
+
+    // Another provider's new model still counts while that server stays off.
+    refreshed = [{ ...DEEPSEEK_PROVIDER, models: [...DEEPSEEK_PROVIDER.models, 'deepseek-new'] }, GOOGLE_PROVIDER, MOA_PROVIDER, studio]
+    fireEvent.click(await content.findByText('Refresh models'))
+    expect(await content.findByText('Could not reach: Studio server')).toBeTruthy()
+    expect(content.getByRole('status').textContent).toContain('Model list updated.')
+  })
+
+  it('compares with the list at the click, not one an ordinary read stored meanwhile', async () => {
+    const next = { providers: [{ ...DEEPSEEK_PROVIDER, models: ['deepseek-new'] }] }
+    const manual = Promise.withResolvers<typeof next>()
+    getGlobalModelOptions.mockImplementation((params?: { refresh?: boolean }) =>
+      params?.refresh ? manual.promise : Promise.resolve({ providers: MOCK_PROVIDERS })
+    )
+    const { client, content } = renderPanel()
     await content.findByText('DeepSeek')
     fireEvent.click(await content.findByText('Refresh models'))
-
-    expect((await content.findByText(text)).getAttribute('role')).toBe('status')
-    expect(content.getByText('DeepSeek')).toBeTruthy()
+    act(() => void client.setQueriesData({ queryKey: ['model-options'] }, next))
+    await act(async () => manual.resolve(next))
+    expect(await content.findByText('Model list updated.')).toBeTruthy()
   })
 
   it('shows a rejected manual refresh even when the ordinary catalog reread succeeds', async () => {

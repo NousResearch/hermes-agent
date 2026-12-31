@@ -44,6 +44,14 @@ def test_local_client_sees_the_raised_cause_and_chat_keeps_the_apology():
     assert "anthropic" not in chat and "ImportError" not in chat, chat
 
 
+def test_a_local_client_sees_the_cause_without_the_credential_it_quotes(monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    for pad in (0, *range(440, 480, 5)):
+        err = RuntimeError("x" * pad + " refused {'x-api-key': 'opaquevalue12345'}")
+        shown = _committed_error(Platform.LOCAL, err)
+        assert shown.startswith("RuntimeError: ") and "opaque" not in shown
+
+
 def test_a_storage_refusal_keeps_its_published_class_name_for_a_local_client():
     from persistence.core.errors import AuthorityRefusal
 

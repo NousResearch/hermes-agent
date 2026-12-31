@@ -30,6 +30,8 @@ from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.error_surface import auth_kind
 from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
+from agent.redaction.cut import hidden_head
+from agent.redaction.exception_text import mask_exception_text
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
     _sanitize_messages_non_ascii, _sanitize_messages_surrogates, _sanitize_structure_non_ascii,
@@ -373,7 +375,7 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
     try:
         _body = getattr(api_error, "body", None) or getattr(api_error, "response", None)
         if _body is not None:
-            _body_text = str(_body)[:200]
+            _body_text = hidden_head(str(_body), 200, mask_exception_text)
     except Exception:
         pass
     _plines(agent, "🔐 Nous 401 — Portal authentication failed.")
@@ -1443,10 +1445,8 @@ def log_api_error_attempt(
             f"   🌐 Endpoint: {_base}",
         )
         if status_code and status_code < 500:
-            _err_body = getattr(api_error, "body", None)
-            _err_body_str = str(_err_body)[:300] if _err_body else None
-            if _err_body_str:
-                _blines(agent, f"   📋 Details: {_err_body_str}")
+            if _err_body := getattr(api_error, "body", None):
+                _blines(agent, f"   📋 Details: {hidden_head(str(_err_body), 300, mask_exception_text)}")
         _blines(agent, f"   ⏱️  Elapsed: {elapsed_time:.2f}s  Context: {len(api_messages)} msgs, ~{approx_tokens:,} tokens")
 
     if agent._is_openrouter_url() and "support tool use" in error_msg:

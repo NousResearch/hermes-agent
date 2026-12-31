@@ -9,8 +9,8 @@ import json
 import re
 from typing import Any, Dict, Optional
 
-from agent.redact import redact_sensitive_text
 from agent.redaction.cut import hidden_head
+from agent.redaction.exception_text import mask_exception_text
 from agent.retry_utils import _status_of, unwrap_error_list
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
@@ -254,10 +254,10 @@ class ApiErrorSummaryMixin:
         except (ValueError, TypeError, RecursionError):
             pass
         reason = ApiErrorSummaryMixin._coerce_api_error_detail(raw.get("error") or raw if isinstance(raw, dict) else raw)
-        name = hidden_head(name.strip(), 60, redact_sensitive_text) if isinstance(name, str) else ""
+        name = hidden_head(name.strip(), 60, mask_exception_text) if isinstance(name, str) else ""
         # On its own lines while it is masked: some rules need the start of a line ("password=...").
         text = ":\n".join(part for part in (message, name, reason) if part)
-        return " ".join(hidden_head(text, 300, redact_sensitive_text).split())
+        return " ".join(hidden_head(text, 300, mask_exception_text).split())
 
     @_BindsAgentProvider
     def _summarize_api_error(error: Exception, provider: Optional[str] = None) -> str:
@@ -267,7 +267,7 @@ class ApiErrorSummaryMixin:
         transport timeouts → connect/read phase plus the setting to raise; else truncated str(error).
         """
         if isinstance(error, ReportedCauseError):
-            return error.display_text
+            return mask_exception_text(error.display_text)
         raw = str(error)
 
         connect_failure = _connect_failure_summary(error)
@@ -280,7 +280,7 @@ class ApiErrorSummaryMixin:
             return timeout_summary
 
         if is_provider_stream_parse_error(error):
-            return f"Malformed provider streaming response: {hidden_head(raw, 300, redact_sensitive_text)}"
+            return f"Malformed provider streaming response: {hidden_head(raw, 300, mask_exception_text)}"
 
         prefix = _http_prefix(error)
         # Cloudflare / proxy HTML pages: grab the <title> (and Ray ID) for a clean summary
@@ -291,11 +291,11 @@ class ApiErrorSummaryMixin:
             parts.append(title or "HTML error page (title not found)")
             if ray:
                 parts.append(f"Ray {ray.group(1).strip()}")
-            return " — ".join(parts)
+            return mask_exception_text(" — ".join(parts))
 
         # GeminiAPIError already composes a clean one-liner with guidance; don't re-extract the raw body.
         if type(error).__name__ == "GeminiAPIError":
-            return hidden_head(raw, 1000, redact_sensitive_text)
+            return hidden_head(raw, 1000, mask_exception_text)
 
         # JSON body errors from OpenAI/Anthropic SDKs
         body = unwrap_error_list(getattr(error, "body", None))
@@ -305,7 +305,7 @@ class ApiErrorSummaryMixin:
                 return f"{prefix}{upstream}"
             msg = err.get("message")
             if msg:
-                msg = hidden_head(ApiErrorSummaryMixin._coerce_api_error_detail(msg), 300, redact_sensitive_text)
+                msg = hidden_head(ApiErrorSummaryMixin._coerce_api_error_detail(msg), 300, mask_exception_text)
                 return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg}")
 
         # SDK may leave body empty while httpx has the payload. Redact: the body is attacker-influenced
@@ -329,13 +329,13 @@ class ApiErrorSummaryMixin:
                     if isinstance(err, dict) and err.get("message"):
                         if upstream := ApiErrorSummaryMixin._openrouter_upstream_text(err):
                             return f"{prefix}{upstream}"
-                        return hidden_head(f"{prefix}{err['message']}", len(prefix) + 300, redact_sensitive_text)
+                        return hidden_head(f"{prefix}{err['message']}", len(prefix) + 300, mask_exception_text)
                     if payload.get("message"):
-                        return hidden_head(f"{prefix}{payload['message']}", len(prefix) + 300, redact_sensitive_text)
-                return hidden_head(f"{prefix}{snippet}", len(prefix) + 300, redact_sensitive_text)
+                        return hidden_head(f"{prefix}{payload['message']}", len(prefix) + 300, mask_exception_text)
+                return hidden_head(f"{prefix}{snippet}", len(prefix) + 300, mask_exception_text)
 
         # Fallback: truncate the raw string but give more room than 200 chars
-        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{hidden_head(raw, 500, redact_sensitive_text)}")
+        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{hidden_head(raw, 500, mask_exception_text)}")
 
     def _mask_api_key_for_logs(self, key: Any) -> Optional[str]:
         # Callable bearer providers (Entra ID, key_cmd, Vertex/MiniMax OAuth) are never invoked in
@@ -351,13 +351,13 @@ class ApiErrorSummaryMixin:
         return f"{key[:8]}...{key[-4:]}"
 
     def _clean_error_message(self, error_msg: str) -> str:
-        """Clean up error messages for user display, removing HTML content and truncating."""
+        """Clean up error messages for user display, removing HTML content and credentials and truncating."""
         if not error_msg:
             return "Unknown error"
         # HTML content is common with CloudFlare and gateway error pages
         if error_msg.strip().startswith('<!DOCTYPE html') or '<html' in error_msg:
             return "Service temporarily unavailable (HTML error page returned)"
-        cleaned = ' '.join(error_msg.split())
+        cleaned = ' '.join(mask_exception_text(error_msg).split())
         if len(cleaned) > 150:
             cleaned = cleaned[:150] + "..."
         return cleaned

@@ -243,6 +243,26 @@ describe('PendingApprovalStack', () => {
     expect(screen.getByText('chmod -R 777 /tmp/x')).toBeTruthy()
   })
 
+  it('shows the script and reason on a background delegate approval', () => {
+    const command = "execute_code <<'PY'\nprint(1)\nPY"
+    const why = 'Smart review denied automatic execution of this script.'
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      command,
+      description: 'Script needs approval',
+      kind: 'command',
+      lifetime: 'dispatch',
+      sessionId: 'sess-1',
+      smartDenied: true,
+      why
+    })
+    const { container } = render(<PendingApprovalStack />)
+
+    expect(container.textContent).toContain(command)
+    expect(screen.getByText(why)).toBeTruthy()
+    expect(screen.queryByText('Folder access')).toBeNull()
+  })
+
   it('says which policy asked and links to where saved approvals are managed', () => {
     const asked =
       'Asked because approvals are set to Manual and no saved approval for this chat or profile covers this.'

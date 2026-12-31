@@ -147,6 +147,10 @@ def _resolve_stt_client_config() -> dict[str, Any]:
 
     if provider in _STT_KEYED:
         env_var, default_model, base = _STT_KEYED[provider]
+        if provider == "mistral":
+            from speech.transcription.cloud import _resolve_mistral_context_bias
+            if _resolve_mistral_context_bias():
+                return _relay("mistral context_bias (sent by the server)")
         api_key = tt._resolve_provider_key(env_var, provider)
         if not api_key:
             return _relay("no credentials")

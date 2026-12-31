@@ -146,13 +146,37 @@ def test_a_hosted_review_without_a_live_session_is_refused_too(staged, reads, na
     assert reads == []
 
 
+@pytest.mark.parametrize("scope", [_hosted, _hosted_turn])
+@pytest.mark.parametrize("params", [{}, {"queued": True}, {"interrupted": True}, {"_hosted_task": {}}])
+def test_a_hosted_prompt_refuses_before_voice_session_and_worker_access(monkeypatch, scope, params):
+    touched = []
+
+    def stop(*args, **kwargs):
+        touched.append(True)
+        return {"result": {"voice_stopped": True}}
+
+    monkeypatch.setattr(server, "_typed_stop_phrase_response", stop)
+    monkeypatch.setattr(server, "_sess_nowait", stop)
+    with scope():
+        reply = _rpc("prompt.submit", session_id=SID, text="stop", **params)
+    assert not touched
+    assert REFUSED in reply["error"]["message"]
+
+
+@pytest.mark.parametrize("command", ["/skills pending", "SKILLS\tdiff example", "skills approve all"])
+def test_slash_reviews_refuse_before_the_named_profile_is_selected(staged, reads, command):
+    server._sessions[SID]["profile_home"] = str(get_hermes_home() / "profiles" / "named")
+    with _hosted_turn():
+        reply = _rpc("slash.exec", session_id=SID, command=command)
+    assert REFUSED in reply["result"]["output"] and reads == []
+
+
 @pytest.mark.parametrize("command", ["/memory approve all", "/skills approve all", "/mm all", "/ss all"])
 def test_a_hosted_desktop_fallback_or_alias_approves_nothing(staged, command):
     before = _files()
     with _hosted():
-        # A session this backend lost fails slash.exec for all but /memory, so Desktop retries here.
         reply, fell_back = _desktop(command, session_id="gone")
-        assert fell_back is not command.startswith(("/memory", "/mm"))
+        assert not fell_back
         assert REFUSED in reply["result"]["output"]
         assert REFUSED in _desktop(command)[0]["result"]["output"]
     assert _files() == before

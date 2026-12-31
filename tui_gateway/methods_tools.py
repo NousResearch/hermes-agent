@@ -989,10 +989,10 @@ def _cmd_exec_session(params, rid):
     if params.get("attachments") is not None:
         return None, _err(rid, 4000, "slash.exec attachments are not supported by this backend")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     command = params.get("command")
-    if isinstance(command, str) and (
-            refusal := _tools_mod("tools.context").host_feature_refusal("builtin_memory", "/memory")):
-        name = (command.strip().lstrip("/").split(maxsplit=1) or [""])[0]
-        if _resolve_name(name) == "memory":  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    if isinstance(command, str) and not _tools_mod("tools.context").host_feature_enabled("local_worker"):
+        parts = command.strip().lstrip("/").split(maxsplit=1)
+        name = _resolve_name(parts[0]) if parts else ""  # ty: ignore[unresolved-reference]  # server globals
+        if refusal := _hosted_review_refusal(name, parts[1] if len(parts) > 1 else ""):  # ty: ignore[unresolved-reference]  # server globals
             return None, _ok(rid, {"output": refusal})  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     return _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
 

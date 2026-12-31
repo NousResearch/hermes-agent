@@ -948,6 +948,11 @@ from gateway.session_surface import SURFACES as _CLIENT_SURFACES
 
 @method("prompt.submit")
 def _(rid, params: dict) -> dict:
+    # Both execution paths own local agents and transcripts. Reject before voice effects,
+    # busy-turn corrections or queued work can outlive the caller's scope.
+    from tools.context import host_feature_refusal
+    if refusal := host_feature_refusal("local_worker", "prompt.submit"):
+        return _err(rid, 4120, refusal)
     from hermes_cli.input_sanitize import sanitize_user_prompt_text
     sid = params.get("session_id", "")
     raw_text = params.get("text", "")

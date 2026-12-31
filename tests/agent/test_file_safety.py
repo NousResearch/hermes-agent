@@ -123,3 +123,20 @@ class TestContextLocalHomeOverride:
             assert _hermes_home_path().resolve() == override.resolve()
         finally:
             reset_hermes_home_override(token)
+
+    @pytest.mark.parametrize("getter_name", ["get_hermes_home", "get_default_hermes_root"])
+    def test_constants_path_propagates_getter_failure_instead_of_substituting_home(
+        self, tmp_path, monkeypatch, getter_name
+    ):
+        """A failing hermes_constants getter raises; no hardcoded ~/.hermes fallback is returned."""
+        import hermes_constants
+        from agent.file_safety import _constants_path
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+
+        def _fail():
+            raise RuntimeError("constant unavailable")
+
+        monkeypatch.setattr(hermes_constants, getter_name, _fail)
+        with pytest.raises(RuntimeError, match="constant unavailable"):
+            _constants_path(getter_name)

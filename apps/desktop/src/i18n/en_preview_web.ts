@@ -6,8 +6,7 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   appFailedToBoot: 'Preview app failed to boot',
   serverNotFound: 'Server not found',
   siteSignInTitle: 'Sign in to this site',
-  siteSignInBody:
-    'This site is asking for a user name and password. The request comes from the site, not from Hermes.',
+  siteSignInBody: 'This site is asking for a user name and password. The request comes from the site, not from Hermes.',
   siteSignInUser: 'User name',
   siteSignInPassword: 'Password',
   siteSignInRetry: 'The site did not accept that user name and password. Try again.',

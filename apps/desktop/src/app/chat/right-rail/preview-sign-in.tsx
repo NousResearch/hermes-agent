@@ -110,7 +110,9 @@ export function PreviewSignIn({ answer, open }: ReturnType<typeof usePreviewSign
                 ref={focusOnOpen}
               >
                 <DialogHeader>
-                  <DialogTitle icon={Globe} id={`${fieldId}-title`}>{copy.siteSignInTitle}</DialogTitle>
+                  <DialogTitle icon={Globe} id={`${fieldId}-title`}>
+                    {copy.siteSignInTitle}
+                  </DialogTitle>
                   <div className="font-mono text-xs break-all text-foreground">{request.origin}</div>
                   <DialogDescription id={`${fieldId}-body`}>{copy.siteSignInBody}</DialogDescription>
                 </DialogHeader>

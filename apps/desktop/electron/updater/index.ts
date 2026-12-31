@@ -99,6 +99,8 @@ export interface UpdaterApplyResultWire {
 export interface UpdaterApplyOptions {
   /** The user has seen what the install waits for, and goes ahead. */
   confirmActiveWork?: boolean
+  /** The user chose to stop that work instead of waiting for it. */
+  stopActiveWork?: boolean
   /** Set by main for metrics only: `fetch` as a download starts, `prepare` once it is downloaded, `install` once Hermes stopped for the installer. */
   onStep?: (step: 'fetch' | 'prepare' | 'install') => void
 }
@@ -114,4 +116,6 @@ export interface UpdaterStrategy {
   preparedVersion?(): string | undefined
   /** What will keep Hermes closed until it finishes, when this update installs only after that. */
   activeWork?(): Promise<readonly unknown[]>
+  /** Whether `stopActiveWork` can stop that work, so the window may offer it. */
+  canStopActiveWork?(): boolean
 }

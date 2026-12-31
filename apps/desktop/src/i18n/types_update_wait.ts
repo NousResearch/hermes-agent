@@ -4,6 +4,8 @@ export interface UpdateWaitCopy {
   preflightBody: string
   /** Windows app update: Hermes closes, waits up to 10 minutes for the work, then stops it. */
   windowsAppBody: string
+  /** macOS/Linux source update: Hermes closes and waits for the work, or stops it if the user says so. */
+  sourceAppBody: string
   preflightErrorHeading: string
   retryCheck: string
   updateWhenIdle: string

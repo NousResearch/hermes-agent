@@ -6,6 +6,8 @@ export const esUpdateWait: UpdateWaitCopy = {
     'El trabajo en curso nunca se interrumpe. Iniciar la actualización ahora espera a que terminen antes de reiniciar.',
   windowsAppBody:
     'Hermes se cierra mientras esto termina, durante un máximo de 10 minutos; después se actualiza y vuelve a abrirse. Lo que siga en curso pasado ese tiempo se detiene.',
+  sourceAppBody:
+    'Hermes se cierra y espera a que esto termine, normalmente 30 minutos como máximo; después se actualiza y vuelve a abrirse. Si lo detienes, las respuestas interrumpidas en esta aplicación o en un terminal no continúan solas: envía tu mensaje de nuevo.',
   preflightErrorHeading: 'No se pudo comprobar si hay tareas activas',
   retryCheck: 'Reintentar comprobación',
   updateWhenIdle: 'Actualizar al quedar inactivo',

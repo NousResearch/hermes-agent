@@ -713,6 +713,7 @@ import { heldWaitMessage, holdTicker } from './update-marker-gate'
 import { updateAllConnections } from './update-order'
 import {
   resolveUpdaterMechanism,
+  type UpdaterApplyOptions,
   type UpdaterApplyResultWire,
   type UpdaterStatusWire,
   type UpdaterStrategy
@@ -744,7 +745,7 @@ import {
   reportFailedMacUpdate
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
-import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
+import { ACTIVE_WORK_PATH, applyFailed, localUpdateAllRow, readActiveWork, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { dialedRoute, dialedSource, registerUserDeviceIpc } from './user-device/ipc'
@@ -3411,6 +3412,8 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
     resolveUpdaterBinary,
     remoteGatewayActive: globalRemoteActive,
 
+    // Passive: asking never starts a gateway, and it is this device's own even when a remote one serves the app.
+    activeWork: () => readActiveWork(async () => fetchJsonForBackend(await localGatewayDescriptor(true), ACTIVE_WORK_PATH, { timeoutMs: 8_000 }), rememberLog),
     emitUpdateProgress,
     rememberLog,
     startHermes,
@@ -4134,7 +4137,7 @@ const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =
 //
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
-async function applyUpdates(opts?: { confirmActiveWork?: boolean }): Promise<UpdaterApplyResultWire> {
+async function applyUpdates(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     const declined = await declinedRestartForUnsavedEdits()
 
@@ -15632,11 +15635,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
-  applyUpdates(payload).catch(error => ({
-    ok: false,
-    error: 'apply-failed',
-    message: error?.message || String(error)
-  }))
+  applyUpdates(payload).catch(applyFailed)
 )
 
 ipcMain.handle('hermes:updates:channel:set', async (_event, name: unknown): Promise<UpdaterStatusWire> => {

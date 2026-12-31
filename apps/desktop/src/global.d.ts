@@ -935,7 +935,10 @@ declare global {
       // Soft gateway-mode apply: primary backend was torn down without a window
       // reload. Wipe session lists (skeletons) and re-dial.
       // `detail.profile`: only that profile's route moved (a plugin's setProfileBackend).
-      onConnectionApplied?: (callback: (detail?: { profile?: string }) => void) => () => void
+      // `detail.renamed`: another window renamed this agent; nothing else moved.
+      onConnectionApplied?: (
+        callback: (detail?: { profile?: string; renamed?: { connectionId: string; from: string; to: string } }) => void
+      ) => () => void
       onPowerResume?: (callback: () => void) => () => void
       getOnBattery?: () => Promise<boolean>
       onBatteryChanged?: (callback: (onBattery: boolean) => void) => () => void

@@ -254,36 +254,31 @@ function MessageBubble({
 function MessageList({
   messages,
   highlight,
+  loadingEarlier,
   onShowEarlier,
 }: {
   messages: SessionMessage[];
   highlight?: string;
-  /** Set while the chat has older messages; resolves once they are in `messages`. */
+  loadingEarlier: boolean;
+  /** Set while the chat has older messages. */
   onShowEarlier?: () => Promise<void>;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const drawn = useRef({ count: messages.length, height: 0 });
+  const drawn = useRef<{ count: number; first?: HTMLElement; top: number }>({ count: messages.length, top: 0 });
   const { t } = useI18n();
 
-  // Older messages arrive above: keep the one being read where it is.
+  // Older messages arrive above: move by as much as the message that was first moved. A height
+  // would go stale, since a tool call opens and closes without drawing this list again.
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const topOf = (row?: HTMLElement) => (row ? row.offsetTop - el.offsetTop : 0);
     if (messages.length > drawn.current.count) {
-      el.scrollTop += el.scrollHeight - drawn.current.height;
+      el.scrollTop += topOf(drawn.current.first) - drawn.current.top;
     }
-    drawn.current = { count: messages.length, height: el.scrollHeight };
+    const first = el.children[onShowEarlier ? 1 : 0] as HTMLElement | undefined;
+    drawn.current = { count: messages.length, first, top: topOf(first) };
   });
-
-  const showEarlier = async () => {
-    setLoadingEarlier(true);
-    try {
-      await onShowEarlier?.();
-    } finally {
-      setLoadingEarlier(false);
-    }
-  };
 
   useEffect(() => {
     if (!highlight || !containerRef.current) return;
@@ -308,7 +303,7 @@ function MessageList({
           size="sm"
           className="self-center"
           disabled={loadingEarlier}
-          onClick={() => void showEarlier()}
+          onClick={() => void onShowEarlier()}
         >
           {t.sessions.showEarlier}
         </Button>
@@ -324,6 +319,7 @@ function MessageList({
 export function SessionTranscript({
   messages,
   error,
+  loadingEarlier,
   onShowEarlier,
   highlight,
 }: ReturnType<typeof useTranscript> & { highlight?: string }) {
@@ -345,7 +341,12 @@ export function SessionTranscript({
         </p>
       )}
       {messages && messages.length > 0 && (
-        <MessageList messages={messages} highlight={highlight} onShowEarlier={onShowEarlier} />
+        <MessageList
+          messages={messages}
+          highlight={highlight}
+          loadingEarlier={loadingEarlier}
+          onShowEarlier={onShowEarlier}
+        />
       )}
     </>
   );

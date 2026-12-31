@@ -6,6 +6,8 @@ import { errorMessage } from "@/lib/api-error";
 export function useTranscript(sessionId: string, profile: string | undefined, isExpanded: boolean) {
   const [messages, setMessages] = useState<SessionMessage[] | null>(null);
   const [earlierCursor, setEarlierCursor] = useState<string | null>(null);
+  // Here and not in the list: the request outlives a collapsed row.
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -27,7 +29,8 @@ export function useTranscript(sessionId: string, profile: string | undefined, is
   }, [isExpanded, sessionId, profile, messages]);
 
   const showEarlier = async () => {
-    if (!earlierCursor) return;
+    if (!earlierCursor || loadingEarlier) return;
+    setLoadingEarlier(true);
     setError(null);
     try {
       const older = await api.getSessionMessages(sessionId, profile, earlierCursor);
@@ -35,8 +38,10 @@ export function useTranscript(sessionId: string, profile: string | undefined, is
       setEarlierCursor(older.pagination?.next_cursor ?? null);
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setLoadingEarlier(false);
     }
   };
 
-  return { messages, error, onShowEarlier: earlierCursor ? showEarlier : undefined };
+  return { messages, error, loadingEarlier, onShowEarlier: earlierCursor ? showEarlier : undefined };
 }

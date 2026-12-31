@@ -63,8 +63,11 @@ def test_exit_after_oneshot_flushes_stdio_and_calls_os_exit(
     assert flushed == ["stdout", "stderr"]
 
 
-def test_launch_tui_exports_model_provider_and_toolsets(monkeypatch, main_mod):
+@pytest.mark.parametrize("effort,resume", [(None, None), ("medium", None), ("low", "stored")])
+def test_tui_launch_options(monkeypatch, main_mod, capsys, effort, resume):
     monkeypatch.setenv("HERMES_PYTHON", sys.executable)
+    monkeypatch.setattr(main_mod, "_has_any_provider_configured", lambda: False)
+    monkeypatch.setattr(main_mod, "_start_chat_background_prefetch", lambda: None)
     captured = {}
     active_path_during_call = None
 
@@ -81,11 +84,15 @@ def test_launch_tui_exports_model_provider_and_toolsets(monkeypatch, main_mod):
 
     monkeypatch.setattr(main_mod.subprocess, "call", fake_call)
 
-    with pytest.raises(SystemExit):
-        main_mod._launch_tui(
-            model="nous/hermes-test", provider="nous", toolsets="web, terminal"
-        )
+    with pytest.raises(SystemExit) as exc:
+        main_mod.cmd_chat(_args(
+            model="nous/hermes-test", provider="nous", toolsets="web, terminal",
+            reasoning=effort, resume=resume,
+        ))
 
+    assert exc.value.code == 1  # fake_call ran
+    assert captured["argv"][2:] == ([f"--reasoning={effort}"] if effort else [])
+    assert ("--reasoning applies to new sessions only" in capsys.readouterr().err) == bool(resume and effort)
     env = captured["env"]
     assert env["HERMES_MODEL"] == "nous/hermes-test"
     assert env["HERMES_INFERENCE_MODEL"] == "nous/hermes-test"

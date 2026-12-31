@@ -74,19 +74,26 @@ COMPOSER_PASTES: set[str] = set()  # the placeholders this process's composer ma
 
 
 def save_composer_paste(composer, text: str, line_count: int, fallback: bool) -> str:
-    from tempfile import NamedTemporaryFile
-    from cli import _hermes_home, logger
+    import os
+    from cli import _hermes_home, datetime, logger
 
     composer._tui_paste_counter += 1
     number = composer._tui_paste_counter
     directory = _hermes_home / 'pastes'
     directory.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory, prefix=f'paste_{number}_',
-                            suffix='.txt', delete=False) as saved:
-        saved.write(text)
+    while True:
+        # Another session (or the gateway) can pick the same counter, second and random hex:
+        # mode 'x' is what keeps two sessions from sharing one file.
+        path = directory / f'paste_{number}_{datetime.now().strftime("%H%M%S")}_{os.urandom(4).hex()}.txt'
+        try:
+            with open(path, 'x', encoding='utf-8') as saved:
+                saved.write(text)
+            break
+        except FileExistsError:
+            continue
     logger.info('Collapsed paste #%d: %d lines, %d chars -> %s%s', number, line_count + 1,
-                len(text), saved.name, ' (fallback)' if fallback else '')
-    placeholder = f'[Pasted text #{number}: {line_count + 1} lines → {saved.name}]'
+                len(text), path, ' (fallback)' if fallback else '')
+    placeholder = f'[Pasted text #{number}: {line_count + 1} lines → {path}]'
     COMPOSER_PASTES.add(placeholder)
     owner = getattr(composer, 'session_id', None)
     composer.__dict__.setdefault('_owned_pastes', set()).add((owner, placeholder))

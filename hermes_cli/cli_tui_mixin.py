@@ -1421,6 +1421,10 @@ class CLITuiMixin:
         self._attached_images.clear()
         event.app.invalidate()
         payload = (text, images) if images else text
+        if not images and _PASTE_REF_RE.search(text):
+            # Queued input is read later, after /new may have changed the session: resolve the
+            # pastes this composer owns for the session they were made in, here and not at dequeue.
+            payload = SubmittedPrompt(self._expand_paste_references(text), submitted_at=text.submitted_at)
         # A bang command is treated like a slash command while the agent is busy: it must never
         # be routed into steer/redirect (injecting `!git status` into the model's context as a
         # prompt). It queues and runs locally once the loop drains.

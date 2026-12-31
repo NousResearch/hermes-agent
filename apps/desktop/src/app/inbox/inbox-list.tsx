@@ -1,19 +1,20 @@
 import { Component, createRef, type ReactNode } from 'react'
 
-interface Anchor {
-  element: HTMLElement
+export interface Anchor {
+  /** The element itself, while the list stays on the page. */
+  element?: HTMLElement
   /** The result it shows, if it is a result row. */
   key?: string
   /** Distance from the scroller's top edge before the update. */
   top: number
 }
 
-const rowsOf = (scroller: HTMLElement) => [...scroller.querySelectorAll<HTMLElement>('[data-inbox-key]')]
+export const rowsOf = (scroller: HTMLElement) => [...scroller.querySelectorAll<HTMLElement>('[data-inbox-key]')]
 const topIn = (scroller: HTMLElement, element: HTMLElement) =>
   element.getBoundingClientRect().top - scroller.getBoundingClientRect().top
 
 /** What the reader is on, best first: the focused result, then those from the first visible one down. */
-function readAnchors(scroller: HTMLElement): Anchor[] {
+export function readAnchors(scroller: HTMLElement): Anchor[] {
   // At the top, stay at the top: new results belong on screen.
   if (scroller.scrollTop <= 0) {
     return []
@@ -43,11 +44,13 @@ function readAnchors(scroller: HTMLElement): Anchor[] {
 }
 
 /** Scroll so the first anchor that can stand where it stood does. One that cannot (its closed routine went
- *  to the top of the list) gives way to the next, rather than taking the reader along. */
-function keepPlace(scroller: HTMLElement, anchors: Anchor[]): void {
+ *  to the top of the list) gives way to the next, rather than taking the reader along. In a list that got too
+ *  short for all of them, that is the end. */
+export function keepPlace(scroller: HTMLElement, anchors: Anchor[]): void {
   // By key, not by element: a routine's card is one element that may show a newer result now.
   const rows = new Map(rowsOf(scroller).map(row => [row.dataset.inboxKey, row]))
   const end = scroller.scrollHeight - scroller.clientHeight
+  let tooShort = false
 
   for (const { element, key, top } of anchors) {
     const now = key === undefined ? element : rows.get(key)
@@ -65,6 +68,12 @@ function keepPlace(scroller: HTMLElement, anchors: Anchor[]): void {
 
       return
     }
+
+    tooShort ||= target > end
+  }
+
+  if (tooShort) {
+    scroller.scrollTop = end
   }
 }
 

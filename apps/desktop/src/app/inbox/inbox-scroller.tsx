@@ -4,20 +4,19 @@ import { lastInputModality } from '@/lib/input-modality'
 
 import { RouteTileContext } from '../overlays/overlay-view'
 
-/** How a list was left: the first result on screen and those under it, how far that first one stood
- *  from the top edge, and the result on screen that had the focus. Row keys name the machine and the
- *  agent, so another agent's or machine's list matches none of them and starts at the top. */
+import { type Anchor, keepPlace, readAnchors, rowsOf } from './inbox-list'
+
+/** How a list was left: where its results stood (none at the top), those on screen or below it, and the one
+ *  on screen that had the focus. Row keys name the machine and the agent, so another agent's or machine's
+ *  list matches none of them and starts at the top. */
 interface Place {
-  atTop: boolean
+  anchors: Anchor[]
   focused?: string
   keys: string[]
-  offset: number
 }
 
 /** The page and an Inbox in a split (`RouteTileContext`) each keep their own. */
 const places = new Map<boolean, Place>()
-
-const rowsOf = (scroller: HTMLElement) => [...scroller.querySelectorAll<HTMLElement>('[data-inbox-key]')]
 
 function readPlace(scroller: HTMLElement): Place {
   const box = scroller.getBoundingClientRect()
@@ -27,26 +26,21 @@ function readPlace(scroller: HTMLElement): Place {
   const focused = rows.find(row => row.matches(':focus-within') && row.getBoundingClientRect().top < box.bottom)
 
   return {
-    // At the top, stay at the top: results that arrive meanwhile belong on screen.
-    atTop: scroller.scrollTop <= 0,
+    // Without the elements, which are about to leave the page.
+    anchors: readAnchors(scroller).map(({ key, top }) => ({ key, top })),
     focused: focused?.dataset.inboxKey,
-    keys: rows.map(row => row.dataset.inboxKey!),
-    offset: rows.length ? rows[0].getBoundingClientRect().top - box.top : 0
+    keys: rows.map(row => row.dataset.inboxKey!)
   }
 }
 
 function restorePlace(scroller: HTMLElement, place: Place): void {
-  const rows = new Map(rowsOf(scroller).map(row => [row.dataset.inboxKey, row]))
-  const anchor = place.atTop ? undefined : rows.get(place.keys.find(key => rows.has(key)))
-
-  if (anchor) {
-    scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - place.offset
-  }
+  keepPlace(scroller, place.anchors)
 
   if (place.focused === undefined || lastInputModality() !== 'keyboard') {
     return
   }
 
+  const rows = new Map(rowsOf(scroller).map(row => [row.dataset.inboxKey, row]))
   // Under Unread the opened result has left the list by now: go on from the one after it, else before it.
   const at = place.keys.indexOf(place.focused)
   const nearest = [...place.keys.slice(at), ...place.keys.slice(0, at).reverse()].find(key => rows.has(key))
@@ -59,7 +53,7 @@ function restorePlace(scroller: HTMLElement, place: Place): void {
 }
 
 /** The list's scroll box. It mounts together with its rows and keeps your place for the window's
- *  life, anchored on a row: results that arrive above it do not move what you were reading. */
+ *  life, by the same rule `InboxList` uses while it is on the page: results that arrive do not move it. */
 export function InboxScroller({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   const inSplit = useContext(RouteTileContext)

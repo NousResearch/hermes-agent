@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
+import threading
 
 from .method_ctx import bind_module
 from .resume import read_with_retry as _resume_read_with_retry, resume_with_prefix as _resume_with_prefix
@@ -53,28 +55,46 @@ def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
     ready = session.get("agent_ready")
     if ready is None:
         return None
-    start, cap, notified_slow = time.monotonic(), _agent_build_wait_cap(), False
-    while not ready.wait(timeout=_AGENT_BUILD_WAIT_SLICE):
-        with session["history_lock"]:
-            cancelled = session.get("_turn_cancel_requested") or not session.get("running")
-        if cancelled:
-            return None
-        waited = time.monotonic() - start
-        if waited >= cap:
-            return _err(rid, 5032, _agent_init_timeout_message(waited))
-        build_thread = session.get("_agent_build_thread")
-        if build_thread is not None and not build_thread.is_alive() and not ready.is_set():
-            # _build's finally guarantees ready.set(); dead thread + unset ready = died hard.
-            return _err(rid, 5032, session.get("agent_error") or "agent initialization failed before completing")
-        if not notified_slow and waited >= _AGENT_BUILD_SLOW_NOTICE_AFTER:
-            notified_slow = True  # one keyed, replace-in-place notice (toast / status bar)
-            _emit("notification.show", sid, {
-                "text": "Still starting the agent (tool discovery / model setup) — your message will be sent as soon as it's ready.",
-                "level": "info", "kind": "agent", "ttl_ms": None,
-                "key": _AGENT_BUILD_SLOW_NOTICE_KEY, "id": _AGENT_BUILD_SLOW_NOTICE_KEY})
-    if notified_slow:
-        _emit("notification.clear", sid, {"key": _AGENT_BUILD_SLOW_NOTICE_KEY})
-    return _err(rid, 5032, err) if (err := session.get("agent_error")) else None
+    claim = session.get("_turn_claim")
+    start, cap = time.monotonic(), _agent_build_wait_cap()
+    notice_owner = object()
+    notice_lock = None
+    try:
+        while not ready.wait(timeout=_AGENT_BUILD_WAIT_SLICE):
+            with session["history_lock"]:
+                cancelled = (session.get("_turn_cancel_requested") or not session.get("running")
+                             or (claim is not None and session.get("_turn_claim") is not claim))
+            if cancelled:
+                return None
+            waited = time.monotonic() - start
+            if waited >= cap:
+                return _err(rid, 5032, _agent_init_timeout_message(waited))
+            build_thread = session.get("_agent_build_thread")
+            if build_thread is not None and not build_thread.is_alive() and not ready.is_set():
+                # _build's finally guarantees ready.set(); dead thread + unset ready = died hard.
+                return _err(rid, 5032, session.get("agent_error") or "agent initialization failed before completing")
+            if notice_lock is None and waited >= _AGENT_BUILD_SLOW_NOTICE_AFTER:
+                notice_lock = session.setdefault("_agent_build_notice_lock", threading.Lock())
+                # Transport writes can wait. Order show and clear without holding history_lock.
+                with notice_lock:
+                    with session["history_lock"]:
+                        if (session.get("_turn_cancel_requested") or not session.get("running")
+                                or (claim is not None and session.get("_turn_claim") is not claim)):
+                            return None
+                    session["_agent_build_notice_owner"] = notice_owner
+                    _emit("notification.show", sid, {
+                        "text": "Still starting the agent (tool discovery / model setup) — your message will be sent as soon as it's ready.",
+                        "level": "info", "kind": "agent", "ttl_ms": None,
+                        "key": _AGENT_BUILD_SLOW_NOTICE_KEY, "id": _AGENT_BUILD_SLOW_NOTICE_KEY})
+        return _err(rid, 5032, err) if (err := session.get("agent_error")) else None
+    finally:
+        if notice_lock is not None:
+            with notice_lock:
+                # Turn ownership may have changed. Clear only if no newer wait replaced this notice.
+                if session.get("_agent_build_notice_owner") is notice_owner:
+                    session.pop("_agent_build_notice_owner")
+                    with contextlib.suppress(Exception):
+                        _emit("notification.clear", sid, {"key": _AGENT_BUILD_SLOW_NOTICE_KEY})
 
 
 def _bind_build_profile_scopes(profile_home: str | None):

@@ -27,7 +27,7 @@ from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanba
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
-from gateway.session_context import qqbot_reply_metadata
+from gateway.session_context import qqbot_event_reply_metadata, qqbot_reply_metadata
 from utils import normalize_proxy_url, unlink_files_older_than
 from agent.file_safety import is_project_env_basename
 from agent.i18n import t
@@ -141,7 +141,7 @@ def _thread_metadata_for_source(source, reply_to_message_id: str | None = None) 
 
 def _thread_metadata_for_event(event) -> dict | None:
     """``_thread_metadata_for_source`` for an event, anchored on its reply id."""
-    return _thread_metadata_for_source(event.source, _reply_anchor_for_event(event))
+    return qqbot_event_reply_metadata(event, _thread_metadata_for_source(event.source, _reply_anchor_for_event(event)))
 
 
 def _mark_notify_metadata(metadata: dict | None) -> dict:
@@ -4240,8 +4240,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 extracted = await self._extract_response_content(
                     response, event, session_key, is_ephemeral_response=is_ephemeral_response, cleanup=cleanup)
                 text_content, media_files = extracted.text_content, extracted.media_files
-                # Final content gets notify=True; typing metadata stays unmarked (thread-strict).
-                _final_thread_metadata = _mark_notify_metadata(_thread_metadata)
+                # Final content gets notify=True; re-resolve from event in case a busy redirect moved the anchor.
+                _final_thread_metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
                 _tts_paths, _tts_requested_path = [], None
                 if self._wants_auto_tts(
                         event, session_key, interrupt_event, text_content, media_files):

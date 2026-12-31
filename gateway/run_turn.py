@@ -41,6 +41,7 @@ from gateway.warning_notifications import diagnostic_metadata, diagnostic_turn_m
 from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note, build_session_context,
 )
+from gateway.session_context import qqbot_event_reply_metadata
 from gateway.session_transcript import TranscriptReadError
 from gateway.session_worker_return import mark_worker_returned, worker_completed
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
@@ -87,7 +88,6 @@ def _tool_call_logger() -> logging.Logger:
     return tool_logger
 
 
-
 def _unexpected_silence_reply() -> str:
     """Reply when the model returned only a silence marker for a message that needed an answer."""
     return t("gateway.errors.unexpected_silence")
@@ -128,7 +128,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
     def _event_thread_metadata(self, event, source):
         """Thread metadata for a send that replies to ``event`` on ``source``."""
-        return self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
+        return qqbot_event_reply_metadata(event, self._thread_metadata_for_source(source, self._reply_anchor_for_event(event)))
 
     @staticmethod
     def _pop_post_delivery_callback(adapter, key, generation):

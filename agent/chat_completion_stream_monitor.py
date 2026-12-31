@@ -24,6 +24,7 @@ from agent.stream_diag import api_timing_owned_start
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
 from agent.usage_pricing import has_chat_usage_counts
 from hermes_constants import PARTIAL_STREAM_STUB_ID
+from utils import env_float
 logger = logging.getLogger(__name__)
 
 # Kills of one dispatched attempt whose worker never unwinds before the monitor gives up on it.
@@ -530,6 +531,13 @@ class StreamingWaitMonitor:
                 self._mon.wait_notice_started_ts = None  # Reconnect status has its own owner.
                 self._mon.wait_notice.reset()
                 self._kill_stale_stream(_stale_elapsed)
+            # Per-attempt idle abort: headers opened but no chunk within the idle budget.
+            # Silence is measured from max(last_chunk_time, _stream_opened_at) so a stream
+            # that opens headers then falls silent trips this long before the stale budget.
+            if self.stream_idle_timeout and self._stream_opened_at and not self._call_done.is_set():
+                _idle_elapsed = time.time() - max(self.last_chunk_time["t"], self._stream_opened_at)
+                if _idle_elapsed > self.stream_idle_timeout:
+                    self._kill_idle_stream(_idle_elapsed)
             self._check_stream_lifetime()
             if self.agent._interrupt_requested:
                 self._abort_for_interrupt(_stale_elapsed)
@@ -551,6 +559,23 @@ class StreamingWaitMonitor:
                 self.agent.base_url, self._stream_stale_timeout)
             return
         self._stream_stale_timeout = _cch()._cloud_stale_timeout_for(self.agent, self.api_kwargs)
+
+    def _resolve_stream_idle_timeout(self) -> None:
+        """Per-attempt stream idle abort budget (seconds; 0 = disabled).
+
+        Resolved from HERMES_STREAM_IDLE_TIMEOUT env first, then
+        ``agent.stream_idle_timeout`` config key, else 0 (disabled). Disabled by
+        default so existing behavior is unchanged until opted in — an unconditional
+        budget would preempt documented reasoning-model byte-silent pauses that
+        the 300-600s stale floors exist for (#43570)."""
+        self.stream_idle_timeout = env_float("HERMES_STREAM_IDLE_TIMEOUT", 0.0)
+        if self.stream_idle_timeout == 0.0:
+            cfg = getattr(self.agent, "cfg", None)
+            agent_cfg = cfg.get("agent") if isinstance(cfg, dict) else None
+            if isinstance(agent_cfg, dict):
+                value = agent_cfg.get("stream_idle_timeout")
+                if isinstance(value, (int, float)):
+                    self.stream_idle_timeout = float(value)
 
     def _cancel_current_stream_attempt(self, reason: str) -> None:
         with self.stream_attempt_lock:
@@ -601,6 +626,27 @@ class StreamingWaitMonitor:
         if attempt:
             self._stale_counted_attempts.add(attempt)
             _cch()._bump_stale_streak(self.agent)
+
+    def _kill_idle_stream(self, elapsed: float) -> None:
+        """Stream opened headers but fell silent within the idle budget: cancel the
+        attempt and abort the request-local client so the retry loop moves on to a
+        fresh attempt. Reuses the stale-kill teardown (socket shutdown, close_once,
+        stale-break bookkeeping) with reason ``stream_idle_kill``."""
+        _est_ctx = _cch().estimate_request_context_tokens(self.api_kwargs)
+        logger.warning(
+            "Stream idle for %.0fs (budget %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
+            elapsed, self.stream_idle_timeout, self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
+        )
+        self.agent._buffer_diagnostic_status(
+            f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "
+            f"context: ~{_est_ctx:,} tokens). Reconnecting...")
+        _killed_response = self._attempt_stream_response
+        with contextlib.suppress(Exception):
+            self._cancel_current_stream_attempt("stream_idle_kill")
+            self.clients.close_once("stream_idle_kill")
+        self._shutdown_stale_attempt_socket(_killed_response)
+        self._count_stale_attempt()
+        self._rearm_or_abandon_after_kill(elapsed)
 
     def _kill_stale_stream(self, elapsed: float) -> None:
         """SSE pings but no chunks: cancel the attempt and abort the request-local

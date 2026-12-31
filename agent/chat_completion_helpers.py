@@ -2594,6 +2594,14 @@ class _StreamingCall(StreamingWaitMonitor):
         # Shared by the socket read timeout (``_stream_timeouts``) and the stale
         # detector (``_resolve_stale_timeout``); None until resolved.
         self._stream_stale_timeout = None
+        # Per-attempt stream idle abort budget (seconds; 0 = disabled). Resolved
+        # via HERMES_STREAM_IDLE_TIMEOUT / agent.stream_idle_timeout in
+        # ``_resolve_stream_idle_timeout``. A stream that opens headers but emits
+        # no chunks within this budget is killed so the retry loop moves on.
+        self.stream_idle_timeout = 0.0
+        # Stamped when this attempt's stream headers opened; reset per attempt
+        # and on release before retry backoff so pre-header waits are excluded.
+        self._stream_opened_at = None
         self.stream_attempt_lock = threading.Lock()
         self.stream_attempt_state: dict[str, Any] = {"current": 0, "cancelled": set(), "discarded_chunks": 0, "discarded_bytes": 0}
         self._stale_counted_attempts: set[int] = set()  # breaker counts each attempt once
@@ -2663,6 +2671,9 @@ class _StreamingCall(StreamingWaitMonitor):
         # its tool name (died before any text) must not label a later partial stub or retry.
         self.provider_tool_in_flight["yes"], self.prompt_progress["progress"] = False, None
         self.result["partial_tool_names"] = []
+        # Fresh attempt: drop any leaked header-open stamp from a superseded
+        # attempt so pre-header waits/backoff aren't measured as idle silence.
+        self._stream_opened_at = None
         return attempt_id
 
     def _stream_attempt_is_active(self, stream_attempt_id: int) -> bool:
@@ -2846,6 +2857,9 @@ class _StreamingCall(StreamingWaitMonitor):
         self.agent._stream_diag_capture_response(self.clients.diag, response)
         self.agent._check_openrouter_cache_status(response)
         self._writer_token = claim_stream_writer(self.agent)
+        # Stamp when THIS attempt's headers opened; the idle watchdog measures
+        # silence from here (not from last_chunk_time, which would already be stale).
+        self._stream_opened_at = time.time()
         self._reabort_if_cancelled(response)
 
     def _reabort_if_cancelled(self, response: Any) -> None:
@@ -3290,6 +3304,9 @@ class _StreamingCall(StreamingWaitMonitor):
             # Snapshot response diagnostics now so they survive a stream dying before the first event.
             self._quiet(lambda: self.agent._stream_diag_capture_response(_diag, response))
             self._writer_token = claim_stream_writer(self.agent)
+            # Stamp when THIS attempt's headers opened; the idle watchdog measures
+            # silence from here (not from last_chunk_time).
+            self._stream_opened_at = time.time()
             self._reabort_if_cancelled(response)
 
         stream = self._set_managed_stream(relay_llm.stream(self.api_kwargs, _open_anthropic_stream,
@@ -3724,6 +3741,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _drive_stream(self):
         self._resolve_stale_timeout()
+        self._resolve_stream_idle_timeout()
         # Delegated children and cron turns run the request INLINE (a worker inside
         # their nested pools wedges before the socket opens) but must still STREAM
         # (edge proxies kill silent POSTs). Only the poll loop moves to a monitor

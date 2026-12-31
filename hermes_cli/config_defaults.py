@@ -242,6 +242,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # timeout is at its 180s default, so a wedged local server eventually trips the detector
         # instead of hanging forever. Env HERMES_LOCAL_STREAM_STALE_TIMEOUT overrides.
         "local_stream_stale_timeout": 900,
+        # Per-attempt stream idle abort budget (seconds; 0 = disabled). A stream
+        # that opens headers but emits no chunks within this budget is killed so
+        # the retry loop moves on instead of waiting to the stale watchdog
+        # (issue #171839). Disabled by default — an unconditional budget would
+        # preempt documented reasoning-model byte-silent pauses that the
+        # 300-600s stale floors exist for. Env HERMES_STREAM_IDLE_TIMEOUT overrides.
+        "stream_idle_timeout": 0,
         "stream_max_lifetime": 0,  # opt-in whole-stream cap in s, 0 = off (agent/stream_max_lifetime.py)
         # How user-attached images/audio/video reach the main model (agent/media_input.py). "auto" =
         # native when the model takes it (supports_vision/supports_audio or its catalog; an explicit

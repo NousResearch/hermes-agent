@@ -56,6 +56,11 @@ STEWARD_UPDATE_MESSAGES = {
         "The package manager owns the code tree. Update with:\n"
         "  pkg upgrade hermes-agent"
     ),
+    STEWARD_FREEBSD_PORTS: (
+        "✗ This Hermes installation is managed by FreeBSD ports.\n"
+        "\n"
+        "Upgrade the package with pkg or rebuild it from the ports tree."
+    ),
 }
 
 # A git checkout on a Termux host is not ours to update either: the lock

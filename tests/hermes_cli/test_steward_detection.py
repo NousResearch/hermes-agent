@@ -171,6 +171,23 @@ class TestUpdateAdmission:
         refusal = evaluate_update_admission(root)
         assert refusal is not None
         assert refusal.code == method
+        assert "FreeBSD" in refusal.message and "pkg" in refusal.message
+        assert refusal.update_command == recommended_update_command_for_method(method)
+
+    @pytest.mark.asyncio
+    async def test_freebsd_ports_dashboard_check_gives_package_guidance(self, tmp_path, monkeypatch):
+        pytest.importorskip("fastapi")
+        from hermes_cli.web_routers import actions
+
+        root = tmp_path / "install"
+        _stamp(root, source="freebsd-ports", distribution=None)
+        monkeypatch.setattr(actions, "_server_path", lambda _name: root)
+        monkeypatch.setattr(actions, "_dashboard_local_update_managed_externally", lambda: False)
+        monkeypatch.setattr("hermes_cli.config.get_project_root", lambda: root)
+
+        check = await actions.check_hermes_update()
+        assert check["can_apply"] is False
+        assert "FreeBSD" in check["message"] and "pkg" in check["message"]
 
     def test_git_checkout_is_admitted(self, tmp_path, monkeypatch):
         from hermes_cli.update_contract import evaluate_update_admission

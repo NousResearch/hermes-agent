@@ -21,6 +21,7 @@ from fastapi import APIRouter, HTTPException, Request
 from gateway.action_handoff import restart_successor_result
 from hermes_cli.config import format_docker_update_message, recommended_update_command_for_method
 from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.steward import STEWARD_FREEBSD_PORTS, steward_update_message
 from hermes_cli.update_contract import COMMIT_BUILD_UPDATE_MESSAGE, is_commit_build
 from hermes_cli.version_info import get_version_info
 from hermes_cli.web_deps import LateState, late
@@ -456,6 +457,7 @@ async def cancel_hermes_update(request: Request):
 _NON_APPLYABLE_MESSAGES = {
     "docker": format_docker_update_message,
     "apt": lambda: "Hermes is managed by Termux APT; run `pkg upgrade hermes-agent`.",
+    STEWARD_FREEBSD_PORTS: partial(steward_update_message, STEWARD_FREEBSD_PORTS),
 }
 
 
@@ -596,7 +598,7 @@ async def _build_update_check_payload(*, force: bool, profile: Optional[str]) ->
 async def check_hermes_update(force: bool = False, profile: Optional[str] = None):
     """Report whether a Hermes update is available, without applying it.
 
-    Returns install_method ('apt'|'git'|'docker'|'nix'|'nixos'|'unknown'),
+    Returns install_method ('apt'|'git'|'docker'|'freebsd-ports'|'nix'|'nixos'|'unknown'),
     current_version, behind (commits behind, 0 = up to date, -1 = unknown count,
     null = check could not run), update_available, can_apply (git only — the
     dashboard button can apply in place), channel_selectable (git source installs

@@ -132,6 +132,62 @@ def test_startup_route_explicit_provider_wins_over_alias_label(monkeypatch):
     assert route.model == "deepseek-chat"
 
 
+def test_startup_route_explicit_provider_keeps_model_when_alias_collides_with_its_catalog(monkeypatch):
+    """opencode-go serves `deepseek-v4.1-flash`; a Fireworks alias of the same name must not
+    rewrite the startup model when the provider is explicit."""
+    monkeypatch.setattr(
+        model_switch,
+        "DIRECT_ALIASES",
+        {"deepseek-v4.1-flash": model_switch.DirectAlias(
+            "accounts/fireworks/models/deepseek-v4p1-flash", "fireworks", "")},
+    )
+    monkeypatch.setattr(model_switch, "_provider_serves_model",
+                        lambda provider, model, *a, **k: provider == "opencode-go" and model == "deepseek-v4.1-flash")
+    route = model_switch.resolve_startup_model_route(
+        "deepseek-v4.1-flash", explicit_provider="opencode-go"
+    )
+    assert route is None
+
+
+def test_static_catalog_lists_opencode_go_deepseek_v41_flash():
+    """Cold start without a models.dev cache still recognizes opencode-go's model id."""
+    from hermes_cli.models import static_catalog
+
+    assert "deepseek-v4.1-flash" in static_catalog("opencode-go")
+
+
+def test_implicit_alias_does_not_hijack_model_served_by_current_provider(monkeypatch):
+    monkeypatch.setattr(
+        model_switch,
+        "DIRECT_ALIASES",
+        {"deepseek-v4.1-flash": model_switch.DirectAlias(
+            "accounts/fireworks/models/deepseek-v4p1-flash", "fireworks", "")},
+    )
+    monkeypatch.setattr(model_switch, "_provider_serves_model",
+                        lambda provider, model, *a, **k: provider == "opencode-go" and model == "deepseek-v4.1-flash")
+    assert model_switch.resolve_alias("deepseek-v4.1-flash", "opencode-go") is None
+    # On a provider that does not serve that id, the alias still routes to Fireworks.
+    assert model_switch.resolve_alias("deepseek-v4.1-flash", "anthropic") == (
+        "fireworks", "accounts/fireworks/models/deepseek-v4p1-flash", "deepseek-v4.1-flash")
+
+
+def test_startup_implicit_route_keeps_model_served_by_configured_provider(monkeypatch):
+    """A configured default `deepseek-v4.1-flash` under provider opencode-go must not jump
+    to the Fireworks alias on startup when opencode-go itself serves that model id."""
+    monkeypatch.setattr(
+        model_switch,
+        "DIRECT_ALIASES",
+        {"deepseek-v4.1-flash": model_switch.DirectAlias(
+            "accounts/fireworks/models/deepseek-v4p1-flash", "fireworks", "")},
+    )
+    monkeypatch.setattr(model_switch, "_provider_serves_model",
+                        lambda provider, model, *a, **k: provider == "opencode-go" and model == "deepseek-v4.1-flash")
+    route = model_switch.resolve_startup_model_route(
+        "deepseek-v4.1-flash", current_provider="opencode-go"
+    )
+    assert route is None
+
+
 def test_model_aliases_dict_entries_are_loaded(monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.config.load_config",

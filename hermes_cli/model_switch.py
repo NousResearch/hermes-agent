@@ -22,8 +22,10 @@ from agent.models_dev import (
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
-    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
-    list_authenticated_providers, named_alias_needs_custom_route, user_alias_table)
+    AmbiguousAliasError, _ambiguous_alias_message, _extra_headers_from_config, _model_sort_key,
+    _provider_identity, _provider_serves_model, _saved_entry_on_other_origin, _split_version_suffix,
+    alias_credential_on_disk, alias_route_provider, list_authenticated_providers,
+    named_alias_needs_custom_route, user_alias_table)
 from hermes_cli.route_identity import normalize_route_base_url
 
 
@@ -371,8 +373,24 @@ def resolve_startup_model_route(
     if direct is not None:
         if explicit_provider:
             # An explicit --provider wins over the alias's own label; the alias contributes
-            # model/base_url only.
+            # model/base_url only — unless the explicit provider itself serves this exact model
+            # id, in which case its own entry must win (e.g. opencode-go's deepseek-v4.1-flash
+            # vs a Fireworks alias of the same name).
+            if (_provider_identity(direct.provider, user_providers, custom_providers)
+                    != _provider_identity(explicit_provider, user_providers, custom_providers)
+                    and _provider_serves_model(explicit_provider, raw, user_providers, custom_providers,
+                                               allow_network=False)):
+                return None
             return StartupModelRoute(model=direct.model, provider=explicit_provider, base_url=direct.base_url)
+        # A direct alias whose key is another provider's model id must not hijack a configured
+        # default whose provider itself serves that exact id (e.g. model.default=deepseek-v4.1-flash
+        # with model.provider=opencode-go must stay on opencode-go, not jump to the Fireworks alias).
+        if (current_provider
+                and _provider_identity(direct.provider, user_providers, custom_providers)
+                != _provider_identity(current_provider, user_providers, custom_providers)
+                and _provider_serves_model(current_provider, raw, user_providers, custom_providers,
+                                           allow_network=False)):
+            return None
         alias_provider, alias_key = direct_alias_runtime_request(direct)
         return StartupModelRoute(
             model=direct.model, provider=alias_provider, base_url=direct.base_url, api_key=alias_key or "")
@@ -664,101 +682,6 @@ def resolve_effective_model(
 
 # --- Alias resolution
 
-def _model_sort_key(model_id: str, prefix: str) -> tuple:
-    """Sort key preferring higher versions after the family prefix, then ranked suffix tokens.
-
-    With prefix ``"mimo"``: ``mimo-v2.5-pro`` -> (-2.5, 0, 'pro'), ``mimo-v2.5`` -> (-2.5, 1, ''),
-    ``mimo-v2-omni`` -> (-2.0, 1, 'omni')."""
-    # Strip the prefix (and optional "/" separator for aggregator slugs)
-    rest = model_id[len(prefix):].removeprefix("/").lstrip("-").strip()
-    nums, suffix_buf = _split_version_suffix(rest)
-    suffix = suffix_buf.lower().strip("-_.").strip()
-
-    # YYYYMMDD date stamps (claude-opus-4-20250514) are snapshot markers, not version components,
-    # and would dwarf real point versions; keep them as a trailing tiebreaker so bare IDs sort
-    # before their dated snapshots and newer snapshots before older. The 19_000_101 threshold
-    # reclassifies only 8-digit stamps (mistral-large-2411, gpt-4-0613 keep sorting as versions).
-    version_key = tuple(-n for n in nums if n < 19_000_101)  # negate: higher sorts first
-    date_stamp = max((n for n in nums if n >= 19_000_101), default=0.0)
-    date_key = (0.0, 0.0) if date_stamp == 0.0 else (1.0, -date_stamp)
-
-    # Suffix quality: pro/max/plus/turbo (0) > no suffix / omni / flash / mini (1). "sol" is the
-    # flagship tier of the GPT-5.6 series (sol > terra > luna); without it `/model gpt` would
-    # tiebreak alphabetically onto luna, the cheapest. GPT-6 put "astra" above "sol": both rank 0 and
-    # the alphabetical tiebreak lands on astra, so `/model gpt` still resolves to the flagship.
-    suffix_rank = 0 if suffix in ("pro", "max", "plus", "turbo", "sol", "astra") else 1
-    return version_key + (suffix_rank, suffix) + date_key
-
-
-def _split_version_suffix(rest: str) -> tuple[list[float], str]:
-    """``"v2.5-pro"`` -> ``([2.5], "pro")``; ``"-omni"`` -> ``([], "omni")``.
-
-    Version tokens are ``v``-optional digit/dot runs separated by ``-``/``_``; a second dot inside
-    a run starts a new component; the first character that is neither starts the suffix."""
-    nums: list[float] = []
-    run, pos = "", 0
-
-    def _flush() -> None:
-        nonlocal run
-        try:
-            nums.append(float(run.rstrip(".")))
-        except ValueError:
-            pass
-        run = ""
-
-    while pos < len(rest):
-        ch = rest[pos]
-        if ch in "-_.":
-            pos += 1
-            continue
-        if not (ch in "vV" or ch.isdigit()):
-            break
-        if ch in "vV":
-            pos += 1
-        while pos < len(rest) and (rest[pos].isdigit() or rest[pos] == "."):
-            if rest[pos] == "." and "." in run:
-                _flush()
-            else:
-                run += rest[pos]
-            pos += 1
-        _flush()
-        if pos < len(rest) and rest[pos] not in "-_":
-            break
-    return nums, rest[pos:]
-
-
-class AmbiguousAliasError(Exception):
-    """Alias family-matches multiple catalog models; caller must disambiguate.
-
-    Raised by :func:`resolve_alias` instead of silently picking one via version-sort heuristics.
-    ``candidates`` is sorted best-guess-first (see :func:`_model_sort_key`) for display only."""
-    def __init__(self, alias: str, provider: str, candidates: list[str]):
-        self.alias = alias
-        self.provider = provider
-        self.candidates = candidates
-        super().__init__(f"alias {alias!r} matches {len(candidates)} models on {provider}")
-
-
-def _ambiguous_alias_message(err: AmbiguousAliasError) -> str:
-    """User-facing disambiguation list for an ambiguous alias."""
-    shown = err.candidates[:10]
-    lines = "\n".join(f"  {i}. {m}" for i, m in enumerate(shown, 1))
-    hidden = len(err.candidates) - len(shown)
-    more = f"\n  … and {hidden} more" if hidden > 0 else ""
-    return (
-        f"'{err.alias}' matches {len(err.candidates)} models on "
-        f"{err.provider} — not switching automatically:\n{lines}{more}\n"
-        f"Pick one with /model <exact-model-name>.")
-
-
-def _provider_identity(name: str, user_providers: Optional[dict] = None,
-                       custom_providers: Optional[list] = None) -> str:
-    """Id a provider name routes to, e.g. ``custom:<name>`` for a legacy ``custom_providers``
-    entry, so an alias naming it by its bare name compares equal to the resolved provider."""
-    pdef = resolve_provider_full(name, user_providers, custom_providers) if name else None
-    return pdef.id if pdef is not None else normalize_provider(name or "")
-
-
 def resolve_alias(raw_input: str, current_provider: str, user_providers: Optional[dict] = None,
                   custom_providers: Optional[list] = None) -> Optional[tuple[str, str, str]]:
     """Resolve a short alias against the current provider's catalog.
@@ -772,6 +695,14 @@ def resolve_alias(raw_input: str, current_provider: str, user_providers: Optiona
     _ensure_direct_aliases()
     direct = DIRECT_ALIASES.get(key)
     if direct is not None:
+        if (current_provider and
+                _provider_identity(direct.provider, user_providers, custom_providers)
+                != _provider_identity(current_provider, user_providers, custom_providers)
+                and _provider_serves_model(current_provider, key, user_providers, custom_providers)):
+            # A direct alias whose key is another provider's model id must not hijack an
+            # implicit switch when the current provider itself serves that exact id
+            # (e.g. opencode-go's deepseek-v4.1-flash vs the Fireworks alias).
+            return None
         return (direct.provider, direct.model, key)
 
     # Reverse lookup so full names ("kimi-k2.5") route through direct aliases instead of
@@ -1284,14 +1215,23 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
     except AmbiguousAliasError as err:
         return st.fail(_ambiguous_alias_message(err), target_provider=st.target_provider)
     if alias_result is not None:
-        alias_provider, st.new_model, alias_name = alias_result
-        # Adopt the alias (its url/key) only if it is the named provider's, else it borrows this identity.
+        alias_provider, alias_model, alias_name = alias_result
+        # An explicit provider never adopts a model id from another provider's alias: its own
+        # catalog is authoritative for the model name (e.g. opencode-go's deepseek-v4.1-flash
+        # must not become the Fireworks alias id). Only the alias's own provider may rewrite it.
         if (_provider_identity(alias_provider, st.user_providers, st.custom_providers)
                 == _provider_identity(st.target_provider, st.user_providers, st.custom_providers)):
+            st.new_model = alias_model
             st.resolved_alias = alias_name
             if (da := DIRECT_ALIASES.get(alias_name)) and normalize_provider(da.provider) == "custom" and (
                     normalize_route_base_url(da.base_url) not in ("", normalize_route_base_url(pdef.base_url))):
                 st.target_provider = "custom"  # bare `custom` -> model.base_url's entry; elsewhere is its own route
+        elif alias_name == st.new_model.strip().lower():
+            # The typed text is the alias name itself (e.g. `fav --provider openrouter`).
+            # Resolve the alias's model id on the named provider instead of sending the
+            # short alias name as if it were a model id.
+            st.new_model = alias_model
+            st.resolved_alias = alias_name
     return None
 
 

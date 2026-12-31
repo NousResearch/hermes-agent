@@ -916,6 +916,15 @@ def _warn_ignored_reasoning_effort(agent: Any, task_cfg: Optional[dict[str, Any]
     effort = str(_background_review_task_config(task_cfg).get("reasoning_effort") or "").strip()
     if not effort or getattr(agent, "_warned_bg_review_reasoning_effort", False):
         return
+    from hermes_constants import parse_reasoning_effort
+    parsed = parse_reasoning_effort(effort)
+    parent = parse_reasoning_effort(getattr(agent, "reasoning_config", None))
+    if parsed is not None and parent is not None:
+        if not parsed.get("enabled") and not parent.get("enabled"):
+            return
+        if (parsed.get("enabled") and parent.get("enabled")
+                and str(parsed.get("effort", "")).lower() == str(parent.get("effort", "")).lower()):
+            return
     agent._warned_bg_review_reasoning_effort = True
     message = t("display.review.reasoning_effort_warning", effort=effort)
     emit = getattr(agent, "_emit_warning", None)

@@ -9,6 +9,7 @@ import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
+import { $isAppQuestionOpen } from '@/store/app-question'
 import { adoptNewSessionDraft, clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -232,7 +233,12 @@ describe('useDesktopIntegrations', () => {
       $shellChoice.set(false)
       window.history.replaceState(null, '', '/#/settings?tab=about')
       expect(swipe('back')).toBe(false)
+
+      // Claimed, so nothing moves or reloads behind the question whether to quit.
+      $isAppQuestionOpen.set(true)
+      expect(swipe('forward')).toBe(true)
     } finally {
+      $isAppQuestionOpen.set(false)
       unmount()
       $shellChoice.set(null)
       window.history.replaceState(null, '', href)
@@ -251,7 +257,12 @@ describe('useDesktopIntegrations', () => {
     afterEach(() => $launchRestore.set('settled'))
 
     it('stays pending from connecting until the chat is on screen', () => {
-      const props = { profileReady: true, resumeExhaustedSessionId: null, resumeLastSession: true, routedSessionId: null }
+      const props = {
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null
+      }
       const hook = render({ profileReady: false })
       hook.rerender({ ...props, activeProfile: 'default', locationPathname: '/', sessions: [] })
       expect($launchRestore.get()).toBe('pending')
@@ -324,8 +335,13 @@ describe('useDesktopIntegrations', () => {
       const hook = render({ locationPathname: '/last', routedSessionId: 'last', sessions: $sessions.get() })
       act(() => void window.dispatchEvent(new Event('pointerdown')))
       hook.rerender({
-        activeProfile: 'default', locationPathname: '/', profileReady: true, resumeExhaustedSessionId: null,
-        resumeLastSession: true, routedSessionId: null, sessions: last
+        activeProfile: 'default',
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions: last
       })
       expect(navigate).not.toHaveBeenCalled()
     })
@@ -1396,8 +1412,12 @@ describe('useDesktopIntegrations', () => {
       expect(closeActiveTab).toHaveBeenCalledOnce()
     })
 
-    it('still closes tabs when focus is outside any terminal', () => {
+    it('still closes tabs when focus is outside any terminal, but not behind the question whether to quit', () => {
       mountWithCloseIpc()
+      $isAppQuestionOpen.set(true)
+      closeRequested?.()
+      $isAppQuestionOpen.set(false)
+      expect(closeActiveTab).not.toHaveBeenCalled()
 
       closeRequested?.()
 

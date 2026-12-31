@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { $tourActive } from '@/lib/tour/tour-active'
@@ -56,6 +56,33 @@ export function AppQuestionHost() {
     }
   }, [openId])
 
+  const keep = () => {
+    if (question) {
+      // After a confirm this comes second, and only the first answer counts.
+      reply(question.id, 'keep')
+      setQuestion({ ...question, isOpen: false })
+    }
+  }
+
+  const keepRef = useRef(keep)
+  keepRef.current = keep
+
+  // Listening from the start, so it comes before whatever opens later and takes Escape for itself, such as
+  // the find bar behind the question.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && $isAppQuestionOpen.get()) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        keepRef.current()
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown, { capture: true })
+
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
+  }, [])
+
   if (!question) {
     return null
   }
@@ -71,11 +98,7 @@ export function AppQuestionHost() {
       destructive
       dismissOnConfirm
       key={id}
-      onClose={() => {
-        // After a confirm this comes second, and only the first answer counts.
-        reply(id, 'keep')
-        setQuestion({ ...question, isOpen: false })
-      }}
+      onClose={keep}
       onConfirm={() => reply(id, 'confirm')}
       open={isOpen}
       overEverything

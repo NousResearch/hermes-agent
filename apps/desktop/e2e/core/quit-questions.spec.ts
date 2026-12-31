@@ -292,6 +292,7 @@ test('closing one of two windows asks about text in the page docked in it', asyn
   await withPage('close-docked', async ({ app, one, page, site }) => {
     await site.locator('#from').click()
     await site.keyboard.type('Utrecht')
+    await page.locator('[data-tree-tab]').filter({ hasText: 'Overview' }).filter({ visible: true }).click()
     await page.evaluate(
       () => void (window as unknown as { hermesDesktop: { openWindow: () => void } }).hermesDesktop.openWindow()
     )
@@ -302,6 +303,14 @@ test('closing one of two windows asks about text in the page docked in it', asyn
     const question = page.getByRole('dialog').filter({ hasText: 'Leave this page?' })
     await closeWindow(app, page)
     await expect(question).toContainText('Timetable')
+    // With the page in a background tab this key reloads the window, and the text would be gone with it.
+    // Main ignores it right after a window got the focus, and a reload takes a moment.
+    await page.waitForTimeout(1_000)
+    const frame = await app.browserWindow(page)
+    await frame.evaluate(window =>
+      window.webContents.sendInputEvent({ keyCode: 'R', modifiers: ['control'], type: 'keyDown' })
+    )
+    await page.waitForTimeout(1_000)
     await question.getByRole('button', { name: 'Stay' }).click()
     await expect(question).toHaveCount(0)
     expect(await site.locator('#from').inputValue()).toBe('Utrecht')

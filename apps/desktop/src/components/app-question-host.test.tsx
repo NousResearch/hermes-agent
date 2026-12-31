@@ -112,6 +112,21 @@ it('keeps the password prompt of a running chat waiting too', async () => {
   act(() => clearAllPrompts())
 })
 
+it('takes Escape as staying, before anything that opened since takes the key', async () => {
+  const findBar = vi.fn((event: KeyboardEvent) => event.stopPropagation())
+  window.addEventListener('keydown', findBar, { capture: true })
+
+  try {
+    ask({ id: 1, prompt: PROMPT })
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Cancel' }), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(answers()[1]).toBe('1 keep')
+    expect(findBar).not.toHaveBeenCalled()
+  } finally {
+    window.removeEventListener('keydown', findBar, { capture: true })
+  }
+})
+
 it('leaves a dialog that was open already where it is', async () => {
   act(() => void confirm({ title: 'Delete it?' }))
   await screen.findByText('Delete it?')

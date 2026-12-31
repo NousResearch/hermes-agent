@@ -108,7 +108,9 @@ def test_a_provider_error_exit_also_runs_the_held_transform(held):
 
 def test_provider_error_after_a_capped_fragment_delivers_only_the_rewrite(held):
     # The error exit prepends the fragment the turn produced; held, the user never saw it raw.
-    result, shown, displayed, _, _ = held([Text(RAW, finish_reason="length"), Error(status=400, message="bad request")])
+    # Reject both the open continuation and its one retry with a user nudge.
+    error = Error(status=400, message="bad request")
+    result, shown, displayed, _, _ = held([Text(RAW, finish_reason="length"), error, error])
     assert result.get("failed") and REWRITE in result["final_response"]
     assert "SECRET-" not in result["final_response"] and shown == []
     assert "SECRET-" not in str(displayed) and REWRITE in _assistant_texts(displayed)

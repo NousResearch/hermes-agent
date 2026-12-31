@@ -28,6 +28,7 @@ from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
 from agent.turn_context import build_api_messages
 from agent.turn_empty_response import add_empty_response_retry_hint
 from agent.turn_surface_tools import request_tools
+from agent.turn_truncation import has_open_fragment
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -221,6 +222,8 @@ def project_wire_messages(
     # (KV-cache reuse on local servers, better cloud cache hits); API copy only.
     if policy.strip_whitespace:
         for am in api_messages:
+            if am is api_messages[-1] and has_open_fragment(messages):
+                break  # The next token continues at this exact indentation.
             if isinstance(am.get("content"), str):
                 am["content"] = am["content"].strip()
     _canonicalize_api_tool_calls(api_messages, as_written=policy.as_written)

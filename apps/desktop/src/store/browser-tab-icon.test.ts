@@ -58,10 +58,7 @@ beforeEach(() => {
   $profiles.set(profiles('default', 'writer', 'analyst'))
   setPortalAgentAvatar('writer', { image: WRITER })
   setPortalAgentAvatar('analyst', { image: ANALYST })
-  setSessions([
-    makeSessionInfo({ id: 'w', profile: 'writer' }),
-    makeSessionInfo({ id: 'a', profile: 'analyst' })
-  ])
+  setSessions([makeSessionInfo({ id: 'w', profile: 'writer' }), makeSessionInfo({ id: 'a', profile: 'analyst' })])
   $selectedStoredSessionId.set('w')
 })
 

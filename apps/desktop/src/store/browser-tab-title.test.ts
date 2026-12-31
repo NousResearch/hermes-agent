@@ -10,7 +10,14 @@ import { makeSessionInfo } from '../test/session-info'
 
 import { $browserTabAgent, type BrowserTabStatus, browserTabTitle, installBrowserTabTitle } from './browser-tab-title'
 import { $connectionsRegistry } from './connection-registry-state'
-import { $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds, setSessions } from './session'
+import {
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessions,
+  $unreadFinishedSessionIds,
+  setMessagingSessions,
+  setSessions
+} from './session'
 import { $botChatScopes, $sessionTiles, clearAllSessionStates, publishSessionState } from './session-states'
 import { $sessionSeenCounts, $unreadFinishedMarkers } from './session-unread'
 const row = (over: Partial<SessionInfo>): SessionInfo => makeSessionInfo({ message_count: 3, ...over })
@@ -35,6 +42,7 @@ function reset() {
   $workspaceOwnerLabels.set({})
   $sessionTiles.set([])
   $sessions.set([])
+  $messagingSessions.set([])
   $selectedStoredSessionId.set(null)
   $sessionSeenCounts.set({})
   $unreadFinishedMarkers.set({})
@@ -163,6 +171,16 @@ describe('installBrowserTabTitle', () => {
       profile: 'writer'
     })
   })
+
+  it('captions a messaging session that the recents list does not carry', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    setMessagingSessions([row({ id: 'm1', source: 'telegram', title: 'Telegram chat' })])
+    $selectedStoredSessionId.set('m1')
+    uninstall = installBrowserTabTitle()
+
+    expect(document.title).toBe('Telegram chat – Hermes')
+  })
+
   it('never puts unsent or untitled text in the tab', () => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     setSessions([row({ id: 's1', preview: 'my bank password is', title: null })])

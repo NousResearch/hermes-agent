@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { isMediaCapturePermission } from './media-capture-permission'
+import { askSystemForCapture, isMediaCapturePermission } from './media-capture-permission'
 
 describe('isMediaCapturePermission', () => {
   it('allows the fullscreen permissions both handlers can receive', () => {
@@ -37,13 +37,15 @@ describe('isMediaCapturePermission', () => {
     expect(isMediaCapturePermission('notifications', undefined)).toBe(false)
     expect(isMediaCapturePermission('media', { mediaTypes: ['unknown'] })).toBe(false)
   })
+})
 
-  it('gives both handlers one policy: check-handler strings match the request handler', () => {
-    // Invariant for the shared predicate: every permission string the sync
-    // check handler can see must resolve identically to the async request
-    // handler's decision for the same string with no metadata.
-    for (const permission of ['media', 'audioCapture', 'videoCapture', 'fullscreen', 'automatic-fullscreen'] as const) {
-      expect(isMediaCapturePermission(permission, undefined)).toBe(true)
-    }
+describe('askSystemForCapture', () => {
+  it('passes on what macOS answers for that device, and asks nobody elsewhere', async () => {
+    const askForMediaAccess = vi.fn(async () => false)
+
+    expect(await askSystemForCapture('camera', { askForMediaAccess }, 'darwin')).toBe(false)
+    expect(askForMediaAccess).toHaveBeenCalledExactlyOnceWith('camera')
+    expect(await askSystemForCapture('microphone', { askForMediaAccess }, 'linux')).toBe(true)
+    expect(askForMediaAccess).toHaveBeenCalledOnce()
   })
 })

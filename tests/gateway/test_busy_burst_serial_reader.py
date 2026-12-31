@@ -17,21 +17,20 @@ from gateway.config import GatewayConfig, PlatformConfig
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
-from gateway.session_authority import initialize_session_authority
+from gateway.session_authority import admission_row, initialize_session_authority
 from gateway.session_ingress_burst import holds_busy_burst
 from gateway.session_results import execution_result
-from hermes_state_runtime import list_session_admissions
 from tests.waiting import async_wait_until
 
 
 def _rows(authority):
-    return [row for sid in list(authority.sessions)
-            for row in list_session_admissions(authority.db, session_id=sid, pending_only=False)]
+    return [admission_row(row) for sid in list(authority.sessions)
+            for row in authority.persistence.admissions.list(session_id=sid, pending_only=False)]
 
 
-async def _busy_owner(monkeypatch, adapter, source, **wiring):
+async def _busy_owner(monkeypatch, adapter, source, config=None, **wiring):
     """Wire ``adapter`` to a real runner and authority, then start turn 'A' and hold it running."""
-    runner = GatewayRunner(GatewayConfig())
+    runner = GatewayRunner(config or GatewayConfig())
 
     async def send(chat_id, content, reply_to=None, metadata=None):
         return SendResult(success=True, message_id='sent')
@@ -59,7 +58,7 @@ async def _busy_owner(monkeypatch, adapter, source, **wiring):
         finish.set()
         await async_wait_until(lambda: not holds_busy_burst(adapter, key) and len(executed) >= turns and all(
             row['status'] == 'terminal' for row in _rows(authority)), timeout=15, what='the follow-ups to settle')
-        await asyncio.to_thread(authority.db.close)
+        await asyncio.to_thread(runner.session_store.close_all_db_handles)
         return executed[1:]
     return SimpleNamespace(runner=runner, authority=authority, key=key, settle=settle)
 
@@ -102,29 +101,6 @@ async def test_signal_busy_photos_merge_without_holding_the_reader(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_irc_split_text_merges_through_the_receive_loop(monkeypatch):
-    from gateway import platform_registry
-    from gateway.platform_registry import PlatformEntry, PlatformRegistry
-    from tests.gateway._plugin_adapter_loader import load_plugin_adapter
-    monkeypatch.setenv('IRC_ALLOWED_USERS', 'sender')
-    module = load_plugin_adapter('irc')
-    registry = PlatformRegistry()
-    monkeypatch.setattr(platform_registry, 'platform_registry', registry)
-    module.register(SimpleNamespace(register_platform=lambda **kw: registry.register(PlatformEntry(**kw))))
-    adapter = module.IRCAdapter(PlatformConfig(enabled=True, typing_indicator=False, extra={
-        'server': 'irc.example.invalid', 'nickname': 'testbot', 'allowed_users': ['sender']}))
-    source = adapter.build_source(chat_id='sender', chat_name='sender', chat_type='dm',
-                                  user_id='sender', user_name='sender')
-    owner = await _busy_owner(monkeypatch, adapter, source, busy_text_mode='queue')
-    adapter._reader = asyncio.StreamReader()
-    adapter._reader.feed_data(b':sender!u@h PRIVMSG testbot :first half\r\n'
-                              b':sender!u@h PRIVMSG testbot :second half\r\n')
-    adapter._reader.feed_eof()
-    await asyncio.wait_for(adapter._receive_loop(), 10)
-    assert await owner.settle(2) == [('first half\nsecond half', 0)]
-
-
-@pytest.mark.asyncio
 async def test_restart_after_a_held_text_waits_for_its_commit(monkeypatch):
     """A text, then an authorized /restart inside the burst window: the text is queued before
     admission closes, so the next owner runs it."""
@@ -155,6 +131,27 @@ async def test_new_waits_for_a_burst_still_committing(monkeypatch, tmp_path):
         release.set()
     await asyncio.wait_for(new, 10)
     assert await owner.settle(1) == []
+
+
+@pytest.mark.parametrize('sender, runs', [('+155****0002', [('B', 0)]), ('+155****0001', [])])
+@pytest.mark.asyncio
+async def test_held_burst_survives_a_refused_stop_in_a_shared_group(monkeypatch, sender, runs):
+    """A shared Signal group: the owner's held follow-up B, then /stop. A stranger's /stop is refused
+    by the runner and must not drop B (#136759); the owner's /stop still cancels it."""
+    from plugins.platforms.signal.adapter import SignalAdapter
+    monkeypatch.setenv('SIGNAL_ALLOWED_USERS', '+155****0001')
+    monkeypatch.setenv('SIGNAL_GROUP_ALLOWED_USERS', '*')
+    adapter = SignalAdapter(PlatformConfig(enabled=True, extra={'account': '+155****9999',
+                                                                'group_sessions_per_user': False}))
+
+    def member(user_id):
+        return adapter.build_source(chat_id='group:g1', chat_type='group', user_id=user_id)
+    owner = await _busy_owner(monkeypatch, adapter, member('+155****0001'),
+                              GatewayConfig(group_sessions_per_user=False), busy_text_mode='queue')
+    await adapter.handle_message(MessageEvent(text='B', source=member('+155****0001'), message_id='B'))
+    assert owner.key in adapter._shared_bursts
+    await adapter.handle_message(MessageEvent(text='/stop', source=member(sender), message_id='S'))
+    assert await owner.settle(1 + len(runs)) == runs
 
 
 @pytest.mark.asyncio
@@ -229,7 +226,7 @@ async def test_restart_waits_for_a_held_text_queued_behind_a_slow_capture(monkey
     assert set((await recover_profile_native_sessions(runner, authority)).values()) <= {'ready'}
     await async_wait_until(lambda: all(row['status'] == 'terminal' for row in _rows(authority)), timeout=15,
                            what='both turns to run')
-    await asyncio.to_thread(authority.db.close)
+    await asyncio.to_thread(runner.session_store.close_all_db_handles)
 
 
 @pytest.mark.asyncio

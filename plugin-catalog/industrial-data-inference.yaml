@@ -1,0 +1,23 @@
+name: industrial-data-inference
+title: Industrial Data Inference
+repo: https://github.com/dashline/hermes-ide-provider
+sha: e5f4f5d6ef7f730e0e9af2ef6a8e68074ee94e9b
+description: >-
+  Chat with Industrial Data Inference (IDE) models (Qwen, Nemotron, served from GPUs in Canada) using your IDE API key,
+  with the model list and each model's context, image input, tools and thinking read from IDE's live catalog.
+  Disclosure — Hermes sends your IDE API key, prompts, images, tool calls and results to
+  https://infer.industrialdata.ca/v1 (or the endpoint set in IDE_BASE_URL), billed to your IDE wallet; the plugin
+  reads the public model catalog at that endpoint without the key. No files read, no commands, no telemetry.
+maintainer: dashline
+tier: community
+category: models
+docs_url: https://github.com/dashline/hermes-ide-provider#readme
+version: "0.1.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - IDE_API_KEY
+requires_hermes: ">=1.0.3"

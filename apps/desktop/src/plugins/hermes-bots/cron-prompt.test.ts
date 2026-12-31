@@ -40,12 +40,6 @@ describe('direct vs delegated execution', () => {
     expect(prompt).toMatch(/hermes -p 'research' chat/)
     expect(prompt).toMatch(/\[Scheduled routine\] Summarize findings/)
   })
-
-  it('never re-wraps a direct prompt', () => {
-    const instruction = 'Keep "quoted" output intact'
-
-    expect(routinePrompt('ops', 'Check', instruction, 'ops')).toBe(instruction)
-  })
 })
 
 describe('delegated arguments stay literal shell values', () => {

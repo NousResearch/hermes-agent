@@ -4,13 +4,17 @@ import { atom } from 'nanostores'
 import type { HermesStagedUpload } from '@/global'
 import { deriveDraftTitle } from '@/lib/draft-title'
 import { triggerHaptic } from '@/lib/haptics'
+import { forgetSentImageSource } from '@/lib/sent-image-sources'
 import { persistString, storedString } from '@/lib/storage'
 
 import {
+  adoptLegacyEdits,
   compactDraftStash,
   DRAFT_STASH_STORAGE_KEY,
   hasDraftStash,
+  healLegacyMirror,
   newerEntry,
+  nextStashStamp,
   readDraftStash,
   readLegacyDrafts,
   type StashEntries,
@@ -18,10 +22,13 @@ import {
   writeDraftStash
 } from './composer-draft-stash'
 import { recordDislike, recordFriction } from './desktop-metrics'
+import { draftedSession } from './drafted-sessions'
+import { trackUnsentInput } from './unsent-input'
 
 /** Release blob: chip previews created for OS image drops (see #63682). */
 export function revokeAttachmentPreviewUrl(url?: string | null) {
   if (url?.startsWith('blob:')) {
+    forgetSentImageSource(url)
     try {
       URL.revokeObjectURL(url)
     } catch {
@@ -73,7 +80,7 @@ export interface ComposerAttachment {
    * which is content/path-derived, this survives draft cloning but changes
    * when the user removes and re-adds the same attachment. */
   occurrenceId?: string
-  kind: 'file' | 'folder' | 'image' | 'terminal' | 'url'
+  kind: 'audio' | 'file' | 'folder' | 'image' | 'terminal' | 'url' | 'video'
   label: string
   detail?: string
   refText?: string
@@ -94,6 +101,17 @@ export interface ComposerAttachment {
    * workspace (remote upload or local stage), and 'error' if that failed.
    * Drives the spinner / error state on the composer attachment card. */
   uploadState?: 'uploading' | 'error'
+  /** A Library file's revision when it was attached (`detail` is its gateway path): the send
+   *  rechecks it on the owner and stops if the file has changed since. */
+  libraryRevision?: LibraryRevision
+}
+
+export interface LibraryRevision {
+  size?: number
+  owner: { connectionId: string; profile: string }
+  sessionId: string
+  /** The owner's `/api/fs/stat` change stamp. */
+  stamp: string
 }
 
 export type ComposerAttachmentPatch = Partial<Omit<ComposerAttachment, 'id' | 'occurrenceId'>>
@@ -247,6 +265,13 @@ export function createComposerAttachmentScope($attachments = atom<ComposerAttach
 
 /** The main chat's scope — the module-level atom, so every existing
  *  `$composerAttachments` reader/writer IS this scope. */
+// The main attachment store survives draft switches. Invalidate pending
+// clipboard reads on both mount and cleanup, including A → B → A.
+export let mainDraftGeneration = 0
+export function advanceMainDraftGeneration() {
+  mainDraftGeneration++
+}
+
 export const mainComposerScope = createComposerAttachmentScope($composerAttachments)
 
 // Per-thread draft stash for the decoupled composer. Session lifecycle never
@@ -273,7 +298,27 @@ const FRESH_DRAFT_STORAGE_KEY = 'hermes.desktop.freshDraftKey'
 
 const createFreshDraftKey = (): string => `__new__:${randomUuid()}`
 
-export const $freshDraftKey = atom<string>(storedString(FRESH_DRAFT_STORAGE_KEY) ?? NEW_SESSION_DRAFT_KEY)
+// Kept by each window for itself as well: a new chat started in another window
+// must not leave this one's unsent text behind on a reload.
+const ownFreshDraftKey = (): null | string => {
+  try {
+    return window.sessionStorage.getItem(FRESH_DRAFT_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+const keepOwnFreshDraftKey = (key: string): void => {
+  try {
+    window.sessionStorage.setItem(FRESH_DRAFT_STORAGE_KEY, key)
+  } catch {
+    // The shared one above still holds the last window's.
+  }
+}
+
+export const $freshDraftKey = atom<string>(
+  ownFreshDraftKey() ?? storedString(FRESH_DRAFT_STORAGE_KEY) ?? NEW_SESSION_DRAFT_KEY
+)
 
 export const freshDraftScope = (): string => $freshDraftKey.get()
 
@@ -281,8 +326,17 @@ export const rotateFreshDraftKey = (): string => {
   const key = createFreshDraftKey()
   $freshDraftKey.set(key)
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
+  keepOwnFreshDraftKey(key)
 
   return key
+}
+
+// A key whose chat was sent names that chat: the next new one needs its own,
+// stored too, or what is typed there would be gone after another reload.
+if (draftedSession(freshDraftScope())) {
+  rotateFreshDraftKey()
+} else {
+  keepOwnFreshDraftKey(freshDraftScope())
 }
 
 // A draft key belongs to a fresh-chat lifecycle when it is the legacy shared
@@ -295,7 +349,7 @@ export const isFreshDraftScope = (key: string | null | undefined): boolean =>
 // A null/empty scope IS the current fresh-chat lifecycle — resolve it to that
 // lifecycle's own key so every stash/read/migrate consumer below addresses the
 // active fresh bucket instead of the shared legacy one.
-const draftKey = (scope: string | null | undefined) => scope?.trim() || freshDraftScope()
+export const draftKey = (scope: string | null | undefined) => scope?.trim() || freshDraftScope()
 
 /** Inline "Restored your unsent message" notice for the fresh draft (see
  *  `adoptGoneSessionDraft`). `null` = nothing to show. */
@@ -316,16 +370,30 @@ const cloneDraft = (draft: SessionDraft): SessionDraft => ({
 // What this window last read from or wrote to the shared stash, cleared
 // markers included. A reload applies only entries newer than this, and a write
 // puts back any entry here that storage has since lost to a stale writer.
-// The pre-v4 list seeds it only before any window has written v4: after
-// that the list is a mirror that can lag a moment behind, and reading it
-// could bring back a draft whose cleared marker has expired.
+// The pre-v4 list seeds it before any window has written v4; after that only
+// what an older build changed in that list since this build wrote it counts.
 let persistedDrafts: StashEntries = hasDraftStash() ? readDraftStash() : readLegacyDrafts(SESSION_DRAFTS_STORAGE_KEY)
+
+if (typeof window !== 'undefined' && hasDraftStash()) {
+  const adopted = adoptLegacyEdits(persistedDrafts, SESSION_DRAFTS_STORAGE_KEY, Date.now())
+
+  if (adopted) {
+    persistedDrafts = compactDraftStash(adopted, MAX_PERSISTED_DRAFTS, Date.now())
+    writeDraftStash(persistedDrafts, SESSION_DRAFTS_STORAGE_KEY)
+  } else {
+    // A list another window left one write behind: rewrite it before its receipt expires.
+    healLegacyMirror(SESSION_DRAFTS_STORAGE_KEY)
+  }
+}
 
 const draftsBySession = new Map<string, SessionDraft>(
   [...persistedDrafts]
     .filter((entry): entry is [string, StashEntry & { text: string }] => entry[1].text !== null)
     .map(([key, { text }]) => [key, { attachments: [], text }])
 )
+
+// Drafts of chats that are not on screen; each mounted composer reports its own.
+trackUnsentInput(() => [...draftsBySession.values()].some(draft => draft.attachments.length > 0))
 
 /**
  * Patch one asynchronous attachment occurrence wherever the main composer owns
@@ -434,7 +502,7 @@ function applyStoredDraft(key: string, entry: StashEntry): void {
 }
 
 /** Merge storage with this window's copy (plus `local`, this window's new save) and write back what storage lacks. */
-function syncPersistedDrafts(local?: { entry: StashEntry; key: string }): void {
+function syncPersistedDrafts(local?: { key: string; text: string | null }): void {
   const stored = readDraftStash()
   const merged: StashEntries = new Map()
   let rewrite = Boolean(local)
@@ -455,7 +523,9 @@ function syncPersistedDrafts(local?: { entry: StashEntry; key: string }): void {
   }
 
   if (local) {
-    merged.set(local.key, local.entry)
+    // Later than every entry any window has saved, whatever the wall clock
+    // says, so the save wins the merge everywhere and the cap never evicts it.
+    merged.set(local.key, { at: nextStashStamp(merged, Date.now()), text: local.text })
   }
 
   persistedDrafts = rewrite ? compactDraftStash(merged, MAX_PERSISTED_DRAFTS, Date.now()) : merged
@@ -473,6 +543,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => {
     if (event.key === DRAFT_STASH_STORAGE_KEY || event.key === null) {
       syncPersistedDrafts()
+      healLegacyMirror(SESSION_DRAFTS_STORAGE_KEY)
     }
   })
 }
@@ -498,31 +569,45 @@ export type ComposerDraftSyncMode = 'flush' | 'reload'
 interface ComposerDraftSyncDetail {
   mode: ComposerDraftSyncMode
   target: string
+  scope?: string | null
 }
 
-export function requestComposerDraftSync(mode: ComposerDraftSyncMode, target = 'main'): void {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent<ComposerDraftSyncDetail>(DRAFT_SYNC_EVENT, { detail: { mode, target } }))
+/** A scoped request only touches the named draft. False means its editor is busy editing a queued row. */
+export function requestComposerDraftSync(mode: ComposerDraftSyncMode, target = 'main', scope?: string | null): boolean {
+  if (typeof window === 'undefined') {
+    return true
   }
+
+  return window.dispatchEvent(
+    new CustomEvent<ComposerDraftSyncDetail>(DRAFT_SYNC_EVENT, { cancelable: true, detail: { mode, scope, target } })
+  )
 }
 
-export function onComposerDraftSyncRequest(handler: (detail: ComposerDraftSyncDetail) => void): () => void {
+export function onComposerDraftSyncRequest(handler: (detail: ComposerDraftSyncDetail) => boolean | void): () => void {
   if (typeof window === 'undefined') {
     return () => undefined
   }
 
-  const listener = (event: Event) => handler((event as CustomEvent<ComposerDraftSyncDetail>).detail)
+  const listener = (event: Event) => {
+    if (handler((event as CustomEvent<ComposerDraftSyncDetail>).detail) === false) {
+      event.preventDefault()
+    }
+  }
   window.addEventListener(DRAFT_SYNC_EVENT, listener)
 
   return () => window.removeEventListener(DRAFT_SYNC_EVENT, listener)
 }
+
+/** Whether a draft's text was typed, line breaks included. A lone break was not: it is the one an
+ *  emptied editor keeps for its caret, and a typed break always comes with it. */
+export const hasTypedText = (text: string): boolean => text !== '\n' && /[\S\n]/.test(text)
 
 export function stashSessionDraft(scope: string | null | undefined, text: string, attachments: ComposerAttachment[]) {
   const key = draftKey(scope)
 
   draftsBySession.delete(key)
 
-  if (text.trim() || attachments.length > 0) {
+  if (hasTypedText(text) || attachments.length > 0) {
     draftsBySession.set(key, cloneDraft({ attachments, text }))
   } else if (isFreshDraftScope(key)) {
     // The fresh draft was sent or emptied — a restore notice has nothing left
@@ -535,9 +620,7 @@ export function stashSessionDraft(scope: string | null | undefined, text: string
 
   // Clearing a draft this window never saw saved has nothing to clear.
   if (saved !== null || previous?.text) {
-    // Stamped later than any copy of this key this window has seen, so the
-    // save wins the merge in every window.
-    syncPersistedDrafts({ entry: { at: Math.max(Date.now(), (previous?.at ?? 0) + 1), text: saved }, key })
+    syncPersistedDrafts({ key, text: saved })
   }
 
   publishDraftTitle(key, deriveDraftTitle(text))
@@ -549,15 +632,20 @@ export function takeSessionDraft(scope: string | null | undefined): SessionDraft
   return stashed ? cloneDraft(stashed) : EMPTY_SESSION_DRAFT
 }
 
+/** When `scope`'s saved draft was last written (ms; 0 for one carried over from the unstamped v3
+ *  list), or undefined when none is saved. */
+export const savedDraftAt = (scope: string | null | undefined): number | undefined =>
+  persistedDrafts.get(draftKey(scope))?.at
+
 export const clearSessionDraft = (scope: string | null | undefined) => stashSessionDraft(scope, '', [])
 
 /**
- * Stored draft scopes that hold content, excluding the new-chat key. The
- * dead-session prune sweeps these to discard drafts whose sessions no longer
- * exist on the backend; the new-chat draft is never a session reference.
+ * Stored draft scopes that hold content, excluding any fresh new-chat draft scope (`__new__` or
+ * `__new__:<uuid>`). The dead-session prune sweeps these to discard drafts whose sessions no longer
+ * exist on the backend; a fresh new-chat draft is never a session reference (HADESK-214).
  */
 export function stashedDraftScopes(): string[] {
-  return [...draftsBySession.keys()].filter(key => key !== NEW_SESSION_DRAFT_KEY)
+  return [...draftsBySession.keys()].filter(key => !isFreshDraftScope(key))
 }
 
 /**
@@ -580,7 +668,7 @@ export function migrateSessionDraft(fromKey: string | null | undefined, toKey: s
 
   const source = draftsBySession.get(from)
 
-  if (!source || (!source.text.trim() && source.attachments.length === 0)) {
+  if (!source || (!hasTypedText(source.text) && source.attachments.length === 0)) {
     return false
   }
 
@@ -598,8 +686,8 @@ export function migrateSessionDraft(fromKey: string | null | undefined, toKey: s
 
 /**
  * The stored id the pre-session chat is about to be re-homed onto, announced
- * by the site that assigns it (first-send `session.create`, cold-start
- * resume-last-session) and consumed by the composer's scope swap.
+ * by the site that assigns it (first-send `session.create`) and consumed by the
+ * composer's scope swap. Reopening an existing chat is not an assignment.
  *
  * The swap cannot tell an assignment apart from the user opening another
  * session from a new chat — both flip the scope from the `__new__` bucket to
@@ -611,6 +699,13 @@ let announcedNewSessionDraftKey: string | null = null
 export function announceNewSessionDraftKey(toKey: string | null | undefined): void {
   announcedNewSessionDraftKey = toKey?.trim() || null
 }
+
+/** Whether the pending announcement names `toKey` (does not consume it). */
+export const newSessionDraftAnnouncedFor = (toKey: string | null | undefined): boolean =>
+  !!announcedNewSessionDraftKey && announcedNewSessionDraftKey === toKey?.trim()
+
+/** The session a fresh chat's draft is waiting to be adopted by, if any. */
+export const pendingNewSessionDraftKey = (): string | null => announcedNewSessionDraftKey
 
 /** Consume the announcement; move the `__new__` draft when it names `toKey`.
  *  True when the announcement named `toKey` (the caller hands the rest of the

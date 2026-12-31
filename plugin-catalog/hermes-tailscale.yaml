@@ -1,9 +1,9 @@
 name: hermes-tailscale
 repo: https://github.com/Adolanium/hermes-tailscale
-sha: f4cc92e69859a9ee2e899195f0f2559c10874525
-version: "0.0.8"
-image: https://raw.githubusercontent.com/Adolanium/hermes-tailscale/f4cc92e69859a9ee2e899195f0f2559c10874525/assets/catalog-banner.png
-description: Browse Tailscale devices and connect to remote Hermes instances in Hermes Desktop.
+sha: 586305bf8bceca1624107a541acf79c48b604b58
+version: "0.0.12"
+image: https://raw.githubusercontent.com/Adolanium/hermes-tailscale/586305bf8bceca1624107a541acf79c48b604b58/assets/catalog-banner.png
+description: "Browse Tailscale devices and connect to remote Hermes instances in Hermes Desktop. Disclosure — Runs Tailscale and shell commands on the connected host, caches peer status locally and uses private temporary files on macOS/Linux. Desktop can start terminals, check local ports and expose a local service to your tailnet through Serve."
 maintainer: Adolanium
 tier: community
 category: desktop
@@ -14,3 +14,4 @@ capabilities:
   provides_middleware: []
   requires_env: []
 subdir: catalog
+readme: false

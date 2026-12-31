@@ -27,10 +27,8 @@ from typing import Any
 
 import pytest
 
-from tests.e2e.core._pending_fixes import known_gate
 from tests.e2e.core.providers._native_helpers import (
     ChatResult,
-    KnownSymptom,
     NativeHome,
     latest_session,
     make_home,
@@ -51,15 +49,6 @@ API_MAX_RETRIES = 2  # _native_helpers.make_home pins agent.api_max_retries
 OK_TEXT = "RECOVERED-ANSWER-OK"
 PARTIAL = "PARTIAL-BEFORE-CRASH "
 CRASH_STDERR = "fatal: agent segfaulted (fake)"
-
-
-# Red on current main for a tracked, open bug: key -> (the bug's own failure-message pattern, reason).
-KNOWN: dict[str, tuple[str, str]] = {
-    "auth_remedy": (r"^remedy 'hermes [^']+' is a dead end for an external_process provider: ",
-                    "#121290 an ACP provider's auth failure tells the user to run a hermes command that cannot "
-                    "handle it (agent/turn_failure_copy.py oauth_relogin_command names `auth add <slug> --type oauth` "
-                    "for a profile with no auth_handler)"),
-}
 
 
 @dataclass(frozen=True)
@@ -165,7 +154,5 @@ def test_auth_failure_remedy_is_an_actionable_command(outcomes):
         proc = subprocess.run(argv, cwd=out.nh.project, env=out.nh.env(), capture_output=True, text=True,
                               timeout=60, stdin=subprocess.DEVNULL, check=False)
         said = (proc.stdout + proc.stderr).lower()
-        with known_gate(KNOWN, "auth_remedy", raises=KnownSymptom):
-            if proc.returncode != 0 and any(marker in said for marker in DEAD_END_MARKERS):
-                raise KnownSymptom(f"remedy {command!r} is a dead end for an external_process provider: "
-                                   f"{said.strip()[:300]}")
+        dead_end = proc.returncode != 0 and any(marker in said for marker in DEAD_END_MARKERS)
+        assert not dead_end, f"remedy {command!r} is a dead end for an external_process provider: {said.strip()[:300]}"

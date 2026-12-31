@@ -1,4 +1,4 @@
-import { JSON_RPC_METHOD_NOT_FOUND } from '@hermes/shared'
+import { JSON_RPC_METHOD_NOT_FOUND, JsonRpcGatewayError } from '@hermes/shared'
 
 /** True when a JSON-RPC call failed because the backend predates the method.
  *  The gateway answers -32601 (`tui_gateway/server.py::dispatch`) and the
@@ -81,4 +81,55 @@ export function isBusySessionModelSwitch(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
 
   return /session busy/i.test(message) && /switching models/i.test(message)
+}
+
+interface GatewayRefusalData {
+  detail?: unknown
+  field?: unknown
+  platform?: unknown
+  reason?: unknown
+}
+
+const REFUSED_CONTROL_CODES = new Set(['permission_denied', 'unsupported_command'])
+
+/** Why the gateway refused to control a chat. `platform`: the messaging app the chat belongs to, or null when
+ *  the gateway named none (this connection may not control the chat, or the gateway is too old to say). */
+export interface ChatControlRefusal {
+  platform: null | string
+}
+
+/** The refusal behind `error` (or behind the `cause` of a rethrown one). Null for any other failure, and for a
+ *  refusal that carries its own sentence, which is better than a general one. */
+export function chatControlRefusal(error: unknown): ChatControlRefusal | null {
+  const cause = error instanceof Error ? error.cause : undefined
+  const refusal = cause instanceof JsonRpcGatewayError ? cause : error
+
+  if (!(refusal instanceof JsonRpcGatewayError)) {
+    return null
+  }
+
+  // SAFETY: `refusal.data` is the gateway's own refusal data; every field is checked before use.
+  const { detail, field, platform, reason } = (refusal.data ?? {}) as GatewayRefusalData
+
+  if (field === 'session_source' && typeof platform === 'string' && platform) {
+    return { platform }
+  }
+
+  const code = typeof reason === 'string' ? reason : refusal.message
+
+  return !detail && REFUSED_CONTROL_CODES.has(code) ? { platform: null } : null
+}
+
+/** The human reason of a gateway refusal (`gateway/session_controls.py::_refusal_data`), or ''.
+ *  A refusal carries its reason code as the message (`mcp_servers_unavailable`) and what blocked it
+ *  as `data.detail` (`did not connect: <server>`); a toast built from the message alone drops it. */
+export function gatewayRefusalDetail(error: unknown): string {
+  if (!(error instanceof JsonRpcGatewayError)) {
+    return ''
+  }
+
+  // SAFETY: `error.data` is the gateway's own refusal data; an absent or non-string detail reads as empty.
+  const detail = ((error.data ?? {}) as GatewayRefusalData).detail
+
+  return typeof detail === 'string' ? detail : ''
 }

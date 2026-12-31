@@ -1,0 +1,37 @@
+name: hush
+title: "Hush Privacy Firewall"
+repo: https://github.com/branttorious/hermes-plugin-hush
+sha: da75f1d83d79f9773c967841d02537fadecb5032
+description: "Local privacy firewall, memory-only alias sessions, opt-in selective rehydration, and batch PII/secret auditor for Hermes Agent. Blocks or redacts sensitive PII and secrets in user prompts and tool/terminal outputs using deterministic session-scoped placeholders ([EMAIL_1], [SECRET_1], [CARD_1]) with zero third-party runtime dependencies. Disclosure — Runs locally; can block prompts and redact tool results. The agent may scan local files or directories and receive paths and masked excerpts, switch detection presets or clear aliases. Aliases remain in memory until cleanup or expiry checked on use. Opt-in restoration passes original values to tools you allow."
+maintainer: branttorious
+tier: community
+category: tools
+version: "0.1.4"
+docs_url: https://github.com/branttorious/hermes-plugin-hush/blob/da75f1d83d79f9773c967841d02537fadecb5032/README.md
+image: https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da75f1d83d79f9773c967841d02537fadecb5032/docs/images/banner.jpg
+screenshots:
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da75f1d83d79f9773c967841d02537fadecb5032/docs/images/01-prompt-block.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da75f1d83d79f9773c967841d02537fadecb5032/docs/images/02-tool-redaction.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da75f1d83d79f9773c967841d02537fadecb5032/docs/images/03-prompt-redact.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da75f1d83d79f9773c967841d02537fadecb5032/docs/images/05-exfil-guard.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da75f1d83d79f9773c967841d02537fadecb5032/docs/images/06-selective-rehydration.png
+  - https://raw.githubusercontent.com/branttorious/hermes-plugin-hush/da75f1d83d79f9773c967841d02537fadecb5032/docs/images/07-fail-closed.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - hush_audit
+    - hush_scan_text
+    - hush_session
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+    - transform_terminal_output
+    - transform_tool_result
+    - on_session_finalize
+    - on_session_reset
+    - on_session_delete
+  provides_middleware:
+    - llm_request
+    - tool_request
+  requires_env: []

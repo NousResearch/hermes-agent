@@ -4,7 +4,21 @@ Rebound onto server.py's globals at install time (``method_ctx.bind_module``), s
 bodies reference server globals bare (``_ok``, ``_err``, ``_sessions``, ...).
 """
 
+from typing import TYPE_CHECKING
+
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace, not imported at runtime.
+    from collections.abc import Callable
+    from typing import Any
+
+    _sessions: dict[str, dict]
+    _launch_home: Callable[[], Any]
+    _err: Callable[..., dict]
+    _resolve_model: Callable[[], str]
+    _model_picker_context: Callable[..., Any]
+    _name_key: Callable[[str], str]
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -45,7 +59,8 @@ def _(rid, params: dict) -> dict:
     paste_dir = Path(connection_profile_home() or _hermes_home) / "pastes"
     paste_dir.mkdir(parents=True, exist_ok=True)
     from datetime import datetime
-    paste_file = paste_dir / f"paste_{_paste_counter}_{datetime.now().strftime('%H%M%S')}.txt"
+    # The classic CLI writes here too, with its own counter: counter and second alone can name one file twice.
+    paste_file = paste_dir / f"paste_{_paste_counter}_{datetime.now().strftime('%H%M%S')}_{os.urandom(4).hex()}.txt"  # ty: ignore[unresolved-reference]
     paste_file.write_text(text, encoding="utf-8")
     placeholder = f"[Pasted text #{_paste_counter}: {line_count} lines \u2192 {paste_file}]"
     return _ok(rid, {"placeholder": placeholder, "path": str(paste_file), "lines": line_count})
@@ -57,16 +72,17 @@ def _profile_mention_items(prefix: str) -> list[dict]:
     is also offered as 'hermes' when no real profile claims that name."""
     out: list[dict] = []
     try:
+        from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
         from hermes_cli.profiles import list_profiles
         seen: set[str] = set()
         # Per keystroke: only name/description are read, so never walk skill trees in-request (#114041).
-        for p in list_profiles(lazy_skill_count=True):
+        for p in scope_to_launch_profile(list_profiles(lazy_skill_count=True), lambda info: info.name):
             if not (name := (p.name or "").strip()):
                 continue
             seen.add(name.lower())
             if name.lower().startswith(prefix.lower()):
                 out.append(_item(f"@{name}", (getattr(p, "description", "") or "").strip() or "agent profile"))
-        if "hermes".startswith(prefix.lower()) and "hermes" not in seen:
+        if "hermes".startswith(prefix.lower()) and "hermes" not in seen and isolated_launch_profile() is None:
             out.append(_item("@hermes", "agent profile (primary)"))
     except Exception:
         return []
@@ -205,7 +221,7 @@ def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is
     else:
         entries = _backend_dir_entries(search_dir, session_key)
     for entry, is_dir in entries:
-        if match and not entry.lower().startswith(match.lower()):
+        if match and not _name_key(entry).startswith(_name_key(match)):
             continue
         if is_context and (entry in _FUZZY_FALLBACK_EXCLUDES or (not prefix_tag and entry.startswith("."))):
             continue
@@ -324,10 +340,24 @@ def _(rid, params: dict) -> dict:
     if skew is not None:
         return skew
     from hermes_cli.inventory import build_model_options_payload
-    # A spawned agent owns the live provider/model/base_url; empty attributes must
-    # NOT clobber disk config (with_overrides is truthy-only).
+    session = _sessions.get(params.get("session_id")) if params.get("session_id") else None
+    if session and params.get("profile"):
+        # An explicit profile takes precedence in _profile_scoped. Never carry a different
+        # session owner's retained credential into its worker or cache.
+        from pathlib import Path
+        from hermes_constants import get_hermes_home
+        if Path(session.get("profile_home") or _launch_home()).resolve() != Path(get_hermes_home()).resolve():
+            return _err(rid, 4064, "Session and requested profile do not match")
+    agent = session.get("agent") if session else None
+    if params.get("session_id") and agent is None:
+        from hermes_cli.inventory import session_picker_context
+        ctx = session_picker_context(None, session_requested=True, fallback_model=_resolve_model())
+    else:
+        ctx = _model_picker_context(agent)
     return _ok(rid, build_model_options_payload(
-        _model_picker_context(_session_agent(params)), explicit_only=bool(params.get("explicit_only")),
+        ctx,
+        explicit_only=bool(params.get("explicit_only")),
+        picker_usage=params.get("picker_usage") is True,
         include_unconfigured=bool(params.get("include_unconfigured")), refresh=bool(params.get("refresh"))))
 
 
@@ -371,7 +401,8 @@ def _(rid, params: dict) -> dict:
     reconcile_record()
     # Shared inventory builder (lock-step with model.options / dashboard); picker_hints carries `authenticated`.
     from hermes_cli.inventory import build_models_payload
-    payload = build_models_payload(_model_picker_context(_session_agent(params)), picker_hints=True, max_models=50)
+    # Uncapped, as model.options: the refreshed row replaces the full one in the picker (#129260).
+    payload = build_models_payload(_model_picker_context(_session_agent(params)), picker_hints=True)
     provider_data = next((p for p in payload["providers"] if p["slug"] == slug), None)
     if provider_data is None:  # key saved but provider didn't appear — still success
         provider_data = {"slug": slug, "name": pconfig.name, "is_current": False, "models": [], "total_models": 0}

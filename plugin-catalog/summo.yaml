@@ -1,0 +1,18 @@
+name: summo
+title: Summo
+repo: https://github.com/boazeb/summo-agent-plugin
+sha: 50b0227f851c9af14e11db9a0038c5718ed5a2fe
+version: "1.0.1"
+description: "The user's own Summo wallet through Summo's MCP server (Streamable HTTP at https://mcp.summo.cash, signed in with an access code from the Summo app, which the user enters in the plugin's settings in Hermes, never in chat): balances, positions and activity, and requests for sends, swaps, perpetual futures, prediction bets, Earn deposits and local payments by QR code or to a till, a key or an account. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — made by Summo, whose server runs every tool. The agent can see your balances and activity and request sends, swaps, leveraged trades, bets, deposits and payments with real money. Your phone approves each request, by tap or automatically within a budget you set. The MCP server at mcp.summo.cash is marked untrusted, so Hermes asks before each tool unless already allowed or approvals are off. The skill also mentions api.summo.cash, where direct calls do not have the MCP prompt. Phone approval still applies. Summo records usage; sending feedback is optional. The hosted tools can change independently of the pin."
+maintainer: Summo
+tier: community
+category: tools
+docs_url: https://summo.cash/docs/agents
+requires_hermes: ">=1.0.4"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [SUMMO_ACCESS_CODE]

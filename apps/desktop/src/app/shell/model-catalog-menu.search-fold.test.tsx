@@ -79,3 +79,19 @@ it('matches and highlights separator-equivalent queries without revealing unrela
     expect(screen.queryByText(/GPT-5\.1/i)).toBeNull()
   })
 })
+
+it('words a no-match search as a custom model id, and offers none for text that cannot be one', async () => {
+  renderMenu()
+  await screen.findByText('Qwen3.8')
+  const search = screen.getByRole('textbox', { name: 'Search models' })
+
+  fireEvent.change(search, { target: { value: 'acme/model-x' } })
+  expect(
+    await screen.findByRole('menuitem', { name: 'Use “acme/model-x” as a custom model on OpenRouter' })
+  ).toBeTruthy()
+
+  for (const text of ['สวัสดี', '!!!']) {
+    fireEvent.change(search, { target: { value: text } })
+    await vi.waitFor(() => expect(screen.queryByText(/OpenRouter/)).toBeNull())
+  }
+})

@@ -256,6 +256,13 @@ def crash_reply_id(session_key: str, token: str, content: str, inbound_ids: Opti
     if row_id is not None:
         # Live rendering may have changed the body of the same persisted reply.
         ref, content = f"{ref}:row:{row_id}", ""
+    elif not inbound_ids:
+        # The gateway can append MEDIA tags after persisting the transcript.
+        # Strip them only for matching, so replay still has the attachment manifest.
+        from gateway.platforms.base import _strip_media_directives
+        from gateway.response_filters import strip_trailing_silence_marker
+
+        content = strip_trailing_silence_marker(_strip_media_directives(content).strip())
     return compute_obligation_id(session_key, ref, content, stable_inbound_id=inbound_ids[0] if inbound_ids else None)
 
 

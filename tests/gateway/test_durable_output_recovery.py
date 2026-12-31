@@ -25,6 +25,7 @@ from gateway.platforms.base import _IMAGE_EXTS, SendResult
 from gateway.platforms.base_delivery_ledger import deliver_adapter_turn_response
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
+from gateway.run_turn_runner import TurnRunner
 from persistence.core.errors import StoreContention
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from tests.gateway.durable_crash import run_crashing_child
@@ -121,7 +122,7 @@ def recovery_snapshot(home, simulate_dead_owner):
     with dl._store() as store, raw_holder(store)._read_ctx() as conn:
         rows = [tuple(row) for row in conn.execute("SELECT obligation_id, state FROM delivery_obligations")]
         links = [tuple(row) for row in conn.execute("SELECT inbound_id, obligation_id FROM delivery_input_links")]
-    return {"pending": [e.original_inputs() for e in pending], "claimed": claimed,
+    return {"recovery": (resumed, ledgered), "pending": [e.original_inputs() for e in pending], "claimed": claimed,
             "sent": sent, "images": images, "documents": documents, "rows": rows, "links": links,
             "payloads_before_spool": payloads_before_spool}
 
@@ -160,10 +161,24 @@ def crash_after_stream_obligation_commit(tmp_path, source, key, boundary, fail_l
     elif boundary in ("image", "legacy-image", "followup", "repeat", "late-steer"):
         response += "\n![plot](https://example.org/plot.png)"
     prompt = {"role": "user", "content": batch.text}
-    if boundary != "legacy-image":
+    if boundary not in ("legacy-image", "auto-media"):
         prompt["display_metadata"] = {"original_inputs": batch.original_inputs()}
     store.append_to_transcript(entry.session_id, prompt)
+    if boundary == "auto-media":
+        tool_messages = [
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "image-call", "type": "function",
+                 "function": {"name": "image_generate", "arguments": '{"prompt":"plot"}'}}]},
+            {"role": "tool", "tool_call_id": "image-call", "content": json.dumps({
+                "success": True, "image": str(tmp_path / "plot.png")})},
+        ]
+        for message in tool_messages:
+            store.append_to_transcript(entry.session_id, message)
     store.append_to_transcript(entry.session_id, {"role": "assistant", "content": response})
+    if boundary == "auto-media":
+        turn = object.__new__(TurnRunner)
+        response = turn._append_auto_media_tags(response, {"messages": tool_messages}, [], set())
+        assert response == f"streamed final\nMEDIA:{tmp_path / 'plot.png'}"
 
     if fail_lookup:
         assert store.latest_assistant_row_id(key) is not None
@@ -203,20 +218,27 @@ def crash_after_stream_obligation_commit(tmp_path, source, key, boundary, fail_l
 @pytest.mark.parametrize("boundary,fail_lookup", [
     ("commit", False), ("document", False), ("image", False), ("legacy-image", False),
     pytest.param("legacy-image", True, id="transient-row-lookup"),
+    pytest.param("auto-media", True, id="transient-row-lookup-with-auto-media"),
 ])
 def test_confirmed_stream_survives_first_obligation_commit(world, tmp_path, boundary, fail_lookup):
     _, source, key = world
     document = tmp_path / "deliverable.txt"
     if boundary == "document":
         document.write_text("synthetic deliverable", encoding="utf-8")
+    image = tmp_path / "plot.png"
+    if boundary == "auto-media":
+        image.write_bytes(b"synthetic image")
     run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, boundary, fail_lookup)
 
     snapshot = restart(tmp_path, simulate_dead_owner=False)
-    assert snapshot["images"] == ([["https://example.org/plot.png", "plot"]] if boundary.endswith("image") else [])
+    (oid, state), = snapshot["rows"]
+    if boundary == "auto-media":
+        assert snapshot["images"] == [[image.as_uri(), ""]]
+    else:
+        assert snapshot["images"] == ([["https://example.org/plot.png", "plot"]] if boundary.endswith("image") else [])
     assert snapshot["sent"] == [], "the first durable commit must already confirm the streamed text"
     assert snapshot["pending"] == []
     assert [item["file_path"] for item in snapshot["documents"]] == ([str(document)] if boundary == "document" else [])
-    (oid, state), = snapshot["rows"]
     assert state == "delivered"
     assert len(snapshot["links"]) == 5
     assert dl.resolve_reply_receipt(key, "telegram", source.chat_id, None, "stream-receipt") == {
@@ -253,7 +275,7 @@ def test_confirmed_stream_does_not_settle_identical_late_steer_reply(world, tmp_
     assert snapshot["images"] == [["https://example.org/plot.png", "plot"]]
 
 
-def crash_after_media_transcript_commit(tmp_path, source, key, streamed):
+def crash_after_transcript_commit(tmp_path, source, key, streamed, assistant_message):
     store = _make_db_store(tmp_path)
     entry = store.get_or_create_session(source)
     event = MessageEvent(text="send report", source=source, message_id="queued-2")
@@ -269,9 +291,9 @@ def crash_after_media_transcript_commit(tmp_path, source, key, streamed):
         "role": "user", "content": event.text,
         "display_metadata": {"original_inputs": event.original_inputs()},
     })
-    store.append_to_transcript(entry.session_id, {
-        "role": "assistant", "content": f"Here is your report.\nMEDIA:{tmp_path / 'report.txt'}",
-    })
+    store.append_to_transcript(entry.session_id, {"role": "assistant", **assistant_message})
+    if "finish_reason" in assistant_message:
+        assert store.load_transcript(entry.session_id)[-1]["finish_reason"] == assistant_message["finish_reason"]
     os._exit(73)
 
 
@@ -280,7 +302,9 @@ def test_crash_left_media_manifest_survives_inbound_spool_retirement(world, tmp_
     _, source, key = world
     document = tmp_path / "report.txt"
     document.write_text("synthetic report", encoding="utf-8")
-    run_crashing_child(tmp_path, crash_after_media_transcript_commit, source, key, streamed)
+    run_crashing_child(tmp_path, crash_after_transcript_commit, source, key, streamed, {
+        "content": f"Here is your report.\nMEDIA:{document}",
+    })
     (spooled_input,) = spool._get_inbound_dir().glob("inbound-*.json")
 
     snapshot = restart(tmp_path, simulate_dead_owner=False)
@@ -296,6 +320,33 @@ def test_crash_left_media_manifest_survives_inbound_spool_retirement(world, tmp_
     assert not snapshot["pending"]
     assert not spooled_input.exists()
     assert not list(spool._get_inbound_dir().glob("indeterminate-inbound-*.json"))
+
+
+@pytest.mark.parametrize("finish_reason", [
+    "verification_required", "verify_hook_continue", "background_completion_pending", "kanban_terminal_required",
+])
+def test_restart_quarantines_inbound_with_only_a_stop_gate_draft(world, tmp_path, finish_reason):
+    _, source, key = world
+    run_crashing_child(tmp_path, crash_after_transcript_commit, source, key, True, {
+        "content": "Draft answer", "finish_reason": finish_reason,
+    })
+    (spooled_input,) = spool._get_inbound_dir().glob("inbound-*.json")
+    payload = json.loads(spooled_input.read_text(encoding="utf-8"))
+    assert payload["output_started"]
+
+    snapshot = restart(tmp_path, simulate_dead_owner=False)
+    store = _make_db_store(tmp_path)
+    try:
+        assert store.lookup_by_session_key(key).active_turn_token is None
+    finally:
+        store.close_all_db_handles()
+
+    assert tuple(snapshot["recovery"]) == (0, 0)
+    assert snapshot["rows"] == snapshot["links"] == snapshot["sent"] == snapshot["pending"] == []
+    assert not spooled_input.exists()
+    (quarantined,) = spool._get_inbound_dir().glob("indeterminate-inbound-*.json")
+    assert quarantined.name == f"indeterminate-{spooled_input.name}"
+    assert json.loads(quarantined.read_text(encoding="utf-8")) == payload
 
 
 @pytest.mark.asyncio

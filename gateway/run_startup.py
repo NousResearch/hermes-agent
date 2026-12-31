@@ -17,6 +17,7 @@ import time
 from contextlib import nullcontext, suppress
 from functools import partial
 from pathlib import Path
+from agent.compaction.assembly import _closes_turn
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
@@ -804,9 +805,9 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         from session_rules.turns import is_interrupted_fragment as _interrupted_fragment
         visible = [m for m in history if m.get("role") not in ("session_meta", "system")]
         last = visible[-1] if visible else {}
-        if (last.get("role") != "assistant" or last.get("tool_calls") or not isinstance(last.get("content"), str)
+        if (last.get("role") != "assistant" or not isinstance(last.get("content"), str) or not _closes_turn(last)
                 or _interrupted_fragment(last) or (coerce_epoch(last.get("timestamp")) or 0) < started):
-            return None  # an interrupted fragment (handle_api_interrupt) is never delivered as the answer
+            return None  # A stop gate can flush a draft before its continuation reaches the transcript.
         prompt = next((m for m in reversed(visible) if m.get("role") == "user"), {})
         if is_machinery_display_kind(prompt.get("display_kind")):
             try:  # the owning profile's display policy, as the adapter reads it at delivery

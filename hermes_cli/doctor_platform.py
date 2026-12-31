@@ -18,7 +18,7 @@ from hermes_cli.doctor_report import (
 )
 from hermes_constants import is_termux as _is_termux
 from hermes_cli._startup_fast import project_root_str
-from hermes_cli.steward import is_bundled_payload, read_install_stamp
+from hermes_cli.steward import STEWARD_FREEBSD_PORTS, is_bundled_payload, read_install_stamp
 from hermes_platform.resolver import LookupContext, locate_command
 from pm.environments import cli_command_name, inherited_path, payload_command_dir
 
@@ -28,7 +28,7 @@ def _python_repair_hint() -> str:
     from hermes_cli.doctor import PROJECT_ROOT
 
     method = detect_install_method(PROJECT_ROOT)
-    if is_nix_install_method(method):
+    if is_nix_install_method(method) or method == STEWARD_FREEBSD_PORTS:
         return recommended_update_command_for_method(method)
     if method in ("docker", "apt"):
         command = recommended_update_command_for_method(method)
@@ -46,8 +46,10 @@ def _sqlite_upgrade_hint(install_method: str | None = None) -> str:
     from hermes_cli.config import detect_install_method
     method = install_method or detect_install_method(PROJECT_ROOT)
     cmd = recommended_update_command_for_method(method)
-    action = cmd if is_nix_install_method(method) else {  # nix: prose guidance, not a shell command
-        "docker": f"run `{cmd}`, then recreate all Hermes containers", "apt": f"run `{cmd}`"}.get(method, "run `hermes update`")
+    if is_nix_install_method(method) or method == STEWARD_FREEBSD_PORTS:
+        action = cmd
+    else:
+        action = f"run `{cmd}`" + (", then recreate all Hermes containers" if method == "docker" else "")
     return f"({action}; fixed versions: 3.51.3+ / 3.50.7 / 3.44.6 — see https://sqlite.org/wal.html#walresetbug)"
 
 

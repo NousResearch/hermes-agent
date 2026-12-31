@@ -25,6 +25,10 @@ from hermes_cli.steward import UPDATE_MECHANISMS
 from hermes_cli.update_channel import STABLE_TAG_RE
 from hermes_cli._startup_fast import project_root_str
 
+_VersionSource = Literal[
+    "build", "commit-build", "ci", "docker", "fallback", "freebsd-ports", "git", "local", "nix", "unknown"
+]
+
 
 @dataclass(frozen=True)
 class VersionInfo:
@@ -33,7 +37,7 @@ class VersionInfo:
     distance: int | None
     commit: str | None
     branch: str | None
-    source: Literal["build", "commit-build", "ci", "docker", "fallback", "git", "local", "nix", "unknown"]
+    source: _VersionSource
     dirty: bool = False
     commit_date: int | None = None
     distribution: Literal["docker", "nix", "desktop-app"] | None = None
@@ -263,8 +267,8 @@ def _stamp_version_info() -> VersionInfo | None:
     # ``source`` describes build provenance, while ``distribution`` identifies
     # the package form users installed. Keep both facts intact for support.
     source = (
-        cast(Literal["build", "commit-build", "ci", "docker", "fallback", "git", "local", "nix", "unknown"], stamp_source)
-        if stamp_source in {"commit-build", "ci", "docker", "fallback", "git", "local", "nix"}
+        cast(_VersionSource, stamp_source)
+        if stamp_source in {"commit-build", "ci", "docker", "fallback", "freebsd-ports", "git", "local", "nix"}
         else "build"
     )
     distribution = data.get("distribution")

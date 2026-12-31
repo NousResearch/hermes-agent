@@ -34,6 +34,7 @@ from hermes_cli import managed_scope
 from hermes_cli.default_soul import DEFAULT_SOUL_MD, is_legacy_template_soul
 from hermes_cli.left_core_migration import profile_env_names as _left_core_profile_env
 from hermes_cli.secret_prompt import masked_secret_prompt
+from hermes_cli.steward import STEWARD_FREEBSD_PORTS, sealed_steward
 # Managed-mode, container and HERMES_UID/GID policy live in hermes_constants (import-safe);
 # re-exported here so existing callers/patch targets keep working.
 from hermes_constants import (
@@ -248,7 +249,7 @@ def get_managed_update_command() -> Optional[str]:
 
 # "apt" is the Termux APT distribution identifier, not a generic Debian/Ubuntu signal; another
 # APT distribution needs its own method. "home-manager" is listed because the managed marker can
-# return it and a stamp must name every method this function returns.
+# return it. FreeBSD ports instead supplies a code-scoped install-stamp.json.
 _SUPPORTED_INSTALL_METHODS = frozenset({"apt", "docker", "nix", "nixos", "home-manager", "git", "unknown"})
 
 
@@ -261,27 +262,24 @@ def _install_method_stamp(path: Path) -> Optional[str]:
 
 
 def detect_install_method(project_root: Optional[Path] = None) -> str:
-    """Detect how Hermes was installed: apt/docker/nix/nixos/home-manager/git/unknown.
-    Order: code-scoped ``<install tree>/.install_method`` stamp (authoritative) -> legacy
-    ``$HERMES_HOME/.install_method`` -> managed marker -> /nix/store path -> .git dir -> unknown.
+    """Detect how Hermes was installed. Prefer the code tree's .install_method
+    or FreeBSD ports stamp, then the legacy home marker, managed system,
+    Nix store path and git checkout.
     The stamp lives next to the code because HERMES_HOME is shared data: a container and a host
     install can bind-mount the same home, so a home-scoped ``docker`` stamp would make the host
     ``hermes update`` refuse to run. A legacy ``docker`` value is therefore ignored unless we are
     really inside a container, and being in a container alone never implies 'docker'.
 
-    Source installers clone a git checkout and publish ``install-stamp.json``;
-    the ``.git`` fallback identifies it as a source install. Older installations
-    may carry ``.install_method``, which remains authoritative for compatibility.
     The published image bakes a ``docker`` marker into ``/opt/hermes``. A manual
     clone in a container still resolves via ``.git``, not container presence alone.
     See issue #34397.
     """
-    # The stamp is a property of the running code tree (parent of hermes_cli/), NOT of $HERMES_HOME,
-    # so it survives two installs sharing a home.
     root = project_root if project_root is not None else get_project_root()
     method = _install_method_stamp(root / ".install_method")
     if method:
         return method
+    if sealed_steward(root) == STEWARD_FREEBSD_PORTS:
+        return STEWARD_FREEBSD_PORTS
 
     method = _install_method_stamp(get_hermes_home() / ".install_method")
     if method and not (method == "docker" and not _running_in_container()):
@@ -325,6 +323,7 @@ def is_nix_install_method(method: str) -> bool:
 
 
 _UPDATE_COMMAND_BY_METHOD = {
+    STEWARD_FREEBSD_PORTS: "Update Hermes through FreeBSD pkg or the ports tree",
     "docker": "docker pull nousresearch/hermes-agent:latest",
     "apt": "pkg upgrade hermes-agent",  # "apt" == Termux APT by contract; uses Termux's `pkg`.
 }

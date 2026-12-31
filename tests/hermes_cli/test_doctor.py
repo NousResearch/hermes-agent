@@ -101,11 +101,14 @@ class TestDoctorPlatformHints:
         assert "run `pkg upgrade hermes-agent`" in hint
         assert "hermes update" not in hint
 
-    def test_sqlite_upgrade_hint_preserves_nix_guidance_as_prose(self):
+    @pytest.mark.parametrize("method", ["nix", "freebsd-ports"])
+    def test_package_upgrade_hints_preserve_guidance_as_prose(self, method, monkeypatch):
         from hermes_cli.config import recommended_update_command_for_method
 
-        guidance = recommended_update_command_for_method("nix")
-        hint = doctor_platform._sqlite_upgrade_hint("nix")
+        monkeypatch.setattr(config_mod, "detect_install_method", lambda _root: method)
+        guidance = recommended_update_command_for_method(method)
+        assert doctor_platform._python_repair_hint() == guidance
+        hint = doctor_platform._sqlite_upgrade_hint(method)
 
         assert guidance in hint
         assert f"run `{guidance}`" not in hint

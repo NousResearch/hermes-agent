@@ -37,6 +37,7 @@ def _user_providers():
             "discover_models": False,
         },
         "beta": {
+            "name": "Beta Display",
             "base_url": "https://beta.example.com/v1",
             "api_key": "sk-beta",
             "model": "beta-1",
@@ -109,4 +110,74 @@ def test_excluded_providers_hides_compatible_view_custom_twin():
     assert "custom:alpha" in slugs
     assert "custom:beta" not in slugs, (
         "excluded_providers=['beta'] must hide the custom:beta compatible-view twin"
+    )
+
+
+def _both_views(excluded_providers):
+    """Pass both views together like ``load_picker_context`` / inventory does:
+    the raw ``providers:`` mapping plus ``get_compatible_custom_providers`` (which
+    turns it into ``custom:<key>`` entries for section 4)."""
+    from hermes_cli.config import get_compatible_custom_providers
+
+    user_providers = _user_providers()
+    return list_authenticated_providers(
+        current_provider="alpha",
+        current_base_url="https://alpha.example.com/v1",
+        user_providers=user_providers,
+        custom_providers=get_compatible_custom_providers({"providers": user_providers}),
+        max_models=50,
+        probe_custom_providers=False,
+        excluded_providers=excluded_providers,
+    )
+
+
+@pytest.mark.parametrize(
+    "exclusion",
+    ["custom:beta", "beta display", "custom:beta-display"],
+    ids=["custom-key", "display-name", "custom-display-name"],
+)
+def test_excluded_providers_matches_all_aliases_across_both_views(exclusion):
+    """A distinct display name and ``custom:`` identities must both be honored.
+
+    The section-3 guard used to check only the raw config key (``beta``) and the
+    section-4 guard only the raw name/key pair, so exclusions such as
+    ``custom:beta`` or ``beta display`` leaked the row through one view or the
+    other. With both views supplied together (as inventory does), no identity of
+    the excluded provider may survive in either view.
+    """
+    baseline = [p["slug"] for p in _both_views([])]
+    assert "alpha" in baseline
+    assert "beta" in baseline, f"sanity: baseline must include the providers: beta row: {baseline}"
+
+    rows = _both_views([exclusion])
+    slugs = [p["slug"] for p in rows]
+    assert "alpha" in slugs, f"non-excluded user provider lost: {slugs}"
+    assert "beta" not in slugs, f"{exclusion!r} must hide the beta providers: row: {slugs}"
+    assert "custom:beta" not in slugs, (
+        f"{exclusion!r} must hide the custom:beta compatible-view twin: {slugs}"
+    )
+    assert not any(p.get("name") == "Beta Display" for p in rows), (
+        f"{exclusion!r} must hide the Beta Display row: {rows}"
+    )
+
+
+@pytest.mark.parametrize("exclusion", ["custom", "custom:custom"])
+def test_excluded_providers_hides_bare_custom_endpoint_row(exclusion):
+    """Bare ``model.provider: custom`` + ``model.base_url`` must honor exclusions too."""
+    kwargs = {
+        "current_provider": "custom",
+        "current_base_url": "https://bare.example.com/v1",
+        "current_model": "bare-1",
+        "user_providers": {},
+        "custom_providers": [],
+        "max_models": 50,
+        "probe_custom_providers": False,
+    }
+    baseline = list_authenticated_providers(**kwargs)
+    assert any(p["slug"] == "custom" for p in baseline), (
+        f"sanity: bare custom row must appear when nothing is excluded: {baseline}"
+    )
+    rows = list_authenticated_providers(**kwargs, excluded_providers=[exclusion])
+    assert not any(p["slug"] == "custom" for p in rows), (
+        f"excluded_providers=[{exclusion!r}] must hide the bare custom row"
     )

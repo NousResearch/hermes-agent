@@ -999,9 +999,14 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
     from hermes_cli.config import coerce_provider_id, is_provider_enabled
     ep_groups: dict[tuple, dict] = {}
     for ep_name, ep_cfg in user_providers.items():
-        if not isinstance(ep_cfg, dict) or not is_provider_enabled(ep_cfg) or _skip(b.seen_slugs, b.excluded, ep_name):
+        if not isinstance(ep_cfg, dict) or not is_provider_enabled(ep_cfg):
             continue
         display_name = coerce_provider_id(ep_cfg.get("name")) or ep_name
+        # Exclusions match every identity this entry surfaces as (config key, display
+        # name, ``custom:<key>`` ...), while seen-slug dedup stays keyed on ``ep_name``.
+        entry_aliases = custom_provider_aliases(display_name, str(ep_name))
+        if ep_name.lower() in b.seen_slugs or any(a in b.excluded for a in entry_aliases):
+            continue
         api_url = _entry_base_url(ep_cfg, ("base_url", "api", "url"))
         inline_api_key, key_env, cred_identity = _entry_credentials(ep_cfg, "key_env", "api_key_env")
         headers = _extra_headers_from_config(ep_cfg)
@@ -1020,7 +1025,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
         # ``default_model`` is the legacy key; ``model`` matches custom_providers.
         _absorb_entry_models(grp, ep_cfg, ep_cfg.get("default_model", "") or ep_cfg.get("model", ""))
         grp["raw_names"].append(display_name)
-        grp["aliases"].update(custom_provider_aliases(display_name, str(ep_name)))
+        grp["aliases"].update(entry_aliases)
 
     for grp in ep_groups.values():
         ep_name, display_name, api_url = grp["slug"], grp["name"], grp["api_url"]
@@ -1060,7 +1065,9 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
     while it happened to be the active provider, so switching away made it vanish and the
     unconfigured-canonical fallback substituted a misleading 0-model placeholder (#59702).
     ``is_current`` is then true only when the caller's slice points back at this URL."""
-    if "custom" in b.seen_slugs:
+    if "custom" in b.seen_slugs or any(
+        alias in b.excluded for alias in custom_provider_aliases("Custom endpoint", "custom")
+    ):
         return
     base_url = default_model = ""
     if b.current_provider_norm == "custom" and b.current_base_url:
@@ -1129,13 +1136,15 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         entry_extra_headers = _extra_headers_from_config(entry)
         prefix = _display_prefix(raw_name)
         provider_key = str(entry.get("provider_key") or "").strip()
+        aliases = custom_provider_aliases(raw_name, provider_key)
         # ``model_catalog.excluded_providers`` hides the provider under every key it surfaces
         # as (see the design comment in ``list_authenticated_providers``): a ``providers:``
         # entry reaches this section as a ``custom:<key>`` twin through the compatible view,
-        # so its raw name / config key must honor the exclusion too. Checked against
-        # ``excluded`` only — a name that is also a built-in slug stays a legitimate
-        # custom endpoint row (dedup below handles the genuine twin cases by URL/pair).
-        if _skip(set(), b.excluded, raw_name, provider_key):
+        # so every identity derived from its raw name / config key must honor the exclusion
+        # too. Checked against ``excluded`` only — a name that is also a built-in slug stays
+        # a legitimate custom endpoint row (dedup below handles the genuine twin cases by
+        # URL/pair).
+        if any(alias in b.excluded for alias in aliases):
             continue
         group_key = (api_url, cred_identity, api_mode, tuple(sorted(entry_extra_headers.items())), prefix.lower())
         display_name = prefix or raw_name
@@ -1146,7 +1155,7 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
             "aliases": set()})
         grp["api_key"] = grp["api_key"] or api_key  # first member with a key wins
         grp["discover_models"] = grp["discover_models"] and discover  # one opt-out pins the whole row
-        grp["aliases"].update(custom_provider_aliases(raw_name, provider_key))
+        grp["aliases"].update(aliases)
         # ``model:`` is only the active selection; every configured model lives under ``models:``.
         _absorb_entry_models(grp, entry, (entry.get("model") or "").strip())
 

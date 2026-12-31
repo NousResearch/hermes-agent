@@ -229,6 +229,7 @@ export const zhHantChat = {
     removeAttachment: label => `移除 ${label}`,
     dictating: '聽寫中',
     preparingAudio: '正在準備音訊',
+    tapToHearReply: '點按即可聆聽回覆',
     speakingResponse: '正在朗讀回覆',
     readingAloud: '朗讀中',
     themeSuggestions: '桌面主題建議',

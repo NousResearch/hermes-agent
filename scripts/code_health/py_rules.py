@@ -912,8 +912,12 @@ _LEAVES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 
 
 def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    """The first statement after a return/raise/break/continue in the same block. A `yield` there is
-    the idiom that makes the function a generator, so that block passes."""
+    """The first statement after a return/raise/break/continue in the same block. A lone bare `yield`,
+    or a block holding every `yield` its function has, is how a function is made a generator: it passes."""
+    def yields(body: list[ast.stmt]) -> list[int]:
+        return [id(n) for stmt in body for n in _eager(stmt) if isinstance(n, (ast.Yield, ast.YieldFrom))]
+
+    generators = [set(found) for n in ast.walk(tree) if isinstance(n, _FUNCS) and (found := yields(n.body))]
     for node in ast.walk(tree):
         for name in ("body", "orelse", "finalbody"):
             block = getattr(node, name, None)
@@ -923,7 +927,8 @@ def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
             if leaves is None:
                 continue
             dead = block[leaves + 1:]
-            if not any(isinstance(n, (ast.Yield, ast.YieldFrom)) for stmt in dead for n in _eager(stmt)):
+            marker = len(dead) == 1 and ast.unparse(dead[0]).strip("()") == "yield"
+            if not marker and set(yields(dead)) not in generators:
                 yield dead[0].lineno
 
 

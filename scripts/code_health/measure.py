@@ -122,15 +122,20 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
     return _physical_lines("".join("".join(row) for row in rows))
 
 
+_OTHER_ENCODING = re.compile(r"coding[:=]\s*(?!utf-?8)", re.IGNORECASE)
+
+
 def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
     """(line, rule) of each one-rule allow comment whose rule judges this file and has no hit in it.
 
     Narrow on purpose, because a tool may fix these unattended. Editing the comment cannot change
     the program, and with no hit in the file no finding loses its waiver. Left alone: a rule that hits
     elsewhere in the file (the comment may only be misplaced), a rule out of scope here, a comment naming
-    several rules, a reason that reads as a directive once it stands alone (``noqa``), a size metric, and
+    several rules, a file not read back exactly as stored (another encoding), a reason that reads as a directive once it stands alone (``noqa``), a size metric, and
     HX002, whose verdict depends on the base revision's names.
     """
+    if any("\ufffd" in line for line in fm.lines) or any(map(_OTHER_ENCODING.search, fm.lines[:2])):
+        return []
     hit_rules = {hit.rule for hit in fm.hits}
     named = ((line, waived_rules(comment)[0]) for line, comment in fm.comments.items())
     return [(line, rules[0]) for line, rules in named

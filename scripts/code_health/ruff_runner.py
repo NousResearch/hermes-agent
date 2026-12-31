@@ -104,8 +104,13 @@ def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFil
 
 
 def _record(results: dict[str, RuffFile], root: Path, diag: dict) -> None:
-    rel = Path(diag["filename"]).resolve().relative_to(root.resolve()).as_posix()
-    entry = results.setdefault(rel, RuffFile())
+    real = Path(diag["filename"]).resolve()
+    rel = real.relative_to(root.resolve()).as_posix() if real.is_relative_to(root.resolve()) else ""
+    if rel not in results:  # a symlink is reported by its target, or this is not our report at all
+        rel = next((path for path in results if (root / path).resolve() == real), "")
+    if not rel:
+        raise RuntimeError(f"ruff reported a file it was not given: {diag['filename']}")
+    entry = results[rel]
     row = diag["location"]["row"]
     code = diag.get("code")
     if code == "C901":

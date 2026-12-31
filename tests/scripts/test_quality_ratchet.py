@@ -105,7 +105,7 @@ def test_old_debt_stays_old_when_its_block_is_wrapped_unwrapped_or_edited(repo):
 
 
 def test_a_moved_function_keeps_its_blanket_ignore_but_not_a_new_one(repo):
-    held = "@(lambda f: f)  # type: ignore\ndef held(g):\n    g()  # type: ignore\n    g()\n"
+    held = "@(  # type: ignore\n    lambda f: f\n)\ndef held(g):\n    g()  # type: ignore\n    g()\n"
     other = "def other():\n" + "".join(f"    x{i} = {i}\n" for i in range(9))
     base = _commit(repo, {"pkg/b.py": held + "\n\n" + other, "pkg/c.py": "C = 1\n"})
     for b, c in ((other + "\n\n" + held, "C = 1\n"), (other, "C = 1\n\n\n" + held)):
@@ -124,6 +124,15 @@ def test_deleting_a_violation_never_pays_for_one_added_to_a_line_another_file_al
     (repo / "pkg/c.py").write_text("x = 1\nC = 3\n", encoding="utf-8")
     (repo / "pkg/d.py").write_text("x = 1  # type: ignore\n", encoding="utf-8")  # a real move
     assert _report(repo, "--base", base) == (0, [])
+
+
+def test_a_guard_moved_onto_the_place_of_another_guard_is_still_a_move(repo):
+    guard = "try:\n    import {}\nexcept Exception:\n    {}\n"
+    moved = guard.format("json", "pass")
+    base = _commit(repo, {"pkg/b.py": moved + "B = 1\n", "pkg/c.py": guard.format("yaml", "raise") + "C = 1\n"})
+    (repo / "pkg/b.py").write_text("B = 1\n", encoding="utf-8")
+    (repo / "pkg/c.py").write_text(moved + "C = 1\n", encoding="utf-8")
+    assert [f for f in _report(repo, "--base", base)[1] if f["severity"] == "error"] == []
 
 
 def test_a_module_renamed_to_typescript_needs_no_typescript_toolchain(repo):
@@ -164,6 +173,8 @@ def test_a_scan_that_could_not_run_exits_2_with_no_report(repo, args, sabotage):
     ("git", 'case "$1" in merge-base) exit 128;; esac\nexec {real} "$@"\n'),
     ("ruff", 'case "$1" in --version) echo "ruff {pin}";; esac\n'),  # exits 0 and reports nothing
     ("ruff", 'case "$1" in --version) echo "ruff {pin}";; *) echo "{{}}";; esac\n'),
+    ("ruff", 'case "$1" in --version) echo "ruff {pin}";; *) echo "[{{\\"filename\\": \\"/x.py\\", '
+             '\\"location\\": {{\\"row\\": 1}}, \\"code\\": \\"F401\\"}}]";; esac\n'),
 ])
 def test_a_tool_that_fails_quietly_is_not_a_clean_scan(repo, tmp_path, monkeypatch, tool, script):
     (tmp_path / "bin").mkdir()
@@ -261,6 +272,13 @@ def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
     (repo / "pkg/stale.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
     assert _report(repo)[1] == [f for f in standing if f != fix]
 
+    # A line that was not read back exactly cannot be rewritten from the report.
+    for name, head, text in (("declared", "# coding: latin-1\n", "cafe"), ("undeclared", "", "caf\xe9")):
+        source = f'{head}X = "{text}"  {waive.format("BLE001")}\n'
+        (repo / f"pkg/latin_{name}.py").write_bytes(source.encode("latin-1"))
+    _git(repo, "add", "pkg")
+    assert not [f for f in _report(repo)[1] if "latin" in f["file"]]
+
     # Python does not end a line at U+2028 or a form feed, so neither may the replacement.
     odd = "Y = 1\x0c\nX = 1  " + waive.format("BLE001") + "\u2028reason\n"
     _commit(repo, {"pkg/stale.py": odd})
@@ -288,6 +306,8 @@ def test_copies_are_reported_from_product_code_only(repo):
     ("if x:\n    raise E\nx()\n", None),
     ("def f():\n    raise E\n    yield\n", None),  # the empty-generator idiom
     ("def f():\n    return 1\n    x()\n    def g():\n        yield\n", 3),  # g's yield, not f's
+    ("def f():\n    if x:\n        yield 1\n    return\n    yield\n", None),
+    ("def f():\n    yield 1\n    return\n    yield 2\n", 4),  # already a generator without it
     ("def f():\n    return\n    def g(x=(yield)):\n        pass\n", None),  # a default runs in f
     ("f = lambda: 1 if x else 2\n", None),
 ])

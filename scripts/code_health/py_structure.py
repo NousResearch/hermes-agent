@@ -134,14 +134,19 @@ def _rename(ref: ast.Name | ast.Attribute, value: str) -> None:
         ref.attr = value
 
 
-def _first_line(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> int:
+def _first_line(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, lines: list[str]) -> int:
     """A def/class starts at its first decorator: decorator code belongs to it (and moves
-    with it), not to the module."""
-    return min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+    with it), not to the module. The AST places a decorator at its expression, which `@(` may
+    leave on a later line than the `@`."""
+    if not node.decorator_list:
+        return node.lineno
+    first = min(d.lineno for d in node.decorator_list)
+    return next((n for n in range(first, 0, -1) if lines[n - 1].lstrip().startswith("@")), first)
 
 
 class _UnitCollector(ast.NodeVisitor):
-    def __init__(self) -> None:
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
         self.stack: list[str] = []
         self.units: dict[str, Unit] = {}
         self.spans: list[Span] = []
@@ -166,8 +171,8 @@ class _UnitCollector(ast.NodeVisitor):
         # class keeps the violations in its body (decorators, attributes) one-to-one.
         self.units[qual] = Unit(qualname=qual, line=node.lineno, metrics={},
                                 body_hash=body_hash(node), parent=self.funcs[-1] if self.funcs else None,
-                                end_line=node.end_lineno, first_line=_first_line(node))
-        self.spans.append(Span(_first_line(node), node.end_lineno or node.lineno, qual))
+                                end_line=node.end_lineno, first_line=_first_line(node, self.lines))
+        self.spans.append(Span(_first_line(node, self.lines), node.end_lineno or node.lineno, qual))
         self.stack.append(qual.rsplit(".", 1)[-1])
         self.generic_visit(node)
         self.stack.pop()
@@ -175,7 +180,7 @@ class _UnitCollector(ast.NodeVisitor):
     def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         qual = self._qualname(node.name)
         end = node.end_lineno or node.lineno
-        first = _first_line(node)
+        first = _first_line(node, self.lines)
         self.total_lines[qual] = end - first + 1
         self.units[qual] = Unit(
             qualname=qual,
@@ -216,7 +221,7 @@ class ScopeIndex:
 
 
 def measure_structure(fm: FileMeasure, tree: ast.Module) -> ScopeIndex:
-    collector = _UnitCollector()
+    collector = _UnitCollector(fm.lines)
     collector.visit(tree)
     # FUNC_LINES is a function's OWN lines: a nested def is its own unit, so editing a closure
     # never counts against the function that encloses it.

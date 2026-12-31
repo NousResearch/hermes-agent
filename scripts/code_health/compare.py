@@ -484,12 +484,13 @@ def _hit_findings(path: str, split: Split, credit: Counter[Hit]) -> list[Finding
 
 
 def _spend_departures(head: dict[str, FileMeasure], splits: dict[str, Split],
-                      base_of: dict[str, str | None], stayed: dict[str, dict[int, int]], departures: _Departures,
+                      base_of: dict[str, str | None], stayed: dict[str, set[int]], departures: _Departures,
                       owner_of: Callable[[str, str], tuple[str | None, str]],
                       owned: dict[str, Counter[Hit]]) -> None:
     """New-looking module-level occurrences that are moves pay with a departed occurrence,
     which then no longer counts as credit where its origin went (one base occurrence pays once).
-    A line the file already had (``stayed``) did not arrive, so nothing pays for it."""
+    A statement the file already had did not arrive, so nothing pays for it; ``stayed`` holds the head
+    lines of those."""
     for path in sorted(splits):
         own_base = base_of.get(path, path)
         for hit, (old, fresh) in splits[path].items():
@@ -520,14 +521,18 @@ def compare(base: dict[str, FileMeasure], head: dict[str, FileMeasure],
     moved_kept = _moved_unit_lines(base, head, base_of, match, matcher.same_body, renamed)
     splits: dict[str, Split] = {}
     survived: dict[str, set[int]] = {}
-    stayed: dict[str, dict[int, int]] = {}
+    stayed: dict[str, set[int]] = {}
     broken = {(path, hit.rule, line) for path, bf in base.items() for hit, lines in bf.hit_lines.items() for line in lines}
     for path, hf in head.items():
         bpath = base_of.get(path, path)
-        kept = stayed[path] = _line_survival(hf, base.get(bpath) if bpath else None, renamed)
+        kept = _line_survival(hf, base.get(bpath) if bpath else None, renamed)
         origins = moved_kept.get(path, {})
+        stayed[path] = set()
         if bpath:
             survived[bpath] = set(kept.values())
+            # Not every aligned line: `except Exception:` aligns inside a guard that was itself replaced.
+            stayed[path] = {line for hit, lines in hf.hit_lines.items() if hit.scope == MODULE_SCOPE for line in lines
+                            if line in kept and _module_statement(hf, line) == _module_statement(base[bpath], kept[line])}
             origins = {**origins, **{new: [*origins.get(new, ()), (bpath, old)] for new, old in kept.items()}}
             for hit, lines in hf.hit_lines.items():
                 for line in lines:

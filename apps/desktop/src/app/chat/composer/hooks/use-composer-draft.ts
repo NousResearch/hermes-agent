@@ -63,6 +63,7 @@ import {
   takeUnclaimedTypedChars
 } from '../focus'
 import { type InlineRefInput, insertInlineRefsIntoEditor } from '../inline-refs'
+import { notePredictionWrite } from '../predictions'
 import {
   caretOffsetInEditor,
   composerPlainText,
@@ -508,7 +509,11 @@ export function useComposerDraft({
             return false
           }
 
+          const empty = !draftRef.current && !composerPlainText(editor)
           paintDraft(text)
+          if (empty) {
+            notePredictionWrite(editor, text)
+          }
 
           return true
         }
@@ -1043,6 +1048,7 @@ export function useComposerDraft({
     isHelpHint,
     isSteerableText,
     loadIntoComposer,
+    paintDraft,
     rememberDraftRetry,
     requestMainFocus,
     sessionIdRef,

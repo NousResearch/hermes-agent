@@ -1527,6 +1527,7 @@ export {
  *  render `DictationStrip` with its `activity` while `status` is not `idle`. */
 export { type SurfaceDictation, useSurfaceDictation } from '@/app/chat/composer/hooks/use-surface-dictation'
 export { PortalDictationStrip as DictationStrip } from '@/app/chat/composer/portal/portal-dictation-strip'
+export type { ComposerPredictionHandle, ComposerPredictionScope } from '@/app/chat/composer/predictions'
 /** THE session status dot — the one primitive the sidebar row, the pane tabs
  *  and the session switcher render, so a session's status can never disagree
  *  between surfaces. Pass the STORED session id and it resolves the rest

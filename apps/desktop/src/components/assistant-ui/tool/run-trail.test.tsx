@@ -1,13 +1,27 @@
-import { render } from '@testing-library/react'
+import { fireEvent, render } from '@testing-library/react'
 import { useEffect } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { ToolRunTrail } from './run-trail'
+import { ToolRunTrail, trailScrollDurationMs } from './run-trail'
+
+describe('trailScrollDurationMs', () => {
+  it('follows the 7-step acceleration curve from tool-call-motion.md', () => {
+    expect(trailScrollDurationMs(1)).toBe(0)
+    expect(trailScrollDurationMs(2)).toBe(650)
+    expect(trailScrollDurationMs(3)).toBe(650)
+    expect(trailScrollDurationMs(4)).toBe(595)
+    expect(trailScrollDurationMs(5)).toBe(530)
+    expect(trailScrollDurationMs(6)).toBe(450)
+    expect(trailScrollDurationMs(7)).toBe(370)
+    expect(trailScrollDurationMs(10)).toBe(370)
+  })
+})
 
 describe('ToolRunTrail', () => {
-  it('renders a 2-row faded trail with offset 0 for 2 live steps', () => {
+  it('centers the active row with stationary counter, chevron, and prev/center depth attributes', () => {
+    const onToggleExpand = vi.fn()
     const { container } = render(
-      <ToolRunTrail active>
+      <ToolRunTrail active onToggleExpand={onToggleExpand}>
         <div data-tool-row="" key="a">
           Slack · Sent message
         </div>
@@ -20,42 +34,51 @@ describe('ToolRunTrail', () => {
     const trail = container.querySelector('[data-tool-trail]')
     const reel = container.querySelector<HTMLElement>('.tool-trail__reel')
     const items = [...container.querySelectorAll('.tool-trail__row')]
+    const counter = container.querySelector('[data-tool-trail-counter]')
+    const toggle = container.querySelector<HTMLButtonElement>('[data-tool-trail-toggle]')
 
     expect(trail).not.toBeNull()
     expect(trail?.hasAttribute('data-tool-trail-faded')).toBe(true)
-    expect(reel?.style.getPropertyValue('--tool-trail-offset')).toBe('0')
-    expect(items).toHaveLength(2)
-    expect(items.every(item => !item.hasAttribute('aria-hidden'))).toBe(true)
+    expect(reel?.style.getPropertyValue('--tool-trail-offset')).toBe('1')
+    expect(reel?.style.getPropertyValue('--tool-trail-duration')).toBe('650ms')
+    expect(items.map(item => item.getAttribute('data-tool-trail-pos'))).toEqual(['prev', 'center'])
+    expect(items[0].getAttribute('aria-hidden')).toBe('true')
+    expect(items[1].hasAttribute('aria-hidden')).toBe(false)
+    expect(counter?.textContent).toBe('2')
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(toggle!)
+    expect(onToggleExpand).toHaveBeenCalledTimes(1)
   })
 
-  it('slides older rows out of the 2-row window and marks them inert', () => {
+  it('accelerates scroll duration and marks older rows offscreen as steps arrive', () => {
     const { container } = render(
       <ToolRunTrail active>
-        <div data-tool-row="" key="1">
-          Step 1
-        </div>
-        <div data-tool-row="" key="2">
-          Step 2
-        </div>
-        <div data-tool-row="" key="3">
-          Step 3
-        </div>
-        <div data-tool-row="" key="4">
-          Step 4
-        </div>
-        <div data-tool-row="" key="5">
-          Step 5
-        </div>
+        {Array.from({ length: 7 }, (_, i) => (
+          <div data-tool-row="" key={`step-${i + 1}`}>
+            Step {i + 1}
+          </div>
+        ))}
       </ToolRunTrail>
     )
 
     const reel = container.querySelector<HTMLElement>('.tool-trail__reel')
     const items = [...container.querySelectorAll('.tool-trail__row')]
 
-    expect(reel?.style.getPropertyValue('--tool-trail-offset')).toBe('3')
-    expect(items.slice(0, 3).every(item => item.getAttribute('aria-hidden') === 'true')).toBe(true)
-    expect(items.slice(3).every(item => !item.hasAttribute('aria-hidden'))).toBe(true)
-    expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(5)
+    expect(reel?.style.getPropertyValue('--tool-trail-offset')).toBe('6')
+    expect(reel?.style.getPropertyValue('--tool-trail-duration')).toBe('370ms')
+    expect(items.map(item => item.getAttribute('data-tool-trail-pos'))).toEqual([
+      'offscreen',
+      'offscreen',
+      'offscreen',
+      'offscreen',
+      'offscreen',
+      'prev',
+      'center'
+    ])
+    expect(items.slice(0, 6).every(item => item.getAttribute('aria-hidden') === 'true')).toBe(true)
+    expect(items[6].hasAttribute('aria-hidden')).toBe(false)
+    expect(container.querySelector('[data-tool-trail-counter]')?.textContent).toBe('7')
   })
 
   it('preserves child identity and keyboard focus when activating, deactivating, or growing', () => {
@@ -110,7 +133,7 @@ describe('ToolRunTrail', () => {
     expect(firstButton.ownerDocument.activeElement).toBe(firstButton)
   })
 
-  it('excludes silent calls from visible slots and offset without leaving blank rows', () => {
+  it('excludes silent calls from visible slots, counter, and offset without leaving blank rows', () => {
     const { container } = render(
       <ToolRunTrail active silentFlags={[false, true, false, true]}>
         <div data-tool-row="" key="1">
@@ -128,10 +151,10 @@ describe('ToolRunTrail', () => {
     const visibleWrappers = [...container.querySelectorAll('.tool-trail__row')]
     const silentWrappers = [...container.querySelectorAll('.contents')]
 
-    expect(reel?.style.getPropertyValue('--tool-trail-offset')).toBe('0')
+    expect(reel?.style.getPropertyValue('--tool-trail-offset')).toBe('1')
     expect(visibleWrappers).toHaveLength(2)
     expect(silentWrappers).toHaveLength(2)
-    expect(visibleWrappers.every(item => !item.hasAttribute('aria-hidden'))).toBe(true)
+    expect(container.querySelector('[data-tool-trail-counter]')?.textContent).toBe('2')
   })
 
   it('releases clipping when inactive or single-row, and keeps plain direct-child grid for summarized records', () => {
@@ -178,7 +201,7 @@ describe('ToolRunTrail', () => {
     expect(steps?.firstElementChild?.hasAttribute('data-tool-row')).toBe(true)
   })
 
-  it('marks instant motion when reduced motion or paused animations are active', () => {
+  it('marks instant motion and sets 0ms duration when reduced motion or paused animations are active', () => {
     const { container } = render(
       <ToolRunTrail active instant>
         <div data-tool-row="" key="a">
@@ -191,5 +214,8 @@ describe('ToolRunTrail', () => {
     )
 
     expect(container.querySelector('[data-tool-trail]')?.hasAttribute('data-tool-trail-instant')).toBe(true)
+    expect(
+      container.querySelector<HTMLElement>('.tool-trail__reel')?.style.getPropertyValue('--tool-trail-duration')
+    ).toBe('0ms')
   })
 })

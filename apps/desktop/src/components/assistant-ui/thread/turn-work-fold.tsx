@@ -254,7 +254,9 @@ function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): Tur
 
   return runs.map(({ completedAt, run, startedAt }) => {
     const own = startedAt !== undefined && completedAt !== undefined ? Math.round(completedAt - startedAt) : 0
-    const durationS = lines === 1 ? turnDurationS : own > 0 ? own : undefined
+    // A run longer than its turn mixes two clocks (a gateway whose clock differs), so it names no length.
+    const fits = own > 0 && own <= (turnDurationS ?? own) + 1
+    const durationS = lines === 1 ? turnDurationS : fits ? own : undefined
 
     return { ...run, ...(durationS !== undefined ? { durationS } : {}) }
   })
@@ -699,7 +701,7 @@ type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
 
 interface FoldState extends FoldParts {
   folded: boolean
-  /** Per message id: the indexes of the in-between notes a line holds. */
+  /** Per message id: the indexes of the in-between notes a line holds, open or closed. */
   notes?: Readonly<Record<string, readonly number[]>>
   /** Per message id: parts in view although they are work, of a run the reader opened or one of thoughts alone. */
   shown?: Readonly<Record<string, readonly TurnWorkSpan[]>>

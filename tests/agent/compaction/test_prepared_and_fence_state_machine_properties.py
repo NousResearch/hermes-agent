@@ -27,8 +27,9 @@ Machines and properties:
 * ``owner identity``: a resumed child's effect fence is owned by its parent's compression-chain root, whichever
   segment resumes it; a branch or another conversation is refused.
 * ``lock defer``: a provider overflow whose compaction loses the real per-session SQLite lock to another holder
-  ends the turn as a soft ``compression_deferred`` (never ``compression_exhausted``, which resets the session),
-  spends no attempt, and the turn after the holder lets go compacts, answers and releases the lock.
+  waits for that holder without summarising; when it lets go the same turn compacts, answers and releases the
+  lock. A holder that outlasts the wait ends the turn as a soft ``compression_deferred`` (never
+  ``compression_exhausted``, which resets the session) that spends no attempt.
 
 Rare orderings are pinned as fixed schedules played through the same machines (``_run_schedule``).
 """
@@ -42,6 +43,7 @@ import os
 import tempfile
 import threading
 from pathlib import Path
+from unittest import mock
 from typing import Any
 
 import pytest
@@ -962,15 +964,19 @@ _LOCK_SETTINGS = settings(max_examples=6, deadline=None, suppress_health_check=[
 
 @_LOCK_SETTINGS
 @given(holder=st.sampled_from(["pid=4242:tid=1:agent=deadbeef:nonce=abcd1234", "pid=7:tid=9:agent=0:nonce=0"]),
-       release_before_retry=st.booleans())
-def test_overflow_while_another_path_holds_the_lock_defers_and_recovers(chat_server, holder, release_before_retry):
-    """A provider 413 whose compaction loses the real per-session lock ends the turn as a soft deferral (the
-    user turn kept, no session wipe), and spends no attempt: once the holder lets go, the next 413 compacts
-    for real and the retried request is answered."""
+       holder_finishes_during_wait=st.booleans())
+def test_overflow_while_another_path_holds_the_lock_waits_and_recovers(chat_server, holder, holder_finishes_during_wait):
+    """A provider 413 whose compaction loses the real per-session lock waits for the holder, never summarising
+    meanwhile. A holder that lets go while the turn waits has the same turn compact for real and answer; one that
+    outlasts the wait ends the turn as a soft deferral (the user turn kept, no session wipe) that spends no
+    attempt: once the holder lets go, the next 413 compacts and the retried request is answered."""
+    from agent.compaction import conversation_compression
+    from agent.title_generator import wait_for_title_upgrades
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
     from tests.fixtures.storage_seed import seed_messages, seed_session
 
+    idle_seconds = conversation_compression.resolve_context_compression_timeouts()[0]
     with tempfile.TemporaryDirectory(prefix="lock-defer-") as tmp:
         home = Path(tmp)
         db = open_persistence(profile_scope(home=home), eager=True)
@@ -987,31 +993,58 @@ def test_overflow_while_another_path_holds_the_lock_defers_and_recovers(chat_ser
             agent.save_trajectories = False
             agent._compression_feasibility_checked = True
             model = _wire(agent)
+            waited: list[tuple[Any, int]] = []
+
+            def turn_waits(_kind: str, message: str) -> None:
+                """The turn that lost the lock shows it waits (each compaction attempt also announces this status,
+                before it tries the lock): record who holds the lock and whether anything summarised."""
+                if message != conversation_compression.COMPACTION_STATUS or waited:
+                    return
+                if not agent._compression_skipped_due_to_lock:
+                    return
+                waited.append((db.coordination.get_compression_lock_holder(session_id=sid), len(model.calls)))
+                if holder_finishes_during_wait:
+                    db.coordination.release_compression_lock(session_id=sid, holder=holder)
+
+            agent.status_callback = turn_waits
             try:
                 assert db.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=300)
-                chat_server.script = [413]
-                deferred = agent.run_conversation("next question", conversation_history=copy.deepcopy(history))
-                assert deferred.get("compression_deferred") is True, deferred
-                assert not deferred.get("compression_exhausted")
-                assert deferred.get("failed") is False and deferred.get("completed") is False
+                if holder_finishes_during_wait:
+                    # The holder saved nothing, so the request the turn sends after the wait overflows again.
+                    chat_server.script = [413, 413]
+                    first = agent.run_conversation("next question", conversation_history=copy.deepcopy(history))
+                else:
+                    # The holder outlasts a short wait budget instead of the production ceiling.
+                    chat_server.script = [413]
+                    with mock.patch.object(conversation_compression, "resolve_context_compression_timeouts",
+                                           lambda *_args, **_kwargs: (idle_seconds, 0.2)):
+                        first = agent.run_conversation("next question", conversation_history=copy.deepcopy(history))
+                assert waited == [(holder, 0)], "the turn waited while the holder had the lock, never summarising"
+                if holder_finishes_during_wait:
+                    assert first.get("completed") is True, first
+                    assert first["final_response"] == "Recovered after the lock was released"
+                    assert not first.get("compression_exhausted") and not first.get("compression_deferred")
+                    assert model.count("inline") == 1
+                    assert db.coordination.get_compression_lock_holder(session_id=sid) is None, "lock leaked"
+                    return
+                assert first.get("compression_deferred") is True, first
+                assert not first.get("compression_exhausted")
+                assert first.get("failed") is False and first.get("completed") is False
                 assert model.calls == [], "the lock loser never summarised"
                 assert db.coordination.get_compression_lock_holder(session_id=sid) == holder
 
-                if release_before_retry:
-                    db.coordination.release_compression_lock(session_id=sid, holder=holder)
+                db.coordination.release_compression_lock(session_id=sid, holder=holder)
                 chat_server.script = [413]
                 retried = agent.run_conversation("next question", conversation_history=copy.deepcopy(history))
-                if release_before_retry:
-                    assert retried.get("completed") is True, retried
-                    assert retried["final_response"] == "Recovered after the lock was released"
-                    assert not retried.get("compression_exhausted") and not retried.get("compression_deferred")
-                    assert model.count("inline") == 1
-                    assert db.coordination.get_compression_lock_holder(session_id=sid) is None, "lock leaked"
-                else:
-                    assert retried.get("compression_deferred") is True and not retried.get("compression_exhausted")
+                assert retried.get("completed") is True, retried
+                assert retried["final_response"] == "Recovered after the lock was released"
+                assert not retried.get("compression_exhausted") and not retried.get("compression_deferred")
+                assert model.count("inline") == 1
+                assert db.coordination.get_compression_lock_holder(session_id=sid) is None, "lock leaked"
             finally:
                 agent.close()
         finally:
+            wait_for_title_upgrades()  # that thread holds the store open past our close and would write in ``tmp``
             db.close()
 
 
@@ -1019,6 +1052,7 @@ def test_lock_lost_passes_before_the_overflow_spend_no_attempt(chat_server) -> N
     """Turn-start and pre-send compactions lose the lock to another holder and leave the request unchanged; the
     holder lets go while the provider answers 413. With a budget of ONE attempt the 413 recovery still compacts
     and the retry is answered: the lock-lost passes were refunded, not counted as attempts."""
+    from agent.title_generator import wait_for_title_upgrades
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
     from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -1062,4 +1096,5 @@ def test_lock_lost_passes_before_the_overflow_spend_no_attempt(chat_server) -> N
             assert model.count("inline") >= 1
             assert db.coordination.get_compression_lock_holder(session_id=sid) is None, "lock leaked"
         finally:
+            wait_for_title_upgrades()  # that thread holds the store open past our close and would write in ``tmp``
             db.close()

@@ -27,6 +27,28 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   leaveConfirm: 'Salir',
   leaveGone: 'La página a la que ibas ya no está en el historial de esta pestaña. Sigues en la misma página.',
   leaveStay: 'Quedarse',
+  permissionAsk: {
+    camera: 'Este sitio quiere usar tu cámara.',
+    microphone: 'Este sitio quiere usar tu micrófono.',
+    both: 'Este sitio quiere usar tu cámara y tu micrófono.'
+  },
+  permissionAllow: 'Permitir',
+  permissionBlock: 'Bloquear',
+  permissionLasts: 'El permiso vale para este sitio hasta que cierres la aplicación.',
+  permissionSystemRefused:
+    'Este equipo no deja que Hermes use la cámara o el micrófono. Permítelo en los ajustes de privacidad del sistema y vuelve a cargar la página.',
+  captureAway: {
+    camera: (site: string) => `${site} puede usar tu cámara`,
+    microphone: (site: string) => `${site} puede usar tu micrófono`,
+    both: (site: string) => `${site} puede usar tu cámara y tu micrófono`
+  },
+  captureShow: 'Mostrar página',
+  captureEnd: 'Detener',
+  captureStop: {
+    camera: 'Esta página puede usar tu cámara. Haz clic para detenerlo y volver a cargar la página.',
+    microphone: 'Esta página puede usar tu micrófono. Haz clic para detenerlo y volver a cargar la página.',
+    both: 'Esta página puede usar tu cámara y tu micrófono. Haz clic para detenerlo y volver a cargar la página.'
+  },
   certificateTitle: 'El certificado de este sitio no es de confianza',
   certificateBody: 'Nada en este equipo avala la identidad de este sitio, así que la página no se abrió.',
   certificateLocalBody:

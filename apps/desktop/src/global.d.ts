@@ -12,7 +12,8 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
-import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../electron/preview-guest-leave'
+import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../electron/preview-guest-leave-question'
+import type { PreviewPermissionEvent } from '../electron/preview-guest-permissions'
 import type { PreviewSignInAnswer, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
@@ -575,6 +576,8 @@ declare global {
       setPreviewShortcutActive?: (active: boolean) => void
       /** Tell main a preview guest is off screen, so focused-guest gestures skip it. */
       setPreviewGuestHidden?: (webContentsId: number, hidden: boolean) => void
+      /** The machine of the agent this guest's tab belongs to; undefined while that is not known. */
+      setPreviewGuestMachine?: (webContentsId: number, machine: string | undefined, tabId: string) => void
       /** Wake only this window's preview guest while an automation script is pending. */
       beginPreviewGuestActivity?: (webContentsId: number) => Promise<number>
       endPreviewGuestActivity?: (token: number) => Promise<void>
@@ -593,6 +596,12 @@ declare global {
       announcePreviewNavigation?: (webContentsId: number, notice: PreviewNavigationNotice) => void
       /** Leave, on a Back or Forward. False when that page is no longer in the tab's history. */
       repeatPreviewStep?: (webContentsId: number, question: number) => Promise<boolean>
+      /** A page in this window's in-app Browser asks for the camera or microphone, was given it, or is done. */
+      onPreviewPermission?: (callback: (event: PreviewPermissionEvent) => void) => () => void
+      /** The user's own answer; null when the prompt could not be shown. */
+      answerPreviewPermission?: (webContentsId: number, id: number, allow: boolean | null) => Promise<void>
+      /** Take camera and microphone back from this guest's page, which reloads. */
+      stopPreviewCapture?: (webContentsId: number) => Promise<void>
       /** "Open anyway": trust the certificate this guest's page just failed on, until the app quits. */
       acceptPreviewCertificate?: (webContentsId: number) => Promise<boolean>
       /** Run the page reader in one embedded frame of this window's preview guest. */

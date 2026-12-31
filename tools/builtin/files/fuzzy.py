@@ -15,6 +15,7 @@ import unicodedata
 from difflib import SequenceMatcher
 from typing import Callable, Iterable, Optional
 
+from tools.builtin.files.masks import HIDDEN_VALUE_PREFIX, hidden_value_error
 from tools.builtin.files.models import _with_local_line_endings
 
 Span = tuple[int, int]
@@ -472,9 +473,9 @@ def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string
 def is_already_applied(content: str, old_string: str, new_string: str, error: Optional[str] = None) -> bool:
     """True when the edit is already present (re-sent edit -> success-shaped no-op).
     Conservative: new_string non-trivial (>= 8 chars) and present EXACTLY; old_string gone.
-    ``error``: a match refused over its blank lines was found and still holds the old text, so
+    ``error``: a match refused over blank lines or a hidden value may still hold the old text, so
     new_string elsewhere in the file says nothing about it."""
-    if error == OMITTED_BLANK_LINE_ERROR:
+    if error == OMITTED_BLANK_LINE_ERROR or (error and error.startswith(HIDDEN_VALUE_PREFIX)):
         return False
     if not new_string or len(new_string.strip()) < 8 or new_string not in content:
         return False
@@ -505,7 +506,7 @@ def _format_match_locations(content: str, matches: list[Span], cap: int = 5) -> 
 
 
 def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
-                           replace_all: bool = False, *,
+                           replace_all: bool = False, *, path: str = "",
                            correction_notes: Optional[list[str]] = None,
                            keep_line_endings: bool = False,
                            kept_lines: Optional[list[Optional[int]]] = None) -> tuple[str, int, Optional[str], Optional[str]]:
@@ -518,6 +519,7 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     the endings of the lines it replaces; every byte outside the matches is kept.
     ``kept_lines``: per ``new_string`` line, the ``old_string`` line it keeps verbatim
     (None for a new line), so repeated lines keep their own endings.
+    ``path``: the file's path, which decides what read_file hides in it.
     """
     if not old_string:
         # Actionable recovery text: a terse "cannot be empty" leaves the model
@@ -559,10 +561,12 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     # A numeric first column can identify a record. Neither a similar line nor
     # matching surrounding lines prove that a missing record is the intended one.
     elif result is None and not re.search(r'(?m)^[ \t]*[0-9]+[\t,|]', old_string):
-        result = _run_strategy_chain(content, old_string, new_string, replace_all, _SIMILARITY_TIER, keep)
+        result = _run_strategy_chain(content, old_string, new_string, replace_all, _SIMILARITY_TIER, keep,
+                                     path=path)
     if result is None:
         _note_edit_match(None, "no_match")
-        return content, 0, None, NO_MATCH_ERROR + (
+        sent = stripped[0] if stripped else old_string  # the masked view has no line numbers
+        return content, 0, None, hidden_value_error(sent, content, path) or NO_MATCH_ERROR + (
             GUTTER_MISS_SUFFIX if stripped is not None else "")
     if result[3] is None and correction_note and correction_notes is not None:
         correction_notes.append(correction_note)
@@ -603,7 +607,8 @@ def _canonical_form_retry(content: str, old_string: str, new_string: str, replac
 
 def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_all: bool,
                         strategies: list[tuple[str, Callable[[str, str], list[Span]]]],
-                        keep_line_endings: KeepEndings = False, whole_characters: bool = False) -> Optional[tuple]:
+                        keep_line_endings: KeepEndings = False, whole_characters: bool = False,
+                        path: str = "") -> Optional[tuple]:
     """Apply the first strategy in ``strategies`` that matches; None when none does. ``whole_characters``
     drops matches that cut a character in two; when only those exist the edit is a miss, not left to a
     looser strategy that would land on the same text."""
@@ -620,6 +625,10 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
         if not matches:
             continue
 
+        if strategy_name in SIMILARITY_STRATEGIES:  # only these can take a mask for the value it hides
+            if hidden := hidden_value_error(old_string, content, path, spans=matches):
+                _note_edit_match(None, "no_match")
+                return content, 0, None, hidden
         if strategy_name == "whitespace_collapsed":
             regions = [content[start:end] for start, end in matches]
             if any(_omits_blank_line(region, old_string) for region in regions):

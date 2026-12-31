@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -15,7 +16,9 @@ import {
   setPreviewScope
 } from '@/store/preview'
 
-import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../../../../electron/preview-guest-leave'
+import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../../../../electron/preview-guest-leave-question'
+import type { PreviewPermissionEvent } from '../../../../electron/preview-guest-permissions'
+import type { PreviewSignInEvent } from '../../../../electron/preview-guest-sign-in'
 
 import { actOnActivePreview } from './preview-act'
 import { PreviewPane } from './preview-pane'
@@ -28,6 +31,8 @@ const PAGE = 'https://docs.example/form'
 const announce = vi.fn((_guest: number, _notice: PreviewNavigationNotice) => undefined)
 const repeatStep = vi.fn(async () => true)
 let stay!: (event: PreviewLeaveEvent) => void
+let permission!: (event: PreviewPermissionEvent) => void
+let signIn!: (event: PreviewSignInEvent) => void
 
 beforeEach(() => {
   announce.mockClear()
@@ -37,6 +42,16 @@ beforeEach(() => {
     announcePreviewNavigation: announce,
     onPreviewLeave: (callback: typeof stay) => {
       stay = callback
+
+      return () => undefined
+    },
+    onPreviewPermission: (callback: typeof permission) => {
+      permission = callback
+
+      return () => undefined
+    },
+    onPreviewSignIn: (callback: typeof signIn) => {
+      signIn = callback
 
       return () => undefined
     },
@@ -58,6 +73,13 @@ const announced = () => {
   return kind === 'none' ? undefined : kind
 }
 
+/** The pane as its tile mounts it: a link opened from the app reaches it through the tab. */
+function LivePane({ tabId }: { tabId: string }) {
+  const tab = useStore($previewTabs).find(({ id }) => id === tabId)
+
+  return tab ? <PreviewPane onClose={() => closeRightRailTab(tabId)} tabId={tabId} target={tab.target} /> : null
+}
+
 async function openForm(visible = true) {
   openPreview({ kind: 'url', label: '', source: PAGE, url: PAGE })
   const [tab] = $previewTabs.get()
@@ -66,7 +88,7 @@ async function openForm(visible = true) {
   await act(async () => {
     rendered = render(
       <PaneVisibleContext value={visible}>
-        <PreviewPane onClose={() => closeRightRailTab(tab.id)} tabId={tab.id} target={tab.target} />
+        <LivePane tabId={tab.id} />
       </PaneVisibleContext>
     )
   })
@@ -90,9 +112,15 @@ async function openForm(visible = true) {
   /** The page objects to what was announced last, or to `details`. */
   const refuse = (details: Partial<PreviewLeaveEvent> = {}) =>
     act(async () => stay({ command: announced(), question: ++questions, webContentsId: 7, ...details }))
-  const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
+  /** Late enough to be meant for what is on screen. */
+  const press = (name: string) =>
+    act(async () => {
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1_000)
+      fireEvent.click(screen.getByRole('button', { name }))
+      clock.mockRestore()
+    })
 
-  const address = () => screen.getByRole('textbox') as HTMLInputElement
+  const address = () => screen.getAllByRole('textbox')[0] as HTMLInputElement
 
   const typeAddress = (url: string) =>
     act(async () => {
@@ -278,4 +306,86 @@ it('tells an agent that the page stayed, and asks nobody while the page is off s
   await refuse()
   expect($previewTabs.get().map(({ id }) => id)).toEqual([tab.id])
   expect(screen.queryByRole('form')).toBeNull()
+})
+
+it('asks again when the same link is opened again after Stay', async () => {
+  const { address, page, press, refuse } = await openForm()
+  const link = 'https://other.example/'
+  const open = () => act(async () => openPreview({ kind: 'url', label: '', source: link, url: link }))
+
+  for (const times of [1, 2, 3]) {
+    await open()
+    expect(page.loadURL).toHaveBeenCalledTimes(times)
+    expect(page.loadURL).toHaveBeenLastCalledWith(link)
+    await refuse()
+    await press('Stay')
+    expect(address().value).toBe(PAGE)
+  }
+})
+
+describe('one question at a time', () => {
+  const ask = {
+    permission: (id = 1) =>
+      act(async () =>
+        permission({ inUse: [], request: { id, origin: PAGE, wants: ['camera'] }, site: '', webContentsId: 7 })
+      ),
+    signIn: (more: Partial<NonNullable<PreviewSignInEvent['request']>> = {}) =>
+      act(async () =>
+        signIn({
+          request: { coversPage: false, id: 2, origin: 'https://accounts.example', popup: true, retry: false, ...more },
+          webContentsId: 7
+        })
+      )
+  }
+
+  const shown = () =>
+    ['preview-leave', 'preview-sign-in', 'preview-permission'].filter(slot =>
+      window.document.querySelector(`[data-slot="${slot}"]:not([hidden])`)
+    )
+
+  it('takes the one the user caused, then the sign-in with what was typed, then the permission', async () => {
+    const { press, refuse } = await openForm()
+    await ask.permission()
+    expect(shown()).toEqual(['preview-permission'])
+    await ask.signIn()
+    expect(shown()).toEqual(['preview-sign-in'])
+    fireEvent.change(window.document.querySelector('input[name="password"]')!, { target: { value: 'half typed' } })
+
+    await press('Reload page')
+    await refuse()
+    expect(shown()).toEqual(['preview-leave'])
+
+    await press('Stay')
+    expect(shown()).toEqual(['preview-sign-in'])
+    expect(window.document.querySelector<HTMLInputElement>('input[name="password"]')!.value).toBe('half typed')
+    await press('Cancel')
+    expect(shown()).toEqual(['preview-permission'])
+  })
+
+  it('keeps one the agent caused behind a sign-in or certificate the user is answering', async () => {
+    const { press, refuse, tab } = await openForm()
+    await ask.signIn({ certificate: true })
+    noteAgentTouch(tab.id)
+    await refuse({ command: undefined, link: 'https://docs.example/next' })
+    expect(shown()).toEqual(['preview-sign-in'])
+
+    await press('Cancel')
+    expect(shown()).toEqual(['preview-leave'])
+    // It came up under a click that was meant for the one before.
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Leave' })))
+    expect(shown()).toEqual(['preview-leave'])
+    await press('Leave')
+    expect(shown()).toEqual([])
+  })
+
+  it('shows the address of the page that asks to stay, not of a site waiting for a sign-in', async () => {
+    const { address, press, refuse } = await openForm()
+    await ask.signIn({ address: 'https://asking.example/', coversPage: true, popup: false })
+    expect(address().value).toBe('https://asking.example/')
+
+    await press('Reload page')
+    await refuse()
+    expect(address().value).toBe(PAGE)
+    expect(shown()).toEqual(['preview-leave'])
+  })
 })

@@ -13,6 +13,7 @@
 import type { AuthInfo, Session, WebContents } from 'electron'
 
 import { isPreviewGuestHidden } from './preview-guest-offscreen'
+import { parseHttp, shownOrigin, watchGuestPage } from './preview-guest-page'
 
 export const PREVIEW_SIGN_IN_CHANNEL = 'hermes:preview-sign-in'
 
@@ -81,22 +82,11 @@ const watchedSessions = new WeakSet<Session>()
 const askersByTab = new WeakMap<WebContents, Set<GuestRequests>>()
 let nextId = 0
 
-function parseHttp(url: string): null | URL {
-  const parsed = URL.parse(url)
-
-  return parsed && /^https?:$/.test(parsed.protocol) ? parsed : null
-}
-
 /** Chromium reports one request with and without its fragment and credentials. */
 function addressOf(url: string): string {
   const parsed = parseHttp(url)
 
   return parsed ? parsed.origin + parsed.pathname + parsed.search : url
-}
-
-/** The committed page, the one on screen. `getURL()` may already name one that is still loading. */
-function shownOrigin(guest: WebContents): string | undefined {
-  return parseHttp(guest.mainFrame.url)?.origin
 }
 
 /** The `login` event does not say which frame asked, so note it as requests leave. */
@@ -285,16 +275,6 @@ export function watchPreviewGuestSignIn(
     }
   })
 
-  guest.on('did-start-navigation', details => {
-    if (details.isMainFrame && !details.isSameDocument) {
-      requests.answered.clear()
-      requests.declined = null
-      requests.foreign.clear()
-      // Until the new page's own request leaves, a late challenge can only be the previous one's.
-      requests.topLevelUrl = ''
-      drop()
-    }
-  })
   // Stop pressed while the page itself was waiting for the password.
   guest.on('did-stop-loading', () => {
     if (!guest.isLoadingMainFrame()) {
@@ -303,24 +283,23 @@ export function watchPreviewGuestSignIn(
     }
   })
 
-  // The next page is on screen: what the previous one still asked, and a no to it, went with it.
-  const arrive = () => {
-    requests.declined = requests.declined === 'next' ? 'shown' : null
-    drop()
-  }
-
-  guest.on('did-navigate', arrive)
-  guest.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
-    // An aborted load (-3) leaves the page on screen where it was.
-    if (isMainFrame && code !== -3) {
-      arrive()
+  watchGuestPage(guest, {
+    // The next page is on screen: what the previous one still asked, and a no to it, went with it.
+    arrived: () => {
+      requests.declined = requests.declined === 'next' ? 'shown' : null
+      drop()
+    },
+    gone: drop,
+    leaving: () => {
+      requests.answered.clear()
+      requests.declined = null
+      requests.foreign.clear()
+      // Until the new page's own request leaves, a late challenge can only be the previous one's.
+      requests.topLevelUrl = ''
+      drop()
     }
   })
-  guest.on('render-process-gone', drop)
-  guest.once('destroyed', () => {
-    askers.delete(requests)
-    drop()
-  })
+  guest.once('destroyed', () => askers.delete(requests))
 
   return (url, answer, declined) => {
     const origin = parseHttp(url)?.origin

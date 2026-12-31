@@ -254,7 +254,7 @@ function looksBinaryBytes(bytes: Uint8Array) {
   return suspicious / Math.min(bytes.length, 4096) > 0.12
 }
 
-function dataUrlToBlob(dataUrl: string) {
+export function pdfDataUrlToBlob(dataUrl: string) {
   const comma = dataUrl.indexOf(',')
 
   if (comma < 0 || !dataUrl.startsWith('data:')) {
@@ -1296,7 +1296,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     let objectUrl: string
 
     try {
-      objectUrl = URL.createObjectURL(dataUrlToBlob(state.dataUrl))
+      objectUrl = URL.createObjectURL(pdfDataUrlToBlob(state.dataUrl))
       setPdfUrl(objectUrl)
     } catch (error) {
       setPdfError(error instanceof Error ? error.message : String(error))

@@ -806,6 +806,7 @@ gateway:
     stopped_before_finishing: "⚠️ Bitiremeden durmak zorunda kaldım{reason}. Yeniden denemek için /retry, konuşma çok uzadıysa /compress kullanın."
     no_response: "⚠️ İşleme tamamlandı ancak yanıt üretilmedi. Bu geçici bir hata olabilir — mesajınızı yeniden göndermeyi deneyin."
     previous_turn_cleanup: "⚠️ Mesajınız işlenmedi (önceki turun temizliği hâlâ sürüyordu). Lütfen yeniden gönderin."
+    public_run_failed: "⚠️ Bu otomatik çalıştırma tamamlanamadan başarısız oldu. Bu botu çalıştıran kişi nedenini ağ geçidi günlüğünde bulabilir."
     unexpected_silence: "⚠️ Model, yanıt gerektiren bir mesaja yalnızca sessizlik işareti döndürdü. Yeniden deneyin veya farklı ifade edin."
     empty_response_model_label: "Model"
     empty_response_final: "{model} bu kez, yeniden denemelere rağmen nihai bir yanıt üretmedi. Tekrar denemek için `continue` gönderin veya /model ile model değiştirin."
@@ -2195,8 +2196,9 @@ cli:
     approval_view: "Komutun tamamını göster"
     approval_title: "⚠️  Tehlikeli Komut"
     approval_choose_full: "… ({label} seçin)"
-    approval_command_truncated: "… (komut kısaltıldı — tam metin için /logs veya /debug kullanın)"
+    approval_command_truncated: "… (komut kısaltıldı — tam metin yukarıda yazdırıldı)"
     approval_description_truncated: "… (açıklama kısaltıldı)"
+    approval_description_printed_above: "… (açıklama kısaltıldı — tam metin yukarıda yazdırıldı)"
     approval_schedule_truncated: "… (görevin tamamı yukarıda yazdırıldı)"
     approval_title_schedule: "⏰  Bu görev zamanlansın mı?"
     approval_title_schedule_batch: "⏰  Bu görevler zamanlansın mı?"
@@ -2991,6 +2993,7 @@ cli:
     import:
       usage: "Kullanım: /backup import <arşiv.tar.gz> [--name <ad>]"
       imported: "✓ '{name}' profili şuraya içe aktarıldı: {path}"
+      left_out: "Paylaşılan config.yaml dosyasından kopyalanmadı (gerekiyorsa kendiniz ayarlayın): {settings}"
       wrapper_created: "Sarmalayıcı oluşturuldu: {path}"
       use_it: "Kullanmak için: hermes -p {name}"
     stop:

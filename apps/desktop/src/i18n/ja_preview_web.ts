@@ -25,6 +25,27 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   leaveConfirm: '離れる',
   leaveGone: '移動先のページはこのタブの履歴にもうありません。ページはそのままです。',
   leaveStay: 'とどまる',
+  permissionAsk: {
+    camera: 'このサイトがカメラの使用を求めています。',
+    microphone: 'このサイトがマイクの使用を求めています。',
+    both: 'このサイトがカメラとマイクの使用を求めています。'
+  },
+  permissionAllow: '許可',
+  permissionBlock: 'ブロック',
+  permissionLasts: '許可はこのサイトに対して、アプリを終了するまで有効です。',
+  permissionSystemRefused: 'このコンピューターは Hermes によるカメラまたはマイクの使用を許可していません。システムのプライバシー設定で許可してから、ページを再読み込みしてください。',
+  captureAway: {
+    camera: (site: string) => `${site} はカメラを使用できます`,
+    microphone: (site: string) => `${site} はマイクを使用できます`,
+    both: (site: string) => `${site} はカメラとマイクを使用できます`
+  },
+  captureShow: 'ページを表示',
+  captureEnd: '停止',
+  captureStop: {
+    camera: 'このページはカメラを使用できます。クリックすると停止してページを再読み込みします。',
+    microphone: 'このページはマイクを使用できます。クリックすると停止してページを再読み込みします。',
+    both: 'このページはカメラとマイクを使用できます。クリックすると停止してページを再読み込みします。'
+  },
   certificateTitle: 'このサイトの証明書は信頼されていません',
   certificateBody: 'このサイトの身元を保証するものがこのコンピューターにないため、ページを開きませんでした。',
   certificateLocalBody:

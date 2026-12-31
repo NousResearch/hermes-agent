@@ -36,10 +36,12 @@ class FrameInfo:
     is_oopif: bool
     cdp_session_id: Optional[str] = None
     name: str = ""
+    page_target_id: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         d = {"frame_id": self.frame_id, "url": self.url, "origin": self.origin, "is_oopif": self.is_oopif}
-        optional = (("session_id", self.cdp_session_id), ("parent_frame_id", self.parent_frame_id), ("name", self.name))
+        optional = (("session_id", self.cdp_session_id), ("parent_frame_id", self.parent_frame_id), ("name", self.name),
+                    ("page_target_id", self.page_target_id))
         d.update({k: v for k, v in optional if v})
         return d
 
@@ -57,7 +59,8 @@ class FrameTrackingMixin:
         frame_id = params.get("frameId")
         if frame_id:
             self._set_frame(FrameInfo(frame_id=frame_id, url="", origin="", parent_frame_id=params.get("parentFrameId"),
-                                      is_oopif=False, cdp_session_id=session_id))
+                                      is_oopif=False, cdp_session_id=session_id,
+                                      page_target_id=getattr(self, "_page_target_id", None)))
 
     def _set_frame(self, frame: FrameInfo) -> None:
         with self._state_lock:
@@ -75,6 +78,7 @@ class FrameTrackingMixin:
                 origin=str(frame.get("securityOrigin") or frame.get("origin") or ""),
                 parent_frame_id=frame.get("parentId") or old.parent_frame_id, is_oopif=old.is_oopif,
                 cdp_session_id=old.cdp_session_id, name=str(frame.get("name") or old.name),
+                page_target_id=old.page_target_id,
             )
             if session_id and not frame.get("parentId"):
                 # A new top-level document on this session: a check made on the previous one no
@@ -109,6 +113,7 @@ class FrameTrackingMixin:
                 self._frames[target_id] = FrameInfo(
                     frame_id=target_id, url=str(info.get("url") or ""), origin="", is_oopif=True, cdp_session_id=sid,
                     parent_frame_id=old.parent_frame_id if old else None, name=str(info.get("title") or (old.name if old else "")),
+                    page_target_id=(old.page_target_id if old else None) or getattr(self, "_page_target_id", None),
                 )
         # Enable child domains off-loop: awaiting the replies here would deadlock
         # because only the reader can resolve those Futures.

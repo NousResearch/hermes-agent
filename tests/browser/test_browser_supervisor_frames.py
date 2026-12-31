@@ -18,8 +18,9 @@ _TWO_TABS = [
 _TREES = {
     "S-tab-1": {"frame": {"id": "tab-1-top", "url": "https://first.test/"}},
     "S-tab-2": {"frame": {"id": "tab-2-top", "url": "https://second.test/"},
-                "childFrames": [{"frame": {"id": "same-origin-2", "url": "https://second.test/inner"}},
-                                {"frame": {"id": "oopif-2", "url": "https://frame.test/"}}]},
+                "childFrames": [{"frame": {"id": "same-origin-2", "url": "https://second.test/inner"}}]},
+    # Chromium's page frame tree SKIPS OOPIF children; the OOPIF's own tree names its page parent.
+    "S-oopif-2": {"frame": {"id": "oopif-2", "parentId": "tab-2"}},
 }
 
 
@@ -72,8 +73,10 @@ def test_oopif_frame_in_a_second_tab_is_attached_and_routed(loop):
     frame = supervisor.attach_frame("oopif-2")
 
     assert frame is not None and frame["session_id"] == "S-oopif-2" and frame["is_oopif"] is True
+    assert frame["page_target_id"] == "tab-2"  # from the OOPIF's own frame tree (page main frame id)
     with supervisor._state_lock:
         assert supervisor._frames["oopif-2"].cdp_session_id == "S-oopif-2"
+        assert supervisor._frames["oopif-2"].page_target_id == "tab-2"
     assert supervisor._page_session_id is None  # routing into a second tab never moves the driven page
 
 
@@ -126,6 +129,34 @@ def test_oopif_reattach_derives_the_origin_when_the_frame_moved(loop):
 
     assert (frame["origin"], frame["url"], frame["parent_frame_id"]) == (
         "https://moved.test", "https://moved.test/inner", "tab-2-top")
+
+
+def test_a_failing_unrelated_page_probe_does_not_discard_the_oopif(loop):
+    """Owner discovery must survive a closing/restricted tab: a local child frame is looked up in page
+    trees, and one page raising must fall through to the page that owns it."""
+    tabs = [{"targetId": "tab-1", "type": "page", "url": "https://first.test/"},
+            {"targetId": "tab-2", "type": "page", "url": "https://second.test/"},
+            {"targetId": "oopif-3", "type": "iframe", "url": "https://frame.test/"}]
+    trees = {
+        "S-tab-1": {"frame": {"id": "tab-1-top", "url": "https://first.test/"}},
+        "S-tab-2": {"frame": {"id": "tab-2-top", "url": "https://second.test/"},
+                    "childFrames": [{"frame": {"id": "local-in-tab2", "url": "https://second.test/inner"}}]},
+        "S-oopif-3": {"frame": {"id": "oopif-3", "parentId": "local-in-tab2"}},
+    }
+    supervisor = _supervisor(loop, [], tabs=tabs, trees=trees)
+    original = supervisor._cdp
+
+    async def flaky(method, params=None, *, session_id=None, timeout=None):
+        if method == "Page.getFrameTree" and session_id == "S-tab-1":
+            raise RuntimeError("tab closed")  # an unrelated tab going away mid-discovery
+        return await original(method, params, session_id=session_id, timeout=timeout)
+
+    supervisor._cdp = flaky
+
+    frame = supervisor.attach_frame("oopif-3")
+
+    assert frame is not None and frame["session_id"] == "S-oopif-3"
+    assert frame["page_target_id"] == "tab-2"  # tab-1's probe failed; tab-2 still owns the frame
 
 
 def test_same_origin_frame_in_a_second_tab_is_found_without_a_session(loop):

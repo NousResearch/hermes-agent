@@ -68,8 +68,9 @@ def test_a_successful_frame_call_records_the_owning_page(monkeypatch):
             {"targetId": "oopif-tab2", "type": "iframe", "url": "https://frame.test/"}]
     trees = {
         "S-tab-1": {"frame": {"id": "tab-1-top", "url": "https://first.test/"}},
-        "S-tab-2": {"frame": {"id": "tab-2-top", "url": "https://second.test/"},
-                    "childFrames": [{"frame": {"id": "oopif-tab2", "url": "https://frame.test/"}}]},
+        "S-tab-2": {"frame": {"id": "tab-2-top", "url": "https://second.test/"}},
+        # Chromium's page frame tree SKIPS OOPIF children; the OOPIF's own tree names its page parent.
+        "S-oopif-tab2": {"frame": {"id": "oopif-tab2", "parentId": "tab-2"}},
     }
     loop = asyncio.new_event_loop()
     ready = threading.Event()

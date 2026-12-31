@@ -1,7 +1,7 @@
 import { GatewayTransportError } from '@hermes/shared'
 import { QueryClient } from '@tanstack/react-query'
 import { act, cleanup, renderHook } from '@testing-library/react'
-import { useRef } from 'react'
+import { StrictMode, useEffect, useRef } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { getLatestSessionMessages } from '@/hermes'
@@ -22,6 +22,7 @@ import {
   setSessions,
   setTurnStartedAt
 } from '@/store/session'
+import { $sessionMutationsInFlight } from '@/store/session-removal'
 import { $sessionStates, clearAllSessionStates } from '@/store/session-states'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
@@ -96,10 +97,13 @@ const resumedIdle = {
 
 // `beforeResumeAnswers` runs while `session.resume` is in flight, with the
 // hook's own view binding (null for the whole of a cold resume).
-function mount(beforeResumeAnswers?: (activeSessionIdRef: { current: null | string }) => void) {
+// `resumeOnMount` resumes once from a mount effect, as use-route-resume does
+// when the gateway is already open.
+function mount(beforeResumeAnswers?: (activeSessionIdRef: { current: null | string }) => void, resumeOnMount = false) {
   let viewBinding: { current: null | string } = { current: null }
   const getRouteToken = vi.fn(() => 'drop')
   let cache!: ReturnType<typeof useSessionStateCache>
+  let resumePending = resumeOnMount
 
   const requestGateway = vi.fn(async (method: string) => {
     if (method !== 'session.resume') {
@@ -126,7 +130,7 @@ function mount(beforeResumeAnswers?: (activeSessionIdRef: { current: null | stri
 
     viewBinding = cache.activeSessionIdRef
 
-    return useSessionActions({
+    const actions = useSessionActions({
       ...cache,
       activeSessionId: null,
       selectedStoredSessionId: storedId,
@@ -138,7 +142,16 @@ function mount(beforeResumeAnswers?: (activeSessionIdRef: { current: null | stri
       requestGateway: requestGateway as never,
       routedSessionId: storedId
     })
-  })
+
+    useEffect(() => {
+      if (resumePending) {
+        resumePending = false
+        void actions.resumeSession(storedId, true)
+      }
+    }, [actions])
+
+    return actions
+  }, { wrapper: StrictMode })
 
   return { ...hook, cache, getRouteToken, requestGateway }
 }
@@ -216,6 +229,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   clearAllSessionStates()
+  $sessionMutationsInFlight.set(new Set())
   resetInFlightTurnJournalStateForTests()
   localStorage.clear()
   setSessions([])
@@ -408,6 +422,16 @@ it('paints the resume snapshot over an older prefetch page while the turn still 
   }
 })
 
+it('finishes a resume that started before StrictMode replayed the mount effects', async () => {
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: committed })
+  const { requestGateway } = mount(undefined, true)
+
+  await vi.waitFor(() => expect(requestGateway).toHaveBeenCalledWith('session.resume', expect.any(Object)))
+  await vi.waitFor(() =>
+    expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
+  )
+})
+
 async function mountRunningChat(id = storedId) {
   const hook = mount()
   const idle = { ...resumedIdle, session_id: id }
@@ -442,13 +466,19 @@ it.each([
   { outcome: 'turn started during backoff', attempts: 2 },
   { outcome: 'live reply', attempts: 2 },
   { outcome: 'newer resume', attempts: 2 },
+  { outcome: 'socket closed', attempts: 1 },
+  { outcome: 'opened from another chat', attempts: 1 },
+  { outcome: 'removed during backoff', attempts: 1 },
   { outcome: 'changed chats', attempts: 1 },
   { outcome: 'unmounted', attempts: 1 }
 ])('retries a timed-out chat attachment at most once ($outcome)', async ({ outcome, attempts }) => {
   const { result, requestGateway, getRouteToken, unmount, cache } = await mountRunningChat()
   vi.useFakeTimers()
   const timeout = new GatewayTransportError('no_reply', 'No activation response')
-  requestGateway.mockRejectedValueOnce(timeout)
+  requestGateway.mockRejectedValueOnce(
+    outcome === 'socket closed' ? new GatewayTransportError('disconnected', 'Socket closed') : timeout
+  )
+  if (outcome === 'opened from another chat') { cache.selectedStoredSessionIdRef.current = 'another-chat' }
   if (outcome === 'live reply') { requestGateway.mockRejectedValueOnce(timeout) }
 
   await act(async () => {
@@ -468,13 +498,14 @@ it.each([
       }), storedId)
     }
     if (outcome === 'newer resume') { await result.current.resumeSession(storedId, true) }
+    if (outcome === 'removed during backoff') { $sessionMutationsInFlight.set(new Set([storedId])) }
     if (outcome === 'changed chats') { getRouteToken.mockReturnValue('another-chat') }
     if (outcome === 'unmounted') { unmount() }
     await vi.advanceTimersByTimeAsync(10_000)
     await reconnect
   })
 
-  if (outcome !== 'changed chats' && outcome !== 'unmounted') {
+  if (attempts === 2) {
     expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
     expect($busy.get()).toBe(false)
     expect($awaitingResponse.get()).toBe(false)

@@ -807,7 +807,8 @@ class GatewayGoalsMixin(GatewayGoalsWakeupMixin):
                     "loop wakeup: no adapter for platform %r (session %s, profile %s)", platform_name, sid, profile,
                 )
             return
-        if goal_blocks_loop_tick(sid):
+        if goal_blocks_loop_tick(sid, settle=False):
+            # Read, never settle: a wait that expired since the goal scan is still that wake's to spend.
             return
         mgr = LoopManager(session_id=sid)
         if not mgr.is_due(now):
@@ -917,10 +918,9 @@ class GatewayGoalsMixin(GatewayGoalsWakeupMixin):
             # Warm once per scan: the scan reads every persisted loop and goal, and a cold cache
             # would run the state.db init on the loop thread before the first read.
             await self._warm_goals_session_db("idle wakeup")
-            # Goals first: one that resumes stops deferring this session's /loop tick. A goal whose wake
-            # could not be delivered keeps its wait, so its loop waits too: asking the loop's boundary
-            # question (goal_blocks_loop_tick) settles a satisfied barrier, and this scan deliberately
-            # kept it for the retry.
+            # Goals first: one that resumes stops deferring this session's /loop tick. The loop scan's
+            # check reads the barrier without settling it, so a wait that lapses between the two scans
+            # stays the goal's wake for the next one.
             deferred_goals = await self._parked_goal_wakeup(profile_name, warned_no_route)
             # Off-loop too: the read is lock-free under WAL but convoys on the writer lock without it.
             active_loops = await self._run_in_executor_with_context(list_active_loops)

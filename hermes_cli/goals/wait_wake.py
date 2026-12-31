@@ -103,7 +103,8 @@ def store_has_parked_goal(db: Any, *, live_sessions_only: bool = False) -> bool:
 
     ``live_sessions_only``: count only a goal whose session is still open. A closed session's parked goal is
     resumed by hand, never by an idle wake, so it must not hold an idle-exiting gateway awake; a session
-    ended by a vanished viewer (an orphan reap) never was closed and still counts."""
+    ended by a vanished viewer (an orphan reap) never was closed and still counts. A chat its owner archived
+    on purpose is dormant too; the idle sweep's own archive is not (it un-archives on the next turn)."""
     from gateway.session_viewer_close import ended_without_a_close
     from persistence.core.identity import SessionId
 
@@ -120,6 +121,8 @@ def store_has_parked_goal(db: Any, *, live_sessions_only: bool = False) -> bool:
             return True
         session_id = entry.key[len(_META_PREFIX):]
         row = db.sessions.get(SessionId(session_id)) if session_id else None
-        if row is not None and (row.ended_at is None or ended_without_a_close(row.end_reason)):
+        if row is None or (row.archived and not row.auto_archived):
+            continue
+        if row.ended_at is None or ended_without_a_close(row.end_reason):
             return True
     return False

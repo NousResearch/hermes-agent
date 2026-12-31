@@ -381,6 +381,52 @@ def _admissions(monkeypatch, *, admit=True, refuses=""):
     return calls
 
 
+async def _local_restarted(hermes_home, tmp_path, monkeypatch, end_reason: str):
+    """A local chat *end_reason* stamped, seen by a restarted gateway that restored it: boot restores open
+    rows only, so its routing entry is pruned and its adapter never registered. ``(runner, authority, sid)``."""
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from persistence.core.identity import SessionId
+
+    monkeypatch.setattr(run, "_load_gateway_config", lambda: {"platform_toolsets": {"cli": []}})
+    profile = str(hermes_home)
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    first = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
+                            _cached_agent_for=lambda _route: None)
+    first._adapter_for_source = lambda source: first.adapters.get(source.platform)
+    origin = await initialize_session_authority(first, profile_id=profile, instance_id="first")
+    actor = AuthorityConnection(origin, object(), {"user_id": "human", "profile_id": profile}).actor
+    ref = create_local_session(origin, actor, {"request_id": "goal-local", "source": "gui",
+                                               "cwd": str(tmp_path), "model": "frozen", "toolsets": []})
+    entry = store.lookup_by_session_id(ref.session_id)
+    origin.persistence.sessions.end(SessionId(entry.session_id), end_reason)
+
+    # The restart: a cold routing index (the ended row's route is pruned on load) and an empty adapter map.
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig()
+    runner.session_store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    runner._session_db = runner.session_store.persistence
+    runner.adapters = {}
+    runner._draining = False
+    runner._running = True
+    runner._running_agents = {}
+    runner._cached_agent_for = lambda _route: None
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+
+    async def in_executor(func, *args):
+        return func(*args)
+
+    runner._run_in_executor_with_context = in_executor
+    runner._prime_revived_route = lambda *_args: None
+    cold = await initialize_session_authority(runner, profile_id=profile, instance_id="restart")
+    assert runner.session_store.lookup_by_session_id(ref.session_id) is None
+    return runner, cold, ref.session_id
+
+
 async def _run_one_tick(runner, monkeypatch):
     """One idle wakeup scan: the start-up grace, then exactly one store scan (goal scan, then loops)."""
     original_sleep = asyncio.sleep
@@ -626,61 +672,119 @@ class TestIdleParkedGoalWake:
         """A restart restores only open local rows, so an orphan-reaped chat has no ``LocalSessionAdapter``
         in the map yet. The wake restores its route — which is what registers that adapter — instead of
         deferring forever as "no adapter for local" (#181114)."""
-        from gateway import run
-        from gateway.config import GatewayConfig
-        from gateway.session import SessionStore
-        from gateway.session_authority import initialize_session_authority
-        from gateway.session_controls import AuthorityConnection
-        from gateway.session_local import LocalSessionAdapter, create_local_session
-        from persistence.core.identity import SessionId
+        from gateway.session_local import LocalSessionAdapter
 
-        monkeypatch.setattr(run, "_load_gateway_config", lambda: {"platform_toolsets": {"cli": []}})
-        store = SessionStore(tmp_path / "sessions", GatewayConfig())
-        profile = str(hermes_home)
-        first = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
-                                _cached_agent_for=lambda _route: None)
-        first._adapter_for_source = lambda source: first.adapters.get(source.platform)
-        origin = await initialize_session_authority(first, profile_id=profile, instance_id="first")
-        actor = AuthorityConnection(origin, object(), {"user_id": "human", "profile_id": profile}).actor
-        ref = create_local_session(origin, actor, {"request_id": "goal-local", "source": "gui",
-                                                   "cwd": str(tmp_path), "model": "frozen", "toolsets": []})
-        entry = store.lookup_by_session_id(ref.session_id)
-        origin.persistence.sessions.end(SessionId(entry.session_id), "ws_orphan_reap")  # nobody closed the chat
-
-        runner = object.__new__(GatewayRunner)
-        runner.config = GatewayConfig()
-        runner.session_store = store
-        runner._session_db = store.persistence
-        runner.adapters = {}  # a restarted gateway: no local adapter is registered until a restore asks
-        runner._draining = False
-        runner._running = True
-        runner._running_agents = {}
-        runner._cached_agent_for = lambda _route: None
-        runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
-
-        async def in_executor(func, *args):
-            return func(*args)
-
-        runner._run_in_executor_with_context = in_executor
-        runner._prime_revived_route = lambda *_args: None
-        cold = await initialize_session_authority(runner, profile_id=profile, instance_id="restart")
-        assert ref.session_id not in cold.sessions  # an orphan-reaped row is not a boot restore
+        runner, authority, sid = await _local_restarted(hermes_home, tmp_path, monkeypatch, "ws_orphan_reap")
+        assert sid not in authority.sessions  # an orphan-reaped row is not a boot restore
         assert Platform.LOCAL not in runner.adapters
 
-        mgr = goals.GoalManager(ref.session_id)
+        mgr = goals.GoalManager(sid)
         mgr.set("ship the benchmark")
         mgr.wait_for_seconds(3600, reason="waiting on CI")
         mgr.state.waiting_until = time.time() - 1
-        goals.save_goal(ref.session_id, mgr.state)
+        goals.save_goal(sid, mgr.state)
         calls = _admissions(monkeypatch)
 
         await GatewayRunner._parked_goal_wakeup(runner, None, set())
 
         local = runner.adapters[Platform.LOCAL]
-        assert isinstance(local, LocalSessionAdapter) and local.authority is cold
-        assert ref.session_id in cold.sessions  # the restore reopened the chat under the same receipt
+        assert isinstance(local, LocalSessionAdapter) and local.authority is authority
+        assert sid in authority.sessions  # the restore reopened the chat under the same receipt
         assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
-        assert goals.GoalManager(ref.session_id).state.waiting_until == 0.0  # settled only after the wake ran
+        assert goals.GoalManager(sid).state.waiting_until == 0.0  # settled only after the wake ran
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reason", ["ws_orphan_reap", "startup_orphan_reap", "cli_close"])
+    async def test_parked_goal_after_local_owner_restart(self, hermes_home, tmp_path, monkeypatch, reason):
+        """Restart leaves an orphan-ended local chat's route unregistered; its receipt still names the
+        conversation, so the wake it was owed runs. A viewer's own close is not an orphan: it stays dormant."""
+        runner, _authority, sid = await _local_restarted(hermes_home, tmp_path, monkeypatch, reason)
+        mgr = goals.GoalManager(sid)
+        mgr.set("ship the benchmark")
+        mgr.wait_for_seconds(3600, reason="waiting on CI")
+        mgr.state.waiting_until = time.time() - 1
+        goals.save_goal(sid, mgr.state)
+        calls = _admissions(monkeypatch)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        if reason == "cli_close":  # a person closed the chat: the parked goal is theirs to resume by hand
+            assert calls == []
+            assert goals.GoalManager(sid).state.waiting_until
+        else:
+            assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
+            assert goals.GoalManager(sid).state.waiting_until == 0.0
+
+    @pytest.mark.asyncio
+    async def test_deliberately_archived_goal_stays_dormant(self, wait_env, monkeypatch):
+        from hermes_cli.goals import store_has_parked_goal
+        from persistence.core.identity import SessionId
+
+        runner, adapter = _wait_runner()
+        _park_goal(time.time() - 1)
+        db = goals._get_session_db()
+        db.sessions.set_archived(SessionId(_WAIT_SID), True)  # its owner archived the chat on purpose
+        calls = _admissions(monkeypatch)
+
+        assert store_has_parked_goal(db, live_sessions_only=True) is False
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+        assert calls == [] and adapter.handled == []
+        assert _goal_state().waiting_until  # dormant, not spent: a manual resume still finds it
+
+        # The idle sweep's own archive is not a decision: the goal is still this gateway's to wake.
+        db.sessions.set_archived(SessionId(_WAIT_SID), False)
+        assert db.maintenance.auto_archive_lineage(SessionId(_WAIT_SID)) is True
+        assert store_has_parked_goal(db, live_sessions_only=True) is True
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert len(calls) == 1
+        assert _goal_state().waiting_until == 0.0
+
+    @pytest.mark.asyncio
+    async def test_idle_goal_checks_the_sender_before_admission(self, wait_env, monkeypatch):
+        runner, adapter = _wait_runner()
+        _park_goal(time.time() - 1)
+        calls = _admissions(monkeypatch)
+        denied = []
+
+        async def deny(source, _check=None):
+            denied.append(source.chat_id)
+            return False
+
+        runner._authorize_source_prepared = deny
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert denied == [_WAIT_CHAT]
+        assert calls == []  # admission borrows the route's credentials: never for a sender who lost access
+        assert adapter.handled == [] and adapter._pending_messages == {}
+        assert _goal_state().waiting_until  # a refusal keeps the wait for the retry, never spends it
+
+    @pytest.mark.asyncio
+    async def test_wait_expiring_between_goal_and_loop_scans_retries_once(self, wait_env, monkeypatch):
+        from hermes_cli import loops as loop_state
+        from hermes_cli.goals import wait_wake
+
+        runner, _adapter = _wait_runner()
+        deadline = 1000.0
+        _park_goal(deadline)
+        loop_state.LoopManager(session_id=_WAIT_SID).set("poll CI", interval_seconds=60)  # due now
+        calls = _admissions(monkeypatch)
+        # The goal scan reads the barrier still watching; by the loop scan's read it has lifted.
+        reads = iter((deadline - 1, deadline + 1))
+        monkeypatch.setattr(wait_wake, "time", SimpleNamespace(time=lambda: next(reads, deadline + 1)))
+
+        await _run_one_tick(runner, monkeypatch)
+
+        assert loop_state.load_loop(_WAIT_SID).ticks_fired == 0  # the loop does not spend the goal's wake
+        assert _goal_state().waiting_until == deadline  # read, not settled, by the loop scan
+
+        await _run_one_tick(runner, monkeypatch)  # the retry: the same barrier is now the goal's to wake
+
+        assert [producer for producer, *_ in calls] == ["goal-continuation"]
+        assert _goal_state().waiting_until == 0.0
+        assert loop_state.load_loop(_WAIT_SID).ticks_fired == 0  # the resumed goal still owns the boundary
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("reason", ["new_session", "tui_close"])

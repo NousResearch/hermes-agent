@@ -12,6 +12,8 @@ import logging
 import uuid
 
 from gateway.config import Platform
+from gateway.session_authorities import active_authority, admission_owner
+from gateway.session_local_recovery import restorable_receipt
 from hermes_cli.goals import GoalManager, barrier_still, is_parked
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import goal_round_key
@@ -28,7 +30,7 @@ def _barrier_fields(state) -> tuple:
 class GatewayGoalsWakeupMixin:
     """Resume gateway-owned /goals whose wait barrier lifted while nothing else arrived."""
 
-    def _unattended_source(self, sid: str, profile: str | None) -> tuple:
+    def _unattended_source(self, sid: str, profile: str | None, for_goal: bool = False) -> tuple:
         """``(source, session_key)`` of the open chat that owns ``sid``'s automation, ``(None, None)`` while
         it is not the gateway's. The routing entry's own restored origin and key are returned as they are, never
         rebuilt from route fields: a key carries more than a route does (Slack's ``scope_id``, a Discord
@@ -40,26 +42,34 @@ class GatewayGoalsWakeupMixin:
         — waiting for idle", and left the goal parked, for good. The chat the routing index maps ``sid`` to owns
         them then, as ``run_heartbeat_restore`` does for heartbeats; a viewer still driving it keeps them, and a
         session that has ended (the CLI quit) keeps its automation dormant rather than waking a closed chat.
+
+        ``for_goal`` (the parked-goal wake, never the loop scan) also revives a chat whose restore the boot
+        skipped: a local session stamped by an orphan close is not an open row, so the routing index holds no
+        entry for it, yet the receipt still names its route and the wake it owed is the same. The end stamp
+        decides first — a deliberate close or reset keeps either automation dormant — and an owner's deliberate
+        archive keeps the goal dormant while the idle sweep's own archive does not.
         """
-        from gateway.session_authorities import active_authority
         from gateway.session_viewer_close import ended_without_a_close
         from gateway.session_viewer_automation import viewer_driven
         from hermes_cli.goals.manager import _get_session_db
         from persistence.core.identity import SessionId
 
+        authority = active_authority(self)
         store = getattr(self, "session_store", None)
         entry = store.lookup_by_session_id(sid) if store is not None else None
-        if entry is None or entry.suspended:
+        row = (db := _get_session_db()) and db.sessions.get(SessionId(sid))
+        if row is None or (row.ended_at is not None and not ended_without_a_close(row.end_reason)):
+            return None, None  # a chat someone closed or reset: neither scan may revive it
+        if for_goal and row.archived and not row.auto_archived:
+            return None, None  # its owner archived the chat on purpose: the goal is dormant, not due
+        if entry is None and for_goal and row.ended_at is not None and authority is not None:
+            # Boot restores open rows only, so a chat the orphan reaper stamped has no routing entry. Its
+            # stored receipt still names the route, and the wait it left parked is the wake it was owed.
+            _, entry = restorable_receipt(authority, admission_owner(authority, sid))
+        if entry is None or entry.session_id != sid or entry.suspended:
             return None, None
         source = self._restored_source(entry)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if source is None:
-            return None, None
-        row = (db := _get_session_db()) and db.sessions.get(SessionId(sid))
-        if row is None or viewer_driven(active_authority(self), source.chat_id):
-            return None, None
-        # A viewer that vanished (a dropped socket, a killed terminal) never closed this chat: its end stamp
-        # is the orphan reaper's, and the goal a wait left parked still belongs to that conversation.
-        if row.ended_at is not None and not ended_without_a_close(row.end_reason):
+        if source is None or viewer_driven(authority, source.chat_id):
             return None, None
         if profile and not getattr(source, "profile", None):
             source.profile = profile  # the injected turn's runtime scope, as ``_loop_route_source`` pins it
@@ -69,8 +79,8 @@ class GatewayGoalsWakeupMixin:
         """Resume every gateway-owned parked goal whose barrier has lifted, in this store.
 
         Returns the session ids whose wake was due but could not be delivered on this tick (refused,
-        declined, busy). Their ``/loop`` tick is skipped: asking ``goal_blocks_loop_tick`` settles a
-        satisfied barrier, and this scan has deliberately kept it for the retry."""
+        declined, busy). Their ``/loop`` tick is skipped: the loop's own check reads the barrier with
+        ``settle=False``, so a wait that expires between the two scans is still this wake's."""
         from hermes_cli.goals import list_parked_goals
 
         deferred: set[str] = set()
@@ -92,7 +102,7 @@ class GatewayGoalsWakeupMixin:
         route that cannot start a turn leaves it in place, so the next idle tick retries the wake. True
         reports exactly that deferral (a due wake this tick did not deliver)."""
         source, session_key = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            self._unattended_source, sid, profile)
+            self._unattended_source, sid, profile, True)
         if source is None:
             return False  # not this gateway's to wake: the loop scan decides for itself
 
@@ -168,6 +178,15 @@ class GatewayGoalsWakeupMixin:
         starts the turn itself, after the revived sender's authorization is re-checked."""
         from gateway.session_automation import GOAL_WAKE, admit_route_wake, goal_wake_round
 
+        # The revived sender is authorized before BOTH paths: an authority admission borrows the route's
+        # credentials, and the fallback builds a turn, so neither may run for someone who lost access
+        # while the wait was parked. A local route's own viewers are the authorized surface already.
+        if source.platform != Platform.LOCAL and not await self._authorize_source_prepared(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                source, lambda: self._revived_sender_authorized(source, "goal", sid)):  # ty: ignore[missing-attribute]
+            return False
+        if self._wake_busy(session_key, adapter):
+            return False  # a turn started meanwhile: its own post-turn judgment owns the boundary
+
         round_key = goal_round_key(state)
 
         def waiting(row) -> bool:  # runs inside the ordered admission write
@@ -194,11 +213,6 @@ class GatewayGoalsWakeupMixin:
             return False  # a local chat's viewers own its turns: never a classic turn beside them
         if not getattr(adapter, "_message_handler", None):
             return False  # nothing on this adapter can start a turn for an idle chat
-        if not await self._authorize_source_prepared(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                source, lambda: self._revived_sender_authorized(source, "goal", sid)):  # ty: ignore[missing-attribute]
-            return False
-        if self._wake_busy(session_key, adapter):
-            return False  # a turn started meanwhile: its own post-turn judgment owns the boundary
         # Internal like a /loop tick and a heartbeat wake: an automation turn, never a human reply (an
         # authority would refuse it as one, and the judge must not read it as the user's answer).
         event = self._synthetic_prompt_event(source, prompt, internal=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin

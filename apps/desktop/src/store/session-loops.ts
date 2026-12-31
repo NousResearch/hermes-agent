@@ -36,16 +36,16 @@ export const $loopingSessionIds = computed(
     const eventFedAt = new Map<string, number>()
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
 
-    for (const [runtimeId, { active, at }] of Object.entries(news)) {
-      const aliases = lineageAliases(bindings[runtimeId] ?? runtimeId, lineageRows)
+    const heard = Object.entries(news)
+      .map(([id, item]) => ({ ...item, aliases: lineageAliases(bindings[id] ?? id, lineageRows) }))
+      .filter(({ aliases }) => !hasAmbiguousRosterRoute(aliases, routes))
 
-      if (hasAmbiguousRosterRoute(aliases, routes)) {
-        continue
-      }
+    heard.forEach(({ aliases, at }) => noteEventFed(eventFedAt, aliases, at))
 
-      noteEventFed(eventFedAt, aliases, at)
+    for (const { active, aliases, at } of heard) {
+      const newest = aliases.every(alias => (eventFedAt.get(alias) ?? at) <= at)
 
-      if (active && !rosterSaysIdle(roster, 'loop', aliases, at, routes)) {
+      if (active && newest && !rosterSaysIdle(roster, 'loop', aliases, at, routes)) {
         aliases.forEach(alias => ids.add(alias))
       }
     }

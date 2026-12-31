@@ -302,3 +302,18 @@ def test_a_chat_waiting_on_its_loop_is_listed_by_its_own_profile_only(two_profil
 
     assert loops("bot2") == {"cli-open", "routed"}
     assert loops() == set()
+
+
+def test_a_roster_that_could_not_read_the_loops_says_so(two_profiles, opened, monkeypatch):
+    """Desktop ends a waiting loop's mark when a roster omits it, so a failed read must not look like "none"."""
+    from gateway import run_idle_gates
+    from tui_gateway import server
+
+    def known():
+        return server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "subagent.roster",
+                                      "params": {"profile": "bot2"}})["result"]["loops"]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run_idle_gates, "_profile_session_db_probe", lambda _home: None)
+        assert known() is False
+    assert known() is True

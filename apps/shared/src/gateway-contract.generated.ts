@@ -2858,6 +2858,7 @@ export interface DelegationOutcome {
 }
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]
+  loops?: boolean
 }
 export interface SubagentRosterEntry {
   session_id: string

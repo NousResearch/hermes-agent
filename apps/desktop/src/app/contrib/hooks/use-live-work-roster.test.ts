@@ -12,6 +12,7 @@ import { $liveWorkRoster, $liveWorkRosterRoutes } from '@/store/live-work-roster
 import { $onBattery, BATTERY_POLL_MULTIPLIER } from '@/store/power'
 import type * as SessionStore from '@/store/session'
 import { $delegatingSessionIds, $sessionDotStateById } from '@/store/session-dot-state'
+import { $loopingSessionIds } from '@/store/session-loops'
 import type * as RequestRouter from '@/store/session-request-router'
 import type * as SessionStates from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
@@ -452,5 +453,23 @@ describe('useLiveWorkRoster', () => {
     } finally {
       Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: prevDesktop })
     }
+  })
+
+  it('re-reads a closed source showing a waiting loop once a minute, so its mark ends with the loop', async () => {
+    const remote = { connectionId: 'box', profile: 'work' }
+    h.rows = [{ id: 'far' }]
+    h.owners.set('far', remote)
+    h.request.mockImplementation(async (owner: unknown) =>
+      owner ? { loops: true, sessions: [{ loop: true, session_id: 'far' }] } : { loops: true, sessions: [] }
+    )
+
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+    expect($loopingSessionIds.get()).toContain('far')
+
+    h.request.mockResolvedValue({ loops: true, sessions: [] })
+    await tick(70_000)
+    expect($loopingSessionIds.get()).toEqual([])
+    expect(callsFor(remote)).toBe(2)
   })
 })

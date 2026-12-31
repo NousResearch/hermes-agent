@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
 import { $liveWorkRoster, $liveWorkRosterRoutes, setLiveWorkRosterSource } from './live-work-roster'
-import { applySessionControlSnapshot, applySessionControlUpdate, clearAllSessionControl } from './session-control'
+import { applySessionControlSnapshot, applySessionControlUpdate, clearAllSessionControl, clearSessionControl } from './session-control'
 import { $loopingSessionIds } from './session-loops'
 import { clearAllSessionStates, publishSessionState } from './session-states'
 
@@ -85,7 +85,21 @@ describe('$loopingSessionIds', () => {
 
     applySessionControlUpdate('rt', control('active'))
     expect($loopingSessionIds.get()).toEqual(['chat'])
+    // An older gateway's roster never mentions loops, so its silence ends nothing.
+    setLiveWorkRosterSource('src', [], 250, ['chat'], true)
+    expect($loopingSessionIds.get()).toEqual(['chat'])
     emptyRoster(300)
+    expect($loopingSessionIds.get()).toEqual([])
+  })
+
+  it('stays off when the chat closes right after its loop was stopped', () => {
+    setLiveWorkRosterSource('src', [{ loop: true, session_id: 'chat' }], 100, ['chat'])
+    publishSessionState('rt', createClientSessionState('chat'))
+    vi.setSystemTime(200)
+    applySessionControlUpdate('rt', control('done'))
+
+    clearSessionControl('rt')
+    clearAllSessionStates()
     expect($loopingSessionIds.get()).toEqual([])
   })
 })

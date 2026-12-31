@@ -187,9 +187,10 @@ def _roster(rid, params):
 
     profile_home = _profile_home(scope.get("profile"))
     rows = _live_work_rows(scope, profile_home)
-    for sid in watched_loop_ids(profile_home or _hermes_home):
+    loops = watched_loop_ids(profile_home or _hermes_home)
+    for sid in loops or ():
         rows.setdefault(sid, _roster_row())["loop"] = True
-    return _ok(rid, {"sessions": [{"session_id": sid, **row} for sid, row in rows.items()]})
+    return _ok(rid, {"sessions": [{"session_id": sid, **row} for sid, row in rows.items()], "loops": loops is not None})
 
 
 def _roster_row():

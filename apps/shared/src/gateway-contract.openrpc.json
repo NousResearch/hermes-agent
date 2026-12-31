@@ -52478,6 +52478,11 @@
             },
             "title": "Sessions",
             "type": "array"
+          },
+          "loops": {
+            "default": false,
+            "title": "Loops",
+            "type": "boolean"
           }
         },
         "title": "SubagentRosterResult",

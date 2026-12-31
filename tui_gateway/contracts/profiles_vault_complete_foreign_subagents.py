@@ -783,6 +783,7 @@ class SubagentRosterEntry(Result):
 
 class SubagentRosterResult(Result):
     sessions: list[SubagentRosterEntry] = Field(default_factory=list)
+    loops: bool = False  # the loops were read: only then does a row without ``loop`` mean it has none
 
 
 method("subagent.roster", params=ProfileParams, result=SubagentRosterResult,

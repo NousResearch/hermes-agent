@@ -40,6 +40,7 @@ import {
 } from '@/store/session'
 import { $delegatingSessionIds } from '@/store/session-dot-state'
 import { ambientRequestFor } from '@/store/session-gone-latch'
+import { $loopingSessionIds } from '@/store/session-loops'
 import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
@@ -62,6 +63,7 @@ const AMBIENT_SOURCE_KEY = '\0ambient'
 const isWindowViewed = () => document.visibilityState === 'visible' && document.hasFocus()
 
 interface RosterResult {
+  loops?: boolean
   sessions?: unknown[]
 }
 
@@ -130,6 +132,10 @@ function addSourceCovers(sources: Map<string, RosterSource>, owner: SessionOwner
     sources.set(route.key, { covers: [...ids], open: route.open, owner })
   }
 }
+
+/** A closed source has no change events: one showing a waiting loop is re-read like a busy one, so the mark
+ *  ends with the loop. An open source keeps its idle cadence. */
+const showsWaitingLoop = (source: RosterSource) => $loopingSessionIds.get().some(id => source.covers.includes(id))
 
 /** Every backend the sidebar shows rows for (recents, cron, messaging and
  *  hydrated project-only rows alike), keyed by the socket a read would ride,
@@ -260,7 +266,7 @@ export function useLiveWorkRoster() {
 
         // A source whose rows left the sidebar mid-read stays pruned.
         if (!cancelled && current.has(key)) {
-          setLiveWorkRosterSource(key, result.sessions, at, covers)
+          setLiveWorkRosterSource(key, result.sessions, at, covers, result.loops !== true)
         }
       } catch (error) {
         if (cancelled || !current.has(key)) {
@@ -325,7 +331,7 @@ export function useLiveWorkRoster() {
         const warm =
           hydrate ||
           last === undefined ||
-          (source.open ? now - last >= openCadenceMs : busy && now - last >= coldBusyCadenceMs)
+          (source.open ? now - last >= openCadenceMs : (busy || showsWaitingLoop(source)) && now - last >= coldBusyCadenceMs)
 
         if (due && warm) {
           void readSource(key, source, ambient)

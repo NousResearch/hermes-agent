@@ -39,6 +39,8 @@ export interface LiveWorkBucket {
   /** Stored ids of the sidebar rows this source answers for: a row it covers
    *  and does not list has no live work as of `at`. */
   covers: ReadonlySet<string>
+  /** This read says nothing about loops: an older gateway, or one that could not read them. */
+  loopsUnknown?: boolean
   sessions: Record<string, LiveWorkCounts>
 }
 
@@ -215,7 +217,8 @@ export function setLiveWorkRosterSource(
   source: string,
   entries: readonly unknown[] | null,
   at = Date.now(),
-  covers: readonly string[] = []
+  covers: readonly string[] = [],
+  loopsUnknown = false
 ) {
   const current = $liveWorkRoster.get()
 
@@ -259,6 +262,7 @@ export function setLiveWorkRosterSource(
 
   if (
     prev !== undefined &&
+    Boolean(prev.loopsUnknown) === loopsUnknown &&
     !bucketHasWork(bucket) &&
     sameStringSet(prev.covers, nextCovers) &&
     sameRosterSessions(prev.sessions, bucket) &&
@@ -267,7 +271,7 @@ export function setLiveWorkRosterSource(
     return
   }
 
-  $liveWorkRoster.set({ ...current, [source]: { at, covers: nextCovers, sessions: bucket } })
+  $liveWorkRoster.set({ ...current, [source]: { at, covers: nextCovers, loopsUnknown, sessions: bucket } })
 }
 
 export interface RosterLiveEntry {
@@ -471,7 +475,11 @@ export function rosterSaysIdle(
   const hasRoutes = Object.keys(routes).length > 0
   const claimants = hasRoutes ? claimingSourcesFor(aliases, roster, routes, true) : []
 
-  return Object.entries(roster).some(([source, { at, covers, sessions }]) => {
+  return Object.entries(roster).some(([source, { at, covers, loopsUnknown, sessions }]) => {
+    if (kind === 'loop' && loopsUnknown) {
+      return false
+    }
+
     if (at <= eventAt || !aliases.some(alias => covers.has(alias))) {
       return false
     }

@@ -98,27 +98,30 @@ def watched_heartbeat_ids(profile_home: Path) -> Optional[set[str]]:
     return ids
 
 
-def watched_loop_ids(profile_home: Path) -> set[str]:
+def watched_loop_ids(profile_home: Path) -> set[str] | None:
     """Sessions in *profile_home* whose loop will run again, for a client's sidebar poll: a store unchanged since
-    it held none is not read. A store that cannot be read names none, and is read again by the next call.
+    it held none is not read. None when the store cannot be read: that says nothing about its loops.
 
     An active row is not enough. Quitting the classic CLI ends the chat and leaves its route-less loop active but
     dormant for good (``_orphaned_loop_source`` never fires it), so that one counts only while its chat is open."""
     from hermes_cli.loops import store_active_loops
     from persistence.core.identity import SessionId
 
-    ids: set[str] = set()
+    ids: set[str] | None = set()
 
     def read() -> bool:
+        nonlocal ids
         db = _profile_session_db_probe(profile_home)
         if db is None:
+            ids = None
             return True
         try:
-            ids.update(sid for sid, state in store_active_loops(db)
-                       if (state.route.get("platform") and state.route.get("chat_id"))
-                       or ((row := db.sessions.get(SessionId(sid))) is not None and row.ended_at is None))
+            ids = {sid for sid, state in store_active_loops(db)
+                   if (state.route.get("platform") and state.route.get("chat_id"))
+                   or ((row := db.sessions.get(SessionId(sid))) is not None and row.ended_at is None)}
         except Exception:
             logger.debug("loop id probe failed for %s", profile_home, exc_info=True)
+            ids = None
             return True
         return bool(ids)
 

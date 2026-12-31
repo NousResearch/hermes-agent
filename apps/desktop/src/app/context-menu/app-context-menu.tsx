@@ -28,6 +28,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { isRemoteGateway } from '@/lib/media'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
+import { noteUserOpen } from '@/lib/preview-touch'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { openUrlInNewBrowserTab } from '@/store/preview'
 import { setReplyTarget } from '@/store/reply-target'
@@ -48,6 +49,11 @@ import { type ContextMenuDomTarget, isWebUrl, resolveDomTarget } from './target'
  *  reaction bubble). Owned targets inside it — links, images, editables,
  *  selections — still get the app menu. */
 export const CONTEXT_MENU_SKIP_ATTR = 'data-context-menu-skip'
+
+function openInAppBrowser(url: string): void {
+  noteUserOpen(url)
+  openUrlInNewBrowserTab(url, hostPathLabel(url))
+}
 
 const LOOPBACK_HOST_RE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?)$/i
 
@@ -247,7 +253,7 @@ function domImageSection(
         icon="globe"
         key="image-open-app"
         label={copy.link.openInApp}
-        onSelect={() => openUrlInNewBrowserTab(target.imageUrl, hostPathLabel(target.imageUrl))}
+        onSelect={() => openInAppBrowser(target.imageUrl)}
       />
     ) : null,
     imageIsWeb ? (
@@ -379,7 +385,7 @@ function domSections(
             icon="globe"
             key="link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
+            onSelect={() => openInAppBrowser(linkUrl)}
           />
         ) : null,
         <Item
@@ -535,7 +541,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
             icon="globe"
             key="guest-link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
+            onSelect={() => openInAppBrowser(linkUrl)}
           />
         ) : null,
         <Item

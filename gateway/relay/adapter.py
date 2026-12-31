@@ -1016,8 +1016,8 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
 
     async def _localize_inbound_media(self, event) -> None:
         """Download connector attachments, retaining metadata for each surviving file."""
-        from gateway.relay.adapter_inbound_media import localize_inbound_media
-        await localize_inbound_media(event, self._get_media_client)
+        from gateway.relay.adapter_inbound_media import localize_for_route
+        await localize_for_route(self, event)
 
     def prime_routing_cache(self, event) -> None:
         """Fill cold scope/user egress caches for a restored turn; preserve newer live routing."""
@@ -1761,7 +1761,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             return shown
         return SendResult(
             success=False, message_id=shown.message_id, error=f"attachment not delivered: {result.reason}",
-            raw_response={"failure_notice_sent": bool(shown.success), "fallback": shown.raw_response},
+            raw_response={"failure_notice_sent": bool(shown.success), "fallback": shown.raw_response, "caption_sent": bool((shown.raw_response or {}).get("caption_sent"))},
         )
 
     # ── Phase 3 interactive: prompt + react ──────────────────────────────

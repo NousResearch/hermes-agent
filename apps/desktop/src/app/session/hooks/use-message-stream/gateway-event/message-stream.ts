@@ -1,6 +1,7 @@
 import { type BillingBlock, mergeUsage } from '@hermes/shared'
 
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
+import type { ClientSessionState } from '@/app/types'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
 import {
@@ -25,7 +26,7 @@ import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
-import { providerWaitText, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
+import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -138,6 +139,34 @@ function appendMoaReference(ctx: GatewayEventContext, sessionId: string): void {
   // collide with in the shared queue bucket.
   deps.appendReasoningDelta(sessionId, text, false, occurredAt)
   deps.flushQueuedDeltas(sessionId)
+}
+
+/** A turn that ended without a reply is stored hidden: the thought it streamed goes too, its tool rows stay. */
+function dropSilentThought({ deps, payload }: GatewayEventContext, sessionId: string): void {
+  if (payload?.silent) {
+    deps.updateSessionState(sessionId, withoutStreamedThought)
+  }
+}
+
+/** Only this turn's bubbles: the streaming one (or the one a heartbeat already settled) and, while the turn is live,
+ *  those after its `message.start`. A progress note seals a bubble early, so one turn can have several. */
+function withoutStreamedThought(state: ClientSessionState): ClientSessionState {
+  const streamId = state.streamId ?? state.heartbeatSettledStreamId
+  const anchor = state.turnLive ? state.messages.findIndex(message => message.id === state.turnAnchorId) : -1
+
+  const messages = state.messages.flatMap((message, index) => {
+    const ofThisTurn = (streamId && message.id === streamId) || (anchor >= 0 && index > anchor)
+
+    if (!ofThisTurn || message.role !== 'assistant') {
+      return [message]
+    }
+
+    const parts = message.parts.filter(part => part.type !== 'reasoning')
+
+    return parts.length ? [{ ...message, parts }] : []
+  })
+
+  return { ...state, messages }
 }
 
 /** The message/reasoning/MoA streaming family: message.start → deltas →
@@ -492,6 +521,11 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // bottom-of-thread status row instead of leaving only an unlabeled timer.
     if (sessionId) {
       setSessionProviderWait(sessionId, providerWaitText(coerceGatewayText(payload?.text)))
+
+      // Spinner words open every model step, so the turn is not finishing after all.
+      if (payload?.text) {
+        setSessionFinishing(sessionId, false)
+      }
     }
 
     return true
@@ -511,6 +545,15 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // A stopped turn can still emit a frame or two before the backend notices.
     if (sessionId && !deps.sessionInterrupted(sessionId)) {
       setSessionModelThinking(sessionId, true)
+    }
+
+    return true
+  }
+
+  if (event.type === 'turn.finishing') {
+    // The model has answered. Words the wait only: the turn ends at message.complete.
+    if (sessionId && !deps.sessionInterrupted(sessionId)) {
+      setSessionFinishing(sessionId, true)
     }
 
     return true
@@ -625,6 +668,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     setSessionCompacting(sessionId, false)
 
     flushQueuedDeltas(sessionId)
+    dropSilentThought(ctx, sessionId)
 
     // Keyed by session so only one window beeps when several are open.
     playCompletionSound(sessionId)

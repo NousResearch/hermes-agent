@@ -4,6 +4,7 @@ and re-injecting post-build tools."""
 
 import logging
 import json
+import sys
 import threading
 from collections import OrderedDict
 from typing import Optional
@@ -17,6 +18,7 @@ from agent.memory_manager_tools import (
     registry_reservation_sets,
 )
 from hermes_cli import left_core_migration, mcp_startup, plugins
+from tools.toolsets import CLIENT_SURFACE_TOOLSETS
 from tools.user_device.schema import apply_device_parameter, is_device_computer_use
 
 logger = logging.getLogger("tools.mcp.client")
@@ -57,6 +59,14 @@ def _def_name(tool_def: dict) -> str:
 
 def _agent_tool_defs(agent) -> list:
     return list(getattr(agent, "tools", None) or [])
+
+
+def _down_mcp_tools(names) -> dict[str, str]:
+    """``{tool: server}`` for those of *names* whose MCP server is down for now. An open chat keeps these tools: a call
+    answers that the server is unreachable and wakes it, and tools[] does not move twice for one outage."""
+    # Not imported: no MCP in this process, or a manager from before an update that cannot tell.
+    lookup = getattr(sys.modules.get("tools.mcp.manager"), "lookup_parked_mcp_tool", None)
+    return {name: server for name in names if (server := lookup(name))} if lookup else {}
 
 
 def agent_tool_names(agent) -> list:
@@ -250,10 +260,11 @@ def refresh_agent_mcp_tools(
     request prefix and any moved byte re-prefills the whole history — existing tools keep their
     slot and the schema bytes already sent (a refreshed description is rendered ahead of the
     conversation), a still-registered tool whose ``check_fn`` merely flapped is carried forward
-    (``check_fn`` gates exposure, never invocation), a deregistered tool is dropped, new tools
-    append at the tail, unless neither the registry generation nor the toolset selection moved since
-    the last snapshot: then only a ``check_fn`` flip can bring a name in, and tools[] stays frozen for
-    it (bridge tools included). The caller owns the prompt-cache contract.
+    (``check_fn`` gates exposure, never invocation), and so is a tool of an MCP server that is down for
+    now; any other deregistered tool is dropped, new tools append at the tail, unless neither the
+    registry generation nor the toolset selection moved since the last snapshot: then only a
+    ``check_fn`` flip can bring a name in, and tools[] stays frozen for it (bridge tools included).
+    The caller owns the prompt-cache contract.
 
     With ``preserve_prefix`` off (explicit ``/reload mcp``, and a rebuild before the
     first turn) a same-name schema change is published. The caller has already
@@ -280,6 +291,7 @@ def refresh_agent_mcp_tools(
     if preserve_prefix:
         try:
             prefix_registered = {entry.name for entry in registry.get_all_entries()}
+            prefix_registered |= _down_mcp_tools(set(agent_tool_names(agent)) - prefix_registered).keys()
         except Exception:
             pass  # fail open to the plain rebuild
     else:
@@ -390,6 +402,14 @@ def _record_pinned_snapshot(session_id, generation, selection) -> None:
                 _PINNED_SNAPSHOTS.popitem(last=False)
 
 
+def _without_surface(against: Optional[tuple]) -> Optional[tuple]:
+    """A (generation, ``tool_selection_key``) pair with the Desktop's own toolsets left out."""
+    if against is None or against[1] is None or against[1][0] is None:
+        return against
+    generation, (enabled, disabled) = against
+    return generation, (enabled - CLIENT_SURFACE_TOOLSETS, disabled)
+
+
 def _pin_restore_held(agent, registered: set) -> tuple[bool, frozenset]:
     """(pinned here, held) for a restore from this session's pin: whether this process wrote the pin (the
     rebuild is the same conversation), and the names it holds back: those the freeze holds when neither the
@@ -400,9 +420,34 @@ def _pin_restore_held(agent, registered: set) -> tuple[bool, frozenset]:
         return False, frozenset()
     with _agent_tools_lock:
         pinned_against = _PINNED_SNAPSHOTS.get(_pinned_snapshot_key(session_id))
-    if pinned_against != (registry._generation, getattr(agent, "_tool_snapshot_selection", None)):
+    built_against = (registry._generation, getattr(agent, "_tool_snapshot_selection", None))
+    if _desktop_joined(agent):  # joining is not a new selection: a tool whose check_fn flips meanwhile stays out too
+        pinned_against, built_against = _without_surface(pinned_against), _without_surface(built_against)
+    if pinned_against != built_against:
         return pinned_against is not None, frozenset()
     return True, _frozen_tool_names(registered)
+
+
+def _desktop_joined(agent) -> bool:
+    """Whether the Desktop answers this turn of a chat another interface created
+    (``gateway.session_policy.turn_surface_toolsets``)."""
+    return getattr(agent, "platform", None) != "desktop" and "desktop_ui" in (
+        getattr(agent, "enabled_toolsets", None) or ())
+
+
+def joined_surface_names(agent) -> set:
+    """Names this build has only because the Desktop joined the chat: its tools that Tool Search leaves in
+    tools[], and the bridge itself when nothing else defers. A restore holds them back until the next
+    compaction, which rebuilds tools[]."""
+    if not _desktop_joined(agent):
+        return set()
+    # health: allow PLC0415 -- importing it loads every tool; at module top every importer of this module would
+    from tools.schemas import get_tool_definitions
+    enabled = agent.enabled_toolsets
+    own, joined = ({_def_name(t) for t in get_tool_definitions(
+        enabled_toolsets=toolsets, disabled_toolsets=getattr(agent, "disabled_toolsets", None), quiet_mode=True)}
+        for toolsets in ([t for t in enabled if t not in CLIENT_SURFACE_TOOLSETS], enabled))
+    return joined - own
 
 
 def _config_permitted_names(agent) -> set:
@@ -411,7 +456,6 @@ def _config_permitted_names(agent) -> set:
     here is no config choice); ``disabled_toolsets`` still strips it."""
     from agent.oneshot_footprint import ONESHOT_DISABLED_TOOLSETS, agent_is_oneshot
     from tools.toolsets import _select_tool_names
-    from tools.toolsets import CLIENT_SURFACE_TOOLSETS
     enabled = getattr(agent, "enabled_toolsets", None)
     if enabled is not None:
         enabled = [*enabled, *CLIENT_SURFACE_TOOLSETS]
@@ -577,23 +621,34 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     catalog, per-surface dynamic parameters, the ``-q`` footprint): tools[] heads every request.
     Pinned by other code (``hermes update``, a legacy name list) a tool's contract may have moved,
     so each takes its current definition. A pinned tool this process did not build is carried
-    only while its toolset config allows it here; deregistered tools drop, new tools append. In the
+    only while its toolset config allows it here; deregistered tools drop (not those of an MCP server
+    that is down for now), new tools append. In the
     process that wrote the pin a pinned Tool Search bridge tool keeps its slot (it is synthesized, never
     registered, exactly as the between-turns refresh keeps it) and a tool new only because its ``check_fn``
-    flipped stays out (``_pin_restore_held``)."""
+    flipped stays out (``_pin_restore_held``), and in any process so does one the Desktop adds by joining
+    (``joined_surface_names``)."""
     pinned, same_code, pinned_defs = _pinned_tool_defs(saved, {_def_name(t): t for t in _agent_tool_defs(agent)})
-    if not pinned:
+    if not pinned and not (same_code and _desktop_joined(agent)):  # a chat pinned with no tools keeps none there
         return False
     from tools.registry import registry
     fresh_defs = _agent_tool_defs(agent)
     fresh = {_def_name(t): t for t in fresh_defs}
     registered_names = {entry.name for entry in registry.get_all_entries()}
+    down = _down_mcp_tools({_def_name(d) for d in pinned_defs} - registered_names)
+    registered_names |= down.keys()
     # Desktop can attach or detach without changing the registry or toolset selection.
     # Follow the fresh surface for device-backed computer_use in both directions.
     carried = {_def_name(d) for d in pinned_defs if _def_name(d) not in fresh
                and _def_name(d) in registered_names and not is_device_computer_use(d)}
+    parked = carried & down.keys()
     carried &= _config_permitted_names(agent) if carried else set()
+    if parked:
+        from tools.toolsets import is_parked_mcp_tool_selected  # health: allow PLC0415 -- new in an update: old workers
+        carried |= {name for name in parked if is_parked_mcp_tool_selected(
+            name, down[name], getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None))}
     pinned_here, held = _pin_restore_held(agent, registered_names)
+    if same_code:
+        held |= joined_surface_names(agent)
     if pinned_here:  # same conversation: the synthesized bridge keeps its slot, as in _merge_preserving_prefix
         from session_rules.tool_call_entries import BRIDGE_TOOL_NAMES
         carried |= {_def_name(d) for d in pinned_defs if _def_name(d) in BRIDGE_TOOL_NAMES}

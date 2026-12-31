@@ -118,6 +118,7 @@ import {
 } from '../routes'
 import { runNewSessionCommand } from '../session/new-session-command'
 import { BACKUP_SETTINGS_HREF, backupPaletteEntries } from '../settings/backup-palette'
+import { settingsEntryRoute } from '../settings/last-page'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
@@ -741,6 +742,29 @@ function usePaletteInputs() {
   }
 }
 
+/** The nested page on screen (`null` = the root list). Esc steps back through pages the user
+ *  entered, and closes from the page a deep link opened on, until Back leaves that page. */
+function usePalettePage(pendingPage: string | null) {
+  const [page, setPage] = useState(pendingPage)
+  const [openedOn, setOpenedOn] = useState(pendingPage)
+
+  // Deep-link into a nested page (e.g. `/pet list` → pets picker).
+  useEffect(() => {
+    if (pendingPage) {
+      setPage(pendingPage)
+      setOpenedOn(pendingPage)
+      $commandPalettePage.set(null)
+    }
+  }, [pendingPage])
+
+  const stepBack = useCallback(() => {
+    setPage(page ? (PAGE_PARENTS[page] ?? null) : null)
+    setOpenedOn(prev => (prev === page ? null : prev))
+  }, [page])
+
+  return { escCloses: page === null || page === openedOn, page, setPage, stepBack }
+}
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   useEnsurePaletteProjects()
   const { t, locale } = useI18n()
@@ -769,7 +793,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // The first render already has the page and the seed (the key typed on Settings that opened the
   // palette): the next letters can arrive before an effect's update would.
   const [search, setSearch] = useState(() => $commandPaletteSeed.get() ?? '')
-  const [page, setPage] = useState(pendingPage)
+  const { escCloses, page, setPage, stepBack } = usePalettePage(pendingPage)
   const inputRef = useRef<HTMLInputElement>(null)
   const { command, isUnasked, rows } = useTopRow(search, page)
 
@@ -870,14 +894,6 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
 
-  // Deep-link into a nested page (e.g. `/pet list` → pets picker).
-  useEffect(() => {
-    if (pendingPage) {
-      setPage(pendingPage)
-      $commandPalettePage.set(null)
-    }
-  }, [pendingPage])
-
   // Landing on a page (deep-link open onto Settings, drilling into a submenu,
   // stepping back out) must leave the filter typeable immediately — the whole
   // point of the pill/⌘K hand-off is "just start typing". Radix only
@@ -909,8 +925,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // the parent page doesn't reopen mid-search.
   const goBack = useCallback(() => {
     setSearch('')
-    setPage(prev => (prev ? (PAGE_PARENTS[prev] ?? null) : null))
-  }, [])
+    stepBack()
+  }, [stepBack])
 
   // Running a keepOpen row (a toggle) changes state the rows themselves report,
   // so the groups have to rebuild without the palette closing. A counter keeps
@@ -1015,7 +1031,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             icon: Settings,
             id: 'nav-settings',
             label: cc.nav.settings.title,
-            run: go(SETTINGS_ROUTE)
+            run: () => navigateToWorkspacePage(navigate, settingsEntryRoute())
           },
           ...(portal
             ? [
@@ -1800,6 +1816,13 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             onExited()
           }
         }}
+        onEscapeKeyDown={event => {
+          // The dialog hears Esc before the input does, so stepping back is handled here.
+          if (!escCloses) {
+            event.preventDefault()
+            goBack()
+          }
+        }}
         // Radix would select the box's text, and the next letter would replace a seed.
         onOpenAutoFocus={event => {
           event.preventDefault()
@@ -1833,9 +1856,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                 return
               }
 
-              // In a submenu: Esc and empty-input Backspace step back out
-              // instead of closing the whole palette.
-              if (event.key === 'Escape' || (event.key === 'Backspace' && search === '')) {
+              // In a submenu, empty-input Backspace steps back out too.
+              if (event.key === 'Backspace' && search === '') {
                 event.preventDefault()
                 event.stopPropagation()
                 goBack()

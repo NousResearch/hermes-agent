@@ -9,6 +9,7 @@ true; pm owns HOW (uv sync inside the venv package).
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Collection
 from pathlib import Path
 from typing import Callable
 
@@ -45,10 +46,11 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "slack": "slack_bolt",
     "matrix": ("mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks"),
     # Encryption closure, installed only when MATRIX_E2EE_MODE is on: every
-    # package `mautrix[encryption]` adds, since `mautrix.crypto` (OlmMachine)
-    # imports them all. python-olm alone (kept from an older venv beside plain
-    # mautrix) does not import OlmMachine. `matrix` already proves mautrix.
-    "matrix-e2ee": ("olm", "unpaddedbase64", "Crypto", "base58"),
+    # package `mautrix[encryption]` adds, with vodozemac in place of python-olm,
+    # since `mautrix.crypto` (OlmMachine) imports them all. `matrix` already proves mautrix.
+    "matrix-e2ee": ("vodozemac", "unpaddedbase64", "Crypto", "base58"),
+    # The deprecated libolm fallback (MATRIX_E2EE_BACKEND=libolm).
+    "matrix-libolm": ("olm", "unpaddedbase64", "Crypto", "base58"),
     "feishu": "lark_oapi",
     "keychain": "keyring",
     "teams": "microsoft_teams.apps",
@@ -470,6 +472,23 @@ def _built_by_pm(venv: Path) -> bool:
     return False
 
 
+# Umbrellas share an anchor with one member, and every E2EE venv older than vodozemac looks like the
+# libolm fallback: carrying that would compile python-olm on each update. Recorded selections keep it.
+_NEVER_CARRIED = frozenset({"messaging", "voice", "wake", "matrix-libolm"})
+# What an extra installed before its packages changed: such a venv held it, so a sync carries it.
+_FORMER_ANCHORS = {"matrix-e2ee": ANCHORS["matrix-libolm"]}
+
+
+def _held_in(tree: Path, extra: str, recorded: Collection[str] = ()) -> bool:
+    """Does this site-packages hold *extra*, under its current packages or its former ones?
+
+    A *recorded* [matrix-libolm] accounts for the former ones: they are no sign of an older [matrix-e2ee].
+    """
+    former = () if "matrix-libolm" in recorded else _FORMER_ANCHORS.get(extra, ())
+    return any(anchors and all(_installed_in(tree, anchor) for anchor in anchors)
+               for anchors in (_anchors(extra), former))
+
+
 def legacy_selection(project_root: Path) -> list[str]:
     """The extras PM's first generation selects when it replaces a main-era venv.
 
@@ -487,10 +506,10 @@ def legacy_selection(project_root: Path) -> list[str]:
     carried = sorted(
         # An umbrella extra shares its anchor with one member; carrying it
         # would install every sibling the user never chose.
-        extra for extra in ANCHORS if extra not in {"messaging", "voice", "wake"} and extra not in refused
+        extra for extra in ANCHORS if extra not in _NEVER_CARRIED and extra not in refused
         # PM refuses a gated extra outside its platform even if a hand-synced venv carried it.
         # Installed first: judging a gate may cost a PM-runtime subprocess.
-        if any(all(_installed_in(tree, anchor) for anchor in _anchors(extra)) for tree in trees)
+        if any(_held_in(tree, extra) for tree in trees)
         and extra_supported(extra, importable=lambda _anchor: False)
     )
     return ["all", *carried]
@@ -584,9 +603,9 @@ def committed_generation_extras(project_root: Path) -> list[str]:
     held = _covered_extras(root, fact["extras"])
     refused = declined_extras(root)
     return sorted(
-        extra for extra in ANCHORS if extra not in {"messaging", "voice", "wake"} and _canonical(extra) not in held
+        extra for extra in ANCHORS if extra not in _NEVER_CARRIED and _canonical(extra) not in held
         and extra not in refused
-        and any(all(_installed_in(tree, anchor) for anchor in _anchors(extra)) for tree in trees)
+        and any(_held_in(tree, extra, held) for tree in trees)
         and extra_supported(extra, importable=lambda _anchor: False))
 
 

@@ -25,17 +25,20 @@ for word, and a test fails the build if the two drift apart.
   `desktop/plugin.js` (Desktop), `plugin.json` (portable Agent Plugin) or
   `dashboard/manifest.json` (web dashboard). If the plugin lives in a monorepo,
   point `subdir` at its directory. The
-  [plugin developer guide](./index.md) covers the layout.
-- **Use public APIs.** Legacy `register(ctx)` is deprecated for new Python plugins.
+  [Python SDK guide](./sdk-guide.md#put-one-tool-in-a-package) covers the layout of a Python plugin.
+- **Use public APIs.** Legacy `register(ctx)` is deprecated for Python plugins.
   Use the [Python SDK](./sdk-guide.md): import Hermes code only through `hermes_sdk`
   and its public submodules, run `hermes plugins manifest PATH` locally, commit the
   result and check it with `hermes plugins validate PATH --require-sdk`.
-  - **Grace period:** for one week, until a Hermes release ships `hermes_sdk`, catalog
-    CI warns loudly about a new non-SDK Python entry (`--warn-sdk-for-added`) instead of
-    rejecting it. After that, CI rejects it (`--require-sdk-for-added`).
-  - **Adopting the SDK before that release:** set `requires_hermes` so older installs do
-    not load the plugin.
-  - **Existing native entries** keep their compatibility path.
+  - **Deadline:** starting January 31, 2027, catalog CI rejects Python plugins that do
+    not use `hermes_sdk`. This covers new submissions and updates to plugins already in
+    the catalog. Until then, CI only warns.
+  - **Migrate now:** follow [Migrate a native plugin](./sdk-guide.md#migrate-a-native-plugin)
+    and finish before that date. Set `requires_hermes` so older installs do not load the
+    plugin.
+  - **Missing a seam?** [Ask for it early](#asking-for-a-hook).
+  - **Installed plugins:** legacy plugins that are already installed still load. Removing
+    the legacy API from Hermes follows the [deprecation policy](./index.md#deprecation-policy).
 
   Desktop components use the
   [Desktop plugin SDK](../desktop-plugin-sdk.md). Never patch Hermes
@@ -154,8 +157,9 @@ the same file. The README at the pinned commit renders there by default, and
    plugin that needs a capability the SDK lacks asks for an SDK hook instead
    of patching around it.
 9. **No runtime overrides of Hermes core.** A listed plugin extends Hermes only
-   through public surfaces: hooks, middleware, provider profiles and the
-   other `register_*` APIs, and Desktop SDK slots and routes. It must not
+   through public surfaces: the Python SDK (`hermes_sdk`); for plugins still on
+   `register(ctx)`, hooks, middleware, provider profiles and the other
+   `register_*` APIs; and Desktop SDK slots and routes. It must not
    replace, wrap or rebind core functions, methods, module attributes or
    private dicts in place (`AIAgent.<method> = ...`, `setattr(server, ...)`,
    `sys.modules[...]`, writes into a core module's tables). Two plugins
@@ -179,16 +183,20 @@ the same file. The README at the pinned commit renders there by default, and
    recent floor alone is not grounds to hold an entry.
 
 11. **Credentials come through Hermes, never from files.** A plugin gets
-   secrets only through Hermes's routes. Its declared `requires_env` and
-   `config_schema` secrets are read with `agent.secret_scope.get_secret(NAME)`,
-   which honours the active agent (a bare `os.environ` read can pick up another
+   secrets only through Hermes's routes. An SDK plugin reads the secrets it
+   declares in `requires_env` or `optional_env` with `services.secrets.get(NAME)`.
+   A plugin still on `register(ctx)` reads its declared `requires_env` and
+   `config_schema` secrets with `agent.secret_scope.get_secret(NAME)`. Both
+   honour the active agent (a bare `os.environ` read can pick up another
    agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT
-   or Nous Portal) is used only through `credentialed_provider_request` with
-   `requires_auth`: Hermes attaches the token itself, never hands the plugin its
-   auth objects, and redacts that token from what the response echoes back. An
+   or Nous Portal) is declared under `requires_auth` and used only through
+   `services.http.request(..., auth=...)` in the SDK, or
+   `credentialed_provider_request` on the legacy route: Hermes attaches the token
+   itself, never hands the plugin its auth objects, and redacts that token from
+   what the response echoes back. An
    OAuth client for a third-party API (the user's own Google Cloud client, for
    example) is declared under `oauth:` in `plugin.yaml`, signed in with
-   `hermes auth add <plugin>:<id>` and used through the same helper; Hermes
+   `hermes auth add <plugin>:<id>` and used through the same call on each route; Hermes
    stores and refreshes that token too. Its `authorize_url`, `token_url` and
    `hosts` are `https` only, and its `hosts` belong to the API the scopes are for. A plugin never reads `.env` files, Hermes's `auth.json`, another tool's login (a
    vendor CLI's token file, a browser profile, a keychain) or any other
@@ -327,3 +335,8 @@ on [hermes-agent](https://github.com/NousResearch/hermes-agent/issues)
 describing what you need and why. We would much rather add a proper seam than
 list a patch, and a plugin that will use the hook is exactly the concrete
 consumer a new hook needs.
+
+If a missing SDK seam keeps your Python plugin from moving to `hermes_sdk`, use the
+[feature request form](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml)
+well before January 31, 2027. Name the plugin, what it needs and the legacy API it uses
+today, and reach out on [Discord](https://discord.gg/NousResearch) early.

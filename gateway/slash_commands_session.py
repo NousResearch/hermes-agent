@@ -18,8 +18,9 @@ from typing import Any, Literal, Optional, Union
 from agent.i18n import t
 from approval import preapproved
 from agent.compaction.modes.prepared import hand_over
+from agent.redact_phone_policy import redact_for_chat_egress
 from agent.session_activity import compaction_persists_session_activity
-from agent.turn_context import extract_api_content_sidecar
+from session_rules.api_content import extract_api_content_sidecar
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
@@ -82,27 +83,29 @@ def _same_dm_origin(current, origin) -> bool:
     return bool(cur_pid) and cur_pid == org_pid
 
 
-def _manual_compression_reply_lines(summary: dict, compressor, focus_topic) -> list[str]:
+def _manual_compression_reply_lines(summary: dict, compression_state, focus_topic) -> list[str]:
     """Manual /compress confirmation lines, surfacing summariser/aux-model failures.
-    ``_last_compress_aborted`` = no usable summary, messages unchanged.  Provider exception text is
-    force-redacted at this UI boundary even when global redaction is off; an aux model recovered
+    *compression_state* is the attempt's ``CompactionOutcome`` (``engine_outcome``; an engine is read
+    through the same builder). ``aborted`` = no usable summary, messages unchanged.  Provider exception
+    text is force-redacted at this UI boundary even when global redaction is off; an aux model recovered
     via main is an info note so the user can fix their config."""
+    from agent.compaction.facts import CompactionOutcome
+    from agent.compaction.ui.display import engine_outcome
+    from agent.redact import redact_sensitive_text
+    facts = (compression_state if isinstance(compression_state, CompactionOutcome)
+             else engine_outcome(compression_state))
     lines = [f"🗜️ {summary['headline']}"]
     if focus_topic:
         lines.append(t("gateway.compress.focus_line", topic=focus_topic))
     lines.append(summary["token_line"])
     if summary["note"]:
         lines.append(summary["note"])
-    summary_err = getattr(compressor, "_last_summary_error", None)
-    if summary_err:
-        from agent.redact import redact_sensitive_text
-        summary_err = redact_sensitive_text(summary_err, force=True)
-    aux_fail_model = getattr(compressor, "_last_aux_model_failure_model", None)
-    if getattr(compressor, "_last_compress_aborted", False):
+    summary_err = redact_sensitive_text(facts.failure_text, force=True) if facts.failure_text else None
+    if facts.aborted:
         lines.append(t("gateway.compress.aborted", error=(summary_err or t("gateway.shared.unknown_error"))))
-    elif aux_fail_model:
-        aux_err = getattr(compressor, "_last_aux_model_failure_error", None) or t("gateway.shared.unknown_error")
-        lines.append(t("gateway.compress.aux_failed", model=aux_fail_model, error=aux_err))
+    elif facts.aux_fallback_model:
+        aux_err = redact_for_chat_egress(facts.aux_fallback_error or t("gateway.shared.unknown_error"))
+        lines.append(t("gateway.compress.aux_failed", model=facts.aux_fallback_model, error=aux_err))
     return lines
 
 
@@ -233,17 +236,28 @@ async def _compress_codex_app_server_outcome(
     agent = runner._cached_agent_for(session_key, lockless_fallback=True)
     if agent is None or agent is _AGENT_PENDING_SENTINEL or getattr(agent, "_codex_session", None) is None:
         return ManualCompressionOutcome(t("gateway.compress.codex_nothing"), "noop")
-    compressor = getattr(agent, "context_compressor", None)
-    count_before = getattr(compressor, "compression_count", 0)
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import engine_outcome
+    compressor = agent_engine(agent)
+    count_before = engine_outcome(compressor).compression_count or 0
     try:
         await runner._run_in_executor_with_context(
             lambda: agent._compress_context([], "", force=True, task_id=session_id or "default", trigger=trigger))
     except Exception as exc:
         logger.warning("Codex app-server /compress failed: %s", exc, exc_info=True)
-        return ManualCompressionOutcome(t("gateway.compress.failed", error=exc), "failed")
-    if getattr(compressor, "compression_count", 0) > count_before:
+        return ManualCompressionOutcome(t("gateway.compress.failed", error=redact_for_chat_egress(str(exc))), "failed")
+    if (engine_outcome(compressor).compression_count or 0) > count_before:
         return ManualCompressionOutcome(t("gateway.compress.codex_compacted"), "compressed")
     return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
+
+
+def _is_per_user_matrix_key(key: str, lane: SessionSource) -> bool:
+    """Whether *key* is the lane of *lane*'s user alone: ``...:<room>[:<thread>]:<user>``. The key
+    is what the session was last used under; the sharing settings may have changed since. ``system:*``
+    opened a /handoff or cron thread and is no member."""
+    room, thread, user = (_sattr(lane, name) for name in ("chat_id", "thread_id", "user_id"))
+    return bool(room and user) and not user.startswith("system:") and key.endswith(
+        ":" + ":".join(filter(None, (room, thread, user))))
 
 
 class GatewaySessionCommandsMixin:
@@ -369,34 +383,31 @@ class GatewaySessionCommandsMixin:
 
         _old_sid = old_entry.session_id if old_entry else None
         from gateway.session_automation import move_route_wakes, route_owner_lock
-        async with route_owner_lock(self, _old_sid):
-            new_entry = await self.async_session_store.reset_session(session_key)
-            await move_route_wakes(self, session_key, _old_sid)  # main #114456: a parked wake survives /new
-            paused_count = await paused_followers(self, _old_sid)
+        # Telegram DM topic lane: the binding follows the route at once, inside the publication, so a message
+        # arriving meanwhile does not switch the topic back. The guarded bind is serialized with a handoff's:
+        # one that checked its route before this switch cannot write after it (#156538).
+        with self._telegram_topic_publication(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            async with route_owner_lock(self, _old_sid):
+                new_entry = await self.async_session_store.reset_session(session_key)
+                await move_route_wakes(self, session_key, _old_sid)  # main #114456: a parked wake survives /new
+                paused_count = await paused_followers(self, _old_sid)
+            had_session = new_entry is not None
+            if new_entry is None:  # no existing session: create one
+                new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
+            await self._bind_topic_after_reset(source, new_entry)
         await self._fire_session_reset_hooks(source, session_key, _old_sid,
-                                             new_entry.session_id if new_entry else None)
+                                             new_entry.session_id if had_session else None)
         # Scoped to the profile serving this source so a multiplexed /new banner reports the
         # profile's model, not the base config's.
         try:
             session_info = await asyncio.to_thread(self._reset_notice_session_info, source)
         except Exception:
             session_info = ""
-        if new_entry:
-            default_header = t("gateway.reset.header_default")
-        else:  # no existing session: create one
-            new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
-            default_header = t("gateway.reset.header_new")
+        default_header = t("gateway.reset.header_default" if had_session else "gateway.reset.header_new")
         header = await asyncio.to_thread(self._telegram_topic_new_header, source) or default_header
         _title_arg = event.get_command_args().strip()
         if _title_arg and self.persistence is not None and new_entry:
             header = await self._reset_titled_header(header, new_entry.session_id, _title_arg)
-        # Telegram DM topic lane: rebind (chat_id, thread_id) → session_id so the next message uses
-        # the fresh session instead of switching back to the old one.
-        if await asyncio.to_thread(self._is_telegram_topic_lane, source) and new_entry is not None:
-            try:
-                await asyncio.to_thread(self._record_telegram_topic_binding, source, new_entry)
-            except Exception:
-                logger.debug("Failed to rebind Telegram topic after /new", exc_info=True)
         _new_sid = new_entry.session_id if new_entry else None
         # Plugin on_session_reset hook (new session guaranteed to exist); best-effort.
         await self._fire_plugin_session_reset(source, session_key, _old_sid, _new_sid)
@@ -411,6 +422,15 @@ class GatewaySessionCommandsMixin:
             body += t("gateway.reset.paused_left", count=paused_count, discard=discard_command_for(source),
                       session_id=active_authority(self).logical_owner(_old_sid))
         return EphemeralReply(f"{body}{_tip_line}")
+
+    async def _bind_topic_after_reset(self, source: SessionSource, new_entry) -> None:
+        """/new's topic-binding write; best-effort, and nothing when a newer switch already took the topic."""
+        try:
+            await asyncio.to_thread(
+                self._bind_telegram_topic_if_route_holds,  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                source, new_entry, reason="/new")
+        except Exception:
+            logger.warning("Failed to rebind Telegram topic after /new", exc_info=True)
 
     async def _reset_titled_header(self, header: str, session_id: str, title_arg: str) -> str:
         """``/new <title>``: titled header on success, else the header plus a rejection note."""
@@ -446,18 +466,10 @@ class GatewaySessionCommandsMixin:
         return next((getattr(e, "origin", None) for e in entries.values()
                      if getattr(e, "session_id", None) == session_id), None)
 
-    @staticmethod
-    def _same_matrix_room(current: SessionSource, origin: Optional[SessionSource]) -> bool:
-        # thread_id is part of the session key, so another thread of the SAME room is a DIFFERENT
-        # session; non-threaded rooms compare "" == "".
-        return (origin is not None and origin.platform == Platform.MATRIX
-                and current.platform == Platform.MATRIX and origin.chat_id == current.chat_id
-                and _sattr(current, "thread_id") == _sattr(origin, "thread_id"))
-
     def _same_origin_chat(self, current: SessionSource, origin: Optional[SessionSource]) -> bool:
-        """Platform-agnostic counterpart to ``_same_matrix_room``.  Per-participant sessions must be
-        participant-scoped here too, else a co-member could resume another member's live session
-        (IDOR); only an explicitly shared group/thread shares."""
+        """Whether *origin* is the caller's own lane on every adapter (Matrix rooms included).
+        Per-participant sessions must be participant-scoped here too, else a co-member could
+        resume another member's live session (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
         if origin.platform != current.platform or origin.chat_id != current.chat_id:
@@ -471,6 +483,10 @@ class GatewaySessionCommandsMixin:
             return False
         chat_type = _sattr(current, "chat_type").lower()
         if chat_type in _DM_CHAT_TYPES:
+            # A Matrix room that shrank to two members reads as a DM now: its group-era sessions keep
+            # the key they were created under.
+            if current.platform == Platform.MATRIX and _sattr(origin, "chat_type").lower() not in _DM_CHAT_TYPES:
+                return self._same_non_dm_origin(current, origin)
             return _same_dm_origin(current, origin)
         # A blank chat_type could be either scope: both readings must match.
         return self._same_non_dm_origin(current, origin) and (
@@ -595,14 +611,76 @@ class GatewaySessionCommandsMixin:
         row = record.as_session_row() if record is not None else {}
         return self._persisted_row_proves_owner(source, row)
 
+    async def _stored_matrix_lane(self, target_id: str) -> Optional[tuple[SessionSource, str]]:
+        """The Matrix lane *target_id* was last used on, and its session key; None when there is none.
+        Read from the row, which a finished turn and a switch rewrite: an older route to the same
+        session can stay in the routing table ahead of the current one."""
+        if (store := self.persistence) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return None
+        try:
+            record = await store.aio.sessions.get(target_id)
+        except Exception:
+            logger.debug("Failed to read session %s for a Matrix resume", target_id, exc_info=True)
+            return None
+        row = record.as_session_row() if record is not None else {}
+        if str(row.get("source") or "") != Platform.MATRIX.value:
+            return None
+        # A thread of a shared room is shared too, whatever ``thread_sessions_per_user`` says: build_session_key.
+        config = self.config  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return SessionSource(
+            platform=Platform.MATRIX, chat_id=str(row.get("chat_id") or ""), user_id=row.get("user_id"),
+            chat_type=str(row.get("chat_type") or ""), thread_id=row.get("thread_id"),
+            shared_session=not getattr(config, "group_sessions_per_user", True)), str(row.get("session_key") or "")
+
+    def _same_matrix_lane(self, source: SessionSource, stored: Optional[tuple[SessionSource, str]]) -> bool:
+        """``_same_origin_chat`` for a :meth:`_stored_matrix_lane`, except that another member's
+        per-user session stays theirs after the room was switched to shared sessions."""
+        if stored is None or not self._same_origin_chat(source, stored[0]):
+            return False
+        lane, key = stored
+        return _sattr(lane, "user_id") == _sattr(source, "user_id") or not _is_per_user_matrix_key(key, lane)
+
+    async def _matrix_cross_room_allowed(self, source: SessionSource, origin: Optional[SessionSource],
+                                         stored: Optional[tuple[SessionSource, str]]) -> bool:
+        """Whether ``--cross-room`` may bring a session (its live *origin* and *stored* lane) onto the
+        caller's Matrix lane: the flag lifts the ROOM/thread boundary, not the participant one.
+        Allowed for a configured admin, the caller's own Matrix session in any room they are still
+        joined to, or a session of THIS room keyed on the room rather than on a participant (a DM
+        room, a shared room or thread): its stored user is only who opened it, or ``system:*`` for a
+        /handoff or cron thread.  A room's DM-era sessions stay
+        out of reach once it is a group: members who joined later were not part of them."""
+        if self._resume_caller_is_admin(source):
+            return True
+        caller = _sattr(source, "user_id")
+        if not caller or stored is None:
+            return False
+        lane, key = stored
+        # A caller whose own route still names the session opened it as well.
+        opened = caller in (_sattr(lane, "user_id"), _sattr(origin, "user_id"))
+        if _is_per_user_matrix_key(key, lane) and _sattr(lane, "user_id") != caller:
+            return False
+        if not lane.chat_id or lane.chat_id != source.chat_id:
+            # It can hold what the room's members wrote after the opener left. Asked for a per-user
+            # key too: the key does not say what the session held under an earlier one.
+            adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            is_joined = getattr(adapter, "is_joined_member", None)
+            return bool(opened and lane.chat_id and is_joined) and await is_joined(lane.chat_id, caller)
+        if opened:
+            return True
+        if _sattr(lane, "chat_type").lower() in _DM_CHAT_TYPES:
+            return _sattr(source, "chat_type").lower() in _DM_CHAT_TYPES
+        return self._is_shared_session_source(lane)
+
     async def _resume_row_visible(self, source: SessionSource, row: dict, allow_all: bool) -> bool:
         """Whether a listing *row* belongs to the caller's origin (blocks cross-origin enumeration of
-        ids/previews); Matrix is room-scoped, ``--all`` needs a configured admin everywhere."""
+        ids/previews); Matrix is room-scoped (participant-scoped on a per-user room key), ``--all``
+        needs a configured admin everywhere."""
         if allow_all and self._resume_caller_is_admin(source):
             return True
         sid = str(row.get("id") or "")
         if source.platform == Platform.MATRIX:
-            return self._same_matrix_room(source, self._gateway_session_origin_for_id(sid))
+            return self._gateway_session_origin_for_id(sid) is not None and self._same_matrix_lane(
+                source, await self._stored_matrix_lane(sid))
         return await self._resume_target_allowed(source, sid, allow_override=False)
 
     # ------------------------------------------------------------------ /retry, /undo
@@ -740,7 +818,7 @@ class GatewaySessionCommandsMixin:
         def committed():
             from agent.tool_guardrails import _reset_read_dedup_caches
             _reset_read_dedup_caches(session_id, session_id=session_id)
-            self.session_store._clear_dirty_transcript(session_id)
+            self.session_store._clear_dirty_transcript(session_id, session_entry.session_key)
             session_entry.last_prompt_tokens = 0  # transcript was truncated
             self._record_model_friction("retry", event.source, session_id)
         rewrite = retry_admission.RetryRewrite(store=store, rewrite=planned, source=event.source, on_commit=committed)
@@ -889,7 +967,7 @@ class GatewaySessionCommandsMixin:
             return await self._run_manual_compression(source, session_entry, history, request)
         except Exception as e:
             logger.warning("Manual compress failed: %s", e)
-            return t("gateway.compress.failed", error=e)
+            return t("gateway.compress.failed", error=redact_for_chat_egress(str(e)))
 
     async def _run_manual_compression(self, source, session_entry, history: list, request, *,
                                       trigger: Optional[str] = None, session_agent=None) -> str:
@@ -903,6 +981,7 @@ class GatewaySessionCommandsMixin:
         """Build a temporary agent, run the shared compress core, persist, and return text + status."""
         from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
         from agent.compaction.modes.manual import compress_now, render_compress_result
+        from agent.compaction.ui.display import engine_outcome
         from gateway.run_turn_hygiene import compaction_agent_scope
 
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -943,7 +1022,7 @@ class GatewaySessionCommandsMixin:
             if result.status != "compressed":
                 return ManualCompressionOutcome("\n".join(render_compress_result(result)), "noop")
             reply_text = "\n".join(_manual_compression_reply_lines(
-                result.summary, tmp_agent.context_compressor, request.focus_topic))
+                result.summary, engine_outcome(tmp_agent.context_compressor), request.focus_topic))
             if not result.committed:
                 status = "failed" if (result.summary or {}).get("aborted") else "noop"
                 return ManualCompressionOutcome(reply_text, status)
@@ -1294,21 +1373,34 @@ class GatewaySessionCommandsMixin:
             logger.debug("Failed to resolve resume continuation for %s: %s", target_id, e)
         return target_id, name
 
+    def _resume_refused(self, source, name: str) -> str:
+        """The reply for a session the caller may not resume: the same words as for one that does not
+        exist, or any caller could learn which titles and ids other people's sessions have. A configured
+        admin can list them all with ``/resume all`` and is told the real reason."""
+        return t("gateway.resume.blocked_not_owner" if self._resume_caller_is_admin(source)
+                 else "gateway.resume.not_found", name=name)
+
     async def _resume_access_denied_reply(self, source, target_id: str, name: str, allow_all: bool,
                                           allow_cross_room: bool) -> Optional[str]:
         """IDOR guard: a session id/title is a routing handle, not authority — bind /resume to the
         caller's own room (Matrix) or platform/user/chat (other adapters)."""
         if source.platform == Platform.MATRIX:
             target_origin = self._gateway_session_origin_for_id(target_id)
-            if self._same_matrix_room(source, target_origin) or allow_cross_room:
+            stored = await self._stored_matrix_lane(target_id)
+            if target_origin is not None and self._same_matrix_lane(source, stored):
                 return None
-            if target_origin is None:
+            # Decided before the hints below: they name the target's room and suggest the flag.
+            if not await self._matrix_cross_room_allowed(source, target_origin, stored):
+                return self._resume_refused(source, name)
+            if allow_cross_room:
+                return None
+            if target_origin is None or stored is None or stored[0].chat_id != target_origin.chat_id:
                 return t("gateway.resume.matrix_blocked_no_origin", name=name)
             return t("gateway.resume.matrix_blocked_other_room", name=name,
                      room=target_origin.chat_name or target_origin.chat_id)
         if await self._resume_target_allowed(source, target_id, allow_override=(allow_all or allow_cross_room)):
             return None
-        return t("gateway.resume.blocked_not_owner", name=name)
+        return self._resume_refused(source, name)
 
     async def _handle_resume_command(self, event: MessageEvent) -> str:
         """Handle /resume [all|full|search <q>|<number|id|title>] — list sessions or switch to one."""

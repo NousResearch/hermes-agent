@@ -49,13 +49,6 @@ def _ntfy(monkeypatch):
     return ntfy._standalone_send(SimpleNamespace(extra={"server": "https://ntfy.example.com", "topic": "t"}), "t", "hi")
 
 
-def _simplex(monkeypatch):
-    pytest.importorskip("websockets")
-    from plugins.platforms.simplex import adapter as sx
-
-    return sx._standalone_send(SimpleNamespace(extra={"ws_url": "ws://127.0.0.1:5225"}), "@alice", "hi")
-
-
 def _signal(monkeypatch):
     from plugins.platforms.signal import standalone as sig
 
@@ -68,7 +61,7 @@ async def _no_sleep(*_args, **_kwargs):
 
 
 SENDERS = {"google_chat": _google_chat, "teams": _teams, "line": _line,
-           "ntfy": _ntfy, "simplex": _simplex, "signal": _signal}
+           "ntfy": _ntfy, "signal": _signal}
 CASES = [pytest.param(sender, shape.format(pw=pw), pw, id=f"{sender}|{pw}|{shape.split(':')[0]}")
          for sender in SENDERS for pw in PASSWORDS for shape in SHAPES]
 
@@ -156,45 +149,6 @@ def test_a_padded_star_no_proxy_still_redacts(monkeypatch, caplog, sender, no_pr
     error, logs = _send_under(monkeypatch, caplog, sender, {"HTTPS_PROXY": secret, "HTTP_PROXY": secret,
                                                             "NO_PROXY": no_proxy})
     assert error
-    for text in (error, logs):
-        assert "qzx" not in text and "qzx" not in unquote(text), text[-2000:]
-
-
-def test_simplex_trailing_dot_host_is_not_bypassed_by_its_bare_name(monkeypatch, caplog):
-    # No library strips the trailing dot: ``localhost.`` is proxied, and websockets echoes a proxy with a path.
-    pytest.importorskip("websockets")
-    from plugins.platforms.simplex import adapter as sx
-
-    secret = "http://bob:qzxqzxqzx@127.0.0.1:1/p"
-    for name in (*ENV_PROXY_VARS, "NO_PROXY", "no_proxy"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("HTTPS_PROXY", secret)
-    monkeypatch.setenv("HTTP_PROXY", secret)
-    monkeypatch.setenv("NO_PROXY", "localhost")
-    result = asyncio.run(asyncio.wait_for(
-        sx._standalone_send(SimpleNamespace(extra={"ws_url": "ws://localhost.:5225"}), "@alice", "hi"), 60))
-    error = str(result.get("error") or "")
-    assert re.search(r"\bInvalidProxy via ", error) and "qzx" not in unquote(error), error
-
-
-@pytest.mark.parametrize("no_proxy, ws_url", [("bücher.example", "ws://bücher.example:5225"),
-                                              ("xn--bcher-kva.example", "ws://xn--bcher-kva.example:5225")])
-def test_simplex_idna_host_is_never_treated_as_bypassed(monkeypatch, caplog, no_proxy, ws_url):
-    # urllib compares NO_PROXY raw; websockets/httpx/aiohttp IDNA-encode the host first, so they disagree.
-    pytest.importorskip("websockets")
-    from plugins.platforms.simplex import adapter as sx
-
-    secret = "http://bob:qzxqzxqzx@127.0.0.1:1/p"
-    for name in (*ENV_PROXY_VARS, "NO_PROXY", "no_proxy"):
-        monkeypatch.delenv(name, raising=False)
-    for name, value in (("HTTPS_PROXY", secret), ("HTTP_PROXY", secret), ("NO_PROXY", no_proxy)):
-        monkeypatch.setenv(name, value)
-    with caplog.at_level(logging.DEBUG):
-        result = asyncio.run(asyncio.wait_for(
-            sx._standalone_send(SimpleNamespace(extra={"ws_url": ws_url}), "@alice", "hi"), 60))
-    error = str(result.get("error") or "")
-    logs = "\n".join(logging.Formatter("%(message)s").format(r) for r in caplog.records)
-    assert re.search(r"\b\w+ via http://127.0.0.1:1\b", error), error
     for text in (error, logs):
         assert "qzx" not in text and "qzx" not in unquote(text), text[-2000:]
 

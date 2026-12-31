@@ -344,9 +344,11 @@ def _emit_compression_attempt_telemetry(
         spliced = payload.get("prepared_summary") or (
             state is not None and state.spliced_attempt_id is not None and state.spliced_attempt_id == seed["attempt_id"])
         if spliced and commit_status != "committed":
-            from hermes_cli.observability.shared_metrics_prepared_compaction import record_prepared_compaction
+            from agent.compaction.prepared_compaction_fork import ForkPreparedCompaction
+            if not isinstance(state, ForkPreparedCompaction):
+                from hermes_cli.observability.shared_metrics_prepared_compaction import record_prepared_compaction
 
-            record_prepared_compaction("compaction_failed", failure_class=payload.get("failure_class") or "")
+                record_prepared_compaction("compaction_failed", failure_class=payload.get("failure_class") or "")
     except Exception as exc:
         logger.debug("failed to emit compression attempt telemetry: %s", exc, exc_info=True)
 

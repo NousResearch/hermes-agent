@@ -1,6 +1,6 @@
 import { atom, computed } from 'nanostores'
 
-import { findGroup, findGroupOfPane, type LayoutNode } from '@/components/pane-shell/tree/model'
+import { findGroup, findGroupOfPane, type GroupNode, type LayoutNode } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
   $collapsedTreeSides,
@@ -9,7 +9,8 @@ import {
   $layoutTree,
   $narrowViewport,
   displayedPaneInGroup,
-  isPaneVisible
+  isPaneVisible,
+  treeSideOfPane
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
@@ -75,27 +76,41 @@ $layoutTree.listen(rememberContentPane)
 /** The conversation in front, plugin workspaces (a group chat) included: the pane being worked in, or
  *  the one worked in last while chrome has focus, as long as it is on screen. */
 export const $frontContentPane = computed(
-  [$activeTreeGroup, $layoutTree, $lastApprovalContentPane, $dismissedPanes, $hiddenTreePanes, $collapsedTreeSides],
-  (groupId, tree, remembered, dismissed, hidden): null | string => {
-    const active = tree && groupId ? findGroup(tree, groupId)?.active : undefined
-    const visible = (paneId?: null | string) => (paneId && isPaneVisible(paneId) ? paneId : undefined)
-
-    // A preview fronting the remembered pane's group covers it without leaving it.
-    const covered = (paneId: null | string) => {
-      if (!paneId || !tree || hidden.has(paneId) || dismissed.has(paneId)) {
-        return undefined
+  [
+    $activeTreeGroup,
+    $layoutTree,
+    $lastApprovalContentPane,
+    $dismissedPanes,
+    $hiddenTreePanes,
+    $collapsedTreeSides,
+    $routeCollapsedPanes,
+    $narrowViewport,
+    $workspaceMode,
+    $workspaceOwnerKey
+  ],
+  (groupId, tree, remembered, dismissed, hidden, collapsed): null | string => {
+    // A closed tool left active stands aside for the tab the zone paints instead.
+    const painted = (zone?: GroupNode | null) => {
+      if (!zone || zone.minimized || isPaneVisible(zone.active)) {
+        return zone?.minimized ? undefined : zone?.active
       }
 
-      const front = findGroupOfPane(tree, paneId)?.active
+      const standIn = displayedPaneInGroup(zone)
+      const side = treeSideOfPane(standIn)
 
-      return front && !isApprovalContentPane(front) && visible(front) ? paneId : undefined
+      return standIn !== zone.active && !dismissed.has(standIn) && !(side && collapsed.has(side)) ? standIn : undefined
     }
 
+    const active = painted(tree && groupId ? findGroup(tree, groupId) : null)
+    const last = painted(tree && remembered ? findGroupOfPane(tree, remembered) : null)
+
+    // A preview fronting the remembered pane's group covers it without leaving it.
+    const covered = last && remembered && !hidden.has(remembered) && !dismissed.has(remembered) ? remembered : undefined
+
     return (
-      (isApprovalContentPane(active) && visible(active)) ||
-      visible(remembered) ||
-      covered(remembered) ||
-      visible(tree ? findGroupOfPane(tree, 'workspace')?.active : undefined) ||
+      (isApprovalContentPane(active) && active) ||
+      (isApprovalContentPane(last) ? last : covered) ||
+      painted(tree ? findGroupOfPane(tree, 'workspace') : null) ||
       null
     )
   }

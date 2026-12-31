@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 397
+   "undecided": 398
   },
   "rpc": {
    "authority": 135,
@@ -229,6 +229,7 @@
   {"current_path": "hermes_cli.web_routers.sessions:rename_session_endpoint", "decision": "undecided", "handler": "PATCH /api/sessions/{session_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ui_preferences:patch_ui_preferences; surface: ui_preferences", "decision": "undecided", "handler": "PATCH /api/ui-preferences", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.audio:speak_text", "decision": "undecided", "handler": "POST /api/audio/speak", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.audio:speech_check_upload", "decision": "undecided", "handler": "POST /api/audio/speech-check", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.audio:stt_lease", "decision": "undecided", "handler": "POST /api/audio/stt-lease", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.audio:transcribe_audio_upload", "decision": "undecided", "handler": "POST /api/audio/transcribe", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.audio:tts_lease", "decision": "undecided", "handler": "POST /api/audio/tts-lease", "kind": "http", "ref": ""},

@@ -1229,15 +1229,18 @@ class GatewaySlashCommandsMixin(
         """Handle /bg <prompt> — run a prompt in a background thread with its own session; the
         result is sent to the same chat without touching the active session's history."""
         prompt = event.get_command_args().strip()
-        if not prompt:
+        # Only the sender's own voice note can be the prompt, never a recording they replied to.
+        spoken = [path for path in self._pending_event_audio_paths(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                  if event.media_origin.get(path) != "quoted"]
+        if not prompt and not spoken:
             return t("gateway.background.usage")
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
         task = self._track_background_task(self._run_background_task(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
-            # Forward image/audio attachments so the background agent can see them.
-            media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
+            event=event))  # its attachments: a voice note alone can be the prompt
         record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        return t("gateway.background.started", preview=_preview(event.source.platform, prompt), task_id=task_id)
+        return t("gateway.background.started", task_id=task_id,
+                 preview=_preview(event.source.platform, prompt or t("gateway.background.voice_prompt")))
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
         """Handle /btw <question> — one-shot auxiliary LLM call on a transcript snapshot; live history
@@ -1368,9 +1371,13 @@ class GatewaySlashCommandsMixin(
         """Handle /yolo — toggle dangerous command approval bypass for this session only. The flag is
         persisted on the routing entry so it survives a gateway restart."""
         from approval.gate import is_session_yolo_enabled
-        from approval.yolo import toggle_session_yolo
+        from approval.yolo import parse_yolo_arg, toggle_session_yolo
         from gateway.session_approval_mode import publish_session_yolo
         from gateway.slash_access import policy_for_runner_source
+        try:
+            choice = parse_yolo_arg(event.get_command_args())
+        except ValueError as usage:
+            return EphemeralReply(str(usage))
         session_key = self._session_key_for_source(event.source)
         persisted, persist = False, None
         if (store := self.session_store) is not None:
@@ -1381,7 +1388,7 @@ class GatewaySlashCommandsMixin(
         # state actually written: a toggle re-reading the flag after a concurrent turn-off would turn
         # it on unchecked. Only switching ON is gated: OFF is the safe direction, and refusing it
         # would strand a bypass already on in a now-refused chat.
-        enable = not (persisted or is_session_yolo_enabled(session_key))
+        enable = not (persisted or is_session_yolo_enabled(session_key)) if choice is None else choice
         if enable:
             # The central slash gate can expose /yolo to non-admins via user_allowed_commands, so
             # enforce admin again at this side-effect boundary, as /approvals does.

@@ -4,6 +4,7 @@ import { openGatewaySocket } from '@/api/canonical-protocol'
 import type { OwnerScope } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, speakText } from '@/hermes'
 import { hostHas } from '@/lib/host-capabilities'
+import { fadeGain, openPcmContext, pcm16ToFloat32, PcmPlayer } from '@/lib/pcm-player'
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import { directTtsConfig, type DirectTtsConfig } from '@/lib/voice-client-direct'
 import { openClientDirectSpeechSession } from '@/lib/voice-direct-speech'
@@ -166,17 +167,17 @@ async function permitted(options: VoicePlaybackOptions, ownSequence: number): Pr
 }
 
 /** A streamed reply's context. The Webapp speaks through the one a gesture unlocked. */
-const openSpeechContext = () => (hostHas('gestureGatedSound') ? sharedSpeechContext() : new AudioContext())
+const openSpeechContext = (rate?: number) =>
+  hostHas('gestureGatedSound') ? sharedSpeechContext() : rate ? openPcmContext(rate) : new AudioContext()
 
-/** Cut a streamed reply now. The shared context lives on: only this reply's output is dropped. */
-function closeSpeechContext(context: AudioContext) {
+/** Cut a streamed reply now. The shared context lives on: only this reply's sound is stopped. */
+function closeSpeechPlayer(player: PcmPlayer, context: AudioContext) {
   soundingUntil.delete(context)
 
   if (hostHas('gestureGatedSound')) {
-    outputs.get(context)?.disconnect()
-    outputs.delete(context)
+    player.release()
   } else {
-    void context.close().catch(() => undefined)
+    player.close()
   }
 }
 
@@ -251,8 +252,8 @@ function speechOutput(context: AudioContext): AudioNode {
 export function silenceVoicePlayback(next: boolean) {
   silenced = next
 
-  for (const output of outputs.values()) {
-    output.gain.value = next ? 0 : 1
+  for (const [context, output] of outputs) {
+    fadeGain(context, output, next ? 0 : 1)
   }
 
   if (currentAudio) {
@@ -425,7 +426,7 @@ export interface SpeechStreamSession {
 function openDirectSession(tts: DirectTtsConfig, options: VoicePlaybackOptions): SpeechStreamSession {
   return openClientDirectSpeechSession(tts, {
     onFailure: reportVoiceSpeechFailure,
-    closeContext: closeSpeechContext,
+    closePlayer: closeSpeechPlayer,
     openContext: openSpeechContext,
     output: speechOutput,
     sounding: markSounding,
@@ -452,8 +453,8 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   ws.binaryType = 'arraybuffer'
 
   let context: AudioContext | null = null
+  let player: null | PcmPlayer = null
   let streamRate = 24_000
-  let nextStartAt = 0
   let carry: null | Uint8Array = null
   let started = false
   let settled = false
@@ -484,10 +485,11 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
         // already closed
       }
 
-      if (context) {
-        closeSpeechContext(context)
+      if (player && context) {
+        closeSpeechPlayer(player, context)
       }
 
+      player = null
       context = null
       resolve(value)
     }
@@ -509,7 +511,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   // unknown. Only a reply the server ended (`end`) and that drained played all
   // of it: then, and only then, its text was audible (the voice echo guard).
   const finishWhenDrained = (complete = false) => {
-    const remainingMs = context ? Math.max(0, nextStartAt - context.currentTime) * 1_000 : 0
+    const remainingMs = context && player ? Math.max(0, player.end - context.currentTime) * 1_000 : 0
 
     window.setTimeout(() => {
       if (complete && started && !settled) {
@@ -521,7 +523,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   }
 
   const schedule = (data: ArrayBuffer) => {
-    if (!context) {
+    if (!context || !player) {
       return
     }
 
@@ -546,22 +548,8 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
       return
     }
 
-    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, usable / 2)
-    const buffer = context.createBuffer(1, pcm.length, streamRate)
-    const channel = buffer.getChannelData(0)
-
-    for (let index = 0; index < pcm.length; index += 1) {
-      channel[index] = pcm[index] / 32_768
-    }
-
-    const source = context.createBufferSource()
-    source.buffer = buffer
-    source.connect(speechOutput(context))
-
-    const startAt = Math.max(context.currentTime + 0.05, nextStartAt)
-    source.start(startAt)
-    nextStartAt = startAt + buffer.duration
-    markSounding(context, nextStartAt)
+    player.play(pcm16ToFloat32(bytes), streamRate)
+    markSounding(context, player.end)
 
     if (!started) {
       started = true
@@ -591,7 +579,8 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
     if (frame.type === 'start') {
       streamRate = frame.sample_rate || 24_000
-      context = openSpeechContext()
+      context = openSpeechContext(streamRate)
+      player = new PcmPlayer(context, speechOutput(context))
 
       // Autoplay policy can hand back a suspended context when playback wasn't
       // started by a user gesture (e.g. a wake-word-started voice turn). Resume
@@ -601,8 +590,6 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
       if (context.state === 'suspended') {
         void context.resume().catch(() => undefined)
       }
-
-      nextStartAt = 0
     } else if (frame.type === 'end') {
       finishWhenDrained(true)
     } else if (frame.type === 'fallback') {

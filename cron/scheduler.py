@@ -1778,20 +1778,12 @@ def _load_credential_pool(runtime: dict, job_id: str):
 
 
 def _init_cron_mcp_tools(job_id: str) -> None:
-    """Register MCP servers for the agent's tool registry. Idempotent across ticks; non-fatal so a
-    broken MCP server never kills a working job."""
-    try:
-        # Initialize MCP servers so configured mcp_servers are available to the agent's tool registry before
-        # AIAgent is constructed. Without this, cron jobs never saw any MCP tools — only the gateway / CLI
-        # paths called discover_mcp_tools() at startup. Idempotent: subsequent ticks short-circuit on
-        # already-connected servers inside register_mcp_servers(). Non-fatal on failure: a broken MCP server
-        # shouldn't kill an otherwise-working cron job. See #4219.
-        from tools.mcp.manager import discover_mcp_tools
-        _mcp_tools = discover_mcp_tools()
-        if _mcp_tools:
-            logger.info("Job '%s': %d MCP tool(s) available", job_id, len(_mcp_tools))
-    except Exception as _mcp_exc:
-        logger.warning("Job '%s': MCP initialization failed (non-fatal): %s", job_id, _mcp_exc)
+    """Before the agent is built: its MCP servers' tools are registered, from their last connection if they have not
+    answered, and those servers connect beside the job. Idempotent across ticks; never kills a job (#4219)."""
+    from hermes_cli import mcp_startup
+    logger.debug("Job '%s': preparing MCP servers", job_id)
+    mcp_startup.ensure_mcp_discovery_before_agent_build(
+        logger=logger, timeout=max(5.0, mcp_startup._resolve_discovery_timeout(None)), thread_name="cron-mcp-discovery")
 
 
 def _open_cron_session_db(job: dict):
@@ -2454,6 +2446,9 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
+        if owner_execution is not None:
+            from cron.session_events import wire_cron_session_events
+            wire_cron_session_events(agent, owner_execution, _cfg)
         _audit = _FireAudit(job, job_id, model)
 
         result = _run_agent_with_watchdog(

@@ -785,6 +785,10 @@ export const esOverrides = {
       'composer.help': 'Ayuda rápida',
       'composer.history': 'Recorrer popover / historial',
       'composer.cancel': 'Cerrar popover · cancelar ejecución',
+      'browser.reload': 'Página del navegador: recargar',
+      'browser.hardReload': 'Página del navegador: recargar sin caché',
+      'browser.address': 'Página del navegador: ir a la dirección',
+      'browser.print': 'Página del navegador: imprimir en PDF',
       'editor.save': 'Guardar archivo',
       'editor.comment': 'Comentar o descomentar líneas',
       'editor.indent': 'Aumentar sangría',
@@ -1146,6 +1150,9 @@ export const esOverrides = {
       hideThreadTimelineDesc: 'Oculta las barras de navegación del borde derecho de cada conversación.',
       reasoningCollapsedTitle: 'Contraer el razonamiento por defecto',
       reasoningCollapsedDesc: 'Mantiene disponible el razonamiento transmitido sin expandirlo hasta que lo abras.',
+      turnWorkFoldTitle: 'Plegar los turnos terminados en una línea',
+      turnWorkFoldDesc:
+        'Al terminar un turno, sus filas de herramientas y las notas entre ellas se pliegan en una sola línea «Trabajó». Desactívalo para mantener el registro de trabajo en la conversación.',
       uiScaleTitle: 'Escala de la interfaz',
       uiScaleDesc: percent =>
         `Escala el texto y los controles de toda la app. También funciona Cmd/Ctrl con +, - y 0. Actual: ${percent}%.`,
@@ -4577,6 +4584,8 @@ export const esOverrides = {
       continuationBusy:
         'Objetivo reanudado: la sesión está ocupada; detén primero la respuesta actual (botón Stop o Esc) para continuar',
       controlUnavailable: (msg: string) => `Controles de sesión no disponibles: ${msg}`,
+      mustUsePlatform: (platform: string) => `Este es un chat de ${platform}. Hazlo en ${platform}.`,
+      cannotControl: 'Este chat no se puede controlar desde aquí.',
       dismissError: 'Descartar error',
       add: 'Añadir'
     },
@@ -5463,6 +5472,8 @@ export const esOverrides = {
     },
     page: {
       copyPageUrl: 'Copiar URL de la página',
+      print: 'Imprimir en PDF…',
+      saveAs: 'Guardar página como…',
       inspectElement: 'Inspeccionar elemento'
     }
   },

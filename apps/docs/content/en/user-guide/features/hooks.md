@@ -842,14 +842,14 @@ def my_callback(session_id: str, user_message: str, assistant_response: str,
 | Key | Type | Meaning |
 |-----|------|---------|
 | `tool_iterations_since_skill_review` | `int` | Agent-loop iterations since the last skill review or `skill_manage` call (the value the trigger compared; it resets after the hook when `skill_review_due`). Leaving a chat and resuming it keeps the count |
-| `user_turns_since_memory_review` | `int` | User turns since the last memory review or `memory` call (already reset to `0` on a turn where `memory_review_due`) |
-| `skill_review_due` | `bool` | The skill trigger fired this turn (`skills.creation_nudge_interval` reached and `skill_manage` available) |
-| `memory_review_due` | `bool` | The memory trigger fired this turn (`memory.nudge_interval` reached, built-in memory available) |
+| `user_turns_since_memory_review` | `int` | User turns since the last memory review or `memory` call (already reset to `0` on a turn where the interval was reached) |
+| `skill_review_due` | `bool` | A skill review is due after this turn: it showed something worth learning, or enough iterations passed (see [when the background review runs](./skills.md#when-the-background-review-runs)), and `skill_manage` is available |
+| `memory_review_due` | `bool` | The memory trigger fired this turn (`memory.nudge_interval` reached, or a skill review is due in a short chat before that; built-in memory available) |
 | `background_review_enabled` | `bool` | A due trigger actually forks the review: `auxiliary.background_review.enabled`, not a cron run, not a subagent |
 | `skill_nudge_interval` | `int` | `skills.creation_nudge_interval` (0 = off) |
 | `memory_nudge_interval` | `int` | `memory.nudge_interval` (0 = off) |
 
-Hermes forks its review when `background_review_enabled and (skill_review_due or memory_review_due)`. The mapping is shared by every callback and cannot be modified.
+Hermes starts its review when `background_review_enabled and (skill_review_due or memory_review_due)`. In a short chat a small model call may then still find [nothing to keep](./skills.md#when-the-background-review-runs) and skip it. The mapping is shared by every callback and cannot be modified.
 
 ```python
 def on_post_llm_call(review_signals=None, side_question_token=None, **kwargs):
@@ -1246,7 +1246,7 @@ def my_callback(session_id: str, kind: str, reason: str, **kwargs):
 
 ### `pre_background_review`
 
-Fires once per **automatic** background review (the memory/skill nudges after a turn), after the review fork is built and before it sends any request. It never fires for `/refine`, which the user asked for. Use it to keep skill edits away from models you do not trust to write skills.
+Fires once per **automatic** background review (the memory/skill nudges after a turn), after the review fork is built and before it sends any request. It does not fire when the [question about your messages](./skills.md#when-the-background-review-runs) in a short chat has already skipped the review; that question is asked before the fork is built. It never fires for `/refine`, which the user asked for. Use it to keep skill edits away from models you do not trust to write skills.
 
 **Callback signature:**
 
@@ -2159,11 +2159,18 @@ Each time the event fires, Hermes spawns a subprocess for every matching hook (m
   "tool_name":       "terminal",
   "tool_input":      {"command": "rm -rf /"},
   "session_id":      "sess_abc123",
-  "cwd":             "/home/user/project",
+  "cwd":             "/home/user",
   "profile":         "default",
-  "extra":           {"task_id": "...", "tool_call_id": "..."}
+  "extra":           {"task_id": "...", "tool_call_id": "...", "terminal_cwd": "/home/user/project"}
 }
 ```
+
+`cwd` is the folder the hook itself runs in: the one the Hermes process was started from, the same for
+every chat of a gateway. `extra.terminal_cwd` is the session's folder: where its terminal last `cd`'d, else the
+configured workspace, and `null` while neither is known. Use it to find the project (`git -C`), and read a
+`terminal` call's own `workdir` from `tool_input`. With a container, SSH or remote-device terminal it is a
+path on that machine. Hermes never starts a hook there, because the folder may be a repo whose files you
+have not approved.
 
 `profile` names the Hermes agent that fired the hook (`"default"` outside named agents), so one
 script can serve every agent behind a multiplexed gateway; the subprocess also runs with that
@@ -2515,7 +2522,7 @@ Secrets: prefer `secret_env` (the name of an environment variable, typically set
 
 ### Wire format
 
-Each firing POSTs a JSON body with the same top-level shape as shell hooks' stdin, plus delivery metadata. `profile` names the Hermes agent that emitted the event (`"default"` outside named agents), so receivers behind a multiplexed gateway can tell agents apart:
+Each firing POSTs a JSON body with the same top-level shape as shell hooks' stdin (without `extra.terminal_cwd`), plus delivery metadata. `profile` names the Hermes agent that emitted the event (`"default"` outside named agents), so receivers behind a multiplexed gateway can tell agents apart:
 
 ```json
 {

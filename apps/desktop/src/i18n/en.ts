@@ -748,6 +748,10 @@ export const en: Translations = {
       'composer.help': 'Quick help',
       'composer.history': 'Cycle popover / history',
       'composer.cancel': 'Close popover · cancel run',
+      'browser.reload': 'Browser page: reload',
+      'browser.hardReload': 'Browser page: reload without cache',
+      'browser.address': 'Browser page: go to the address field',
+      'browser.print': 'Browser page: print to PDF',
       'editor.save': 'Save file',
       'editor.comment': 'Comment or uncomment lines',
       'editor.indent': 'Indent lines',
@@ -1081,6 +1085,9 @@ export const en: Translations = {
       hideThreadTimelineDesc: 'Hide the navigation bars along the right edge of each conversation.',
       reasoningCollapsedTitle: 'Collapse thinking by default',
       reasoningCollapsedDesc: 'Keep streamed reasoning available without expanding it until you open it.',
+      turnWorkFoldTitle: 'Fold finished turns into one line',
+      turnWorkFoldDesc:
+        'When a turn finishes, collapse its tool rows and the notes between them into a single “Worked for” line. Turn off to keep the work log in the transcript.',
       uiScaleTitle: 'UI Scale',
       uiScaleDesc: (percent: number) =>
         `Scales text and controls across the whole app. Cmd/Ctrl with +, - and 0 also works. Current: ${percent}%.`,
@@ -4079,6 +4086,8 @@ export const en: Translations = {
       continuationQueued: 'Goal resumed — continuation queued until the current turn finishes',
       continuationBusy: 'Goal resumed — session busy, stop the current reply first (Stop button or Esc) to continue',
       controlUnavailable: msg => `Session controls unavailable: ${msg}`,
+      mustUsePlatform: platform => `This is a ${platform} chat. Do this in ${platform}.`,
+      cannotControl: "This chat can't be controlled from here.",
       dismissError: 'Dismiss error',
       add: 'Add'
     },
@@ -4970,6 +4979,8 @@ export const en: Translations = {
     },
     page: {
       copyPageUrl: 'Copy page URL',
+      print: 'Print to PDF…',
+      saveAs: 'Save page as…',
       inspectElement: 'Inspect element'
     }
   },

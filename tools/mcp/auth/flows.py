@@ -1281,6 +1281,7 @@ async def _device_metadata(client, server_url, auth_server_url):
     read, and *url* is where the document was read."""
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import SignInServerPublishesNothing, fetch_server_metadata  # health: allow PLC0415 -- coordinator imports flows
+    from tools.mcp.auth.unusual_servers import fetch_mcp_host_metadata  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     asked = [auth_server_url] if auth_server_url else []
     for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
         response, definite = await fetch_server_metadata(client, url)
@@ -1297,6 +1298,9 @@ async def _device_metadata(client, server_url, auth_server_url):
             metadata, server, url = await _named_issuer_metadata(client, server_url, metadata, url)
         _require_device_login(metadata)
         return metadata, server, url
+    if (copy := await fetch_mcp_host_metadata(client, server_url, auth_server_url)) is not None:
+        _require_device_login(copy[0])
+        return copy[0], auth_server_url, copy[1]
     raise SignInServerPublishesNothing("No OAuth authorization server metadata found", asked)
 
 
@@ -1316,6 +1320,7 @@ async def _register(client, provider, cfg):
     from mcp.client.auth.oauth2 import OAuthRegistrationError, check_registration_usable  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.shared.auth import OAuthClientInformationFull  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
+    from tools.mcp.auth.unusual_servers import refresh_grant_refused  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
     metadata = context.client_metadata.model_dump(mode="json", exclude_none=True)
     metadata.update(grant_types=[DEVICE_GRANT, "refresh_token"], response_types=[])
@@ -1340,6 +1345,8 @@ async def _register(client, provider, cfg):
         # RFC 7591 has no invalid_scope: a server that follows it refuses the scope as invalid metadata.
         if _drop_added_scope(context, cfg, metadata, response, "invalid_scope", "invalid_client_metadata"):
             response = await client.post(str(endpoint), json=metadata)
+        if await refresh_grant_refused(context.oauth_metadata, response):
+            response = await client.post(str(endpoint), json={**metadata, "grant_types": [DEVICE_GRANT]})
         data = _payload(response, "Client registration")
     data["issuer"] = str(context.auth_server_url or context.oauth_metadata.issuer)
     context.client_info = OAuthClientInformationFull.model_validate(data)
@@ -1472,8 +1479,11 @@ async def _authorize(client, provider, cfg):
         raise RuntimeError(f"Device authorization failed: {safe_error}")
 
 
-async def login_device(name, server_url, oauth_config):
+async def login_device(name, server_url, oauth_config, headers=None):
+    """Device-flow sign-in. ``headers`` are the server's resolved configured headers, sent on requests to
+    its own origin (an auth proxy in front of the MCP host turns away requests without them)."""
     from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.request_headers import forwarding_configured_headers  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
@@ -1486,7 +1496,8 @@ async def login_device(name, server_url, oauth_config):
     )
     httpx = sdk_httpx()
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with forwarding_configured_headers(
+                httpx.AsyncClient(timeout=10, follow_redirects=False), headers, server_url) as client:
             await _discover(client, provider)
             # Bound before registration, as the SDK does: a token response without ``scope`` was granted
             # what was requested (RFC 6749 5.1), so registration, request and saved token must agree.

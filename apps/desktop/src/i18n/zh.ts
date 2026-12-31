@@ -562,6 +562,10 @@ export const zhOverrides = {
       'composer.help': '快速帮助',
       'composer.history': '切换弹窗/历史',
       'composer.cancel': '关闭弹窗·取消运行',
+      'browser.reload': '浏览器页面：重新加载',
+      'browser.hardReload': '浏览器页面：忽略缓存重新加载',
+      'browser.address': '浏览器页面：转到地址栏',
+      'browser.print': '浏览器页面：打印为 PDF',
       'editor.save': '保存文件',
       'editor.comment': '注释或取消注释行',
       'editor.indent': '增加缩进',
@@ -886,6 +890,8 @@ export const zhOverrides = {
       hideThreadTimelineDesc: '隐藏每个对话右侧边缘的导航条。',
       reasoningCollapsedTitle: '默认折叠推理过程',
       reasoningCollapsedDesc: '保留流式推理内容，但在您打开前保持折叠。',
+      turnWorkFoldTitle: '将已结束的回合折叠为一行',
+      turnWorkFoldDesc: '回合结束后，把它的工具调用行和其中的说明折叠为一行“已工作”。关闭后，工作记录会保留在对话中。',
       uiScaleTitle: '界面缩放',
       uiScaleDesc: (percent: number) =>
         `缩放整个应用的文字和界面。也可使用 Cmd/Ctrl 加 +、- 或 0 调整。当前：${percent}%`,
@@ -4031,6 +4037,8 @@ export const zhOverrides = {
       continuationQueued: '目标已恢复 — 后续内容已排队，将在当前回合结束后发送',
       continuationBusy: '目标已恢复 — 会话正忙，请先停止当前回复（Stop 按钮或 Esc）以继续',
       controlUnavailable: msg => `会话控制不可用: ${msg}`,
+      mustUsePlatform: platform => `这是 ${platform} 对话。请在 ${platform} 中执行此操作。`,
+      cannotControl: '无法从这里控制此对话。',
       dismissError: '关闭错误',
       add: '添加'
     },
@@ -4876,6 +4884,8 @@ export const zhOverrides = {
     },
     page: {
       copyPageUrl: '复制页面 URL',
+      print: '打印为 PDF…',
+      saveAs: '页面另存为…',
       inspectElement: '检查元素'
     }
   },

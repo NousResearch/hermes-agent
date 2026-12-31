@@ -50,6 +50,43 @@ it('waits for the connection, then sends once to its own new chat, never as a co
   expect(showChats).toHaveBeenCalledOnce()
 })
 
+it('keeps every key out of the old chat until the new one is in front', async () => {
+  document.body.innerHTML = ['main', 'tile:chat-1']
+    .map(id => `<div data-composer-target="${id}"><div contenteditable data-slot="composer-rich-input" tabindex="0"></div></div>`)
+    .join('')
+  const [oldBox, newBox] = [...document.querySelectorAll<HTMLElement>('[data-slot="composer-rich-input"]')]
+  const heard = vi.fn()
+  document.body.addEventListener('keydown', heard)
+  const press = (key: string) =>
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key }))
+  let opened = (_chat: typeof chat) => {}
+  mount(() => new Promise(resolve => (opened = resolve)), '/cron')
+
+  oldBox!.focus()
+  act(() => askHermes('every weekday at 8', here))
+  press('Enter')
+  // The page or search box that closes hands the keyboard back to the chat behind it.
+  oldBox!.focus()
+  press('Enter')
+  press('a')
+  expect(document.activeElement).toBe(document.body)
+  expect(heard).not.toHaveBeenCalled()
+
+  await act(async () => opened(chat))
+  newBox!.focus()
+  press('a')
+  expect(document.activeElement).toBe(newBox)
+  expect(heard).toHaveBeenCalledOnce()
+
+  // A click is the person choosing where to type.
+  act(() => askHermes('and another', here))
+  oldBox!.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  oldBox!.focus()
+  expect(document.activeElement).toBe(oldBox)
+  document.body.removeEventListener('keydown', heard)
+  document.body.innerHTML = ''
+})
+
 it('does not wait for the window\'s machine when the question goes to another one', async () => {
   $gatewayState.set('closed')
   const open = vi.fn(async () => chat)

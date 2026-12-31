@@ -222,6 +222,7 @@ export function ConfigField({
   if (typeof value === 'object' && value !== null) {
     return wideRow(
       <Textarea
+        aria-label={label}
         className={cn('min-h-28 resize-y bg-background font-mono', CONTROL_TEXT)}
         onChange={e => {
           try {
@@ -242,6 +243,7 @@ export function ConfigField({
   return isLong
     ? wideRow(
         <Textarea
+          aria-label={label}
           className={cn('min-h-24 resize-y bg-background', CONTROL_TEXT)}
           onChange={e => onChange(e.target.value)}
           placeholder={c.notSet}

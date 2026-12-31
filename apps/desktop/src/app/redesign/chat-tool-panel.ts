@@ -5,7 +5,7 @@ import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pan
 import { $routeCollapsedPanes, setPaneRouteCollapsed } from '@/components/pane-shell/tree/store-route-collapse'
 import { persistentAtom } from '@/lib/persisted'
 import { $fileBrowserOpen } from '@/store/layout'
-import { $overviewOpen } from '@/store/overview-pane'
+import { $overviewOpen, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { currentSessionId } from '@/store/preview-ownership'
 import { $reviewOpen } from '@/store/review'
 import { $focusedStoredSessionId, TILE_PANE_PREFIX } from '@/store/session-focus'
@@ -14,7 +14,7 @@ import { registerToolOpenState } from '@/store/tool-panel-panes'
 
 import { $terminalTakeover } from '../right-sidebar/store'
 
-import { evacuateToolsFromSessions, isTool, moveHiddenPanel } from './developer-tool-panel'
+import { evacuateToolsFromSessions, hideDeveloperToolPanel, isTool, moveHiddenPanel } from './developer-tool-panel'
 /**
  * The redesign's right-hand panel belongs to the chat on screen (design review 2026-11-17): no page
  * shows it, and every chat comes back to the panel it had.
@@ -190,6 +190,11 @@ export function bindChatToolPanels(): () => void {
         if (TOOL_STORES[tool].get() !== tools.includes(tool)) {
           TOOL_STORES[tool].set(tools.includes(tool))
         }
+      }
+
+      // Nothing open: a plugin's tab holds the panel on screen no more than its tools do.
+      if (tools.length === 0) {
+        hideDeveloperToolPanel(OVERVIEW_PANE_ID)
       }
     } finally {
       applying = false

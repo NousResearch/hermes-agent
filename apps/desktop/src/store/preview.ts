@@ -404,6 +404,10 @@ export function previewTabInAnyProfile(tabId: string): PreviewTab | undefined {
   return $previewTabs.get().find(tab => tab.id === tabId) ?? background?.tabs[background.index]
 }
 
+/** Whether the tab is open in any profile, on screen or not. */
+export const isPreviewTabOpen = (tabId: string): boolean =>
+  [...tabsByProfile.values()].some(tabs => tabs.some(tab => tab.id === tabId))
+
 /** Ids of the tabs `owner` may see in ANY profile's rail, for scoping a
  *  request to a popped-out Browser window: a background session's Browser
  *  can be popped out while another profile is in view. Its own tabs count in

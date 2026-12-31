@@ -7,6 +7,8 @@ import { composerFocusBlockedBySurface, isActivateOnEnterTarget } from './compos
 
 let heldStack: HTMLElement | null = null
 
+export const approvalKeyHeld = (): boolean => heldStack !== null
+
 export function releaseApprovalKey(): void {
   heldStack = null
 }

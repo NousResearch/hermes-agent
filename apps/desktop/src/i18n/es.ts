@@ -418,6 +418,7 @@ export const esOverrides = {
     send: 'Enviar',
     set: 'Definir',
     skip: 'Omitir',
+    suggestions: 'Sugerencias',
     update: 'Actualizar',
     tryHint: term => `Prueba “${term}”`,
     on: 'Activado',
@@ -5304,6 +5305,8 @@ export const esOverrides = {
       'Este gateway no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayTooOldBody: 'El Hermes de este gateway es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
     terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus gateways guardados, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.',
+    terminalPasteRefused:
+      'El navegador bloqueó el pegado. Pulsa Mayús+Insert o permite pegar en los ajustes del navegador e inténtalo de nuevo.',
     terminalDisconnectedBody:
       'Terminal desconectada. Pulsa Intro para iniciar una nueva shell; el historial se conserva.',
     terminalExitedBody: (code: null | number, signal: null | string) =>

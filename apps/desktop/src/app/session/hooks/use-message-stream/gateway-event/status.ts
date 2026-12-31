@@ -16,6 +16,7 @@ import {
   type NoticeOwner,
   showAgentNotice
 } from '@/store/agent-notices'
+import { endNousBillingBlocks } from '@/store/billing-block'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting, setSessionCompacting, takeCompressDeferred } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -32,6 +33,7 @@ import { requestDesktopOnboarding } from '@/store/onboarding'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
 import { setTurnStartedAt } from '@/store/session'
+import { knownOwnerForSession } from '@/store/session-states'
 import { clearActiveSessionTodos } from '@/store/todos'
 
 import type { GatewayEventContext, GatewayEventDeps } from './types'
@@ -39,7 +41,9 @@ import type { GatewayEventContext, GatewayEventDeps } from './types'
 /** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
 function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
   return {
-    ...(event.connectionId && event.profile ? { agent: { connectionId: event.connectionId, profile: event.profile } } : {}),
+    ...(event.connectionId && event.profile
+      ? { agent: { connectionId: event.connectionId, profile: event.profile } }
+      : {}),
     backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null),
     sessionId: explicitSid || null
   }
@@ -91,6 +95,7 @@ function toastGatewayError(
     // A new chat runs into the same provider, sign-in, credit or connection problem.
     askHermes: surface && surface.layer !== 'runtime' ? false : undefined,
     detail: surface ? errorMessage : undefined,
+    durationMs: surface?.layer === 'auth' || surface?.layer === 'billing' ? 0 : undefined,
     id: `gateway-error:${errorMessage}`,
     kind: 'error',
     message: toastMessage,
@@ -189,9 +194,9 @@ function noticeRowId(messages: ChatMessage[], id: string, text: string): null | 
 function appendNoticeOnce(
   deps: GatewayEventDeps,
   sessionId: string,
-  row: { at: number; entrance?: boolean; id: string; text: string }
+  row: { at: number; entrance?: boolean; id: string; processNotice?: true; text: string }
 ): void {
-  const { at, text } = row
+  const { at, processNotice, text } = row
   const id = noticeRowId(deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.messages ?? [], row.id, text)
 
   if (!id) {
@@ -203,7 +208,41 @@ function appendNoticeOnce(
   deps.updateSessionState(sessionId, state =>
     noticeRowId(state.messages, row.id, text) === null
       ? state
-      : { ...state, messages: [...state.messages, { id, role: 'system', parts: [textPart(text, at)], timestamp: at }] }
+      : {
+          ...state,
+          messages: [
+            ...state.messages,
+            { id, processNotice, role: 'system', parts: [textPart(text, at)], timestamp: at }
+          ]
+        }
+  )
+}
+
+/** prompt.background RPC (the TUI's /background path) reports the finished background turn here; the event
+ *  carries the originating session id, so the result lands in the conversation that started the task: a
+ *  persistent transcript line (not a toast), mirroring the TUI's `[bg <task_id>]` system line. Without it the
+ *  completion was indistinguishable from a lost task (#97635). A result the task tagged silent
+ *  leaves one quiet line, drawn like a finished process: the text stays in the task's own session. */
+function appendBackgroundResult(
+  { deps, event, occurredAt, payload }: GatewayEventContext,
+  sessionId: null | string
+): void {
+  const text = coerceGatewayText(payload?.text).trim()
+
+  if (!text || !sessionId) {
+    return
+  }
+
+  const taskId = String(payload?.task_id ?? '').trim()
+  const id = noticeId('background-complete', event, taskId)
+  const done = translateNow('notifications.native.backgroundDoneTitle')
+
+  appendNoticeOnce(
+    deps,
+    sessionId,
+    payload?.silent
+      ? { at: occurredAt, id, processNotice: true, text: taskId ? `${done}: ${taskId}` : done }
+      : { at: occurredAt, id, text: taggedNotice('bg', taskId, text) }
   )
 }
 
@@ -241,7 +280,40 @@ export function compressToastKind(outcome: GatewayEventPayload['outcome']): 'err
 function notifyDeferredCompress(sessionId: string, outcome: GatewayEventPayload['outcome'], message: string): void {
   const kind = compressToastKind(outcome)
 
-  notify({ ...(kind === 'error' ? {} : { durationMs: 5_000 }), id: `session-compress:${sessionId}`, kind, message })
+  notify({ durationMs: kind === 'error' ? 0 : 5_000, id: `session-compress:${sessionId}`, kind, message })
+}
+
+function showNotice(ctx: GatewayEventContext): void {
+  // Driver-agnostic agent notice (credits usage/grant/depleted/restored
+  // from `agent/credits_tracker.py`). The Ink TUI renders these in its
+  // status bar; the desktop renders them as toasts. The notice key doubles
+  // as the toast id, so the escalating 50→75→90 credits line replaces in
+  // place instead of stacking. Account-wide signal — shown regardless of
+  // which session is focused.
+  const notice = ctx.event.payload as AgentNoticePayload | undefined
+
+  showAgentNotice(notice, noticeOwner(ctx))
+
+  // The urgent pair (access paused / restored) also breaks through as a
+  // native OS notification when Hermes is backgrounded; dispatch is gated
+  // by the user's notification prefs + backgrounded check.
+  const native = nativeNoticeInput(notice, translateNow('notifications.native.creditsTitle'))
+
+  if (native) {
+    dispatchNativeNotification(native)
+  }
+
+  // The account can pay again, whichever chat's reply said so.
+  if (notice?.key === 'credits.restored') {
+    endNousBillingBlocks(noticeOwner(ctx).backend)
+  }
+
+  // A credits crossing moves the account balance. Settings → Billing polls
+  // `billing.state` every 30s; nudge it so the page reflects the crossing
+  // immediately instead of up to 30s late.
+  if (notice?.key?.startsWith('credits.')) {
+    void ctx.deps.queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
+  }
 }
 
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
@@ -252,7 +324,6 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     failAssistantMessage,
     flushQueuedDeltas,
     hydrateFromStoredSession,
-    queryClient,
     sessionStateByRuntimeIdRef,
     updateSessionState
   } = deps
@@ -381,50 +452,13 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'background.complete') {
-    // prompt.background RPC (the TUI's /background path) reports the finished
-    // background turn here; the event carries the originating session id, so
-    // the result lands in the conversation that started the task. Persistent
-    // transcript line (not a toast), mirroring the TUI's `[bg <task_id>]`
-    // system line — without it the completion was indistinguishable from a
-    // lost task (#97635).
-    const text = coerceGatewayText(payload?.text).trim()
-
-    if (text && sessionId) {
-      const taskId = String(payload?.task_id ?? '').trim()
-
-      const id = noticeId('background-complete', event, taskId)
-      appendNoticeOnce(deps, sessionId, { at: occurredAt, id, text: taggedNotice('bg', taskId, text) })
-    }
+    appendBackgroundResult(ctx, sessionId)
 
     return true
   }
 
   if (event.type === 'notification.show') {
-    // Driver-agnostic agent notice (credits usage/grant/depleted/restored
-    // from `agent/credits_tracker.py`). The Ink TUI renders these in its
-    // status bar; the desktop renders them as toasts. The notice key doubles
-    // as the toast id, so the escalating 50→75→90 credits line replaces in
-    // place instead of stacking. Account-wide signal — shown regardless of
-    // which session is focused.
-    const notice = event.payload as AgentNoticePayload | undefined
-
-    showAgentNotice(notice, noticeOwner(ctx))
-
-    // The urgent pair (access paused / restored) also breaks through as a
-    // native OS notification when Hermes is backgrounded; dispatch is gated
-    // by the user's notification prefs + backgrounded check.
-    const native = nativeNoticeInput(notice, translateNow('notifications.native.creditsTitle'))
-
-    if (native) {
-      dispatchNativeNotification(native)
-    }
-
-    // A credits crossing moves the account balance. Settings → Billing polls
-    // `billing.state` every 30s; nudge it so the page reflects the crossing
-    // immediately instead of up to 30s late.
-    if (notice?.key?.startsWith('credits.')) {
-      void queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
-    }
+    showNotice(ctx)
 
     return true
   }
@@ -493,7 +527,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     })
 
     if (looksLikeProviderSetup) {
-      requestDesktopOnboarding(errorMessage)
+      requestDesktopOnboarding(errorMessage, knownOwnerForSession(sessionId))
     } else {
       toastGatewayError(errorMessage, surface, toastMessage, isActiveEvent, toastId, noticeOwner(ctx).agent)
     }

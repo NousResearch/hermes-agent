@@ -3,6 +3,7 @@ import { Fragment, useMemo } from 'react'
 
 import { DirectiveBody, splitDirectiveContent } from '@/components/assistant-ui/directive-content'
 import { referenceRe } from '@/components/assistant-ui/reference-kinds'
+import { proseLanguage } from '@/lib/prose-language'
 import { cn } from '@/lib/utils'
 import { useEditorTextDirection } from '@/store/text-direction'
 
@@ -156,7 +157,7 @@ export function renderUserMessageText({
         }
 
         return (
-          <InlineSegmentView key={`inline-${segmentIndex}`}>
+          <InlineSegmentView key={`inline-${segmentIndex}`} lang={proseLanguage(typedProse(segment.text))}>
             {splitInlineCode(segment.text).map((node, nodeIndex) => {
               if (node.kind === 'inline-code') {
                 return (
@@ -194,7 +195,19 @@ export function renderUserMessageText({
   return { body, media }
 }
 
-const InlineSegmentView: FC<{ children: ReactNode }> = ({ children }) => {
+/** The words the user typed, line by line: no inline code, no reference chips. */
+const typedProse = (text: string): string[] =>
+  splitInlineCode(text).flatMap(node => {
+    if (node.kind === 'inline-code') {
+      return node.code.includes('\n') ? ['\n'] : []
+    }
+
+    const { media, segments } = splitDirectiveContent(node.text)
+
+    return [...segments.flatMap(segment => (segment.kind === 'text' ? [segment.text] : [])), media ? '\n' : '']
+  })
+
+const InlineSegmentView: FC<{ children: ReactNode; lang?: string }> = ({ children, lang }) => {
   const textDirection = useEditorTextDirection()
 
   return (
@@ -206,6 +219,7 @@ const InlineSegmentView: FC<{ children: ReactNode }> = ({ children }) => {
       className="wrap-anywhere block whitespace-pre-line"
       data-slot="aui_user-inline-text"
       dir={textDirection}
+      lang={lang}
     >
       {children}
     </span>

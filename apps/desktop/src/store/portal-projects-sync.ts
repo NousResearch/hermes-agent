@@ -1379,7 +1379,7 @@ export function renamePortalProjectSynced(
       }
     })
     .catch(err => {
-      notifyError(err, 'Could not rename project')
+      notifyError(err, 'Could not rename project', { durationMs: 0 })
       void syncPortalAgentProjects(owner)
     })
 
@@ -1461,7 +1461,7 @@ export function setPortalProjectAgentsSynced(
       refreshSharedProjectAgents(owner, sharingAgents)
     })
     .catch(err => {
-      notifyError(err, 'Could not update project sharing')
+      notifyError(err, 'Could not update project sharing', { durationMs: 0 })
       void syncPortalAgentProjects(owner)
     })
 }
@@ -1526,7 +1526,7 @@ export function addPortalProjectFolderSynced(
       }
     })
     .catch(err => {
-      notifyError(err, 'Could not attach folder')
+      notifyError(err, 'Could not attach folder', { durationMs: 0 })
       void syncPortalAgentProjects(owner)
     })
 }

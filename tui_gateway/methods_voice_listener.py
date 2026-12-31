@@ -172,7 +172,7 @@ def _full_duplex_listener(gen: int, owner: dict) -> None:
         try:
             if not tripped.is_set():  # the trip was dropped after the mic moved; the take still captured
                 return
-            result = transcribe_recording(wav_path)
+            result = transcribe_recording(wav_path, hands_free=True)
             if result.get("success") and (result.get("transcript") or "").strip():
                 _deliver_fd_transcript(result["transcript"].strip(), owner)
         finally:

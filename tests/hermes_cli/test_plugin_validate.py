@@ -7,8 +7,10 @@ recording stub context.
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -520,6 +522,50 @@ class TestDesktopSurface:
         report = validate_plugin_dir(d)
         assert any(name == "desktop surface" and ok for name, ok, _ in report.checks)
         assert not [w for w in report.warnings if w.startswith("desktop surface review")]
+
+    @pytest.mark.parametrize("entry", ["desktop/plugin.js", "plugin.js"])
+    def test_desktop_entry_must_parse_as_a_module(self, tmp_path, monkeypatch, entry):
+        from hermes_platform.resolver import locate_command
+
+        node = locate_command("node")
+        if not node.found:
+            pytest.skip("requires Node to parse a Desktop module")
+        monkeypatch.setattr("hermes_constants.find_node_executable", lambda name: node.command[0])
+        source = "import { definePlugin } from '@hermes/plugin-sdk'\nexport default definePlugin({ id: 'desk' })"
+        d = self._desktop_plugin(tmp_path, source)
+        (d / entry).write_text(source[:-1], encoding="utf-8")
+
+        report = validate_plugin_dir(d)
+        assert report.exit_code == 1
+        assert any(f"{entry}:2" in failure and "missing ) after argument list" in failure for failure in report.failures)
+
+        # Parsing must neither resolve the SDK import nor execute the module.
+        (d / entry).write_text(source + "\nthrow new Error('must not run')", encoding="utf-8")
+        assert validate_plugin_dir(d).ok
+
+        # The five modules the loader maps, as in sdk-subpath-compat.test.ts, which loads a plugin with them.
+        (d / entry).write_text(
+            "import 'react'\nimport 'react/jsx-runtime'\nimport 'react/jsx-dev-runtime'\n"
+            "import '@hermes/plugin-sdk/status'\n" + source, encoding="utf-8")
+        assert validate_plugin_dir(d).ok
+
+        # The loader refuses every import outside its map; text that only looks like one is not an import.
+        (d / entry).write_text(source + "\nconst copy = \"import x from './text.js'\"", encoding="utf-8")
+        assert validate_plugin_dir(d).ok
+        (d / entry).write_text("import x from './helper.js'\nimport 'lodash'\n" + source, encoding="utf-8")
+        assert any("./helper.js, lodash" in failure for failure in validate_plugin_dir(d).failures)
+
+    # None: not installed. The others: no Node for this machine, a damaged install record, no pm.
+    @pytest.mark.parametrize("lookup", [None, RuntimeError("unsupported architecture"), TypeError("record"), ImportError("pm")])
+    def test_missing_node_still_checks_the_desktop_surface(self, tmp_path, monkeypatch, lookup):
+        monkeypatch.setattr("hermes_constants.find_node_executable", MagicMock(side_effect=lookup, return_value=None))
+        d = self._desktop_plugin(tmp_path, "export default {}")
+        report = validate_plugin_dir(d)
+        assert report.ok
+        assert any("desktop syntax" in warning for warning in report.warnings)
+
+        (d / "desktop/plugin.js").write_text("eval(payload)", encoding="utf-8")
+        assert any("dynamic code evaluation" in failure for failure in validate_plugin_dir(d).failures)
 
     def test_raw_bridge_and_app_markup_selectors_warn_for_review(self, tmp_path):
         """squad-hub / novel-reader shapes: the raw native bridge and the app's layout markup selected

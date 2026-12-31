@@ -235,7 +235,10 @@ export function useComposerDraft({
   // restores run mid-focus, and the runtime sync only repaints an unfocused
   // editor — so the visible text never lags the store.
   const paintDraft = useCallback(
-    (next: string, focus = true, preserveFocusedCaret = false) => {
+    (text: string, focus = true, preserveFocusedCaret = false) => {
+      // An older build saved the break an emptied editor keeps; it is not a line the person typed.
+      const next = text === '\n' ? '' : text
+
       draftRef.current = next
       setComposerText(next)
 

@@ -24,7 +24,8 @@ from hermes_cli.config import (
 from hermes_cli.colors import Colors, color
 from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
-from tools.mcp.transport import _ENV_VAR_PATTERN
+from tools.mcp.transport import _ENV_VAR_PATTERN, _require_rendered_remote
+from tools.mcp.config_values import configured_headers
 from tools.mcp.models import _env_ref_name, mcp_server_enabled
 from tools.mcp.errors import NodeAbiMismatchError, liveness_for
 from hermes_cli.plugins import discover_plugins
@@ -1565,7 +1566,9 @@ def _reauth_oauth_server(
     try:
         if selected_flow == "device":
             from tools.mcp.auth.flows import login_device
-            asyncio.run(login_device(name, url, oauth_cfg))
+            # One rendering for both: the headers go only to this URL's origin.
+            rendered = _require_rendered_remote(name, _resolve_mcp_server_config(server_config))
+            asyncio.run(login_device(name, rendered["url"], oauth_cfg, headers=configured_headers(rendered)))
             replaced.append(name)
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
         tools, signed_in = _probe_signing_in(name, probe_config, staged=selected_flow == "browser", replaced=replaced)

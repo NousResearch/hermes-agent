@@ -15,6 +15,24 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'Contraseña',
   siteSignInRetry: 'El sitio no aceptó ese nombre de usuario y contraseña. Inténtalo de nuevo.',
   siteSignInSubmit: 'Iniciar sesión',
+  siteSignInPopup: 'Lo pide la ventana que abrió esta página.',
+  leaveTitle: '¿Salir de esta página?',
+  commentsAdded: (count, chat) =>
+    count === 1 ? `Comentario añadido a «${chat}»` : `${count} comentarios añadidos a «${chat}»`,
+  leaveAsk: {
+    back: 'Si vuelves atrás, puedes perder lo que escribiste en esta página.',
+    chat: 'Si eliminas este chat, se cierra su página y puedes perder lo que escribiste en ella.',
+    close: 'Si cierras esta pestaña, puedes perder lo que escribiste en esta página.',
+    forward: 'Si avanzas, puedes perder lo que escribiste en esta página.',
+    move: 'La página se vuelve a cargar en la otra ventana y puedes perder lo que escribiste en ella.',
+    open: address => `Si abres ${address}, puedes perder lo que escribiste en esta página.`,
+    reload: 'Si recargas, puedes perder lo que escribiste en esta página.'
+  },
+  leaveConfirm: 'Salir',
+  leaveGone: 'La página a la que ibas ya no está en el historial de esta pestaña. Sigues en la misma página.',
+  printPart: 'Esta página imprime solo una parte de sí misma y Hermes no puede hacerlo. Ábrela en tu navegador para imprimirla.',
+  printFailed: 'No se pudo imprimir esta página',
+  leaveStay: 'Quedarse',
   permissionAsk: {
     camera: 'Este sitio quiere usar tu cámara.',
     microphone: 'Este sitio quiere usar tu micrófono.',
@@ -63,6 +81,8 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `Restablecer zoom (${percent} %)`,
   goBack: 'Atrás',
   goForward: 'Adelante',
+  expand: 'Llenar el área de trabajo',
+  restoreSize: 'Restaurar tamaño',
   reload: 'Recargar página',
   address: 'Dirección',
   addressPlaceholder: 'Busca o introduce una dirección',
@@ -96,6 +116,8 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   annotateOn: 'Dejar de anotar',
   annotateNeedPage: 'Primero abre una página en el navegador integrado.',
   annotateFailed: 'No se pudo iniciar el modo de anotación',
+  annotateLost:
+    'La página no indicó dónde está eso, así que no se creó ningún comentario. Prueba con algo que esté al lado.',
   commenting: 'Comentando',
   addComments: (count: number) => (count === 1 ? 'Añadir 1 comentario' : `Añadir ${count} comentarios`),
   commentPlaceholder: 'Añade un comentario...',

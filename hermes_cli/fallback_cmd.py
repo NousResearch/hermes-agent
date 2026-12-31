@@ -22,8 +22,9 @@ _ENV_REF_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
 def _identity(entry: dict[str, Any]):
     """BackendIdentity for a ``{provider, model, base_url?}`` entry."""
-    from agent.backend_identity import BackendIdentity
-    return BackendIdentity.build(provider=entry.get("provider"), model=entry.get("model"), base_url=entry.get("base_url"))
+    from agent.backend_identity import BackendIdentity, entry_credential
+    return BackendIdentity.build(provider=entry.get("provider"), model=entry.get("model"),
+                                 base_url=entry.get("base_url"), credential=entry_credential(entry))
 
 
 def _write_chain(config: dict[str, Any], chain: list[dict[str, Any]]) -> None:

@@ -69,6 +69,7 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
+import { composerSurfaceAttributes } from './composer/surface-attributes'
 import { useChatConnectionStatus } from './connection-status'
 import { whenWritable, writableActions } from './free-tier-composer'
 import { useFreeTierChatSurface } from './free-tier-surface'
@@ -130,7 +131,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onReload: (parentId: string | null) => Promise<void>
   onRestoreToMessage?: (messageId: string, target?: { text?: string; userOrdinal?: number | null }) => Promise<void>
   onRetryResume: (sessionId: string) => void
-  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner, handsFree?: boolean) => Promise<string>
   onDismissError?: (messageId: string) => void
   /** A painted tile's latched resume failure: the transcript stays mounted and the
    *  composer shows it inline instead of the pane collapsing into an error wall. */
@@ -755,8 +756,7 @@ const ChatViewContent = memo(function ChatViewContent({
       data-chat-landing={landing.centered}
       data-chat-surface=""
       {...surfaceAttention(groupId, surfaceFocused, surfaceHovered)}
-      data-composer-surface-id={composerSurfaceId}
-      data-composer-target={composerScope.target}
+      {...composerSurfaceAttributes(composerScope.target, composerSurfaceId, queueSessionKey)}
       data-guide-arrived={isPrimary && guideStarted ? '' : undefined}
       data-session-anchor={sessionAnchor}
       data-setup-chat={setupChat ? '' : undefined}

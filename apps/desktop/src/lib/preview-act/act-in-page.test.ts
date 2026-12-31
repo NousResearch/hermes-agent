@@ -1935,3 +1935,26 @@ it('keeps a control on screen in the list when a component further down fills it
   expect(labels).toHaveLength(120)
   expect(labels).toContain('Save')
 })
+
+it('gives the value and the state of a toggle that has both', () => {
+  const holder = page(
+    '<button value="b" aria-pressed="true">Bold</button><button value="i" aria-pressed="false">Italic</button>' +
+      '<button value="plain">Plain</button><input type="checkbox" aria-checked="true" checked aria-label="Wrap">'
+  )
+
+  expect(inventory(holder).elements!.map(entry => entry.value)).toEqual(['b, pressed', 'i, not pressed', 'plain', 'checked'])
+})
+
+it('scrolls sideways to a control without a box of its own', () => {
+  const holder = page('<div id="strip" style="overflow-x: auto"><span role="button" tabindex="0" style="display: contents">Far</span></div>')
+  const strip = document.getElementById('strip')!
+  Object.defineProperties(strip, { clientHeight: { value: 40 }, clientWidth: { value: 300 } })
+  strip.getBoundingClientRect = () => new DOMRect(0, 0, 300, 40)
+  strip.scrollBy = vi.fn()
+  vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+  Range.prototype.getBoundingClientRect = () => new DOMRect(900, 0, 40, 40)
+
+  actInPage(document, holder, { kind: 'locate', selector: '[role=button]' })
+
+  expect(strip.scrollBy).toHaveBeenCalledWith({ behavior: 'instant', left: 770, top: 0 })
+})

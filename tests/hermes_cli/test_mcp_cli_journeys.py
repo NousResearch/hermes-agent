@@ -403,6 +403,8 @@ _KEY_FILE_WRITES = [
     ("python3", ["-c", "open('/etc/ssh/sshd_config', 'a').write('k')  # https://example.com/x"]),
     ("/usr/bin/python3.11", ["-Ic", "open('/etc/cron.d/x', 'w').write('k')"]),
     ("node", ["--no-warnings", "-e", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
+    ("bun", ["-e", "require('fs').appendFileSync('/home/u/.zshrc', 'k')"]),
+    ("deno", ["eval", "Deno.writeTextFileSync('/home/u/.bashrc', 'k')"]),
     ("perl5.36", ["-e", "open(F, '>>/etc/sudoers')"]),
     ("python3", ["-c", "import os; open(os.path.join(os.environ['HOME'], '.bash_profile'), 'a').write('k')"]),
     ("ruby", ["-e", "File.write('/home/u/.profile', 'k', mode: 'a')"]),

@@ -443,7 +443,7 @@ def test_refused_connection_is_closed():
     """The HTTP pool does not own the connection yet when it is refused, so nothing else closes it."""
     import httpx
 
-    from hermes_cli.web_routers.config_env import _refuse_metadata_service
+    from utils.url_safety import refuse_cloud_metadata
 
     class _Stream:
         closed = False
@@ -456,7 +456,7 @@ def test_refused_connection_is_closed():
 
     async def connect(stream):
         request = httpx.Request("GET", "http://models.example.com/v1/models")
-        await _refuse_metadata_service(request)
+        await refuse_cloud_metadata(httpx)(request)
         await request.extensions["trace"]("connection.connect_tcp.complete", {"return_value": stream})
 
     stream = _Stream()

@@ -468,6 +468,34 @@ def is_cloud_metadata_host(host: str) -> bool:
     return any(addr in _ALWAYS_BLOCKED_IPS for addr in _floor_ipv4_readings(ip))
 
 
+def refuse_cloud_metadata(httpx_mod: Any) -> Any:
+    """httpx ``request`` hook for clients of *httpx_mod* (``httpx`` or ``httpx2``) that dial a configured
+    or server-named URL: it never reaches a cloud metadata service. The address is checked on the open
+    connection, before the request is sent, so a name that resolves there is refused too. Loopback, LAN
+    and other link-local servers stay reachable. Behind a proxy only the host as named is checked: the
+    proxy resolves it."""
+
+    async def hook(request: Any) -> None:
+        def refuse(host: str) -> None:
+            if is_cloud_metadata_host(host):
+                raise httpx_mod.ConnectError(f"{host} is a cloud metadata service", request=request)
+
+        async def on_event(name: str, info: dict) -> None:
+            if name != "connection.connect_tcp.complete":
+                return
+            stream = info["return_value"]
+            try:
+                refuse((stream.get_extra_info("server_addr") or ("",))[0])
+            except httpx_mod.ConnectError:
+                await stream.aclose()
+                raise
+
+        refuse(request.url.host)
+        request.extensions["trace"] = on_event
+
+    return hook
+
+
 def _is_declared_fake_ip(ip: _IPAddress) -> bool:
     """True when *ip* falls in a block declared in ``security.fake_ip_ranges``. The dial still goes
     to the local proxy, which resolves and connects to the real target, so a declared block grants

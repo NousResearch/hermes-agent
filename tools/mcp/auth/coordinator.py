@@ -37,6 +37,7 @@ from tools.mcp.auth.storage import (
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
+from utils.url_safety import refuse_cloud_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -1494,7 +1495,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
         async def _confirmed_by_issuer(metadata, url):
             """The document of the MCP host that names an issuer elsewhere, or that issuer's own one."""
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as reader:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False,
+                                         event_hooks={"request": [refuse_cloud_metadata(httpx)]}) as reader:
                 found, server, url = await _auth_flows._named_issuer_metadata(reader, server_url, metadata, url, owner=owner)
             if server:
                 self.context.auth_server_url = server
@@ -1517,7 +1519,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             return found
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0,
+                                         event_hooks={"request": [refuse_cloud_metadata(httpx)]}) as client:
                 prm_urls = build_protected_resource_metadata_discovery_urls(None, server_url)
                 prm = await _first_valid(prm_urls, "PRM", _parse_prm)
                 saved = replacing[1] if replacing else None

@@ -27,6 +27,7 @@ from typing import Any, Dict, Optional, Set
 from hermes_constants import get_hermes_home
 from hermes_scope import carry
 from utils import atomic_write_text, normalize_proxy_url
+from utils.url_safety import refuse_cloud_metadata
 from agent.deadline import clamp_timeout
 from agent.redact import _redact_enabled, _redact_private_key_blocks, redact_log_urls, redact_sensitive_text
 from agent.redaction.cut import hidden_tail
@@ -143,7 +144,9 @@ def _build_mcp_http_client(
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
     proxy mounts, redirect-header boundary, and optional rejection recorder. It never follows a
     redirect on its own: the SDK transports follow the same-origin ones themselves, and any other
-    target is a server-chosen address (loopback, cloud metadata) that must not get this server's headers."""
+    target is a server-chosen address (loopback, cloud metadata) that must not get this server's headers.
+    OAuth discovery runs on this client too and GETs addresses the server names, so requests to a cloud
+    metadata service are refused (``refuse_cloud_metadata``)."""
     effective_verify = _build_http_ssl_verify(ssl_verify, client_cert)
     inner_transport = httpx_mod.AsyncHTTPTransport(verify=effective_verify)
     mounts = _mcp_proxy_mounts(httpx_mod, url, effective_verify, None, server_name)
@@ -157,13 +160,12 @@ def _build_mcp_http_client(
         "follow_redirects": False,
         "timeout": timeout,
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
+        "event_hooks": {"request": [refuse_cloud_metadata(httpx_mod)]},
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
     }
     if rejection_sink is not None:
-        kwargs["event_hooks"] = {
-            "request": [_clear_prior_rpc_status],
-            "response": [_make_http_rejection_recorder(rejection_sink)],
-        }
+        kwargs["event_hooks"]["request"].append(_clear_prior_rpc_status)
+        kwargs["event_hooks"]["response"] = [_make_http_rejection_recorder(rejection_sink)]
     return build_client(**kwargs)
 
 

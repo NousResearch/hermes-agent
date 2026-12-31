@@ -488,8 +488,33 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
         assert canary not in serialized_analytics
 
 
+def _model_call_counters(metrics) -> list[dict[str, Any]]:
+    metrics.relay.subscribers.flush()
+    return [
+        counter
+        for counter in metrics.subscriber.store.counter_snapshot()
+        if counter["metric_name"] == "hermes.model_call.count"
+    ]
+
+
+def _model_scope_stack_is_persisted(metrics, session_id: str, request_id: str) -> bool:
+    """True when every copy of the stored model context sees one Relay scope stack.
+
+    Start and end each run in their own copy of the stored context, so the
+    stack has to live in the stored context rather than in the copy that
+    opened the scope.
+    """
+    model_call = metrics._sessions[session_id].model_calls[request_id]
+    stacks = [
+        metrics._run_in_context(model_call.context, metrics.relay.get_scope_stack)
+        for _ in range(2)
+    ]
+    return stacks[0] is stacks[1]
+
+
 def test_real_binding_keeps_metrics_scopes_off_the_core_turn_stack(
     real_binding_runtime,
+    caplog,
 ):
     from agent import relay_llm
 
@@ -529,11 +554,21 @@ def test_real_binding_keeps_metrics_scopes_off_the_core_turn_stack(
             metadata=event,
             defer_logical_completion=True,
         )
+        assert _model_scope_stack_is_persisted(
+            metrics, lease.session_id, event["api_request_id"]
+        )
         metrics.end_model_call(event, "success")
         relay_llm.complete_logical_call(
             event["api_request_id"],
             outcome="success",
         )
+        # The close swallows its own exceptions, so prove it reached Relay:
+        # the counter is derived from the model-call scope's end event.
+        model_counters = _model_call_counters(metrics)
+        assert sum(counter["value"] for counter in model_counters) == 1
+        assert {
+            counter["dimensions"]["outcome"] for counter in model_counters
+        } == {"success"}
         metrics.finish_task(event)
         relay_runtime.SESSION_COORDINATOR.end_turn(turn, outcome="success")
 
@@ -544,6 +579,7 @@ def test_real_binding_keeps_metrics_scopes_off_the_core_turn_stack(
 
         assert result == {"content": "ok"}
         assert current_handle.uuid == lease.session.handle.uuid
+        assert "close failed" not in caplog.text
     finally:
         metrics.shutdown()
         relay_runtime.SESSION_COORDINATOR.end_turn(turn, outcome="failed")
@@ -552,6 +588,7 @@ def test_real_binding_keeps_metrics_scopes_off_the_core_turn_stack(
 
 def test_real_binding_closes_overlapping_metric_calls_out_of_order(
     real_binding_runtime,
+    caplog,
 ):
     lease = relay_runtime.SESSION_COORDINATOR.acquire_conversation(
         profile_key=relay_runtime.current_profile_key(),
@@ -582,15 +619,18 @@ def test_real_binding_closes_overlapping_metric_calls_out_of_order(
         metrics.start_task(base_event)
         metrics.start_model_call(first)
         metrics.start_model_call(second)
+        for request in (first, second):
+            assert _model_scope_stack_is_persisted(
+                metrics, lease.session_id, request["api_request_id"]
+            )
+        # Close the older call first: neither close may depend on the other.
         metrics.end_model_call(first, "success")
+        assert _model_scope_stack_is_persisted(
+            metrics, lease.session_id, second["api_request_id"]
+        )
         metrics.end_model_call(second, "success")
-        metrics.relay.subscribers.flush()
 
-        model_counters = [
-            counter
-            for counter in metrics.subscriber.store.counter_snapshot()
-            if counter["metric_name"] == "hermes.model_call.count"
-        ]
+        model_counters = _model_call_counters(metrics)
         assert sum(counter["value"] for counter in model_counters) == 2
         assert {
             counter["dimensions"]["outcome"] for counter in model_counters
@@ -605,6 +645,7 @@ def test_real_binding_closes_overlapping_metric_calls_out_of_order(
         )
 
         assert current_handle.uuid == lease.session.handle.uuid
+        assert "close failed" not in caplog.text
     finally:
         metrics.shutdown()
         relay_runtime.SESSION_COORDINATOR.end_turn(turn, outcome="failed")

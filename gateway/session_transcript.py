@@ -687,7 +687,8 @@ class SessionTranscriptMixin(SessionStoreHost):
             if not store or store.messages.latest_row_id(current, role="user", require_text=False) != row_id:
                 return
             if store.messages.latest_conversation_role(current) in OPEN_TURN_TAIL_ROLES:
-                self._append_to_transcript_serialized(current, message)
+                # Let the public writer resolve the transcript owner under the same reentrant lock.
+                self.append_to_transcript(current, message)
 
     def load_transcript(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the

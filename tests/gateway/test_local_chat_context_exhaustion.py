@@ -51,7 +51,8 @@ async def test_only_a_bots_dm_resets_a_local_chat_that_ran_out_of_context(tmp_pa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", [
-    "exhausted", "overflow", "escaped", "tool", "compressed", "deferred", "other-input", "stale", "internal", "bot",
+    "exhausted", "overflow", "escaped", "provider-400", "tool", "compressed", "deferred",
+    "other-input", "stale", "internal", "bot",
 ])
 async def test_reopening_a_local_overflow_closes_only_its_own_open_input(tmp_path, case):
     """The viewer missed message.complete. A repeated failure must not close a later prompt."""
@@ -64,6 +65,7 @@ async def test_reopening_a_local_overflow_closes_only_its_own_open_input(tmp_pat
             "request_id": "r", "source": "gui", "cwd": str(tmp_path), "model": "fixture", "toolsets": []})
         live = authority.sessions[ref.session_id]
         entry = runner.session_store.lookup_by_session_key(live.route)
+        assert entry is not None
         sid, source = entry.session_id, live.source
         event = MessageEvent(text="this request", source=source, internal=case == "internal",
                              message_id="bot:" + "a" * 32 if case == "bot" else "submission-1")
@@ -93,9 +95,18 @@ async def test_reopening_a_local_overflow_closes_only_its_own_open_input(tmp_pat
             result["failure_reason"] = "context_overflow"
 
         async def deliver():
-            if case == "escaped":
-                return await runner._hmwa_agent_error_reply(
-                    RuntimeError(result["error"]), event, source, entry, live.route, prepared)
+            if case in ("escaped", "provider-400"):
+                error = RuntimeError(result["error"])
+                if case == "provider-400":
+                    # llama.cpp rejected a prompt just 200 tokens over its window (#170698).
+                    class ContextSizeError(RuntimeError):
+                        status_code = 400
+
+                    error = ContextSizeError(
+                        "request (131272 tokens) exceeds the available context size "
+                        "(131072 tokens), try increasing it. private provider payload"
+                    )
+                return await runner._hmwa_agent_error_reply(error, event, source, entry, live.route, prepared)
             failed, hidden, overflow = runner._hmwa_classify_turn_failure(result, [], entry)
             await runner._hmwa_persist_turn_transcript(
                 event=event, source=source, session_entry=entry, session_key=live.route, agent_result=result,
@@ -103,7 +114,9 @@ async def test_reopening_a_local_overflow_closes_only_its_own_open_input(tmp_pat
                 agent_failed_early=failed, hidden_reasoning_incomplete=hidden, is_context_overflow_failure=overflow)
 
         await asyncio.gather(deliver(), deliver())
-        with open_persistence_reader(store_location(db.scope)) as reopened:
+        location = store_location(db.scope)
+        assert location is not None
+        with open_persistence_reader(location) as reopened:
             display = reopened.messages.read_resume_conversations(target).display
         assert [m.content for m in display[:len(rows)]] == [r["content"] for r in rows]
         if case in ("deferred", "other-input", "stale", "internal", "bot"):
@@ -116,5 +129,15 @@ async def test_reopening_a_local_overflow_closes_only_its_own_open_input(tmp_pat
         assert marker.display_metadata["error_surface"]["retryable"] is False
         assert "private provider payload" not in str(marker)
         assert marker.content == _context_overflow_reply()
+
+        # A display-only notice would let replay join the failed input to the next prompt.
+        seed_messages(db, target, {"role": "user", "content": "independent question",
+                                   "display_metadata": {"gateway_input_owner": "next-turn"}})
+        await deliver()  # a late retry must leave that new input open
+        with open_persistence_reader(location) as reopened:
+            replay = reopened.messages.read_resume_conversations(target).model
+        assert [(m.role, m.content) for m in replay[-2:]] == [
+            ("assistant", marker.content), ("user", "independent question"),
+        ]
     finally:
         close_stores_under(db.scope.profile_dir)

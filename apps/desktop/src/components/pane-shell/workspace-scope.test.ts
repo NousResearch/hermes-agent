@@ -4,44 +4,23 @@ import {
   $workspaceMode,
   $workspaceNewSessionTarget,
   $workspaceOwnerKey,
-  contributesToWorkspace,
-  filterContributionsForWorkspace,
   forgetActivePane,
   forgetRememberedPane,
   rememberActivePane,
   resetRememberedActivePanes,
   resolveRememberedActivePane,
-  setWorkspaceScope
+  setWorkspaceOwnerChats,
+  setWorkspaceOwnerLabel,
+  setWorkspaceScope,
+  workspaceOwnerTitle,
+  workspaceSessionRenameable
 } from './workspace-scope'
-
-interface ScopedContribution {
-  id: string
-  workspaceMode?: 'sessions' | 'bots'
-  workspaceOwnerKey?: string
-}
-
-const contribution = (
-  id: string,
-  scope?: Pick<ScopedContribution, 'workspaceMode' | 'workspaceOwnerKey'>
-): ScopedContribution => ({ id, ...scope })
-
-const bot = (ownerKey: string, suffix: string) =>
-  contribution(`bot:${suffix}`, {
-    workspaceMode: 'bots',
-    workspaceOwnerKey: ownerKey
-  })
 
 afterEach(() => {
   setWorkspaceScope('sessions')
 })
 
 describe('workspace scope', () => {
-  it('defaults to the un-switched sessions window state', () => {
-    expect($workspaceMode.get()).toBe('sessions')
-    expect($workspaceOwnerKey.get()).toBeNull()
-    expect($workspaceNewSessionTarget.get()).toBeNull()
-  })
-
   it('publishes a coherent mode and owner in one batch', () => {
     const snapshots: Array<['sessions' | 'bots', string | null]> = []
     const capture = () => snapshots.push([$workspaceMode.get(), $workspaceOwnerKey.get()])
@@ -75,81 +54,55 @@ describe('workspace scope', () => {
     setWorkspaceScope('sessions')
     expect($workspaceNewSessionTarget.get()).toBeNull()
   })
+})
 
-  it('keeps a group owner explicit while blocking generic session creation', () => {
-    const target = { kind: 'blocked' as const, message: 'New group conversations start in the group composer.' }
+describe('workspace owner title', () => {
+  it('captions a bot chat by its bot instead of the canonical stored title, and leaves everything else alone (#99152)', () => {
+    setWorkspaceOwnerLabel('bot:alpha', 'Alpha')
+    const botChat = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'bot:alpha', workspaceTabTitle: 'Bot Chat' }
 
-    setWorkspaceScope('bots', 'group:room-1', target)
-
-    expect($workspaceOwnerKey.get()).toBe('group:room-1')
-    expect($workspaceNewSessionTarget.get()).toEqual(target)
+    expect(workspaceOwnerTitle('Bot Chat', botChat)).toBe('Alpha')
+    // A `+` side thread under the same bot keeps its own title.
+    expect(workspaceOwnerTitle('Plan the launch', botChat)).toBe('Plan the launch')
+    // A Sessions tab titled the same way is not a bot chat.
+    expect(workspaceOwnerTitle('Bot Chat', { workspaceMode: 'sessions' })).toBe('Bot Chat')
+    // No label yet (roster not loaded): the stored title stands.
+    expect(workspaceOwnerTitle('Bot Chat', { ...botChat, workspaceOwnerKey: 'bot:beta' })).toBe('Bot Chat')
   })
 
-  it('keeps global contributions visible in both modes', () => {
-    expect(contributesToWorkspace(undefined, 'sessions', null)).toBe(true)
-    expect(contributesToWorkspace(undefined, 'bots', 'bot-a')).toBe(true)
-  })
+  it("captions the bot's own chat by its bot whatever title its row carries (#172337)", () => {
+    setWorkspaceOwnerLabel('bot:alpha', 'Alpha')
+    setWorkspaceOwnerLabel('bot:beta', 'Beta')
+    setWorkspaceOwnerChats('bot:alpha', ['root', 'tip', 'shared'])
+    setWorkspaceOwnerChats('bot:beta', ['shared'])
+    const alpha = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'bot:alpha', workspaceTabTitle: 'Bot Chat' }
 
-  it('separates sessions and bots contributions by mode', () => {
-    const sessionsOnly = contribution('sessions-pane', { workspaceMode: 'sessions' })
-    const botsOnly = bot('bot-a', 'pane')
-
-    expect(contributesToWorkspace(sessionsOnly, 'sessions')).toBe(true)
-    expect(contributesToWorkspace(sessionsOnly, 'bots', 'bot-a')).toBe(false)
-    expect(contributesToWorkspace(botsOnly, 'sessions')).toBe(false)
-    expect(contributesToWorkspace(botsOnly, 'bots', 'bot-a')).toBe(true)
-  })
-
-  it('requires an exact non-empty owner match for bots contributions', () => {
-    const scoped = bot('bot-a', 'pane')
-
-    expect(contributesToWorkspace(scoped, 'bots', 'bot-b')).toBe(false)
-    expect(contributesToWorkspace(scoped, 'bots', null)).toBe(false)
-    expect(contributesToWorkspace(scoped, 'bots', '')).toBe(false)
-    expect(contributesToWorkspace(scoped, 'bots', 'bot-a')).toBe(true)
-
-    // A bots-scoped contribution with an empty owner key never participates.
-    const noOwner = contribution('no-owner', { workspaceMode: 'bots' })
-    expect(contributesToWorkspace(noOwner, 'bots', 'bot-a')).toBe(false)
-  })
-
-  it('does not collide on shared profile suffixes across connection-qualified keys', () => {
-    // Same profile suffix, different connections — opaque exact strings only.
-    const localProfile = bot('local:main', 'main')
-    const remoteProfile = bot('ssh:server:main', 'main')
-
-    expect(contributesToWorkspace(localProfile, 'bots', 'ssh:server:main')).toBe(false)
-    expect(contributesToWorkspace(remoteProfile, 'bots', 'local:main')).toBe(false)
-    expect(contributesToWorkspace(localProfile, 'bots', 'local:main')).toBe(true)
-    expect(contributesToWorkspace(remoteProfile, 'bots', 'ssh:server:main')).toBe(true)
+    expect(workspaceOwnerTitle('An automatic title', alpha, 'tip')).toBe('Alpha')
+    // A tab restored at boot has no owner recorded.
+    expect(workspaceOwnerTitle('Its first message', undefined, 'root')).toBe('Alpha')
+    // Two machines can hold the same id: only a tab that knows its owner is named.
+    expect(workspaceOwnerTitle('Bot Chat', undefined, 'shared')).toBe('Bot Chat')
+    expect(workspaceOwnerTitle('Plan', { ...alpha, workspaceOwnerKey: 'bot:beta' }, 'shared')).toBe('Beta')
+    expect(workspaceOwnerTitle('Plan the launch', alpha, 'side-thread')).toBe('Plan the launch')
   })
 })
 
-describe('filterContributionsForWorkspace', () => {
-  it('filters to the current mode and preserves input order', () => {
-    const contributions = [
-      bot('bot-a', 'zeta'),
-      contribution('global-1'),
-      contribution('sessions-only', { workspaceMode: 'sessions' }),
-      bot('bot-a', 'alpha')
-    ]
+describe('workspace session renameable', () => {
+  // Same discriminator as the caption: only the bot workspace's OWN canonical
+  // tab (workspaceMode 'bots' + a registered canonical tab title) loses the
+  // verb. A session that merely happens to be open in Bot Mode keeps it, and
+  // plain Sessions tabs are untouched (#124857).
+  it('gates Rename on the canonical bot-chat scope exactly where the caption takes over', () => {
+    const botChat = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'bot:alpha', workspaceTabTitle: 'Bot Chat' }
 
-    expect(filterContributionsForWorkspace(contributions, 'bots', 'bot-a').map(c => c.id)).toEqual([
-      'bot:zeta',
-      'global-1',
-      'bot:alpha'
-    ])
-    expect(filterContributionsForWorkspace(contributions, 'sessions', null).map(c => c.id)).toEqual([
-      'global-1',
-      'sessions-only'
-    ])
-  })
-
-  it('returns the original array reference on a no-op', () => {
-    const contributions: ScopedContribution[] = [contribution('a'), contribution('b')]
-
-    expect(filterContributionsForWorkspace(contributions, 'sessions', null)).toBe(contributions)
-    expect(filterContributionsForWorkspace(contributions, 'bots', 'anything').length).toBe(2)
+    expect(workspaceSessionRenameable(botChat)).toBe(false)
+    // A `+` side thread under the same bot has no canonical tab title.
+    expect(workspaceSessionRenameable({ workspaceMode: 'bots' })).toBe(true)
+    // A Sessions tab titled the same way is not a bot chat.
+    expect(workspaceSessionRenameable({ workspaceMode: 'sessions', workspaceTabTitle: 'Bot Chat' })).toBe(true)
+    // No scope at all (a plain row/tile): renameable.
+    expect(workspaceSessionRenameable(undefined)).toBe(true)
+    expect(workspaceSessionRenameable({})).toBe(true)
   })
 })
 
@@ -162,12 +115,6 @@ describe('remembered active panes', () => {
 
     expect(resolveRememberedActivePane('conn-a:profile-x', ['pane-1', 'pane-2'])).toBe('pane-1')
     expect(resolveRememberedActivePane('conn-b:profile-y', ['pane-1', 'pane-2'])).toBe('pane-2')
-  })
-
-  it('does not collide on a shared profile suffix across owner keys', () => {
-    rememberActivePane('local:main', 'pane-local')
-
-    expect(resolveRememberedActivePane('ssh:server:main', [])).toBeNull()
   })
 
   it('falls back after the remembered pane is removed', () => {

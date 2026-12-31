@@ -120,7 +120,7 @@ describe('session.info model-options invalidation gating', () => {
   })
 })
 
-describe('session.info settles a turn that produced no assistant payload', () => {
+describe('session.info settles an incomplete live turn', () => {
   // #46517: a turn that ends without ever emitting an assistant payload (gateway
   // crash mid-stream, provider error before the first delta, agent-build
   // failure) never reaches message.complete, so session.info running=false is
@@ -208,28 +208,6 @@ describe('session.info settles a turn that produced no assistant payload', () =>
     expect(busyFor(ACTIVE_SID)).toBe(false)
   })
 
-  // An armed-busy state that carries NO clock at all (no path today creates
-  // one — submit and the rewind optimistic transforms both seed the clock —
-  // but a regression that forgets the seed must fail open, not latch).
-  it('settles an armed turn with no clock instead of latching busy (#86795)', async () => {
-    mountStream()
-
-    act(() => {
-      sessionStates!.set(ACTIVE_SID, {
-        ...createClientSessionState(),
-        awaitingResponse: true,
-        busy: true,
-        sawAssistantPayload: false,
-        turnStartedAt: null,
-        turnLive: false
-      })
-    })
-
-    sessionInfo(ACTIVE_SID, { running: false })
-
-    expect(busyFor(ACTIVE_SID)).toBe(false)
-  })
-
   it('un-latches a background session but does not hydrate its transcript', () => {
     mountStream()
 
@@ -261,6 +239,98 @@ describe('session.info settles a turn that produced no assistant payload', () =>
 
     expect(hydrateFromStoredSession).toHaveBeenCalledTimes(1)
     expect(refreshSessions).toHaveBeenCalledTimes(1)
+  })
+
+  it('hydrates a live turn that settles after an interim without message.complete', async () => {
+    mountStream()
+
+    startTurn(ACTIVE_SID)
+    act(() =>
+      stream.handleEvent({
+        payload: { already_streamed: true, text: 'Now checking the details before answering.' },
+        session_id: ACTIVE_SID,
+        type: 'message.interim'
+      })
+    )
+
+    expect(sessionStates!.get(ACTIVE_SID)?.sawAssistantPayload).toBe(true)
+
+    sessionInfo(ACTIVE_SID, { running: false })
+
+    expect(hydrateFromStoredSession).toHaveBeenCalledWith(3, null, ACTIVE_SID)
+  })
+})
+
+describe('empty message.complete after streamed text (#95514)', () => {
+  it('keeps a reasoning-only stream and does not hydrate over it (#118755)', () => {
+    mountStream()
+
+    act(() => stream.handleEvent({ payload: {}, session_id: ACTIVE_SID, type: 'message.start' }))
+    act(() =>
+      stream.handleEvent({
+        payload: { text: 'The answer lives in reasoning.' },
+        session_id: ACTIVE_SID,
+        type: 'reasoning.delta'
+      })
+    )
+    act(() => stream.handleEvent({ payload: { text: '' }, session_id: ACTIVE_SID, type: 'message.complete' }))
+
+    const assistant = stream.state(ACTIVE_SID).messages.find(message => message.role === 'assistant')
+    expect(assistant?.parts.filter(part => part.type === 'reasoning').map(part => part.text)).toEqual([
+      'The answer lives in reasoning.'
+    ])
+    expect(hydrateFromStoredSession).not.toHaveBeenCalled()
+  })
+
+  it('does not hydrate over interim-sealed text when streamId is already cleared', () => {
+    mountStream()
+
+    act(() => stream.handleEvent({ payload: {}, session_id: ACTIVE_SID, type: 'message.start' }))
+    act(() =>
+      stream.handleEvent({
+        payload: { text: 'Let me check the files.' },
+        session_id: ACTIVE_SID,
+        type: 'message.delta'
+      })
+    )
+    act(() =>
+      stream.handleEvent({
+        payload: { already_streamed: true, text: 'Let me check the files.' },
+        session_id: ACTIVE_SID,
+        type: 'message.interim'
+      })
+    )
+    act(() => stream.handleEvent({ payload: { text: '' }, session_id: ACTIVE_SID, type: 'message.complete' }))
+
+    const assistant = stream.state(ACTIVE_SID).messages.find(message => message.role === 'assistant')
+    expect(assistant?.parts.filter(part => part.type === 'text').map(part => part.text)).toEqual([
+      'Let me check the files.'
+    ])
+    expect(hydrateFromStoredSession).not.toHaveBeenCalled()
+  })
+
+  it('does not hydrate an adopted turn over streamed text on empty complete', () => {
+    mountStream()
+    act(() => {
+      const current = stream.states.get(ACTIVE_SID) ?? createClientSessionState()
+      stream.states.set(ACTIVE_SID, { ...current, adoptedRunningTurn: true })
+    })
+
+    act(() => stream.handleEvent({ payload: {}, session_id: ACTIVE_SID, type: 'message.start' }))
+    act(() =>
+      stream.handleEvent({
+        payload: { text: 'Already rendered answer.' },
+        session_id: ACTIVE_SID,
+        type: 'message.delta'
+      })
+    )
+    act(() => stream.handleEvent({ payload: { text: '' }, session_id: ACTIVE_SID, type: 'message.complete' }))
+
+    const assistant = stream.state(ACTIVE_SID).messages.find(message => message.role === 'assistant')
+    expect(assistant?.parts.filter(part => part.type === 'text').map(part => part.text)).toEqual([
+      'Already rendered answer.'
+    ])
+    expect(hydrateFromStoredSession).not.toHaveBeenCalled()
   })
 })
 

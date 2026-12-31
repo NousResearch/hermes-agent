@@ -1599,6 +1599,7 @@ _SWITCH_SNAPSHOT_FIELDS = (
     "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
     "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
     "_credential_pool", "_credential_pool_entry_id", *ROUTE_VERDICT_FIELDS,
+    "_custom_providers", "_use_prompt_caching", "_use_native_cache_layout", "_ollama_num_ctx",
 )
 _MISSING = object()
 
@@ -1619,6 +1620,10 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
             continue  # attribute did not exist before the swap; don't fabricate it
         with contextlib.suppress(Exception):
             setattr(agent, name, value)
+    pin = snapshot.get("_config_context_length", _MISSING)
+    if pin is not _MISSING:  # the switch wrote the compressor's copy of the pin too
+        from agent.agent_init import set_config_context_length
+        set_config_context_length(agent, pin)
 
 
 def resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
@@ -1809,40 +1814,6 @@ def _resolve_switch_context_length(agent, snapshot):
     return custom_providers, effective
 
 
-def _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot) -> None:
-    """Point the context compressor at the new model (rolls back the switch on failure)."""
-    from agent.compaction.output_reservation import refresh_compressor_output_reservation
-    from agent.model_metadata import get_model_context_length
-    if custom_providers is None:
-        try:
-            from hermes_cli.config import get_compatible_custom_providers, load_config
-            custom_providers = get_compatible_custom_providers(load_config())
-        except Exception:
-            custom_providers = None
-    # agent.api_key may be a callable (Azure Foundry Entra ID); get_model_context_length's live probes need a string.
-    ctx_api_key = agent.api_key if isinstance(agent.api_key, str) else ""
-    try:
-        new_context_length = get_model_context_length(
-            agent.model, base_url=agent.base_url, api_key=ctx_api_key, provider=agent.provider,
-            config_context_length=effective_context_length, custom_providers=custom_providers,
-        )
-        refresh_compressor_output_reservation(agent)  # update_model() keeps the old route's reservation
-        agent.context_compressor.update_model(
-            model=agent.model, context_length=new_context_length,
-            base_url=agent.base_url,
-            api_key=agent.api_key,  # context_compressor forwards to call_llm; callable preserved
-            provider=agent.provider,
-            api_mode=agent.api_mode,
-        )
-    except Exception:
-        _restore_switch_snapshot(agent, snapshot)
-        raise
-    # Outside the rollback guard: a probe hiccup must not undo a good switch. Eager, so the aux
-    # clamp lands before the first compaction on the new window, not after it (#114707).
-    from agent.compaction._feasibility import revalidate_compression_feasibility
-    revalidate_compression_feasibility(agent)
-
-
 def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
     agent._fallback_activated = False
@@ -1919,7 +1890,8 @@ def switch_model(
         provider=new_provider, base_url=agent.base_url, api_mode=api_mode, model=new_model
     )
     if hasattr(agent, "context_compressor") and agent.context_compressor:
-        _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot)
+        from agent.model_selection_context import update_switch_compressor
+        update_switch_compressor(agent, custom_providers, effective_context_length, snapshot)
     # Switch is now committed (past all rollback points): retire any outgoing MoA facade once.
     from agent.moa_accounting import retire_moa_facade
     retire_moa_facade(agent, snapshot.get("client"), getattr(agent, "client", None), model=old_model)

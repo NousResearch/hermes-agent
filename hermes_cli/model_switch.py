@@ -1811,10 +1811,10 @@ def switch_model(
         new_model=raw_input.strip(), target_provider=current_provider, trust_config=trust_config)
     route = _route_explicit_provider if explicit_provider else _route_from_model_input
     for step in (route, _resolve_switch_credentials, _validate_switch):
-        fail = step(st)
-        if fail is not None:
+        if (fail := step(st)) is not None:
             return fail
-    return _build_switch_result(st)
+    from agent.model_selection_context import admit_switch_result
+    return admit_switch_result(st, _build_switch_result(st))
 
 
 def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg: Any, alias_credential: Optional[dict] = None) -> dict[str, Any]:

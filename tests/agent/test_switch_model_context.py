@@ -151,7 +151,7 @@ def test_switch_model_reapplies_checked_auxiliary_compression_limit():
     with (
         patch(
             "agent.model_metadata.get_model_context_length",
-            side_effect=[400_000, 80_000],
+            side_effect=lambda model, **_kw: 80_000 if model == "auxiliary-model" else 400_000,
         ),
         patch(
             "agent.auxiliary_client.get_text_auxiliary_client",
@@ -176,7 +176,7 @@ def test_switch_model_reapplies_checked_auxiliary_compression_limit():
     assert agent.context_compressor.threshold_tokens == 80_000
     # Switching to a runtime whose aux fits restores the main-model trigger (no one-way ratchet).
     with (
-        patch("agent.model_metadata.get_model_context_length", side_effect=[400_000, 400_000]),
+        patch("agent.model_metadata.get_model_context_length", return_value=400_000),
         patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(aux_client, "auxiliary-model")),
     ):
         agent.switch_model(

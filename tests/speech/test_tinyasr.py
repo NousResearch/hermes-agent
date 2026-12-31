@@ -197,6 +197,23 @@ def test_using_only_what_is_installed_never_installs_ffmpeg(engine, tmp_path, mo
     assert asked == ["ffmpeg"]
 
 
+@pytest.mark.parametrize("said", ["Okay. Okay.", "Thank you.", "Bye."])
+def test_a_short_spoken_reply_reaches_the_chat(engine, monkeypatch, said):
+    """These are Whisper's inventions for silence, which TinyASR does not have."""
+    from speech.transcription import transcriber as tr
+    from speech.voice.mode import transcribe_recording
+
+    engine["texts"] = {"en": said}
+    monkeypatch.setattr(tr, "transcribe_audio", lambda path, **_kw: tinyasr.transcribe(path, {"local": {"language": "en"}}))
+    assert transcribe_recording(engine["clip"])["transcript"] == said
+
+    engine["texts"] = {}
+    assert transcribe_recording(engine["clip"])["filtered"]
+
+    monkeypatch.setattr(tr, "transcribe_audio", lambda _path, **_kw: {"success": True, "transcript": said, "provider": "local"})
+    assert transcribe_recording(engine["clip"]) == {"success": True, "transcript": "", "filtered": True}
+
+
 def test_an_empty_transcript_is_retried_in_the_users_language_unless_they_set_one(engine):
     engine["heard"], engine["texts"] = {"language": "ja", "p": 0.99, "speech": 8.0}, {"de": "guten Tag"}
     assert tinyasr.transcribe(engine["clip"], {"language": "en"})["transcript"] == "guten Tag"

@@ -43,9 +43,12 @@ _HALLUCINATION_REPEAT_RE = re.compile(
 _TRAILING_MARKS_RE = re.compile("[.!\\s\u2600-\u27bf\ufe0f\U0001f300-\U0001faff]+$")
 
 
-def is_whisper_hallucination(transcript: str) -> bool:
-    """Check if a transcript is a known Whisper hallucination on silence."""
+def is_whisper_hallucination(transcript: str, model: Optional[str] = None) -> bool:
+    """Check if a transcript is empty or a known Whisper hallucination on silence. *model*: the result's
+    ``model``. TinyASR writes nothing for a clip without speech, so its "Okay." and "Thank you." were said."""
     cleaned = transcript.strip().lower()
+    if cleaned and model == "tinyasr":
+        return False
     return (not cleaned or _TRAILING_MARKS_RE.sub("", cleaned) in WHISPER_HALLUCINATIONS
             or bool(_HALLUCINATION_REPEAT_RE.match(cleaned)))
 

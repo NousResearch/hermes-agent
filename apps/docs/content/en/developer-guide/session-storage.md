@@ -497,6 +497,8 @@ set_scope_resolver(resolve)
 
 An agent without a home folder has the scope `ProfileScope(profile_dir=None, name="default", store_key=key)`. The key is an opaque string that only the host and its storage backend interpret. Such a store has no file: `store_location()` returns `None` and the admin functions return `AdminUnsupported`. Code that needs a folder uses `scope.home`, which raises `StoreScopeRefused` when there is none, and no local file is read instead.
 
+An activity with a home folder uses only its own `state.db`. `open_persistence_reader` and `open_store_admin` accept a file path only when it leads to that store, and then open the store rather than the path. If the store file is or becomes a link to another file, every use raises `StoreScopeRefused`, so a host that moves store files elsewhere must move the home folder, not link `state.db`. Admin verbs that take a file path, such as `backup_to`, `restore_from` and `recover_transcripts`, are refused.
+
 Without a resolver, every profile keeps its own `state.db`, as before.
 
 ### Create and Manage Sessions

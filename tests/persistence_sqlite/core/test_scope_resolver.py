@@ -17,7 +17,7 @@ import persistence_assembly as assembly
 from persistence import ProfileScope, SessionId, StoreScopeRefused
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
-from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported
+from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, StoreAdmin
 from persistence.sqlite import SQLiteBackend, _registry
 from tests.persistence_sqlite.conftest import profile_home
 
@@ -501,6 +501,11 @@ def test_a_reader_keeps_the_file_its_link_named_when_it_was_acquired(resolution,
         link.unlink()
         link.symlink_to(files["beta"])
         assert reader.state_meta.get("owner") == "alpha"
+    if hosted:
+        with pytest.raises(StoreScopeRefused):
+            with assembly.open_persistence_reader(link):
+                pytest.fail("opened")
+        return
     with assembly.open_persistence_reader(link) as reader:  # the link was really moved
         assert reader.state_meta.get("owner") == "beta"
 
@@ -516,7 +521,188 @@ def test_a_refused_reader_never_resolves_the_path(resolution):
             pytest.fail("opened")
 
 
+# -- a path is not an authorization --------------------------------------------------------------
+
+
+@pytest.fixture
+def pinned(resolution):
+    """Two real stores and a resolver that answers alpha whatever home a caller names."""
+    scopes = []
+    for name in ("alpha", "beta"):
+        scope = ProfileScope(profile_dir=profile_home(name), name=name)
+        with closing(SQLiteBackend({scope.hermes_home_key: scope.profile_dir / "state.db"})) as backend:
+            store = backend.open(scope)
+            store.state_meta.set("owner", name)
+            store.sessions.create(NewSession(session_id=SessionId(f"{name}-1"), source="cli"))
+            if name == "beta":
+                store.sessions.create(NewSession(session_id=SessionId("beta-2"), source="cli"))
+        scopes.append(scope)
+    assembly.set_scope_resolver(lambda profile=None, *, home=None: scopes[0])
+    yield tuple(scopes)
+    assembly.close_all_stores()
+
+
+def _point_at(link: Path, target: Path) -> None:
+    link.unlink(missing_ok=True)
+    link.symlink_to(target)
+
+
+def _read_owner(path):
+    with assembly.open_persistence_reader(path) as reader:
+        return reader.state_meta.get("owner")
+
+
+_FILE_DOORS = {
+    "reader": _read_owner,
+    "admin": lambda path: assembly.open_store_admin(path).session_row_count(),
+    "admin rw": lambda path: assembly.open_store_admin(path, read_only=False, provider="sqlite").session_row_count(),
+}
+
+
+@pytest.mark.parametrize("named", ["file", "link", "other file"])
+@pytest.mark.parametrize("door", _FILE_DOORS.values(), ids=_FILE_DOORS.keys())
+def test_a_path_to_another_store_is_refused(pinned, tmp_path, door, named):
+    alpha, beta = pinned
+    path = beta.profile_dir / "state.db"
+    if named == "link":
+        _point_at(tmp_path / "state.db", path)
+        path = tmp_path / "state.db"
+    elif named == "other file":  # in alpha's own folder, but not alpha's store
+        path = alpha.profile_dir / "copy.db"
+        path.write_bytes((beta.profile_dir / "state.db").read_bytes())
+    with pytest.raises(StoreScopeRefused):
+        door(path)
+
+
+def test_a_path_to_the_activitys_own_store_opens_it(pinned, tmp_path):
+    alpha, _beta = pinned
+    link = tmp_path / "state.db"
+    _point_at(link, alpha.profile_dir / "state.db")
+    for path in (alpha.profile_dir / "state.db", link):
+        assert _read_owner(path) == "alpha"
+        assert assembly.open_store_admin(path).session_row_count() == 1
+
+
+def test_an_admin_handle_opened_by_path_never_follows_its_link_again(pinned, tmp_path):
+    alpha, beta = pinned
+    link = tmp_path / "state.db"
+    _point_at(link, alpha.profile_dir / "state.db")
+    admin = assembly.open_store_admin(link)
+    kept = admin.session_row_count
+    _point_at(link, beta.profile_dir / "state.db")
+    assert admin.session_row_count() == kept() == 1
+    assert admin.db_path == alpha.profile_dir / "state.db"
+
+
+_OWN_DOORS = {
+    "store": lambda own: assembly.open_persistence(own).state_meta.get("owner"),
+    "reader": lambda own: _read_owner(own.profile_dir),
+    "reader file": lambda own: _read_owner(own.profile_dir / "state.db"),
+    "admin": lambda own: assembly.open_store_admin(own).session_row_count(),
+    "admin file": lambda own: assembly.open_store_admin(own.profile_dir / "state.db").session_row_count(),
+    "repair": lambda own: assembly.open_profile_repair(own, read_only=True).list_gateway_routing_rows(),
+    "health": lambda own: assembly.storage_health(own).initialized(),
+}
+
+
+@pytest.mark.parametrize("door", _OWN_DOORS.values(), ids=_OWN_DOORS.keys())
+def test_a_store_file_that_became_a_link_to_another_store_is_refused(pinned, door):
+    alpha, beta = pinned
+    _point_at(alpha.profile_dir / "state.db", beta.profile_dir / "state.db")
+    with pytest.raises(StoreScopeRefused):
+        door(alpha)
+
+
+@pytest.mark.parametrize("bound", [False, True], ids=["deferred", "bound"])
+def test_what_was_opened_before_its_store_file_became_a_link_is_refused(pinned, bound):
+    alpha, beta = pinned
+    own = alpha.profile_dir / "state.db"
+    admin = assembly.open_store_admin(own)
+    count = admin.session_row_count
+    with assembly.open_persistence_reader(own) as reader:
+        uses = [lambda: reader.state_meta.get("owner"), admin.session_row_count, count]
+        if bound:
+            uses.append(reader.state_meta.get_many)
+            uses[-1] = partial(uses[-1], ("owner",))
+            assert uses[0]() == "alpha" and count() == 1
+        _point_at(own, beta.profile_dir / "state.db")
+        for use in uses:
+            with pytest.raises(StoreScopeRefused):
+                use()
+
+
+def test_an_admin_handle_takes_no_other_file(pinned, tmp_path):
+    """Each verb that is given a path would read or overwrite a store the activity was never asked about."""
+    alpha, beta = pinned
+    other = beta.profile_dir / "state.db"
+    before = other.read_bytes()
+    admin = assembly.open_store_admin(alpha, read_only=False)
+    uses = {
+        "verify_file": lambda: admin.verify_file(other),
+        "restore_from": lambda: admin.restore_from(other),
+        "backup_to": lambda: admin.backup_to(other),
+        "recover_transcripts": lambda: admin.recover_transcripts(other, tmp_path / "out.db"),
+        "has_runtime_ledger_rows": lambda: admin.has_runtime_ledger_rows(other),
+        "has_runtime_ledger_table": lambda: admin.has_runtime_ledger_table(other),
+        "schema_version_of": lambda: admin.schema_version_of(path=other, timeout_s=1),
+        "table_names_of": lambda: admin.table_names_of(other, timeout_s=1),
+        "state_compat_facts": lambda: admin.state_compat_facts(other),
+    }
+    takes_a_path = {name for name, verb in vars(StoreAdmin).items() if not name.startswith("_") and any(
+        "Path" in str(kind) for part, kind in getattr(verb, "__annotations__", {}).items() if part != "return")}
+    assert takes_a_path == set(uses)
+    for name, use in uses.items():
+        with pytest.raises(StoreScopeRefused, match=name):
+            use()
+    assert other.read_bytes() == before and not (tmp_path / "out.db").exists()
+    assert admin.session_row_count() == 1 and admin.preflight_backup()["path"]
+
+
+def test_an_activity_closes_only_its_own_store_by_folder(two_homes):
+    alpha, beta = two_homes
+    with activity(alpha):
+        one = assembly.open_persistence(alpha, eager=True)
+    with activity(beta):
+        two = assembly.open_persistence(beta, eager=True)
+        for folder in (alpha.profile_dir, beta.profile_dir.parent):
+            with pytest.raises(StoreScopeRefused):
+                assembly.close_stores_under(folder)
+        assert _registry.stats()["live_generations"] == 2
+        assert assembly.close_stores_under(beta.profile_dir) == 1
+    one.close()
+    two.close()
+
+
+def test_the_root_homes_activity_leaves_the_profiles_inside_it_open(two_homes):
+    alpha, _beta = two_homes
+    root = ProfileScope(profile_dir=alpha.profile_dir.parent.parent, name="default")
+    with activity(alpha):
+        inner = assembly.open_persistence(alpha, eager=True)
+    with activity(root):
+        own = assembly.open_persistence(root, eager=True)
+        assert _registry.stats()["live_generations"] == 2
+        assert assembly.close_stores_under(root.home) == 1
+        assert _registry.stats()["live_generations"] == 1
+        own.close()
+    inner.close()
+
+
 # -- local parity --------------------------------------------------------------------------------
+
+
+def test_without_a_resolver_file_doors_follow_links_and_admin_verbs_take_paths(resolution, tmp_path):
+    files = {}
+    for name in ("alpha", "beta"):
+        with assembly.open_persistence(assembly.profile_scope(home=profile_home(name))) as store:
+            store.state_meta.set("owner", name)
+        files[name] = store.scope.home / "state.db"
+    link = tmp_path / "state.db"
+    _point_at(link, files["alpha"])
+    admin = assembly.open_store_admin(link)
+    assert _read_owner(link) == "alpha" and admin.verify_file(files["beta"])["valid"]
+    _point_at(files["alpha"], files["beta"])  # a store file kept elsewhere through a link
+    assert _read_owner(files["alpha"]) == _read_owner(link) == _read_owner(files["alpha"].parent) == "beta"
+    assert admin.session_row_count() == 0
 
 
 def test_without_a_resolver_handles_on_several_homes_work_side_by_side_and_are_not_wrapped(resolution):

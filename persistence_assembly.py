@@ -15,13 +15,16 @@ without one nothing here changes. ``profile_scope`` then answers with the resolv
 first use and later use of a handle, or of a repository, awaitable view or admin handle kept from one, asks it again and
 raises ``StoreScopeRefused`` unless it still answers that handle's scope. A scope may have no home folder
 (``ProfileScope.local`` is False): it has no file, no physical admin and no local fallback, and while one is current no
-door reaches a local store by path. Closing a handle and ``close_all_stores`` never ask, so the host can always release.
+door reaches a local store by path. An activity with one opens by path only its own store: a path leading elsewhere, or
+a store file that became a link, is refused, at the open and at every later use. Closing a handle and
+``close_all_stores`` never ask, so the host can always release.
 """
 
 from __future__ import annotations
 
 import inspect
 import logging
+import os
 import queue
 import re
 import threading
@@ -133,13 +136,27 @@ class _ScopeResolution:
         return scope
 
     def require(self, scope: ProfileScope) -> None:
-        """Refuse unless the current activity may use ``scope``'s store."""
+        """Refuse unless the current activity may use ``scope``'s store. Under a resolver a local store must also lie at
+        its own path: a ``state.db`` that is, or has become, a link would serve another file under this scope's name."""
         current = self.resolve()
         if current is None:
             if not scope.local:
                 raise StoreScopeRefused("a store without a home folder opens only under a scope resolver")
         elif current != scope:
             raise StoreScopeRefused("the current activity may not use this store")
+        elif scope.local and not _is_store_file(_state_db(scope), scope):
+            raise StoreScopeRefused("this profile's store file is a link to another file")
+
+    def own_store(self, path: Path, scope: ProfileScope) -> bool:
+        """Under a resolver, whether to open ``scope``'s store in place of the file ``path``: True once ``path`` proved to
+        lead to it, refused when it does not. The caller then drops ``path``, so nothing follows it again. False
+        without a resolver, where ``path`` is opened as it is."""
+        if self.resolver is None:
+            return False
+        self.require(scope)
+        if not (scope.local and _is_store_file(path, scope)):
+            raise StoreScopeRefused("this file is not the current activity's store")
+        return True
 
     def require_local_activity(self, what: str) -> None:
         """Refuse a door that takes a local path while the current activity has no home folder."""
@@ -151,7 +168,27 @@ class _ScopeResolution:
         """``admin`` with ``check`` before each verb; itself without a resolver, or when it is the refusal answer."""
         if self.resolver is None or isinstance(admin, AdminUnsupported):
             return admin
-        return GuardedRepository(admin, check, protocol)
+        return GuardedRepository(_OwnFileAdmin(admin), check, protocol)
+
+
+class _OwnFileAdmin:
+    """An admin handle that acts on its own store only: a verb that is given a path (a file to inspect, recover, restore
+    from or back up to) refuses, since no resolver was asked whose file that is."""
+
+    __slots__ = ("__admin",)
+
+    def __init__(self, admin: Any) -> None:
+        self.__admin = admin
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self.__admin, name)
+        if not callable(value) or not any("Path" in str(part.annotation) for part in inspect.signature(value).parameters.values()):
+            return value
+
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise StoreScopeRefused(f"{name} takes a file, and an activity's admin handle acts on its own store only")
+
+        return refuse
 
 
 _resolution = _ScopeResolution()
@@ -364,6 +401,11 @@ def _state_db(scope: ProfileScope) -> Path:
     return Path(scope.hermes_home_key) / "state.db"
 
 
+def _is_store_file(path: Path, scope: ProfileScope) -> bool:
+    """Whether ``path``, every link followed, is ``scope``'s store file at its own place in the home folder."""
+    return os.path.normcase(path.expanduser().resolve(strict=False)) == str(_state_db(scope))
+
+
 def _bind_folderless(scope: ProfileScope) -> Any:
     """The store of a scope without a home folder. The built-in SQLite keeps a file per home, so it serves none."""
     raise ValueError(f"no persistence provider serves {scope.name!r}: it has no home folder")
@@ -423,6 +465,7 @@ def open_persistence_reader(target: str | Path | None, *, patience_s: Optional[f
     configured provider and assembles its backend; closing the handle closes that backend. ``patience_s`` is how
     long the handle's open and its reads wait for a store another connection holds before raising
     ``StoreContention`` (a verb that sets its own wait reads with that one); None keeps the backend's read wait.
+    Under a scope resolver a file target must be the current activity's own store and opens as that scope.
     With ``check_drift`` the handle's connection, when it opens (``ready()`` or the first repository read; fetching a
     repository such as ``reader.sessions`` opens nothing), also runs ``StoreAdmin.schema_drift_reason``'s probe and
     raises ``DeclarativeDrift`` with that reason, so a browse needs no second connection for it. Such a handle also
@@ -436,6 +479,8 @@ def open_persistence_reader(target: str | Path | None, *, patience_s: Optional[f
     if path is not None:
         _resolution.require_local_activity("read a store file")
     _resolution.require(scope)
+    if path is not None and _resolution.own_store(path, scope):
+        path = None
     # Fixed now, not at the first use: a link moved in between would lead this handle to another file.
     store = path.expanduser().resolve(strict=False) if path is not None else None
     backends: list[Any] = []
@@ -506,30 +551,28 @@ def open_store_admin(target: ProfileScope | Path, *, read_only: bool = True,
     ``AdminUnsupported`` when the backend has no physical admin capability. A profile's store uses that profile's
     configured provider. A file target reads no configuration of the folder it lies in: it uses ``provider`` when the
     caller passes one, else the provider configured for the current home; an unknown provider raises ``ValueError``.
-    A scope without a home folder has no store file, so it answers ``AdminUnsupported`` whatever its provider."""
+    A scope without a home folder has no store file, so it answers ``AdminUnsupported`` whatever its provider. Under a
+    scope resolver a file target must be the current activity's own store and opens as that scope, and the handle's
+    verbs that take a path refuse."""
     if isinstance(target, ProfileScope):
         _resolution.require(target)
         if not target.local:
             return AdminUnsupported(PHYSICAL_ADMIN, _FOLDERLESS)
         scope, path = target, _state_db(target)
         provider = _provider_for_home(scope.home)
-
-        def check() -> None:
-            _resolution.require(scope)
     else:
         from hermes_constants import get_hermes_home
 
-        def check() -> None:
-            _resolution.require_local_activity("open a store file")
-
-        check()
+        _resolution.require_local_activity("open a store file")
         path = Path(target).expanduser().resolve(strict=False)
         scope = profile_scope(home=path.parent)
+        if _resolution.own_store(path, scope):
+            return open_store_admin(scope, read_only=read_only)
         if provider is None:
             provider = _provider_for_home(get_hermes_home())
     admin = _admin_door(provider, {scope.hermes_home_key: path}, read_only,
                         lambda backend: backend.open_store_admin(target, read_only=read_only))
-    return _resolution.guarded_admin(admin, StoreAdmin, check)
+    return _resolution.guarded_admin(admin, StoreAdmin, lambda: _resolution.require(scope))
 
 
 def open_profile_repair(scope: ProfileScope, *, read_only: bool) -> ProfileRepairAdmin | AdminUnsupported:
@@ -617,10 +660,16 @@ def live_stores() -> Iterator[list[Persistence]]:
 
 def close_stores_under(directory: str | Path) -> int:
     """Force-close every store this process holds under ``directory`` (profile delete); returns how many closed. A
-    backend that held one acquires it again on its next touch."""
+    backend that held one acquires it again on its next touch. Under a scope resolver ``directory`` must be the
+    current activity's own home, and only its store closes."""
     _resolution.require_local_activity("close the stores under a folder")
     from persistence.sqlite import _registry
 
+    current = _resolution.resolve()
+    if current is not None:
+        if canonical_home_key(Path(directory)) != current.store_key:
+            raise StoreScopeRefused("this folder is not the current activity's home")
+        return _registry.close_all_under(_state_db(current))
     return _registry.close_all_under(directory)
 
 

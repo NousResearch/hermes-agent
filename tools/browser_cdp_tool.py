@@ -380,15 +380,31 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
                        "result": _redact_cdp_method_result(method, result_msg.get("result", {}))}, ensure_ascii=False)
 
 
-def _record_driven_target(task_id: str, target_id: str) -> None:
+def _target_is_page_on(endpoint: str, target_id: str) -> bool:
+    """Whether ``target_id`` is a page on ``endpoint``. A worker/service_worker (or another endpoint's
+    target) is not a tab the vault could focus, and a target list that cannot be read must not move the
+    driven tab either."""
+    try:
+        infos = _run_async(_cdp_call(endpoint, "Target.getTargets", {}, None, 5.0)).get("targetInfos") or []
+    except (TimeoutError, RuntimeError, OSError, ValueError, WebSocketException) as exc:
+        logger.debug("browser_cdp: driven-target probe failed: %s", redact_cdp_url(exc))
+        return False
+    return any(t.get("targetId") == target_id and t.get("type") == "page" for t in infos)
+
+
+def _record_driven_target(task_id: str, target_id: str, endpoint: str) -> None:
     """Record the tab a targeted ``browser_cdp`` call drove on the task's supervisor, attaching one on the
-    configured endpoint when the call was the first thing to touch it. A later ``browser_vault`` fill then
-    focuses that tab, and the task is known to drive a real page (Desktop preview stops being its default)."""
+    configured endpoint when the call was the first thing to touch it. Only a ``page`` target on the
+    supervisor's OWN endpoint is the task's tab: inspecting a worker, or a target of another browser, leaves
+    the tab browser_exec recorded (and the Desktop preview default) untouched. A later ``browser_vault`` fill
+    then focuses that tab, and the task is known to drive a real page."""
     supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)
     if supervisor is None:  # browser.cdp_url set without browser_exec: attach on demand
         browser_session_cdp.ensure_cdp_supervisor(task_id)
         supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)
-    if supervisor is not None:
+    if supervisor is None or supervisor.cdp_url != endpoint:
+        return
+    if _target_is_page_on(endpoint, target_id):
         supervisor.set_driven_target(target_id)
 
 
@@ -456,7 +472,7 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     payload: dict[str, Any] = {"success": True, "method": method, "result": _redact_cdp_method_result(method, result)}
     if target_id:
         payload["target_id"] = target_id
-        _record_driven_target(effective_task_id, target_id)  # the tab this call drove is the task's page
+        _record_driven_target(effective_task_id, target_id, endpoint)  # only a page of THIS browser
     return json.dumps(payload, ensure_ascii=False)
 
 

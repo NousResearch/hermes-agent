@@ -1,0 +1,211 @@
+"""Supervisor lifetime across idle sweeps: read-only lookups and user-prompt pins (browser/session_lifecycle.py)."""
+
+import json
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from browser import session as bs
+from browser import session_lifecycle as lifecycle
+
+
+def test_read_only_supervisor_lookups_do_not_refresh_the_janitor_clock(monkeypatch):
+    """The janitor's 30 s sweeps read the registry (``cleanup_inactive_sessions`` →
+    ``_sweep_shared_browser_tabs`` → ``_supervisor_driven_target`` → ``get``): none of those reads may
+    refresh the idle clock, or a shared-profile session nobody uses could never expire. A browser tool's
+    ``touch=True`` still refreshes it."""
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {})
+    monkeypatch.setattr(bs, "_session_owner_homes", {"idle-task": ""})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    sup = SimpleNamespace(_driven_target_id=None,
+                          snapshot=lambda: SimpleNamespace(pending_dialogs=()))
+    with (
+        patch.object(SUPERVISOR_REGISTRY, "_by_task", {"idle-task": sup}),
+        patch.object(lifecycle, "_human_holds_in_scope", lambda key, info: False),
+        patch.object(lifecycle, "_prune_shared_browser_tabs"),
+        patch.object(lifecycle, "_stop_idle_named_daemons"),
+    ):
+        bs._active_sessions["idle-task"] = {
+            "session_name": "s", "launcher_key": "L-idle", "shared_profile": True,
+            "cdp_url": "ws://127.0.0.1:1/devtools/browser/x",
+        }
+        bs._session_last_activity["idle-task"] = last = time.time()
+
+        lifecycle.cleanup_inactive_sessions()
+        assert lifecycle._supervisor_driven_target("idle-task", {"owner_task_id": None}) is None
+        assert SUPERVISOR_REGISTRY.get("idle-task") is sup
+        assert bs._session_last_activity["idle-task"] == last
+
+        assert SUPERVISOR_REGISTRY.get("idle-task", touch=True) is sup
+        assert bs._session_last_activity["idle-task"] > last
+
+
+def test_enter_code_prompt_pins_the_standalone_supervisor(monkeypatch):
+    """A user can take 150 s to find a code while the janitor runs: the pin keeps the bare task's
+    supervisor and the records it owns (``<task>@<home>``) out of the sweep, and both clocks restart
+    from the prompt's release — atomically with the unpin, so nothing is reapable in between."""
+    from agent.vault_backends import unlock as unlock_mod
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from tools import browser_vault_tool
+
+    class _Clock:
+        now = 1_000.0
+
+        def time(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {"t": 1_000.0, "t@profile": 1_000.0})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    stopped: list[bool] = []
+    sup = SimpleNamespace(stop=lambda: stopped.append(True), current_page_session=lambda: "S1")
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"t": sup})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    during: dict[str, bool] = {}
+
+    def prompt(site, hint):
+        clock.now += 150  # the user searches for the code while the janitor runs
+        lifecycle.cleanup_inactive_sessions()
+        during["alive"] = SUPERVISOR_REGISTRY.get("t") is sup
+        during["owned_alive"] = "t@profile" in bs._session_last_activity
+        return "246810"
+
+    controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code", "autocomplete": "one-time-code"}]
+    fake_eval = lambda t, e: {"success": True,
+                              "result": json.dumps(controls) if "querySelectorAll" in e else "https://acme.test/2fa"}
+    fake_secret = lambda t, e: {"success": True, "result": json.dumps({"filled": 1})}
+    unlock_mod.set_code_prompt_callback(prompt)
+    try:
+        with patch("agent.vault_backends.unlock.can_prompt_here", return_value=True), \
+             patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_secret):
+            out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
+    finally:
+        unlock_mod.set_code_prompt_callback(None)
+
+    assert out["success"] and during == {"alive": True, "owned_alive": True}, out
+    assert bs._session_last_activity == {"t": 1_150.0, "t@profile": 1_150.0}
+    bs._session_owner_homes.pop("t", None)  # the sweeps must not re-enter a profile scope
+    clock.now += 60  # 60 s after the release is not idle yet
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == [] and "t" in bs._session_last_activity
+    clock.now += 61  # 121 s after the release: genuinely idle
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == [True]
+    assert "t" not in bs._session_last_activity and "t@profile" not in bs._session_last_activity
+
+
+def test_save_login_prompt_pins_the_standalone_supervisor(monkeypatch):
+    """The user can take minutes to type a login: the masked prompt holds the supervisor out of the
+    janitor, and expiry resumes from the prompt's release."""
+    from agent.vault_backends import unlock as unlock_mod
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from tools import browser_vault_tool
+
+    class _Clock:
+        now = 1_000.0
+
+        def time(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {"t": 1_000.0})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    stopped: list[bool] = []
+    sup = SimpleNamespace(stop=lambda: stopped.append(True), has_driven_page=True,
+                          current_page_session=lambda: "S1")
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"t": sup})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    monkeypatch.setattr(unlock_mod, "can_prompt_here", lambda *a: True)
+    monkeypatch.setattr(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None)
+    monkeypatch.setattr(browser_vault_tool, "_current_page_origin", lambda task_id: "https://acme.test")
+    during: dict[str, bool] = {}
+
+    def prompt(origin, host):
+        clock.now += 150  # the user types the login while the janitor runs
+        lifecycle.cleanup_inactive_sessions()
+        during["alive"] = SUPERVISOR_REGISTRY.get("t") is sup
+        # Returning None declines the save: it stops here, the pin's job is done.
+
+    monkeypatch.setattr(unlock_mod, "get_save_login_prompt_callback", lambda: prompt)
+
+    out = json.loads(browser_vault_tool.browser_vault_save_login(task_id="t"))
+    assert out["error_type"] == "save_declined" and during["alive"], out
+    assert bs._session_last_activity["t"] == 1_150.0
+    bs._session_owner_homes.pop("t", None)  # the sweeps must not re-enter a profile scope
+    clock.now += 60
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == [] and "t" in bs._session_last_activity
+    clock.now += 61
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == [True] and "t" not in bs._session_last_activity
+
+
+def test_payment_confirmation_pins_the_standalone_supervisor(monkeypatch):
+    """An unanswered card confirmation is not idle: the supervisor survives the prompt and is reaped
+    only once the released prompt's own idle time runs out."""
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from tools import browser_vault_tool
+
+    class _Clock:
+        now = 1_000.0
+
+        def time(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {"t": 1_000.0})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    stopped: list[bool] = []
+    sup = SimpleNamespace(stop=lambda: stopped.append(True), has_driven_page=True,
+                          current_page_session=lambda: "S1")
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"t": sup})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    meta = SimpleNamespace(kind="payment", label="card")
+    backend = SimpleNamespace(name="vault", needs_unlock=False, get_meta=lambda handle: meta)
+    monkeypatch.setattr("agent.vault_backends.backend_for_handle", lambda handle: backend)
+    monkeypatch.setattr(browser_vault_tool, "_bound_page_origin",
+                        lambda *a, **k: SimpleNamespace(origin="https://acme.test"))
+    during: dict[str, bool] = {}
+
+    def confirm(label, origin):
+        clock.now += 150  # the user decides while the janitor runs
+        lifecycle.cleanup_inactive_sessions()
+        during["alive"] = SUPERVISOR_REGISTRY.get("t") is sup
+        return False  # declined: the fill stops here
+
+    monkeypatch.setattr(browser_vault_tool, "_confirm_payment_fill", confirm)
+
+    out = json.loads(browser_vault_tool.browser_vault_fill("card-handle", task_id="t"))
+    assert out["error_type"] == "payment_declined" and during["alive"], out
+    assert bs._session_last_activity["t"] == 1_150.0
+    bs._session_owner_homes.pop("t", None)  # the sweeps must not re-enter a profile scope
+    clock.now += 60
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == [] and "t" in bs._session_last_activity
+    clock.now += 61
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == [True] and "t" not in bs._session_last_activity

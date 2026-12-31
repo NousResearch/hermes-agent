@@ -139,10 +139,11 @@ class TestTurnResultDecidesWhatIsJudged:
         ({**_CUT, "final_response": "half a sen", "error": "Response remained truncated"}, False),
         ({**_CUT, "final_response": "half a sen", "error": None, "interrupted": False}, False),
         ({"completed": False, "failed": True, "final_response": "refused", "error": "refused"}, False),
+        ({"completed": True, "turn_exit_reason": "blocked_by_plugin_pre_llm_call", "final_response": "Quota exceeded"}, False),
         (None, False),
         (_SUMMARY, True),
         ({"completed": True, "failed": False, "final_response": "did some work"}, True),
-    ], ids=["cut-off", "server-ended", "failed", "no-result", "iteration-summary", "reply"])
+    ], ids=["cut-off", "server-ended", "failed", "plugin-veto", "no-result", "iteration-summary", "reply"])
     def test_goal_and_loop_judge_only_a_real_reply(self, hermes_home, result, judged):
         """A cut-off turn (no ``failed`` key) was judged as an answer and queued another paid turn."""
         cli, mgr = _make_cli_with_goal(f"sid-outcome-{uuid.uuid4().hex}")

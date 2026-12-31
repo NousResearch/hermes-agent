@@ -13,6 +13,7 @@ import importlib
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -139,6 +140,23 @@ def test_tui_tick_fires_when_idle_and_due(server, session):
     assert "poll the build" in fired.get("text", "")
     # Session claimed for the wakeup turn.
     assert s["running"] is True
+
+
+def test_plugin_veto_releases_tick_without_judging_until(server, session):
+    from hermes_cli.loops import LoopManager
+
+    sid, key, current = session
+    mgr = LoopManager(key)
+    mgr.set("poll CI", interval_seconds=60, until="CI passes")
+    with patch("hermes_cli.goals.judge_goal", return_value=("continue", "pending", False, None, False)) as judge:
+        for reason, text in [("blocked_by_plugin_pre_llm_call", "Quota exceeded"), ("text_response", "CI pending")]:
+            mgr.state.next_due_at = time.time() - 1
+            assert mgr.fire_tick() is not None
+            turn = SimpleNamespace(result={"completed": True, "turn_exit_reason": reason}, tts_queue=None)
+            server._after_complete_turn(sid, current, turn, text)
+            mgr = LoopManager(key)
+            assert not mgr.state.awaiting_response and mgr.state.status == "active"
+        judge.assert_called_once_with("CI passes", "CI pending")
 
 
 def test_tui_tick_defers_when_running(server, session):

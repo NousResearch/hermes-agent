@@ -85,14 +85,10 @@ def _is_successful_goal_turn(result: Any, status: str, raw: Any) -> bool:
     A non-failed ``max_iterations_reached(...)`` handoff is a resumable turn boundary, not a
     failure: its summary must reach the judge so an active goal continues (#102213). Failed,
     interrupted and other ``completed is False`` turns still stay out (cf. #63180)."""
-    from agent.turn_failure_copy import is_max_iteration_handoff
+    from agent.turn_failure_copy import is_goal_evidence_turn
     if status != "complete" or not isinstance(raw, str) or not raw.strip():
         return False
-    if not isinstance(result, dict):
-        return True
-    if result.get("failed") or result.get("interrupted"):
-        return False
-    return result.get("completed") is not False or is_max_iteration_handoff(result)
+    return not isinstance(result, dict) or is_goal_evidence_turn(result)
 
 
 def _active_goal_manager(session: dict, *, judging: bool = False):
@@ -565,8 +561,10 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
             loop_state = loop_mgr.state
             if loop_state is not None and loop_state.awaiting_response:
                 from hermes_cli.goals import judge_on_agent_route
+                # Release the tick even when the displayed text is only a plugin notice.
+                reply = raw if _is_successful_goal_turn(st.result, "complete", raw) else ""
                 with judge_on_agent_route(session.get("agent")):
-                    loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
+                    loop_decision = loop_mgr.complete_tick(reply)
                 if loop_msg := loop_decision.get("message") or "":
                     _emit("status.update", sid, {"kind": "loop", "text": loop_msg})
     except Exception as _loop_exc:

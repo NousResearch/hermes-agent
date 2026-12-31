@@ -112,9 +112,8 @@ _WS_DISPATCH_QUEUE_MAX = 256
 # waiting for it. The exception is a manual compress and what queued behind it (``_place``): reads of
 # that chat answer from before the summary, which takes minutes.
 # ``session.control.read`` is NOT one: the legacy snapshot asks the goal manager whether a loop is
-# blocked, which clears an expired wait by saving the whole goal it loaded, and a client applies the
-# reply as the loop's state. Beside a later ``/loop pause`` it could undo the persisted pause and
-# repaint "active" over the pause push, so it keeps arrival order with the control writes.
+# blocked, which clears an expired wait by saving the whole goal it loaded. On the session authority it
+# only projects stored state and has its own place (``_WS_CONTROLS``).
 _WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage"})
 # Desktop's post-create burst. These qualify only on the session authority, whose handlers were read
 # as pure projections (gateway/session_ancillary.py, session_config.py, session_discovery.py,
@@ -127,22 +126,29 @@ _WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.t
 # (``_has_any_provider_configured`` never creates or refreshes a credential) and ``inbox.list`` is two
 # queries. ``setup.runtime_check`` is NOT one: resolving a runtime can refresh and save a token.
 _WS_OWNER_READ_METHODS = frozenset({
-    "subagent.list", "process.list", "config.get", "commands.catalog", "complete.path", "session.active_list",
-    "model.options", "complete.slash", "setup.status", "inbox.list",
+    "session.info", "subagent.list", "process.list", "config.get", "commands.catalog", "complete.path",
+    "session.active_list", "model.options", "complete.slash", "setup.status", "inbox.list",
 })
 # What may leave the ordered chain (``_WSDispatchLanes._place``): requests that name one chat this authority
 # owns and can neither save a default nor change the connection or another chat, so only that chat's
 # frames wait for them. Anything not listed, new methods included, keeps main's order. Besides these: a
-# manual compress and a slash command that only reads (``_harmless``). Turns and reopens read the profile's
-# settings, so all of them still wait for the chain's newest possible change (``_WS_CHANGES`` in ``last``).
+# manual compress and a slash command that only reads or only changes this chat's goal or loop, which may wait
+# for a model (``/goal draft``) (``_harmless``). Turns and reopens read the profile's settings, so all of them still wait for the chain's newest possible change (``_WS_CHANGES`` in ``last``).
 _WS_CHAT_METHODS = frozenset({
     "prompt.submit",  # admits into this chat's queue
     "shell.exec",  # one captured ``!cmd`` in this chat's folder
     "session.resume",  # attaches to a chat already loaded; adopting an unloaded one stays in the chain
     "file.attach", "image.attach_bytes", "media.attach_bytes",  # staged for this chat's next submit
     "rollback.file_restore",  # one file in this chat's folder; may wait for the checkpoint store
+    "session.control",  # this chat's goal, loop or heartbeat, as /goal and /loop (``_WS_AUTOMATION_COMMANDS``)
 })
 _WS_CHANGES = object()
+# With its session id, the key in ``last`` of what may change one chat's goal, loop or heartbeat, and of the
+# reads of them. A client opens a chat with that read, and shows its controls as unavailable once it misses
+# the request deadline, so it waits for nothing else: not for the chain, nor for a slow command in the
+# chat itself (#178416). Read and changes keep arrival order, so no reply repaints a loop paused after it.
+_WS_CONTROLS = object()
+_WS_AUTOMATION_COMMANDS = frozenset({"goal", "loop"})
 # How long a request started on an idle socket holds the frames behind it. Quick requests finish within it,
 # so the chats a reconnect reopens still run one at a time and the first (the one on screen) is not
 # slowed by the rest; once something slow runs, nothing pays it.
@@ -196,8 +202,9 @@ _WS_COMPRESS_OVERTAKERS = frozenset({"session.resume", "session.control.read", "
 _WS_PROFILE_START_WAIT_S = 20.0
 # A viewer's answer to an open server→client request (its response frame, a batch clarify's
 # ``clarify.lock``) settles in memory and never queues: the serial lane may be running the very handler
-# that waits for it (a plugin slash command's ``ctx.ask_choice`` under ``slash.exec``).
-_WS_ANSWER_METHODS = frozenset({"clarify.lock"})
+# that waits for it (a plugin slash command's ``ctx.ask_choice`` under ``slash.exec``). So does the
+# card's ``clarify.activity`` while they are still filling it in.
+_WS_ANSWER_METHODS = frozenset({"clarify.lock", "clarify.activity"})
 
 
 def _answers_open_request(req: Any) -> bool:
@@ -217,15 +224,29 @@ def _harmless(req: Any, method: Any, params: dict) -> bool:
         return False  # opens another chat than the one named, maybe an unloaded one
     if method not in ("slash.exec", "command.dispatch"):
         return method in _WS_CHAT_METHODS or _starts_compress(req)
+    name, verdict = _slash(method, params)
+    return verdict == "read" or name in _WS_AUTOMATION_COMMANDS
+
+
+def _changes_controls(req: Any, method: Any, params: dict) -> bool:
+    """May this request change the goal, loop or heartbeat of the chat it names? Anything not known to be
+    unable to, new methods included."""
+    if method in ("slash.exec", "command.dispatch"):
+        return _slash(method, params)[1] != "read"
+    return method == "session.control" or not _harmless(req, method, params)
+
+
+def _slash(method: Any, params: dict) -> tuple[str | None, str | None]:
+    """A slash command's registered name and verdict; ``(None, None)`` for one that may do anything."""
     from gateway.session_commands import _parse, command_verdict
     from hermes_cli.commands import resolve_command
     from persistence.core.errors import AuthorityRefusal
     try:
         name, arg = _parse(params, method == "command.dispatch")
-        definition = resolve_command(name)  # None: a skill, plugin or quick command, which may do anything
-        return definition is not None and command_verdict(definition.name, arg) == "read"
+        definition = resolve_command(name)  # None: a skill, plugin or quick command
+        return (definition.name, command_verdict(definition.name, arg)) if definition else (None, None)
     except AuthorityRefusal:
-        return False
+        return None, None
 
 
 # Per-token streaming frames (STREAMING_EVENT_TYPES) are coalesced: buffered and flushed as a batch on
@@ -684,9 +705,10 @@ class _WSDispatchLanes:
         self.held_waiting: dict[str, asyncio.Event] = {}
         self.held_dropped: set[str] = set()
         # The unfinished ordered frames, oldest first. ``last``: the newest one of each chat, by session id,
-        # the chain (None) and what may change a setting (``_WS_CHANGES``). ``compressing``: per chat, its
-        # newest unfinished manual compress, and what a read and an open of the chat wait for meanwhile: never
-        # for a summary, a repeated compress included. All three also sit in ``held_lanes``.
+        # of its controls (``_WS_CONTROLS``), the chain (None) and what may change a setting (``_WS_CHANGES``).
+        # ``compressing``: per chat, its newest unfinished manual compress, and what a read and an open of the
+        # chat wait for meanwhile: never for a summary, a repeated compress included. All three also sit in
+        # ``held_lanes``.
         self.frames: dict[asyncio.Task, Any] = {}
         self.last: dict[Any, asyncio.Task] = {}
         self.compressing: dict[Any, tuple[asyncio.Task, set[asyncio.Task], set[asyncio.Task]]] = {}
@@ -787,11 +809,16 @@ class _WSDispatchLanes:
         params = self._params(req)
         sid = params.get("session_id")
         sid = sid if isinstance(sid, str) and sid else None
+        controls = (_WS_CONTROLS, sid)
+        if sid and method == "session.control.read" and self._owned(req, params):
+            return {self.last[controls]} if controls in self.last else set(), {controls}
         harmless = sid and _harmless(req, method, params) and self._owned(req, params)
         # A session list writes nothing; one by title may restore the chat it finds.
         reads = "title" not in params if method == "session.list" else (
             self._concurrent_read(req, method) and self._runs_beside(req, method))
         holds = {sid} if harmless else {sid, None} if reads else {sid, None, _WS_CHANGES}
+        if sid and not reads and _changes_controls(req, method, params):
+            holds.add(controls)
         waits = {self.last[key] for key in holds | {_WS_CHANGES} if key in self.last}
         summary, read_waits, open_waits = self.compressing.get(sid, (None, set(), set())) if sid else (None, set(), set())
         if summary:
@@ -801,7 +828,7 @@ class _WSDispatchLanes:
             if method in _WS_COMPRESS_OVERTAKERS and newest == {summary}:
                 return waits - newest | open_waits, holds - {sid}
         # A manual compress and what queues behind it hold only their own chat: the summary takes minutes.
-        return waits, {sid} if summary or _starts_compress(req) else holds
+        return waits, holds & {sid, controls} if summary or _starts_compress(req) else holds
 
     def _owned(self, req: Any, params: dict) -> bool:
         """The chat *req* names is live on the authority dispatch routes it to: a sibling profile's when

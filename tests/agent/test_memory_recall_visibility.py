@@ -630,7 +630,7 @@ def test_a_pasted_recall_block_stays_the_users_text_after_the_store_reloads_it(t
     pasted = "a log I found:\n" + (compose_user_api_content("", CH36, "") or "").lstrip()
     _, quoted, _ = _send([], pasted, "")                       # the user quotes a fence; nothing is injected
     reloaded = _flush_and_reload(tmp_path / "pasted", quoted)
-    assert "<memory-context>" in reloaded[0]["api_content"] and "<memory-context>" not in reloaded[0]["content"]
+    assert "<quoted-memory-context>" in reloaded[0]["api_content"] and "<memory-context>" not in reloaded[0]["content"]
     assert _send(reloaded, ASK, CH36)[0] == CH36               # resume parity with the live path
     _, genuine, _ = _send([], ASK, CH36)                       # control: Hermes injected it, then a reload
     assert _send(_flush_and_reload(tmp_path / "genuine", genuine), ASK, CH36)[0] == ""

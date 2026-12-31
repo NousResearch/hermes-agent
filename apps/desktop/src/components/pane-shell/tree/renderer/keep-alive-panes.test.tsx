@@ -4,10 +4,12 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { usePaneGroup, usePaneLifecycle, usePaneVisible } from '../../pane-visibility'
+import { toggleExpandedPane } from '../expanded-pane'
 import { group, type LayoutNode, split } from '../model'
 import { setTreePaneParked, startTreePaneBody, startTreePaneOffscreen } from '../parked-panes'
 import {
@@ -489,4 +491,113 @@ it('uses the same live guest when a collapsible pane moves into the narrow overl
   expect(guest()).toBe(page)
   expect(page.dataset.visible).toBe('true')
   expect(disconnected).not.toContain(page)
+})
+
+it('grows a zone over the layout without moving its body, and Escape restores it', () => {
+  registerPane('live')
+  registerPane('plain', false)
+  setTree(split('row', [group(['plain'], { id: 'chat' }), group(['live'], { id: 'side' })]))
+  render(<LayoutTreeRoot />)
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+  const chat = window.document.querySelector('[data-tree-group="chat"]')!
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(window.document.querySelector('[data-pane-expanded]')?.getAttribute('data-tree-group')).toBe('side')
+  expect(host.classList.contains('fixed')).toBe(true)
+  expect(chat.hasAttribute('inert')).toBe(true)
+
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(window.document.querySelector('[data-pane-expanded]')).toBeNull()
+  expect(host.classList.contains('fixed')).toBe(false)
+  expect(chat.hasAttribute('inert')).toBe(false)
+  expect(guest()).toBe(page)
+  expect(disconnected).not.toContain(page)
+})
+
+// Chromium keeps a removed <webview> as its focused page, and the next one then never gets the focus.
+it('gives up focus before a closed body leaves the document', () => {
+  const dispose = registerPane('live')
+  setTree(group(['live'], { id: 'side' }))
+  render(<LayoutTreeRoot />)
+  const input = guest()!.querySelector('input')!
+  const left: boolean[] = []
+  input.focus()
+  input.addEventListener('blur', () => left.push(input.isConnected))
+
+  act(() => dispose())
+
+  expect(guest()).toBeNull()
+  expect(left).toEqual([true])
+})
+
+// The browser scrolls the app's `overflow: hidden` root to show a focused chat that does not fit.
+it('holds the shell still while a zone fills it, and returns the scroll offset', () => {
+  registerPane('live')
+  setTree(group(['live'], { id: 'side' }))
+  const { container } = render(<LayoutTreeRoot />)
+  container.style.overflow = 'hidden'
+  container.scrollLeft = 350
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(container.scrollLeft).toBe(0)
+  expect(container.style.overflow).toBe('clip')
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(container.scrollLeft).toBe(350)
+  expect(container.style.overflow).toBe('hidden')
+})
+
+it('takes focus, keys and the screen reader from everything a grown zone covers, and keeps it running', () => {
+  $shellChoice.set(true)
+  registerPane('live')
+  registerPane('shell')
+  setTree(split('row', [group(['shell'], { id: 'band' }), group(['live'], { id: 'side' })]))
+  render(<LayoutTreeRoot />)
+  const covered = guest('shell')!
+  const host = covered.closest<HTMLElement>('[data-pane-host]')!
+  const input = covered.querySelector('input')!
+  const divider = window.document.querySelector('[role="separator"]')!
+  input.focus()
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(host.hasAttribute('inert') && host.getAttribute('aria-hidden')).toBe('true')
+  expect(window.document.activeElement).not.toBe(input)
+  expect(divider.hasAttribute('inert')).toBe(true)
+  expect(guest('live')!.closest('[data-pane-host]')!.hasAttribute('inert')).toBe(false)
+  // Still a visible pane for its own content: nothing pauses, unmounts or reloads.
+  expect([covered.dataset.visible, covered.dataset.lifecycle]).toEqual(['true', 'visible'])
+  expect(host.hasAttribute('data-pane-hidden')).toBe(false)
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(host.hasAttribute('inert')).toBe(false)
+  expect(divider.hasAttribute('inert')).toBe(false)
+  expect(guest('shell')).toBe(covered)
+  expect(disconnected).not.toContain(covered)
+})
+
+// Terminal is not collapsible, so its zone stays in the grid of a narrow window with the Browser's tab in it.
+it('keeps a sheet page on screen when it grows while its docked zone is still in the grid', () => {
+  registerPane('live', true, { collapsible: true, placement: 'right' })
+  registerPane('terminal', false, { placement: 'right' })
+  registerPane('workspace', false, { placement: 'main' })
+  setTree(
+    split('row', [group(['workspace']), group(['live', 'terminal'], { active: 'live', id: 'side' })])
+  )
+  render(<LayoutTreeRoot />, { wrapper: MemoryRouter })
+  act(() => $narrowViewport.set(true))
+  fireEvent(window, new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'live', mode: 'open' } }))
+  const page = guest()!
+  expect(page.dataset.visible).toBe('true')
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(page.dataset.visible).toBe('true')
+  act(() => toggleExpandedPane('live', () => false))
+  expect(page.dataset.visible).toBe('true')
+
+  fireEvent(window, new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'live', mode: 'close' } }))
+  expect(page.dataset.visible).toBe('false')
+  act(() => $narrowViewport.set(false))
+  expect(page.dataset.visible).toBe('true')
+  expect(guest()).toBe(page)
 })

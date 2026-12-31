@@ -130,7 +130,7 @@ def run_completion(request: dict) -> dict:
                         except ProcessLookupError:
                             pass
                     else:
-                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],  # windows-footgun: ok — runs inside older updaters, whose tree may lack the resolver
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, timeout=10, check=True,
                                        creationflags=subprocess.CREATE_NO_WINDOW)

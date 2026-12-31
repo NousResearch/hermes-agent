@@ -532,7 +532,14 @@ function MarkdownImageContent({
   const framed = Boolean(image.frameStyle)
 
   return (
-    <span className="relative my-2 block max-w-full" data-slot="aui_markdown-image" style={image.frameStyle}>
+    // A wide picture leaves the bottom of its frame empty. The frame takes no
+    // clicks, so that part opens nothing (#170030); the picture and the buttons
+    // on it take theirs back.
+    <span
+      className={cn('relative my-2 block max-w-full', framed && 'pointer-events-none')}
+      data-slot="aui_markdown-image"
+      style={image.frameStyle}
+    >
       {image.src ? (
         <ZoomableImage
           {...props}
@@ -540,7 +547,7 @@ function MarkdownImageContent({
           buttonClassName={framed ? 'flex h-full items-start' : undefined}
           className={cn(
             'm-0 block h-auto w-auto max-w-full rounded-lg object-scale-down shadow-[0_0.0625rem_0.125rem_color-mix(in_srgb,#000_4%,transparent),0_0.625rem_1.5rem_color-mix(in_srgb,#000_5%,transparent)]',
-            framed ? 'max-h-full' : 'max-h-(--image-preview-height)',
+            framed ? 'max-h-full pointer-events-auto' : 'max-h-(--image-preview-height)',
             className
           )}
           containerClassName={

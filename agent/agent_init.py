@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.output_reservation import route_output_reservation as _compressor_max_tokens
-from agent.context_engine.host import bind_engine_host, build_stock_compressor, current_context_length
+from agent.context_engine.host import _callable_tool_names, bind_engine_host, build_stock_compressor, current_context_length
 from agent.agent_init_fallback import (
     bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
     walk_init_fallback_chain)
@@ -466,7 +466,7 @@ _TURN_STATE: dict[str, Any] = {
     "_last_activity_provenance": ActivityProvenance.UNKNOWN,
     "_turn_started_at": None,  # epoch start of the running turn; heartbeats carry it to ``sessions.turn_started_at``
     "_session_activity_last_persist_mono": 0.0,  # rate-limits durable SessionDB stamps
-    "_current_tool": None,
+    "_current_tool": None, "_active_session_turn_lease_holder": None,  # the latter: set while a turn holds the session
     "_api_call_count": 0, "_ephemeral_max_output_tokens": None,  # the latter: one-shot output cap for the next request
     # Opt-out for the between-turns MCP refresh; set on forks that need byte-identical tools[].
     "_skip_mcp_refresh": False,
@@ -1099,8 +1099,8 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     agent._memory_enabled = False
     agent._user_profile_enabled = False
     agent._memory_nudge_interval = 10
-    agent._turns_since_memory = 0
-    agent._iters_since_skill = 0
+    agent._skip_memory = bool(skip_memory)
+    agent._turns_since_memory = agent._iters_since_skill = 0
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
     if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory
@@ -1113,10 +1113,10 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     # request: a caller that denylists memory while its default toolset still names it must not get
     # MEMORY.md loaded by an enabled-only check. (Cron agents now run with skip_memory=False and take the
     # normal path here.)
-    _memory_toolset_requested = (
-        "memory" in (agent.enabled_toolsets or [])
-        and "memory" not in (agent.disabled_toolsets or [])
-    )
+    named = "memory" in (agent.enabled_toolsets or [])
+    _memory_toolset_requested = "memory" not in (agent.disabled_toolsets or []) and (named or (
+        # A hidden prompt keeps a tool that `all` or a bundle offers, without the automatic memory reviews below.
+        getattr(agent, "skip_memory_prompt", False) and "memory" in _callable_tool_names(agent)))
     if not skip_memory or _memory_toolset_requested:
         # Memory is optional — don't break agent init
         with suppress(Exception):
@@ -1132,7 +1132,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
             # requested memory toolset still gets the store, exactly as with the gate off.
             if getattr(agent, "memory_agent_context", None) == "subagent" and not _memory_toolset_requested:
                 agent._memory_enabled = agent._user_profile_enabled = False
-            agent._memory_nudge_interval = int(mem_config.get("nudge_interval", 10))
+            agent._memory_nudge_interval = int(mem_config.get("nudge_interval", 10)) if named or not skip_memory else 0
             if agent._memory_enabled or agent._user_profile_enabled:
                 agent._memory_store = MemoryStore(
                     memory_char_limit=mem_config.get("memory_char_limit", 2200),
@@ -1486,6 +1486,9 @@ def _scope_context_length_to_default_runtime(
     ``agent.model``, so carrying the default's window into that runtime is stale. Live
     switch/fallback paths already clear it — direct-start stays consistent with them.
     """
+    from hermes_cli.model_switch_providers import expand_default_alias
+    if (_expanded := expand_default_alias(_agent_cfg)) is not _agent_cfg:
+        _agent_cfg, _model_cfg = _expanded, _expanded["model"]  # the pin describes the alias's own route
     _default = _model_cfg.get("default")
     if isinstance(_default, dict):
         from hermes_cli.config import split_model_config_default
@@ -1495,21 +1498,18 @@ def _scope_context_length_to_default_runtime(
     _active_runtime_model = agent.model
     if _configured_default_model:
         with suppress(Exception):
-            from hermes_cli.model_normalize import normalize_model_for_provider
+            from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
             _configured_default_runtime_model = normalize_model_for_provider(
-                _configured_default_model, agent.provider
+                strip_ollama_prefix(_configured_default_model, agent.base_url), agent.provider
             )
-            _active_runtime_model = normalize_model_for_provider(agent.model, agent.provider)
+            _active_runtime_model = normalize_model_for_provider(strip_ollama_prefix(agent.model, agent.base_url), agent.provider)
     _configured_base_url = _configured_default_base_url(_agent_cfg, _model_cfg, _custom_providers)
     _active_base_url = _active_route_url(agent, base_url)
     _route_mismatch = _context_route_mismatch(
         _configured_base_url, _active_base_url, str(_model_cfg.get("provider") or "").strip(),
         agent.provider, already_normalized=True,
     )
-    _model_mismatch = bool(
-        _configured_default_runtime_model
-        and _configured_default_runtime_model != _active_runtime_model
-    )
+    _model_mismatch = bool(_configured_default_runtime_model) and _configured_default_runtime_model != _active_runtime_model
     if _model_mismatch or _route_mismatch:
         logger.debug(
             "Ignoring model.context_length=%s for startup runtime %s at %s "
@@ -1966,7 +1966,7 @@ def init_agent(
     platform: str | None = None, user_id: str | None = None, user_id_alt: str | None = None, user_name: str | None = None,
     chat_id: str | None = None, chat_name: str | None = None, chat_type: str | None = None, thread_id: str | None = None,
     gateway_session_key: str | None = None, skip_context_files: bool = False,
-    load_soul_identity: bool = False, skip_memory: bool = False,
+    load_soul_identity: bool = False, skip_memory: bool = False, skip_memory_prompt: bool = False,
     skip_background_review: bool = False, session_db=None, persistence=None, parent_session_id: str | None = None,
     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
     fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
@@ -1979,7 +1979,7 @@ def init_agent(
     from agent.safe_worker_policy import safe_worker_enabled
 
     if safe_worker_enabled():
-        skip_context_files = skip_memory = skip_background_review = True
+        skip_context_files = skip_memory = skip_memory_prompt = skip_background_review = True
         load_soul_identity = False
         prefill_messages = []
         fallback_model = {}

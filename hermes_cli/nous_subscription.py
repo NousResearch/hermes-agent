@@ -216,7 +216,7 @@ _PROVIDER_LABELS = {
     }),
     "stt": ("local", {
         "openai": "OpenAI Whisper", "groq": "Groq Whisper", "mistral": "Mistral Voxtral Transcribe",
-        "local": "Local faster-whisper",
+        "local": "Local transcription",
     }),
 }
 
@@ -227,14 +227,26 @@ def _provider_label(kind: str, current_provider: str) -> str:
 
 
 def _local_stt_backend_available() -> bool:
-    """True when faster-whisper imports or a custom local STT command is configured."""
+    """True when the local speech engine is installed, or a custom local STT command is configured."""
     if get_env_value("HERMES_LOCAL_STT_COMMAND"):
         return True
     try:
-        from speech.transcription.transcriber import _HAS_FASTER_WHISPER
+        from speech.transcription.transcriber import _detect_local_backend
 
-        return bool(_HAS_FASTER_WHISPER)
-    except Exception:
+        return _detect_local_backend() is not None
+    except Exception:  # health: allow BLE001 -- a status row never fails on the speech stack
+        return False
+
+
+def _local_stt_usable() -> bool:
+    """Does local speech-to-text run here, now or after its on-demand install?"""
+    if _local_stt_backend_available():
+        return True
+    try:
+        from speech.transcription.transcriber import _load_stt_config, _local_stt_installable
+
+        return _local_stt_installable(_load_stt_config())
+    except Exception:  # health: allow BLE001 -- a status row never fails on the speech stack
         return False
 
 
@@ -319,11 +331,11 @@ def _audio_features(
     managed: dict[str, bool], selected: dict[str, Optional[str]], use_gateway: dict[str, bool],
 ) -> tuple[NousFeatureState, NousFeatureState]:
     tts_gw, stt_gw = use_gateway["tts"], use_gateway["stt"]
-    # Unset STT runs what the transcriber's autodetect runs: the managed gateway for a signed-in,
-    # entitled Nous account, else local faster-whisper (an API key alone never selects a paid API).
+    # Unset STT runs what the transcriber's autodetect runs: the local model, or the managed gateway
+    # on a machine where that can never run (an API key alone never selects a paid API).
     # The "nous" selection is serviced by OpenAI — normalize so downstream vendor checks hold.
     tts_current = _audio_provider(tts_cfg, "edge", tts_gw)
-    stt_current = _audio_provider(stt_cfg, "openai" if selected["stt"] is None and managed["stt"] else "local", stt_gw)
+    stt_current = _audio_provider(stt_cfg, "openai" if managed["stt"] and not _local_stt_usable() else "local", stt_gw)
     # Whisper reuses the TTS audio key (VOICE_TOOLS_OPENAI_KEY, falling back to OPENAI_API_KEY).
     audio_key = bool(resolve_openai_audio_api_key())
     direct_openai_tts, direct_openai_stt = audio_key and not tts_gw, audio_key and not stt_gw
@@ -490,10 +502,9 @@ def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: 
         if features.features[key].explicit_configured or _has_managed_default_direct(key):
             continue
         if key == "stt":
-            # STT is not toolset-gated. Skip when the user has a working local backend (strong signal
-            # "local" was a choice, not the DEFAULT_CONFIG seed) or isn't entitled to the managed
-            # "openai-audio" category (flipping would silently break transcription).
-            if _local_stt_backend_available() or not account_info.tool_gateway_entitled_for("openai-audio"):
+            # STT is not toolset-gated. Skip when the free local default runs here, or the account isn't
+            # entitled to the managed "openai-audio" category (flipping would silently break transcription).
+            if _local_stt_usable() or not account_info.tool_gateway_entitled_for("openai-audio"):
                 continue
         elif key not in selected_toolsets:
             continue
@@ -514,7 +525,7 @@ def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: 
 
 
 def _get_gateway_direct_credentials() -> dict[str, bool]:
-    """tool_key -> has_direct_credentials. Env-configured keyless local backends (SearXNG, CAMOFOX_URL)
+    """tool_key -> it already works without the gateway. Local speech-to-text needs no key. Env-configured keyless local backends (SearXNG, CAMOFOX_URL)
     count as configured so they are never classified "unconfigured" and pre-checked; Whisper shares
     the audio key with TTS. CAMOFOX_URL: the home browses through Camofox (the ``camofox`` plugin
     since it left core), so the managed browser is offered, not pre-checked over it."""
@@ -528,7 +539,7 @@ def _get_gateway_direct_credentials() -> dict[str, bool]:
         "image_gen": fal_direct,
         "video_gen": fal_direct,
         "tts": audio_direct or _any_env("ELEVENLABS_API_KEY"),
-        "stt": audio_direct or _any_env("GROQ_API_KEY", "MISTRAL_API_KEY"),
+        "stt": audio_direct or _any_env("GROQ_API_KEY", "MISTRAL_API_KEY") or _local_stt_usable(),
         "browser": (
             _any_env("BROWSER_USE_API_KEY", "CAMOFOX_URL")
             or bool(get_env_value("BROWSERBASE_API_KEY") and get_env_value("BROWSERBASE_PROJECT_ID"))
@@ -604,7 +615,9 @@ def prompt_enable_tool_gateway(config: dict[str, object], *, force_fresh: bool =
     declined: set[str] = {str(k) for k in declined_raw} if isinstance(declined_raw, list) else set()
     offer_keys: list[str] = list(unconfigured) + list(has_direct)
     labels = [_GATEWAY_TOOL_LABELS[k] for k in unconfigured] + [
-        f"{_GATEWAY_TOOL_LABELS[k]} — keep using your {_FEATURES[k].direct_label}" for k in has_direct
+        f"{_GATEWAY_TOOL_LABELS[k]} — keep using "
+        + ("the free model on this machine" if k == "stt" and _local_stt_usable() else f"your {_FEATURES[k].direct_label}")
+        for k in has_direct
     ]
     pre_selected = [i for i, k in enumerate(unconfigured) if k not in declined]
     title = (

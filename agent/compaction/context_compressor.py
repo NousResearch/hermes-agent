@@ -42,7 +42,7 @@ from agent.compaction.attempt import (
     _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get, _tool_calls_by_id,
     resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset, summary_view,
     demote_stale_tail_tools, lean_tail_budget, is_demoted_stub, elide_keeping_skill_safety_rule,
-    with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor, _caller_attempt_is_current,
+    with_skill_safety_rule, without_skill_safety_rule, _caller_attempt_is_current,
     _raise_if_stale_attempt,
 )
 from agent.compaction.media import (
@@ -80,7 +80,7 @@ from agent.compaction.summary import (
     SummaryGenerationMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
 from agent.compaction.summary_input import (
-    TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
+    TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, call_arguments, typed_summary_messages,
 )
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
@@ -1534,7 +1534,9 @@ class ContextCompressor(
         # Redact the FULL args before cutting: delimited secrets (PEM BEGIN…END) only match whole, so a
         # pre-redaction cut would leave a key body straddling the cut unredacted in the persisted summary.
         args = _redact_compaction_text(arguments or "")
-        return args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
+        args = args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
+        # Legacy records carry the JSON form typed input sends, so the input cap counts its escaped quotes too.
+        return call_arguments(args) if self.tail_mode == "legacy" else args
 
     def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
         return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)

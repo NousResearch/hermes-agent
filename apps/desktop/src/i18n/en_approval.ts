@@ -61,6 +61,8 @@ export const enApproval: ApprovalCopy = {
     askTitle: (agent, machine) => `Let ${agent} on ${machine} use this computer?`,
     askBody:
       'It can run commands, edit files and use apps here, through your usual command approvals. Don’t allow turns this off for that agent; you can turn it back on from its page.',
+    askBodyUnsaved:
+      'It can run commands, edit files and use apps here, through your usual command approvals. Your answer isn’t saved: Allow covers this chat, Don’t allow covers this request only.',
     allow: 'Allow',
     deny: 'Don’t allow',
     askFailed: 'Could not save your answer'

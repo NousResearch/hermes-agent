@@ -5,6 +5,9 @@ from typing import Any, Optional
 # is what was approved, and each run also stays within ``platform_toolsets.cron``. Never inferred, never shown.
 TOOLSETS_DEFAULTED = "enabled_toolsets_defaulted"
 
+# Auto-generated names double as delivery labels, so they stay short.
+AUTO_NAME_MAX_CHARS = 50
+
 
 def _normalize_job_optional_text(
     value: Any, *, strip_trailing_slash: bool = False

@@ -44,10 +44,10 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
         require_parseable_user_config()
     except InvalidUserConfigError as exc:
         s.logger.error("Job '%s': refusing to run — %s", job_id, exc)
-        return (False, f"# Cron Job: {job_name}\n\nError: {exc}\n", "", str(exc)), None, None
+        return (False, f"# Cron Job: {s.archive_title(job)}\n\nError: {exc}\n", "", str(exc)), None, None
     # Legacy / hand-edited job with nothing to run: pause it instead of waking the LLM every fire.
     if job_payload_is_empty(job):
-        return s._block_and_pause_job(job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None
+        return s._block_and_pause_job(job, job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None
     script_path = job.get("script")
     to_commit = None
     if prepared is not None and prepared["monitor_ok"]:
@@ -86,7 +86,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
             s.logger.info("Job '%s' (ID: %s): wakeAgent=false, skipping agent run", job_name, job_id)
             s.note_cron_skipped(job)
             silent_doc = (
-                f"# Cron Job: {job_name}\n\n"
+                f"# Cron Job: {s.archive_title(job)}\n\n"
                 f"**Job ID:** {job_id}\n"
                 f"**Run Time:** {s._hermes_now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 "Script gate returned `wakeAgent=false` — agent skipped.\n"

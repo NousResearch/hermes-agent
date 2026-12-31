@@ -40,7 +40,7 @@ from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normal
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
     _normalize_base_url, _normalize_context_from, _normalize_enabled_toolsets, _normalize_failure_deliver,
-    _normalize_job_optional_text, drop_default_mark_on_tool_edit,
+    _normalize_job_optional_text, drop_default_mark_on_tool_edit, AUTO_NAME_MAX_CHARS,
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
@@ -524,7 +524,7 @@ def _normalize_job_record(job: dict[str, Any]) -> dict[str, Any]:
             or job_id
             or "cron job"
         )
-        name = label_source[:50].strip() or "cron job"
+        name = label_source[:AUTO_NAME_MAX_CHARS].strip() or "cron job"
     normalized["name"] = name
     normalized["schedule_display"] = _schedule_display_for_job(normalized)
     # Derived from the scheduler-honoured ``enabled`` flag so a half-paused record cannot render
@@ -1864,7 +1864,7 @@ def create_job(
         or (f["script"] if f["no_agent"] else None)
         or "cron job"
     )
-    name = name or label_source[:50].strip()
+    name = name or label_source[:AUTO_NAME_MAX_CHARS].strip()
     if pinned and not f["model"]:
         f["provider"], f["model"] = _main_model_pin()
     next_run_at = _next_run_or_reject_past_oneshot(parsed_schedule, name, schedule, "", f["timezone"])

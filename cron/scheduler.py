@@ -1470,7 +1470,7 @@ def _run_no_agent_job(
     if not str(script_path or "").strip():
         from cron.jobs_invariants import NO_AGENT_WITHOUT_SCRIPT_ERROR
 
-        return _block_and_pause_job(job_id, job_name, NO_AGENT_WITHOUT_SCRIPT_ERROR)
+        return _block_and_pause_job(job, job_id, job_name, NO_AGENT_WITHOUT_SCRIPT_ERROR)
 
     # Pass workdir as subprocess cwd; never os.chdir() (leaks into concurrent gateway sessions).
     _job_workdir = _resolve_job_workdir(job, job_id)
@@ -1482,7 +1482,7 @@ def _run_no_agent_job(
         ok, output = False, f"Script execution failed: {exc}"
 
     now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
-    header = _job_doc_header(job_name, job_id, now_iso, "no_agent (script)")
+    header = _job_doc_header(archive_title(job), job_id, now_iso, "no_agent (script)")
 
     if not ok:
         # Deliver the error: a silently broken watchdog is the worst-case outcome.
@@ -1521,7 +1521,7 @@ def _apply_monitor_gate(
     if staged is not None and _mon.staged is not None:
         staged.append(_mon.staged)
     _mon_now = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
-    header = _job_doc_header(job_name, job_id, _mon_now, "monitor")
+    header = _job_doc_header(archive_title(job), job_id, _mon_now, "monitor")
     if not _mon.ok:
         # Source failure is an ERROR, never a change: alert so a broken monitor can't silently
         # stop watching. Stored hash untouched.
@@ -1662,10 +1662,10 @@ def _preflight_or_block(job: dict, job_id: str, job_name: str, cfg: dict) -> Opt
         _pf_reason = None
     if not _pf_reason:
         return None
-    return _blocked_config_result(job_id, job_name, _pf_reason)
+    return _blocked_config_result(job, job_id, job_name, _pf_reason)
 
 
-def _blocked_config_result(job_id: str, job_name: str, _pf_reason: str) -> tuple:
+def _blocked_config_result(job: dict, job_id: str, job_name: str, _pf_reason: str) -> tuple:
     """The ``blocked_config`` failure tuple for *_pf_reason*, alerting once per job."""
     logger.warning(
         "Job '%s' (ID: %s): BLOCKED by pre-dispatch config validation — %s (no LLM call was made)",
@@ -1678,7 +1678,7 @@ def _blocked_config_result(job_id: str, job_name: str, _pf_reason: str) -> tuple
         logger.debug("Job '%s': could not persist preflight alert marker", job_id, exc_info=True)
     marker = BLOCKED_CONFIG_SILENT_MARKER if already_alerted else BLOCKED_CONFIG_MARKER
     blocked_doc = (
-        f"# Cron Job: {job_name}\n\n"
+        f"# Cron Job: {archive_title(job)}\n\n"
         f"**Job ID:** {job_id}\n"
         f"**Run Time:** {_hermes_now().strftime('%Y-%m-%d %H:%M:%S')}\n"
         f"**Status:** BLOCKED (configuration)\n\n"
@@ -2140,7 +2140,7 @@ def _prepare_job_prompt(
             "Job '%s' (ID: %s): blocked by prompt-injection scanner — %s", job_name, job_id, block_exc,
         )
         blocked_doc = (
-            f"# Cron Job: {job_name}\n\n"
+            f"# Cron Job: {archive_title(job)}\n\n"
             f"**Job ID:** {job_id}\n"
             f"**Run Time:** {_hermes_now().strftime('%Y-%m-%d %H:%M:%S')}\n"
             f"**Status:** BLOCKED\n\n"
@@ -2315,7 +2315,7 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     if _cron_preflight_enabled(_cfg):
         _mcp_reason = _empty_requested_mcp_toolsets(job, _cfg)
         if _mcp_reason:
-            setup.blocked = _blocked_config_result(job_id, job_name, _mcp_reason)
+            setup.blocked = _blocked_config_result(job, job_id, job_name, _mcp_reason)
     return setup
 
 
@@ -2467,7 +2467,7 @@ def run_job(
         framed_prompt = _normalize_newlines(prompt)
         logged_response = _normalize_newlines(logged_response)
         output = (
-            _run_doc_header(job, job_name, job_id, framed_prompt,
+            _run_doc_header(job, archive_title(job), job_id, framed_prompt,
                             prompt_stamp=f"{_PROMPT_FRAME}{len(framed_prompt)}\n")
             + f"{_RESPONSE_FRAME}{len(logged_response)}\n{_RESPONSE_HEADING}{logged_response}{_RESPONSE_TERMINATOR}"
         )
@@ -2502,7 +2502,7 @@ def run_job(
             _audit.write(result, error_msg)
         from cron.scheduler_diagnostics import format_run_error
         output = (
-            _run_doc_header(job, f"{job_name} (FAILED)", job_id, prompt)
+            _run_doc_header(job, f"{archive_title(job)} (FAILED)", job_id, prompt)
             + format_run_error(e)
         )
         return False, output, "", error_msg
@@ -4209,7 +4209,7 @@ from cron.scheduler_script import (
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
     _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _guard_job_credential_exfil,
-    NO_RESPONSE_PLACEHOLDER, _job_doc_header, _parse_wake_gate,
+    NO_RESPONSE_PLACEHOLDER, _job_doc_header, _parse_wake_gate, archive_title,
 )
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,

@@ -276,8 +276,10 @@ def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *,
         raise AuthorityRefusal('invalid_params', field='child_session_id', detail=conflict[1])
     if closure_rows:
         _require_closure_shape(closure_rows)               # before any row is copied (F01)
-    if title:
-        holder_row = conn.execute('SELECT id FROM sessions WHERE title=? AND id<>?', (title, child_session_id)).fetchone()
+    from persistence.conversation.sessions import sanitize_title
+    cleaned_title = sanitize_title(title)
+    if cleaned_title:                                       # the uniqueness rule compares the stored (sanitized) form
+        holder_row = conn.execute('SELECT id FROM sessions WHERE title=? AND id<>?', (cleaned_title, child_session_id)).fetchone()
         if holder_row is not None:                          # a user title never frees or transfers another session's
             raise AuthorityRefusal('invalid_params', field='title',
                                    detail=f"title {title!r} is held by session '{holder_row[0]}'")

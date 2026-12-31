@@ -191,3 +191,21 @@ def test_fork_refuses_a_retired_child_id_with_nothing_written(backend, scope_a):
         store.sessions.fork_from_turn(parent, child_session_id=retired)
     assert info.value.field == "child_session_id"
     assert _snapshot(store, parent) == before
+
+
+def test_fork_title_held_in_its_cleaned_form_by_a_ghost_is_refused(backend, scope_a):
+    """F05b: the holder lookup compares the stored (sanitized) form, so a padded or zero-width-padded user title
+    cannot clear a ghost's title (an ended empty session, which _resolve_title_conflict would otherwise free)."""
+    store = backend.open(scope_a)
+    parent = _parent(store)
+    ghost = SessionId("fork-title-ghost")            # no messages: the shape _resolve_title_conflict clears
+    store.sessions.create(_new("fork-title-ghost"))
+    store.sessions.set_title(ghost, "audit")
+    assert store.sessions.get(ghost).title == "audit"
+    child = SessionId("fork-title-padded")
+    with pytest.raises(AuthorityRefusal) as info:
+        store.sessions.fork_from_turn(parent, child_session_id=child, title="  audit \u200b")
+    assert info.value.field == "title"
+    assert "fork-title-ghost" in (info.value.detail or "")
+    assert store.sessions.get(child) is None
+    assert store.sessions.get(ghost).title == "audit"

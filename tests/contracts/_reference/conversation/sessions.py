@@ -536,9 +536,10 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             raise AuthorityRefusal("invalid_params", field="closure_rows", detail="the copied prefix does not end on a tool row")
         if closure_rows:
             _require_closure_shape(closure_rows)           # before any write (F01)
-        if title:
+        cleaned_title = sanitize_title(title)
+        if cleaned_title:                                     # the uniqueness rule compares the stored (sanitized) form
             holder = next((sid for sid, row in table.items()
-                           if row.get("title") == title and sid != child_session_id), None)
+                           if row.get("title") == cleaned_title and sid != child_session_id), None)
             if holder is not None:                          # a user title never frees or transfers another session's (F05)
                 raise AuthorityRefusal("invalid_params", field="title",
                                        detail=f"title {title!r} is held by session '{holder}'")

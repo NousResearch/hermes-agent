@@ -4809,6 +4809,8 @@ export const en: Translations = {
     terminalGatewayRemovedBody: 'The gateway this terminal ran on was removed, so it can\'t reopen. Close this tab.',
     terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',
     terminalGatewayTooOldBody: 'This gateway\'s Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'This backend surface does not serve remote terminals. Run hermes gateway migrate --backends on that machine, then open a new terminal.',
     terminalGatewayUnresolvedBody: "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
     terminalPasteRefused:
       'Your browser blocked the paste. Press Shift+Insert, or allow pasting in the browser’s settings and try again.',

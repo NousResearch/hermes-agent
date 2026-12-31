@@ -192,17 +192,28 @@ async def _plugin_mutation(fn: Callable[[], dict]) -> dict:
     bare 500 on install/update (#115256). Off-loop: the bodies clone/pull and rescan the plugins
     directory. ``_config_profile_scope`` not ``_profile_scope``: the latter holds the process-wide
     skills lock for the whole (network-bound) body.
+
+    A gateway owner-gate refusal of the forwarded dashboard login (Req 17) answers 403.
     """
     def _run():
         with _config_profile_scope(None):
             return fn()
 
-    return await asyncio.to_thread(_run)
+    try:
+        return await asyncio.to_thread(_run)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        from gateway.toolset_access import OwnerRequired, owner_only_http_detail
+        if isinstance(exc, OwnerRequired):
+            raise HTTPException(status_code=403, detail=owner_only_http_detail()) from exc
+        raise
 
 
 @router.post("/api/dashboard/agent-plugins/install")
 async def post_agent_plugin_install(request: Request, body: _AgentPluginInstallBody):
     _require_token(request)
+    from gateway.toolset_access import dashboard_forward_actor
     from hermes_cli.plugins_cmd import dashboard_install_plugin
 
     catalog_name = (body.catalog_name or "").strip()
@@ -213,7 +224,8 @@ async def post_agent_plugin_install(request: Request, body: _AgentPluginInstallB
         dashboard_install_plugin(
             identifier, force=body.force, enable=body.enable, catalog_name=catalog_name or None,
             ref=body.ref, inspected_sha=body.inspected_sha,
-            capability_consent=body.capability_consent.model_dump() if body.capability_consent is not None else None),
+            capability_consent=body.capability_consent.model_dump() if body.capability_consent is not None else None,
+            actor_subject=dashboard_forward_actor(request)),
         "Install failed.", rescan=True))
     # Strip internal paths from the response
     result.pop("after_install_path", None)
@@ -228,11 +240,16 @@ def _validate_plugin_name(name: str) -> str:
     return name
 
 
-async def _named_plugin_action(request: Request, name: str, action: Callable[[str], dict], fallback_error: str, *,
+async def _named_plugin_action(request: Request, name: str, action: Callable[[str, str], dict], fallback_error: str, *,
                                rescan: bool, client_decides: tuple[str, ...] = ("consent_required",)) -> dict:
+    """``action(name, actor_subject)``: ``actor_subject`` is the dashboard login the gateway owner
+    gate judges (Req 17), read from the verified session only."""
     _require_token(request)
+    from gateway.toolset_access import dashboard_forward_actor
+
+    actor = dashboard_forward_actor(request)
     return await _plugin_mutation(lambda: _plugin_action(
-        action(_validate_plugin_name(name)), fallback_error, rescan=rescan, client_decides=client_decides))
+        action(_validate_plugin_name(name), actor), fallback_error, rescan=rescan, client_decides=client_decides))
 
 
 @router.post("/api/dashboard/agent-plugins/update-all")
@@ -240,10 +257,13 @@ async def post_agent_plugins_update_all(request: Request):
     """Update every plugin with an update, unattended: a widened pin or a git update's caution scan comes back
     ``needs_review`` (nothing changed) for the plugin's own Update action to walk."""
     _require_token(request)
+    from gateway.toolset_access import dashboard_forward_actor
     from hermes_cli.plugins_auto_update import update_all_unattended
 
+    actor = dashboard_forward_actor(request)
+
     def _run() -> dict:
-        outcome = update_all_unattended()
+        outcome = update_all_unattended(actor_subject=actor)
         if any(r["status"] == "updated" for r in outcome["results"]):
             _get_dashboard_plugins(force_rescan=True)
         _invalidate_plugins_hub_cache()
@@ -273,15 +293,17 @@ async def put_plugins_auto_update(request: Request, body: _PluginAutoUpdateBody)
 @router.post("/api/dashboard/agent-plugins/{name:path}/enable")
 async def post_agent_plugin_enable(request: Request, name: str):
     from hermes_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
-    return await _named_plugin_action(request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=True),
-                                      "Enable failed.", rescan=False)
+    return await _named_plugin_action(
+        request, name, lambda n, actor: dashboard_set_agent_plugin_enabled(n, enabled=True, actor_subject=actor),
+        "Enable failed.", rescan=False)
 
 
 @router.post("/api/dashboard/agent-plugins/{name:path}/disable")
 async def post_agent_plugin_disable(request: Request, name: str, force: bool = False):
     from hermes_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
     return await _named_plugin_action(
-        request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=False, force=force),
+        request, name, lambda n, actor: dashboard_set_agent_plugin_enabled(n, enabled=False, force=force,
+                                                                          actor_subject=actor),
         "Disable failed.", rescan=False)
 
 
@@ -298,15 +320,18 @@ async def post_agent_plugin_update(request: Request, name: str):
     body = body if isinstance(body, dict) else {}
     accept, force = body.get("accept_capabilities") is True, body.get("force") is True
     return await _named_plugin_action(
-        request, name, lambda n: dashboard_update_user_plugin(n, accept_capabilities=accept, force=force),
+        request, name,
+        lambda n, actor: dashboard_update_user_plugin(n, accept_capabilities=accept, force=force,
+                                                      actor_subject=actor),
         "Update failed.", rescan=True, client_decides=("consent_required", "scan_blocked"))
 
 
 @router.delete("/api/dashboard/agent-plugins/{name:path}")
 async def delete_agent_plugin(request: Request, name: str, force: bool = False):
     from hermes_cli.plugins_cmd import dashboard_remove_user_plugin
-    return await _named_plugin_action(request, name, lambda n: dashboard_remove_user_plugin(n, force=force),
-                                      "Remove failed.", rescan=True)
+    return await _named_plugin_action(
+        request, name, lambda n, _actor: dashboard_remove_user_plugin(n, force=force),
+        "Remove failed.", rescan=True)
 
 
 @router.post("/api/dashboard/agent-plugins/activate")

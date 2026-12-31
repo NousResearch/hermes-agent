@@ -256,7 +256,8 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
     monkeypatch.setattr("hermes_cli.update_contract.evaluate_update_admission", lambda _p: None)
     monkeypatch.setattr("hermes_cli.logs.log_file_path", lambda _name: update_log)
     monkeypatch.setattr(actions, "_latest_update_receipt_summary", lambda _aid=None: None)
-    monkeypatch.setattr(update_wait, "collect_update_active_work", lambda: [{"kind": "chat", "session_id": "local-1"}])
+    # D4: the status endpoint forwards the dashboard login as actor_subject (Req 17).
+    monkeypatch.setattr(update_wait, "collect_update_active_work", lambda **_kw: [{"kind": "chat", "session_id": "local-1"}])
 
     def _fake_spawn(subcmd, name, **_kw):
         spawned.append(list(subcmd))
@@ -874,7 +875,7 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
     monkeypatch.setattr(actions, "_ACTION_RESULTS", {})
     monkeypatch.setattr(actions, "_durable_completed_update_action_id", lambda _lines: None)
     monkeypatch.setattr(actions, "_latest_update_receipt_summary", lambda _aid=None: None)
-    monkeypatch.setattr(update_wait, "collect_update_active_work", list)
+    monkeypatch.setattr(update_wait, "collect_update_active_work", lambda **_kw: [])
     await actions.get_action_status("hermes-update", lines=200)
     assert update_cancel_gate.is_cancel_requested(stuck_id) is True
 

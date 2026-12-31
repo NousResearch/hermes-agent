@@ -32,16 +32,54 @@ from typing import Any, Iterable, Mapping, Optional
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "NON_OWNER_ALLOWED_TOOLSETS", "NON_OWNER_POSITIVE_TOOLSETS", "OS_EQUAL_TOOLSETS",
-    "PROFILE_WRITE_TOOLSETS", "AccessSubject", "OwnerRequired", "ToolsetPolicy", "apply_role",
-    "deny_policy", "is_owner", "load_policy_from_config", "load_toolset_policy", "permits",
-    "permits_profile_write", "require_owner", "current_os_subject_id",
-    "requires_owner_write", "role_key", "subject_format", "validate_subject_id",
-    "PROFILE_WRITE_TOOL_NAMES", "profile_write_refusal", "actor_subject_from_request",
-    "cron_actor_scope", "cron_actor_from_context", "cron_actor_stamp", "cron_creation_origin",
-    "cron_creator_subject", "cron_modifier_subject", "cron_role_cap", "cron_write_allowed",
-    "bind_source_agent_rbac", "current_subject", "explicit_role_entry", "subject_from_origin", "subject_from_record",
+    "NON_OWNER_ALLOWED_TOOLSETS",
+    "NON_OWNER_POSITIVE_TOOLSETS",
+    "OS_EQUAL_TOOLSETS",
+    "OWNER_REFUSAL_MARKER",
+    "PROFILE_WRITE_TOOLSETS",
+    "PROFILE_WRITE_TOOL_NAMES",
+    "AccessSubject",
+    "OwnerRequired",
+    "ToolsetPolicy",
+    "actor_subject_from_request",
+    "apply_role",
+    "bind_source_agent_rbac",
+    "cron_actor_from_context",
+    "cron_actor_scope",
+    "cron_actor_stamp",
+    "cron_creation_origin",
+    "cron_creator_subject",
+    "cron_modifier_subject",
+    "cron_role_cap",
+    "cron_write_allowed",
+    "current_os_subject_id",
+    "current_subject",
+    "dashboard_forward_actor",
+    "deny_policy",
+    "explicit_role_entry",
+    "forward_actor_subject",
+    "is_owner",
+    "is_owner_refusal",
+    "load_policy_from_config",
+    "load_toolset_policy",
+    "login_subject_from_forward",
+    "owner_only_http_detail",
+    "peer_actor_subject",
+    "permits",
+    "permits_profile_write",
+    "profile_write_refusal",
+    "require_owner",
+    "requires_owner_write",
+    "role_key",
+    "subject_format",
+    "subject_from_origin",
+    "subject_from_record",
+    "validate_subject_id",
 ]
+
+# A control-socket owner gate refuses a forwarded verb with this error text
+# (``OwnerRequired: owner-only action``); HTTP routers map it to 403.
+OWNER_REFUSAL_MARKER = "OwnerRequired: owner-only action"
 
 # --- subject surfaces (design §2, requirement 22) ---------------------------------
 LOGIN_SURFACES = frozenset({"tui", "desktop", "web"})  # dashboard login: auth:v1:[...]
@@ -713,6 +751,72 @@ def actor_subject_from_request(request: Any, surface: str = "tui") -> AccessSubj
     except Exception:
         return AccessSubject(surface, "", False, "no-login")
     return AccessSubject(surface, subject_id, validate_subject_id(surface, subject_id), "dashboard-login")
+
+
+def login_subject_from_forward(value: Any) -> AccessSubject:
+    """Dashboard login forwarded on a control-socket call (Req 17): only ``auth:v1`` counts.
+
+    An OS subject (``local:...``), a bare label or a host-owner/principal value stays
+    unverified, so a forward without a verified login is refused instead of falling back to
+    the webserver's OS user.
+    """
+    if isinstance(value, str) and validate_subject_id("tui", value):
+        return AccessSubject("tui", value, True, "dashboard-forward")
+    return AccessSubject("tui", "", False, "dashboard-forward")
+
+
+def peer_actor_subject(peer_subject: Any) -> AccessSubject:
+    """AccessSubject of the control-socket peer (design §7/§8): ``local:<os-user>`` or unverified."""
+    if not peer_subject:
+        return AccessSubject("local", "", False, "no-peer")
+    name = ""
+    try:
+        import pwd  # POSIX only
+        uid = getattr(peer_subject, "login_uid", None)
+        if uid is None and str(peer_subject).startswith("uid:"):
+            uid = int(str(peer_subject).split(":", 1)[1])
+        if uid is not None:
+            name = pwd.getpwuid(int(uid)).pw_name
+    except Exception:
+        name = ""
+    if not name:
+        return AccessSubject("local", "", False, "no-peer")
+    subject_id = f"local:{name}"
+    return AccessSubject("local", subject_id, validate_subject_id("local", subject_id), "control-peer")
+
+
+def forward_actor_subject(params: Any, peer_subject: Any = None) -> AccessSubject:
+    """Acting subject of a forwarded control-socket verb (Req 17).
+
+    A call carrying the ``actor_subject`` key is judged ONLY by that forwarded dashboard login,
+    even when empty or invalid: the webserver's own peer subject never stands in for the
+    signed-in user. Calls without the key (direct socket clients, CLI) keep the peer path.
+    """
+    if isinstance(params, Mapping) and "actor_subject" in params:
+        return login_subject_from_forward(params.get("actor_subject"))
+    return peer_actor_subject(peer_subject)
+
+
+def dashboard_forward_actor(request: Any) -> str:
+    """Canonical login string a dashboard HTTP route forwards as ``actor_subject`` (Req 17).
+
+    Read from the verified session only (``request.state.session``); headers, body, query and
+    Forwarded never count and principal/host-owner identities are never substituted (I5).
+    Empty string when there is no verified login.
+    """
+    subject = actor_subject_from_request(request, "tui")
+    return subject.subject_id if subject.verified else ""
+
+
+def is_owner_refusal(error: Any) -> bool:
+    """True when a control-socket error string is :class:`OwnerRequired` from an owner gate."""
+    return isinstance(error, str) and OWNER_REFUSAL_MARKER in error
+
+
+def owner_only_http_detail() -> dict:
+    """The HTTP 403 detail every dashboard router answers for an owner-gate refusal (Req 17)."""
+    return {"code": "owner_only",
+            "message": "This action is restricted to the owner while a toolset_rbac policy is active."}
 
 
 def current_subject() -> AccessSubject:

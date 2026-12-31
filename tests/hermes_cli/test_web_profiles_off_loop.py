@@ -193,7 +193,7 @@ def test_desktop_overlay_unreadable_document_is_a_500(client, profile_dir):
 def test_delete_missing_profile_is_still_404(client, monkeypatch):
     from hermes_cli import profiles as profiles_mod
 
-    def fake_delete(name, yes=False):
+    def fake_delete(name, yes=False, **_kw):  # D4 forwards actor_subject (Req 17)
         raise FileNotFoundError(f"Profile '{name}' does not exist.")
 
     monkeypatch.setattr(profiles_mod, "delete_profile", fake_delete)
@@ -203,7 +203,7 @@ def test_delete_missing_profile_is_still_404(client, monkeypatch):
 def test_rename_to_existing_profile_is_still_400(client, monkeypatch):
     from hermes_cli import profiles as profiles_mod
 
-    def fake_rename(old, new):
+    def fake_rename(old, new, **_kw):  # D4 forwards actor_subject (Req 17)
         raise FileExistsError(f"Profile '{new}' already exists.")
 
     monkeypatch.setattr(profiles_mod, "rename_profile", fake_rename)

@@ -259,11 +259,16 @@ def _update_refused(error: str, message: str, update_command: str) -> dict[str, 
 
 
 @status_router.get("/api/hermes/update/active-work")
-async def get_update_active_work():
+async def get_update_active_work(request: Request):
     """Active work units that would hold an in-place ``hermes update`` pause."""
+    from gateway.toolset_access import OwnerRequired, dashboard_forward_actor, owner_only_http_detail
     from hermes_cli.web_routers.update_wait import collect_update_active_work
 
-    active_work = await asyncio.to_thread(collect_update_active_work)
+    try:
+        active_work = await asyncio.to_thread(collect_update_active_work,
+                                              actor_subject=dashboard_forward_actor(request))
+    except OwnerRequired as exc:
+        raise HTTPException(status_code=403, detail=owner_only_http_detail()) from exc
     return {"active_work": active_work, "count": len(active_work)}
 
 
@@ -761,7 +766,7 @@ def _import_report(log_path: Path, pid: Optional[int], action_id: Optional[str] 
 
 @status_router.get("/api/actions/{name}/status")
 async def get_action_status(name: str, lines: int = 200, action_id: Optional[str] = None,
-                            profile: Optional[str] = None):
+                            profile: Optional[str] = None, request: Request = None):
     """Tail an action log and report whether the process is still running. For ``import``,
     *action_id* (with the *profile* it ran in) asks about that one import (``import_ops``)."""
     log_file_name = _ACTION_LOG_FILES.get(name)
@@ -862,7 +867,13 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
                 else None
             )
 
-        active_work = await asyncio.to_thread(collect_update_active_work) if running else []
+        from gateway.toolset_access import OwnerRequired, dashboard_forward_actor
+        try:
+            active_work = (await asyncio.to_thread(collect_update_active_work,
+                                                   actor_subject=dashboard_forward_actor(request))
+                           if running else [])
+        except OwnerRequired:
+            active_work = []  # owner gate refused the active-work probe; the status answer keeps its shape
         wait_state = detect_update_wait_state(
             action_log_tail,
             running=running,

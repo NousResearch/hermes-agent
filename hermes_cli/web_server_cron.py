@@ -622,13 +622,17 @@ def _ask_gateway_cron_checked(
 ) -> tuple[Optional[tuple[int, dict[str, Any]]], bool]:
     """``((status, body) | None, reached)`` from a cron *verb* on the control socket of the gateway
     serving *profile*. ``reached`` is False only when the transport could not connect (zero bytes
-    sent), so non-idempotent callers such as ``cron-run-now`` know whether retrying is safe."""
-    from gateway.control_socket import query_gateway_control_checked
+    sent), so non-idempotent callers such as ``cron-run-now`` know whether retrying is safe.
+    A gateway owner-gate refusal (Req 17) answers 403, never the retryable 503."""
+    from gateway.control_socket import query_gateway_control_response
+    from gateway.toolset_access import is_owner_refusal
     if listener_home is None:
         _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
-    answer, reached = query_gateway_control_checked(
+    answer, reached, error = query_gateway_control_response(
         listener_home, verb, params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS,
     )
+    if is_owner_refusal(error):
+        return (403, {"error": "owner-only action", "job_id": params.get("job_id")}), True
     status, body = (answer or {}).get("status"), (answer or {}).get("body")
     if not isinstance(status, int) or not isinstance(body, dict):
         _log.warning("cron %s hand-off to the gateway serving %s got no answer from its control socket (%s)",
@@ -654,10 +658,13 @@ def _gateway_discovery_reason(found: Any) -> str:
     return f"gateway_{found.state}:{found.reason_code or 'not_ready'}"
 
 
-def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None) -> bool:
+def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None,
+                             actor_subject: Optional[str] = None) -> bool:
     """The dashboard's Run now while the session relay hands this process's chats to the gateway
     (``dashboard.sessions: gateway``): the gateway claims and runs it (its ``cron-run-now`` verb,
     ``gateway/cron_fire.py``), never this process. True when the gateway claimed this run.
+    ``actor_subject``: the dashboard login to forward for the gateway owner gate (Req 17); set on
+    every HTTP forward, empty without a login, never the webserver's OS user.
 
     When the target profile's owner home is attach-only (``attach_only_reason(owner_home)``), only
     discover an already-running gateway (never start one): relay if one is answering, otherwise fall
@@ -673,6 +680,8 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
     profile_name, home = _cron_profile_home(profile)
     owner_home = gateway_profile_home(home)
     params = {"job_id": job_id, "home": str(home), "force": force}
+    if actor_subject is not None:
+        params["actor_subject"] = actor_subject
 
     attach_only = session_relay.attach_only_reason(owner_home) is not None
     if attach_only:

@@ -44,10 +44,11 @@ def _allowed(method: str, segments: list[str]) -> bool:
     return False
 
 
-def _target(profile: Optional[str]) -> Optional[str]:
+def _target(profile: Optional[str], actor_subject: Optional[str] = None) -> Optional[str]:
     """Loopback base URL of the gateway listener that answers RoomLink for *profile* (None: the profile
     this server runs as), "" while no gateway answers, None for a profile not on this machine. Blocks:
-    call it off the event loop."""
+    call it off the event loop. ``actor_subject`` is the dashboard login the gateway owner gate judges
+    (Req 17; empty without a verified login)."""
     from gateway.control_socket import query_gateway_control_checked
     from gateway.room_link_listener import TARGET_VERB
     from hermes_cli import profiles, web_server_cron as cron, web_server_session_relay as session_relay
@@ -61,7 +62,8 @@ def _target(profile: Optional[str]) -> Optional[str]:
         home = profiles.get_profile_dir(name)
     for woken in (False, True):
         multiplex, _, listener_home = cron._gateway_listener(name, home)
-        answer, reached = query_gateway_control_checked(listener_home, TARGET_VERB, params={}, timeout=5.0)
+        params = {"home": str(home), "actor_subject": actor_subject if actor_subject is not None else ""}
+        answer, reached = query_gateway_control_checked(listener_home, TARGET_VERB, params=params, timeout=5.0)
         if base := (answer or {}).get("base"):
             return f"{base}/p/{name}" if multiplex and name != "default" else base
         # A gateway this server started for its chats ends itself once idle: wake it as a chat does.
@@ -90,7 +92,8 @@ async def room_link_forward(request: Request, path: str) -> Response:
     if not grant or any(c.isspace() for c in grant):
         return _refusal("room_grant_required", "A room grant is required.", 401)
     profile, segments = parsed
-    base = await asyncio.to_thread(_target, profile)
+    from gateway.toolset_access import dashboard_forward_actor
+    base = await asyncio.to_thread(_target, profile, dashboard_forward_actor(request))
     if base is None:
         return _refusal("profile_unknown", "This machine has no such profile.", 404)
     if not base:

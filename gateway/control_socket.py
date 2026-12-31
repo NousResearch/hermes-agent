@@ -511,10 +511,20 @@ class GatewayControlServer:
             else:
                 # Verbs that carry arguments (e.g. migrate-profile-identity) declare a ``params``
                 # parameter; argument-less verbs (identify/status/rescan) keep their bare signature.
+                # A handler that also declares ``peer_subject`` gets the authenticated peer (the
+                # owner gates of forwarded verbs judge direct socket calls by it).
                 params = request.get("params") if isinstance(request.get("params"), dict) else {}
-                wants_params = "params" in inspect.signature(handler).parameters
-                response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION,
-                            "result": handler(params) if wants_params else handler()}
+                arities = inspect.signature(handler).parameters
+                wants_params, wants_peer = "params" in arities, "peer_subject" in arities
+                if wants_params and wants_peer:
+                    result = handler(params, peer_subject=peer_subject)
+                elif wants_peer:
+                    result = handler(peer_subject=peer_subject)
+                elif wants_params:
+                    result = handler(params)
+                else:
+                    result = handler()
+                response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION, "result": result}
         except Exception as exc:
             from storage_user_copy import error_type_name
             response = {"ok": False, "error": f"{error_type_name(exc)}: {exc}", "protocol": CONTROL_PROTOCOL_VERSION}
@@ -908,32 +918,58 @@ def request_serve_profile_hot(home: Path, name: str, *, follow: bool = False) ->
     return query_gateway_control(home, "serve-profile", params=params, timeout=8.0)
 
 
+def _forwarded_control(home: Path, verb: str, params: dict[str, Any], timeout: float,
+                       actor_subject: Optional[str]) -> Optional[dict[str, Any]]:
+    """Run a dashboard-forwarded control verb.
+
+    A gateway owner-gate refusal raises :class:`gateway.toolset_access.OwnerRequired` when a
+    dashboard login was forwarded (``actor_subject is not None``; HTTP routers map it to 403);
+    CLI callers without one keep the legacy ``None`` answer and its retry hint (Req 17).
+    """
+    answer, _reached, error = query_gateway_control_response(home, verb, params=params, timeout=timeout)
+    if actor_subject is not None:
+        from gateway.toolset_access import OwnerRequired, is_owner_refusal
+        if is_owner_refusal(error):
+            raise OwnerRequired("owner-only action")
+    return answer
+
+
 def migrate_gateway_profile_identity(home: Path, old_name: str, new_name: str, *,
-                                     timeout: float = 8.0) -> Optional[dict[str, Any]]:
+                                     timeout: float = 8.0,
+                                     actor_subject: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Ask the multiplexer serving ``home`` to rekey a renamed profile's in-memory + on-disk routing
     from ``agent:<old>:`` to ``agent:<new>:`` now. Returns its ``{"rekeyed": N, ...}`` answer, or None
     when no gateway answers / the gateway predates the verb — the CLI's durable DB rewrite still lands,
-    and a restart reconciles the in-memory copy."""
-    return query_gateway_control(home, "migrate-profile-identity",
-                                 params={"old": old_name, "new": new_name}, timeout=timeout)
+    and a restart reconciles the in-memory copy. ``actor_subject`` (a dashboard login) is forwarded so
+    the gateway's owner gate judges the signed-in user, never this process's OS user (Req 17)."""
+    params: dict[str, Any] = {"old": old_name, "new": new_name}
+    if actor_subject is not None:
+        params["actor_subject"] = actor_subject
+    return _forwarded_control(home, "migrate-profile-identity", params, timeout, actor_subject)
 
 
 def purge_gateway_profile_identity(home: Path, name: str, *,
-                                   timeout: float = 8.0) -> Optional[dict[str, Any]]:
+                                   timeout: float = 8.0,
+                                   actor_subject: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Ask the multiplexer serving ``home`` to drop a deleted profile's routing identity now — the
     in-memory index AND the durable rows, neither of which a CLI-side delete can settle: this process
     writes its in-memory copy back, so it re-creates what the CLI removed. Returns its
     ``{"ok": True, "dropped": N, ...}`` answer, or None when no gateway answers / the gateway predates
-    the verb."""
-    return query_gateway_control(home, "purge-profile-identity", params={"name": name}, timeout=timeout)
+    the verb. ``actor_subject`` is forwarded for the gateway owner gate (Req 17)."""
+    params: dict[str, Any] = {"name": name}
+    if actor_subject is not None:
+        params["actor_subject"] = actor_subject
+    return _forwarded_control(home, "purge-profile-identity", params, timeout, actor_subject)
 
 
 def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None,
-                           timeout: float = 30.0) -> Optional[dict[str, Any]]:
+                           timeout: float = 30.0, actor_subject: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to force plugin re-discovery for ``profile_home`` (default: ``home``)
     and re-wire its live adapters' plugin handlers now (#87770). Returns ``{"reloaded", "plugins",
     "adapters_rewired", "platforms_restarted", ...}`` or None when no gateway answers / it predates the
     verb — callers then fall back to the restart hint. Tools and prompt sections of the reloaded plugin still apply next
-    session; only handlers go live."""
-    params = {"home": str(profile_home or home)}
-    return query_gateway_control(home, "reload-plugins", params=params, timeout=timeout)
+    session; only handlers go live. ``actor_subject`` is forwarded for the gateway owner gate (Req 17)."""
+    params: dict[str, Any] = {"home": str(profile_home or home)}
+    if actor_subject is not None:
+        params["actor_subject"] = actor_subject
+    return _forwarded_control(home, "reload-plugins", params, timeout, actor_subject)

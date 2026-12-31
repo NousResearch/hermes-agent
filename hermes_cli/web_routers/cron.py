@@ -768,8 +768,10 @@ def _resume_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: boo
 
 
 def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None, exact: bool = False,
-                           actor: Any = None):
-    """``app``: serve's app; while it relays its chats to the gateway, the gateway runs the job."""
+                           actor: Any = None, forwarded_actor: Optional[str] = None):
+    """``app``: serve's app; while it relays its chats to the gateway, the gateway runs the job.
+    ``forwarded_actor``: the dashboard login forwarded to the gateway so its owner gate judges the
+    signed-in user, never this process's OS user (Req 17); always sent, empty without a login."""
     selected = _job_profile(job_id, profile, exact)
     job = _found(_call_cron_for_profile(selected, "resolve_job_ref", job_id))
     from gateway.toolset_access import AccessSubject, cron_write_allowed
@@ -783,11 +785,12 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any 
     # this run even racing across processes. Active jobs keep the legacy call
     # shape; paused jobs need the explicit force flag to resume + claim atomically.
     force = not job.get("enabled", True) or job.get("state") == "paused"
+    actor_login = forwarded_actor if isinstance(forwarded_actor, str) else ""
     # The relay serve started with owns the decision (config is read once, at startup, as for the
     # chats); per-profile attach-only and gateway ensure are handled in _run_cron_job_on_gateway.
     relay = getattr(app.state, "session_relay", None) if app is not None else None
     if relay is not None:
-        ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
+        ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay, actor_subject=actor_login)
     else:
         ran = _fire_cron_job_for_profile(selected, job["id"], force=force)
     refreshed = _call_cron_for_profile(selected, "get_job", job["id"])
@@ -953,9 +956,12 @@ async def resume_cron_job(job_id: str, profile: Optional[str] = None, exact_prof
 @router.post("/api/cron/jobs/{job_id}/trigger")
 async def trigger_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False,
                            request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    from gateway.toolset_access import dashboard_forward_actor
+
     return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile,
                                         request.app if request is not None else None,
-                                        exact=exact_profile, actor=_dashboard_actor(request))
+                                        exact=exact_profile, actor=_dashboard_actor(request),
+                                        forwarded_actor=dashboard_forward_actor(request))
 
 
 @router.post("/api/cron/jobs/{job_id}/cancel")

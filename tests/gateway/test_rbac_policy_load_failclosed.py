@@ -65,7 +65,8 @@ def test_cron_fire_run_now_fail_closed(monkeypatch, caplog):
     from gateway.cron_fire import _run_now_rbac_refusal
     monkeypatch.setattr("hermes_cli.config.load_config", _boom)
     with caplog.at_level(logging.WARNING, logger="gateway.cron_fire"):
-        refusal = _run_now_rbac_refusal("job-1", None)
+        # D4: the run-now gate also takes the control-socket peer to resolve the acting subject (Req 17).
+        refusal = _run_now_rbac_refusal("job-1", None, None)
     assert refusal is not None
     assert _warnings(caplog, "gateway.cron_fire")
 

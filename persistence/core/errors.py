@@ -52,6 +52,7 @@ __all__ = [
     "StoreContention",
     "StoreQuarantined",
     "StoreReplaced",
+    "StoreScopeRefused",
     "StoreUnavailable",
     "TransientStoreError",
     "TurnLeaseLost",
@@ -275,6 +276,10 @@ class DeclarativeDrift(PermanentStoreError, RuntimeError):
 
 class StoreUnavailable(PersistenceError):
     """The backing store cannot be reached or opened at all; no operation outcome can be reported."""
+
+
+class StoreScopeRefused(PersistenceError):
+    """The current activity may not use the store or local file addressed: the scope resolver gives it another store, or one without a home folder. Never retried, and never answered from another store instead."""
 
 
 class StoreReplaced(PersistenceError, RuntimeError):

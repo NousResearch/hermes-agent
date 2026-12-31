@@ -294,7 +294,7 @@ class SQLiteProfileIdentityRepository:
                     (new_session_key, new_json, rowid))
             counts["gateway_routing"] = len(routing)
             counts["api_binding_receipts"] = _rekey_session_receipts(conn, API_BINDING_PREFIX, old, new)
-            home = self._store.scope.profile_dir
+            home = self._store.scope.home
             homes = (str(home.with_name(old)), str(home)) if home.name == new else None
             counts["local_policy_receipts"] = _rekey_session_receipts(conn, POLICY_PREFIX, old, new, homes)
 

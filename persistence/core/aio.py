@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 
 from .answering import handed_over
 
-__all__ = ["AwaitableRepository", "AwaitableStore"]
+__all__ = ["AwaitableRepository", "AwaitableStore", "declared_return", "repository_protocols"]
 
 # Declared returns that have no awaitable form, with the reason the refusal names.
 _NO_AWAITABLE_FORM = {
@@ -63,20 +63,25 @@ def _complete(verb: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
     return tuple(result) if inspect.isgenerator(result) else result
 
 
-@functools.cache
 def _refusal(protocol: type, name: str) -> Optional[str]:
-    """Why ``protocol``'s ``name`` has no awaitable form, read from its return annotation alone (evaluated in the protocol's module; its other annotations may name ``TYPE_CHECKING``-only types), or ``None``."""
+    """Why ``protocol``'s ``name`` has no awaitable form, or ``None``."""
+    return _NO_AWAITABLE_FORM.get(declared_return(protocol, name))
+
+
+@functools.cache
+def declared_return(protocol: type, name: str) -> Any:
+    """The generic class ``protocol`` declares its verb ``name`` returns (an iterator, a context manager), else ``None``; read from the return annotation alone (evaluated in the protocol's module; its other annotations may name ``TYPE_CHECKING``-only types)."""
     verb = getattr(protocol, name, None)
     if not callable(verb):
         return None
     returns = inspect.get_annotations(verb).get("return")
     if isinstance(returns, str):
         returns = eval(returns, verb.__globals__)  # noqa: S307 -- evaluates the protocol's own source annotation in its module, not external input
-    return _NO_AWAITABLE_FORM.get(typing.get_origin(returns))
+    return typing.get_origin(returns)
 
 
 @functools.cache
-def _repository_protocols() -> dict[str, Any]:
+def repository_protocols() -> dict[str, Any]:
     """``{attribute: declared protocol}`` of ``PersistenceStore``."""
     from .backend import PersistenceStore  # backend.py imports this module
 
@@ -99,4 +104,4 @@ class AwaitableStore:
     def __getattr__(self, name: str) -> AwaitableRepository:
         if name.startswith("_"):
             raise AttributeError(name)
-        return AwaitableRepository(getattr(self._store, name), self._store.executor, _repository_protocols().get(name))
+        return AwaitableRepository(getattr(self._store, name), self._store.executor, repository_protocols().get(name))

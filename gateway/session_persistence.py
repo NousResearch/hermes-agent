@@ -187,7 +187,7 @@ class SessionPersistenceMixin(SessionStoreHost):
                     print(f"[gateway] Warning: SQLite session store unavailable, falling back to JSONL: {e}")
                 raise
 
-        return self._db_handle_cache.get(scope.profile_dir, _open, non_cacheable=_is_live_system_guard)
+        return self._db_handle_cache.get(scope.home, _open, non_cacheable=_is_live_system_guard)
 
     def _pinned_db(self):
         """Return the explicitly pinned DB (``store._db = x``), else ``_DB_UNPINNED``."""

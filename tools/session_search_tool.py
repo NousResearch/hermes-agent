@@ -1269,10 +1269,11 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
 
 
 def check_session_search_requirements() -> bool:
-    """Requires the SQLite state database."""
+    """Requires the profile's home folder, where its store lies; a store without one is its provider's to offer."""
     try:
         from persistence_assembly import profile_scope
-        return profile_scope().profile_dir.exists()
+        home = profile_scope().profile_dir
+        return home is None or home.exists()
     except ImportError:
         return False
 

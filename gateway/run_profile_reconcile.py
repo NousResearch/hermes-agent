@@ -912,7 +912,7 @@ def migrate_profile_identity_verb(runner):
                 profile_store = open_persistence(scope)
                 acquired.append(profile_store)
                 db_counts["profile"] = profile_store.profile_identity.rekey_profile(old, new).as_dict()
-                _refresh_live_local_policies(runner, scope.profile_dir, profile_store)
+                _refresh_live_local_policies(runner, scope.home, profile_store)
             rekeyed = store.rekey_profile_routing(old, new)
             return {"ok": True, "rekeyed": rekeyed, "db": db_counts}
         except Exception as exc:

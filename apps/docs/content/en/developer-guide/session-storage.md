@@ -479,6 +479,26 @@ with open_persistence_reader("coder") as reader:
 
 Handles on one agent share one backend per process. Opening a handle touches no file: the store opens on the handle's first use, or at once with `open_persistence(scope, eager=True)`, so an unopenable store raises its typed error there.
 
+### Let a host choose each activity's store
+
+A program that embeds Hermes and decides which store each activity uses installs a resolver once, before anything names or opens a store:
+
+```python
+from persistence import ProfileScope
+from persistence_assembly import set_scope_resolver
+
+def resolve(profile=None, *, home=None) -> ProfileScope:
+    ...  # raise to refuse: nothing is bound, or this activity may not name a profile or home
+
+set_scope_resolver(resolve)
+```
+
+`profile_scope()` then returns the resolver's answer. With no argument, that answer is the one store the current activity may use. Every open, first use and later use of a handle asks again, and so does every use of a repository, awaitable view or admin handle kept from it, and of what a snapshot or repair block yields. If the answer is a different store, the call raises `StoreScopeRefused`. Closing a handle, leaving a block, and `close_all_stores()` never ask. The resolver runs on whichever thread uses the store, so a thread without the activity's context is refused: start it with `hermes_scope.carry`.
+
+An agent without a home folder has the scope `ProfileScope(profile_dir=None, name="default", store_key=key)`. The key is an opaque string that only the host and its storage backend interpret. Such a store has no file: `store_location()` returns `None` and the admin functions return `AdminUnsupported`. Code that needs a folder uses `scope.home`, which raises `StoreScopeRefused` when there is none, and no local file is read instead.
+
+Without a resolver, every profile keeps its own `state.db`, as before.
+
 ### Create and Manage Sessions
 
 ```python

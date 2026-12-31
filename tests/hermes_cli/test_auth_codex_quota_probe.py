@@ -121,6 +121,67 @@ def test_probe_sends_chatgpt_account_id_from_jwt(monkeypatch):
     assert calls[0]["headers"].get("ChatGPT-Account-ID") == "acct-123"
 
 
+def _freeze_monotonic(monkeypatch, now: float) -> None:
+    """Pin ``time.monotonic`` as seen by ``hermes_cli.auth_codex`` to a fixed clock."""
+    frozen = SimpleNamespace(**{**vars(time), "monotonic": lambda: now})
+    monkeypatch.setattr(auth_codex, "time", frozen)
+
+
+def test_purge_stale_codex_quota_probe_cache_entries():
+    cache = auth_mod._codex_quota_probe_cache
+    cache.update({"stale": (100.0, True), "fresh": (250.0, False)})
+
+    auth_codex._purge_stale_codex_quota_probe_cache(300.0, 100.0)
+
+    assert cache == {"fresh": (250.0, False)}
+
+
+def test_probe_lookup_evicts_expired_entries_and_keeps_fresh_verdict_throttled(monkeypatch):
+    interval = auth_codex.CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS
+    _freeze_monotonic(monkeypatch, 1000.0)
+    calls = _patch_httpx(monkeypatch, _StubResponse(200, _usage_payload(0, 0)))
+    fresh_token = _jwt({"exp": time.time() + 3600})
+    fresh_key = auth_codex._codex_quota_probe_cache_key(fresh_token)
+    cache = auth_mod._codex_quota_probe_cache
+    # One token exactly at the throttle boundary and one older than it: both are dead
+    # to every reader, so the lookup must drop them instead of letting them pile up.
+    cache.update({
+        fresh_key: (1000.0 - interval + 1.0, False),
+        "expired-at-boundary": (1000.0 - interval, True),
+        "expired-earlier": (1000.0 - 2 * interval, None),
+    })
+
+    assert _probe_codex_quota_restored(fresh_token) is False
+    assert not calls
+    assert cache == {fresh_key: (1000.0 - interval + 1.0, False)}
+
+
+def test_live_quota_429_writer_evicts_expired_entries(monkeypatch):
+    interval = auth_codex.CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS
+    _freeze_monotonic(monkeypatch, 1000.0)
+    cache = auth_mod._codex_quota_probe_cache
+    cache["expired"] = (1000.0 - interval, True)
+
+    auth_codex._record_codex_quota_exhausted(SimpleNamespace(access_token="tok-live", last_error_code=429))
+
+    assert cache == {auth_codex._codex_quota_probe_cache_key("tok-live"): (1000.0, False)}
+
+
+def test_mirrored_probe_lookup_evicts_expired_entries(monkeypatch):
+    interval = auth_codex.CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS
+    _freeze_monotonic(monkeypatch, 1000.0)
+    cache = auth_mod._codex_quota_probe_cache
+    cache["expired"] = (1000.0 - interval, auth_codex._ProbeAuth.DENIED)
+    token = _jwt({"exp": time.time() + 3600})
+    cache[auth_codex._codex_quota_probe_cache_key(token)] = (999.0, auth_codex._ProbeAuth.DENIED)
+
+    monkeypatch.setattr(auth_codex, "_codex_pool_cooling_rows", list)
+
+    auth_codex._check_codex_mirrored_probe(token)
+
+    assert cache == {auth_codex._codex_quota_probe_cache_key(token): (999.0, auth_codex._ProbeAuth.DENIED)}
+
+
 # ---------------------------------------------------------------------------
 # clear_codex_pool_quota_cooldowns
 # ---------------------------------------------------------------------------

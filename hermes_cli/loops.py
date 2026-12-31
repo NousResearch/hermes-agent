@@ -716,12 +716,16 @@ def goal_blocks_loop_tick(session_id: str) -> bool:
 
     Both features inject synthetic turns at idle boundaries; interleaving them would burn the
     goal's turn budget. Parked (waiting), paused, or done goals do NOT block the loop.
+
+    The barrier is read (``wait_wake.barrier_still``), never settled: this runs on the idle scan's
+    side of the tick, and an expired wait whose continuation the goal scan could not admit yet must
+    stay parked for its retry — clearing it here lost the wake (#180201).
     """
     try:
-        from hermes_cli.goals import GoalManager
+        from hermes_cli.goals import GoalManager, barrier_still
 
         mgr = GoalManager(session_id=session_id)
-        return mgr.is_active() and not mgr.is_waiting()
+        return mgr.is_active() and not barrier_still(session_id, mgr.state)
     except Exception:
         return False
 

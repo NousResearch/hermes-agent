@@ -470,6 +470,29 @@ class TestIdleParkedGoalWake:
         assert _goal_state().waiting_until == 0.0
 
     @pytest.mark.asyncio
+    async def test_the_loop_scans_boundary_question_never_clears_an_unaccepted_goal_wait(
+            self, wait_env, monkeypatch):
+        from hermes_cli.loops import goal_blocks_loop_tick
+
+        runner, _adapter = _wait_runner()
+        _park_goal(time.time() - 1)
+        _admissions(monkeypatch, refuses="storage_unavailable")
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+        deadline = _goal_state().waiting_until
+        assert deadline  # refused: the wait stays parked for its retry
+
+        # The same tick's loop scan asks the goal whether it owns the idle boundary. Reading that answer
+        # used to settle the expired barrier, dropping the wake the goal scan had just kept for a retry.
+        assert goal_blocks_loop_tick(_WAIT_SID) is True
+        assert _goal_state().waiting_until == deadline
+
+        calls = _admissions(monkeypatch)
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+        assert len(calls) == 1
+        assert _goal_state().waiting_until == 0.0  # the retry settled it
+
+    @pytest.mark.asyncio
     async def test_a_wait_that_has_not_expired_is_left_parked(self, wait_env, monkeypatch):
         runner, adapter = _wait_runner()
         deadline = time.time() + 3600

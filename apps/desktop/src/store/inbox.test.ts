@@ -41,6 +41,7 @@ import {
   $inboxLoaded,
   $inboxLoadError,
   $inboxUnreadCount,
+  $inboxUnsupported,
   _resetInboxForTests,
   INBOX_TICK_MIN_GAP_MS,
   type InboxItem,
@@ -430,6 +431,21 @@ describe('inbox store', () => {
     answers.work = unsupported
     await refreshInbox(new Set(['work']))
     expect([$inboxAvailable.get(), $inboxLoadError.get()]).toEqual([false, false])
+  })
+
+  it('calls the Inbox unsupported only while no visible agent offers it', async () => {
+    $activeConnectionId.set('lab')
+    setProfiles('default', 'work')
+    let workIsOld = false
+    requestGatewayForAgent.mockImplementation(async (_, profile) =>
+      profile === 'default' || workIsOld ? unsupported() : { items: [], unread_count: 0 }
+    )
+    await refreshInbox()
+    expect([$inboxUnsupported.get(), $inboxLoaded.get()]).toEqual([false, true])
+
+    workIsOld = true
+    await refreshInbox()
+    expect([$inboxUnsupported.get(), $inboxAvailable.get()]).toEqual([true, false])
   })
 
   it('keeps Retry when the visible agents change while disconnected, dropping failures that left', async () => {

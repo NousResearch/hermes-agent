@@ -2281,6 +2281,7 @@
     "inbox.title",
     "inbox.unread",
     "inbox.unreadCount",
+    "inbox.unsupported",
     "install.activeDesc",
     "install.applyRemote",
     "install.authNeedsOauth",

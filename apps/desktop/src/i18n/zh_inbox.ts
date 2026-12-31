@@ -5,6 +5,7 @@ export const zhInbox: InboxCopy = {
   unreadCount: (count: number) => `${count} 条未读`,
   loading: '正在加载收件箱…',
   loadFailed: '无法加载收件箱',
+  unsupported: '此应用连接的 Hermes 版本过旧，不支持收件箱。请在该机器上更新 Hermes 后重试。',
   emptyTitle: '暂无结果',
   emptyDesc: '此收件箱显示定时任务发送到这里的结果。可在“定时任务”中查看任务的投递设置和最近运行。',
   running: '运行中',

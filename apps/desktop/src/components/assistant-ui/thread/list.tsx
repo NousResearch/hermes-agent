@@ -22,9 +22,8 @@ import {
   type ScrollToBottom
 } from 'use-stick-to-bottom'
 
-import { ComposerScopeProvider, useComposerScope, useComposerSurfaceId } from '@/app/chat/composer/scope'
+import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
 import { isWebKitEngine } from '@/lib/platform'
 import { turnHeightWeight } from '@/lib/render-weight'
@@ -51,14 +50,13 @@ import { isSecondaryWindow } from '@/store/windows'
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
-import { BranchTipProvider, useBranchTip } from './branch-tip'
 import { useFirstPaintFill } from './first-paint-fill'
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
 import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
 import { readingAnchorTop } from './reading-anchor'
 import { ResponseMessages } from './response-group'
-import { TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
+import { TranscriptRowKeys } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
 import {
   memoizedHeightSignature,
@@ -67,6 +65,7 @@ import {
   memoizedWeightSignature
 } from './thread-signatures'
 import { TranscriptOpening } from './transcript-opening'
+import { TranscriptRows } from './transcript-rows'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { SettledTurnAuiGate } from './turn-aui-gate'
 import { useMessagesBelow } from './use-messages-below'
@@ -86,7 +85,7 @@ import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useTurnStartBackfill } from './use-turn-start-backfill'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
-import { FoldToggleContext, WorkFoldAnchor } from './work-fold-anchor'
+import { WorkFoldAnchor } from './work-fold-anchor'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
@@ -424,48 +423,6 @@ export function liveTailStart(
 /** A group's React key: its first message's row key, as the rows render it. */
 function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
   return rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
-}
-
-/** What the mounted rows read about their chat. A chat switch moves both to the new chat before its messages
- *  arrive; following it at once redrew every message of the chat being left, right before they unmount
- *  (HADESK-866). The same messages follow a real change (a chat that got a new id) in a render of their own. */
-function useRowChat(transcript: string) {
-  const scope = useComposerScope()
-  const branchTip = useBranchTip()
-  const [shown, setShown] = useState({ branchTip, scope, transcript })
-
-  useEffect(() => {
-    startTransition(() => setShown({ branchTip, scope, transcript }))
-  }, [branchTip, scope, transcript])
-
-  return shown.transcript === transcript ? shown : { branchTip, scope }
-}
-
-function TranscriptRows({
-  children,
-  ledger,
-  onFoldToggle,
-  transcript
-}: {
-  children: ReactNode
-  transcript: string
-  ledger: TranscriptRowKeys
-  onFoldToggle: (opening: boolean) => void
-}) {
-  const [frames] = useState<ImageFrames>(() => new Map())
-  const { branchTip, scope } = useRowChat(transcript)
-
-  return (
-    <ComposerScopeProvider value={scope}>
-      <BranchTipProvider value={branchTip}>
-        <TranscriptRowKeysContext value={ledger}>
-          <FoldToggleContext value={onFoldToggle}>
-            <ImageFramesContext value={frames}>{children}</ImageFramesContext>
-          </FoldToggleContext>
-        </TranscriptRowKeysContext>
-      </BranchTipProvider>
-    </ComposerScopeProvider>
-  )
 }
 
 interface TurnRowProps {

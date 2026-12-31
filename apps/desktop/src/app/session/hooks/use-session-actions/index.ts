@@ -242,7 +242,7 @@ import {
   upsertOptimisticSession,
   upsertUnlistedSessionOwner
 } from './utils'
-import { applyWarmEntryMessages, bindsAtEntry, resolveWarmPaintMessages } from './warm-resume'
+import { applyWarmEntryMessages, bindableAtEntry, resolveWarmPaintMessages, showTargetAtEntry } from './warm-resume'
 
 // How long we keep creatingSessionRef after create/fork navigate before giving up
 // if the router never lands on the pending stored id (stuck navigate / lost race).
@@ -1199,20 +1199,12 @@ export function useSessionActions({
       const entryRestScope = transcriptRestScope(ownerRoute, listedStored, ambientConnectionId)
       const warmPaintMessages = resolveWarmPaintMessages(warmAtEntry, foregroundIsTarget, listedStored, entryRestScope, storedSessionId)
 
-      if (bindsAtEntry(warmAtEntry, warmPaintMessages, ownerRoute, listedStored, ambientConnectionId)) {
-        // The chat is loaded and its gateway is in front, so the awaits below have nothing to wait for. Showing
-        // "no active chat" until they return redrew the whole window twice on every switch (HADESK-866).
-        setActiveSessionId(warmAtEntry.runtimeId)
-        activeSessionIdRef.current = warmAtEntry.runtimeId
-        syncSessionStateToView(warmAtEntry.runtimeId, warmAtEntry.state)
-      } else if (!foregroundIsTarget) {
-        applyWarmEntryMessages(warmPaintMessages, keepsPaintedTranscript, setMessages)
-        setActiveSessionId(null)
-        activeSessionIdRef.current = null
-        // History load is not turn-busy. Drop the previous session's leftover
-        // lock so focusing this session cannot inherit another chat's run.
-        busyRef.current = false
-        setBusy(false)
+      if (!foregroundIsTarget) {
+        showTargetAtEntry(
+          bindableAtEntry(warmAtEntry, warmPaintMessages, ownerRoute, listedStored, ambientConnectionId),
+          () => applyWarmEntryMessages(warmPaintMessages, keepsPaintedTranscript, setMessages),
+          { activeSessionIdRef, busyRef, syncSessionStateToView }
+        )
       }
 
       // Swap the single live gateway to this session's profile before any

@@ -1,5 +1,6 @@
 import type { ChatMessage } from '@/lib/chat-messages'
 import { gatewayAgentReady } from '@/store/profile'
+import { setActiveSessionId, setBusy } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 
 import type { ClientSessionState } from '../../../types'
@@ -45,21 +46,58 @@ export function applyWarmEntryMessages(
   }
 }
 
-/** Whether a click can bind the warm target straight away: its transcript is proven (`warmPaintMessages`) and the
+interface WarmTarget {
+  runtimeId: string
+  state: ClientSessionState
+}
+
+/** The warm target a click can bind straight away, else null: its transcript is proven (`warmPaintMessages`) and the
  *  gateway of the agent that owns it is already the one in front. */
-export function bindsAtEntry<Warm extends { state: ClientSessionState }>(
-  warmAtEntry: null | Warm,
+export function bindableAtEntry(
+  warmAtEntry: null | WarmTarget,
   warmPaintMessages: ChatMessage[] | null,
   ownerRoute: SessionProfileRoute | undefined,
   listedStored: { connection_id?: null | string; profile?: null | string } | undefined,
   ambientConnectionId: string
-): warmAtEntry is Warm {
-  return (
-    warmAtEntry !== null &&
+): null | WarmTarget {
+  const ready =
     warmPaintMessages !== null &&
     gatewayAgentReady(
       ownerRoute?.connectionId || listedStored?.connection_id || ambientConnectionId,
       ownerRoute?.profile || listedStored?.profile || 'default'
     )
-  )
+
+  return ready ? warmAtEntry : null
+}
+
+/** Leave the chat in front for the one the user opened. A bindable target has nothing to wait for: showing "no active
+ *  chat" until the gateway answers redrew the whole window twice on every switch (HADESK-866). */
+export function showTargetAtEntry(
+  target: null | WarmTarget,
+  paintEntryMessages: () => void,
+  {
+    activeSessionIdRef,
+    busyRef,
+    syncSessionStateToView
+  }: {
+    activeSessionIdRef: { current: null | string }
+    busyRef: { current: boolean }
+    syncSessionStateToView: (runtimeId: string, state: ClientSessionState) => void
+  }
+): void {
+  if (target) {
+    setActiveSessionId(target.runtimeId)
+    activeSessionIdRef.current = target.runtimeId
+    syncSessionStateToView(target.runtimeId, target.state)
+
+    return
+  }
+
+  paintEntryMessages()
+  setActiveSessionId(null)
+  activeSessionIdRef.current = null
+  // History load is not turn-busy. Drop the previous session's leftover
+  // lock so focusing this session cannot inherit another chat's run.
+  busyRef.current = false
+  setBusy(false)
 }

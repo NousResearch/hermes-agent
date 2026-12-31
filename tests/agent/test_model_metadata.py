@@ -367,6 +367,22 @@ class TestDefaultContextLengths:
             assert self._upstage_ctx("solar-foo-260101") == 300_000
             assert self._upstage_ctx("solar-foo2") == DEFAULT_CONTEXT_LENGTHS["solar-"]
 
+    def test_upstage_syn_pro_context_window(self):
+        """Syn Pro (``syn-pro-251021``) is a separate 31B 64K model, absent from models.dev, so the
+        static 65536 entry is its only source. Boundary matching keeps ids like ``syn-professional``
+        and ``acme-syn-pro-foo`` from being claimed by the key."""
+        from agent.model_metadata import _longest_key_match
+
+        assert self._upstage_ctx("syn-pro") == 65536
+        for model in ("syn-pro-251021", "upstage/syn-pro", "upstage/syn-pro-251021",
+                      "syn-pro@q4", "syn-pro:free", "syn-pro.1"):
+            assert self._upstage_ctx(model) == 65536, model
+            assert _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())[1] == 65536, model
+        # Not a Solar lineup and its key must not claim unrelated ids (leading boundary matters).
+        for model in ("syn-professional", "syn-pro2", "acme-syn-pro-foo", "my-syn-pro", "resyn-pro"):
+            assert self._upstage_ctx(model) != 65536, model
+            assert _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower()) is None, model
+
     def test_empty_model_uses_fallback_context(self):
         assert get_model_context_length("") == DEFAULT_FALLBACK_CONTEXT
         assert get_model_context_length(None) == DEFAULT_FALLBACK_CONTEXT  # type: ignore[arg-type]

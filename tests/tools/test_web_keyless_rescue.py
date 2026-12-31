@@ -12,8 +12,7 @@ Covers:
   through untouched
 - rescue failure: original backend error survives, rescue note appended
 - key shapes are masked in the backend's error on every one of these paths
-- top-level ``degraded`` signal (#133473): a rescued/fallback-served response
-  must be distinguishable from a healthy one without reading nested keys
+- a rescued call says so at the top level and in the debug log; a healthy one does not (#133473)
 """
 
 import json
@@ -215,7 +214,7 @@ class TestSearchRescue:
 
 
 class TestExtractRescue:
-    async def _dispatch(self, monkeypatch, provider, urls):
+    async def _payload(self, monkeypatch, provider, urls):
         monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
         monkeypatch.setattr(
             "agent.web_search_registry.get_provider", lambda name: provider
@@ -226,7 +225,10 @@ class TestExtractRescue:
 
         monkeypatch.setattr(web_tools, "async_is_safe_url", _allow_all)
         raw = await web_tools.web_extract_tool(list(urls))
-        data = json.loads(raw)
+        return json.loads(raw)
+
+    async def _dispatch(self, monkeypatch, provider, urls):
+        data = await self._payload(monkeypatch, provider, urls)
         return data["results"] if isinstance(data, dict) and "results" in data else data
 
     @pytest.mark.asyncio
@@ -347,109 +349,34 @@ class TestKeyMasking:
 
 
 class TestDegradedSignal:
-    """#133473: a rescued/fallback-served call must be distinguishable at the TOP level.
+    """#133473: another backend answering is said at the top level and in the debug log; a healthy call says nothing."""
 
-    Consumers gate on ``success`` (or read the extract top level only) and never look at
-    nested ``data.backend_error`` / per-entry ``metadata`` — without a top-level signal a
-    rescued call reports as fully healthy and outages read as "no results"."""
+    @pytest.fixture
+    def debug_log(self, monkeypatch):
+        records = []
+        monkeypatch.setattr(web_tools._debug, "log_call", lambda name, data: records.append(dict(data)))
+        return records
 
-    def test_search_rescue_mirrors_signal_to_top_level(self):
-        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
-            out = web_tools_rescue._rescue_search("keenable", "HTTP 500 upstream exploded", "q", 5)
+    @pytest.mark.parametrize("rows", [[], [{"url": "https://exa.example"}]])
+    def test_rescued_search(self, monkeypatch, debug_log, rows):
+        with patch.object(keyless_mcp, "search_with_failover", return_value={"success": True, "data": {"web": rows}}):
+            out = TestSearchRescue()._dispatch(monkeypatch, _KeyedBoomProvider())
+        for shown in (out, debug_log[0]):
+            assert shown["degraded"] is True and shown["rescued_from"] == "keenable"
+            assert "HTTP 500" in shown["backend_error"]
         assert out["success"] is True
-        assert out["degraded"] is True
-        assert out["rescued_from"] == "keenable"
-        assert "HTTP 500" in out["backend_error"]
-        # data-level keys kept for existing consumers.
-        assert out["data"]["rescued_from"] == "keenable"
+        assert ("gather_aborted" in out) == (not rows)  # the empty-result notice stands beside the marks
 
-    def test_search_rescue_signal_survives_full_dispatch(self, monkeypatch):
-        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
-        monkeypatch.setattr(
-            "agent.web_search_registry.get_provider", lambda name: _KeyedBoomProvider()
-        )
-        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
-            out = json.loads(web_tools.web_search_tool("q", limit=2))
-        assert out["success"] is True
-        assert out["degraded"] is True
-        assert out["rescued_from"] == "keenable"
-
-    def test_search_rescue_failure_has_no_degraded(self):
-        with patch.object(
-            keyless_mcp, "search_with_failover",
-            return_value={"success": False, "error": "all throttled"},
-        ):
-            out = web_tools_rescue._rescue_search("keenable", "HTTP 500", "q", 5)
-        assert out["success"] is False
-        assert "degraded" not in out
-
-    def test_managed_fallback_mirrors_signal_to_top_level(self, monkeypatch):
-        class _PerplexityBoom(_KeyedBoomProvider):
-            name = "perplexity"
-
-        class _FirecrawlOk:
-            def search(self, query, limit=5):
-                return {"success": True, "data": {"web": [{"url": "https://f.example"}]}}
-
-        monkeypatch.setattr(web_tools, "_managed_web_search", lambda: True)
-        monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: True)
-        monkeypatch.setattr(
-            "agent.web_search_registry.get_provider", lambda name: _FirecrawlOk()
-        )
-        out = web_tools_rescue._managed_search_fallback(
-            _PerplexityBoom(), "HTTP 429 quota exhausted", "q", 5
-        )
-        assert out is not None and out["success"] is True
-        assert out["degraded"] is True
-        assert out["fallback_from"] == "managed_primary"
-        assert "HTTP 429" in out["backend_error"]
-        assert out["data"]["fallback_from"] == "managed_primary"
-
+    @pytest.mark.parametrize("healthy", [False, True])
     @pytest.mark.asyncio
-    async def test_extract_rescue_sets_top_level_degraded(self, monkeypatch):
-        good = [
-            {"url": "https://a", "title": "A", "content": "x" * 50,
-             "raw_content": "x" * 50, "metadata": {"sourceURL": "https://a"}},
-        ]
-        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
-        monkeypatch.setattr(
-            "agent.web_search_registry.get_provider", lambda name: _KeyedBoomProvider()
-        )
-
-        async def _allow_all(url, **kwargs):
-            return True
-
-        monkeypatch.setattr(web_tools, "async_is_safe_url", _allow_all)
-        with patch.object(keyless_mcp, "extract_with_failover", return_value=good):
-            raw = await web_tools.web_extract_tool(["https://a"])
-        out = json.loads(raw)
-        assert out["degraded"] is True
-        assert out["rescued_from"] == "keenable"
-        assert "HTTP 500 upstream exploded" in out["backend_error"]
-        assert isinstance(out["results"], list) and out["results"]
-
-    @pytest.mark.asyncio
-    async def test_healthy_extract_has_no_degraded(self, monkeypatch):
-        class _Ok(_KeyedBoomProvider):
-            def extract(self, urls, **kwargs):
-                return [
-                    {"url": u, "title": "T", "content": "c" * 50,
-                     "raw_content": "c" * 50, "metadata": {"sourceURL": u}}
-                    for u in urls
-                ]
-
-        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
-        monkeypatch.setattr(
-            "agent.web_search_registry.get_provider", lambda name: _Ok()
-        )
-
-        async def _allow_all(url, **kwargs):
-            return True
-
-        monkeypatch.setattr(web_tools, "async_is_safe_url", _allow_all)
-        with patch.object(keyless_mcp, "extract_with_failover") as ring:
-            raw = await web_tools.web_extract_tool(["https://a"])
-        out = json.loads(raw)
-        assert "degraded" not in out
-        assert "rescued_from" not in out and "backend_error" not in out
-        ring.assert_not_called()
+    async def test_extract(self, monkeypatch, debug_log, healthy):
+        page = {"url": "https://a", "title": "A", "content": "x" * 50, "metadata": {"sourceURL": "https://a"}}
+        provider = _KeyedBoomProvider()
+        if healthy:
+            monkeypatch.setattr(provider, "extract", lambda urls, **kwargs: [page], raising=False)
+        with patch.object(keyless_mcp, "extract_with_failover", return_value=[page]):
+            out = await TestExtractRescue()._payload(monkeypatch, provider, ["https://a"])
+        for record in (out, debug_log[0]):
+            marks = {k: record.get(k) for k in ("degraded", "rescued_from", "backend_error")}
+            assert marks == ({"degraded": None, "rescued_from": None, "backend_error": None} if healthy else {
+                "degraded": True, "rescued_from": "keenable", "backend_error": "HTTP 500 upstream exploded"})

@@ -135,7 +135,7 @@ def _publish_subagent(turn, event_type, payload) -> None:
 
 
 def publish_progress(turn, event_type, name, preview, kwargs) -> None:
-    """``subagent.*``, ``reasoning.available`` and the MoA facade events from the agent's progress callback; a classic CLI renders MoA references whatever its reasoning display (main's ``_on_tool_progress``), while other viewers get them only with reasoning shown."""
+    """``subagent.*``, ``tool.progress``, ``tool.output_risk``, ``reasoning.available`` and the MoA facade events from the agent's progress callback; a classic CLI renders MoA references whatever its reasoning display (main's ``_on_tool_progress``), while other viewers get them only with reasoning shown."""
     if isinstance(event_type, str) and event_type.startswith("subagent."):
         if event_type == "subagent.text":
             return
@@ -146,6 +146,11 @@ def publish_progress(turn, event_type, name, preview, kwargs) -> None:
     if event_type == "tool.progress":
         from tools.context import tool_progress_payload
         turn._publish_execution(event_type, tool_progress_payload(name, preview, kwargs))
+        return
+    if event_type == "tool.output_risk":
+        from tools.context import tool_output_risk_payload
+        if (payload := tool_output_risk_payload(name, kwargs)) is not None:
+            turn._publish_execution(event_type, payload)
         return
     if event_type != "reasoning.available" and event_type not in _MOA_KEYS:
         return

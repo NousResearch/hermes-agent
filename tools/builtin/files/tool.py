@@ -43,7 +43,7 @@ from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from agent.redaction.cut import CUT_LINE_MARK, seal
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
+    _device_route, _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
     _resolve_path_for_task)
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _approval_required_write_refusal, _check_binary_document_write,
@@ -199,19 +199,21 @@ _V4A_MOVE_HEADER_RE = re.compile(r'^(\*\*\*\s*Move\s+File:\s*)(.+?)\s*->\s*(.+)$
 
 def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_to_entry: dict,
                                       file_ops, task_id: str = "default") -> str:
-    """Rewrite V4A file headers to the resolved host paths (host backends only).
+    """Rewrite V4A file headers to the resolved paths (host backends and the user's own computer).
 
     The shell layer must patch the SAME files ``patch_tool`` resolved for
     locking/staleness, not re-resolve a relative header against its own cwd
-    (which can differ — the git-worktree cwd bug). Delete and Move headers take
+    (which can differ — the git-worktree cwd bug), and the write guards can only place an
+    absolute path in the home of the user's computer. Delete and Move headers take
     ``path_to_entry``: they act on a symlink itself, never on its target.
 
     In a hosted scope only a ``~`` header changes, to the sandbox's home; every other header is the
     sandbox's to anchor and is sent as written.
     """
     from terminal_backends.hosted_scope import hosted_scope
-    hosted = hosted_scope() is not None
-    if not _file_ops_uses_host_paths(file_ops) and not hosted:
+    on_device = _device_route(task_id) is not None
+    hosted = hosted_scope() is not None and not on_device
+    if not _file_ops_uses_host_paths(file_ops) and not hosted and not on_device:
         return patch
 
     def _res(raw: str, entry: bool = False) -> str:
@@ -943,9 +945,9 @@ def _current_text(path: str, task_id: str) -> str | None:
     """The file's text before a write, read through the task's own file ops (the backend the write
     targets): ``""`` for a file that does not exist yet, None when it cannot be read as text or is (a link
     to) a file the agent may not read or write, whose content no prompt may show."""
-    real = os.path.realpath(path)
-    if get_read_block_error(real) or get_write_denied_error(real) or (
-            _is_secret_file_arg(real) and not write_approval_key(real)):  # a shell startup file shows its change
+    real, home = os.path.realpath(path), _write_guards._task_device_home(task_id)
+    if get_read_block_error(real) or get_write_denied_error(real, device_home=home) or (
+            _is_secret_file_arg(real) and not write_approval_key(real, device_home=home)):  # a shell startup file shows its change
         return None
     try:
         result = _get_file_ops(task_id).read_file_raw(path)
@@ -957,10 +959,10 @@ def _current_text(path: str, task_id: str) -> str | None:
         return None
 
 
-def _preview_context(path: str) -> int:
+def _preview_context(path: str, task_id: str) -> int:
     """Unchanged lines shown around a change: none in a shell startup or SSH config file, where a neighbour
     (``alias db='mysql -p...'``) can hold a password the edit never touched."""
-    return 0 if write_approval_key(path) else 3
+    return 0 if write_approval_key(path, device_home=_write_guards._task_device_home(task_id)) else 3
 
 
 def _write_file_preview(path: str, content: str, task_id: str):
@@ -974,7 +976,7 @@ def _write_file_preview(path: str, content: str, task_id: str):
                 "write_file", target, content, body=f"(the current file could not be read)\n{content}")
         return _write_guards._protected_instruction_preview(
             "write_file" if old else "write_file (new file)", target, content, old=old,
-            context=_preview_context(target))
+            context=_preview_context(target, task_id))
     return build
 
 
@@ -998,7 +1000,7 @@ def _patch_preview(path: str | None, old_string: str | None, new_string: str | N
         return _write_guards._protected_instruction_preview(
             "patch (replace all occurrences)" if replace_all else "patch (replace)", target,
             new_string or "", old=old, new=new, payload_label="replacement text",
-            context=_preview_context(target))
+            context=_preview_context(target, task_id))
     return build
 
 

@@ -35,8 +35,9 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _device_route, _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
+from tools.user_device.paths import device_home
 from utils.text import sanitize_display_text
 from tools.results import policy_stop_fields
 import itertools
@@ -542,6 +543,12 @@ _APPROVAL_WRITE_CLASSES = {
 }
 
 
+def _task_device_home(task_id: str) -> str | None:
+    """The user's home when the task's files are on their own computer (``device="user"``), else None."""
+    route = _device_route(task_id)
+    return device_home(route.descriptor) if route is not None else None
+
+
 def _check_approval_required_write(paths: list[str], task_id: str = "default",
                                    preview: Callable[[], tuple[str, dict | None]] | None = None) -> str | None:
     """The message of :func:`_approval_required_write_refusal`, else ``None``."""
@@ -561,16 +568,17 @@ def _approval_required_write_refusal(paths: list[str], task_id: str = "default",
     # Resolve against the task's cwd, not the process's: a gateway-hosted turn runs in a
     # process whose cwd is not the session workspace, so a relative path would miss the gate.
     resolved_paths = [_resolved_or_raw(p, task_id) for p in paths]
+    home = _task_device_home(task_id)
     by_key: dict[str, list[str]] = {}
     for p, resolved in zip(paths, resolved_paths):
-        if key := write_approval_key(resolved):
+        if key := write_approval_key(resolved, device_home=home):
             by_key.setdefault(key, []).append(p)
     # Refuse a denied path before prompting (~/.bashrc -> ~/.ssh/authorized_keys) or fingerprinting a
     # local file. On another backend this host-side resolution is not the writer's spelling (a host
     # path under a Docker mount becomes the container path), so without a prompt the writer decides.
     if by_key or _writes_host_filesystem(task_id):
         for resolved in resolved_paths:
-            if denied := get_write_denied_error(resolved):
+            if denied := get_write_denied_error(resolved, device_home=home):
                 return {"message": denied}
 
     for pattern_key, targets in by_key.items():

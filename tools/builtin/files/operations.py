@@ -23,7 +23,7 @@ from pathlib import Path
 
 from pm import paths as pm_paths, user_facing
 from terminal_backends.config import _is_container_backend, translate_mounted_host_path
-from terminal_backends.environment import FileFetchError, env_uses_host_filesystem
+from terminal_backends.environment import FileFetchError, env_device_home, env_uses_host_filesystem
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
@@ -1566,7 +1566,7 @@ class ShellFileOperations(FileOperations):
         """Why deleting or moving the directory entry ``path`` is refused, or None. An entry operation removes
         the entry itself (a symlink, not its target), so the guards vet the entry as well as the target it
         resolves to. V4A validation calls this too, so a refused entry fails the patch before anything applies."""
-        return get_write_denied_error(self._expand_path(path), verb=verb, entry=True)
+        return get_write_denied_error(self._expand_path(path), verb=verb, entry=True, device_home=env_device_home(self.env))
 
     def delete_file(self, path: str) -> WriteResult:
         """Delete a single file (directories rejected) via the backend's ``python -c``
@@ -1817,7 +1817,7 @@ class ShellFileOperations(FileOperations):
         """
         started = time.monotonic()
         path = self._expand_path(path)
-        denied = get_write_denied_error(path)
+        denied = get_write_denied_error(path, device_home=env_device_home(self.env))
         if denied:
             return WriteResult(error=denied)
         refused = self._reject_unencodable(path, content)
@@ -1930,7 +1930,7 @@ class ShellFileOperations(FileOperations):
         """Replace text in a file using fuzzy matching (``old_string`` must be
         unique unless ``replace_all``). Returns a PatchResult with diff + lint."""
         path = self._expand_path(path)
-        denied = get_write_denied_error(path)
+        denied = get_write_denied_error(path, device_home=env_device_home(self.env))
         if denied:
             return PatchResult(error=denied)
         data, failed = self._read_exact_bytes(path)
@@ -1978,9 +1978,10 @@ class ShellFileOperations(FileOperations):
             return PatchResult(error=f"Failed to parse patch: {parse_error}")
         # Refuse a denied Add/Update target before anything is applied, on the backend's spelling:
         # the apply loop writes in order, so a later refusal would leave earlier edits on disk.
+        home = env_device_home(self.env)
         for op in operations:
             if op.operation in (OperationType.ADD, OperationType.UPDATE):
-                if denied := get_write_denied_error(self._expand_path(op.file_path)):
+                if denied := get_write_denied_error(self._expand_path(op.file_path), device_home=home):
                     return PatchResult(error=denied)
         return apply_v4a_operations(operations, self)
 

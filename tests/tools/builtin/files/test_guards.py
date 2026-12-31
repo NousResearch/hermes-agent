@@ -924,7 +924,7 @@ def test_the_prompt_never_shows_content_the_edit_does_not_touch_when_it_may_be_s
     (tmp_path / "AGENTS.md").symlink_to(tmp_path / ".env")
     bashrc = tmp_path / ".bashrc"
     bashrc.write_text("alias db='mysql -ps3cr3t'\necho hello\n", encoding="utf-8")
-    monkeypatch.setattr(tool_module, "write_approval_key", lambda path: path.endswith(".bashrc"))
+    monkeypatch.setattr(tool_module, "write_approval_key", lambda path, **_: path.endswith(".bashrc"))
     key = ["-----BEGIN RSA PRIVATE KEY-----", *(f"s3cr3tLine{n}" + "Qk1x" * 12 for n in range(12)),
            "-----END RSA PRIVATE KEY-----"]
     soul = tmp_path / "SOUL.md"

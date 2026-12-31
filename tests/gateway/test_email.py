@@ -1340,8 +1340,7 @@ class TestProcessExistingFlag(unittest.TestCase):
     def _make_adapter(self, extra=None):
         """Build an EmailAdapter; ``extra`` maps to config.yaml ``platforms.email``."""
         from gateway.config import PlatformConfig
-        # clear=True so a stray EMAIL_* in the real env can't leak in; connection
-        # vars come from _BASE_ENV, the behavioral flag from config.extra.
+        # clear=True so a stray EMAIL_* in the real env can't leak in.
         with patch.dict(os.environ, self._BASE_ENV, clear=True):
             from plugins.platforms.email.adapter import EmailAdapter
             adapter = EmailAdapter(PlatformConfig(enabled=True, extra=extra or {}))
@@ -1363,7 +1362,6 @@ class TestProcessExistingFlag(unittest.TestCase):
                  patch("smtplib.SMTP") as mock_smtp:
                 mock_smtp.return_value = MagicMock()
                 result = await adapter.connect()
-                # Cancel the background poll task before it can touch _seen_uids
                 adapter._running = False
                 if adapter._poll_task:
                     adapter._poll_task.cancel()
@@ -1382,9 +1380,6 @@ class TestProcessExistingFlag(unittest.TestCase):
         """Return the criteria of every ``uid('search', None, <criteria>)`` call."""
         return [c.args[2] for c in mock_imap.uid.call_args_list if c.args[0] == "search"]
 
-    # ------------------------------------------------------------------
-    # Default behaviour — process_existing unset
-    # ------------------------------------------------------------------
     def test_default_skips_existing(self):
         """Without process_existing, UIDs are pre-filled (upstream behaviour)."""
         adapter = self._make_adapter()
@@ -1394,12 +1389,8 @@ class TestProcessExistingFlag(unittest.TestCase):
 
         self.assertTrue(result)
         self.assertGreater(len(adapter._seen_uids), 0)
-        # The ALL search must have been issued
         self.assertIn("ALL", self._search_criteria(mock_imap))
 
-    # ------------------------------------------------------------------
-    # Explicit process_existing: false — same as default
-    # ------------------------------------------------------------------
     def test_set_false_skips_existing(self):
         """process_existing: false must behave identically to default (UIDs pre-filled)."""
         adapter = self._make_adapter({"process_existing": False})
@@ -1411,9 +1402,6 @@ class TestProcessExistingFlag(unittest.TestCase):
         self.assertGreater(len(adapter._seen_uids), 0)
         self.assertIn("ALL", self._search_criteria(mock_imap))
 
-    # ------------------------------------------------------------------
-    # process_existing: true — skip pre-fill so first poll picks them up
-    # ------------------------------------------------------------------
     def test_set_true_processes_existing(self):
         """process_existing: true leaves _seen_uids empty and skips the ALL pre-fill."""
         adapter = self._make_adapter({"process_existing": True})
@@ -1423,7 +1411,6 @@ class TestProcessExistingFlag(unittest.TestCase):
 
         self.assertTrue(result)
         self.assertEqual(len(adapter._seen_uids), 0)
-        # The ALL search must NOT be issued — that is the pre-fill we are skipping
         self.assertNotIn("ALL", self._search_criteria(mock_imap))
 
     def test_set_true_counts_backlog(self):
@@ -1434,7 +1421,6 @@ class TestProcessExistingFlag(unittest.TestCase):
             result, mock_imap = self._connect_with_uids(adapter, b"7 8 9")
 
         self.assertTrue(result)
-        # UNSEEN, not ALL: the count is reported, the UIDs are not marked seen
         self.assertIn("UNSEEN", self._search_criteria(mock_imap))
         self.assertEqual(len(adapter._seen_uids), 0)
         self.assertTrue(
@@ -1453,9 +1439,6 @@ class TestProcessExistingFlag(unittest.TestCase):
         self.assertIn("could not be counted", output)
         self.assertNotIn("unread message(s)", output)
 
-    # ------------------------------------------------------------------
-    # Value coercion — the shared truthy helper, not bool()
-    # ------------------------------------------------------------------
     def test_bool_values(self):
         """True/False config values enable/disable the flag; absence defaults to False."""
         self.assertTrue(self._make_adapter({"process_existing": True})._process_existing)

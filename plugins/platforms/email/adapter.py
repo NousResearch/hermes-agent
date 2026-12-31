@@ -523,14 +523,9 @@ class EmailAdapter(BasePlatformAdapter):
         # closed for EVERY sender rather than trusting a sender-supplied result header; connect() warns once per account.
         self._authserv_id = (extra.get("authserv_id", "") or _get_secret("EMAIL_AUTHSERV_ID", "")).strip().lower()
 
-        # When True, skip the connect()-time pre-fill so existing UNSEEN mail
-        # is picked up on the first poll.  Default False = upstream behaviour.
-        # Parsed via the shared truthy helper rather than bool(): a plain
-        # bool() turns a string-typed "false" (any non-YAML config source)
-        # into True, silently enabling the backlog burst.
+        # Not bool(): a string-typed "false" must not enable the backlog burst.
         self._process_existing = is_truthy_value(extra.get("process_existing"), default=False)
 
-        # Track message IDs we've already processed to avoid duplicates
         self._seen_uids: set = set()
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
@@ -607,9 +602,7 @@ class EmailAdapter(BasePlatformAdapter):
                 snapshot = self._seen_uids_snapshot.get(self._address)
                 if is_reconnect and snapshot is not None:
                     # Same-process reconnect: restore the previous adapter's baseline so mail that
-                    # arrived during the outage stays eligible for the next poll. Orthogonal to
-                    # process_existing below: that knob is about the STARTUP backlog, this branch
-                    # is about a mid-session outage.
+                    # arrived during the outage stays eligible for the next poll.
                     self._seen_uids = set(snapshot)
                     passed = "[Email] IMAP reconnect test passed. Restored %d seen UIDs; messages received during the outage will be processed."
                     passed_count = len(self._seen_uids)

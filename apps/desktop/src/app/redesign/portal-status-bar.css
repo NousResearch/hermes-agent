@@ -95,10 +95,12 @@
 }
 
 /* A render contribution that draws nothing this time (the kanban count with no running or ready
-   task) still gets its box: the box must take no slot, or the row's gap shows twice, and must not
-   stay a keyboard stop the user cannot see. */
+   task) still gets its box. The box gives the row's gap back, so the gap does not show twice, and is
+   no keyboard stop. Not `display: none`: a move measures every box, and one measured at 0,0 throws
+   its neighbours across the window. */
 :root[data-shell='portal'] [data-slot='portal-status-bar-chip']:empty {
-  display: none;
+  margin-inline-start: calc(-1 * var(--portal-status-bar-gap));
+  visibility: hidden;
 }
 
 /* Inset: the strip clips on x (`overflow-x: clip` above), so an outset ring would lose its sides. */

@@ -2227,6 +2227,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noFindings: string
       installStarted: (name: string) => string
       uninstallStarted: (name: string) => string
+      uninstallConfirmTitle: (name: string) => string
+      uninstallConfirmBody: (name: string) => string
+      updateOneUnsupported: string
+      updateSkillStarted: (name: string) => string
       updateStarted: string
       actionFailed: string
       installBlockedTitle: (name: string) => string

@@ -312,6 +312,11 @@ class HostPolicy:
 
         return self._in_owner_home(collect)
 
+    def check_runs_here(self) -> str | None:
+        from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
+
+        return run_elsewhere_refusal(self._home())
+
     def check_fetch(self, url: str) -> str | None:
         from agent.redact import contains_secret_prefix
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -659,6 +664,10 @@ class _Policy:
     def connected_platforms(self) -> tuple[str, ...]:
         self._check()
         return tuple(self._ctx.policy.connected_platforms())
+
+    def check_runs_here(self) -> str | None:
+        self._check()
+        return self._ctx.policy.check_runs_here()
 
 
 class _HostSettings:

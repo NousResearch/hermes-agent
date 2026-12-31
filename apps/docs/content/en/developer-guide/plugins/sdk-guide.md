@@ -327,6 +327,8 @@ Before opening a file, pass its absolute path to `services.policy.check_read(pat
 
 For a local browser, call `check_navigation(url)` before navigation. On refusal, stop and return the decision's `error`. Otherwise use its normalized `url`. The check covers known secret patterns, metadata endpoints and the profile's website blocklist. It does not grant permission to fetch a URL from a server or authorize the next redirect.
 
+Before you create a credential or start a helper process for the profile, call `check_runs_here()`. It returns a message while another plugin runs this profile elsewhere, such as in a sandbox, and `None` when this host runs it.
+
 `cache_path(path)` translates a saved cache path for the active terminal backend. `ctx.services.redaction.redact_registered(text)` masks exact values registered for this profile. Use `ctx.services.redaction.redact(text)` for general output redaction.
 
 ## Test a plugin offline

@@ -92,6 +92,8 @@ def test_fake_services_cover_the_new_members():
     assert bound.legacy_data_dir != bound.data_dir and not bound.legacy_data_dir.exists()
     assert bound.policy.protected_paths() == ("/a", "/b")
     assert bound.policy.connected_platforms() == ("discord", "telegram")
+    assert bound.policy.check_runs_here() is None
+    assert FakeServices(policy=FakePolicy(runs_elsewhere="In a sandbox")).to_services().policy.check_runs_here() == "In a sandbox"
     assert bound.redaction.redact_value({"k": ("hunter2", 1)}) == {"k": ["[REDACTED]", 1]}
     assert bound.redaction.redact_value({"a hunter2": 1, "a [REDACTED]": 2}) == {"a [REDACTED] (2)": 1, "a [REDACTED]": 2}
     assert bound.redaction.proxy_error(OSError("no hunter2")) == "no [REDACTED]"

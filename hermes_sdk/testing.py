@@ -501,6 +501,7 @@ class FakePolicy(_Guarded):
         denied_writes: set[str] | frozenset[str] = frozenset(),
         blocked_hosts: set[str] | frozenset[str] = frozenset(),
         connected_platforms: Sequence[str] = (),
+        runs_elsewhere: str | None = None,
     ) -> None:
         super().__init__()
         self._version = version
@@ -509,6 +510,7 @@ class FakePolicy(_Guarded):
         self._denied_writes = frozenset(denied_writes)
         self._blocked_hosts = frozenset(blocked_hosts)
         self._connected = tuple(sorted(connected_platforms))
+        self._runs_elsewhere = runs_elsewhere
 
     def version(self) -> str:
         """Return the configured version."""
@@ -571,6 +573,11 @@ class FakePolicy(_Guarded):
         """The configured platforms, sorted."""
         self._check()
         return self._connected
+
+    def check_runs_here(self) -> str | None:
+        """The configured `runs_elsewhere` refusal, `None` by default."""
+        self._check()
+        return self._runs_elsewhere
 
 
 class FakeLlm(_Guarded):

@@ -164,7 +164,7 @@ In-memory `PolicyService` with configurable denials and blocked hosts.
 `from hermes_sdk.testing import FakePolicy`
 
 ```python
-FakePolicy(*, version: str = '0.0.0-test', managed: set[str] | frozenset[str] = frozenset(), denied_reads: set[str] | frozenset[str] = frozenset(), denied_writes: set[str] | frozenset[str] = frozenset(), blocked_hosts: set[str] | frozenset[str] = frozenset(), connected_platforms: Sequence[str] = ())
+FakePolicy(*, version: str = '0.0.0-test', managed: set[str] | frozenset[str] = frozenset(), denied_reads: set[str] | frozenset[str] = frozenset(), denied_writes: set[str] | frozenset[str] = frozenset(), blocked_hosts: set[str] | frozenset[str] = frozenset(), connected_platforms: Sequence[str] = (), runs_elsewhere: str | None = None)
 ```
 
 ### FakePolicy.version [#fake-policy-version]
@@ -239,6 +239,14 @@ The configured platforms, sorted.
 
 ```python
 FakePolicy.connected_platforms() -> tuple[str, ...]
+```
+
+### FakePolicy.check_runs_here [#fake-policy-check-runs-here]
+
+The configured `runs_elsewhere` refusal, `None` by default.
+
+```python
+FakePolicy.check_runs_here() -> str | None
 ```
 
 ## FakeRedaction [#fake-redaction]

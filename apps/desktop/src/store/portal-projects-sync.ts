@@ -936,9 +936,8 @@ export function fetchPortalProjectSessions(
   return job
 }
 
-/** Fetch the next 25 older chats for a paged backend project and append without duplicates. `retries`: how often it
- *  asks again by itself when a refresh outdates the answer; after that the click ends and Load older stays. */
-export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectId: string, retries = 2): Promise<void> {
+/** Fetch the next 25 older chats for a paged backend project and append without duplicates. */
+export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
   if (!isPortalOwnerRegistered(owner)) {
     return Promise.resolve()
   }
@@ -950,10 +949,32 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
     return existing.promise
   }
 
-  const cached = $portalProjectSessions.get()[key]
+  const epoch = capturePortalSyncEpoch(owner)
+
+  const job = (async () => {
+    // A refresh can move the page's start meanwhile: ask from the new one, at most twice. Load older stays after that.
+    for (let asked = 0; asked < 3; asked += 1) {
+      if (await appendOlderPortalPage(owner, projectId)) {
+        return
+      }
+    }
+  })().finally(() => {
+    if (inFlightProjectSessionsMore.get(key)?.promise === job) {
+      inFlightProjectSessionsMore.delete(key)
+    }
+  })
+
+  inFlightProjectSessionsMore.set(key, { epoch, promise: job })
+
+  return job
+}
+
+/** One request of `loadMorePortalProjectSessions`; false when a refresh outdated its answer. */
+async function appendOlderPortalPage(owner: AgentSidebarOwner, projectId: string): Promise<boolean> {
+  const cached = $portalProjectSessions.get()[portalProjectCacheKey(owner, projectId)]
 
   if (!cached?.hasMore || !cached.nextCursor) {
-    return Promise.resolve()
+    return true
   }
 
   const cursor = cached.nextCursor
@@ -961,9 +982,8 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
   const requestedAt = portalCarryClock()
   const removalSnapshot = captureSessionTombstoneGenerations()
   const syncEpoch = capturePortalSyncEpoch(owner)
-  let outdated = false
 
-  const job = requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
+  return requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
     owner.connectionId,
     owner.profile,
     'projects.project_sessions',
@@ -977,7 +997,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
   )
     .then(payload => {
       if (!isPortalSyncCurrent(owner, syncEpoch)) {
-        return
+        return true
       }
 
       const node = payload?.project ?? null
@@ -998,31 +1018,19 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
         sessionIds
       })
 
-      outdated = !applied
-
       if (applied) {
         reconcilePortalCarriedSessions(owner, pageRows, requestedAt)
       }
+
+      return applied
     })
     .catch(() => {
       if (isPortalSyncCurrent(owner, syncEpoch)) {
         setPortalProjectSessionsLoadingMore(owner, projectId, false)
       }
+
+      return true
     })
-    .finally(() => {
-      if (inFlightProjectSessionsMore.get(key)?.promise === job) {
-        inFlightProjectSessionsMore.delete(key)
-      }
-
-      // A refresh moved the page's start meanwhile: ask from the new one, or the click did nothing.
-      if (outdated && retries > 0) {
-        void loadMorePortalProjectSessions(owner, projectId, retries - 1)
-      }
-    })
-
-  inFlightProjectSessionsMore.set(key, { epoch: syncEpoch, promise: job })
-
-  return job
 }
 
 /** Pull backend `projects.db` projects AND authoritative `projects.tree` counts/membership for an agent.

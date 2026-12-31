@@ -103,11 +103,11 @@ const DRAGGING = 'opacity-60'
 
 const DEFAULT_PROJECT_ICON = 'folder'
 
-/** Draws one open project's chats. `fold` is absent for a search or filter, which lists every match. */
+/** Draws one open project's chats. A search or filter (`searching`) lists every match. */
 export type RenderProjectChats = (
   sessions: SessionInfo[],
   worktreeTags: PortalWorktreeTags | undefined,
-  fold: { hasMore: boolean; loadingMore: boolean; onLoadOlder: () => void; projectId: string } | undefined
+  fold: { hasMore: boolean; loadingMore: boolean; onLoadOlder: () => void; projectId: string; searching: boolean }
 ) => ReactNode
 
 interface ProjectRowProps {
@@ -612,11 +612,13 @@ function ProjectChats({
       )}
       {sessions.length > 0 ? (
         <>
-          {renderChats(
-            sessions,
-            worktreeTags,
-            searching ? undefined : { hasMore, loadingMore, onLoadOlder: () => onLoadOlder?.(), projectId }
-          )}
+          {renderChats(sessions, worktreeTags, {
+            hasMore,
+            loadingMore,
+            onLoadOlder: () => onLoadOlder?.(),
+            projectId,
+            searching
+          })}
           {searching && hasMore && onLoadOlder && (
             <button
               className="portal-session-more w-full justify-start"

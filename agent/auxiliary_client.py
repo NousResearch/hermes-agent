@@ -5298,7 +5298,7 @@ def _finalize_vision_client(
 
 def _vision_main_provider_client(
     main_provider: str, main_model: str, runtime: dict[str, Any], resolved_model: Optional[str],
-    resolved_api_mode: Optional[str], resolved_api_key: Optional[str] = None,
+    resolved_api_mode: Optional[str],
 ) -> tuple[Optional[Any], Optional[str]]:
     """Auto-detect step 1: try the main provider; (None, None) falls through to the aggregator chain."""
     # A provider vision default (static override or catalog discovery) is a *known* multimodal
@@ -5308,9 +5308,7 @@ def _vision_main_provider_client(
     if main_provider == "nous":
         # Nous picks its vision model from Portal tier-aware slots inside _try_nous(vision=True);
         # passing the chat model would override that and 404. Only auxiliary.vision.model may.
-        sync_client, default_model = _resolve_strict_vision_backend(
-            main_provider, resolved_model or provider_vision_default, explicit_api_key=resolved_api_key,
-        )
+        sync_client, default_model = _resolve_strict_vision_backend(main_provider, resolved_model or provider_vision_default)
         if sync_client is None:
             return None, None
         logger.info("Vision auto-detect: using main provider %s (%s)", main_provider, default_model or resolved_model or main_model)
@@ -5347,7 +5345,7 @@ def _vision_main_provider_client(
 
 def _vision_auto_route(
     runtime: dict[str, Any], resolved_model: Optional[str], resolved_api_mode: Optional[str],
-    async_mode: bool, resolved_api_key: Optional[str] = None,
+    async_mode: bool,
 ) -> tuple[Optional[str], Optional[Any], Optional[str]]:
     """Auto-detect order: 1. main provider + model, 2. OpenRouter, 3. Nous Portal, 4. DeepInfra, 5. stop."""
     main_provider = str(runtime.get("provider") or _read_main_provider())
@@ -5360,17 +5358,14 @@ def _vision_auto_route(
             main_provider, main_model = _agg_provider, _agg_model
             runtime = dict(runtime, base_url="", api_key="", api_mode="")
     if main_provider and main_provider not in {"auto", "", "moa"}:
-        client, default_model = _vision_main_provider_client(
-            main_provider, main_model, runtime, resolved_model, resolved_api_mode,
-            resolved_api_key=resolved_api_key,
-        )
+        client, default_model = _vision_main_provider_client(main_provider, main_model, runtime, resolved_model, resolved_api_mode)
         if client is not None:
             return _finalize_vision_client(main_provider, client, default_model, resolved_model, async_mode)
     # Aggregators use their dedicated vision model, not the user's main model.
     for candidate in _VISION_AUTO_PROVIDER_ORDER:
         if candidate == main_provider:
             continue  # already tried above
-        sync_client, default_model = _resolve_strict_vision_backend(candidate, explicit_api_key=resolved_api_key)
+        sync_client, default_model = _resolve_strict_vision_backend(candidate)
         if sync_client is not None:
             return _finalize_vision_client(candidate, sync_client, default_model, resolved_model, async_mode)
     logger.debug("Auxiliary vision client: none available")
@@ -5407,10 +5402,10 @@ def resolve_vision_provider_client(
         )
         return provider_for_base_override, client, (final_model if client is not None else None)
     if requested == "auto":
-        return _vision_auto_route(
-            runtime, resolved_model, resolved_api_mode, async_mode, resolved_api_key=resolved_api_key,
-        )
+        return _vision_auto_route(runtime, resolved_model, resolved_api_mode, async_mode)
     if requested in _VISION_AUTO_PROVIDER_ORDER:
+        # Pinned provider: the requested provider owns the task-level resolved credential, so
+        # forward it to the strict backend (OpenRouter uses it ahead of pool/env fallbacks).
         sync_client, default_model = _resolve_strict_vision_backend(
             requested, resolved_model, explicit_api_key=resolved_api_key,
         )

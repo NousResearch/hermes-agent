@@ -3444,7 +3444,7 @@ class TestVisionAutoSkipsKimiCodingCn:
             "agent.auxiliary_client.resolve_provider_client", rpc_mock,
         )
 
-        def fake_strict(provider, model=None, explicit_api_key=None):
+        def fake_strict(provider, model=None):
             if provider == "openrouter":
                 return fake_or_client, "google/gemini-3-flash-preview"
             if provider == "nous":
@@ -5468,103 +5468,86 @@ class TestPreserveNamedCustomProviderWithBaseUrl:
 
 
 class TestStrictVisionKeyForwarding:
-    """Verify that a resolved vision API key is forwarded to OpenRouter
-    through _resolve_strict_vision_backend, rather than falling back to
-    the OPENROUTER_API_KEY environment variable.
-
-    Regression: _resolve_strict_vision_backend accepted explicit_api_key
-    but did not pass it to _try_openrouter, so the resolved key was silently
-    dropped and the env-var fallback was used instead.
+    """Pinned OpenRouter vision must forward the task-resolved credential through
+    the real task resolver and OpenRouter helper, ahead of env/pool fallbacks.
     """
 
-    def test_explicit_key_forwarded_to_openrouter(self, monkeypatch):
-        """A non-null explicit_api_key must reach _try_openrouter."""
-        from agent.auxiliary_client import _resolve_strict_vision_backend
+    @staticmethod
+    def _capture_openrouter_client(monkeypatch):
+        mock_openai = MagicMock()
+        mock_openai.return_value = MagicMock(name="openrouter-client")
+        monkeypatch.setattr("agent.auxiliary_client.OpenAI", mock_openai)
+        return mock_openai
 
-        captured_kwargs = {}
-
-        def fake_try_openrouter(**kwargs):
-            captured_kwargs.update(kwargs)
-            return MagicMock(name="openrouter_client"), "google/gemini-2.0-flash"
-
-        monkeypatch.setattr(
-            "agent.auxiliary_client._try_openrouter", fake_try_openrouter,
-        )
-        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-
-        result_client, result_model = _resolve_strict_vision_backend(
-            "openrouter", model="google/gemini-2.0-flash",
-            explicit_api_key="sk-or-v1-resolved-key-abc",
-        )
-
-        assert result_client is not None
-        assert captured_kwargs.get("explicit_api_key") == "sk-or-v1-resolved-key-abc"
-
-    def test_null_key_falls_back_to_env(self, monkeypatch):
-        """When explicit_api_key is None, _try_openrouter uses env var."""
-        from agent.auxiliary_client import _resolve_strict_vision_backend
-
-        captured_kwargs = {}
-
-        def fake_try_openrouter(**kwargs):
-            captured_kwargs.update(kwargs)
-            return MagicMock(name="openrouter_client"), "model"
-
-        monkeypatch.setattr(
-            "agent.auxiliary_client._try_openrouter", fake_try_openrouter,
-        )
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-env-key")
-
-        result_client, _ = _resolve_strict_vision_backend(
-            "openrouter", explicit_api_key=None,
-        )
-
-        assert result_client is not None
-        assert captured_kwargs.get("explicit_api_key") is None
-
-    def test_empty_string_key_not_forwarded(self, monkeypatch):
-        """An empty-string explicit_api_key should not mask the env var."""
-        from agent.auxiliary_client import _resolve_strict_vision_backend
-
-        captured_kwargs = {}
-
-        def fake_try_openrouter(**kwargs):
-            captured_kwargs.update(kwargs)
-            return MagicMock(name="openrouter_client"), "model"
-
-        monkeypatch.setattr(
-            "agent.auxiliary_client._try_openrouter", fake_try_openrouter,
-        )
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-env-key")
-
-        result_client, _ = _resolve_strict_vision_backend(
-            "openrouter", explicit_api_key="",
-        )
-
-        assert result_client is not None
-        assert captured_kwargs.get("explicit_api_key") == ""
-
-    def test_full_flow_resolve_to_openrouter_with_key(self, monkeypatch):
-        """End-to-end: resolve_vision_provider_client with api_key='auto'
-        resolves a key and forwards it through _resolve_strict_vision_backend
-        to _try_openrouter."""
+    def test_pinned_openrouter_task_key_beats_env_fallback(self, monkeypatch):
         from agent.auxiliary_client import resolve_vision_provider_client
 
-        fake_client = MagicMock(name="openrouter_client")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "env-fallback-key")
+        mock_openai = self._capture_openrouter_client(monkeypatch)
 
-        monkeypatch.setattr(
-            "agent.auxiliary_client._resolve_task_provider_model",
-            lambda *a, **kw: ("openrouter", "google/gemini-2.0-flash", None, "sk-or-v1-resolved-xyz", None),
+        provider, client, model = resolve_vision_provider_client(
+            provider="openrouter", model="google/gemini-2.0-flash", api_key="task-resolved-key",
         )
-        captured = {}
-        def fake_try_openrouter(**kwargs):
-            captured.update(kwargs)
-            return fake_client, "google/gemini-2.0-flash"
-        monkeypatch.setattr(
-            "agent.auxiliary_client._try_openrouter", fake_try_openrouter,
+
+        assert provider == "openrouter"
+        assert client is not None
+        assert model == "google/gemini-2.0-flash"
+        mock_openai.assert_called_once()
+        call_kwargs = mock_openai.call_args[1]
+        assert call_kwargs["api_key"] == "task-resolved-key"
+        assert call_kwargs["api_key"] != "env-fallback-key"
+        assert call_kwargs["base_url"].startswith("https://openrouter.ai")
+
+    def test_pinned_openrouter_without_task_key_uses_env_fallback(self, monkeypatch):
+        from agent.auxiliary_client import resolve_vision_provider_client
+
+        monkeypatch.setenv("OPENROUTER_API_KEY", "env-fallback-key")
+        mock_openai = self._capture_openrouter_client(monkeypatch)
+
+        provider, client, _model = resolve_vision_provider_client(
+            provider="openrouter", model="google/gemini-2.0-flash",
         )
+
+        assert provider == "openrouter"
+        assert client is not None
+        mock_openai.assert_called_once()
+        assert mock_openai.call_args[1]["api_key"] == "env-fallback-key"
+
+    def test_pinned_openrouter_config_task_key_reaches_client(self, monkeypatch, tmp_path):
+        from agent.auxiliary_client import resolve_vision_provider_client
+
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        (home / "config.yaml").write_text(
+            "auxiliary:\n"
+            "  vision:\n"
+            "    provider: openrouter\n"
+            "    model: google/gemini-2.0-flash\n"
+            "    api_key: config-task-key\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("OPENROUTER_API_KEY", "env-fallback-key")
+        mock_openai = self._capture_openrouter_client(monkeypatch)
 
         provider, client, model = resolve_vision_provider_client()
+
         assert provider == "openrouter"
-        assert client is fake_client
-        assert captured.get("explicit_api_key") == "sk-or-v1-resolved-xyz"
+        assert client is not None
+        assert model == "google/gemini-2.0-flash"
+        mock_openai.assert_called_once()
+        assert mock_openai.call_args[1]["api_key"] == "config-task-key"
+
+    def test_strict_openrouter_backend_uses_explicit_key(self, monkeypatch):
+        from agent.auxiliary_client import _resolve_strict_vision_backend
+
+        monkeypatch.setenv("OPENROUTER_API_KEY", "env-fallback-key")
+        mock_openai = self._capture_openrouter_client(monkeypatch)
+
+        client, _model = _resolve_strict_vision_backend(
+            "openrouter", model="google/gemini-2.0-flash", explicit_api_key="strict-explicit-key",
+        )
+
+        assert client is not None
+        mock_openai.assert_called_once()
+        assert mock_openai.call_args[1]["api_key"] == "strict-explicit-key"

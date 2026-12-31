@@ -654,7 +654,7 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     print(f"  ⏳ Waiting up to {budget:.0f}s for in-flight turns on {_names(waiting)} to finish before the update...")
     ticks = [drain_progress_reporter(Path(e["home"]) if e.get("home") else None, budget_s=budget) for e in waiting]
     deadline = time.monotonic() + budget
-    pause_record.mark_waiting(token, [e for e in waiting if e["pid"] in drained], budget)
+    pause_record.mark_waiting(token, [e for e in waiting if e["pid"] in drained], deadline)
     try:
         while waiting and time.monotonic() < deadline:
             if is_cancel_requested():

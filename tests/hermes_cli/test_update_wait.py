@@ -481,6 +481,7 @@ def test_stop_gateways_cancels_pending_pause_and_raises_when_cancel_requested(
     monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
     monkeypatch.setattr(update_pause_record, "mark_stop_sent", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_pause_record, "mark_waiting", lambda *_a, **_kw: None)
     monkeypatch.setattr(update_cmd_posix_pause, "_drain_budget", lambda: 60.0)
     monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid in (99999, 88888, 77777))
     monkeypatch.setattr(

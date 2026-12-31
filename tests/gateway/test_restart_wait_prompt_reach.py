@@ -103,7 +103,7 @@ def test_update_fence_lets_clients_reach_a_gateway_the_update_is_still_waiting_f
         return {"pause_id": "p", "resume_needed": True, "stop_sent": [str(os.getpid())],
                 "identities": {str(os.getpid()): pause_record.identity()["ct"]},
                 "unmapped": [{"pid": os.getpid(), "home": str(home)}],
-                "waiting": {"until": time.time() + seconds,
+                "waiting": {"until": time.monotonic() + seconds,
                             "gateways": [{**pause_record.identity(), "home": str(entry_home)}]}}
 
     def ensure():

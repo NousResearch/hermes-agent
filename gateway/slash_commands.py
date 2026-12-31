@@ -137,13 +137,31 @@ def _restart_notify_payload(event: MessageEvent) -> dict:
     return data
 
 
+def _resolve_update_command():
+    """Bootstrap this checkout for /update while retaining the shared resolver's fallback."""
+    from gateway.run import _resolve_hermes_bin
+
+    command = _resolve_hermes_bin()
+    if command and command[1:] == ["-m", "hermes_cli.main"]:
+        from hermes_cli._launchers import runtime_command
+        return runtime_command(Path(__file__).resolve().parents[1])
+    return command
+
+
+def _windows_update_argv(hermes_cmd, output_path, exit_code_path):
+    # A standalone PATH fallback may be a venv shim that locks itself during replacement.
+    if len(hermes_cmd) == 1:
+        hermes_cmd = [sys.executable, "-m", "hermes_cli.main"]
+    return [sys.executable, "-c", _WINDOWS_UPDATE_HELPER, str(output_path), str(exit_code_path),
+            *hermes_cmd, "update", "--gateway"]
+
+
 def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     """Spawn ``hermes update --gateway`` detached so it survives the gateway restart it may trigger.
     setsid is portable (works where ``systemd-run --user`` lacks a D-Bus session); ``--gateway``
     enables file-based IPC so interactive prompts are forwarded; PYTHONUNBUFFERED lets the gateway
-    stream output live.  Windows has no setsid: an inline helper runs the updater as a module under
-    this interpreter (not venv\\Scripts\\hermes.exe — that shim holds its own file open, and the
-    update must replace it), redirects both outputs to one file and writes the exit code."""
+    stream output live. Windows has no setsid: an inline helper runs the resolved Python command,
+    redirects both outputs to one file and writes the exit code."""
     import shutil
     import subprocess
     # v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
@@ -152,8 +170,7 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
         from hermes_cli._subprocess_compat import popen_detached
         # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
         proc = popen_detached(
-            [sys.executable, "-c", _WINDOWS_UPDATE_HELPER, str(output_path), str(exit_code_path),
-             sys.executable, "-m", "hermes_cli.main", "update", "--gateway"],
+            _windows_update_argv(hermes_cmd, output_path, exit_code_path),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if reap is not None:
             reap(proc)
@@ -1850,7 +1867,7 @@ class GatewaySlashCommandsMixin(
         restart it may trigger; marker files let this or the next gateway process notify the user."""
         import json
         from gateway.approval_actor import opener_authority
-        from gateway.run import _hermes_home, _resolve_hermes_bin
+        from gateway.run import _hermes_home
         from hermes_cli.config import is_managed, format_managed_message
         # Block non-messaging platforms (API server, webhooks, ACP); plugin platforms with
         # allow_update_command=True are also allowed.
@@ -1890,7 +1907,7 @@ class GatewaySlashCommandsMixin(
 
         if not git_dir.exists():
             return t("gateway.update.not_git_repo")
-        hermes_cmd = _resolve_hermes_bin()
+        hermes_cmd = _resolve_update_command()
         if not hermes_cmd:
             return t("gateway.update.hermes_cmd_not_found")
         if self._update_in_flight():  # before any write: the marker names who answers its prompts

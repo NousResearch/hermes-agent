@@ -137,12 +137,13 @@ def pin_session_activity(cache_key: str):
     finally:
         with bs._cleanup_lock:
             # Refresh BEFORE the pin lifts, in the same critical section: a sweep between the refresh and
-            # the unpin would see a just-finished prompt as stale and reap it.
+            # the unpin would see a just-finished prompt as stale and reap it. Only keys already tracked are
+            # refreshed: a sessionless route (``bu-named-kept``, a Desktop preview prompt) never registered
+            # activity, and planting a record here would make the janitor treat it as a live session.
             now = time.time()
-            bs._session_last_activity[cache_key] = now
-            bs._session_owner_homes.setdefault(cache_key, str(get_hermes_home()))
-            for owned_key in [k for k in bs._session_last_activity if bs.owner_task_id(k) == cache_key]:
-                bs._session_last_activity[owned_key] = now
+            for tracked_key in list(bs._session_last_activity):
+                if tracked_key == cache_key or bs.owner_task_id(tracked_key) == cache_key:
+                    bs._session_last_activity[tracked_key] = now
             remaining = bs._pinned_activity_tasks.get(cache_key, 0) - 1
             if remaining > 0:
                 bs._pinned_activity_tasks[cache_key] = remaining

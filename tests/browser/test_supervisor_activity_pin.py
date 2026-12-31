@@ -44,6 +44,20 @@ def test_read_only_supervisor_lookups_do_not_refresh_the_janitor_clock(monkeypat
         assert bs._session_last_activity["idle-task"] > last
 
 
+def test_a_pin_never_plants_activity_for_an_untracked_key(monkeypatch):
+    """A sessionless route (``bu-named-kept``, a Desktop preview prompt) never registered activity:
+    releasing its pin must not add a record, or the janitor would treat it as a live session."""
+    monkeypatch.setattr(bs, "_session_last_activity", {})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+
+    with lifecycle.pin_session_activity("bu-named-kept"):
+        assert bs._pinned_activity_tasks == {"bu-named-kept": 1}
+
+    assert bs._session_last_activity == {}
+    assert bs._pinned_activity_tasks == {}
+
+
 def test_enter_code_prompt_pins_the_standalone_supervisor(monkeypatch):
     """A user can take 150 s to find a code while the janitor runs: the pin keeps the bare task's
     supervisor and the records it owns (``<task>@<home>``) out of the sweep, and both clocks restart

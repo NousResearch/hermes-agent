@@ -343,7 +343,6 @@ class SQLiteStore:
         self.executor = backend.executor
         self._backend = backend
         self._held: Optional[StoreHolder] = None
-        self._project_rows = _project_rows.ProjectRows()
         self.aio = AwaitableStore(self)
         for attribute in CAPABILITY_ATTRIBUTES:
             factory = _REPOSITORY_FACTORIES.get(attribute)
@@ -372,13 +371,17 @@ class SQLiteStore:
         if (not reader.read_only or side is None or side._db_file_identity is None
                 or side._conn is None or side._conn.in_transaction):
             return scan()
-        if self is reader:
-            return _project_rows.profile_rows(side, key, scan)
+        # A browsed profile may have no resident owner. Never keep its database open for
+        # caching: a new connection cannot validate the previous connection's data_version.
         owner = self._held
+        if self is reader:
+            owner = _registry.wal_holder_on(
+                side.db_path, side._db_file_identity, application_id=side._db_file_application_id,
+            )
         if (owner is None or self.store_path != reader.store_path
                 or owner._db_file_identity != side._db_file_identity):
             return scan()
-        return self._project_rows.read(
+        return owner._project_rows.read(
             key, scan, side._read_busy_timeout_s, lambda preferred: _project_rows.generation(owner, preferred),
         )
 

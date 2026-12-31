@@ -391,7 +391,7 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
 def reuse_project_rows(
     reader: Persistence, key: object, scan: Callable[[], tuple[ProjectSessionRow, ...]],
 ) -> tuple[ProjectSessionRow, ...]:
-    """Share a verified listing on a side reader or a secondary profile's read-only handle."""
+    """Reuse a listing only while the matching store already has a live owner."""
     if isinstance(reader, Persistence) and reader.read_only:
         store = reader._bound_store()
         owner = reader._long_read_owner or store

@@ -38,7 +38,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Generator, List, Optional, Tuple
 
 from persistence.core.errors import StoreReplaced
-from persistence.sqlite._project_rows import close_profiles
 from persistence.sqlite._state.common import path_is_under as _path_is_under
 from persistence.sqlite._state.common import stat_db_file_identity as _stat_db_file_identity
 
@@ -355,7 +354,6 @@ def _teardown_swept_generations(
 def close_all() -> int:
     """Close every shared StoreHolder regardless of refcount; returns the count. For gateway
     shutdown, after all agents and cron jobs finished. Idempotent."""
-    close_profiles()
     teardown_barriers: dict[Path, _TeardownBarrier] = {}
     with _lock:
         active_teardowns = list(_tearing_down.values())
@@ -386,7 +384,6 @@ def close_all_under(directory: str | Path) -> int:
         root = Path(directory).expanduser().resolve()
     except OSError:
         root = Path(directory).expanduser()
-    close_profiles(root)
     teardown_barriers: dict[Path, _TeardownBarrier] = {}
     with _lock:
         generations = [
@@ -504,6 +501,19 @@ def wal_active_on(
     """Whether the live shared holder for *db_path* writes in WAL mode on the file whose ``(st_dev, st_ino)`` is
     *identity* (and, when supplied and recorded on the holder, whose SQLite ``application_id`` matches
     *application_id*); False when no holder for that file is open, or either identity is unknown."""
+    return wal_holder_on(db_path, identity, application_id=application_id) is not None
+
+
+def wal_holder_on(
+    db_path: Path,
+    identity: Optional[tuple[int, int]],
+    *,
+    application_id: Optional[int] = None,
+) -> Optional[StoreHolder]:
+    """The matching WAL owner, without acquiring or extending its lifetime.
+
+    The owner may close immediately. Callers may only borrow pooled readers without reopening it.
+    """
     try:
         path = Path(db_path).resolve()
     except OSError:
@@ -511,14 +521,14 @@ def wal_active_on(
     with _lock:
         generation = _generations.get(path)
         if generation is None or generation.retired or not generation.db._wal_active:
-            return False
+            return None
         if identity is None or generation.identity != identity:
-            return False
+            return None
         if application_id is not None:
             holder_app_id = int(generation.db._db_file_application_id or 0)
             if holder_app_id and int(application_id or 0) != holder_app_id:
-                return False
-        return True
+                return None
+        return generation.db
 
 
 def live_shared_session_dbs() -> list[StoreHolder]:

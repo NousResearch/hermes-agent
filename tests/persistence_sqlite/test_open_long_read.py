@@ -378,90 +378,27 @@ def test_project_waiter_can_read_before_failed_leader_releases_its_slot(store):
     assert len(scans) == 2
 
 
-def test_profile_observers_are_bounded_and_release_read_permits(tmp_path, request):
-    request.addfinalizer(lambda: persistence_assembly.close_stores_under(tmp_path))
-    query, window = SessionQuery(), SessionWindow(limit=10)
-
-    def read(home):
-        with persistence_assembly.open_persistence_reader(home / "state.db") as reader:
-            reader.ready()
-            holder = raw_holder(reader)
-            assert holder.read_only
-            rows = persistence_assembly.reuse_project_rows(
-                reader, (query, window),
-                lambda: reader.sessions.list_project_sessions(query, window, include_preview=False),
-            )
-            assert [r["id"] for r in rows] == [home.name]
-            return holder._read_budget
-
-    def available(budget):
-        permits = 0
-        try:
-            while budget.permits.acquire(blocking=False):
-                permits += 1
-            return permits
-        finally:
-            for _ in range(permits):
-                budget.permits.release()
-
-    homes = [tmp_path / f"reader-{i}" for i in range(6)]
-    budgets = []
-    for home in homes:
-        home.mkdir()
-        with open_persistence(profile_scope(home=home)) as db:
-            seed_session(db, home.name, "desktop")
-        budgets.append(read(home))
-    # Earlier profiles were evicted, recent profiles keep one observer each across RPCs.
-    capacity = readpool._READ_POOL_MAX
-    assert available(budgets[0]) == capacity
-    assert not has_live_connection(homes[0] / "state.db")
-    assert available(budgets[-1]) == capacity - 1
-    assert read(homes[-1]) is budgets[-1]
-    assert available(budgets[-1]) == capacity - 1
-    persistence_assembly.close_stores_under(homes[-1])
-    assert available(budgets[-1]) == capacity
-    assert available(budgets[-2]) == capacity - 1
-    assert not has_live_connection(homes[-1] / "state.db")
-    assert has_live_connection(homes[-2] / "state.db")
-    persistence_assembly.close_all_stores()
-    assert all(available(budget) == capacity for budget in budgets)
-    assert not any(has_live_connection(home / "state.db") for home in homes)
-
-
-def test_profile_observer_rejects_a_swap_restored_before_stat(tmp_path, request, monkeypatch):
-    request.addfinalizer(lambda: persistence_assembly.close_stores_under(tmp_path))
-    home, replacement = tmp_path / "original", tmp_path / "temporary"
-    for target in (home, replacement):
-        target.mkdir()
-        with open_persistence(profile_scope(home=target)) as db:
-            seed_session(db, target.name, "desktop")
+@pytest.mark.parametrize("sweep", [False, True])
+def test_idle_project_reader_does_not_hold_a_profile_open(tmp_path, sweep):
+    home = tmp_path / "other"
+    home.mkdir()
+    path = home / "state.db"
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, "original", "desktop")
 
     query, window = SessionQuery(), SessionWindow(limit=10)
-    with persistence_assembly.open_persistence_reader(home / "state.db") as reader:
+    with persistence_assembly.open_persistence_reader(path) as reader:
         reader.ready()
-        holder = raw_holder(reader)
-        connect = holder._connect_read_only
-        opened = []
-
-        def open_during_swap(timeout):
-            # Only the observer open sees the replacement. Windows cannot rename an
-            # open database, so switch the lookup during the real SQLite open instead.
-            with monkeypatch.context() as swap:
-                swap.setattr(holder, "db_path", replacement / "state.db")
-                conn = connect(timeout=timeout)
-            opened.append(conn)
-            return conn
-
-        monkeypatch.setattr(holder, "_connect_read_only", open_during_swap)
+        if sweep:
+            persistence_assembly.close_stores_under(home)
         rows = persistence_assembly.reuse_project_rows(
             reader, (query, window),
             lambda: reader.sessions.list_project_sessions(query, window, include_preview=False),
         )
         assert [row["id"] for row in rows] == ["original"]
-        assert opened
-        with pytest.raises(sqlite3.ProgrammingError):
-            opened[0].execute("SELECT 1")
-    assert not has_live_connection(replacement / "state.db")
+
+    assert not has_live_connection(path)
+    home.rename(tmp_path / "renamed")
 
 
 @pytest.mark.platforms("posix")

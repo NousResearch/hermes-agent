@@ -1086,7 +1086,7 @@ def test_overlapping_reads_keep_the_generation_comparable(monkeypatch, tmp_path,
 
 
 @pytest.mark.requires_wal
-def test_secondary_profile_reuses_read_only_rows_until_a_commit_or_sweep(monkeypatch, tmp_path, scans, request):
+def test_secondary_profile_reuses_read_only_rows_only_while_served(monkeypatch, tmp_path, scans, request):
     launch, other = tmp_path / "launch", tmp_path / "other"
     launch.mkdir()
     other.mkdir()
@@ -1105,15 +1105,25 @@ def test_secondary_profile_reuses_read_only_rows_until_a_commit_or_sweep(monkeyp
             params = {"profile": "coder", "project_id": pid, "limit": 2}
             return _ok_rpc("projects.project_sessions", params)["project"]
 
-        assert tree()["sessionIds"] == ids[:2]
-        assert detail()["sessionIds"] == ids[:2]
-        assert scans == [4]
-        with closing(sqlite3.connect(other / "state.db")) as writer:
-            writer.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (ids[0],))
-            writer.commit()
-        assert detail()["sessionIds"] == ids[1:3]
-        assert tree()["sessionCount"] == 3
-        assert scans == [4, 3]
-        close_stores_under(other)
+        # A served profile already owns a reader pool. Browsing may borrow it but must
+        # not keep it alive after its real owner closes.
+        from hermes_cli.sqlite_safe_read import has_live_connection
+
+        path = other / "state.db"
+        with open_persistence(profile_scope(home=other), eager=True):
+            assert tree()["sessionIds"] == ids[:2]
+            assert detail()["sessionIds"] == ids[:2]
+            assert scans == [4]
+            with closing(sqlite3.connect(path)) as writer:
+                writer.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (ids[0],))
+                writer.commit()
+            assert detail()["sessionIds"] == ids[1:3]
+            assert tree()["sessionCount"] == 3
+            assert scans == [4, 3]
+        assert not has_live_connection(path)
         assert tree()["sessionIds"] == ids[1:3]
-        assert scans == [4, 3, 3]
+        assert not has_live_connection(path)
+        assert detail()["sessionIds"] == ids[1:3]
+        assert not has_live_connection(path)
+        assert scans == [4, 3, 3, 3]
+        other.rename(tmp_path / "renamed")

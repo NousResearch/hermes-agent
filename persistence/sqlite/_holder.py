@@ -31,6 +31,7 @@ from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVa
 from hermes_constants import mkdir_under_hermes_home
 from persistence.core.answering import client_waiting
 from persistence.core.io_guard import check_storage_io
+from persistence.sqlite._project_rows import ProjectRows
 from persistence.sqlite._state.common import (
     escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
 )
@@ -395,6 +396,7 @@ class StoreHolder:
         # per DATABASE PATH, not per instance: the descriptors they ration belong to the file, and one
         # process holds several store objects on the same state.db (#98573). See _PathReadBudget.
         self._read_budget = _read_budget_for(self.db_path)
+        self._project_rows = ProjectRows()
         self._read_permits = self._read_budget.permits
         self._read_conns_lock = threading.Lock()
         # Set when close() begins; an in-flight reader then closes its own connection

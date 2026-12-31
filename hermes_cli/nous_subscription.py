@@ -423,23 +423,35 @@ def _modal_feature(terminal_cfg: dict[str, object], tool_enabled: bool, managed:
     )
 
 
-_ACCOUNT_INFO_UNSET = object()
+class _AccountInfoUnset:
+    """``account_info`` was not prefetched; resolve it from the live account."""
+
+    __slots__ = ()
 
 
-def get_nous_subscription_features(config: Optional[dict[str, object]] = None, *, force_fresh: bool = False,
-                                   account_info: object = _ACCOUNT_INFO_UNSET) -> NousSubscriptionFeatures:
+_ACCOUNT_INFO_UNSET = _AccountInfoUnset()
+
+
+def get_nous_subscription_features(
+    config: Optional[dict[str, object]] = None,
+    *,
+    force_fresh: bool = False,
+    account_info: Optional[NousPortalAccountInfo] | _AccountInfoUnset = _ACCOUNT_INFO_UNSET,
+) -> NousSubscriptionFeatures:
     """Feature snapshot for ``config``. ``account_info`` pre-fetched by the caller is used as-is
     (``None`` means not signed in) and never triggers a Portal call: assignment writers prefetch it
     before the config span lock so ``explicit_configured`` still sees the freshly locked config."""
     if config is None:
         config = load_config() or {}
     provider_is_nous = _provider_is_nous(config)
-    if account_info is _ACCOUNT_INFO_UNSET:
-        account_info = _account_info_or_none(**({"force_fresh": True} if force_fresh else {}))
+    account: Optional[NousPortalAccountInfo] = (
+        _account_info_or_none(**({"force_fresh": True} if force_fresh else {}))
+        if isinstance(account_info, _AccountInfoUnset) else account_info
+    )
     # Coarse "entitled to any managed tool" gate: paid access OR a live free tool pool. Per-backend
     # availability is then narrowed by coverage (the pool funds image but not video, etc.).
-    nous_auth_present = bool(account_info and account_info.logged_in)
-    managed_tools_flag = nous_auth_present and account_info.tool_gateway_entitled
+    nous_auth_present = bool(account and account.logged_in)
+    managed_tools_flag = nous_auth_present and account.tool_gateway_entitled
     enabled = {key: _toolset_enabled(config, key) for key in ("web", "image_gen", "video_gen", "tts", "browser", "terminal")}
     # Stored selections (strict model): "nous" = managed gateway; vendor name = that vendor direct;
     # None = never configured (autodetect). Lockstep with tool_backend_helpers.read_selection: a
@@ -455,7 +467,7 @@ def get_nous_subscription_features(config: Optional[dict[str, object]] = None, *
     managed = {
         key: (
             managed_tools_flag and is_managed_tool_gateway_ready(spec.gateway)
-            and account_info.tool_gateway_entitled_for(spec.coverage)
+            and account.tool_gateway_entitled_for(spec.coverage)
             and (selected.get(key) is None or use_gateway.get(key, False))
         )
         for key, spec in _FEATURES.items()
@@ -480,7 +492,7 @@ def get_nous_subscription_features(config: Optional[dict[str, object]] = None, *
     }
     return NousSubscriptionFeatures(
         subscribed=provider_is_nous or nous_auth_present, nous_auth_present=nous_auth_present,
-        provider_is_nous=provider_is_nous, features=features, account_info=account_info,
+        provider_is_nous=provider_is_nous, features=features, account_info=account,
     )
 
 
@@ -497,10 +509,12 @@ def _krea_image_default(config: dict[str, object], account_info) -> Optional[str
 
 
 def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: Optional[Iterable[str]] = None,
-                               force_fresh: bool = False, account_info: object = _ACCOUNT_INFO_UNSET) -> set[str]:
+                               force_fresh: bool = False,
+                               account_info: Optional[NousPortalAccountInfo] | _AccountInfoUnset = _ACCOUNT_INFO_UNSET
+                               ) -> set[str]:
     features = get_nous_subscription_features(config, force_fresh=force_fresh, account_info=account_info)
-    account_info = features.account_info
-    if not (account_info and account_info.logged_in and account_info.tool_gateway_entitled and features.provider_is_nous):
+    account = features.account_info
+    if not (account and account.logged_in and account.tool_gateway_entitled and features.provider_is_nous):
         return set()
 
     selected_toolsets = set(enabled_toolsets or ())
@@ -513,7 +527,7 @@ def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: 
         if key == "stt":
             # STT is not toolset-gated. Skip when the free local default runs here, or the account isn't
             # entitled to the managed "openai-audio" category (flipping would silently break transcription).
-            if _local_stt_usable() or not account_info.tool_gateway_entitled_for("openai-audio"):
+            if _local_stt_usable() or not account.tool_gateway_entitled_for("openai-audio"):
                 continue
         elif key not in selected_toolsets:
             continue
@@ -521,10 +535,10 @@ def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: 
         changed.add(key)
     # Video gen is not funded by the free tool pool: only wire managed video for entitled (paid) users.
     for key, category in (("image_gen", None), ("video_gen", "fal-video")):
-        if key in selected_toolsets and not fal_key_is_configured() and (category is None or account_info.tool_gateway_entitled_for(category)):
+        if key in selected_toolsets and not fal_key_is_configured() and (category is None or account.tool_gateway_entitled_for(category)):
             model = None
             if key == "image_gen" and not features.features[key].explicit_configured:
-                model = _krea_image_default(config, account_info)
+                model = _krea_image_default(config, account)
             _select_nous(config, key, model=model)
             changed.add(key)
     return changed

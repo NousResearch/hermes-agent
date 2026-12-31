@@ -6,7 +6,6 @@ image stripping, and provider quirks (Anthropic dot preservation, Qwen portal me
 import logging
 import asyncio
 import base64
-import copy
 import contextlib
 import hashlib
 import json
@@ -234,12 +233,16 @@ class VisionMessagePrepMixin:
         ) or self._model_supports_vision():
             return api_messages
 
-        transformed = copy.deepcopy(api_messages)
-        for msg in transformed:
+        # Only the content field is replaced. Nested values such as tool calls already
+        # belong to the request, so there is no need to clone them again.
+        transformed = []
+        for msg in api_messages:
             if isinstance(msg, dict):
+                msg = msg.copy()
                 msg["content"] = self._preprocess_anthropic_content(
                     msg.get("content"), str(msg.get("role", "user") or "user")
                 )
+            transformed.append(msg)
         return transformed
 
     def _prepare_audio_for_route(self, api_messages: list) -> list:

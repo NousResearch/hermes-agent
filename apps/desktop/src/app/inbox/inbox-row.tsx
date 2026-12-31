@@ -8,8 +8,8 @@ import type { InboxRow } from '@/store/inbox'
 
 interface InboxRowCardProps {
   item: InboxRow
-  /** The agent that ran the routine. */
-  agentLabel: string
+  /** The agent that ran the routine; absent when only one could have. */
+  agentLabel?: string
   /** How long ago it arrived, in words. The words, not the clock: most rows sit out a minute tick. */
   age: string
   onOpen: (item: InboxRow) => void
@@ -40,7 +40,7 @@ export const InboxRowCard = memo(function InboxRowCard({ age, agentLabel, item, 
           >
             {item.job_name}
           </span>
-          <span className="max-w-1/3 truncate text-xs text-(--ui-text-tertiary)">{agentLabel}</span>
+          {agentLabel && <span className="max-w-1/3 truncate text-xs text-(--ui-text-tertiary)">{agentLabel}</span>}
           {item.running && (
             <Badge size="xs" variant="warn">
               {copy.running}

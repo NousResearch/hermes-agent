@@ -4942,6 +4942,7 @@ export const deOverrides = {
   },
   onboarding: deOnboarding,
   pageDescriptions: {
+    inbox: 'Ergebnisse, die deine Agenten dir geschickt haben, neueste zuerst.',
     library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
     agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
     providers:

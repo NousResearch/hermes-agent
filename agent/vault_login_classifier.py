@@ -221,7 +221,7 @@ def classify_otp_controls(controls: list[LoginControl]) -> list[ClassifiedLoginC
             group = boxes[start:start + 6]
             if (len(group) == 6 and len(controls) == 6
                     and len({c.form_index for c in group}) == 1
-                    and all(b.index - a.index == 1 for a, b in zip(group, group[1:]))):
+                    and all(b.index - a.index == 1 for a, b in itertools.pairwise(group))):
                 out.extend(ClassifiedLoginControl(c, 80, "one-time-code") for c in group)
                 break
     return out

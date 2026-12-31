@@ -2,8 +2,8 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { $hermesQuestions, askHermes } from '@/store/ask-hermes'
-import { takeSessionDraft } from '@/store/composer'
+import { $hermesQuestions, askHermes, draftForHermes } from '@/store/ask-hermes'
+import { stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $gatewayState } from '@/store/session'
 import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
@@ -71,4 +71,33 @@ it('keeps the words when the chat cannot be opened or refuses them', async () =>
   submitToSession.mockRejectedValue(new Error('refused'))
   act(() => $notifications.get()[0]!.action!.onClick())
   await vi.waitFor(() => expect(takeSessionDraft('chat-1').text).toBe('where is it'))
+})
+
+it('leaves an unsent message in the new chat and sends nothing', async () => {
+  stashSessionDraft('chat-0', 'my own words', [])
+  const open = vi.fn(async () => chat)
+  mount(open, '/settings')
+  act(() => draftForHermes('I got an error', owner))
+
+  await vi.waitFor(() => expect(takeSessionDraft('chat-1').text).toBe('I got an error'))
+  expect(open).toHaveBeenCalledExactlyOnceWith('center', { listed: false, profile: 'omar', route: owner })
+  expect(showChats).toHaveBeenCalledOnce()
+  expect(submitToSession).not.toHaveBeenCalled()
+  expect(takeSessionDraft('chat-0').text).toBe('my own words')
+})
+
+it('keeps the words of an unsent message whose chat did not open, and never leaves the page for it again', async () => {
+  const writeClipboard = vi.fn(async () => true)
+  vi.stubGlobal('hermesDesktop', { writeClipboard })
+  const open = vi.fn(async () => undefined)
+  mount(open, '/settings')
+  act(() => draftForHermes('I got an error', owner))
+  await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+
+  // Text typed since then is on the page: the button must not open a chat over it.
+  act(() => $notifications.get()[0]!.action!.onClick())
+  await vi.waitFor(() => expect(writeClipboard).toHaveBeenCalledExactlyOnceWith('I got an error'))
+  expect($hermesQuestions.get()).toEqual([])
+  expect(open).toHaveBeenCalledOnce()
+  vi.unstubAllGlobals()
 })

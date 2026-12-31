@@ -30,6 +30,7 @@ import { comboTokens } from '@/lib/keybinds/combo'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { normalizeSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { cn } from '@/lib/utils'
+import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $cronJobs } from '@/store/cron'
@@ -130,7 +131,7 @@ import {
 import { $sessionDotStateById, sessionStatusBucket } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { distinctChatCount } from '@/store/session-messaging-pages'
-import { $unconfirmedPinWrites, unpinSessionDurable } from '@/store/session-pin-sync'
+import { unpinSessionDurable } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $workingSessionIds } from '@/store/session-states'
 import { ackAllSessionsRead } from '@/store/session-unread'
@@ -185,10 +186,11 @@ import {
   SidebarSessionSkeletons,
   SidebarStorageCorruptNotice
 } from './section-states'
-import { buildSessionByAnyId, resolvePinnedSessions } from './session-index'
+import { buildSessionByAnyId } from './session-index'
 import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
+import { useResolvedPins } from './use-resolved-pins'
 import { useServerSessionSearch } from './use-server-session-search'
 import { mergeWithProjectShelf, useClassicMessagingFilter } from './use-sidebar-messaging'
 
@@ -301,7 +303,7 @@ export function mergeSearchResults(
 interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
   currentView: AppView
   onNavigate: (item: SidebarNavItem) => void
-  onLoadMoreSessions: () => Promise<void> | void
+  onLoadMoreSessions: (agent?: AgentSidebarOwner) => Promise<void> | void
   onRetrySessions: () => Promise<void> | void
   onLoadMoreMessaging?: (platform: string) => Promise<void> | void
   onResumeSession: (sessionId: string, session?: SessionInfo) => void
@@ -317,7 +319,7 @@ interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
    *  context-menu "Open in split" path passes just a `dir`. */
   onNewSessionSplit: NewSessionSplitHandler
   onManageCronJob: (jobId: string) => void
-  onTriggerCronJob: (jobId: string) => Promise<void>
+  onTriggerCronJob: (jobId: string, ownerProfile?: string) => Promise<void>
 }
 
 export function ChatSidebar({
@@ -398,7 +400,6 @@ export function ChatSidebar({
   const agentsGrouped = grouping === 'project'
   const showAllSessions = useStore($sidebarShowAllSessions)
   const pinnedSessionIds = useStore($pinnedSessionIds)
-  const unconfirmedPinWrites = useStore($unconfirmedPinWrites)
   const pinsOpen = useStore($sidebarPinsOpen)
   const agentsOpen = useStore($sidebarRecentsOpen)
   const cronOpen = useStore($sidebarCronOpen)
@@ -604,20 +605,15 @@ export function ChatSidebar({
     [visibleSessions, projectTree, hideMessaging, visibleCronSessions, visibleMessagingSessions]
   )
 
-  // Local pin ids first (hand-picked order), then server-flagged pins the
+  // The user's order; before a pin has a slot, local pin ids first, then server-flagged pins the
   // local set doesn't know about — a backend `pinned=1` row must never be
   // invisible just because localStorage is cold or was clobbered (#85969) —
   // minus the rows whose flag our own in-flight pin write already contradicts.
-  const pinnedSessions = useMemo(
-    () =>
-      resolvePinnedSessions(
-        pinnedSessionIds,
-        sessionByAnyId,
-        [...mergeWithProjectShelf(visibleSessions, projectTree, hideMessaging), ...cronSessions, ...visibleMessagingSessions],
-        unconfirmedPinWrites
-      ),
-    [pinnedSessionIds, sessionByAnyId, visibleSessions, projectTree, hideMessaging, cronSessions, visibleMessagingSessions, unconfirmedPinWrites]
+  const pinnableRows = useMemo(
+    () => [...mergeWithProjectShelf(visibleSessions, projectTree, hideMessaging), ...cronSessions, ...visibleMessagingSessions],
+    [visibleSessions, projectTree, hideMessaging, cronSessions, visibleMessagingSessions]
   )
+  const pinnedSessions = useResolvedPins(sessionByAnyId, pinnableRows)
 
   // Every id a pin is reachable under: the raw stored ids, plus BOTH identities
   // of each session we resolved one to. A pin is stored on the durable lineage

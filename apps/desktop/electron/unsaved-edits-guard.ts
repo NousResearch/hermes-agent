@@ -51,13 +51,18 @@ export async function confirmQuit(
   prompt: QuitPrompt,
   parent: BrowserWindow | undefined,
   host: PromptHost,
-  keepOnFailure = false
+  keepOnFailure = false,
+  noteShown?: (isShown: boolean) => void
 ): Promise<boolean> {
   try {
     const options = promptDialogOptions(prompt, 'question')
+    const answer = parent ? host.showMessageBox(parent, options) : host.showMessageBox(options)
+    noteShown?.(true)
 
-    return (await (parent ? host.showMessageBox(parent, options) : host.showMessageBox(options))).response === 1
+    return (await answer).response === 1
   } catch {
+    noteShown?.(false)
+
     return !keepOnFailure
   }
 }

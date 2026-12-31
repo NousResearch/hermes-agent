@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import type { BrowserWindow, WebContents } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { watchHeldKeys } from './ask-once'
 import { UNSAVED_ANSWER_MS } from './preview-guest-unsaved'
 import { NO_ACTIVE_WORK } from './quit-guard'
 import { createQuitHold } from './quit-hold'
@@ -103,18 +104,38 @@ const settled = () => vi.advanceTimersByTimeAsync(UNSAVED_ANSWER_MS)
 
 describe.each<Source>(['menu', 'shortcut', 'window x'])('a quit from %s', source => {
   describe.each(STATES)('with the window: %s', state => {
-    it('asks about a page that wants to stay, where the user sees it, and goes the second time', async () => {
+    it('asks about a page that wants to stay, where the user sees it, and goes on a second request once it can be read', async () => {
       const one = app(state, 'always asks to stay')
       one.from[source]()
-      await settled()
+      // The other half of a double click, before the page has even answered.
+      one.from[source]()
       expect(one.hasQuit()).toBe(false)
+      await vi.advanceTimersByTimeAsync(0)
       expect(one.showMessageBox).toHaveBeenCalledOnce()
       expect(one.showMessageBox.mock.lastCall).toHaveLength(one.isShown() ? 2 : 1)
       expect(one.isShown()).toBe(!['cannot be shown', 'none'].includes(state))
 
+      for (const [wait, at] of [
+        [100, 100],
+        [350, 450],
+        [150, 600]
+      ]) {
+        await vi.advanceTimersByTimeAsync(wait)
+        one.from[source]()
+        expect(one.hasQuit(), `${at} ms`).toBe(at === 600)
+      }
+
+      expect(one.showMessageBox).toHaveBeenCalledOnce()
+    })
+
+    it('goes on the second request at once when no dialog can be shown', async () => {
+      const one = app(state, 'always asks to stay')
+      one.showMessageBox.mockRejectedValue(new Error('no display'))
+      one.from[source]()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(one.hasQuit()).toBe(false)
       one.from[source]()
       expect(one.hasQuit()).toBe(true)
-      expect(one.showMessageBox).toHaveBeenCalledOnce()
     })
 
     it('goes on Quit; on Stay the app is on screen and asks the next time', async () => {
@@ -139,12 +160,6 @@ describe.each<Source>(['menu', 'shortcut', 'window x'])('a quit from %s', source
       await settled()
       expect(one.hasQuit()).toBe(true)
       expect(one.showMessageBox).not.toHaveBeenCalled()
-
-      // The second one does not even wait for the page.
-      const again = app(state, page)
-      again.from[source]()
-      again.from[source]()
-      expect(again.hasQuit()).toBe(true)
     })
   })
 })
@@ -167,21 +182,23 @@ describe.each<Source>(['session end', 'update restart'])('%s', source => {
   )
 })
 
-it.each(['interrupt', 'no window left'] as const)('takes the two events of one request (%s) for one', async source => {
+it('takes a held key for no second request, however long it is held', async () => {
+  const electron = new EventEmitter()
+  const contents = new EventEmitter()
+  watchHeldKeys(electron as never)
+  electron.emit('web-contents-created', {}, contents)
   const one = app('front', 'always asks to stay')
-  one.hold.quitOnce(source)
-  one.hold.quitOnce(source)
-  await settled()
-  expect(one.hasQuit()).toBe(false)
-  expect(one.showMessageBox).toHaveBeenCalledOnce()
-  one.hold.quitOnce(source)
-  expect(one.hasQuit()).toBe(true)
-})
+  one.from.shortcut()
 
-it('takes the same event after another request for a second one', async () => {
-  const one = app('front', 'always asks to stay')
-  one.from.menu()
-  await settled()
-  one.hold.quitOnce('no window left')
+  for (let held = 0; held < 3_000; held += 100) {
+    await vi.advanceTimersByTimeAsync(100)
+    contents.emit('before-input-event', {}, { isAutoRepeat: true })
+    one.from.shortcut()
+    expect(one.hasQuit()).toBe(false)
+  }
+
+  await vi.advanceTimersByTimeAsync(1_000)
+  contents.emit('before-input-event', {}, { isAutoRepeat: false })
+  one.from.shortcut()
   expect(one.hasQuit()).toBe(true)
 })

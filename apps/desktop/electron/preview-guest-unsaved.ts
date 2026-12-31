@@ -9,10 +9,10 @@
 
 import { type BrowserWindow, type WebContents, webContents } from 'electron'
 
-import { createAskOnce } from './ask-once'
+import { createAskOnce, type NoteShown } from './ask-once'
 import { askToMove } from './preview-guest-leave-question'
 import { isPreviewGuestSession } from './preview-guest-throttle'
-import { revealWindow } from './unsaved-edits-guard'
+import { isOnScreen, revealWindow } from './unsaved-edits-guard'
 
 /** A page that does not answer is let go: it must not be able to hold a window or the app. */
 export const UNSAVED_ANSWER_MS = 1_000
@@ -59,7 +59,7 @@ export function guardBrowserWindowClose(
   isLeaving: () => boolean,
   guestsOf = (owner: WebContents) => allPreviewGuests().filter(guest => guest.hostWebContents === owner)
 ): void {
-  const askPage = async (guests: WebContents[]): Promise<boolean> => {
+  const askPage = async (guests: WebContents[], noteShown: NoteShown): Promise<boolean> => {
     const [guest] = await unsavedAmong(guests)
 
     if (!guest || win.isDestroyed()) {
@@ -67,15 +67,17 @@ export function guardBrowserWindowClose(
     }
 
     revealWindow(win)
+    const answer = askToMove(guest)
+    noteShown(isOnScreen(win))
 
-    return askToMove(guest)
+    return answer
   }
 
   const { hold } = createAskOnce({
-    ask: () => {
+    ask: noteShown => {
       const guests = guestsOf(win.webContents)
 
-      return guests.length > 0 ? askPage(guests) : null
+      return guests.length > 0 ? askPage(guests, noteShown) : null
     },
     go: () => !win.isDestroyed() && win.close(),
     mustGo: isLeaving

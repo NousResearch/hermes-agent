@@ -14,7 +14,7 @@ export interface SessionEndOptions {
   platform?: NodeJS.Platform
   /** Electron's powerMonitor. Its own types omit the `shutdown` event's argument. */
   powerMonitor: Pick<EventEmitter, 'on'>
-  /** The ordinary quit, which may still ask about running chats. */
+  /** Quits. For Ctrl-C it comes without `settle`. */
   quit: () => void
   /** Records the exit and answers that question. Runs before `quit` at every sign of the session ending; on Windows
    *  it runs alone, so it must finish synchronously. */

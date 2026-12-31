@@ -50,7 +50,7 @@ def _owner_is_default_root(owner_key: str) -> bool:
         return False
 
 
-def _session_home(rec: Any) -> Path:
+def _provider_auth_session_home(rec: Any) -> Path:
     from hermes_constants import get_process_hermes_home
 
     rec_home = rec.get("profile_home") if isinstance(rec, dict) else getattr(rec, "profile_home", None)
@@ -64,7 +64,7 @@ def _session_matches_home(rec: Any, owner_home_key: Optional[str], provider: Opt
         from hermes_cli.login_inheritance import profile_inherits_login
         from hermes_constants import hermes_home_key
 
-        home = _session_home(rec)
+        home = _provider_auth_session_home(rec)
         if hermes_home_key(home) == owner_home_key:
             return True
         return bool(provider and _owner_is_default_root(owner_home_key)
@@ -102,7 +102,7 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
         agent = rec.get("agent") if isinstance(rec, dict) else getattr(rec, "agent", None)
         if agent is not None and id(agent) not in seen_ids:
             seen_ids.add(id(agent))
-            with bind_profile_scope(_session_home(rec)):
+            with bind_profile_scope(_provider_auth_session_home(rec)):
                 if refresh_single_agent_credentials(agent, slug, method_name, kwargs):
                     swapped += 1
     return swapped

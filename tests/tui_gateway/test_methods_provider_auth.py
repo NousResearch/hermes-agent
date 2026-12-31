@@ -272,7 +272,7 @@ def test_hot_swap_binds_each_borrowing_owner_own_profile(tmp_path: Path, monkeyp
         json.dumps({"providers": {"openai-codex": {"tokens": {"access_token": "root", "refresh_token": "r"}}}}),
         encoding="utf-8",
     )
-    monkeypatch.setenv("HERMES_HOME", root)
+    monkeypatch.setenv("HERMES_HOME", str(root))
 
     scopes = []
 

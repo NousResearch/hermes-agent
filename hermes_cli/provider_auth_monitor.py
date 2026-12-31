@@ -76,7 +76,9 @@ def _register_watched_home(home: Optional[Path] = None) -> tuple[str, Optional[s
     return key, prof
 
 
-def _retire_profile_slot(provider: str, home_key: str, profile: Optional[str], home: Path) -> None:
+def _retire_profile_slot(
+    provider: str, home_key: str, profile: Optional[str], home: Path, root_key: str, root_home: Path
+) -> None:
     """Withdraw a profile's own stale payload once its login became root's: it no longer owns it."""
     with _state_lock:
         slot = _slots.get((home_key, provider))
@@ -86,6 +88,12 @@ def _retire_profile_slot(provider: str, home_key: str, profile: Optional[str], h
     _publish_if_changed(
         home_key, make_health(provider, AuthHealthStatus.ABSENT, profile=profile), owner_home=home
     )
+    with _state_lock:
+        root_slot = _slots.get((root_key, provider))
+        replacement = root_slot.health if root_slot is not None else None
+    if replacement is not None and replacement.status != AuthHealthStatus.ABSENT:
+        # The withdrawing profile would otherwise lose its warning without root's replacement.
+        _publish_if_changed(root_key, replacement, force=True, owner_home=root_home)
 
 
 def _health_owner(
@@ -107,8 +115,9 @@ def _health_owner(
     root_auth = root_auth_file_path()
     assert root_auth is not None  # an inherited login means the root store exists
     root_home = root_auth.parent
-    _retire_profile_slot(provider, home_key, profile, home)
-    return _register_watched_home(root_home)[0], None, root_home
+    root_key = _register_watched_home(root_home)[0]
+    _retire_profile_slot(provider, home_key, profile, home, root_key, root_home)
+    return root_key, None, root_home
 
 
 def _owner_scope(owner_key: str, home_key: str, owner_home: Path):
@@ -330,17 +339,18 @@ def report_provider_auth_restored(provider: str) -> ProviderAuthHealth:
 
 def _evaluate_home_once(home: Path, *, attempt_refresh: bool, changed_providers: Optional[set[str]] = None) -> None:
     from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.config_backend import ConfigBackendUnavailable
 
     try:
         home_key, prof = _home_key_and_profile(home)
         targets = tuple(p for p in WATCHED_OAUTH_PROVIDERS if changed_providers is None or p in changed_providers)
         with bind_profile_scope(home):
             for provider in targets:
-                owner_key, owner_prof, owner_home = _health_owner(provider, home_key, prof, home)
-                key = (owner_key, provider)
-                with _state_lock:
-                    rev_before = _slots[key].rev if key in _slots else 0
                 try:
+                    owner_key, owner_prof, owner_home = _health_owner(provider, home_key, prof, home)
+                    key = (owner_key, provider)
+                    with _state_lock:
+                        rev_before = _slots[key].rev if key in _slots else 0
                     with _owner_scope(owner_key, home_key, owner_home):
                         health = evaluate_provider_auth_health(
                             provider, attempt_refresh=attempt_refresh, profile=owner_prof, raise_on_transient=True
@@ -351,6 +361,9 @@ def _evaluate_home_once(home: Path, *, attempt_refresh: bool, changed_providers:
                         expected_rev=rev_before, owner_home=owner_home,
                     )
                 except TransientAuthEvalError:
+                    continue
+                except ConfigBackendUnavailable as exc:
+                    logger.warning("Provider auth monitor config unavailable for %s: %s", provider, exc)
                     continue
                 except Exception:
                     logger.warning("Provider auth monitor check failed for %s", provider, exc_info=True)

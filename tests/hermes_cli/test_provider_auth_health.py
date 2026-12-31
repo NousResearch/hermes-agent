@@ -600,3 +600,52 @@ def test_profile_inherits_login_survives_config_backend_unavailable(tmp_path, mo
 
     monkeypatch.setattr(login_inheritance, "login_inherited_from_root", _unavailable)
     assert login_inheritance.profile_inherits_login(profile, "nous") is False
+
+
+def test_evaluate_home_once_skips_config_backend_unavailable(tmp_path):
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = tmp_path / "home"
+    home.mkdir()
+
+    def _unavailable(*_args, **_kwargs):
+        raise ConfigBackendUnavailable("config backend unavailable")
+
+    with patch("hermes_cli.provider_auth_monitor._health_owner", side_effect=_unavailable):
+        mon._evaluate_home_once(home, attempt_refresh=False, changed_providers={"nous"})
+    assert mon._slots == {}
+
+
+def test_own_to_borrowed_reemits_cached_root_stale(tmp_path, monkeypatch):
+    from agent.runtime_scope import bind_profile_scope
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "root", "refresh_token": "r1"}}}}),
+        encoding="utf-8",
+    )
+    profile_auth = profile / "auth.json"
+    profile_auth.write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "own", "refresh_token": "r2"}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    seen = []
+    unsub = register_health_listener(seen.append)
+    try:
+        with bind_profile_scope(root, hydrate_secrets=False):
+            report_provider_auth_failure("nous", "HTTP 401")
+        with bind_profile_scope(profile, hydrate_secrets=False):
+            report_provider_auth_failure("nous", "HTTP 401")
+        seen.clear()
+
+        profile_auth.unlink()
+        with bind_profile_scope(profile, hydrate_secrets=False):
+            report_provider_auth_failure("nous", "HTTP 401")
+    finally:
+        unsub()
+
+    assert [(h.profile, h.status) for h in seen] == [("coder", AuthHealthStatus.ABSENT), (None, AuthHealthStatus.STALE)]

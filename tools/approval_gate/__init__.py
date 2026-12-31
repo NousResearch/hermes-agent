@@ -1,8 +1,8 @@
 """Per-call approval: the pre-call verdict every tool dispatch shares, what its card shows, and the
 decisions an approval tool's ``apply`` runs under.
 
-Modules: ``gate`` (the verdict: plugin directive, ``approvals.scope: all``, grants, decision
-records), ``preview`` (the ``write_file`` / ``patch`` card, rendered from the tool's own plan),
+Modules: ``gate`` (the verdict: plugin directive, ``approvals.scope: all``, grants; each decision is
+kept in ``approval.decision_records``), ``preview`` (the ``write_file`` / ``patch`` card, rendered from the tool's own plan),
 ``decisions`` (the exact-args, run-once journal for tools that declare ``preview`` + ``apply``).
 Only the names below are cross-package surface.
 """
@@ -17,7 +17,6 @@ from tools.approval_gate.preview import patch_preview, take_planned_sha256, writ
 _LAZY = {
     "apply_approved": "tools.approval_gate.decisions",
     "asks_every_call": "tools.approval_gate.gate",
-    "pop_record": "tools.approval_gate.gate",
     "resolve_pre_tool_block": "tools.approval_gate.gate",
 }
 

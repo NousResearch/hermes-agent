@@ -14,6 +14,11 @@ batches, Tool Search re-dispatch) on the FINAL arguments, after plugin ``modify`
 ``tool_execution`` middleware. The decision is this code's, never a model's: the smart-approval
 reviewer is not consulted and no text the model reads can change it.
 
+The same call settles every other per-call approval (:func:`tools.approval_gate.gate.decide_after_policy`),
+so a call gets at most one card: a deny rule refuses before anything is asked, an ask rule's card shows what
+the call will do (a file tool's change, a tool's declared preview) and still grants only these exact
+arguments, and with no matching rule ``approvals.scope: all`` and approval tools ask with their own grants.
+
 Three invariants:
 
 - The strictest matching rule decides: deny, then ask, then allow. Specificity never loosens a rule,
@@ -44,6 +49,7 @@ from agent.redact import (REDACT_WALK_DEPTH_MARKER, REDACT_WALK_MAX_DEPTH, is_se
 from approval.gate import _run_approval_gate
 from approval import context as approval_context
 from hermes_cli.config_read_errors import FailedConfigRead
+from tools.approval_gate.gate import decide_after_policy
 
 logger = logging.getLogger(__name__)
 
@@ -349,11 +355,13 @@ def _unavailable_message(tool_name: str) -> str:
             "(details are in the Hermes log).")
 
 
-def _ask(tool_name: str, args: Any, approval_callback, rules: str) -> str | None:
+def _ask(tool_name: str, args: Any, approval_callback, rules: str, shown: str | None = None) -> tuple[str | None, dict]:
+    """``(block_message, gate_result)`` of the ask card. ``shown`` replaces the redacted arguments with
+    what the call will do; the grant stays bound to the exact arguments either way."""
     description = f"approvals.tools rule {rules} asks before this call; approving covers only these exact arguments"
     result = _run_approval_gate(
         pattern_key=f"tool_policy:{tool_name}:{_invocation_digest(tool_name, args)}",
-        description=description, display_target=_display_invocation(tool_name, args),
+        description=description, display_target=shown or _display_invocation(tool_name, args),
         approval_callback=approval_callback, subject=f"Tool '{tool_name}' requires approval ({description})",
         advice="Find an alternative approach.", require_human=True,
         autoapprove_log_prefix=f"approvals.tools ask for '{tool_name}'",
@@ -361,33 +369,36 @@ def _ask(tool_name: str, args: Any, approval_callback, rules: str) -> str | None
                                 "present to approve it. Do NOT retry; report that it needs the user's approval."),
     )
     if result.get("approved"):
-        return None
-    return result.get("message") or f"BLOCKED: '{tool_name}' was not approved (approvals.tools rule {rules})."
+        return None, result
+    return result.get("message") or f"BLOCKED: '{tool_name}' was not approved (approvals.tools rule {rules}).", result
 
 
-def _evaluate(tool_name: str, args: Any, approval_callback) -> str | None:
+def _evaluate(tool_name: str, args: Any, approval_callback, ids: dict[str, str]) -> str | None:
     try:
         verb, deciding, _ = _evaluate_or_unavailable(tool_name, args)
     except ToolPolicyUnavailable:
         return _unavailable_message(tool_name)
-    if verb is None or verb == "allow":
-        return None
     rules = _rule_names(deciding)
     if verb == "deny":
         return (f"BLOCKED: this '{tool_name}' call matches the user's approvals.tools deny rule {rules} "
                 "(config.yaml). It cannot run, not even with --yolo or approvals.mode: off. Do NOT retry it, "
                 "and do not reach the same target another way.")
-    return _ask(tool_name, args, approval_callback, rules)
+    return decide_after_policy(tool_name, args, verb,
+                               lambda shown: _ask(tool_name, args, approval_callback, rules, shown), **ids)
 
 
-def tool_policy_block(tool_name: str, args: Any, approval_callback=None) -> str | None:
-    """Block message for this call under ``approvals.tools``, or None when it may run.
+def tool_policy_block(tool_name: str, args: Any, approval_callback=None, *, task_id: str = "",
+                      tool_call_id: str = "", turn_id: str = "", session_id: str = "") -> str | None:
+    """Block message for this call, or None when it may run: the ``approvals.tools`` verdict composed with
+    the full-scope gate and approval tools, so the call gets at most one card. The ids bind the card and
+    its decision to this call (file tools scope a grant by the task's workspace).
 
     Fails closed: any fault while reading the policy or running the ask gate blocks the call, so a
     configured deny/ask never vanishes with the error at either dispatch funnel.
     """
+    ids = {"task_id": task_id, "tool_call_id": tool_call_id, "turn_id": turn_id, "session_id": session_id}
     try:
-        return _evaluate(tool_name, args, approval_callback)
+        return _evaluate(tool_name, args, approval_callback, ids)
     except Exception as exc:
         logger.warning("approvals.tools could not be evaluated for %r: %s", tool_name, exc, exc_info=True)
         return _unavailable_message(tool_name)

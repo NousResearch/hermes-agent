@@ -21,6 +21,7 @@
 - ``threat_patterns``: content threat verdicts for memory, skill and context writes.
 - ``detection``: dangerous-command detection (see its docstring).
 - ``tool_policy``: the per-tool ``approvals.tools`` allow / ask / deny policy.
+- ``decision_records``: each tool call's approval decision, until the executor stamps it on the result row.
 """
 from hermes_agent.compat.loaded_modules import rebind_loaded_modules
 

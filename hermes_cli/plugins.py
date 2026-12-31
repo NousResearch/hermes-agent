@@ -1493,7 +1493,7 @@ def resolve_pre_tool_block(
     tool_name: str, args: Optional[dict[str, Any]], **hook_kwargs: Any
 ) -> Optional[str]:
     """Resolve the pre_tool_call directive to a final block message (or ``None`` to proceed),
-    running the human-approval gates. See :func:`tools.approval_gate.gate.resolve_pre_tool_block`."""
+    running the human-approval gate for ``approve``. See :func:`_resolve_block_from_details`."""
     return _dispatch_pre_tool_call_hooks(tool_name, args, **hook_kwargs)[0]
 
 
@@ -1574,7 +1574,7 @@ def _dispatch_pre_tool_call_hooks(
     tool_name: str, args: Optional[dict[str, Any]], **hook_kwargs: Any
 ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
     """Invoke ``pre_tool_call`` hooks once; return ``(block_message, modified_args)`` — the resolved
-    block/approve/tool-gate message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
+    block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
     seen_args: dict[str, Any] = {}
     with suppress(Exception):  # must not stop the hooks from running; {} then reads as changed
         seen_args = copy.deepcopy(args or {})  # a hook may edit ``args`` in place
@@ -1586,7 +1586,7 @@ def _dispatch_pre_tool_call_hooks(
         asked_args.reset(token)
     from tools.approval_gate import resolve_pre_tool_block as _resolve_verdict
     block_msg = _resolve_verdict(details, tool_name, args, seen_args=[seen_args, *asked], **{
-        k: hook_kwargs.get(k, "") for k in ("task_id", "turn_id", "tool_call_id", "session_id")})
+        k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
     return (block_msg, details.modified_args)
 
 

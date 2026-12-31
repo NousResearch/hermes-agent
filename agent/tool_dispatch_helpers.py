@@ -27,7 +27,7 @@ from agent.compaction.stubs import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION
 from agent.message_metadata import stamp_approval, stamp_data_use, stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from agent.redaction.tool_results import mask_key_shapes
-from tools.approval_gate import pop_record as pop_approval_record
+from approval.decision_records import pop_record as pop_approval_record
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.context import acting_for_tid, bound_call_abandoned
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
@@ -230,7 +230,8 @@ def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, 
     (``block_body``, the JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal
     post_tool_call, unless the runner already reported the call as timed out or cancelled."""
     if block_body is not None:
-        result, error_message = blocked_body_result(agent.tool_progress_callback, ref.name, ref.args, block_body)
+        result, error_message = blocked_body_result(getattr(agent, "tool_progress_callback", None), ref.name, ref.args,
+                                                    block_body)
         error_type = block_error_type
     else:
         result = agent._guardrail_block_result(guardrail_decision)

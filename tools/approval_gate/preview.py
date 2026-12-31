@@ -13,21 +13,23 @@ import json
 import threading
 from typing import Optional
 
-from approval.context import _approval_tool_call_id
+from approval.context import _approval_tool_call_id, approval_owner
 from tools.builtin.files.models import _strip_bom, PatchResult, WriteResult
 from tools.builtin.files.guards import _check_sensitive_path
+from tools.builtin.files.v4a import PatchShape, patch_shape
 
 _MAX_LINES = 40
 _MAX_CHARS = 4000
 _HUNK_GAP = "⋯"
 _NEWLINE_ADDED = "⏎ final newline added"
 _NEWLINE_REMOVED = "⏎ final newline removed"
-# The file a replace-mode patch card was planned on, keyed by ``(tool_call_id, patch digest)``:
+# The file a replace-mode patch card was planned on, keyed by the approval owner (profile home and
+# session), the tool call id and the patch digest:
 # the sha256 of its bytes, or ``_PLANNED_NO_WRITE`` when the card said nothing would be written.
 # The patch handler refuses when the file it reads no longer hashes to it, so what runs is what
 # the user saw even if another writer changed the file while the prompt was open.
 _PLANNED_NO_WRITE = "planned-no-write"
-_planned: dict[tuple[str, str], str] = {}
+_planned: dict[tuple[str, str, str, str], str] = {}
 _planned_lock = threading.Lock()
 _PLANNED_MAX = 256
 _DIFF_WORK = 250_000  # changed-region old x new lines above which the region is shown whole, not diffed
@@ -141,9 +143,9 @@ def write_file_preview(args: dict, task_id: str) -> str:
     return _clip([header, *changes])
 
 
-def _plan_key(path, old_string, new_string, replace_all) -> tuple[str, str]:
+def _plan_key(path, old_string, new_string, replace_all) -> tuple[str, str, str, str]:
     fields = json.dumps([path, old_string, new_string, bool(replace_all)], ensure_ascii=False, default=str)
-    return _approval_tool_call_id.get(), hashlib.sha256(fields.encode("utf-8")).hexdigest()
+    return *approval_owner(), _approval_tool_call_id.get(), hashlib.sha256(fields.encode("utf-8")).hexdigest()
 
 
 def _bind_plan(args: dict, planned: str) -> None:
@@ -170,7 +172,7 @@ def take_planned_sha256(path, old_string, new_string, replace_all) -> Optional[s
 
 
 def patch_preview(args: dict, task_id: str) -> str:
-    if args.get("mode") == "patch":
+    if patch_shape(args) is PatchShape.V4A:  # as the handler reads the call: a V4A body needs no ``mode``
         patch = _str_arg(args, "patch", "")
         return _clip(["patch (V4A, as written by the model)", *patch.splitlines()])
     path = _str_arg(args, "path", "?")

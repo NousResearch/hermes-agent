@@ -693,8 +693,12 @@ def _dispatch_authorized_once(
         ref.args = state.args = coerce_tool_args(ref.name, ref.args)  # judge exactly what the handler receives
         if receipt := fenced_refusal(_sid, ref.name, ref.args):
             block_body, block_error_type = json.loads(receipt), "effect_fence"
-        elif policy_block := (tool_policy_block(ref.name, ref.args) if authorization_gate is None else authorization_gate.run(lambda: tool_policy_block(ref.name, ref.args))):
-            block_body, block_error_type = {"error": policy_block}, "tool_policy_block"
+        else:
+            ids = tool_hook_ids(agent, ref.task_id, ref.call_id)
+            check = lambda: tool_policy_block(ref.name, ref.args, task_id=ids["task_id"], tool_call_id=ids["tool_call_id"],
+                                              turn_id=ids["turn_id"], session_id=ids["session_id"])
+            if policy_block := (check() if authorization_gate is None else authorization_gate.run(check)):
+                block_body, block_error_type = {"error": policy_block}, "tool_policy_block"
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
     # before guardrails or real dispatch: a copied compression marker in an

@@ -1,10 +1,13 @@
-"""Pre-dispatch approval for every tool call (``approvals.scope: all``) and the resolution of
-plugin ``pre_tool_call`` directives.
+"""Pre-dispatch approval for every tool call (``approvals.scope: all``), approval tools, and the
+resolution of plugin ``pre_tool_call`` directives.
 
-Every model tool call path (both agent-loop executors, ``invoke_tool``, ``handle_function_call``
-for execute_code / connector entries / the MCP bridge) resolves its pre-call verdict through
-:func:`resolve_pre_tool_block`, so the gate sees reads, writes, searches and meta tools alike,
-always under the real tool name (``tool_call`` is unwrapped before the hook fires).
+The verdict is composed with the user's ``approvals.tools`` policy in one place,
+:func:`approval.tool_policy.tool_policy_block`, which both dispatch funnels enforce on the final
+arguments (the agent loop's ``_dispatch_authorized_once``, and the innermost ``tools.calls`` dispatch
+for execute_code, connector batches and the MCP bridge). A deny rule refuses before any card; then
+:func:`decide_after_policy` puts at most one card: an ask rule's (the policy's exact-args grant), or
+with no rule the full-scope gate's. The gate sees reads, writes, searches and meta tools alike,
+always under the real tool name (``tool_call`` is unwrapped before dispatch).
 
 A session grant is bound to a tool and a scope: file tools to the task workspace or the exact
 out-of-workspace paths, ``terminal`` to one exact command in one working directory, everything
@@ -15,10 +18,11 @@ present human is asked. A delegated child inherits the parent's approval context
 reach the same human (gateway) or the subagent callback (``delegation.subagent_auto_approve``).
 
 Every decision is recorded: logged, and kept on the tool message's ``display_metadata`` as
-``approval`` (see :func:`pop_record`), so the transcript shows who allowed or refused the call and
+``approval`` (see :func:`approval.decision_records.pop_record`), so the transcript shows who allowed or refused the call and
 how (once, session grant, ...) without the model reading it.
 """
 
+from contextlib import contextmanager
 import copy
 from dataclasses import dataclass, replace
 import hashlib
@@ -28,7 +32,7 @@ import os
 from pathlib import Path, PurePosixPath
 from shlex import quote
 import threading
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from agent.delegation_context import is_delegated_child_context
 from agent.i18n import t
@@ -37,14 +41,16 @@ from agent.subagents.config import _subagent_auto_approve
 from approval import gate as approval
 from approval import context as approval_context
 from approval.context import (
-    _should_fall_through_to_cli_approval, get_current_session_key, reset_current_observability_context,
-    set_current_observability_context,
+    _should_fall_through_to_cli_approval, approval_owner, get_current_session_key,
+    reset_current_observability_context, set_current_observability_context,
 )
+from approval.decision_records import record_decision as _record_decision
 from terminal_backends import workspace_paths
 from hermes_cli.plugins import _resolve_block_from_details
 from tools.approval_gate import decisions as approval_decisions
 from tools.approval_gate.preview import forget_plan
 from tools.arg_coercion import coerce_tool_args
+from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import _kwargs_accepted_by, registry
 from tools.terminal_tool import _docker_has_host_access, _get_env_config, get_session_cwd
 
@@ -56,6 +62,19 @@ logger = logging.getLogger(__name__)
 _EXEMPT_TOOLS = frozenset({"tool_search", "tool_describe", "tool_call", "todo_list", "clarify"})
 
 _PREVIEW_CHARS = 300
+
+# ``ask(shown) -> (block_message, gate_result)``: the ``approvals.tools`` ask card, showing ``shown``
+# (``None``: the policy's redacted arguments) and granting only these exact arguments.
+PolicyAsk = Callable[[Optional[str]], tuple[Optional[str], dict]]
+
+
+class _PolicyAskFailed(Exception):
+    """The policy's own ask card raised: :func:`decide_after_policy` hands the error back to the policy,
+    which reports it as a policy that could not be evaluated."""
+
+    def __init__(self, error: Exception):
+        super().__init__(error)
+        self.error = error
 
 
 @dataclass(frozen=True)
@@ -137,12 +156,13 @@ def _path_scope(tool_name: str, paths: list[str], task_id: str, preview=None) ->
 
 
 def _patch_paths(args: dict) -> list[str]:
-    paths = [args["path"]] if isinstance(args.get("path"), str) and args["path"] else []
-    if args.get("mode") == "patch" and isinstance(args.get("patch"), str):
-        from tools.builtin.files.tool import _collect_v4a_header_paths  # health: allow PLC0415 -- tools.builtin.files.tool imports this package, so a top-level import is a cycle
-        collected = _collect_v4a_header_paths(args["patch"])
-        if not isinstance(collected, str):  # a rejected header fails in the tool itself
-            paths += collected[0]
+    """The files the patch handler will edit, read the way it reads the call (``patch_shape``): a
+    V4A body sent without ``mode`` is collected from its headers, not scoped as the workspace."""
+    if patch_shape(args) is not PatchShape.V4A:
+        return [_str_arg(args, "path", ".")]
+    from tools.builtin.files.tool import _collect_v4a_header_paths  # health: allow PLC0415 -- tools.builtin.files.tool imports this package, so a top-level import is a cycle
+    collected = _collect_v4a_header_paths(args["patch"])
+    paths = [] if isinstance(collected, str) else collected[0]  # a rejected header fails in the tool itself
     return paths or ["."]
 
 
@@ -252,29 +272,28 @@ def _answered_by(choice: Optional[str], prior: Optional[str]) -> str:
     return "subagent_auto_approve" if callback is _subagent_auto_approve and not is_gateway else "user"
 
 
-# --- Approval record: logged and attached to the tool result ---------------------------------------------------------
-
-_records: dict[tuple[str, str], dict] = {}
-_records_lock = threading.Lock()
-_RECORDS_MAX = 256
-
-
-def _record(tool_name: str, tool_call_id: str, record: dict) -> None:
-    logger.info("tool approval: %s %s (%s)", tool_name, record["decision"], record)
-    if not tool_call_id:
-        return
-    with _records_lock:
-        _records[(tool_call_id, tool_name)] = record
-        while len(_records) > _RECORDS_MAX:
-            _records.pop(next(iter(_records)))
+# Calls a person approved through a plugin ``approve``, keyed like the decision records plus the
+# digest of the final args: the full-scope gate does not ask for them again. A call whose args changed after that
+# approval (execution middleware) finds nothing and is asked.
+_plugin_approved: dict[tuple[str, str, str, str, str], None] = {}
+_plugin_approved_lock = threading.Lock()
+_PLUGIN_APPROVED_MAX = 256
 
 
-def pop_record(tool_name: str, tool_call_id: Optional[str]) -> Optional[dict]:
-    """This call's approval record, once. The executor stores it in the tool message's
-    ``display_metadata`` (durable, never sent to the model), so recording a decision does not
-    change what the model reads."""
-    with _records_lock:
-        return _records.pop((tool_call_id or "", tool_name), None)
+def _plugin_key(tool_name: str, args: dict, tool_call_id: str) -> tuple[str, str, str, str, str]:
+    return *approval_owner(), tool_call_id, tool_name, approval_decisions.args_digest(args)
+
+
+def _note_plugin_approval(tool_name: str, args: dict, tool_call_id: str) -> None:
+    with _plugin_approved_lock:
+        _plugin_approved[_plugin_key(tool_name, args, tool_call_id)] = None
+        while len(_plugin_approved) > _PLUGIN_APPROVED_MAX:
+            _plugin_approved.pop(next(iter(_plugin_approved)))
+
+
+def _take_plugin_approval(tool_name: str, args: dict, tool_call_id: str) -> bool:
+    with _plugin_approved_lock:
+        return _plugin_approved.pop(_plugin_key(tool_name, args, tool_call_id), False) is None
 
 
 def _declared(tool_name: str):
@@ -312,16 +331,24 @@ def _replayed_decision(tool_name: str, args: dict, tool_call_id: str) -> Optiona
         get_current_session_key(), tool_call_id, tool_name, digest))
 
 
+def _commits(tool_name: str) -> bool:
+    """A tool that declares ``apply`` is an approval tool by its own declaration."""
+    entry = _declared(tool_name)
+    return entry is not None and entry.apply is not None
+
+
 def _reuse_replayed(tool_name: str, args: dict, tool_call_id: str) -> bool:
     """A replay of a call whose ``apply`` decision already exists reuses it: no new prompt, and
     ``apply`` answers from the stored outcome instead of running again."""
-    entry = _declared(tool_name)
-    if entry is None or entry.apply is None:
+    if not _commits(tool_name):
         return False
     replayed = _replayed_decision(tool_name, args, tool_call_id)
     if replayed is None:
         return False
-    _queue_decision(tool_name, args, tool_call_id, replayed.get("approved_by") or "replay")
+    approved_by = replayed.get("approved_by") or "replay"
+    decision_id = _queue_decision(tool_name, args, tool_call_id, approved_by)
+    _record_decision(tool_name, tool_call_id, {"decision": "approved", "by": "replay", "approved_by": approved_by,
+                                      "decision_id": decision_id})
     return True
 
 
@@ -329,12 +356,10 @@ def _evaluate(tool_name: str, args: dict, task_id: str, tool_call_id: str) -> Op
     if tool_name in _EXEMPT_TOOLS:
         return None
     entry = _declared(tool_name)
-    # A tool that declares ``apply`` is an approval tool by its own declaration: it is asked under
-    # every scope, and unattended contexts follow their cron/single-query/unattended mode.
+    # An approval tool is asked under every scope, and unattended contexts follow their
+    # cron/single-query/unattended mode.
     commits = entry is not None and entry.apply is not None
     if not commits and approval_context._get_approval_scope() != "all":
-        return None
-    if commits and _reuse_replayed(tool_name, args, tool_call_id):
         return None
     presence = _human_presence()
     if presence is None and not commits:
@@ -343,17 +368,17 @@ def _evaluate(tool_name: str, args: dict, task_id: str, tool_call_id: str) -> Op
         command = _str_arg(args, "command", "")
         floor = _terminal_floor_block(command)
         if floor is not None:
-            _record(tool_name, tool_call_id, {"decision": "blocked", "by": "rule"})
+            _record_decision(tool_name, tool_call_id, {"decision": "blocked", "by": "rule"})
             return floor
         if _command_guard_owns(command):
-            _record(tool_name, tool_call_id, {"decision": "deferred", "to": "command_guard"})
+            _record_decision(tool_name, tool_call_id, {"decision": "deferred", "to": "command_guard"})
             return None
     scope = _with_declared_preview(_SCOPE_BUILDERS.get(tool_name, _tool_scope)(tool_name, args, task_id),
                                    entry, args, task_id)
     pattern_key = f"tool_scope:{scope.key}"
     prior = _prior_decision(pattern_key)
     if presence is False and prior is None:
-        _record(tool_name, tool_call_id, {"decision": "denied", "by": "unreachable", "scope": scope.grant})
+        _record_decision(tool_name, tool_call_id, {"decision": "denied", "by": "unreachable", "scope": scope.grant})
         return (f"BLOCKED: {tool_name} needs the user's approval, but the user cannot be reached from here "
                 "(no approval prompt is attached, e.g. a background subagent after the parent's turn ended). "
                 "The call was denied and did not run. Do NOT retry it or try another route; report that it "
@@ -373,12 +398,12 @@ def _evaluate(tool_name: str, args: dict, task_id: str, tool_call_id: str) -> Op
     )
     if not result.get("approved"):
         forget_plan(args)
-        _record(tool_name, tool_call_id, {"decision": "denied", "scope": scope.grant})
+        _record_decision(tool_name, tool_call_id, {"decision": "denied", "scope": scope.grant})
         return str(result.get("message") or blocked)
     choice = result.get("choice")
     by = _answered_by(choice, prior)
     decision = {"decision_id": _queue_decision(tool_name, args, tool_call_id, by)} if commits else {}
-    _record(tool_name, tool_call_id, {
+    _record_decision(tool_name, tool_call_id, {
         "decision": "approved", "by": by,
         **({"choice": choice} if choice else {}), "scope": scope.grant, **decision,
     })
@@ -406,11 +431,85 @@ def _unattended_deny_messages(subject: str) -> _DenyMessages:
     )
 
 
-def evaluate_tool_gate(tool_name: str, args: Any, task_id: str = "", tool_call_id: str = "") -> Optional[str]:
-    """Block message when a present human did not approve this call, else ``None``. Fails
-    closed: every caller treats an exception from the pre-call verdict as "proceed"."""
+@contextmanager
+def _observed(tool_name: str, turn_id: str, tool_call_id: str, session_id: str) -> Iterator[None]:
+    """Bind the call's ids for the cards, the plan a preview binds and the decision handoff keys."""
+    tokens = None
     try:
-        return _evaluate(tool_name, args if isinstance(args, dict) else {}, task_id or "default", tool_call_id)
+        tokens = set_current_observability_context(turn_id=turn_id, tool_call_id=tool_call_id,
+                                                   session_id=session_id, tool_name=tool_name)
+    except Exception:  # health: allow BLE001 -- observability only; the verdict must still run
+        logger.debug("approval observability context unavailable", exc_info=True)
+    try:
+        yield
+    finally:
+        if tokens is not None:
+            reset_current_observability_context(tokens)
+
+
+def _card_target(tool_name: str, args: dict, task_id: str) -> Optional[str]:
+    """What an ``approvals.tools`` ask card shows in place of the raw arguments: the change a tool
+    declares as its preview, or the paths / command and directory the call acts on; ``None`` keeps
+    the policy's redacted arguments."""
+    entry = _declared(tool_name)
+    builder = _SCOPE_BUILDERS.get(tool_name)
+    if builder is None and (entry is None or entry.preview is None):
+        return None
+    scope = builder(tool_name, args, task_id) if builder is not None else _tool_scope(tool_name, args, task_id)
+    return _with_declared_preview(scope, entry, args, task_id).shown()
+
+
+def _policy_card(tool_name: str, args: dict, ask: PolicyAsk, task_id: str, tool_call_id: str) -> Optional[str]:
+    """An ask rule's one card: the policy's prompt and exact-args grant, showing what the call does."""
+    shown = _card_target(tool_name, args, task_id)
+    try:
+        block, result = ask(shown)
+    except Exception as exc:
+        raise _PolicyAskFailed(exc) from exc
+    if block is not None:
+        forget_plan(args)
+        _record_decision(tool_name, tool_call_id, {"decision": "denied", "rule": "approvals.tools"})
+        return block
+    choice = result.get("choice")
+    by = _answered_by(choice, "approvals_tools_grant")
+    decision = {"decision_id": _queue_decision(tool_name, args, tool_call_id, by)} if _commits(tool_name) else {}
+    _record_decision(tool_name, tool_call_id, {"decision": "approved", "by": by, "rule": "approvals.tools",
+                                      **({"choice": choice} if choice else {}), **decision})
+    return None
+
+
+def _after_policy(tool_name: str, args: dict, verb: Optional[str], ask: PolicyAsk, task_id: str,
+                  tool_call_id: str) -> Optional[str]:
+    # The decision a plugin approval just minted for this call is not a replay of an earlier one.
+    plugin_approved = _take_plugin_approval(tool_name, args, tool_call_id)
+    if not plugin_approved and _reuse_replayed(tool_name, args, tool_call_id):
+        return None
+    if verb == "ask":
+        return _policy_card(tool_name, args, ask, task_id, tool_call_id)
+    if verb == "allow":
+        if _commits(tool_name) and not plugin_approved:
+            decision_id = _queue_decision(tool_name, args, tool_call_id, "approvals_tools_allow")
+            _record_decision(tool_name, tool_call_id, {"decision": "approved", "by": "approvals_tools_allow",
+                                              "decision_id": decision_id})
+        return None
+    if plugin_approved:
+        return None
+    return _evaluate(tool_name, args, task_id, tool_call_id)
+
+
+def decide_after_policy(tool_name: str, args: Any, verb: Optional[str], ask: PolicyAsk, *, task_id: str = "",
+                        tool_call_id: str = "", turn_id: str = "", session_id: str = "") -> Optional[str]:
+    """Block message, or ``None`` to proceed, once ``approvals.tools`` has not denied the call (``verb``:
+    ``"ask"``, ``"allow"`` or ``None`` for no matching rule). At most one card: a replayed approval-tool
+    decision is reused; an ask rule puts the policy's card (``ask(shown)``, shown = the tool's preview);
+    an allow rule covers the call (an approval tool's decision is minted for it); with no rule, a call a
+    person approved through a plugin is not asked again, else the full-scope gate decides. Fails closed."""
+    try:
+        with _observed(tool_name, turn_id, tool_call_id, session_id):
+            return _after_policy(tool_name, args if isinstance(args, dict) else {}, verb, ask,
+                                 task_id or "default", tool_call_id)
+    except _PolicyAskFailed as failed:
+        raise failed.error from None
     except Exception:  # health: allow BLE001 -- fail-closed boundary, traceback logged
         logger.exception("tool approval gate failed for %s", tool_name)
         return f"BLOCKED: the approval gate failed for {tool_name}; the call was not run."
@@ -435,28 +534,27 @@ def _dispatch_args(tool_name: str, args: Any) -> dict:
     return repaired if isinstance(repaired, dict) else {}
 
 
-def resolve_pre_tool_block(details, tool_name: str, args: Any, *, task_id: str = "", turn_id: str = "",
-                           tool_call_id: str = "", session_id: str = "",
-                           seen_args: Optional[list[Any]] = None) -> Optional[str]:
-    """The ONE pre-call verdict: the plugin directive, then the full-scope tool gate on the
-    final (possibly plugin-modified) args. A plugin ``approve`` the human granted already
-    covers this call, so it is not asked twice."""
-    tokens = None
-    try:
-        tokens = set_current_observability_context(turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
-    except Exception:  # health: allow BLE001 -- observability only; the verdict must still run
-        logger.debug("approval observability context unavailable", exc_info=True)
-    try:
-        final_args = _dispatch_args(tool_name, details.modified_args if details.modified_args is not None else args)
-        if details.action == "approve" and _reuse_replayed(tool_name, final_args, tool_call_id):
+def resolve_pre_tool_block(details, tool_name: str, args: Any, *, turn_id: str = "", tool_call_id: str = "",
+                           session_id: str = "", seen_args: Optional[list[Any]] = None) -> Optional[str]:
+    """The plugin half of the pre-call verdict: the ``pre_tool_call`` directive. A plugin ``approve`` the
+    person granted is recorded and remembered for the final (possibly plugin-modified) args, so the
+    full-scope gate does not ask for the same call again; for an approval tool it also queues the
+    decision ``apply`` runs under."""
+    ids = {"turn_id": turn_id, "tool_call_id": tool_call_id, "session_id": session_id}
+    if details.action != "approve":
+        return _resolve_directive(details, tool_name, args, seen_args, **ids)[0]
+    with _observed(tool_name, turn_id, tool_call_id, session_id):
+        try:
+            final_args = _dispatch_args(tool_name, details.modified_args if details.modified_args is not None else args)
+        except Exception:  # health: allow BLE001 -- args nobody can copy cannot be bound to an approval: block
+            logger.warning("plugin approval for %s: the arguments could not be copied", tool_name, exc_info=True)
+            return f"BLOCKED: plugin approval gate failed for {tool_name}"
+        if _reuse_replayed(tool_name, final_args, tool_call_id):
             return None
-        block, human_approved = _resolve_directive(details, tool_name, args, seen_args, turn_id=turn_id,
-                                                   tool_call_id=tool_call_id, session_id=session_id)
-        if block is None and human_approved and (entry := _declared(tool_name)) is not None and entry.apply:
-            _queue_decision(tool_name, final_args, tool_call_id, "plugin_approve")
-        if block is not None or human_approved:
-            return block
-        return evaluate_tool_gate(tool_name, final_args, task_id, tool_call_id)
-    finally:
-        if tokens is not None:
-            reset_current_observability_context(tokens)
+        block, human_approved = _resolve_directive(details, tool_name, args, seen_args, **ids)
+        if block is None and human_approved:
+            commits = _commits(tool_name)
+            decision = {"decision_id": _queue_decision(tool_name, final_args, tool_call_id, "plugin_approve")} if commits else {}
+            _note_plugin_approval(tool_name, final_args, tool_call_id)
+            _record_decision(tool_name, tool_call_id, {"decision": "approved", "by": "plugin_approve", **decision})
+        return block

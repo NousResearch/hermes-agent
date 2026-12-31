@@ -1072,11 +1072,10 @@ class ToolRegistry:
             # plugin handler is not broken by every field the dispatcher injects.
             if entry.apply is not None:
                 from tools.approval_gate import apply_approved  # health: allow PLC0415 -- the approval gate imports the registry
-                if _before_handler is not None:
-                    _before_handler()
-                return flag_unknown_args(apply_approved(
-                    entry, args, kwargs, lambda result: self._normalize_handler_result(name, result)),
-                    name, unknown, valid)
+                with bound_dispatched_call():
+                    result = apply_approved(entry, args, kwargs, lambda r: self._normalize_handler_result(name, r),
+                                            _before_handler)
+                return flag_unknown_args(result, name, unknown, valid)
             kwargs = _kwargs_accepted_by(entry.handler, kwargs)
 
             def invoke():

@@ -4,7 +4,9 @@ A fixture plugin registers its tools through the published ``ctx.register_tool``
 through the REAL dispatcher (``model_tools.handle_function_call``) against a temp HERMES_HOME
 whose config keeps the default ``approvals.scope: dangerous``. Only the human is a stand-in.
 """
+import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,6 +66,14 @@ def plugin(tmp_path, monkeypatch, request):
             "type": "object", "properties": {"amount": {"type": "integer"}}, "required": ["amount"]}},
         preview=lambda args: f"Pay {args['amount']}",
         apply=lambda args, decision_id: json.dumps({"paid": args["amount"]}))
+
+    async def apply_async(args, decision_id):
+        sent.append((dict(args), decision_id))
+        return json.dumps({"sent": True, "to": args["to"]})
+
+    ctx.register_tool(name="fixture_send_async", toolset="contract_fixture",
+                      schema={**_SCHEMA, "name": "fixture_send_async"}, is_async=True,
+                      preview=lambda args: f"Send to {args['to']}:\n{args['text']}", apply=apply_async)
     yield {"sent": sent, "plain": plain, "home": home}
     manager.unload("contract_fixture")
     set_approval_callback(None)
@@ -248,3 +258,104 @@ def test_unattended_deny_sends_the_agent_to_the_user(plugin, monkeypatch, ctx):
     assert plugin["sent"] == []
     assert clause in message.lower() and "ask the user" in message
     assert "alternative" not in message.lower() and "approvals." not in message and "config.yaml" not in message
+
+
+def _plugin_approves(monkeypatch, tool: str) -> None:
+    from hermes_cli import lifecycle
+
+    real = lifecycle.invoke_hook
+
+    def hooks(name, **kwargs):
+        if name == "pre_tool_call" and kwargs.get("tool_name") == tool:
+            return [{"action": "approve", "message": "Send it?"}]
+        return real(name, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "invoke_hook", hooks)
+
+
+def _agent_row(name: str, args: dict, call_id: str) -> dict:
+    """The tool row the agent loop appends to the transcript for one call."""
+    from run_agent import AIAgent
+
+    agent = AIAgent(api_key="k", base_url="https://example.invalid/v1", model="fixture/model", quiet_mode=True,
+                    enabled_toolsets=["contract_fixture"], skip_context_files=True, skip_memory=True)
+    call = SimpleNamespace(id=call_id, type="function", function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+    messages: list[dict] = []
+    agent._execute_tool_calls_sequential(SimpleNamespace(content="", tool_calls=[call]), messages, "contract-task")
+    return next(m for m in reversed(messages) if m.get("role") == "tool")
+
+
+def test_plugin_approvals_and_replays_are_stamped_on_the_tool_row(plugin, monkeypatch):
+    _plugin_approves(monkeypatch, "fixture_send")
+    human = _Human("once")
+    set_approval_callback(human)
+    args = {"to": "#ops", "text": "release notes"}
+
+    first = _agent_row("fixture_send", args, "call-row")["display_metadata"]["approval"]
+    replay = _agent_row("fixture_send", args, "call-row")["display_metadata"]["approval"]
+
+    assert first["by"] == "plugin_approve" and first["decision_id"] == plugin["sent"][0][1]
+    assert replay["by"] == "replay" and replay["decision_id"] == first["decision_id"]
+    assert len(human.cards) == 1 and len(plugin["sent"]) == 1
+
+
+def _guarded(guard):
+    from tools import context as tool_context
+    return tool_context.before_tool_handler.set(guard)
+
+
+def test_the_dispatch_guard_runs_only_for_an_apply_that_starts(plugin):
+    from tools import context as tool_context
+
+    set_approval_callback(_Human("once"))
+    args = {"to": "#ops", "text": "deploy finished"}
+    seen: list[str] = []
+    token = _guarded(lambda ids: seen.append(ids.tool_call_id))
+    try:
+        first = _call("fixture_send", args, "call-g")
+        replay = _call("fixture_send", args, "call-g")
+    finally:
+        tool_context.before_tool_handler.reset(token)
+    assert first == replay and len(plugin["sent"]) == 1
+    assert seen == ["call-g"]  # a replay answers from the journal; nothing is dispatched
+
+
+def test_an_async_apply_runs_the_guard_inside_its_coroutine(plugin):
+    from tools import context as tool_context
+
+    set_approval_callback(_Human("once"))
+    in_loop: list[bool] = []
+
+    def guard(_ids):
+        try:
+            asyncio.get_running_loop()
+            in_loop.append(True)
+        except RuntimeError:
+            in_loop.append(False)
+
+    token = _guarded(guard)
+    try:
+        assert _call("fixture_send_async", {"to": "#ops", "text": "hi"}, "call-a") == {"sent": True, "to": "#ops"}
+    finally:
+        tool_context.before_tool_handler.reset(token)
+    assert in_loop == [True]
+
+
+def test_a_stop_before_apply_starts_keeps_the_decision_approved(plugin):
+    from tools import context as tool_context
+    from tools.context import ToolNotStarted
+
+    set_approval_callback(_Human("once"))
+    args = {"to": "#ops", "text": "later"}
+
+    def stopped(_ids):
+        raise ToolNotStarted("Tool not started: interrupted")
+
+    token = _guarded(stopped)
+    try:
+        refused = _call("fixture_send", args, "call-s")
+    finally:
+        tool_context.before_tool_handler.reset(token)
+    assert "not started" in json.dumps(refused) and plugin["sent"] == []
+    assert _call("fixture_send", args, "call-s") == {"sent": True, "to": "#ops"}  # the retry runs it, once
+    assert len(plugin["sent"]) == 1

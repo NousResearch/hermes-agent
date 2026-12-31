@@ -6,6 +6,9 @@ read the same file with ``read_file`` and nobody was asked. These drive the REAL
 against a temp HERMES_HOME config; only the human is a stand-in (the CLI approval callback).
 """
 import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -132,7 +135,7 @@ def test_terminal_asks_per_command_and_session_grant_is_exact(gate_env):
 
 
 def test_dangerous_command_is_asked_once_by_the_command_guard(gate_env):
-    from tools.approval_gate.gate import pop_record
+    from approval.decision_records import pop_record
 
     target = gate_env["workspace"] / "scratch"
     target.mkdir()
@@ -190,7 +193,7 @@ def test_deny_rule_blocks_before_the_human_is_asked(gate_env):
 
 
 def test_decision_is_recorded_off_the_model_visible_result(gate_env):
-    from tools.approval_gate.gate import pop_record
+    from approval.decision_records import pop_record
 
     human = _Human("session")
     set_approval_callback(human)
@@ -402,3 +405,105 @@ def test_patch_refuses_when_the_file_changed_while_the_card_was_open(gate_env):
     assert "1 replacement" in shown[0].splitlines()[0]
     assert "changed after this patch was approved" in json.dumps(result)
     assert target.read_text(encoding="utf-8") == "item\nitem\n"
+
+
+# --- approvals.tools and approvals.scope: all compose into one verdict, at both dispatch funnels -----------------------
+
+_FUNNELS = ["direct", "sequential", "concurrent"]
+
+
+def _with_tool_policy(rules: str) -> None:
+    """Add an ``approvals.tools`` block to the gate config (``scope: all`` stays on)."""
+    path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("approvals:\n", f"approvals:\n  tools:\n{rules}", 1),
+                    encoding="utf-8")
+    hc._LOAD_CONFIG_CACHE.clear()
+
+
+def _dispatch(funnel: str, name: str, args: dict, call_id: str = "call-1") -> tuple[str, dict | None]:
+    """``(result text, tool row)`` from the direct funnel or the agent loop's sequential / concurrent one."""
+    if funnel == "direct":
+        return json.dumps(_call(name, args, tool_call_id=call_id)), None
+    from run_agent import AIAgent
+
+    agent = AIAgent(api_key="k", base_url="https://example.invalid/v1", model="fixture/model", quiet_mode=True,
+                    enabled_toolsets=["file"], skip_context_files=True, skip_memory=True)
+    call = SimpleNamespace(id=call_id, type="function", function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+    messages: list[dict] = []
+    getattr(agent, f"_execute_tool_calls_{funnel}")(SimpleNamespace(content="", tool_calls=[call]), messages, "gate-task")
+    row = next(m for m in reversed(messages) if m.get("role") == "tool")
+    return str(row["content"]), row
+
+
+@pytest.mark.parametrize("funnel", _FUNNELS)
+def test_an_ask_rule_and_scope_all_put_one_card(gate_env, funnel):
+    _with_tool_policy("    read_file: ask\n")
+    human = _Human("once")
+    set_approval_callback(human)
+    content, _ = _dispatch(funnel, "read_file", {"path": str(gate_env["outside"] / "secret.txt")})
+    assert "outside-secret" in content
+    assert len(human.prompts) == 1
+
+
+@pytest.mark.parametrize("funnel", _FUNNELS)
+def test_a_deny_rule_refuses_before_any_card(gate_env, funnel):
+    _with_tool_policy("    write_file: deny\n")
+    human = _Human("once")
+    set_approval_callback(human)
+    content, _ = _dispatch(funnel, "write_file", {"path": "denied.txt", "content": "x"})
+    assert "deny rule" in content and not (gate_env["workspace"] / "denied.txt").exists()
+    assert human.prompts == []
+
+
+def test_an_ask_rule_card_shows_the_change_and_grants_only_these_arguments(gate_env):
+    _with_tool_policy("    write_file: ask\n")
+    human = _Human("session", "deny")
+    set_approval_callback(human)
+    assert "error" not in _call("write_file", {"path": "fresh.txt", "content": "line one\n"})
+    rows = human.prompts[0][0].splitlines()
+    assert "fresh.txt" in rows[0] and "new or empty file" in rows[0] and rows[1] == "line one"
+    _call("write_file", {"path": "other.txt", "content": "line two\n"})  # the policy grant is exact-args
+    assert len(human.prompts) == 2 and not (gate_env["workspace"] / "other.txt").exists()
+
+
+def test_an_allow_rule_covers_the_full_scope_card(gate_env):
+    _with_tool_policy("    read_file: allow\n")
+    human = _Human("deny")
+    set_approval_callback(human)
+    assert "outside-secret" in json.dumps(_call("read_file", {"path": str(gate_env["outside"] / "secret.txt")}))
+    assert human.prompts == []
+
+
+def test_a_modeless_v4a_patch_is_scoped_by_the_files_it_edits(gate_env):
+    human = _Human("session", "deny")
+    set_approval_callback(human)
+    assert "error" not in _call("patch", {"path": "notes.txt", "old_string": "workspace-notes", "new_string": "edited"})
+    target = gate_env["outside"] / "secret.txt"
+    body = f"*** Begin Patch\n*** Update File: {target}\n@@\n-outside-secret\n+changed\n*** End Patch\n"
+    _call("patch", {"patch": body})  # no ``mode``: the handler reads a V4A body alone
+    assert target.read_text(encoding="utf-8") == "outside-secret\n"
+    assert len(human.prompts) == 2  # the workspace grant did not cover a file outside it
+    assert str(target) in human.prompts[1][0] and "+changed" in human.prompts[1][0]
+
+
+def test_sessions_sharing_a_tool_call_id_keep_their_own_records_and_plans(gate_env):
+    from approval.context import reset_current_observability_context, set_current_observability_context
+    from approval.decision_records import pop_record
+    from tools.approval_gate.preview import patch_preview, take_planned_sha256
+
+    set_approval_callback(_Human("once"))
+    _call("read_file", {"path": str(gate_env["outside"] / "secret.txt")}, tool_call_id="call_0")
+    edit = {"path": "notes.txt", "old_string": "workspace-notes", "new_string": "x"}
+    token = set_current_observability_context(tool_call_id="call_0")
+    try:
+        patch_preview(edit, "gate-task")
+        other = set_current_session_key("another-session")
+        try:
+            assert pop_record("read_file", "call_0") is None
+            assert take_planned_sha256("notes.txt", "workspace-notes", "x", False) is None
+        finally:
+            reset_current_session_key(other)
+        assert take_planned_sha256("notes.txt", "workspace-notes", "x", False) is not None
+    finally:
+        reset_current_observability_context(token)
+    assert pop_record("read_file", "call_0")["decision"] == "approved"

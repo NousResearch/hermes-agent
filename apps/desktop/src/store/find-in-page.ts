@@ -255,6 +255,7 @@ function step(forward: boolean): void {
 // the bar. Bounded so a hit whose words never render (a match outside the
 // loaded history window) can't open the bar later by surprise.
 const CARRY_TIMEOUT_MS = 10_000
+const TRANSCRIPT_SELECTOR = '[data-slot="thread"]'
 
 interface FindCarry {
   deadline: number
@@ -356,7 +357,9 @@ function watchCarry(pending: FindCarry): void {
   // The transcript loads after the route settles, so wait for the words to render.
   function check() {
     frame = 0
-    const text = resolveCurrentFindScope()?.textContent?.toLowerCase() ?? ''
+    // The messages, not the chat's title: it renders first and often repeats the searched word.
+    const messages = resolveCurrentFindScope()?.querySelector(TRANSCRIPT_SELECTOR)
+    const text = messages?.textContent?.toLowerCase() ?? ''
     const term = terms.find(candidate => text.includes(candidate.toLowerCase()))
 
     if (!term || routedSessionId !== pending.sessionId) {
@@ -377,6 +380,15 @@ function watchCarry(pending: FindCarry): void {
     // The opened chat, not a file preview the user clicked before the sidebar.
     openFindBar({})
     void setFindQuery(term)
+
+    // Start at the first match in the messages; one in the title would leave them unscrolled.
+    for (let left = $findInPage.get().matchCount; left > 1; left--) {
+      if (messages?.querySelector('mark[data-find-active]')) {
+        break
+      }
+
+      findNext()
+    }
   }
 
   observer.observe(document.body, { characterData: true, childList: true, subtree: true })

@@ -23,7 +23,10 @@ function renderShell() {
       <I18nProvider configClient={null} initialLocale="en">
         <CaptureNavigate />
         <div data-chat-surface="" data-testid="surface">
-          <p>an older chat about zanzibar</p>
+          <header />
+          <div data-slot="thread">
+            <p>an older chat about zanzibar</p>
+          </div>
         </div>
         <div data-tree-group="files">
           <div data-find-scope="preview">a file preview</div>
@@ -34,16 +37,18 @@ function renderShell() {
   )
 
   const surface = screen.getByTestId('surface')
+  const messages = surface.querySelector('[data-slot="thread"]')!
 
   // Mirrors the real open: the route flips first, the transcript paints later.
-  const open = async (sessionId: string, transcript: string) => {
+  const open = async (sessionId: string, transcript: string, title = '') => {
     act(() => {
-      surface.innerHTML = ''
+      messages.innerHTML = ''
+      surface.querySelector('header')!.textContent = title
       void navigateRef?.(`/${sessionId}`)
     })
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 30))
-      surface.innerHTML = `<p>${transcript}</p>`
+      messages.innerHTML = `<p>${transcript}</p>`
     })
   }
 
@@ -71,6 +76,16 @@ describe('FindBar search-hit carry', () => {
     await waitFor(() => expect($findInPage.get()).toMatchObject({ active: true, query: 'to zanzibar', matchCount: 1 }))
     expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('to zanzibar')
     expect(surface.querySelector('mark.find-hit')?.textContent).toBe('to Zanzibar')
+  })
+
+  it('starts at the match in the messages when the chat title has the word too', async () => {
+    const { open, surface } = renderShell()
+
+    carryFindQuery('zanzibar', 'session-b')
+    await open('session-b', 'We sailed to Zanzibar last spring.', 'Zanzibar trip')
+
+    await waitFor(() => expect($findInPage.get()).toMatchObject({ active: true, matchCount: 2, matchOrdinal: 2 }))
+    expect(surface.querySelector('mark[data-find-active]')?.closest('[data-slot="thread"]')).toBeTruthy()
   })
 
   it('leaves the find bar closed when a chat opens any other way', async () => {

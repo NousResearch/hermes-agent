@@ -1766,7 +1766,7 @@ def _redact_bearer_residue(text: str) -> str:
 def redact_terminal_output(output: str, command: str | None = None, *, force: bool = False) -> str:
     """Single redaction policy for ALL terminal-output surfaces: the ENV/YAML-assignment
     pass runs only when ``command`` is an env dump or reads a secret-bearing file (``.env``,
-    shell rc, a credential store like ``.netrc``, Hermes ``config.yaml``); otherwise
+    shell rc, a credential store like ``.netrc``, Hermes' ``config.yaml`` and login files); otherwise
     code_file=True avoids false positives on source/config dumps, except whole-line secret-named
     ``NAME=value`` lines, which mask unless ``command`` prints a file (#163227)."""
     if not output:

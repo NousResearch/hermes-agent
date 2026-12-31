@@ -1,7 +1,6 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import type { ReactNode } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { profileScopeKey } from '@/api/client'
 import { runInTerminal, terminalReaches } from '@/app/right-sidebar/terminal/run-in-terminal'
@@ -9,6 +8,7 @@ import {
   FEATURED_ID,
   FeaturedProviderRow,
   FireworksProviderRow,
+  GoogleAiStudioProviderRow,
   LocalModelsProviderRow,
   OpenRouterProviderRow,
   ProviderRow,
@@ -67,7 +67,7 @@ import {
 } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
-import { useDeepLinkHighlight } from './use-deep-link-highlight'
+import { openEnclosingDisclosures, useDeepLinkHighlight } from './use-deep-link-highlight'
 
 type RemoveMode = 'disconnect' | 'sign_out'
 
@@ -124,6 +124,14 @@ const OWN_PANE_VIEW: Partial<Record<ProviderView, true>> = { 'custom-endpoints':
 // Only entries that resolve to neither (the "Other" bucket) are skipped.
 const providerKeyElementId = (name: string) => `provider-key-${name.replace(/\W+/g, '-')}`
 
+// Canonical desktop display labels for API-key provider slugs whose backend
+// display_name carries a redundant "API key" suffix (e.g. "Gemini API key" →
+// "Paste Gemini API key key"). Keeps card titles and priorities consistent with
+// OpenAI API, Anthropic, Fireworks AI, and OpenRouter.
+const PROVIDER_KEY_GROUP_NAMES: Readonly<Record<string, string>> = {
+  gemini: 'Google AI Studio API'
+}
+
 function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGroup[] {
   const buckets = new Map<string, [string, EnvVarInfo][]>()
 
@@ -149,7 +157,12 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
     for (const scopedInfo of scopedInfos) {
       // Prefer the backend-supplied provider label/id so the Keys tab groups by
       // the same identity the CLI picker uses; fall back to the prefix guess.
-      const name = scopedInfo.provider_label?.trim() || scopedInfo.provider?.trim() || providerGroup(key)
+      const slug = scopedInfo.provider?.trim().toLowerCase() ?? ''
+      const name =
+        PROVIDER_KEY_GROUP_NAMES[slug] ||
+        scopedInfo.provider_label?.trim() ||
+        scopedInfo.provider?.trim() ||
+        providerGroup(key)
 
       if (name === 'Other') {
         continue
@@ -184,6 +197,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
       advanced: entries
         .filter(([k, i]) => k !== primary[0] && (!isKeyVar(k, i) || i.is_set))
         .sort(([a], [b]) => a.localeCompare(b)),
+      allKeys: entries.map(([k]) => k),
       description: meta?.description ?? primary[1].description,
       docsUrl: meta?.docsUrl ?? primary[1].url ?? undefined,
       hasAnySet: entries.some(([, i]) => i.is_set),
@@ -216,7 +230,7 @@ interface PortalOAuthPickerProps {
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
-  onWantApiKey: () => void
+  onWantApiKey: (envKey?: string) => void
   onWantLocalModels: () => void
   others: OAuthProvider[]
   profile?: ProfileScope
@@ -247,6 +261,7 @@ function PortalOAuthPicker({
   const { t } = useI18n()
   const p = t.settings.providers
   const select = (provider: OAuthProvider) => startManualProviderOAuth(provider.id, profile)
+  const hasGoogleUltraInOthers = others.some(provider => provider.id === 'google-ai-ultra')
 
   const card = (
     <SettingsCard className="portal-provider-list">
@@ -287,15 +302,27 @@ function PortalOAuthPicker({
             </div>
           )}
           {others.map(provider => (
-            <div className="portal-provider-row" key={provider.id}>
-              <OtherProviderRow onSelect={select} profile={profile} provider={provider} />
-            </div>
+            <Fragment key={provider.id}>
+              <div className="portal-provider-row">
+                <OtherProviderRow onSelect={select} profile={profile} provider={provider} />
+              </div>
+              {provider.id === 'google-ai-ultra' && (
+                <div className="portal-provider-row">
+                  <GoogleAiStudioProviderRow onClick={() => onWantApiKey('GOOGLE_API_KEY')} />
+                </div>
+              )}
+            </Fragment>
           ))}
+          {!hasGoogleUltraInOthers && (
+            <div className="portal-provider-row">
+              <GoogleAiStudioProviderRow onClick={() => onWantApiKey('GOOGLE_API_KEY')} />
+            </div>
+          )}
           <div className="portal-provider-row">
-            <FireworksProviderRow onClick={onWantApiKey} />
+            <FireworksProviderRow onClick={() => onWantApiKey('FIREWORKS_API_KEY')} />
           </div>
           <div className="portal-provider-row">
-            <OpenRouterProviderRow onClick={onWantApiKey} />
+            <OpenRouterProviderRow onClick={() => onWantApiKey('OPENROUTER_API_KEY')} />
           </div>
         </>
       )}
@@ -324,7 +351,7 @@ function PortalOAuthPicker({
     <SettingsGroup
       description={p.intro}
       meta={
-        <Button onClick={onWantApiKey} size="inline" type="button" variant="textStrong">
+        <Button onClick={() => onWantApiKey()} size="inline" type="button" variant="textStrong">
           {p.haveApiKey}
         </Button>
       }
@@ -353,7 +380,7 @@ function OAuthPicker({
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
-  onWantApiKey: () => void
+  onWantApiKey: (envKey?: string) => void
   onWantLocalModels: () => void
   providers: OAuthProvider[]
   profile?: ProfileScope
@@ -391,6 +418,7 @@ function OAuthPicker({
   const others = rest.filter(p => !isConnected(p))
   const collapsible = others.length > 0
   const showOthers = !collapsible || showAll
+  const hasGoogleUltraInOthers = others.some(provider => provider.id === 'google-ai-ultra')
 
   if (redesign) {
     return (
@@ -421,7 +449,7 @@ function OAuthPicker({
         <SettingsCategoryHeading icon={KeyRound} title={p.connectAccount} />
         <Button
           className="text-[length:var(--conversation-caption-font-size)]"
-          onClick={onWantApiKey}
+          onClick={() => onWantApiKey()}
           size="inline"
           type="button"
           variant="textStrong"
@@ -459,10 +487,16 @@ function OAuthPicker({
         <>
           {connected.length > 0 && <GroupLabel>{p.otherProviders}</GroupLabel>}
           {others.map(p => (
-            <OtherProviderRow key={p.id} onSelect={select} profile={profile} provider={p} />
+            <Fragment key={p.id}>
+              <OtherProviderRow onSelect={select} profile={profile} provider={p} />
+              {p.id === 'google-ai-ultra' && (
+                <GoogleAiStudioProviderRow onClick={() => onWantApiKey('GOOGLE_API_KEY')} />
+              )}
+            </Fragment>
           ))}
-          <FireworksProviderRow onClick={onWantApiKey} />
-          <OpenRouterProviderRow onClick={onWantApiKey} />
+          {!hasGoogleUltraInOthers && <GoogleAiStudioProviderRow onClick={() => onWantApiKey('GOOGLE_API_KEY')} />}
+          <FireworksProviderRow onClick={() => onWantApiKey('FIREWORKS_API_KEY')} />
+          <OpenRouterProviderRow onClick={() => onWantApiKey('OPENROUTER_API_KEY')} />
         </>
       )}
       {collapsible && (
@@ -913,6 +947,77 @@ function PinnedOwnerNote() {
   ) : null
 }
 
+/** Imperative counterpart to `?key=` deep links when Accounts and API keys share one page
+ *  (Agent Settings › Providers & Keys): expand, scroll to, highlight, and focus the requested
+ *  provider card once its env catalog is loaded. */
+function useFocusEnvKey(
+  request: null | ProviderKeyFocusRequest | undefined,
+  apiKeysShown: boolean,
+  keyGroupByEnv: Map<string, string>,
+  onResolve: (groupName: string) => void
+) {
+  const handledTokenRef = useRef<null | number>(null)
+
+  useEffect(() => {
+    if (!request || !apiKeysShown || handledTokenRef.current === request.token) {
+      return
+    }
+
+    const groupName = keyGroupByEnv.get(request.envKey)
+
+    if (!groupName) {
+      return
+    }
+
+    onResolve(groupName)
+
+    let cancelled = false
+    let attempts = 0
+    let timer = 0
+
+    const attempt = () => {
+      if (cancelled) {
+        return
+      }
+
+      const element = document.getElementById(providerKeyElementId(groupName))
+
+      if (element) {
+        handledTokenRef.current = request.token
+        openEnclosingDisclosures(element)
+        element.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        const input = element.querySelector<HTMLInputElement>('input[data-slot="input"]:not([readonly])')
+
+        if (input) {
+          input.focus({ preventScroll: true })
+        } else {
+          if (!element.hasAttribute('tabindex')) {
+            element.tabIndex = -1
+          }
+
+          element.focus({ preventScroll: true })
+        }
+
+        element.classList.add('setting-field-highlight')
+        window.setTimeout(() => element.classList.remove('setting-field-highlight'), 1600)
+
+        return
+      }
+
+      if (attempts++ < 20) {
+        timer = window.setTimeout(attempt, 80)
+      }
+    }
+
+    timer = window.setTimeout(attempt, 80)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [apiKeysShown, keyGroupByEnv, onResolve, request])
+}
+
 /** One mount per (machine, agent): typed keys, open rows and the accounts list never carry over to another one. */
 export function ProvidersSettings(props: ProvidersSettingsProps) {
   return <ScopedProvidersSettings key={profileScopeKey(useCredentialScope(useStore($settingsRequestProfile)))} {...props} />
@@ -920,9 +1025,11 @@ export function ProvidersSettings(props: ProvidersSettingsProps) {
 
 function ScopedProvidersSettings({
   embedded = false,
+  focusEnvKey = null,
   onClose,
   onConfigSaved,
   onMainModelChanged,
+  onOpenApiKey,
   onViewChange,
   showViewSwitcher = false,
   view
@@ -951,7 +1058,7 @@ function ScopedProvidersSettings({
     const byEnv = new Map<string, string>()
 
     for (const group of vars ? buildProviderKeyGroups(vars) : []) {
-      for (const [key] of [group.primary, ...group.advanced]) {
+      for (const key of group.allKeys) {
         byEnv.set(key, group.name)
       }
     }
@@ -961,17 +1068,25 @@ function ScopedProvidersSettings({
 
   const apiKeysShown = view === 'keys' || (oauthProviders.length === 0 && !OWN_PANE_VIEW[view])
 
+  const resolveKeyGroup = useCallback((groupName: string) => {
+    setKeyQuery('')
+    setOpenProvider(groupName)
+  }, [])
+
   // Deep link from a rejected-key error card (?pview=keys&key=<ENV_KEY>):
   // clear the filter, expand that provider's card and scroll to it.
   useDeepLinkHighlight({
     elementId: key => providerKeyElementId(keyGroupByEnv.get(key) ?? ''),
     onResolve: key => {
+      const groupName = keyGroupByEnv.get(key)
       setKeyQuery('')
-      setOpenProvider(keyGroupByEnv.get(key) ?? null)
+      setOpenProvider(groupName ?? null)
     },
     param: 'key',
     ready: key => apiKeysShown && keyGroupByEnv.has(key)
   })
+
+  useFocusEnvKey(focusEnvKey, apiKeysShown, keyGroupByEnv, resolveKeyGroup)
 
   const refreshOAuthProviders = oauth.refresh
 
@@ -1156,13 +1271,7 @@ function ScopedProvidersSettings({
   if (showApiKeys) {
     const q = normalize(keyQuery)
 
-    const visibleGroups = q
-      ? keyGroups.filter(group => {
-          const haystack = [group.name, group.description ?? '', group.primary[0], ...group.advanced.map(([k]) => k)]
-
-          return haystack.some(s => s.toLowerCase().includes(q))
-        })
-      : keyGroups
+    const visibleGroups = q ? keyGroups.filter(group => matchesKeyQuery(group, q)) : keyGroups
 
     return (
       <SettingsContent>
@@ -1234,7 +1343,7 @@ function ScopedProvidersSettings({
         onOpenKeys={() => onViewChange('keys')}
         onRemove={(provider, mode) => void handleRemoveAccount(provider, mode)}
         onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}
-        onWantApiKey={() => onViewChange('keys')}
+        onWantApiKey={envKey => (envKey && onOpenApiKey ? onOpenApiKey(envKey) : onViewChange('keys'))}
         onWantLocalModels={() => onViewChange('local')}
         profile={requestScope}
         providers={oauthProviders}
@@ -1244,7 +1353,7 @@ function ScopedProvidersSettings({
 }
 
 function matchesKeyQuery(group: ProviderKeyGroup, q: string): boolean {
-  const haystack = [group.name, group.description ?? '', group.primary[0], ...group.advanced.map(([k]) => k)]
+  const haystack = [group.name, group.description ?? '', ...group.allKeys]
 
   return haystack.some(s => s.toLowerCase().includes(q))
 }
@@ -1329,6 +1438,7 @@ function RedesignProviderKeys({
 
 interface ProviderKeyGroup {
   advanced: [string, EnvVarInfo][]
+  allKeys: string[]
   description?: string
   docsUrl?: string
   hasAnySet: boolean
@@ -1337,12 +1447,21 @@ interface ProviderKeyGroup {
   priority: number
 }
 
+export interface ProviderKeyFocusRequest {
+  envKey: string
+  token: number
+}
+
 interface ProvidersSettingsProps {
   /** The caller already renders the group heading (Agent Settings' Accounts section). */
   embedded?: boolean
+  /** Imperatively expand, scroll to, and focus one provider's API-key card when Keys is mounted. */
+  focusEnvKey?: null | ProviderKeyFocusRequest
   onClose: () => void
   onConfigSaved?: () => void
   onMainModelChanged?: (provider: string, model: string) => void
+  /** Jump straight to a specific provider's API-key card (falls back to `onViewChange('keys')`). */
+  onOpenApiKey?: (envKey: string) => void
   onViewChange: (view: ProviderView) => void
   /** Standalone redesign page: the visible stand-in for the hidden sidebar's provider sub-nav. */
   showViewSwitcher?: boolean

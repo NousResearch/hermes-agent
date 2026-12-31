@@ -43,7 +43,9 @@ function baseState(overrides: Partial<DesktopOnboardingState> = {}): DesktopOnbo
   }
 }
 
-function installApiMock(api: (request: { path: string }) => Promise<unknown>) {
+function installApiMock(
+  api: (request: { body?: unknown; method?: string; path: string; profile?: string }) => Promise<unknown>
+) {
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
     value: { api }
@@ -1772,5 +1774,68 @@ describe('setOnboardingModel', () => {
       expect(flow.label).toBe('OpenAI OAuth (ChatGPT)')
       expect(flow.saving).toBe(false)
     }
+  })
+
+  it('resolves GOOGLE_API_KEY to the gemini provider and persists its default model on first run', async () => {
+    const modelSetCalls: unknown[] = []
+    let recommendedProvider = ''
+
+    installApiMock(async request => {
+      if (request.path === '/api/env' && request.method === 'PUT') {
+        return { ok: true }
+      }
+
+      if (request.path.startsWith('/api/model/options')) {
+        return {
+          model: '',
+          provider: '',
+          providers: [
+            { authenticated: true, models: ['nous/hermes-4'], name: 'Nous Portal', slug: 'nous' },
+            {
+              aliases: ['google', 'google-gemini', 'google-ai-studio'],
+              auth_type: 'api_key',
+              authenticated: true,
+              key_env: 'GOOGLE_API_KEY',
+              models: ['gemini-3.8-flash', 'gemini-4-neon'],
+              name: 'Gemini API key',
+              slug: 'gemini'
+            }
+          ]
+        }
+      }
+
+      if (request.path.startsWith('/api/model/recommended-default')) {
+        recommendedProvider = new URL(`http://local${request.path}`).searchParams.get('provider') ?? ''
+
+        return { model: 'gemini-3.8-flash', provider: 'gemini' }
+      }
+
+      if (request.path === '/api/model/set' && request.method === 'POST') {
+        modelSetCalls.push(request.body)
+
+        return { model: 'gemini-3.8-flash', ok: true, provider: 'gemini' }
+      }
+
+      return { ok: true }
+    })
+
+    const { saveOnboardingApiKey } = await import('./onboarding')
+    const result = await saveOnboardingApiKey(
+      'GOOGLE_API_KEY',
+      'AIza-fixture-key',
+      'Google AI Studio API',
+      onboardingContext(
+        async method => (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+      )
+    )
+
+    expect(result).toEqual({ ok: true })
+    expect(recommendedProvider).toBe('gemini')
+    expect(modelSetCalls).toContainEqual(expect.objectContaining({ model: 'gemini-3.8-flash', provider: 'gemini' }))
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      currentModel: 'gemini-3.8-flash',
+      providerSlug: 'gemini',
+      status: 'confirming_model'
+    })
   })
 })

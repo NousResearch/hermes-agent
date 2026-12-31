@@ -1,6 +1,6 @@
 import './settings-editor.css'
 
-import { type KeyboardEvent, type ReactNode, useLayoutEffect, useMemo, useRef } from 'react'
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { TabDropdown } from '@/components/ui/tab-dropdown'
@@ -17,7 +17,12 @@ import { KeysSettings } from '../settings/keys-settings'
 import { PluginSettingsPane, usePluginSettingsRoute } from '../settings/plugin-settings'
 import { SettingsBreadcrumbContext } from '../settings/primitives'
 import { SettingsOwnerContext, SettingsTargetNote } from '../settings/profile-scope'
-import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from '../settings/providers-settings'
+import {
+  PROVIDER_VIEWS,
+  type ProviderKeyFocusRequest,
+  ProvidersSettings,
+  type ProviderView
+} from '../settings/providers-settings'
 import { RareFieldsNotePage } from '../settings/rare-fields-note'
 import { SettingsCard, SettingsDisclosure, SettingsOverview } from '../settings/settings-card'
 import type { SettingsPageProps } from '../settings/types'
@@ -340,6 +345,7 @@ function AgentProviderSettings({
   const { t } = useI18n()
   const c = useAgentSettingsEditorCopy()
   const layout = useAgentSettingsLayoutCopy()
+  const [focusedEnvKey, setFocusedEnvKey] = useState<null | ProviderKeyFocusRequest>(null)
   const requested = params.get('pview')
   const known = !requested || PROVIDER_VIEWS.includes(requested as ProviderView)
 
@@ -354,12 +360,17 @@ function AgentProviderSettings({
       ? onViewChange(view)
       : document.getElementById(`agent-providers-${view}`)?.scrollIntoView({ block: 'start' })
 
+  const openApiKey = (envKey: string) =>
+    setFocusedEnvKey(prev => ({ envKey, token: (prev?.token ?? 0) + 1 }))
+
   const providers = (view: ProviderView) => (
     <ProvidersSettings
       embedded
+      focusEnvKey={view === 'keys' ? focusedEnvKey : null}
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
+      onOpenApiKey={view === 'accounts' ? openApiKey : undefined}
       onViewChange={showView}
       view={view}
     />

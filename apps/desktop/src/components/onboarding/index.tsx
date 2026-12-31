@@ -1,6 +1,6 @@
 import type { ModelOptionProvider } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 
 import { providerSettingsRoute } from '@/app/settings/provider-settings-route'
 import { Badge } from '@/components/ui/badge'
@@ -53,6 +53,7 @@ import { SetupGuide, SetupGuideOffer } from './guide'
 import {
   FeaturedProviderRow,
   FireworksProviderRow,
+  GoogleAiStudioProviderRow,
   LocalModelsProviderRow,
   OpenRouterProviderRow,
   ProviderRow,
@@ -63,6 +64,7 @@ import { OnboardingSurface } from './surface'
 export {
   FeaturedProviderRow,
   FireworksProviderRow,
+  GoogleAiStudioProviderRow,
   KeyProviderRow,
   LocalModelsProviderRow,
   OpenRouterProviderRow,
@@ -114,8 +116,8 @@ const API_KEY_OPTIONS: ApiKeyOption[] = [
   },
   {
     id: 'gemini',
-    name: 'Google Gemini',
-    envKey: 'GEMINI_API_KEY',
+    name: 'Google AI Studio API',
+    envKey: 'GOOGLE_API_KEY',
     docsUrl: 'https://aistudio.google.com/app/apikey'
   },
   {
@@ -169,6 +171,7 @@ function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
     const curatedByEnv = new Map(API_KEY_OPTIONS.map(o => [o.envKey, o]))
     const derived: ApiKeyOption[] = []
     const seenEnv = new Set<string>(API_KEY_OPTIONS.map(o => o.envKey))
+    const seenIds = new Set<string>(API_KEY_OPTIONS.map(o => o.id.toLowerCase()))
 
     for (const row of rows) {
       // Only api_key providers can be activated with a pasted key. Skip OAuth /
@@ -178,12 +181,16 @@ function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
       }
 
       const envKey = row.key_env
+      const slug = row.slug.trim().toLowerCase()
 
-      if (!envKey || seenEnv.has(envKey)) {
+      if (!envKey || seenEnv.has(envKey) || (slug && seenIds.has(slug))) {
         continue
       }
 
       seenEnv.add(envKey)
+      if (slug) {
+        seenIds.add(slug)
+      }
       derived.push({
         id: row.slug,
         name: row.name,
@@ -723,8 +730,16 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
                 (Nous → Fireworks), but stays hidden until the user opens it. */}
             <FireworksProviderRow onClick={() => openKeyForm('FIREWORKS_API_KEY')} />
             {rest.map(p => (
-              <ProviderRow key={p.id} onSelect={select} provider={p} />
+              <Fragment key={p.id}>
+                <ProviderRow onSelect={select} provider={p} />
+                {p.id === 'google-ai-ultra' ? (
+                  <GoogleAiStudioProviderRow onClick={() => openKeyForm('GOOGLE_API_KEY')} />
+                ) : null}
+              </Fragment>
             ))}
+            {!rest.some(p => p.id === 'google-ai-ultra') ? (
+              <GoogleAiStudioProviderRow onClick={() => openKeyForm('GOOGLE_API_KEY')} />
+            ) : null}
             <OpenRouterProviderRow onClick={() => openKeyForm('OPENROUTER_API_KEY')} />
           </>
         ) : null}

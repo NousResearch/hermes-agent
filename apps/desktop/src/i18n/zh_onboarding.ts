@@ -17,6 +17,7 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   connected: '已连接',
   featuredPitch: '一个订阅，300+ 前沿模型 — 运行 Hermes 的推荐方式',
   fireworksPitch: '直接模型 API — Fireworks 托管的前沿模型',
+  googleAiStudioPitch: '直接 Gemini API — 使用你的 Google AI Studio API 密钥',
   localModelsTitle: '本地运行模型',
   localModelsPitch: '无需账号——下载模型，在本机运行',
   openRouterPitch: '一个密钥，数百个模型 — 稳妥的默认选择',

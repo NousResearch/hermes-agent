@@ -15,6 +15,7 @@ export interface OnboardingTranslations {
   connected: string
   featuredPitch: string
   fireworksPitch: string
+  googleAiStudioPitch: string
   localModelsTitle: string
   localModelsPitch: string
   openRouterPitch: string

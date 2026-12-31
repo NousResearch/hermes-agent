@@ -19,6 +19,7 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   connected: 'Verbunden',
   featuredPitch: 'Ein Abo, 300+ Frontier-Modelle – die empfohlene Art, Hermes zu nutzen',
   fireworksPitch: 'Direkte Model-API – Fireworks-gehostete Frontier-Modelle',
+  googleAiStudioPitch: 'Direkte Gemini-API – nutzen Sie Ihren Google-AI-Studio-API-Key',
   localModelsTitle: 'Modelle lokal ausführen',
   localModelsPitch: 'Kein Konto nötig – laden Sie ein Modell herunter und führen Sie es auf diesem Rechner aus',
   openRouterPitch: 'Ein Key, hunderte Modelle – ein solider Standard',

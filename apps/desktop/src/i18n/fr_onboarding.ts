@@ -18,6 +18,7 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   connected: 'Connecté',
   featuredPitch: 'Un abonnement, 300+ modèles de pointe — la méthode recommandée pour exécuter Hermes',
   fireworksPitch: 'API de modèles directe — modèles de pointe hébergés par Fireworks',
+  googleAiStudioPitch: 'API Gemini directe — utilisez votre clé API Google AI Studio',
   localModelsTitle: 'Exécuter des modèles en local',
   localModelsPitch: 'Aucun compte requis — téléchargez un modèle et exécutez-le sur cette machine',
   openRouterPitch: 'Une clé, des centaines de modèles — une valeur par défaut solide',

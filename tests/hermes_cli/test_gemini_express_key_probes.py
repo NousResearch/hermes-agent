@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from agent.gemini_urls import VERTEX_EXPRESS_BASE_URL
 
 _STUDIO_MODELS = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -40,7 +42,8 @@ def test_doctor_gemini_probe_keeps_aq_keys_on_the_studio_host(monkeypatch):
     assert headers["x-goog-api-key"] == "AQ.express-key"
 
 
-def test_dashboard_gemini_key_probe_keeps_aq_keys_on_the_studio_host(monkeypatch):
+@pytest.mark.parametrize("env_key", ["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+def test_dashboard_gemini_key_probe_keeps_aq_keys_on_the_studio_host(monkeypatch, env_key):
     import hermes_cli.web_routers.config_env as mod
     from hermes_cli.web_models import EnvVarUpdate
 
@@ -62,6 +65,7 @@ def test_dashboard_gemini_key_probe_keeps_aq_keys_on_the_studio_host(monkeypatch
 
         async def get(self, url, **k):
             seen["url"] = url
+            seen["headers"] = k.get("headers") or {}
             return _Resp()
 
     import httpx
@@ -69,8 +73,10 @@ def test_dashboard_gemini_key_probe_keeps_aq_keys_on_the_studio_host(monkeypatch
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
     monkeypatch.setattr(mod, "_require_token", lambda request: None)
 
-    body = EnvVarUpdate(key="GEMINI_API_KEY", value="AQ.studio-key")
+    body = EnvVarUpdate(key=env_key, value="AQ.studio-key")
     out = asyncio.run(mod.validate_provider_credential(body, request=None))  # type: ignore[arg-type]
 
     assert out["ok"] is True
+    assert out["reachable"] is True
     assert seen["url"] == _STUDIO_MODELS
+    assert seen["headers"].get("x-goog-api-key") == "AQ.studio-key"

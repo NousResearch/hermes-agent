@@ -120,6 +120,35 @@ describe('onboarding Picker', () => {
 
     expect(screen.queryByRole('button', { name: "I'll choose a provider later" })).toBeNull()
   })
+
+  it('lists Google AI Studio API directly below Google AI Ultra and preselects it in ApiKeyForm', () => {
+    setProviders([
+      makeOAuthProvider('nous', 'Nous Portal'),
+      makeOAuthProvider('anthropic', 'Anthropic Account'),
+      {
+        ...makeOAuthProvider('google-ai-ultra', 'Google AI Ultra plan'),
+        flow: 'pkce',
+        sign_in_label: 'Sign in with Google (AI Ultra)'
+      }
+    ])
+    render(<Picker ctx={ctx} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Other providers' }))
+
+    const ultra = screen.getByText('Sign in with Google (AI Ultra)')
+    const studio = screen.getByText('Google AI Studio API')
+    const openRouter = screen.getByText('OpenRouter')
+    expect(ultra.compareDocumentPosition(studio) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(studio.compareDocumentPosition(openRouter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(studio)
+
+    expect($desktopOnboarding.get().mode).toBe('apikey')
+    expect(screen.getByText('Direct access to Google Gemini models.')).toBeTruthy()
+    expect((screen.getByRole('link', { name: /Get a key/ }) as HTMLAnchorElement).href).toBe(
+      'https://aistudio.google.com/app/apikey'
+    )
+  })
 })
 
 describe('ApiKeyForm manual local-model fallback', () => {

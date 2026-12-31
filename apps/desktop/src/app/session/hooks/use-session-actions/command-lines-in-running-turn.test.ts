@@ -72,6 +72,7 @@ it('never draws the line above the running prompt when the stored page ends befo
 it.each([
   ['attachment markers', 'look\n[Image attached at: /tmp/a.png]', bubble('user-1', 'user', 'look', { attachmentRefs: ['@image:/tmp/a.png'] }), true],
   ['a leading file reference', '@file:notes.md\n\nsum it up', bubble('user-1', 'user', '@file:notes.md\n\nsum it up'), true],
+  ['another file under the same words', '@file:other.md\n\nsum it up', bubble('user-1', 'user', '@file:notes.md\n\nsum it up'), false],
   ['an edited prompt', 'sum it up shortly', bubble('user-1', 'user', 'sum it up'), false],
   ['another row with the same prompt', 'sum it up', bubble('user-1', 'user', 'sum it up', { rowId: 30 }), false]
 ])('a prompt stored with %s', (_what, stored, prompt, stays) => {

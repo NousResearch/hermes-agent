@@ -89,9 +89,14 @@ function closingAnswer(message: ChatMessage): { row?: number; text: string } {
 
 /** The same prompt: the stored text can carry attachment markers, or have its leading file references lifted out. */
 function samePromptText(stored: ChatMessage, local: ChatMessage): boolean {
-  const [left, right] = [stored, local].map(message => userTurnAttachmentRefs(chatMessageText(message)).text.trim())
+  const [left, right] = [stored, local].map(message => {
+    const { refs = [], text } = userTurnAttachmentRefs(chatMessageText(message))
 
-  return (left !== '' && left === right) || sameAttachmentTurn(stored, local)
+    // Another file under the same words is another prompt.
+    return { refs: [...new Set([...refs, ...(message.attachmentRefs ?? [])])].sort().join('\n'), text: text.trim() }
+  })
+
+  return (left.text !== '' && left.text === right.text && left.refs === right.refs) || sameAttachmentTurn(stored, local)
 }
 
 /** The same row: by the stored row it ends with, else, when a side does not know its own, by the whole text. A reply

@@ -318,7 +318,7 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict, s
     # turn thread applied it. Clear the server-side stash so it isn't re-forwarded
     # (kept on error so the fail-open in-process path can still apply it). A pick made meanwhile stays.
     if frame.get("type") != "turn.error":
-        _drop_replaced_pick(session, sent_switch)
+        _drop_replaced_pick(session, sent_switch)  # ty: ignore[unresolved-reference]  # server globals
     if frame.get("type") == "turn.error":
         message = str(frame.get("message") or "compute host turn failed")
         _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})

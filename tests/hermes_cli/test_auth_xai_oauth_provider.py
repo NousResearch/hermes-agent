@@ -455,6 +455,15 @@ def test_refresh_xai_oauth_pure_403_marked_tier_denied_not_relogin(monkeypatch):
 
 
 
+@pytest.mark.parametrize("status", [400, 401, 403])
+def test_a_web_page_answering_the_xai_refresh_keeps_the_login(monkeypatch, status):
+    """A web filter's page is not xAI's verdict: no re-login, no "your tier is not allowed"."""
+    _patch_httpx_client(monkeypatch, _StubHTTPResponse(status, ValueError("<html>Access blocked</html>")))
+    with pytest.raises(AuthError) as exc:
+        refresh_xai_oauth_pure("at", "rt", token_endpoint="https://auth.x.ai/oauth2/token")
+    assert (exc.value.code, exc.value.relogin_required, exc.value.retryable) == ("upstream_blocked", False, True)
+
+
 def test_xai_oauth_discovery_raises_typed_error_on_malformed_json(monkeypatch):
     """Discovery is a cold-start, one-time fetch.  If the response is HTTP
     200 with a non-JSON body (corporate proxy / captive portal returning

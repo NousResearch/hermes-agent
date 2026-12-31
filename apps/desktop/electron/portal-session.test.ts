@@ -245,6 +245,20 @@ test('background portal auth never opens the system browser: only login() does',
   expect(rejected.opened).toEqual([])
 })
 
+test('a web filter page answering 401 keeps the Cloud login', async () => {
+  const store = makeStore({ [PORTAL]: fresh({ expiresAt: 1 }) })
+
+  const { session } = makeSession({
+    store,
+    postJson: async () => {
+      throw httpStatusError(401, '<html>Access blocked by network policy</html>')
+    }
+  })
+
+  await expect(session.getPortalAccessToken()).rejects.toThrow('Your sign-in is kept')
+  expect(store.map.get(PORTAL)?.refreshToken).toBe('RT-1')
+})
+
 test('a transient refresh failure keeps the refresh token for the next attempt', async () => {
   const store = makeStore({ [PORTAL]: fresh({ expiresAt: 1 }) })
 

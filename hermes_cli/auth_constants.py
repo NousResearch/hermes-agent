@@ -168,6 +168,23 @@ def is_transient_auth_error(error: BaseException) -> bool:
     return isinstance(error, AuthError) and error.retryable is True and not error.relogin_required
 
 
+def is_json_answer(response: httpx.Response) -> bool:
+    """True when the body is JSON, i.e. the sign-in server itself answered. A web filter, proxy or
+    captive portal answers with a web page: that says nothing about the login, so it must not end it."""
+    try:
+        response.json()
+    except ValueError:
+        return False
+    return True
+
+
+def renewal_blocked_message(server: str, status: int) -> str:
+    return (
+        f"Could not renew the sign-in: something on the network answered instead of {server} (HTTP {status}). "
+        "A web filter, proxy or network sign-in page is probably blocking it. Your sign-in is kept; "
+        "try again later or from another network.")
+
+
 def _provider_error_factory(provider: str) -> Callable[..., AuthError]:
     def factory(message: str, code: Optional[str] = None, *, relogin: bool = False) -> AuthError:
         return AuthError(message, provider=provider, code=code, relogin_required=relogin)

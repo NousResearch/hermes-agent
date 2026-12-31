@@ -847,9 +847,12 @@ def test_refresh_token_reuse_detection_surfaces_actionable_message():
         (599, None, {}, "temporarily_unavailable", False),
         (429, {"code": "429", "message": "rate limited"}, {"Retry-After": "30"}, "model_rate_limited", False),
         (404, {"message": "not found"}, {}, None, False),
-        (400, ValueError("not json"), {}, None, False),
         (401, {"message": "unauthorized"}, {}, "invalid_grant", True),
-        (403, ValueError("not json"), {}, "invalid_grant", True),
+        (403, {"message": "forbidden"}, {}, "invalid_grant", True),
+        # Not JSON = a web filter, proxy or captive portal answered, not the token endpoint.
+        (400, ValueError("not json"), {}, "upstream_blocked", False),
+        (401, ValueError("not json"), {}, "upstream_blocked", False),
+        (403, ValueError("not json"), {}, "upstream_blocked", False),
         (400, ["not", "a", "dict"], {}, None, False),
         (401, "unauthorized", {}, "invalid_grant", True),
         # Vercel Security Checkpoint in front of the Portal (#120602): the edge, not the token
@@ -857,8 +860,8 @@ def test_refresh_token_reuse_detection_surfaces_actionable_message():
         (403, ValueError("not json"), {"x-vercel-mitigated": "deny"}, "upstream_blocked", False),
         (429, ValueError("not json"), {"x-vercel-mitigated": "challenge", "Retry-After": "30"},
          "upstream_blocked", False),
-        # A 401 is the token endpoint speaking even behind the edge header: stays terminal.
-        (401, ValueError("not json"), {"x-vercel-mitigated": "deny"}, "invalid_grant", True),
+        # Behind the edge header a JSON 401 is still the token endpoint speaking: stays terminal.
+        (401, {"message": "unauthorized"}, {"x-vercel-mitigated": "deny"}, "invalid_grant", True),
     ],
 )
 def test_refresh_token_exchange_error_classification(
@@ -866,7 +869,7 @@ def test_refresh_token_exchange_error_classification(
 ):
     """A Portal 5xx is transient even when its body is not OAuth JSON (#120976), and a
     non-5xx body that carries no OAuth ``error`` code must not be treated as a dead grant --
-    except a 401/403, which always means the refresh token itself was rejected, unless the
+    except a JSON 401/403, which always means the refresh token itself was rejected, unless the
     403/429 carries ``x-vercel-mitigated`` (the edge firewall answered, not the Portal; #120602)."""
     from hermes_cli.auth import _is_terminal_nous_refresh_error, _refresh_access_token
 
@@ -909,8 +912,9 @@ def test_refresh_token_exchange_error_classification(
         (503, {}, {}, "temporarily_unavailable"),
         (403, {"x-vercel-mitigated": "deny"}, None, "upstream_blocked"),
         (429, {"x-vercel-mitigated": "challenge"}, None, "upstream_blocked"),
+        (401, {}, None, "upstream_blocked"),
     ],
-    ids=["portal-503", "edge-deny-403", "edge-challenge-429"],
+    ids=["portal-503", "edge-deny-403", "edge-challenge-429", "web-filter-401"],
 )
 def test_runtime_refresh_503_preserves_nous_oauth_credentials(
     tmp_path, monkeypatch, status_code, headers, json_body, expected_code

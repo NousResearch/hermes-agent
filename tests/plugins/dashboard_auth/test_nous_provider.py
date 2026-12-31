@@ -549,3 +549,10 @@ class TestRefreshAndRevoke:
         ):
             with pytest.raises(RefreshExpiredError, match="verification failed"):
                 provider.refresh_session(refresh_token="rt_old")
+
+    def test_a_web_page_answering_the_refresh_is_an_outage_not_an_ended_session(self, provider):
+        """A web filter's 400 page is not the Portal's: ProviderError (503) keeps the session."""
+        page = self._mock_post(400, "<html>Access blocked</html>", ctype="text/html")
+        with patch("plugins.dashboard_auth._shared.httpx.post", return_value=page):
+            with pytest.raises(ProviderError):
+                provider.refresh_session(refresh_token="rt_old")

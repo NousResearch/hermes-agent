@@ -26,7 +26,7 @@
  * actually expires. No new bearer is minted from an unconfirmed binding.
  */
 
-import { readStatusCode } from './api-transport'
+import { isJson401 } from './api-transport'
 import {
   cloudAgentAccessLostError,
   cloudDiscoveryUnavailableError,
@@ -74,11 +74,11 @@ export interface DesktopNativeTokenDeps {
 
 /**
  * Refresh/exchange verdicts that mean "this connection is signed out" (clear
- * the stored set), as opposed to a transient failure that keeps it: a gateway
- * 401, a lost portal session, or lost access to the agent.
+ * the stored set), as opposed to a transient failure that keeps it: the
+ * gateway's own 401, a lost portal session, or lost access to the agent.
  */
 export function isNativeRefreshAuthRejection(error: unknown): boolean {
-  return readStatusCode(error) === 401 || isCloudLoginRequired(error) || isCloudAgentAccessLost(error)
+  return isJson401(error) || isCloudLoginRequired(error) || isCloudAgentAccessLost(error)
 }
 
 export function createNativeTokenCoordinatorDeps(deps: DesktopNativeTokenDeps): NativeAccessTokenCoordinatorDeps {

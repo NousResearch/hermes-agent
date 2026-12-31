@@ -1,3 +1,4 @@
+import { readJsonErrorBody, readStatusCode } from './api-transport'
 import { nativeLoginKey, type NativeTokenSet } from './native-oauth'
 import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
@@ -42,6 +43,22 @@ export interface NativeAccessTokenCoordinatorDeps {
 export class NativeAuthChangedError extends Error {
   constructor() {
     super('Authentication changed while the request was in progress. Try again.')
+  }
+}
+
+/**
+ * A web filter, proxy or captive portal answered the renewal with its own page.
+ * It carries no HTTP status on purpose: a 401/403 would open the sign-in prompt
+ * for a login that is still good.
+ */
+export class NativeRenewalBlockedError extends Error {
+  constructor(status: number, cause: unknown) {
+    super(
+      `Could not renew the sign-in: something on the network answered instead of the server (HTTP ${status}). ` +
+        'A web filter, proxy or network sign-in page is probably blocking it. ' +
+        'Your sign-in is kept; try again later or from another network.',
+      { cause }
+    )
   }
 }
 
@@ -147,7 +164,11 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
           return null
         }
 
-        throw error
+        const status = readStatusCode(error)
+
+        throw (status === 401 || status === 403) && !readJsonErrorBody(error)
+          ? new NativeRenewalBlockedError(status, error)
+          : error
       }
 
       if (!rotated) {

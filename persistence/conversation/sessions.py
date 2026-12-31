@@ -11,12 +11,15 @@ import json
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
 
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
-from ..core.identity import JsonValue, SessionId
+from ..core.identity import JsonValue, MessageId, SessionId
 from .search import SenderScope
+
+if TYPE_CHECKING:
+    from .messages import NewMessage
 
 __all__ = [
     "ACTIVITY_DESCRIPTION_MAX",
@@ -742,6 +745,8 @@ class ForkResult:
     child_session_id: SessionId
     copied_rows: int
     fork_after_row_id: int
+    #: The child's own row ids of the closure rows written after the copy (empty for a finished prefix).
+    closure_row_ids: tuple[MessageId, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1056,7 +1061,8 @@ class SessionRepository(Protocol):
         ...
 
     def fork_from_turn(self, session_id: SessionId, *, child_session_id: SessionId,
-                       through_row_id: Optional[int] = None, title: Optional[str] = None) -> ForkResult:
+                       through_row_id: Optional[int] = None, title: Optional[str] = None,
+                       closure_rows: Sequence[NewMessage] = ()) -> ForkResult:
         """Fork the session into a new branch child that carries exactly the parent's active rows through
         ``through_row_id`` (the whole active transcript when ``None``); an assistant boundary row pulls in the
         tool results that directly follow it, and a boundary inside the parent's running turn is
@@ -1065,7 +1071,12 @@ class SessionRepository(Protocol):
         child-space ``_fork_after_row_id`` marker in step with the copy; an untitled fork takes the next title
         in the parent's lineage. The parent's rows and session row are not written. A ``through_row_id`` that
         is not an active row of the session is ``AuthorityRefusal('invalid_params')``; a child id that already
-        exists is refused the same way; a missing parent raises :class:`NotFound`. Nothing is written on a refusal."""
+        exists is refused the same way; a missing parent raises :class:`NotFound`. Nothing is written on a refusal.
+        ``closure_rows``: when the copied prefix ends on a raw ``tool`` result (an unfinished tool turn) they are
+        REQUIRED and are appended to the child after the copy in the same transaction, recorded in
+        ``ForkResult.closure_row_ids`` (``copied_rows`` counts the parent's rows only); without them the fork is
+        ``AuthorityRefusal('invalid_params')``, so the store never yields a child whose transcript ends on an
+        unanswered tool result. With a prefix that does not end on a ``tool`` row they are refused the same way."""
         ...
 
     def retitle_canonical_bot_chat(self, session_id: SessionId, title: str) -> bool:

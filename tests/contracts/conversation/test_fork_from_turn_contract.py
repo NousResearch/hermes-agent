@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from persistence import AuthorityRefusal, SessionId
+from persistence import AuthorityRefusal, MessageId, SessionId
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import NewSession, SessionLineageKind
 from persistence.core.errors import NotFound
@@ -85,11 +85,29 @@ def test_whole_transcript_by_default_and_an_assistant_boundary_pulls_its_tool_re
         _msg("assistant", "final", 6),
     ])
     rows = _active(store, parent)
+    closure = NewMessage(role="assistant", content="", api_content="closed", display_kind="hidden", finish_reason="interrupted",
+                         display_metadata={"interrupted": True})
 
-    # CONTRACT: a boundary on the tool-calling assistant row pulls in the tool results that directly follow it.
-    result = store.sessions.fork_from_turn(parent, child_session_id=SessionId("fork-tools-a"), through_row_id=rows[1].id)
+    # CONTRACT: a boundary on the tool-calling assistant row pulls in the tool results that directly follow it;
+    # that tail is a raw tool result, so the fork carries its closure row after the copy (counted apart from the copy).
+    result = store.sessions.fork_from_turn(parent, child_session_id=SessionId("fork-tools-a"), through_row_id=rows[1].id,
+                                           closure_rows=[closure])
     assert result.copied_rows == 3
-    assert [row.role for row in _active(store, SessionId("fork-tools-a"))] == ["user", "assistant", "tool"]
+    child_rows = _active(store, SessionId("fork-tools-a"))
+    assert [row.role for row in child_rows] == ["user", "assistant", "tool", "assistant"]
+    assert result.closure_row_ids == (MessageId(child_rows[-1].id),)
+
+    # CONTRACT: the same fork without its closure row is a typed refusal and nothing is written (the child id stays free).
+    with pytest.raises(AuthorityRefusal) as excinfo:
+        store.sessions.fork_from_turn(parent, child_session_id=SessionId("fork-tools-c"), through_row_id=rows[1].id)
+    assert excinfo.value.reason == "invalid_params"
+    assert store.sessions.get(SessionId("fork-tools-c")) is None
+
+    # CONTRACT: closure rows with a prefix that does not end on a tool row are refused the same way.
+    with pytest.raises(AuthorityRefusal):
+        store.sessions.fork_from_turn(parent, child_session_id=SessionId("fork-tools-d"), through_row_id=rows[3].id,
+                                      closure_rows=[closure])
+    assert store.sessions.get(SessionId("fork-tools-d")) is None
 
     # CONTRACT: no boundary copies the whole active transcript.
     result = store.sessions.fork_from_turn(parent, child_session_id=SessionId("fork-tools-b"))

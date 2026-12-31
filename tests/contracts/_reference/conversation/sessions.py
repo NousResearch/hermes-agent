@@ -43,6 +43,7 @@ from persistence.conversation.sessions import (
     parse_model_config,
     sanitize_title,
 )
+from persistence.conversation.messages import NewMessage
 from persistence.core.conventions import UNTRUSTED_INSTANT, RowVisibility, stored_instant
 
 from .._authority import authority_state
@@ -460,7 +461,8 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         return SessionId(spec.session_id)
 
     def fork_from_turn(self, session_id: SessionId, *, child_session_id: SessionId,
-                       through_row_id: Optional[int] = None, title: Optional[str] = None) -> ForkResult:
+                       through_row_id: Optional[int] = None, title: Optional[str] = None,
+                       closure_rows: Sequence[NewMessage] = ()) -> ForkResult:
         """``SessionRepository.fork_from_turn``: the child row through ``create`` as a branch child (marker, the
         retired-thinking inheritance, the parent's prompt and cwd), then the parent's active rows through the
         boundary cloned into it (``clone_rows``: payload byte-exact, fresh child-space ids), then the
@@ -489,18 +491,28 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
                     shared.append(later)
         else:
             shared = list(active)
+        # The store never yields a child whose transcript ends on an unanswered tool result (checked before any write).
+        tool_tail = bool(shared) and shared[-1].message.role == "tool"
+        if tool_tail and not closure_rows:
+            raise AuthorityRefusal("invalid_params", field="closure_rows", detail="the copied prefix ends on an unfinished tool turn; pass its closure row")
+        if closure_rows and not tool_tail:
+            raise AuthorityRefusal("invalid_params", field="closure_rows", detail="the copied prefix does not end on a tool row")
         self.create(NewSession(session_id=child_session_id, source=parent["source"], model=parent.get("model"),
                                system_prompt=parent.get("system_prompt"), parent_session_id=session_id,
                                lineage_kind=SessionLineageKind.BRANCH, cwd=parent.get("cwd"),
                                profile_name=parent.get("profile_name")))
+        from persistence import MessageId
+        from .transcript_store import insert_rows
         namespace = _messages_namespace(self._backend, scope)
-        clones = clone_rows(namespace, namespace["transcripts"].setdefault(child_session_id, _Transcript()), shared)
+        transcript = namespace["transcripts"].setdefault(child_session_id, _Transcript())
+        clones = clone_rows(namespace, transcript, shared)
+        closure_row_ids = tuple(MessageId(row.id) for row in insert_rows(namespace, transcript, list(closure_rows))) if tool_tail else ()
         self.patch_model_config(child_session_id, {"_fork_after_row_id": clones[-1].id if clones else 0})
         if title:
             self.set_title(child_session_id, title)
         else:
             self.set_auto_title(child_session_id, self.next_title_in_lineage(parent.get("title") or "branch"), source=TitleSource.DERIVED)
-        return ForkResult(SessionId(child_session_id), len(clones), clones[-1].id if clones else 0)
+        return ForkResult(SessionId(child_session_id), len(clones), clones[-1].id if clones else 0, closure_row_ids)
 
     @staticmethod
     def _upsert(row: dict[str, Any], spec: NewSession, config: dict[str, Any], owner: Optional[str]) -> None:

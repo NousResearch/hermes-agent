@@ -420,12 +420,14 @@ class SQLiteSessionRepository:
             return bool(set_auto_title(holder, session_id, title, source=source.value))
 
     def fork_from_turn(self, session_id: SessionId, *, child_session_id: SessionId,
-                       through_row_id: Optional[int] = None, title: Optional[str] = None) -> ForkResult:
+                       through_row_id: Optional[int] = None, title: Optional[str] = None,
+                       closure_rows: Sequence[NewMessage] = ()) -> ForkResult:
         holder = self._store.holder()
         from ..authority._mutation_publish import fork_from_turn_in_transaction
         with refusals(holder, session_id):
             return holder._execute_write(lambda conn: fork_from_turn_in_transaction(
-                holder, conn, str(session_id), str(child_session_id), through_row_id=through_row_id, title=title))
+                holder, conn, str(session_id), str(child_session_id), through_row_id=through_row_id, title=title,
+                closure_rows=closure_rows))
 
     def delete(
         self,

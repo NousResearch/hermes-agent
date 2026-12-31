@@ -375,6 +375,17 @@ PROVIDER_ERROR_FINISH_REASONS = frozenset({
 })
 
 
+def close_forked_prefix(rows: list) -> list:
+    """Close a forked prefix whose tail is a raw ``tool`` result through the interrupted-turn primitive, in place
+    on ``rows`` (message dicts), and return the rows it appended as a new list (empty when the tail is not a raw
+    ``tool`` row). The single product call site of the primitive for a fork: the hardening batch's
+    interrupted-turn marker primitive replaces this one call when it lands."""
+    from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+    n = len(rows)
+    close_interrupted_tool_sequence(rows, _INTERRUPTED_PLACEHOLDER, stopped=True)
+    return list(rows[n:])
+
+
 def normalize_finish_reason(raw: Any) -> Any:
     """Fold a wire ``finish_reason`` to the lowercase OpenAI contract value.
 

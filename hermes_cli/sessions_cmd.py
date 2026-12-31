@@ -959,9 +959,34 @@ def _turn_boundary_row(persistence, session_id, turn: int):
     return max(row.id for row in rows if row.id >= start and (end is None or row.id < end))
 
 
+def _fork_closure_rows(persistence, session_id, through_row_id):
+    """The rows the fork verb will copy (the ACTIVE transcript through the boundary; with a boundary, an
+    assistant row plus its directly following tool rows, the verb's own rule), closed through the one call
+    site, returned as ``NewMessage`` rows for the verb to write after the copy (empty unless the tail is a
+    raw tool result)."""
+    from agent.message_sanitization import close_forked_prefix
+    from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
+    full = list(persistence.messages.read_transcript(session_id, TranscriptRead(view=TranscriptView.ACTIVE)))
+    rows = full
+    if through_row_id is not None:
+        cut = max(index for index, row in enumerate(full) if row.id <= through_row_id)
+        rows = [row for row in full[:cut + 1] if row.id <= through_row_id]
+        if full[cut].role == "assistant":
+            for row in full[cut + 1:]:  # the verb's rule: an assistant boundary pulls in its directly following tool rows
+                if row.role != "tool":
+                    break
+                rows.append(row)
+    dicts = [{f: getattr(row, f) for f in row.__dataclass_fields__} for row in rows]
+    appended = close_forked_prefix(dicts)
+    return [NewMessage(role=row["role"], content=row["content"], api_content=row.get("api_content"),
+                       display_kind=row.get("display_kind"), finish_reason=row.get("finish_reason"),
+                       display_metadata=row.get("display_metadata")) for row in appended]
+
+
 def _cmd_fork(args, *, persistence=None):
     """``hermes sessions fork``: a branch child through the store verb, which copies the parent's rows through
-    the boundary and never writes the parent (unlike /branch, the parent stays open)."""
+    the boundary and never writes the parent (unlike /branch, the parent stays open). A raw tool tail is
+    closed through the one call site and its closure row travels to the verb as ``closure_rows``."""
     from datetime import datetime
     from persistence.core.errors import NotFound
     from session_rules.session_ids import new_session_id
@@ -976,9 +1001,10 @@ def _cmd_fork(args, *, persistence=None):
             print(f"Error: turn {after_turn} does not exist in session '{resolved_session_id}'.")
             return 1
     try:
+        closure_rows = _fork_closure_rows(persistence, resolved_session_id, through_row_id)
         result = persistence.sessions.fork_from_turn(
             resolved_session_id, child_session_id=new_session_id(datetime.now()),
-            through_row_id=through_row_id, title=getattr(args, "title", None))
+            through_row_id=through_row_id, title=getattr(args, "title", None), closure_rows=closure_rows)
     except NotFound:
         return _not_found(args.session_id)
     except AuthorityRefusal as exc:

@@ -242,7 +242,8 @@ def copy_branch_prefix(holder, conn, *, target, child, through, rollback_active_
     return ids, tools, fork_after_row_id
 
 
-def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *, through_row_id=None, title=None):
+def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *, through_row_id=None, title=None,
+                                  closure_rows=()):
     """``SessionRepository.fork_from_turn``: the authority ``branch`` mutation's child row and row copy for a
     caller with no gateway runtime policy (``hermes sessions fork``). No routing entry or receipt is published;
     the child inherits the parent's routing and origin columns the way a compression child does, and keeps the
@@ -268,6 +269,22 @@ def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *,
     ids, _tools, fork_after_row_id = copy_branch_prefix(
         holder, conn, target=session_id, child=child_session_id, through=through_row_id,
         rollback_active_turn=rollback_active_turn, watermark=watermark)
+    # The store never yields a child whose transcript ends on an unanswered tool result: a raw ``tool`` tail
+    # needs its closure rows, a finished prefix takes none. Both refusals roll the whole write back.
+    closure_row_ids: tuple = ()
+    last = conn.execute('SELECT role FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 1', (child_session_id,)).fetchone()
+    if last is not None and last[0] == 'tool':
+        if not closure_rows:
+            raise AuthorityRefusal('invalid_params', field='closure_rows',
+                                   detail='the copied prefix ends on an unfinished tool turn; pass its closure row')
+        from persistence import MessageId
+        from ..conversation._store.messages import _append_messages_in_transaction
+        from ..conversation.messages import _message_dict
+        closure_dicts = [_message_dict(row) for row in closure_rows]
+        _append_messages_in_transaction(holder, conn, child_session_id, closure_dicts)
+        closure_row_ids = tuple(MessageId(int(row['_row_id'])) for row in closure_dicts)
+    elif closure_rows:
+        raise AuthorityRefusal('invalid_params', field='closure_rows', detail='the copied prefix does not end on a tool row')
     from ..conversation._store.titles import _set_session_title_in_transaction
     if title:
         _set_session_title_in_transaction(holder, conn, child_session_id, title, source=TITLE_SOURCE_USER)
@@ -276,7 +293,7 @@ def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *,
         # Untitled fork: the next name in the parent's lineage, the authority branch's rule.
         _set_session_title_in_transaction(holder, conn, child_session_id,
             next_title_in_lineage(conn, parent['title'] or 'branch'), source=TITLE_SOURCE_DERIVED)
-    return ForkResult(SessionId(child_session_id), len(ids), fork_after_row_id)
+    return ForkResult(SessionId(child_session_id), len(ids), fork_after_row_id, closure_row_ids)
 
 
 def reset_in_transaction(holder, conn, session_id, payload):

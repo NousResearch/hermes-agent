@@ -96,3 +96,34 @@ def test_unknown_turn_or_session_fails_with_nothing_written(home, capsys):
     assert _run("no-such-session") == 1
     assert "No session" in capsys.readouterr().out
     assert _read(home, SessionId(PARENT))[0] == before
+
+
+def test_fork_past_an_unfinished_tool_turn_closes_the_child_only(home, capsys):
+    """A parent whose last turn was interrupted after a tool result: the real command forks it, the child ends on
+    the hidden interrupted closure row, and the parent's rows are unchanged."""
+    from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+    call = {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+    db = open_persistence(profile_scope(home=home))
+    try:
+        db.sessions.create(NewSession(session_id=SessionId("interrupted"), source="cli"))
+        db.messages.append_batch(SessionId("interrupted"), [
+            NewMessage(role="user", content="look", timestamp=1.0),
+            NewMessage(role="assistant", content="checking", tool_calls=(call,), timestamp=2.0),
+            NewMessage(role="tool", content="file", tool_call_id="call_1", tool_name="read_file", timestamp=3.0),
+        ])
+    finally:
+        db.close()
+    before, _ = _read(home, SessionId("interrupted"))
+
+    assert _run("interrupted") == 0
+    child = _child_id(capsys.readouterr().out)
+    shapes, _ = _read(home, SessionId("interrupted"), child)
+    assert [role for role, _ in shapes[SessionId("interrupted")]] == ["user", "assistant", "tool"]
+    assert shapes[SessionId("interrupted")] == before[SessionId("interrupted")]
+    db = open_persistence(profile_scope(home=home))
+    try:
+        tail = db.messages.read_transcript(child, TranscriptRead(view=TranscriptView.ALL))[-1]
+        assert (tail.role, tail.display_kind, tail.finish_reason, tail.api_content) == (
+            "assistant", "hidden", "interrupted", _INTERRUPTED_PLACEHOLDER)
+    finally:
+        db.close()

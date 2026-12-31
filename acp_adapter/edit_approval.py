@@ -121,7 +121,7 @@ def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditP
     from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 
     new_text, match_count, _strategy, error = fuzzy_find_and_replace(
-        old_text, str(old_string), str(new_string), bool(arguments.get("replace_all", False)))
+        old_text, str(old_string), str(new_string), bool(arguments.get("replace_all", False)), path=path)
     if error or match_count == 0:
         raise ValueError(error or f"Could not find match for old_string in {path}")
     return EditProposal("patch", path, old_text, new_text, dict(arguments))

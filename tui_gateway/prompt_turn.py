@@ -364,10 +364,13 @@ def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
         cfg = _tui_load_config()
         requested = getattr(agent, "requested_provider", "") or ""
         api_mode = getattr(agent, "api_mode", "") or ""
-        modes["image"] = decide_image_input_mode(_provider, _model, cfg, requested_provider=requested)
+        live_base_url = (getattr(agent, "base_url", "") or "").strip() or None
+        modes["image"] = decide_image_input_mode(
+            _provider, _model, cfg, requested_provider=requested, base_url=live_base_url)
         for kind in ("audio", "video"):
             modes[kind] = decide_media_input_mode(
-                kind, _provider, _model, cfg, requested_provider=requested, api_mode=api_mode)
+                kind, _provider, _model, cfg, requested_provider=requested, api_mode=api_mode,
+                base_url=live_base_url)
         if api_mode == "codex_app_server":
             modes = dict.fromkeys(modes, "text")
     except Exception as _img_exc:  # health: allow BLE001 -- routing must degrade to path notes, never drop the turn
@@ -538,8 +541,10 @@ def _goal_followup_after_turn(
             user_message = _coerce_message_text(user_message, image_urls=False)  # ty: ignore[unresolved-reference]
             # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
             with judge_on_agent_route(session.get("agent")), goal_mgr.unless_replaced():
+                from hermes_cli.goals.no_reply import ended_without_reply
+                no_reply = goal_mgr.is_active() and ended_without_reply(result)
                 decision = goal_mgr.evaluate_after_turn(
-                    raw, user_initiated=bool(user_message), user_message=user_message,
+                    "" if no_reply else raw, user_initiated=bool(user_message), user_message=user_message,
                     active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
                 if goal_mgr.superseded:
                     decision = goal_mgr.continue_after_edit(decision) or decision

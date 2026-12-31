@@ -36,6 +36,7 @@ from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
+from agent.dsml_markup import strip_dsml_markup
 from agent.fast_mode import effective_request_overrides
 from agent.iteration_summary import managed_summary_call
 from agent.reasoning_effort import clamp_config_to_levels, is_gpt6_family
@@ -44,7 +45,7 @@ from agent.conversation_loop import _apply_context_engine_selection
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
-from agent.usage_pricing import has_chat_usage_counts
+from agent.usage_pricing import has_chat_usage_counts, hoist_choice_usage
 from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
 from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
@@ -52,8 +53,7 @@ from session_rules.tool_call_entries import is_no_arguments
 from agent.message_metadata import append_message, drop_request_reasoning_tokens, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_surrogates, _repair_tool_call_arguments, repair_would_run_a_cut_call,
-    PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
-)
+    PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model)
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
@@ -801,7 +801,7 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client, 
         # MoA facade above and the suite's stand-in clients are unaffected.
         api_kwargs = bypass_chat_sdk_request_transform(api_kwargs, request_client)
         _commit_send()
-        response = _chat_completion_capturing_headers(agent, request_client, api_kwargs)
+        response = hoist_choice_usage(_chat_completion_capturing_headers(agent, request_client, api_kwargs))
     if hooks is not None:
         hooks[1](response)
     return response
@@ -1738,9 +1738,10 @@ def rewrite_prompt_model_identity(agent, model: str, provider: str) -> None:
     agent._cached_system_prompt = sp
 
 
-def _fallback_entry_key(fb: dict) -> tuple[str, str, str]:
+def _fallback_entry_key(fb: dict) -> tuple[str, str, str, str]:
+    from agent.backend_identity import entry_credential
     return (str(fb.get("provider") or "").strip().lower(), str(fb.get("model") or "").strip(),
-            str(fb.get("base_url") or "").strip().rstrip("/"))
+            str(fb.get("base_url") or "").strip().rstrip("/"), entry_credential(fb))
 
 
 def _fallback_entry_unavailable_without_network(agent, fb: dict) -> Optional[str]:
@@ -1877,7 +1878,7 @@ def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider:
     """True when the entry is already unavailable, malformed, locally unusable, or resolves
     to the backend that just failed (falling back to it would loop the failure)."""
     if fb_key in unavailable:
-        logger.debug("Fallback skip: %s previously marked unavailable", fb_key)
+        logger.debug("Fallback skip: %s previously marked unavailable", fb_key[:3])
         return True
     if not fb_provider or not fb_model:
         return True
@@ -1893,17 +1894,16 @@ def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider:
         unavailable.add(fb_key)
         logger.warning("Fallback skip: %s/%s is not locally usable (%s); suppressing for this session", fb_provider, fb_model, local_skip_reason)
         return True
-    # Identity semantics (axes, shim aliases, credential surfaces, multi-endpoint pools)
-    # are owned by agent.backend_identity — do not re-implement comparisons here.
-    # Skip entries that resolve to the same backend that just failed — falling back to it loops the failure.
-    # See #22548, #62984, #70893.
-    from agent.backend_identity import BackendIdentity, should_skip_candidate
+    # Skip entries that resolve to the backend that just failed: falling back to it loops the failure. What counts
+    # as the same backend is owned by agent.backend_identity (#22548, #62984, #70893, #151321).
+    from agent.backend_identity import BackendIdentity, credential_fingerprint, entry_credential, should_skip_candidate
     current_ident = BackendIdentity.build(provider=getattr(agent, "provider", ""),
-        model=getattr(agent, "model", ""), base_url=str(getattr(agent, "base_url", "") or ""))
-    fb_ident = BackendIdentity.build(provider=fb_provider, model=fb_model, base_url=(fb.get("base_url") or ""))
+        model=getattr(agent, "model", ""), base_url=str(getattr(agent, "base_url", "") or ""),
+        credential=credential_fingerprint(getattr(agent, "api_key", None)))
+    fb_ident = BackendIdentity.build(provider=fb_provider, model=fb_model, base_url=(fb.get("base_url") or ""),
+        credential=entry_credential(fb, current_ident.provider))
     if should_skip_candidate(fb_ident, current_ident):
-        logger.warning(
-            "Fallback skip: chain entry %s/%s resolves to the same backend as the current one (%s)",
+        logger.warning("Fallback skip: chain entry %s/%s resolves to the same backend as the current one (%s)",
             fb_provider, fb_model, current_ident.base_url or current_ident.provider)
         return True
     return False
@@ -2087,7 +2087,7 @@ def _summary_text(agent, response, **normalize_kwargs) -> str:
         # No summary path executes tool calls; log so a tool-only response that falls into the
         # empty-summary retry is diagnosable.
         logger.warning("Iteration summary emitted tool calls; discarding them")
-    return "" if getattr(normalized, "finish_reason", None) in PROVIDER_ERROR_FINISH_REASONS else (normalized.content or "").strip()
+    return "" if getattr(normalized, "finish_reason", None) in PROVIDER_ERROR_FINISH_REASONS else strip_dsml_markup(normalized.content or "").strip()
 
 
 def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
@@ -2484,7 +2484,7 @@ class _BedrockStream:
             wants_reasoning = agent.reasoning_callback or agent.stream_delta_callback or plugin_reasoning_observer
             try:
                 streamed_response = stream_converse_with_callbacks({"stream": stream},
-                    on_text_delta=self._after_first(agent._fire_stream_delta) if agent._has_stream_consumers() else None,
+                    on_text_delta=self._after_first(agent._fire_stream_delta) if agent.stream_delta_callback or agent._has_stream_consumers() else None,
                     on_tool_start=self._after_first(agent._fire_tool_gen_started),
                     on_reasoning_delta=self._after_first(agent._fire_reasoning_delta) if wants_reasoning else None,
                     on_interrupt_check=lambda: agent._interrupt_requested, on_event=_stamp_event)
@@ -2714,10 +2714,10 @@ class _StreamingCall(StreamingWaitMonitor):
         self.agent._fire_tool_gen_started(name)
 
     def _route_suppressed_text(self, text: str) -> None:
-        """Tool-call turns suppress preambles, but the CLI delta callback extracts
-        reasoning tags (and drops non-reasoning text once its stream box closes)."""
+        """Tool-call turns suppress preambles, but the CLI delta callback extracts reasoning tags (and drops other
+        text once its box closes). An onlooker has no such filter: it gets the cleaned interim message."""
         from agent.reply_delivery import reply_held
-        if self.agent.stream_delta_callback and not reply_held(self.agent):
+        if self.agent.stream_delta_callback and getattr(self.agent.stream_delta_callback, "onlooker", False) is not True and not reply_held(self.agent):
             self._quiet(lambda: (self.agent.stream_delta_callback(text), self.agent._record_streamed_assistant_text(text)))
 
     def _new_diag(self) -> dict:
@@ -2922,7 +2922,7 @@ class _StreamingCall(StreamingWaitMonitor):
         tool_calls_acc = tool_calls.acc
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
         carriers = StreamCarriers()
-        finish_reason = model_name = usage_obj = exit_usage = None
+        finish_reason = model_name = usage_obj = exit_usage = usage_in_choice = None
         response_id = upstream_provider = None  # the provider's own id / serving upstream, from the chunks
         role = "assistant"
         _diag = self._new_diag()
@@ -2973,7 +2973,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 if self._attempt_request_client is not None:
                     self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
 
-        for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
+        for chunk in map(hoist_choice_usage, _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response)):
             is_progress = self._take_chunk(_diag, chunk, llamacpp)
             active = self._stream_attempt_is_active(stream_attempt_id)  # hold final receipts first: the next read can fail
             held_usage = self._refresh_held_receipt(stream_attempt_id, chunk, active=active, progress=is_progress)
@@ -2986,11 +2986,11 @@ class _StreamingCall(StreamingWaitMonitor):
                 continue
             if is_progress:
                 continue
-            model_name, response_id, upstream_provider = self._chunk_identity(
-                _diag, chunk, model_name, response_id, upstream_provider)
+            model_name, response_id, upstream_provider = self._chunk_identity(_diag, chunk, model_name, response_id, upstream_provider)
             if not chunk.choices:
                 usage, finish_reason = self._choiceless_chunk(_diag, chunk, finish_reason)
                 usage_obj = usage if usage and (usage_obj is None or has_chat_usage_counts(usage)) else usage_obj  # {} never replaces counts
+                usage_in_choice = usage_in_choice and not usage  # a usage trailer ends the stream
                 continue
 
             choice = chunk.choices[0]
@@ -3000,7 +3000,7 @@ class _StreamingCall(StreamingWaitMonitor):
             finish_reason = _normalize_finish_reason(getattr(choice, "finish_reason", None)) or finish_reason
             self._mark_finish_seen(_diag, finish_reason)
             if getattr(chunk, "usage", None) and (usage_obj is None or has_chat_usage_counts(chunk.usage)):
-                usage_obj = chunk.usage
+                usage_obj, usage_in_choice = chunk.usage, getattr(chunk.choices[0], "usage", None) is not None
 
             reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
             # Same ``model_extra`` fallback as the non-streaming path: a reasoning-only stream
@@ -3088,13 +3088,13 @@ class _StreamingCall(StreamingWaitMonitor):
             self._log_runaway_cut(runaway)
         tool_calls.materialize()
         self._close_managed_stream()
-        self._hold_receipt(stream_attempt_id, stream.final_response)
+        self._hold_receipt(stream_attempt_id, hoist_choice_usage(stream.final_response))
         if self._stream_attempt_was_cancelled(stream_attempt_id):
             raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded")
         if stream.final_response is not None:
             return self._adopt_final_response(stream.final_response)
         response = self._finish_chat_stream(stream, role, content_parts, reasoning_parts, tool_calls_acc,
-            "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
+            "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text, usage_ends=not usage_in_choice,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
         if exit_usage is not None:  # interrupt exit only; after assembly keeps partial-vs-stop
@@ -3191,7 +3191,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _finish_chat_stream(self, stream, role, content_parts, reasoning_parts, tool_calls_acc, finish_reason,
         model_name, usage_obj, *, flush_pending, response_id=None, upstream_provider=None, reasoning_details=None,
-        refusal_parts=None):
+        refusal_parts=None, usage_ends=True):
         """Assemble the non-streaming-shaped response after the chunk loop. No finish_reason is a drop, not a
         completion: return a partial-stream stub so the loop fails fast, not running empty args or stamping "stop"."""
         full_content = "".join(content_parts) or None
@@ -3219,9 +3219,9 @@ class _StreamingCall(StreamingWaitMonitor):
             return _build_partial_stream_stub(
                 role, full_content, full_reasoning, model_name, usage_obj, dropped_tool_names=_dropped_names or None,
                 clean_eof=True)
-        if finish_reason is None and (content_parts or reasoning_parts) and not tool_calls_acc and usage_obj is None:
+        if finish_reason is None and (content_parts or reasoning_parts) and not tool_calls_acc and (usage_obj is None or not usage_ends):
             # Text/reasoning-only drop: else the partial is stamped "stop" and the next step lost (reasoning-only:
-            # finish_text_response would surface a truncated thought). Usage proves a finish (include_usage chunk).
+            # finish_text_response would surface a truncated thought). Usage proves a finish, a choice's running count does not.
             logger.warning(
                 "Clean EOF, no finish_reason: server ended the stream (no transport exception) after delivering "
                 "text with no tool calls. The server or a proxy closed the stream cleanly.")
@@ -3492,7 +3492,8 @@ class _StreamingCall(StreamingWaitMonitor):
             # Marker explains the re-streamed preamble (``_emit_stream_drop`` logs the WARNING);
             # reset the streamed-text buffer so it isn't double-recorded; fresh accumulators.
             if self.agent._warning_presentation_enabled():
-                self._quiet(self.agent._fire_stream_delta, "\n\n⚠ Connection dropped mid tool-call; reconnecting…\n\n")
+                from agent.turn_failure_copy import STREAM_RECONNECTING_NOTICE
+                self._quiet(self.agent._fire_stream_delta, f"\n\n{STREAM_RECONNECTING_NOTICE}\n\n")
             self._quiet(self.agent._reset_stream_delivery_tracking)
             self.deltas_were_sent["yes"] = False
             self.first_delta_fired["done"] = False
@@ -3663,11 +3664,8 @@ class _StreamingCall(StreamingWaitMonitor):
         _partial_names = list(self.result.get("partial_tool_names") or [])
         if _partial_names:
             # User-visible warning so the user and model both know what was attempted.
-            _name_str = ", ".join(_partial_names[:3])
-            if len(_partial_names) > 3:
-                _name_str += f", +{len(_partial_names) - 3} more"
-            _warn = (f"\n\n⚠ Stream stalled mid tool-call ({_name_str}); the action was not executed. "
-                     f"Ask me to retry if you want to continue.")
+            from agent.turn_failure_copy import stalled_tool_notice
+            _warn = f"\n\n{stalled_tool_notice(_partial_names)}"
             _partial_text = (_partial_text or "") + _warn  # model/result bookkeeping, never gated
             if self.agent._warning_presentation_enabled():
                 self._quiet(self.agent._fire_stream_delta, _warn)  # visible immediately

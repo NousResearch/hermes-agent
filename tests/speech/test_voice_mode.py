@@ -1,9 +1,11 @@
 """Tests for speech.voice.mode -- all mocked, no real microphone or API calls."""
 
 import os
+import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import wave
 from pathlib import Path
@@ -505,6 +507,39 @@ class TestWhisperHallucinationFilter:
         assert is_whisper_hallucination("Hello, how are you?") is False
         assert is_whisper_hallucination("Thank you for your help with the project.") is False
         assert is_whisper_hallucination("Can you explain this code?") is False
+        # Short answers stay answers.
+        for answer in ("yes", "No.", "stop", "All right.", "You?", "All right, do it.", "Thank you, now stop.",
+                       "Thank you very much.", "Thank you so much!", "All right, thank you.", "All right, bye.",
+                       "Nein.", "Non, merci.", "Sí.", "Va bene.", "はい。", "いいえ", "不要。"):
+            assert is_whisper_hallucination(answer) is False, answer
+
+    def test_noise_written_as_captions_and_sign_offs_is_not_speech(self):
+        """#165406: transcripts the reporters' chats received for silence."""
+        from speech.voice.client_config import stt_hallucination_filter
+        from speech.voice_mode_transcript import is_whisper_hallucination
+
+        shipped = re.compile(stt_hallucination_filter()["repeat_regex"], re.IGNORECASE)
+        for heard in ("All right, thank you so much. Bye. Bye.", "**BEEP** **BEEP**", "**coughs**", "Beep, beep, beep.",
+                      "**crickets chirping**", "==== Transcribed by Automatic Sync Technologies ===="):
+            assert is_whisper_hallucination(heard) is True, heard
+            assert shipped.match(heard), heard  # the Desktop's direct path agrees
+        assert is_whisper_hallucination("Thanks for watching 👍") is True
+
+    def test_one_okay_is_an_answer_and_a_loop_of_them_is_not(self):
+        from speech.voice.client_config import stt_hallucination_filter
+        from speech.voice_mode_transcript import is_whisper_hallucination
+
+        shipped = re.compile(stt_hallucination_filter()["repeat_regex"], re.IGNORECASE)
+        for heard, noise in (("Okay.", False), ("OK!", False), ("okay", False), ("OK. Okay.", True), ("Okay, bye.", True)):
+            assert is_whisper_hallucination(heard) is noise, heard
+            assert bool(shipped.match(heard)) is noise, heard  # the Desktop's direct path agrees
+
+    @pytest.mark.parametrize("caption", ["**BEEP** ", "*a* ", "[music] ", "== x == ", "**a** *b* == c == ", "Bye. "])
+    def test_many_captions_and_then_speech_are_read_in_one_pass(self, caption):
+        """A pattern with several readings per caption never comes back from this: its own process."""
+        code = ("import sys; from speech.voice_mode_transcript import is_whisper_hallucination as noise; "
+                "sys.exit(noise(sys.argv[1]) or not noise(sys.argv[2]))")
+        subprocess.run([sys.executable, "-c", code, caption * 200 + "what now", caption * 200], check=True, timeout=60)
 
 
 # ============================================================================

@@ -107,12 +107,16 @@ def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: st
     model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
     if not isinstance(model_cfg, dict) or not any(k in model_cfg for k in keys):
         return cfg
-    from hermes_cli.model_normalize import normalize_model_for_provider
+    from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
+    from hermes_cli.route_identity import configured_model_base_url
 
     main_model = str(model_cfg.get("default") or "").strip()
     main_provider = _canonical_provider(str(model_cfg.get("provider") or ""))
 
-    def _norm(name: str) -> str:  # compare as the runtime names it (``custom/x`` runs as ``x``)
+    main_url = configured_model_base_url(cfg)  # both names are judged there: the providers must match too
+
+    def _norm(name: str) -> str:  # compare as the runtime names it (``custom/x`` runs as ``x``, ``ollama/x`` on Ollama)
+        name = strip_ollama_prefix(name, main_url)
         return (normalize_model_for_provider(name, main_provider or provider) or name).strip().lower()
 
     same_model = not main_model or _norm(main_model) == _norm(model or "")
@@ -122,17 +126,26 @@ def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: st
     return {**cfg, "model": {k: v for k, v in model_cfg.items() if k not in keys}}
 
 
-def lookup_supports_audio(provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *, requested_provider: str = "") -> Optional[bool]:
+def lookup_supports_audio(
+    provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *,
+    requested_provider: str = "", base_url: Optional[str] = None,
+) -> Optional[bool]:
     """True/False when audio-input capability is known for the route, None when unknown."""
-    return _lookup_supports("audio", provider, model, cfg, requested_provider)
+    return _lookup_supports("audio", provider, model, cfg, requested_provider, base_url)
 
 
-def lookup_supports_video(provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *, requested_provider: str = "") -> Optional[bool]:
+def lookup_supports_video(
+    provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *,
+    requested_provider: str = "", base_url: Optional[str] = None,
+) -> Optional[bool]:
     """True/False when the route is known to take (or not take) a video file, None when unknown."""
-    return _lookup_supports("video", provider, model, cfg, requested_provider)
+    return _lookup_supports("video", provider, model, cfg, requested_provider, base_url)
 
 
-def _lookup_supports(kind: str, provider: str, model: str, cfg: Optional[dict[str, Any]], requested_provider: str) -> Optional[bool]:
+def _lookup_supports(
+    kind: str, provider: str, model: str, cfg: Optional[dict[str, Any]], requested_provider: str,
+    base_url: Optional[str] = None,
+) -> Optional[bool]:
     """Order: config ``supports_<kind>`` (``model.``, ``providers.<p>.models.<m>.``, legacy
     ``custom_providers``) → the Nous Portal catalog for ``nous`` → models.dev.
     """
@@ -140,7 +153,7 @@ def _lookup_supports(kind: str, provider: str, model: str, cfg: Optional[dict[st
 
     keys = (f"supports_{kind}", kind)
     override = ir._supports_vision_override(_main_scoped_cfg(cfg, provider, model, requested_provider, keys), provider, model,
-                                            requested_provider=requested_provider, keys=keys)
+                                            requested_provider=requested_provider, keys=keys, base_url=base_url)
     if override is not None:
         return override
     canonical = ir._canonical_provider(provider)
@@ -159,7 +172,7 @@ def _lookup_supports(kind: str, provider: str, model: str, cfg: Optional[dict[st
 
 def decide_media_input_mode(
     kind: str, provider: str, model: str, cfg: Optional[dict[str, Any]], *,
-    requested_provider: str = "", api_mode: str = "",
+    requested_provider: str = "", api_mode: str = "", base_url: Optional[str] = None,
 ) -> str:
     """``"native"`` or ``"text"`` for an ``audio`` or ``video`` attachment this turn.
 
@@ -179,9 +192,11 @@ def decide_media_input_mode(
         from agent.image_routing import _lookup_supports_vision
 
         extra = {"requested_provider": requested_provider} if requested_provider else {}
+        if base_url is not None:
+            extra["base_url"] = base_url
         return "native" if _lookup_supports_vision(provider, model, cfg, **extra) is True else "text"
     if kind == "audio":
-        verdict = lookup_supports_audio(provider, model, cfg, requested_provider=requested_provider)
+        verdict = lookup_supports_audio(provider, model, cfg, requested_provider=requested_provider, base_url=base_url)
         return "native" if verdict is True else "text"
     return "text"
 

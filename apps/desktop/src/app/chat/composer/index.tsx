@@ -111,7 +111,7 @@ import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
-import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
+import { chipPastedRefs, chipTypedPathOnSpace } from './path-refs'
 import { pausedReplyControls, queueableReplyPause } from './paused-reply'
 import { ClassicComposerBody } from './portal/classic-composer-body'
 import { usePortalAnnouncer } from './portal/portal-announcer'
@@ -143,7 +143,6 @@ import { isRedoShortcut, isUndoShortcut } from './undo-history'
 import { UrlDialog } from './url-dialog'
 import {
   chipTypedUrlOnSpace,
-  linkifyUrls,
   markdownLinkFor,
   resolveExactLinkPaste,
   selectionLinkLabel
@@ -238,7 +237,7 @@ function ComposerAboveStrip({
           historySignIn={connection.historySignIn}
           machine={connection.connectionName}
           message={connection.banner}
-          onRetry={connection.retry}
+          onRetry={connection.gatewaySilent ? undefined : connection.retry}
           reconnecting={connection.reconnecting}
         />
       )}
@@ -861,6 +860,7 @@ export const ChatBar = memo(function ChatBar({
     refreshTrigger,
     replaceTriggerWithChip,
     slashFreeTextArgStage,
+    completionList,
     trigger,
     triggerActive,
     triggerActiveExplicit,
@@ -1044,7 +1044,7 @@ export const ChatBar = memo(function ChatBar({
         }
 
         recordUndoPoint()
-        insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), openDirectiveScope(editor))
+        insertComposerContentsAtCaret(editor, chipPastedRefs(pastedText, editor), openDirectiveScope(editor))
         scheduleFlushEditorToDraft(editor)
       })
 
@@ -1060,7 +1060,7 @@ export const ChatBar = memo(function ChatBar({
     const scope = openDirectiveScope(event.currentTarget)
 
     recordUndoPoint()
-    insertComposerContentsAtCaret(event.currentTarget, pathifyRefs(linkifyUrls(pastedText)), scope)
+    insertComposerContentsAtCaret(event.currentTarget, chipPastedRefs(pastedText, event.currentTarget), scope)
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
@@ -1616,8 +1616,10 @@ export const ChatBar = memo(function ChatBar({
   const input = (
     <div className={cn('relative', inputWidthClass)}>
       <div
+        {...completionList.fieldProps}
         aria-disabled={inputDisabled ? true : undefined}
         aria-label={surfaceMode.label}
+        aria-multiline
         aria-placeholder={surfaceMode.label}
         {...composerTextEntryProps(touchPointer)}
         {...tapFocus}
@@ -1813,6 +1815,7 @@ export const ChatBar = memo(function ChatBar({
                 activeIndex={triggerActive}
                 items={triggerItems}
                 kind={trigger.kind}
+                listId={completionList.listId}
                 loading={triggerLoading}
                 onHover={hoverTriggerActive}
                 onPick={replaceTriggerWithChip}

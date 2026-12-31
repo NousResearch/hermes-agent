@@ -15,6 +15,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.dsml_markup import strip_dsml_markup
 from agent.error_classifier import FailoverReason
 from agent.interrupt_control import note_model_response
 from agent.message_metadata import append_message
@@ -24,6 +25,7 @@ from agent.repetition_guard import is_repetition_dominated
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
 from agent.route_verdicts import count_failed_route_attempt
+from agent.stream_ending import responses_stream_ending
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.turn_surface_tools import request_tool_names
 from agent.usage_pricing import normalize_usage
@@ -103,15 +105,20 @@ def collapse_continuation_trail(
     partial = agent._strip_think_blocks(
         _join_truncated_parts(join_parts)
     ).strip()
-    if partial and getattr(agent, "_hold_stream", False) is True:
-        # A held turn showed none of these fragments: the stitched text reaches the user and the
-        # stored row only through the turn's transform snapshot (fail closed: the withheld notice).
-        from agent.turn_finalizer import apply_llm_output_transform
-        partial, _, _ = apply_llm_output_transform(agent, partial, turn_id=getattr(agent, "_current_turn_id", "") or "")
+    partial = transform_held_text(agent, partial)
     if partial:
         append_message(messages, {"role": "assistant", "content": partial, "finish_reason": finish_reason})
     agent._session_messages = messages
     return partial
+
+
+def transform_held_text(agent: Any, text: str) -> str:
+    """Text kept from a turn that ends early. A held turn showed none of it, so it reaches the user and the
+    stored row only through the turn's transform snapshot (fail closed: the withheld notice)."""
+    if not text or getattr(agent, "_hold_stream", False) is not True:
+        return text
+    from agent.turn_finalizer import apply_llm_output_transform
+    return apply_llm_output_transform(agent, text, turn_id=getattr(agent, "_current_turn_id", "") or "")[0]
 
 
 _THINKING_EXHAUSTED = (
@@ -338,6 +345,9 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     if not _interim_content and not st.is_stub:
         # Thinking-only truncation: continuing with thinking ON re-burns the budget.
         agent._ephemeral_reasoning_off = True
+    if isinstance(_interim_content, str):
+        # Cut inside a leaked call: joined raw, its open tag would swallow the next piece.
+        _interim_content = strip_dsml_markup(_interim_content)
     if _interim_content:
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
         # A loose seam (_join_truncated_parts): the next piece won't resume at the cut. The row carries it
@@ -388,11 +398,14 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     )
     if filled is not None:
         notice = _WINDOW_FILLED.format(prompt=filled[0], ctx=filled[1])
-        return st.end_turn(
+        verdict = st.end_turn(
             f"{partial_response}\n\n{notice}" if partial_response else notice,
             f"Prompt used {filled[0]} of {filled[1]} context tokens; no room to answer",
             answer_kept=bool(partial_response),
         )
+        if partial_response and verdict.result:
+            verdict.result["answer_text"] = partial_response  # without the notice: a public comment posts only this
+        return verdict
     return st.end_turn(
         partial_response or _CEILING_NO_TEXT,
         "Response remained truncated after 4 continuation attempts",
@@ -635,7 +648,6 @@ def continue_codex_incomplete(
     cap — the same one-shot overrides the chat-completions length path uses — because
     re-sending the identical budget and effort re-burns the budget identically (#90393)."""
     from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE
-    from agent.turn_response_check import _codex_finish_reason
 
     agent._codex_incomplete_retries += 1
     n = agent._codex_incomplete_retries
@@ -716,7 +728,7 @@ def continue_codex_incomplete(
                 # Alternation guard: the nudge may only follow an assistant row.
                 if not _already_nudged and _last_msg.get("role") == "assistant":
                     append_message(messages, {"role": "user", "content": _CODEX_INCOMPLETE_NUDGE})
-        incomplete = _codex_finish_reason(response) == "incomplete"
+        incomplete = responses_stream_ending(response).hit_output_cap
         if not interim_has_content and incomplete:
             agent._ephemeral_reasoning_off = True
             # No configured cap means the provider's own ceiling was hit: the observed

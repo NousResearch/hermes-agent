@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from hermes_dir_acl import make_user_dir
+from persistence.core.errors import HeldRowRewritten
 from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
 
 # The owner listener's WebSocket frame cap (hermes_cli/web_server_boundary.py).
@@ -577,7 +578,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     self.journal = candidate
                     results.append(result)
             except Exception as exc:
-                if str(exc) == 'receipt_result_too_large' and len(self.journal['pending']) == 1:
+                refusal = str(exc)
+                if refusal in ('receipt_result_too_large', 'held_row_rewritten') and len(self.journal['pending']) == 1:
                     # The owner refused before committing (its sequence is not consumed): the entry
                     # can never be answered, so it leaves the journal instead of being resent forever.
                     # A refused prune is released (the original transcript stays); any other write
@@ -590,6 +592,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     if refused['operation'] in _CAPACITY_RELEASABLE:
                         self.failure = None
                         self._failure_retryable = False
+                        if refusal == 'held_row_rewritten':
+                            # The caller's own skip keeps the original transcript and the turn continues (#180228).
+                            raise HeldRowRewritten(self.scope['session_id']) from exc
                         raise WorkerPersistenceError('receipt_result_too_large') from exc
                 self._record_failure(exc)
                 raise

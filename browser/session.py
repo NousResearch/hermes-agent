@@ -65,6 +65,7 @@ _cleanup_failures: dict[str, int] = {}  # consecutive janitor failures (#100738)
 _cleanup_lock = threading.Lock()  # protects every dict above
 _cleanup_thread: Optional[threading.Thread] = None
 _cleanup_running = False
+_cleanup_stop = threading.Event()  # ends the janitor's wait at once
 _cleanup_done = False
 
 # A session built while its profile published a new live endpoint is closed and rebuilt; bounded so a

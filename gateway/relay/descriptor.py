@@ -10,27 +10,26 @@ is additive-only, gated by ``contract_version`` (apps/docs/content/en/developer-
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import MISSING, Field, asdict, dataclass, fields as dataclass_fields
+from typing import Any
 
 # Bump additively (never reinterpret an existing field); a breaking change
 # requires updating both repos in lockstep.
 CONTRACT_VERSION = 1
 
-# Documented chunking bound (docs/relay-connector-contract.md) used whenever a
-# wire value is missing, non-positive or garbage.
-DEFAULT_MAX_MESSAGE_LENGTH = 4096
+# Documented chunk size when a connector sends no usable length ("no limit", or
+# hostile): the adapter must always be able to chunk.
+_DEFAULT_LENGTH = 4096
 
-# Fallback values for the required fields (the ones with no dataclass default):
-# a payload that is corrupt, not a JSON object, or omits them still yields a
-# descriptor. The fallback names no platform and advertises no optional
-# capability; the relay transport refuses a descriptor with no platform, so a
-# malformed handshake fails over to a re-dial rather than becoming the session
-# default (gateway/relay/ws_transport.py::_on_descriptor).
-_REQUIRED_FIELD_DEFAULTS = {
+# Safe placeholder for each REQUIRED field: a frame that omits one, or sends the
+# wrong type, takes this so one bad frame degrades the advertised capabilities
+# instead of failing the handshake. Optional fields use their own dataclass
+# default (see _placeholder), so adding one needs no change here.
+_REQUIRED_DEFAULTS: dict[str, Any] = {
     "contract_version": CONTRACT_VERSION,
     "platform": "",
     "label": "",
-    "max_message_length": DEFAULT_MAX_MESSAGE_LENGTH,
+    "max_message_length": _DEFAULT_LENGTH,
     "supports_draft_streaming": False,
     "supports_edit": False,
     "supports_threads": False,
@@ -93,37 +92,67 @@ class CapabilityDescriptor:
         """Deserialize a handshake JSON string; unknown keys ignored, missing keys default.
 
         Trust-boundary normalization (malformed input never breaks the handshake):
-        corrupt JSON, a non-object payload, or missing required fields fall back
-        to the defaults (a descriptor naming no platform and advertising no
-        capability; the relay transport treats that as a failed handshake and
-        re-dials); a non-positive/garbage ``max_message_length`` ("no limit", or
-        hostile) maps to the documented 4096 default so the adapter can always
-        chunk; ``supported_ops`` becomes a tuple of non-empty strings, or ()
-        (legacy fallback) when malformed.
+        an unparseable frame or a non-object payload (``null``, ``[]``, ``3``) reads
+        as all placeholders; a non-positive/garbage ``max_message_length`` ("no
+        limit", or hostile) maps to the documented 4096 default so the adapter can
+        always chunk; ``supported_ops`` becomes a tuple of non-empty strings, or ()
+        (legacy fallback) when malformed; every other field that is missing or of
+        the wrong type takes its placeholder, so a hostile frame cannot raise here.
         """
-        try:
-            raw = json.loads(data)
-        except (TypeError, ValueError):
-            raw = None
-        known = cls.__dataclass_fields__  # type: ignore[attr-defined]
-        filtered = (
-            {k: v for k, v in raw.items() if k in known}
-            if isinstance(raw, dict)
-            else {}
-        )
-        for name, default in _REQUIRED_FIELD_DEFAULTS.items():
-            filtered.setdefault(name, default)
-        if "max_message_length" in filtered:
-            try:
-                if int(filtered["max_message_length"]) <= 0:
-                    filtered["max_message_length"] = DEFAULT_MAX_MESSAGE_LENGTH
-            except (TypeError, ValueError):
-                filtered["max_message_length"] = DEFAULT_MAX_MESSAGE_LENGTH
-        if "supported_ops" in filtered:
-            raw_ops = filtered["supported_ops"]
-            filtered["supported_ops"] = (
+        raw = _claimed(data)
+        if "max_message_length" in raw:
+            raw["max_message_length"] = _positive_length(raw["max_message_length"])
+        if "supported_ops" in raw:
+            raw_ops = raw["supported_ops"]
+            raw["supported_ops"] = (
                 tuple(str(op) for op in raw_ops if isinstance(op, str) and op)
                 if isinstance(raw_ops, (list, tuple))
                 else ()
             )
-        return cls(**filtered)
+        values: dict[str, Any] = {}
+        for spec in dataclass_fields(cls):
+            placeholder = _placeholder(spec)
+            value = raw.get(spec.name, placeholder)
+            values[spec.name] = value if _is_type(value, type(placeholder)) else placeholder
+        return cls(**values)
+
+
+def _claimed(data: str) -> dict[str, Any]:
+    """The frame's payload; {} when it is not a JSON object at all."""
+    try:
+        raw = json.loads(data)
+    except (TypeError, ValueError, RecursionError):
+        # ValueError covers a 4300+ digit int (and JSONDecodeError); RecursionError
+        # a pathologically nested payload. Neither may break the handshake.
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _placeholder(spec: Field[Any]) -> Any:
+    """The safe placeholder for one descriptor field.
+
+    An optional field keeps its dataclass default, so a new one is honored here
+    with no change; every required field has an entry in ``_REQUIRED_DEFAULTS``.
+    """
+    if spec.default is not MISSING:
+        return spec.default
+    if spec.default_factory is not MISSING:
+        return spec.default_factory()
+    return _REQUIRED_DEFAULTS[spec.name]
+
+
+def _positive_length(value: Any) -> int:
+    """``value`` as a positive char count; "no limit" (<=0) or garbage is the default."""
+    if isinstance(value, bool):
+        return _DEFAULT_LENGTH
+    try:
+        length = int(value)
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: JSON accepts 1e309/Infinity, whose int() has no bound.
+        return _DEFAULT_LENGTH
+    return length if length > 0 else _DEFAULT_LENGTH
+
+
+def _is_type(value: Any, kind: type) -> bool:
+    """``value`` is ``kind`` — a bool is not an int (True is not length 1)."""
+    return isinstance(value, kind) and not (kind is int and isinstance(value, bool))

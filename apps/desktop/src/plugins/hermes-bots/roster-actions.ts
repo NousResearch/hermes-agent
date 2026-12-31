@@ -17,6 +17,7 @@ import {
   host,
   listenChatInView,
   markSessionUnreadFinished,
+  noteUnseenBotReply,
   setBotChatUnreadOwners,
   setHiddenChatReadRows,
   waitForBotChatReply
@@ -25,7 +26,7 @@ import type { HiddenChatRead } from '@hermes/plugin-sdk'
 
 import { $openBotChat, $pendingBotOpen, $selectedBot, lastToastedPreview, saveSelectedRosterBot } from './bot-state'
 import { isStaleBotChatTile, notifyBotOpenFailure, openBotCanonicalChat, prepareBotSource } from './canonical-chat'
-import type { BotChatOpenIntent } from './canonical-chat'
+import type { BotChatOpenIntent, OpenWatch } from './canonical-chat'
 import { $botMeta, $lastRoster, botActivitySession, botRosterKey, botSelectionKey } from './data'
 import { $groupChats, $groupChatWorkspace } from './group-chat'
 import { openGroupChat } from './group-chat-view'
@@ -33,10 +34,15 @@ import { liveGroupChatNames } from './group-membership'
 import { closeGroupChatMainTab, groupOpenOrigin } from './group-panes'
 import { displayName } from './labels'
 import {
+  $confirmedBotTurns,
+  $lostBotFeeds,
   advanceRosterRevision,
   botUnreadConnection,
   botUnreadKey,
   botUnreadProfile,
+  dropLiveClaims,
+  noteConfirmedTurn,
+  noteLiveFeed,
   readPolledChat,
   readThrough,
   rosterWatermarks,
@@ -276,6 +282,7 @@ export function bindRosterReads() {
         if (rosterWatermarks.get(key)?.pending?.read) {
           observePending(key, undefined)
         }
+        noteLiveFeed(key)
         const revision = advanceRosterRevision()
         liveTurns.set(key, { root, revision, polled: false })
         turnEdges.set(key, revision)
@@ -283,6 +290,7 @@ export function bindRosterReads() {
       const consumePolledFinish = () => {
         const turn = liveTurns.get(key)
         liveTurns.delete(key)
+        noteConfirmedTurn(key)
         turnEdges.set(key, advanceRosterRevision())
 
         return turn?.root === root && turn.polled
@@ -314,6 +322,18 @@ export function bindRosterReads() {
   // new request runs, but it can't erase a newer chat identity or read.
   const stopConnection = host.state.connectionId.listen(() => {
     connectionRevision = advanceRosterRevision()
+  })
+  // Losing the machine, not moving to another agent or machine: those swap the gateway this state is read from.
+  const gatewayInFront = () => `${host.state.connectionId.get()}::${host.state.gatewayProfile?.get?.()}`
+  let served = gatewayInFront()
+  const noteServed = () => void (served = gatewayInFront())
+  const stopServed = [host.state.connectionId.listen(noteServed), host.state.gatewayProfile?.listen?.(noteServed)]
+  const stopGateway = host.state.gateway?.listen?.((_state, before) => {
+    if (served === gatewayInFront() && before === 'open') {
+      confirming.clear()
+      dropLiveClaims($lastRoster.get())
+    }
+    noteServed()
   })
   const stopOwner = host.state.focusedSessionOwner?.listen?.(acknowledge)
   // Covering the chat or leaving the window changes what counts as seen, between roster pages too.
@@ -369,6 +389,8 @@ export function bindRosterReads() {
   return () => {
     stopConnection()
     connectionRevision = 0
+    stopServed.forEach(stop => stop?.())
+    stopGateway?.()
     stopOwner?.()
     stopView()
     stopRoster()
@@ -379,6 +401,8 @@ export function bindRosterReads() {
     readRevision.clear()
     backendReads.clear()
     turnEdges.clear()
+    $confirmedBotTurns.set({})
+    $lostBotFeeds.set({})
     setBotChatUnreadOwners([])
     setHiddenChatReadRows(ID, [])
   }
@@ -612,8 +636,12 @@ async function confirmActiveTurn(bot: RosterRow, key: string, chat: CanonicalSes
 
   confirming.delete(key)
   if (rosterWatermarks.get(key) !== before || liveTurns.get(key) !== turn || reading.has(key) || predatesRead(bot)) {
+    noteConfirmedTurn(key)
+
     return
   }
+
+  noteConfirmedTurn(key, remoteTurn)
 
   if (remoteTurn && remoteTurn !== 'unknown') {
     // The final message may already be present while the owner still
@@ -627,6 +655,7 @@ async function confirmActiveTurn(bot: RosterRow, key: string, chat: CanonicalSes
   } else if (observeCanonical(key, latest)) {
     recordPolledFinish(bot)
     notifyActivity({ ...bot, canonical_session: latest }, key, latest)
+    noteReply(bot, latest)
   }
 }
 
@@ -705,9 +734,27 @@ export function trackInboundActivity(roster: RosterRow[]) {
 
     const activity = advancedActivity(bot, key)
 
+    // Nothing left to ask its gateway about: no turn is running there.
+    if (!confirming.has(key)) {
+      noteConfirmedTurn(key)
+    }
+
     if (activity) {
       notifyActivity(bot, key, activity)
+      // Another machine's row carries its turn: none here means it is over.
+      if (bot.remoteSource && activity === bot.canonical_session) {
+        noteReply(bot, activity)
+      }
     }
+  }
+}
+
+/** The turn is over on its gateway. Whether it left a reply is in the chat itself. */
+function noteReply(bot: RosterRow, chat: CanonicalSession) {
+  const connectionId = botUnreadConnection(bot)
+  const tip = chat.resolved_id || chat.id
+  if (connectionId && chat.id && tip) {
+    void noteUnseenBotReply({ connectionId, profile: botUnreadProfile(bot), id: tip }, chat.id)
   }
 }
 
@@ -772,7 +819,12 @@ async function frontedReplyVisible(bot: RosterRow, chat: CanonicalSession, openi
 
 // session.list proves identity but carries no last_active. A reply can
 // finish between polls, so sample before reopening the transcript.
-async function openAndObserve(bot: RosterRow, generation: number, intent: BotChatOpenIntent | 'fronted') {
+async function openAndObserve(
+  bot: RosterRow,
+  generation: number,
+  intent: BotChatOpenIntent | 'fronted',
+  watch?: OpenWatch
+) {
   const openingStillCurrent = () => generation === getBotOpenGeneration()
   const key = botUnreadKey(bot)
   const turn = liveTurns.get(key)
@@ -783,7 +835,7 @@ async function openAndObserve(bot: RosterRow, generation: number, intent: BotCha
 
   const opened = await openBotCanonicalChat(
     bot,
-    intent === 'fronted' ? { background: true, openingStillCurrent } : { intent, openingStillCurrent }
+    intent === 'fronted' ? { background: true, openingStillCurrent } : { intent, openingStillCurrent, watch }
   )
   if (
     opened &&
@@ -999,11 +1051,12 @@ export async function openRosterBot(
   // backend start so the row can acknowledge it in this same turn (#120277).
   // Highlight, routing, drafts, and running turns are unchanged.
   $pendingBotOpen.set({ generation, key })
+  let watch: OpenWatch
 
   try {
     // The click is the user's own open: a parked window machine (a Cloud primary waiting on its
     // Sign in again prompt) is redialed first, as Reconnect would.
-    await host.prepareUserOpen(bot.connectionId ?? null)
+    watch = await host.prepareUserOpen(bot.connectionId ?? null)
     // Activation selects this row's source only. Canonical identity is resolved
     // after that by the owner profile's "Bot Chat" title registry.
     await prepareBotSource(bot)
@@ -1026,7 +1079,7 @@ export async function openRosterBot(
   }
 
   try {
-    const opened = await openAndObserve(bot, generation, intent)
+    const opened = await openAndObserve(bot, generation, intent, watch)
 
     if (generation !== getBotOpenGeneration()) {
       settlePendingBotOpen(generation)

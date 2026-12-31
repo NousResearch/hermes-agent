@@ -416,7 +416,7 @@ export function sanitizeTextForSpeech(text: string): string {
     .replace(/[*_~>#]/g, '')
     .replace(/^\s*[-+*]\s+/gm, '')
     .replace(/:\s*$/, '.') // colon orphaned when its link/code was stripped
-    .replace(/\s+([,.;:!?])/g, '$1') // as smooth_whitespace_for_tts: a silenced token's gap before its full stop
+    .replace(/\s+([,;:!?]|\.(?!\d))/g, '$1') // close punctuation gaps without joining leading-decimal numbers
     .replace(/\s+/g, ' ')
     .trim()
 }

@@ -115,6 +115,15 @@ describe('connection-scoped storage across relaunches', () => {
     expect(after.get()).toEqual(['b', 'a'])
   })
 
+  it('keeps the order made before the machine had a saved id', async () => {
+    const before = await relaunch({ ...ssh('', 37037), connectionId: null })
+    before.set(['b', 'a'])
+
+    const after = await relaunch(ssh('pro-1', 40115))
+
+    expect(after.get()).toEqual(['b', 'a'])
+  })
+
   it('does not hand that order to the connection once it points at another host', async () => {
     const before = await relaunch(ssh('pro-1', 37037))
     before.set(['b', 'a'])

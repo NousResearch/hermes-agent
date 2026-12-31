@@ -116,7 +116,9 @@ def in_plugin_load_worker() -> bool:
 
 def in_plugin_discovery() -> bool:
     """Discovery owners and workers joined by those owners cannot wait for a YAML writer."""
-    return getattr(_discovery, "depth", 0) > 0 or in_plugin_load_worker()
+    # By thread as well: a plugin host builds its base context from an empty one, which hides _IN_PLUGIN_LOAD.
+    load = getattr(_discovery, "load", None)
+    return getattr(_discovery, "depth", 0) > 0 or in_plugin_load_worker() or (load is not None and load.active)
 
 
 def plugin_load_parent_holds(lock: object) -> bool:
@@ -190,6 +192,7 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     scope = _PluginLoadScope([ctx])
 
     def _worker() -> None:
+        _discovery.load = scope
         token = _IN_PLUGIN_LOAD.set(scope)
         try:
             outcome.append(fn())

@@ -217,6 +217,34 @@ def test_a_plugin_starting_a_host_during_the_boot_sweep_does_not_wait_for_a_conf
     assert (plugin.enabled, plugin.error) == (True, None)
 
 
+@pytest.mark.platforms("posix")  # the host is a real child process
+def test_a_config_load_that_starts_a_real_plugin_host_does_not_wait_for_itself(home):
+    """One thread is enough: the load holds ``YAML_ENV_LOCK`` and joins the plugin's load worker. That worker
+    builds the host's base context in an empty ``contextvars.Context``, which hides the load scope from it."""
+    from agent import secret_scope
+    from gateway.config import load_gateway_config
+    plugin = home / "plugins" / "hosted"
+    plugin.mkdir()
+    (plugin / "plugin.yaml").write_text("name: hosted\nversion: 0.1.0\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    (home / "config.yaml").write_text(
+        "telegram:\n  allow_from: ['111']\n"
+        "plugins:\n  enabled: [hosted]\n  isolation: host\n  load_timeout_seconds: 30\n", encoding="utf-8")
+    was_active = secret_scope.is_multiplex_active()
+    secret_scope.set_multiplex_active(True)
+    try:
+        config = load_gateway_config(strict=True)
+        loaded = _manager()._plugins["hosted"]
+        assert (loaded.enabled, loaded.error) == (True, None)
+        assert _manager()._running_plugin_host() is not None, "the plugin did not load through a host"
+        assert _allowed(config) == ["111"]
+    finally:
+        host = getattr(_manager(), "_plugin_host_instance", None)
+        if host is not None:
+            host.shutdown()
+        secret_scope.set_multiplex_active(was_active)
+
+
 @pytest.mark.parametrize("sweep", ["boot", "forced reload", "plugin install"])
 def test_a_sweeps_secret_refresh_does_not_wait_for_a_config_load(home, gate, threads, config_load, monkeypatch, sweep):
     """A cron fire's discovery re-applies plugin secret sources and rebuilds the fire's secret scope. An install

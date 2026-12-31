@@ -490,8 +490,9 @@ class AuthorityConnection:
         handlers['session.automation'] = partial(automation, self)
         from gateway.session_reactions import react
         handlers['message.react'] = partial(react, self)
-        from gateway.session_clarify_lock import clarify_lock
+        from gateway.session_clarify_lock import clarify_activity, clarify_lock
         handlers['clarify.lock'] = partial(clarify_lock, self)
+        handlers['clarify.activity'] = partial(clarify_activity, self)
         from gateway.session_connections import handlers as connection_handlers
         handlers.update(connection_handlers(self))
         from gateway.session_handoff import handlers as handoff_handlers
@@ -1085,6 +1086,8 @@ class AuthorityConnection:
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'turn_started_at': snapshot.turn_started_at,
+                'wait_notice': (live.event_stream.wait_for(snapshot.handle.execution_generation)
+                                if snapshot.handle.execution_state == 'running' else None),
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
@@ -1196,6 +1199,8 @@ class AuthorityConnection:
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
+        from gateway.session_cron_fork import note_reply_client
+        note_reply_client(self, ref, submission.request_id)  # any other job's chat forks the reply, if this client may
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         # A session closed and restored during those waits is a new ``LiveSession`` with its own Stop count.

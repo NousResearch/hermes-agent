@@ -47,8 +47,8 @@ from utils.files import read_regular_text
 from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
-    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_snapshot_current, expand_config_refs,
-    one_override_scope_per_read, process_env_key, typed_ref_unchanged,
+    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_ref_scan_text, env_snapshot_current,
+    expand_config_refs, one_override_scope_per_read, process_env_key, typed_ref_unchanged,
 )
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials,
@@ -201,7 +201,7 @@ _EXTRA_ENV_KEYS = frozenset({
     "TELEGRAM_HOME_CHANNEL", "TELEGRAM_HOME_CHANNEL_NAME",
     "SLACK_HOME_CHANNEL", "SLACK_HOME_CHANNEL_NAME",
     "SIGNAL_ACCOUNT", "SIGNAL_HTTP_URL", "SIGNAL_ALLOWED_USERS", "SIGNAL_GROUP_ALLOWED_USERS",
-    "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME", "SMS_HOME_CHANNEL", "SMS_HOME_CHANNEL_NAME",
+    "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME",
     "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET",
     "BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD", "BLUEBUBBLES_HOME_CHANNEL", "BLUEBUBBLES_HOME_CHANNEL_NAME",
     "IRC_SERVER", "IRC_PORT", "IRC_NICKNAME", "IRC_CHANNEL", "IRC_USE_TLS", "IRC_SERVER_PASSWORD",
@@ -518,8 +518,8 @@ def _ensure_default_soul_md(home: Path) -> None:
     A SOUL.md the user actually customized is never touched."""
     soul_path = home / "SOUL.md"
     if soul_path.exists():
-        try:
-            existing = soul_path.read_text(encoding="utf-8-sig")
+        try:  # read_regular_text refuses a FIFO SOUL.md; read_text would block in open() (#180417)
+            existing = read_regular_text(soul_path)
         except (OSError, UnicodeDecodeError):
             return
         if not is_legacy_template_soul(existing):
@@ -1027,8 +1027,8 @@ def _validate_fallback_model(fb: Any, issues: list[ConfigIssue]) -> None:
                         suffix=" — fallback will be disabled")
 
 
-def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[ConfigIssue]:
-    """Validate config.yaml structure and return detected issues (accepts a pre-loaded dict).
+def validate_config_structure(config: Optional[dict[str, Any]] = None, *, hooks: bool = True) -> list[ConfigIssue]:
+    """Validate config.yaml structure and return detected issues (accepts a pre-loaded dict; ``hooks=False``: not ``hooks:``).
     Catches common YAML mistakes that otherwise surface as confusing runtime errors."""
     if config is None:
         try:
@@ -1039,10 +1039,10 @@ def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[C
 
     from hermes_cli.config_schema import validate_registered_sections
     from hermes_cli.config_value_checks import (
-        _validate_quoted_containers, _validate_timezone, _validate_voice)
+        _validate_hooks, _validate_quoted_containers, _validate_timezone, _validate_voice)
     issues: list[ConfigIssue] = []
-    _validate_voice(config, issues)
-    _validate_timezone(config, issues)
+    for check in (_validate_voice, _validate_timezone, *([_validate_hooks] if hooks else [])):
+        check(config, issues)
     issues.extend(validate_registered_sections(config))
     cp = config.get("custom_providers")
     fb = config.get("fallback_model")
@@ -1345,7 +1345,7 @@ def _env_ref_snapshot(obj, snapshot=None):
     if snapshot is None:
         snapshot = {}
     if isinstance(obj, str):
-        for raw in _ENV_REF_RE.findall(obj):
+        for raw in _ENV_REF_RE.findall(env_ref_scan_text(obj)):
             name = _env_ref_var_name(raw)
             if name is not None:
                 snapshot[name] = _env_ref_lookup(name)
@@ -1378,7 +1378,7 @@ def _preserve_env_ref_templates(current, raw, loaded_expanded=None):
     loaded (expanded) config never writes the plaintext secret back to ``config.yaml``."""
     if typed_ref_unchanged(current, raw, loaded_expanded):  # ``enabled: ${X}`` loaded as a bool/int/list
         return raw
-    if isinstance(current, str) and isinstance(raw, str) and _ENV_REF_RE.search(raw):
+    if isinstance(current, str) and isinstance(raw, str) and _ENV_REF_RE.search(env_ref_scan_text(raw)):
         if current in (raw, loaded_expanded) or _expand_env_vars(raw) == current:
             return raw
         return current
@@ -1840,8 +1840,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
             merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
-            expanded_good: dict[str, Any] = expand_config_refs(normalized)
-            lkg, _ = _merge_managed_overlay(expanded_good)
+            lkg = expand_config_refs(normalized)
             fallback = "last-known-good-backup"
     _warn_config_parse_failure(
         config_path, exc, fallback=fallback if lkg is not None else "defaults")
@@ -1849,7 +1848,8 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         return None
     # save_config() stores the pre-expansion dict (templates preserved); the load path stores the
     # expanded one. Expand defensively — idempotent when already expanded.
-    lkg_copy = FailedConfigRead(expand_config_refs(copy.deepcopy(lkg)), error=exc)
+    # The saved dict also lacks the managed keys (_strip_managed_keys_for_save), so overlay them here.
+    lkg_copy = FailedConfigRead(_merge_managed_overlay(expand_config_refs(copy.deepcopy(lkg)))[0], error=exc)
     if cache_sig is not None:
         # Cache under the failed file's signature (empty env snapshot: always valid) so repeated
         # loads don't re-parse the fallback; fixing the file changes the signature and reloads
@@ -2226,9 +2226,7 @@ def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = N
     ``load_env()`` accepts the bash-compatible ``export KEY=value`` form (#6659), so the writers must
     recognise the same shape.
     """
-    stripped = line.strip()
-    if stripped.startswith("export "):
-        stripped = stripped[7:].lstrip()
+    stripped = re.sub(r"^export\s+", "", line.strip())  # a tab counts, as in python-dotenv
     assigned_key, separator, _value = stripped.partition("=")
     if not separator:
         return False
@@ -2313,19 +2311,16 @@ def save_env_value(key: str, value: str, env_path: Optional[Path] = None):
     value = normalize_env_value_for_write(key, value)
     ensure_hermes_home()
     env_path = Path(env_path) if env_path is not None else get_env_path()
+    from hermes_cli.env_loader import save_whole_dotenv_assignment
     with _env_write_lock(env_path):
-        lines = _read_env_lines(env_path) if env_path.exists() else []
-        serialized_value = _quote_env_value(value)
-
-        idx = next((i for i, line in enumerate(lines) if _env_line_defines_key(line, key)), None)
-        if idx is not None:
-            lines[idx] = f"{key}={serialized_value}\n"
-        else:
-            if lines and not lines[-1].endswith("\n"):
-                lines[-1] += "\n"
-            lines.append(f"{key}={serialized_value}\n")
-
-        _write_env_lines(env_path, lines, preserve_mode=env_path.exists())
+        exists, new_line = env_path.exists(), f"{key}={_quote_env_value(value)}\n"
+        if not (exists and save_whole_dotenv_assignment(env_path, key, new_line, _write_env_lines)):
+            lines = _read_env_lines(env_path) if exists else []
+            # The loader is last-wins: keep the first line of the key, drop its later ones (#8270).
+            hits = [i for i, line in enumerate(lines) if _env_line_defines_key(line, key)]
+            lines = [line for i, line in enumerate(lines) if i not in hits]
+            lines.insert(hits[0] if hits else len(lines), new_line)
+            _write_env_lines(env_path, lines, preserve_mode=exists)
     _publish_env_value(key, value)
     invalidate_env_cache()
 
@@ -2535,7 +2530,7 @@ _SCHEMA_DEFINED_DICT_KEYS = frozenset({
     # Platform configs — PlatformConfig dataclass + dynamic extras
     "discord", "telegram", "slack", "whatsapp", "signal", "mattermost",
     "matrix", "bluebubbles",
-    "email", "sms",
+    "email",
     # MCP server template / dynamic auth dicts
     "sessions", "checkpoints",
     # Plugin enable/disable lists + per-plugin entries; absent from DEFAULT_CONFIG.

@@ -411,8 +411,8 @@ export function dropTranscriptTailEverywhere(storedSessionId: string): void {
 /** Re-key every cached tail owned by `oldProfile` under `newProfile` (profile
  *  rename; the sessions still exist, only their owner's name changed). Entries
  *  stay unreachable under the old name by construction, so without this a
- *  rename costs a cold paint for every open chat. Local connection only. Best effort. */
-export function migrateTranscriptTailsForProfile(oldProfile: string, newProfile: string): void {
+ *  rename costs a cold paint for every open chat. Only on the machine it was renamed on. Best effort. */
+export function migrateTranscriptTailsForProfile(oldProfile: string, newProfile: string, machine = 'local'): void {
   const store = storage()
   const from = oldProfile.trim() || 'default'
   const to = newProfile.trim() || 'default'
@@ -438,9 +438,8 @@ export function migrateTranscriptTailsForProfile(oldProfile: string, newProfile:
 
     const [connectionId, , storedId] = parsed as [string, string, string]
 
-    // Local-connection state only (same rule as migrateTilesForProfile): a same-named
-    // profile on a remote connection was not renamed.
-    if ((String(connectionId ?? '').trim() || 'local') !== 'local') {
+    // A same-named profile on another connection was not renamed.
+    if ((String(connectionId ?? '').trim() || 'local') !== machine) {
       continue
     }
 

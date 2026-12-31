@@ -244,7 +244,7 @@ function artifactKind(value: string): ArtifactKind {
   return 'link'
 }
 
-function artifactHref(value: string, profile?: string, sessionId?: string): string {
+export function artifactHref(value: string, profile?: string, sessionId?: string): string {
   if (value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:')) {
     return value
   }
@@ -344,6 +344,17 @@ function collectStringValues(
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
     collectStringValues(child, keyPath ? `${keyPath}.${key}` : key, collector)
   }
+}
+
+/** The string values of parsed tool payloads, one per line: their text without JSON's escapes. */
+function decodedPayloadText(payloads: unknown[]): string {
+  const values: string[] = []
+
+  for (const payload of payloads) {
+    collectStringValues(payload, '', value => values.push(value))
+  }
+
+  return values.join('\n')
 }
 
 /** Whether the line holding `text[index]` announces a creation before that point. */
@@ -447,7 +458,24 @@ function structuredToolPayload(message: SessionMessage): null | unknown {
   return content
 }
 
-function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushValue): void {
+/** What the turn itself wrote. A compaction summary quotes files of earlier turns, which were indexed
+ *  from those turns. The stored row says it is one (`_compressed_summary`), so text that merely quotes
+ *  a summary keeps its files; a reply the summary was merged into is read from `display_content`. */
+function ownMessage(message: SessionMessage): null | SessionMessage {
+  if (!message._compressed_summary) {
+    return message
+  }
+
+  return message.display_content === undefined ? null : { ...message, content: message.display_content }
+}
+
+function collectArtifactsFromMessage(stored: SessionMessage, pushValue: PushValue): void {
+  const message = ownMessage(stored)
+
+  if (!message) {
+    return
+  }
+
   const text = messageText(message)
 
   if (message.role === 'assistant' && text) {
@@ -466,9 +494,11 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
   const payloads = parseToolPayloads(text)
 
   // A terminal result that parses is read field by field below: its raw JSON would put key names
-  // (`"output": "/x/notes.md"`) in front of every path as if they were prose.
+  // (`"output": "/x/notes.md"`) in front of every path as if they were prose. A producer's report
+  // that parses is scanned as its decoded strings: raw JSON doubles every backslash, and that
+  // spelling of a Windows path would be the one the row keeps and copies (#175973).
   if (text && (producerTool || (terminalTool && payloads.length === 0))) {
-    collectArtifactsFromText(text, pushValue, producerTool)
+    collectArtifactsFromText(payloads.length ? decodedPayloadText(payloads) : text, pushValue, producerTool)
   }
 
   if (name === 'browser_vision' && text) {
@@ -717,7 +747,7 @@ function isRetryableLargePageError(error: unknown): boolean {
   )
 }
 
-async function loadArtifactPageWithFallback(
+export async function loadArtifactPageWithFallback(
   session: SessionInfo,
   loadPage: SessionMessagePageLoader,
   offset: number,

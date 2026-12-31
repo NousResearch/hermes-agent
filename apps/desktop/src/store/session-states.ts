@@ -24,24 +24,32 @@ import { routeSessionId } from '@/app/routes'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { ClientSessionState } from '@/app/types'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { renameTreePane } from '@/components/pane-shell/tree/rename-pane'
 import {
   $layoutTree,
   focusedSessionTabAnchor,
-  isPaneVisible,
   moveTreePane,
   noteActiveTreeGroup,
   revealTreePane
 } from '@/components/pane-shell/tree/store'
-import { resolveRememberedActivePane, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
+import { moveWorkspaceOwner, resolveRememberedActivePane, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
 import { migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
 import { stableArray } from '@/lib/stable-array'
 import { readJson, writeJson } from '@/lib/storage'
+import { writeOwnWindowJson, writeWindowJson } from '@/lib/window-storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
+import {
+  type BotChatScopeState,
+  loadBotChatScopes,
+  reownBotChatScopes,
+  saveBotChatScopes,
+  withBotChatScope
+} from './bot-chat-scope-storage'
 import { bindClosedTabScope, dropClosedTabs, pushClosedTab, renameClosedTabs, reopenLastClosedTab } from './closed-tabs'
 import { migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { migrateComposerReasoningForProfile } from './composer-reasoning-effort'
@@ -50,20 +58,31 @@ import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './c
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from './desktop-metrics'
 import { clearDurableStatusState } from './durable-status-holds'
+import { frontPane } from './fronted-chat'
 import { dialedGatewayModeFor } from './gateway'
 import { primaryConnectionForProfile } from './gateway-shared-route'
+import { renameLastFocusedChat } from './last-focused-chat'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
   migratePreviewTabsForProfile,
   rekeyPreviewTabsSession
 } from './preview'
+import { type ClosedPageChat, reopenClosedPage } from './preview-closed-page'
 import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
-import { renameLocalOwnerRoute } from './profile-owner-rename'
+import {
+  $agentRenamed,
+  agentOwnerKey,
+  type AgentRename,
+  releaseRenamedChats,
+  renameAgentOwnerKey,
+  renameAgentStorageKeys,
+  renameOwnerRoute
+} from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
@@ -118,16 +137,13 @@ import {
   runtimeSessionOwner,
   sessionEventScopeFor
 } from './session-runtime-owners'
+import { loadTilesByProfile, TILES_KEY } from './session-states/saved-tiles'
 import {
-  mergeSessionTile,
   ownerProfileKey,
-  parseTileList,
   sameSessionOwner,
   type SessionTile,
   type SessionTileWorkspaceScope,
-  type StoredTile,
   type TileDock,
-  tilesShareOwner,
   tileWorkspaceMode,
   toStoredTile
 } from './session-tile-identity'
@@ -136,6 +152,7 @@ import {
   BOTS_TILE_BUCKET,
   foldTilesIntoWindow,
   returnTilesToBuckets,
+  savedTiles,
   stampOpenedIn,
   WINDOW_TILE_BUCKET
 } from './session-tile-window'
@@ -144,6 +161,18 @@ import { checkLiveTurn } from './session-turn-probe'
 import { ackSessionWithOwnerHints, beginBotChatTurn, lightUnreadCompletion, rotateBotChatUnread } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
 import { $portalShell } from './shell-variant'
+import {
+  announceTileChange,
+  changeTile,
+  changeTileBuckets,
+  changeTiles,
+  droppedOwner,
+  droppedScope,
+  onTileChange,
+  rekeyTile,
+  type TileChange,
+  tileScope
+} from './tile-changes'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
@@ -1114,75 +1143,6 @@ export const $draftSessionIds = computed([$runtimeStatus, $sessions], (states, s
 // visible set. The redesign lists every backend's chats in one sidebar, so its
 // tabs belong to the window: each tile resumes on its own owner, and opening
 // another machine's chat (which moves the active gateway) keeps the strip.
-const TILES_KEY = 'hermes.desktop.sessionTiles.v2'
-const LEGACY_TILES_KEY = 'hermes.desktop.sessionTiles.v1'
-
-function loadTilesByProfile(): Record<string, StoredTile[]> {
-  const byProfile: Record<string, StoredTile[]> = Object.create(null)
-  const parsed = readJson<unknown>(TILES_KEY)
-
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-    for (const [profile, list] of Object.entries(parsed as Record<string, unknown>)) {
-      const tiles = parseTileList(list)
-      // Existing profile-only buckets belong to the local connection. New
-      // remote buckets carry the same backend scope key as the socket pool;
-      // never collapse them back into a same-named local profile on reload.
-      const separator = profile.lastIndexOf('::')
-      const isScopedBucket = profile.startsWith('conn:') && separator > 'conn:'.length
-
-      const key =
-        profile === BOTS_TILE_BUCKET || profile === WINDOW_TILE_BUCKET
-          ? profile
-          : isScopedBucket
-            ? backendScopeKey(
-                profile.slice('conn:'.length, separator),
-                normalizeProfileKey(profile.slice(separator + 2))
-              )
-            : normalizeProfileKey(profile)
-
-      if (tiles.length > 0) {
-        const sessionTiles = tiles.filter(tile => tile.workspaceMode !== 'bots')
-        const botTiles = tiles.filter(tile => tile.workspaceMode === 'bots')
-
-        for (const tile of sessionTiles) {
-          // Old profile-only buckets can contain remote tiles whose owner was
-          // already recorded. Preserve those tabs on upgrade; unknown owners
-          // stay local rather than being guessed onto another backend.
-          const scope =
-            isScopedBucket || key === WINDOW_TILE_BUCKET ? key : backendScopeKey(tile.ownerRoute?.connectionId, key)
-          byProfile[scope] = [...(byProfile[scope] ?? []), tile]
-        }
-
-        if (botTiles.length > 0) {
-          byProfile[BOTS_TILE_BUCKET] = [...(byProfile[BOTS_TILE_BUCKET] ?? []), ...botTiles]
-        }
-      }
-    }
-  }
-
-  // Migrate a v1 flat list into the default profile, then retire the key.
-  const legacy = parseTileList(readJson<unknown>(LEGACY_TILES_KEY))
-
-  if (legacy.length > 0) {
-    const key = normalizeProfileKey('default')
-    const sessionTiles = legacy.filter(tile => tile.workspaceMode !== 'bots')
-    const botTiles = legacy.filter(tile => tile.workspaceMode === 'bots')
-
-    byProfile[key] = [...(byProfile[key] ?? []), ...sessionTiles]
-    byProfile[BOTS_TILE_BUCKET] = [...(byProfile[BOTS_TILE_BUCKET] ?? []), ...botTiles]
-  }
-
-  if (byProfile[BOTS_TILE_BUCKET]?.length) {
-    byProfile[BOTS_TILE_BUCKET] = [
-      ...new Map(byProfile[BOTS_TILE_BUCKET].map(tile => [tile.storedSessionId, tile])).values()
-    ]
-  }
-
-  writeJson(LEGACY_TILES_KEY, null)
-
-  return byProfile
-}
-
 const tilesByProfile = loadTilesByProfile()
 // Rail switches move the gateway profile; $activeProfile stays on the primary backend.
 const profileKey = () => normalizeProfileKey($activeGatewayProfile.get())
@@ -1225,7 +1185,7 @@ function persistTiles() {
     return
   }
 
-  writeJson(TILES_KEY, Object.keys(tilesByProfile).length === 0 ? null : tilesByProfile)
+  writeWindowJson(TILES_KEY, savedTiles(tilesByProfile))
 }
 
 export function saveTiles(tiles: SessionTile[]) {
@@ -1247,6 +1207,52 @@ export function saveTiles(tiles: SessionTile[]) {
 
   persistTiles()
   $sessionTiles.set(tiles)
+}
+
+const liveBucket = (tile: SessionTile) => (tile.workspaceMode === 'bots' ? BOTS_TILE_BUCKET : visibleTileScope)
+
+/** This window's half of a change that holds for every window. */
+function changeOwnTiles(change: TileChange): boolean {
+  const live = $sessionTiles.get()
+  const next = changeTiles(change, live, liveBucket)
+  const changed = changeTileBuckets(change, tilesByProfile)
+
+  if (next !== live) {
+    $sessionTiles.set(next)
+  }
+
+  if (change.kind === 'drop') {
+    dropClosedTabs(droppedScope(change), tile => !changeTile(change, tile, WINDOW_TILE_BUCKET))
+  } else if (change.kind === 'rename') {
+    renameClosedTabs(change)
+  } else if (change.kind === 'close') {
+    live.filter(tile => !next.includes(tile)).forEach(evictClosedTile)
+  }
+
+  return changed
+}
+
+/** Tell the other windows, and edit the set the next launch opens with: an extra window never saves
+ *  its own tabs there. Edited in place, so tabs only that set has are kept. */
+function shareTileChange(change: TileChange): void {
+  const launch = loadTilesByProfile(readJson<unknown>(TILES_KEY))
+
+  if (changeTileBuckets(change, launch)) {
+    writeJson(TILES_KEY, savedTiles(launch))
+  }
+
+  announceTileChange(change)
+}
+
+/** A chat was deleted or archived: its tab closes in the other windows too. */
+export function closeTileInOtherWindows(id: string, owner: SessionOwnerScope): void {
+  shareTileChange({ id, kind: 'close', scope: ownerTileScope(owner) })
+}
+
+function ownerTileScope(owner: SessionOwnerScope): string {
+  return isSessionOwnerRoute(owner)
+    ? backendScopeKey(owner.connectionId || tileConnectionId, normalizeProfileKey(owner.profile))
+    : backendTileScope(owner ? normalizeProfileKey(owner) : undefined)
 }
 
 function saveTileBucket(bucket: string, tiles: SessionTile[]) {
@@ -1276,6 +1282,10 @@ if (!isSecondaryWindow() && !isBrowserWindow()) {
     visibleTileScope = nextScope
     $sessionTiles.set([...(tilesByProfile[nextScope] ?? []), ...(tilesByProfile[BOTS_TILE_BUCKET] ?? [])])
   }
+
+  onTileChange(change =>
+    change.kind === 'rename' ? followAgentRename(change) : followTileChange(change, changeOwnTiles(change))
+  )
 
   // A shell flip re-homes the strip: all of it into the window's set, or each tab to its own bucket.
   $sessionListSpansProfiles.listen(() => {
@@ -1340,31 +1350,15 @@ function rekeyTileList(
     (selectedStoredSessionId === previousStoredSessionId || selectedStoredSessionId === nextStoredSessionId) &&
     tileBelongsToMain(stale, selectedStoredSessionId!, tileProfile)
 
-  const nextTile = tiles.find(t => t.storedSessionId === nextStoredSessionId && tilesShareOwner(stale, t))
-
-  if (mainOwnsRotation) {
-    return tiles.filter(t => t !== stale)
-  }
-
-  if (nextTile) {
-    return tiles
-      .map(t => (t === nextTile ? mergeSessionTile(stale, t, nextStoredSessionId) : t))
-      .filter(t => t !== stale)
-  }
-
-  return tiles.map(t => (t === stale ? { ...t, storedSessionId: nextStoredSessionId } : t))
+  return mainOwnsRotation ? tiles.filter(t => t !== stale) : rekeyTile(tiles, stale, nextStoredSessionId)
 }
 
 /**
  * Re-home an open tile after auto-compression rotates the conversation's stored
  * id (#98622). Without this, the tile stays keyed on the pre-rotation id while
- * the rest of the app (selection, route, composer) moves to the new tip — the
- * same conversation then renders as two tabs (identical or differently-titled,
- * since each tip is titled independently).
- *
- * Placement fields (`dir`/`anchor`/`before`) are preserved so the pane mirror
- * re-docks the re-keyed tile in the same slot; pane-mirror's wanted-set diff
- * disposes the old pane and adopts the new one from this single change.
+ * the rest of the app moves to the new tip, and one conversation shows two tabs.
+ * The tab's pane is renamed in the layout first, so it keeps its slot and its
+ * place in front (#170378); the pane mirror then swaps the contribution.
  *
  * Main-vs-tile reconciliation is scoped to the same Sessions workspace/owner.
  * Bot tiles and tiles on distinct backend routes remain independent surfaces.
@@ -1381,11 +1375,26 @@ export function rekeySessionTile(
   }
 
   const visibleTiles = $sessionTiles.get()
+  const visibleTile = visibleTiles.find(t => t.storedSessionId === previousStoredSessionId)
 
-  if (visibleTiles.some(t => t.storedSessionId === previousStoredSessionId)) {
+  const owner =
+    (runtimeSessionId ? knownOwnerForSession(runtimeSessionId) : undefined) ??
+    knownSessionOwner(ownerLookupSessionRows(), previousStoredSessionId)
+
+  shareTileChange({
+    id: previousStoredSessionId,
+    kind: 'rekey',
+    scope: visibleTile ? tileScope(visibleTile, liveBucket(visibleTile)) : ownerTileScope(owner),
+    to: nextStoredSessionId
+  })
+
+  if (visibleTile) {
     const nextTiles = rekeyTileList(visibleTiles, profileKey(), previousStoredSessionId, nextStoredSessionId)
 
     if (nextTiles) {
+      const next = nextTiles.find(t => t.storedSessionId === nextStoredSessionId)
+      // No tile left: MAIN already shows this chat, so main takes the front instead.
+      renameTreePane(TILE_PANE_PREFIX + previousStoredSessionId, next ? TILE_PANE_PREFIX + next.storedSessionId : 'workspace')
       saveTiles(nextTiles)
     }
 
@@ -1399,10 +1408,6 @@ export function rekeySessionTile(
   if (candidateBuckets.length === 0) {
     return
   }
-
-  const owner =
-    (runtimeSessionId ? knownOwnerForSession(runtimeSessionId) : undefined) ??
-    knownSessionOwner(ownerLookupSessionRows(), previousStoredSessionId)
 
   const resolvedProfile = ownerProfileKey(owner)
 
@@ -1663,49 +1668,63 @@ export function storedSessionIdForRuntimeId(sessionId: string): null | string {
   return (sessionId === $activeSessionId.get() && $selectedStoredSessionId.get()) || roomMemberStoredId(sessionId)
 }
 
-const BOT_CHAT_SCOPE_KEY = 'hermes.desktop.botChatSessions.v1'
+const restoredBotChats = loadBotChatScopes()
 
 /** Stored ids last opened as a bot's chat. A tile carries `workspaceMode`, but
  *  a bot chat normally lands in MAIN — `in-place` mints no tile when there is
  *  none to front — and main has no tile to carry the scope on. Kept here so a
  *  surface can still tell a companion chat from a working session, persisted
  *  so that survives a relaunch the way tile scope does. */
-export const $botChatSessionIds = atom<ReadonlySet<string>>(
-  new Set((readJson<unknown>(BOT_CHAT_SCOPE_KEY) as unknown[] | null)?.filter(id => typeof id === 'string') ?? [])
-)
+export const $botChatSessionIds = atom<ReadonlySet<string>>(restoredBotChats.ids)
 
 /** The bot-mode scope each stored id was last opened under, for the main tab
- *  (which has no tile to carry one). Window-local: the caption falls back to
- *  the stored title until the chat is opened again. */
-export const $botChatScopes = atom<Readonly<Record<string, SessionTileWorkspaceScope>>>({})
+ *  (which has no tile to carry one). Persisted with the ids, so a Bot Chat
+ *  restored in main still captions by its bot after a relaunch. */
+export const $botChatScopes = atom<Readonly<Record<string, SessionTileWorkspaceScope>>>(restoredBotChats.scopes)
 
-function rememberBotChatScope(storedSessionId: string, scope: SessionTileWorkspaceScope): void {
-  const isBotChat = scope.workspaceMode === 'bots'
-  const current = $botChatSessionIds.get()
-  const { [storedSessionId]: previous, ...rest } = $botChatScopes.get()
+/** Applies one bot-chat-scope-storage transition (null: nothing changed) and persists it. */
+function setBotChatScopes(change: (state: BotChatScopeState) => BotChatScopeState | null, save = true): void {
+  const next = change({ ids: $botChatSessionIds.get(), scopes: $botChatScopes.get() })
 
-  const changed = isBotChat
-    ? previous?.workspaceOwnerKey !== scope.workspaceOwnerKey || previous?.workspaceTabTitle !== scope.workspaceTabTitle
-    : Boolean(previous)
+  if (next) {
+    $botChatScopes.set(next.scopes)
+    $botChatSessionIds.set(next.ids)
 
-  if (changed) {
-    $botChatScopes.set(isBotChat ? { ...rest, [storedSessionId]: scope } : rest)
+    if (save) {
+      saveBotChatScopes(next)
+    }
   }
+}
 
-  if (current.has(storedSessionId) === isBotChat) {
-    return
+/** Bot chats remembered for MAIN ride the same owner routes as the Bot tiles. Another window's
+ *  change is already saved: writing this window's whole map would undo what only that one has. */
+function changeBotChatOwners(change: TileChange, save: boolean): void {
+  if (change.kind === 'drop') {
+    setBotChatScopes(state => reownBotChatScopes(state, owner => !droppedOwner(change, owner)), save)
+    moveWorkspaceOwner(
+      agentOwnerKey(change.connection || LOCAL_CONNECTION_ID, normalizeProfileKey(change.route?.profile ?? change.profile)),
+      null
+    )
+  } else if (change.kind === 'rename') {
+    setBotChatScopes(
+      state =>
+        reownBotChatScopes(
+          state,
+          () => true,
+          scope => {
+            const ownerRoute = renameOwnerRoute(scope.ownerRoute, change)
+            const workspaceOwnerKey = renameAgentOwnerKey(scope.workspaceOwnerKey, change)
+
+            return ownerRoute === scope.ownerRoute && workspaceOwnerKey === scope.workspaceOwnerKey
+              ? scope
+              : { ...scope, ownerRoute, workspaceOwnerKey }
+          }
+        ),
+      save
+    )
+    const connection = change.connectionId ?? LOCAL_CONNECTION_ID
+    moveWorkspaceOwner(agentOwnerKey(connection, change.from), agentOwnerKey(connection, change.to))
   }
-
-  const next = new Set(current)
-
-  if (isBotChat) {
-    next.add(storedSessionId)
-  } else {
-    next.delete(storedSessionId)
-  }
-
-  $botChatSessionIds.set(next)
-  writeJson(BOT_CHAT_SCOPE_KEY, next.size ? [...next] : null)
 }
 
 /** True while this live session is a bot's chat rather than a working session.
@@ -1764,7 +1783,7 @@ export function setSessionTileWorkspaceScope(storedSessionId: string, scope: Ses
 
   // Before the tile lookup: openSession routes every open through here, and a
   // bot chat usually has no tile to record the scope on.
-  rememberBotChatScope(storedSessionId, scope)
+  setBotChatScopes(state => withBotChatScope(state, storedSessionId, scope))
 
   const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
   const workspaceOwnerKey = scope.workspaceMode === 'bots' ? scope.workspaceOwnerKey : undefined
@@ -1944,14 +1963,14 @@ export function unbindTileRuntime(runtimeId: string) {
 // ---------------------------------------------------------------------------
 
 export interface SessionTileDelegate {
-  /** Archive a stored session (the sidebar's archive, incl. tile cleanup). */
-  archiveSession(storedSessionId: string): Promise<void>
+  /** The sidebar's archive verb (incl. tile cleanup): restores the chat when `row` is archived. */
+  archiveSession(storedSessionId: string, row?: SessionInfo): Promise<void>
   /** Branch a stored session into a new chat (the sidebar's branch). */
-  branchSession(storedSessionId: string): Promise<void>
+  branchSession(storedSessionId: string, row?: SessionInfo): Promise<void>
   /** Branch a tile's transcript through the clicked message (`row`: a history-page bubble's durable row). */
   branchSessionAtMessage(storedId: string, runtimeId: string, messageId: string, row?: null | number): Promise<boolean>
   /** Delete a stored session (the sidebar's delete, incl. tile cleanup). */
-  deleteSession(storedSessionId: string): Promise<void>
+  deleteSession(storedSessionId: string, row?: SessionInfo): Promise<void>
   executeSlash(command: string, id: string, options?: SubmitTextOptions & { typed?: boolean }): Promise<boolean | void>
   /** Interrupt a tile's running turn. */
   interruptSession(runtimeId: string): Promise<void>
@@ -2159,17 +2178,8 @@ export function focusOpenSession(
 
   if (tile) {
     const paneId = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
-    revealTreePane(paneId) // un-dismiss + adopt + front in its group
-    const tree = $layoutTree.get()
-    const group = tree ? findGroupOfPane(tree, paneId) : null
 
-    if (!group || !isPaneVisible(paneId)) {
-      return null
-    }
-
-    noteActiveTreeGroup(group.id)
-
-    return 'tile'
+    return frontPane(paneId) ? 'tile' : null // un-dismiss + adopt + front in its group
   }
 
   // Already the main session: front the workspace tab and drop tile focus so the readouts +
@@ -2226,7 +2236,7 @@ export function focusWorkspaceOwnerSessionTile(
       }
     })
     for (const tile of stale) {
-      discardSessionTile(tile.storedSessionId)
+      discardObsoleteTile(tile)
     }
     owned = allOwned.filter(tile => !stale.includes(tile))
   }
@@ -2401,6 +2411,12 @@ export function discardSessionTile(storedSessionId: string) {
   saveTiles($sessionTiles.get().filter(t => t.storedSessionId !== storedSessionId))
 }
 
+/** Discard a tab whose chat no longer exists, in every window. */
+export function discardObsoleteTile(tile: SessionTile) {
+  discardSessionTile(tile.storedSessionId)
+  shareTileChange({ id: tile.storedSessionId, kind: 'close', scope: tileScope(tile, liveBucket(tile)) })
+}
+
 /**
  * Drop every persisted tile owned by a profile that is being deleted — the
  * profile's own session-tile bucket and any Bot Mode tile whose ownerRoute
@@ -2440,7 +2456,6 @@ export function dropTilesForProfile(
   // remotes whose tile key uses the URL fallback. Reuse the writer's resolved
   // connection scope so deletion cannot erase same-named local tabs instead.
   const ambientConnection = tileConnectionId || LOCAL_CONNECTION_ID
-  const removedScope = backendScopeKey(route ? routeConnection : ambientConnection, routeProfile || name)
   const droppedOwner = {
     connectionId: route ? routeConnection || null : ambientConnection,
     profile: routeTarget || routeProfile || name
@@ -2449,67 +2464,67 @@ export function dropTilesForProfile(
   dropPortalAgentProjects(droppedOwner)
   dropDesktopMetricsForProfile(name, (route ? routeConnection : ambientConnection) || LOCAL_CONNECTION_ID)
 
-  const ownerMatches = (owner: SessionProfileRoute | undefined): boolean => {
-    if (!owner) {
-      return false
-    }
-
-    const ownerProfile = normalizeProfileKey(owner.profile)
-    const ownerTarget = normalizeProfileKey(owner.targetProfile)
-    const ownerConnection = String(owner.connectionId ?? '').trim()
-
-    if (routeProfile) {
-      // Source-scoped delete: the route's desktop profile name, backend target,
-      // and connection must all agree with the tile's owner route.
-      return (
-        ownerProfile === routeProfile &&
-        (!routeTarget || ownerTarget === routeTarget) &&
-        (!routeConnection || ownerConnection === routeConnection)
-      )
-    }
-
-    // Ambient delete: only the active connection owns this profile. Legacy
-    // owner routes without an id can be matched to local, but not guessed onto
-    // an id-less remote — that would delete a same-named local Bot tab.
-    return (
-      (ownerProfile === name || ownerTarget === name) && (ownerConnection || LOCAL_CONNECTION_ID) === ambientConnection
-    )
+  // A route-less drop names the connection it ran on: another window can be on a different one.
+  const change: TileChange = {
+    connection: route ? routeConnection : ambientConnection,
+    kind: 'drop',
+    profile: name,
+    ...(route ? { route: { profile: routeProfile, targetProfile: routeTarget || undefined } } : {})
   }
 
-  // The profile's own sessions bucket. Bot tiles and the redesign's window
-  // set are shared buckets keyed by ownerRoute.
-  delete tilesByProfile[removedScope]
-  const owned = (tile: SessionTile) =>
-    ownerMatches(tile.ownerRoute) || (!tile.ownerRoute && tile.openedIn === removedScope)
-  dropClosedTabs(removedScope, owned)
-
-  for (const bucket of [BOTS_TILE_BUCKET, WINDOW_TILE_BUCKET]) {
-    const remaining = tilesByProfile[bucket]?.filter(tile => !owned(tile))
-
-    if (remaining?.length) {
-      tilesByProfile[bucket] = remaining
-    } else {
-      delete tilesByProfile[bucket]
-    }
-  }
-
-  // Live atom: drop the deleted profile's owner-keyed tiles, and — when the
-  // deleted profile IS the live gateway's bucket — the session tiles in view
-  // (the caller re-homes afterwards).
-  const live = $sessionTiles.get()
-
-  const next = live.filter(tile =>
-    tile.workspaceMode === 'bots' || visibleTileScope === WINDOW_TILE_BUCKET
-      ? !owned(tile)
-      : visibleTileScope !== removedScope
-  )
-
-  if (next.length !== live.length) {
-    $sessionTiles.set(next)
-  }
-
+  changeOwnTiles(change)
   persistTiles()
+  changeBotChatOwners(change, true)
+  shareTileChange(change)
   dropProfileKeyedFamilies(name, route)
+}
+
+/** This window's half of a rename: its tabs, and the open chat, which loads again under the new name. */
+function renameOwnTiles(rename: AgentRename): boolean {
+  const live = $sessionTiles.get()
+  const moved = changeTiles({ kind: 'rename', ...rename }, live, liveBucket).filter(tile => !live.includes(tile))
+  const released = releaseRenamedChats(rename, moved, $sessionStates.get(), delegate)
+  const changed = changeOwnTiles({ kind: 'rename', ...rename })
+
+  if (released.size > 0) {
+    $sessionTiles.set($sessionTiles.get().map(tile => (released.has(tile.storedSessionId) ? toStoredTile(tile) : tile)))
+  }
+
+  return changed
+}
+
+/** Every tab the renamed agent owns, in all buckets, the live set and the recently closed ones. */
+function renameTiles(rename: AgentRename): void {
+  const change: TileChange = { kind: 'rename', ...rename }
+  renameOwnTiles(rename)
+  persistTiles()
+  changeBotChatOwners(change, true)
+  shareTileChange(change)
+  renameLastFocusedChat(rename)
+}
+
+/** Only this window's copy: the window that made the change already changed the set the next launch opens with. */
+function followTileChange(change: TileChange, changed: boolean): void {
+  if (changed) {
+    writeOwnWindowJson(TILES_KEY, savedTiles(tilesByProfile))
+  }
+
+  changeBotChatOwners(change, false)
+}
+
+/** Another window renamed an agent, and saved what the windows share. */
+export function followAgentRename(rename: AgentRename): void {
+  followTileChange({ kind: 'rename', ...rename }, renameOwnTiles(rename))
+  migrateSessionOwnerHintsForProfile(rename.from, rename.to, rename.connectionId)
+  $agentRenamed.set(rename)
+}
+
+/** The tabs, cached transcripts and owner hints of an agent renamed on another machine. */
+export function migrateRemoteAgentTabs(rename: AgentRename & { connectionId: string }): void {
+  renameTiles(rename)
+  migrateTranscriptTailsForProfile(rename.from, rename.to, rename.connectionId)
+  migrateSessionOwnerHintsForProfile(rename.from, rename.to, rename.connectionId)
+  $agentRenamed.set(rename)
 }
 
 /**
@@ -2532,36 +2547,9 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   // below contiguous, so waiting for a frozen peer's coordinator cannot expose a half-rename.
   await migrateDesktopMetricsForProfile(from, to)
 
-  const renamed = <T extends StoredTile>(tile: T): T => ({
-    ...tile,
-    ...(tile.openedIn === from ? { openedIn: to } : {}),
-    ownerRoute: renameLocalOwnerRoute(tile.ownerRoute, from, to)
-  })
-
-  const moved = tilesByProfile[from]
-
-  if (moved) {
-    delete tilesByProfile[from]
-    tilesByProfile[to] = [...(tilesByProfile[to] ?? []), ...moved.map(renamed)]
-  }
-
-  for (const bucket of [BOTS_TILE_BUCKET, WINDOW_TILE_BUCKET]) {
-    const shared = tilesByProfile[bucket]
-
-    if (shared) {
-      tilesByProfile[bucket] = shared.map(renamed)
-    }
-  }
-
-  const live = $sessionTiles.get()
-  const next = live.map(renamed)
-
-  if (next.some((t, i) => t.openedIn !== live[i].openedIn || t.ownerRoute !== live[i].ownerRoute)) {
-    $sessionTiles.set(next)
-  }
-
-  persistTiles()
-  renameClosedTabs(renamed)
+  const rename = { from, to }
+  renameTiles(rename)
+  renameAgentStorageKeys(rename)
   migrateTranscriptTailsForProfile(from, to)
   migrateRememberedNavigationForProfile(from, to)
   migrateSessionOwnerHintsForProfile(from, to)
@@ -2579,13 +2567,12 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateComposerReasoningForProfile(from, to)
   composerSpeed.migrate(from, to)
   migrateResumeLastSessionForProfile(from, to)
+  $agentRenamed.set(rename)
 }
 
-/** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it
- *  was, then focus it. Adoption alone is silent (won't steal the active tab),
- *  so a tile restore fronts its pane explicitly. Skips tiles that are live
- *  again (reopened / now the primary). */
-export function reopenLastClosedTile(): void {
+/** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it was, then focus it. Adoption
+ *  alone is silent, so a tile fronts its pane explicitly. Skips tiles that are live again. `goTo` fronts a chat. */
+export function reopenLastClosedTile(goTo: (chat: ClosedPageChat) => boolean = () => false): void {
   reopenLastClosedTab(tile => {
     const { storedSessionId } = tile
 
@@ -2606,7 +2593,7 @@ export function reopenLastClosedTile(): void {
     focusOpenSession(storedSessionId)
 
     return true
-  })
+  }, page => reopenClosedPage(page, goTo))
 }
 
 // ---------------------------------------------------------------------------

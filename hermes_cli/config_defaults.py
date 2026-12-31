@@ -2334,14 +2334,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "servers": {},
     },
     # X (Twitter) Search via xAI's x_search Responses tool. Registers when xAI creds exist
-    # (SuperGrok OAuth or XAI_API_KEY) AND the toolset is enabled in `hermes tools`.
+    # (SuperGrok OAuth or XAI_API_KEY), or when the selected gateway is configured.
     "x_search": {
-        "provider": None,  # "xai-oauth" | "xai" | null (auto: prefers XAI_API_KEY, falls back to OAuth)
+        "provider": None,  # "xai-oauth" | "xai" | "gateway" | null (auto: prefers XAI_API_KEY)
         "model": "grok-4.5",  # xAI model for Responses call; any Grok model with x_search access works.
         "reasoning_effort": None,  # Optional reasoning effort; null keeps the model default.
         "timeout_seconds": 180,  # Request timeout in seconds (minimum 30); complex queries take 60-120s.
         "retries": 2,  # Retries on 5xx / ReadTimeout / ConnectionError (backoff 1.5x attempt s, cap 5s).
-        # Optional OpenAI-compatible Responses gateway. Uses only key_env, never xAI credentials.
+        # OpenAI-compatible Responses gateway; only read when provider is "gateway".
         "gateway": None,
     },
     # External secret sources — pull credentials from secret managers at startup instead of storing

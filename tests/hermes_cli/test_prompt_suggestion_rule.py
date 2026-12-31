@@ -71,3 +71,14 @@ def test_ignores_other_frames_and_malformed_payloads():
 
 def test_trims_the_text():
     assert offered(feed(start("t1"), COMPLETE, suggestion("  next step \n", "t1"))) == "next step"
+
+
+def test_match_as_you_type_returns_remaining_suffix_case_insensitively():
+    track = feed(start("t1"), COMPLETE, suggestion("Run the tests", "t1"))
+    assert offered(track, draft="") == "Run the tests"
+    assert offered(track, draft="run ") == "the tests"
+    assert offered(track, draft="RUN THE T") == "ests"
+    assert offered(track, draft="run the tests") is None
+    assert offered(track, draft="fix it") is None
+    assert offered(track, draft="run\n") is None
+    assert offered(track, draft="run ", has_draft=True) is None

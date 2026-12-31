@@ -363,7 +363,7 @@ def _accepts_var_kwargs(callback: Any) -> bool:
     return any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters)
 
 
-def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
+def _check_manifest_v2(report: DoctorReport, manifest: Any, installed_manifests: Any = None) -> None:
     """Manifest v2 checks: versions, deps, pip declarations, config schema."""
     import re as _re
     import tomllib
@@ -380,16 +380,29 @@ def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
     if api_version is not None and api_version < 1:
         report.warning(f"api_version {api_version} is not a valid API generation (>= 1)")
 
+    declared_deps = []
     for dep in getattr(manifest, "requires_plugins", []) or []:
         dep_id = dep.get("id") if isinstance(dep, dict) else None
         if not dep_id:
             report.warning(f"requires_plugins entry {dep!r} has no plugin id")
             continue
-        vr = dep.get("version_range")
-        if vr:
+        declared_deps.append(dep)
+    if installed_manifests is not None and declared_deps:
+        from hermes_cli.plugins_manifest import _resolve_dependencies
+
+        available = dict(installed_manifests)
+        available[getattr(manifest, "key", None) or manifest.name] = manifest
+        for failure in _resolve_dependencies(available, manifest):
             report.warning(
-                f"requires plugin {dep_id!r} ({vr}) — version ranges are "
-                "advisory; a missing dependency logs a warning at load")
+                f"requires plugin {failure} — dependency is missing, disabled, or "
+                "version-incompatible in the installed profile")
+    else:
+        for dep in declared_deps:
+            vr = dep.get("version_range")
+            if vr:
+                report.warning(
+                    f"requires plugin {dep.get('id')!r} ({vr}) — version ranges are "
+                    "advisory; a missing dependency logs a warning at load")
 
     pydeps = getattr(manifest, "python_dependencies", []) or []
     for req in pydeps:
@@ -468,6 +481,12 @@ def doctor_plugin(target: str | os.PathLike[str] | None = None) -> DoctorReport:
 
     report = DoctorReport(path)
     try:
+        from hermes_cli.plugins import PluginManager
+
+        installed_manifests = PluginManager().installed_manifests()
+    except Exception:
+        installed_manifests = None
+    try:
         with _doctor_runtime(path) as host:
             report.manifest = host.manifest
             report.registered_tools = host.registered_tools
@@ -512,7 +531,7 @@ def doctor_plugin(target: str | os.PathLike[str] | None = None) -> DoctorReport:
                 for name in sorted(registered_names - declared_names):
                     report.warning(f"registration adds {kind} {name!r} not listed in provides_{kind}s")
 
-            _check_manifest_v2(report, host.manifest)
+            _check_manifest_v2(report, host.manifest, installed_manifests=installed_manifests)
     except _DoctorLoadError as exc:
         report.error(str(exc))
     except Exception as exc:

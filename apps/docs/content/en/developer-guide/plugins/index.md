@@ -861,7 +861,7 @@ this Hermes understands still loads with a warning.
 |---|---|---|
 | `manifest_version` | int | Manifest **file-format** version. Absent = `1`. Current max: `2`. Independent from `api_version`. |
 | `api_version` | int | Runtime **plugin API generation** the plugin targets (ctx surface / hook signatures). Deliberately a separate axis from `manifest_version` — an `api_version: 1` plugin can use a v2 manifest. |
-| `requires_plugins` | list | Inter-plugin dependencies: `- id: other-plugin` with optional `version_range: ">=1.0,<2"`. **Advisory**: a missing dependency logs a clear warning but the plugin still loads — probe at runtime with `ctx.has_plugin("other-plugin")`. Load **order** honors these edges: when A requires B, B's `register()` runs before A's (topological sort, alphabetical tiebreak; cycles warn and fall back to alphabetical order). |
+| `requires_plugins` | list | Inter-plugin dependencies: `- id: other-plugin` with optional `version_range`. **Advisory**: a missing dependency logs a clear warning but the plugin still loads — probe at runtime with `ctx.has_plugin("other-plugin")`. Load **order** honors these edges: when A requires B, B's `register()` runs before A's (topological sort, alphabetical tiebreak; cycles warn and fall back to alphabetical order). `hermes plugins doctor` reports missing or version-incompatible dependencies from the installed profile. |
 | `python_dependencies` | list of str | Declared Python requirements (e.g. `"requests>=2.0,<3"`). Installation requests consent; enabling admits the candidate through PM with the existing core, extras, and enabled-plugin union. Successful preparation publishes the environment and configuration transactionally; failure preserves the previous selection and enabled set. Declining leaves the installed plugin disabled. Pin upper bounds. |
 | `python_runtime` | str | `external` — the plugin manages its own interpreter/venv (sidecar pattern); Hermes installs nothing and leaves any `pyproject.toml` alone. |
 | `config_schema` | mapping | JSON-schema-ish description of keys under `plugins.entries.<id>.settings`: `api_url: {type: str, default: "", description: "...", required: false}`. Validated at load; mismatches log actionable warnings naming the key and expected type — never load failures. Types: `str`, `int`, `float`, `bool`, `list`, `dict` (plus JSON-schema aliases) and `secret`. Also drives the settings form in the Desktop Plugins tab — see [Settings form in the Desktop](#settings-form-in-the-desktop). |
@@ -891,6 +891,17 @@ python_dependencies:
 config_schema:
   api_url: {type: str, default: "", description: "Service endpoint"}
 ```
+
+`version_range` grammar (comma-separated clauses are ANDed; an empty range matches any version):
+
+| Range | Meaning |
+|---|---|
+| `>=1.0,<2`, `>1.0`, `<=2.0`, `==1.2.3`, `!=1.3.0` | Comparator clauses as written; a bare version (`1.2`) means `>=1.2`. |
+| `^1.2.3` | `>=1.2.3, <2.0.0` — caret always pins the **major** version. `^1` is `>=1.0.0, <2.0.0`. |
+| `^0.2` | `>=0.2.0, <1.0.0` — the npm 0.x minor-pinning exception is intentionally **not** applied. |
+| `~1.2.3` | `>=1.2.3, <1.3.0`; `~1.2` is `>=1.2.0, <1.3.0`. `~1` (one component) behaves like `^1` (`>=1.0.0, <2.0.0`). |
+
+A dependency whose installed manifest declares no parseable version does not satisfy a non-empty range (reported as `unknown/unversioned`); unparseable constraint clauses are permissive. Version mismatches and missing transitive dependencies are reported by `hermes plugins doctor` and at load time without blocking the load.
 
 :::note[Shared dependency admission]
 Plugin installation requests Python dependency consent. Enabling the plugin

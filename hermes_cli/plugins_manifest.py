@@ -269,6 +269,19 @@ def validate_config_schema(plugin_id: str, schema: Mapping, settings: Mapping) -
     return warnings
 
 
+def _dependency_name_index(manifests: Mapping[str, PluginManifest]) -> dict[str, str]:
+    """Deterministic manifest-name -> registry-key lookup shared by the loader and the checker.
+
+    Keys are visited in sorted order and the first manifest with a given name wins, so a
+    collision resolves to the same plugin during load ordering and dependency diagnostics.
+    """
+    by_name: dict[str, str] = {}
+    for k in sorted(manifests.keys()):
+        if manifests[k].name:
+            by_name.setdefault(manifests[k].name, k)
+    return by_name
+
+
 def resolve_plugin_load_order(manifests: Mapping[str, PluginManifest]) -> list[str]:
     """Return plugin keys in dependency order: B before A when A requires B; alphabetical ties. A cycle warns
     and falls back to alphabetical order for all; a missing dependency warns once but never removes the
@@ -278,10 +291,7 @@ def resolve_plugin_load_order(manifests: Mapping[str, PluginManifest]) -> list[s
     """
     import graphlib
     keys = sorted(manifests.keys())
-    by_name: dict[str, str] = {}
-    for k in keys:
-        if manifests[k].name:
-            by_name.setdefault(manifests[k].name, k)
+    by_name = _dependency_name_index(manifests)
     edges: dict[str, set[str]] = {k: set() for k in keys}
     for k in keys:
         for dep in manifests[k].requires_plugins:
@@ -635,22 +645,26 @@ def _resolve_dependencies(
     manifest: PluginManifest,
     chain: Optional[set[str]] = None,
     _visited: Optional[set[str]] = None,
+    _by_name: Optional[dict[str, str]] = None,
 ) -> list[str]:
     """Resolve *manifest*'s ``requires_plugins`` transitively; return missing/unsatisfied entries.
 
-    Dependencies are matched by registry key or manifest name, as in
-    :func:`resolve_plugin_load_order`. *chain* is the current DFS path and *_visited* holds
+    Dependencies are matched by registry key or manifest name (sorted first-match, shared with
+    :func:`resolve_plugin_load_order`). *chain* is the current DFS path and *_visited* holds
     plugins whose transitive dependencies were already walked, so cycles (A -> B -> A) are
     logged instead of followed forever and diamonds (A -> B -> D, A -> C -> D) recurse into D
-    once. Every incoming edge's ``version_range`` is validated BEFORE the visited check, so a
-    diamond where B accepts D 1.0 and C requires D >= 2.0 still reports C's conflict. Each
-    returned string is a bare dependency id, ``"id (constraint)"`` for a missing dependency, or
-    ``"id (installed X, need Y)"`` for a version mismatch (``unknown/unversioned`` when the
-    installed manifest declares no parseable version). Advisory, like loading: never raises.
+    once. Every resolved edge's ``version_range`` is validated BEFORE the cycle or visited check,
+    so a cycle-closing edge (A v1 -> B -> A >=2) reports its conflict and a diamond where B
+    accepts D 1.0 while C requires D >= 2.0 reports C's conflict. A mismatch does not stop the
+    walk into that installed dependency, so missing transitive dependencies behind it are still
+    reported. Each returned string is a bare dependency id, ``"id (constraint)"`` for a missing
+    dependency, or ``"id (installed X, need Y)"`` for a version mismatch
+    (``unknown/unversioned`` when the installed manifest declares no parseable version).
+    Advisory, like loading: never raises.
     """
     chain = {manifest.key or manifest.name} if chain is None else chain
     _visited = set() if _visited is None else _visited
-    by_name = {m.name: k for k, m in plugins.items() if m.name}
+    by_name = _dependency_name_index(plugins) if _by_name is None else _by_name
     missing: list[str] = []
     for dep in manifest.requires_plugins:
         dep_id = dep.get("id") if isinstance(dep, Mapping) else None
@@ -664,27 +678,28 @@ def _resolve_dependencies(
             names.add(resolved)
         if dep_manifest is not None and dep_manifest.name:
             names.add(dep_manifest.name)
-        if names & chain:
-            logger.warning("Circular dependency detected: %s -> %s", " -> ".join(sorted(chain)), dep_id)
-            continue
         if dep_manifest is None:
             entry = f"{dep_id} ({constraint})" if constraint else dep_id
             if entry not in missing:
                 missing.append(entry)
             continue
-        assert resolved is not None
-        # Validate this edge's constraint even when the dependency was already walked for
-        # another dependent (diamond): a cached walk must never mask a conflicting range.
+        # Validate this resolved edge before cycle/visited skipping: a cycle-closing edge still
+        # carries a constraint that must be checked, and a diamond's later range must not be
+        # masked by an earlier visit.
         failure = _constraint_failure(dep_id, dep_manifest.version, constraint)
-        if failure:
-            if failure not in missing:
-                missing.append(failure)
+        if failure and failure not in missing:
+            missing.append(failure)
+        if names & chain:
+            logger.warning("Circular dependency detected: %s -> %s", " -> ".join(sorted(chain)), dep_id)
             continue
+        assert resolved is not None
         if resolved in _visited:
             continue
         _visited.add(resolved)
         chain.add(resolved)
-        for entry in _resolve_dependencies(plugins, dep_manifest, chain, _visited):
+        # Keep walking even when this edge's range mismatch was recorded: the dependency is
+        # installed, so its own missing/unsatisfied dependencies are still reachable.
+        for entry in _resolve_dependencies(plugins, dep_manifest, chain, _visited, by_name):
             if entry not in missing:
                 missing.append(entry)
         chain.discard(resolved)

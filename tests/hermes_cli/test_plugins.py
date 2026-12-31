@@ -2715,6 +2715,48 @@ class TestResolveDependenciesRecursive:
         }
         assert _resolve_dependencies(manifests, manifests["a"]) == []
 
+    def test_cycle_closing_edge_still_validates_version_range(self):
+        """A v1 -> B -> A >=2 reports the conflict on the cycle-closing edge."""
+        manifests = {
+            "a": self._manifest("a", version="1.0.0"),
+            "b": self._manifest("b", requires=[{"id": "a", "version_range": ">=2.0"}]),
+        }
+        manifests["a"].requires_plugins = [{"id": "b"}]
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("a" in m and ">=2.0" in m and "1.0.0" in m for m in missing), missing
+
+    def test_cycle_closing_edge_satisfied_range_has_no_false_conflict(self):
+        manifests = {
+            "a": self._manifest("a", version="2.0.0"),
+            "b": self._manifest("b", requires=[{"id": "a", "version_range": ">=2.0"}]),
+        }
+        manifests["a"].requires_plugins = [{"id": "b"}]
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_version_mismatch_still_walks_installed_dependency(self):
+        """A version mismatch on B must not hide B's own missing dependency C."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b", "version_range": ">=2.0"}]),
+            "b": self._manifest("b", version="1.0.0", requires=[{"id": "c"}]),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("b" in m and ">=2.0" in m for m in missing), missing
+        assert "c" in missing, missing
+
+    def test_name_index_is_sorted_first_match_like_loader(self):
+        """Name collisions resolve alphabetically by key, not last-insertion order."""
+        manifests = {
+            "a-impl": self._manifest("shared", version="2.0.0", key="a-impl"),
+            "z-impl": self._manifest("shared", version="1.0.0", key="z-impl"),
+        }
+        manifests["user"] = self._manifest(
+            "user", requires=[{"id": "shared", "version_range": ">=2.0"}],
+        )
+        assert _resolve_dependencies(manifests, manifests["user"]) == []
+        order = resolve_plugin_load_order(manifests)
+        assert order.index("a-impl") < order.index("user")
+        assert order.index("a-impl") < order.index("z-impl")
+
 
 class TestSatisfiesVersionConstraint:
     """``_satisfies_version``: comparators plus npm-style ``^`` / ``~`` ranges."""
@@ -2792,6 +2834,7 @@ class TestCheckDependenciesManagerMethod:
         mgr = PluginManager()
         mgr._plugins["base"] = LoadedPlugin(
             manifest=PluginManifest(name="base", key="base", version="1.0.0"),
+            enabled=True,
         )
         consumer = PluginManifest(
             name="consumer", key="consumer",
@@ -2804,12 +2847,26 @@ class TestCheckDependenciesManagerMethod:
         mgr = PluginManager()
         mgr._plugins["base"] = LoadedPlugin(
             manifest=PluginManifest(name="base", key="base", version="2.5.0"),
+            enabled=True,
         )
         consumer = PluginManifest(
             name="consumer", key="consumer",
             requires_plugins=[{"id": "base", "version_range": ">=2.0"}],
         )
         assert mgr.check_dependencies(consumer) == []
+
+    def test_disabled_placeholder_is_not_a_clean_dependency(self):
+        mgr = PluginManager()
+        mgr._plugins["base"] = LoadedPlugin(
+            manifest=PluginManifest(name="base", key="base", version="2.5.0"),
+            enabled=False,
+        )
+        consumer = PluginManifest(
+            name="consumer", key="consumer",
+            requires_plugins=[{"id": "base", "version_range": ">=2.0"}],
+        )
+        missing = mgr.check_dependencies(consumer)
+        assert any("base" in m for m in missing), missing
 
     def test_missing_dependency_reported(self):
         mgr = PluginManager()
@@ -2818,6 +2875,28 @@ class TestCheckDependenciesManagerMethod:
             requires_plugins=[{"id": "ghost"}],
         )
         assert "ghost" in mgr.check_dependencies(consumer)
+
+
+class TestDoctorDependencyInspection:
+    def test_doctor_reports_missing_requires_plugins_dependency(self, tmp_path, monkeypatch):
+        from hermes_cli.plugin_dev import doctor_plugin
+
+        hermes_home = tmp_path / "doctor-home"
+        bundled = tmp_path / "empty-bundled"
+        bundled.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+        plugin = _make_plugin_dir(
+            hermes_home / "plugins", "needy-doctor",
+            manifest_extra={
+                "manifest_version": 2,
+                "requires_plugins": [{"id": "ghost-plugin", "version_range": ">=1.0"}],
+            },
+            auto_enable=False,
+        )
+        report = doctor_plugin(plugin)
+        messages = [finding.message for finding in report.findings]
+        assert any("ghost-plugin" in message and ">=1.0" in message for message in messages), messages
 
 
 class TestOwnershipAwareHookTeardown:

@@ -12,6 +12,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -60,6 +61,7 @@ from tests.waiting import wait_until
 
 OID = "0123456789abcdef0123456789abcdef"
 NONCE = "fedcba9876543210"
+LOGIN_SHELLS = [s for s in ("sh", "dash", "bash", "zsh", "ksh", "tcsh", "csh", "fish") if shutil.which(s)]
 POSIX_SHELLS = [s for s in ("sh", "dash") if shutil.which(s)]
 
 
@@ -332,7 +334,9 @@ def remote_home(tmp_path):
 
 def _run_remote(shell: str, command: str, home: Path) -> subprocess.CompletedProcess:
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
-    return subprocess.run([shell, "-c", command], env=env, capture_output=True, text=True, timeout=30, check=False)
+    res = subprocess.run([shell, "-c", posix_exec_command(command)], env=env, capture_output=True, text=True,
+                         timeout=30, check=False)
+    return subprocess.CompletedProcess(res.args, res.returncode, unframe_exec_output(res.stdout), res.stderr)
 
 
 def _kill(pid: int) -> None:
@@ -351,6 +355,8 @@ def _kill(pid: int) -> None:
     "printf 'no trailing newline'",
     "echo out; echo err >&2; exit 3",
     "x=1; [ ! -z \"$x\" ] && echo 'hi!' \"${x}!1\"",
+    "printf '%s\\n' 'ABC{one,two} XYZ' \"double {three,four}\" 'odd \" {five,six}'",
+    "case x in x) printf '%s\\n' '0' '7' '\\0047' '\\c' '日本語 {α,β}';; esac",
 ])
 def test_exec_command_returns_only_the_payload_stdout_after_login_shell_noise(shell, script):
     """A login shell that prints while starting (an ``echo`` in config.fish/.zshenv/.tcshrc) must
@@ -371,6 +377,22 @@ def test_exec_command_returns_only_the_payload_stdout_after_login_shell_noise(sh
     copy_after_begin_marker(iter([crlf.encode()[i:i + 7] for i in range(0, len(crlf.encode()), 7)] + [b""]).__next__,
                             copied.append)
     assert b"".join(copied).startswith(direct.stdout.replace("\n", "\r\n").encode())
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("login_shell", LOGIN_SHELLS)
+def test_exec_command_preserves_quoted_braces_across_login_shells(login_shell):
+    """Regression for #179659: macOS /bin/sh (Bash 3.2) brace-expanded {...} literals when quotes
+    inside printf %b interacted with the outer double-quoted command substitution."""
+    py = shutil.which("python3") or sys.executable
+    script = (
+        "printf '%s\\n' 'ABC{one,two} XYZ' \"double {three,four}\"\n"
+        f"'{py}' -c \"print({{'a': 1, 'b': 2}})\""
+    )
+    cmd = f"printf 'Welcome banner'; {posix_exec_command(script)}"
+    res = subprocess.run([login_shell, "-c", cmd], capture_output=True, text=True, timeout=30, check=False)
+    assert res.returncode == 0, res.stderr
+    assert unframe_exec_output(res.stdout) == "ABC{one,two} XYZ\ndouble {three,four}\n{'a': 1, 'b': 2}\n"
 
 
 @pytest.mark.platforms("posix")
@@ -411,8 +433,9 @@ class _LocalShell:
 
     def exec(self, remote_command: str, *, timeout_s=None, stdin_data=None) -> str:
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home)}
-        return subprocess.run(["sh", "-c", remote_command], env=env, input=stdin_data, capture_output=True,
-                              text=True, timeout=30, check=True).stdout
+        out = subprocess.run(["sh", "-c", posix_exec_command(remote_command)], env=env, input=stdin_data,
+                             capture_output=True, text=True, timeout=30, check=True).stdout
+        return unframe_exec_output(out)
 
 
 @pytest.mark.platforms("posix")

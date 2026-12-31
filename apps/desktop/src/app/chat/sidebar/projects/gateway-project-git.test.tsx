@@ -191,6 +191,9 @@ describe("another gateway's project git", () => {
       expect(screen.queryByText(/remove worktree/i)).toBeNull()
       fireEvent.click(open)
       await waitFor(() => expect(reveal).toHaveBeenCalledWith(path))
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions' }), { button: 0, ctrlKey: false })
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide from sidebar' }))
+      await waitFor(() => expect(screen.queryByRole('button', { name: /new session/i })).toBeNull())
       expect(api).not.toHaveBeenCalled()
     } finally {
       drag.mockRestore()

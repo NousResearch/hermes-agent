@@ -1450,6 +1450,10 @@ class SessionRepository(Protocol):
         """The ids among ``session_ids`` whose row is in ``workspace``, by the rule ``SessionQuery.workspace_key`` filters by."""
         ...
 
+    def saved_checkouts(self) -> tuple[PickerRoot, ...]:
+        """Distinct saved checkout identities for non-archived sessions, independent of page size."""
+        ...
+
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId], reply_ids: Sequence[SessionId]) -> PickerFacts:
         """The picker's facts in one read: the ``roots`` of ``root_ids``, the picker columns of ``segment_ids`` and the last reply of each of ``reply_ids``."""
         ...

@@ -104,6 +104,11 @@ def test_history_reuses_only_complete_share_identity_without_probing(monkeypatch
     git_probe.invalidate()
     assert git_probe.resolve(cwd) is None
     assert counted == []
+    for common in (root + "/modules/vendor", root + "/bare.git", ""):
+        git_probe.invalidate()
+        with monkeypatch.context() as online:
+            online.setattr(git_probe, "run_git", lambda path, *args: checkout if "--show-toplevel" in args else common)
+            assert git_probe.common_repo_root(cwd) == (checkout if common else "")
 
 
 @pytest.mark.platforms("linux")

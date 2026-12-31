@@ -901,6 +901,11 @@ class SQLiteSessionRepository:
         with refusals(holder):
             return frozenset(SessionId(sid) for sid in stored_reads.sessions_in_workspace(holder, session_ids, workspace))
 
+    def saved_checkouts(self) -> tuple[PickerRoot, ...]:
+        holder = self._store.holder()
+        with refusals(holder):
+            return tuple(PickerRoot(**row) for row in stored_reads.saved_checkouts(holder))
+
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId],
                              reply_ids: Sequence[SessionId]) -> PickerFacts:
         holder = self._store.holder()

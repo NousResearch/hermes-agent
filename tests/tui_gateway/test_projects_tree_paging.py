@@ -196,6 +196,11 @@ def test_explicit_share_move_persists_checkout_for_offline_tree_and_drill_in(mon
     main, = _seed_chats(home, 1, cwd=common + "/src", prefix="home", git_repo_root=common)
     older, = _seed_chats(home, 1, cwd=checkout + "/older/sub", prefix="older", git_repo_root=common)
     legacy_path = common + "-topic"
+    internal = common + "/.worktrees/topic"
+    nested = checkout + "/vendor/lib"
+    inner, = _seed_chats(home, 1, cwd=nested, prefix="nested", git_repo_root=nested)
+    inside, = _seed_chats(home, 1, cwd=internal + "/src", prefix="inside", git_repo_root=common)
+    _seed_chats(home, 1, cwd=checkout + "/new", prefix="new", git_repo_root=common, base_ts=1_900_000_000.0)
     legacy, = _seed_chats(home, 1, cwd=legacy_path, prefix="legacy", git_repo_root=common)
     through_alias, = _seed_chats(home, 1, cwd=common + "/junction", prefix="junction", git_repo_root=common)
     task, = _seed_chats(home, 1, cwd=common + "/.worktrees/t_bad/pkg", prefix="task", git_repo_root=common)
@@ -229,18 +234,25 @@ def test_explicit_share_move_persists_checkout_for_offline_tree_and_drill_in(mon
         for overview, detail in [({}, {}), ({"per_project_limit": 25}, {"limit": 25})]:
             tree = _ok_rpc("projects.tree", overview)
             node, = [p for p in tree["projects"] if p["path"] == common]
-            assert set(node["sessionIds"]) == {main, linked, alias, task, older, legacy, through_alias}
+            assert set(node["sessionIds"]) == {main, linked, alias, task, older, legacy, through_alias, inside, "new-000"}
+            assert any(p["path"] == nested and p["sessionIds"] == [inner] for p in tree["projects"])
             page = _ok_rpc("projects.project_sessions", {"project_id": node["id"], **detail})["project"]
             lanes = {g["path"]: g for g in page["repos"][0]["groups"]}
             assert lanes[common]["isMain"]
             assert lanes[common + "/.worktrees"]["isKanban"]
             lane, = [lanes[path] for path in (checkout, alternate) if path in lanes]
             assert not lane["isMain"]
-            assert {s["id"] for s in lane["sessions"]} == {linked, alias, older, through_alias}
+            assert {s["id"] for s in lane["sessions"]} == {linked, alias, older, through_alias, "new-000"}
+            assert not lanes[internal]["isMain"] and not lanes[internal]["isGit"]
+            assert lanes[internal]["label"] == "topic"
+            assert [s["id"] for s in lanes[internal]["sessions"]] == [inside]
             assert [s["id"] for s in lanes[common]["sessions"]] == [main]
             assert not lanes[legacy_path]["isMain"]
             assert not lanes[legacy_path]["isGit"]
             assert [s["id"] for s in lanes[legacy_path]["sessions"]] == [legacy]
+        project = _ok_rpc("projects.project_sessions", {"project_id": node["id"], "session_limit": 1})["project"]
+        assert project["sessionIds"] == ["new-000"]
+        assert project["repos"][0]["groups"][0]["path"] == checkout
     assert not probes
 
 

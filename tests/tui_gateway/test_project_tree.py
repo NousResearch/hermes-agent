@@ -367,6 +367,17 @@ def test_unc_sibling_name_does_not_prove_a_checkout_was_deleted():
     project, = projects["projects"]
     assert project["path"] == sibling
 
+    wsl = "//wsl.localhost/Ubuntu/repo"
+    worktree = "//wsl$/Ubuntu/repo/.worktrees/fix"
+    sessions = [_session(worktree + "/src", repo_root=wsl), _session("//wsl$/Ubuntu/repo/pkg", repo_root=wsl)]
+    tree = pt.build_tree([_project("p_wsl", "WSL", ["//wsl$/Ubuntu/repo"])], sessions, [], hydrate=True)
+    project, = tree["projects"]
+    assert project["sessionCount"] == 2
+    repo, = project["repos"]
+    groups = {group["path"]: group for group in repo["groups"]}
+    assert groups[wsl]["isMain"]
+    assert not groups[worktree]["isMain"] and not groups[worktree]["isGit"]
+
 
 def test_posix_path_identity_remains_case_sensitive():
     explicit = _project("p_notes", "Notes", ["/Work/Notes"])

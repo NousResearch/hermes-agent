@@ -207,20 +207,25 @@ def test_missing_checkout_column_is_optional_until_writer_reconciles(tmp_path):
         db.close()
     conn = sqlite3.connect(path)
     try:
+        conn.execute("DROP INDEX idx_sessions_saved_checkouts")
         conn.execute("ALTER TABLE sessions DROP COLUMN git_worktree_root")
         conn.commit()
     finally:
         conn.close()
     with open_persistence_reader(path, check_drift=True) as reader:
         sid = SessionId("s")
-        assert reader.sessions.get(sid).git_worktree_root is None
+        assert reader.sessions.saved_checkouts() == ()
+        old = reader.sessions.get(sid)
+        assert old and old.git_worktree_root is None
         saved = reader.sessions.picker_session_facts([sid], [], []).roots[sid]
         assert (saved.git_repo_root, saved.git_worktree_root) == ("/repo", None)
     writer = StoreHolder(path)
     try:
-        assert get_session(writer, "s")["git_worktree_root"] is None
+        before = get_session(writer, "s")
+        assert before and before["git_worktree_root"] is None
         update_session_cwd(writer, "s", "/repo/subdir", "main", "/repo", git_worktree_root="/repo")
-        assert get_session(writer, "s")["git_worktree_root"] == "/repo"
+        after = get_session(writer, "s")
+        assert after and after["git_worktree_root"] == "/repo"
     finally:
         writer.close()
 

@@ -56,7 +56,7 @@ from ..conversation import _turn_policy as policy
 from ..conversation.transcript_store import _messages_namespace, _Transcript, insert_rows, newest_transcript_timestamp
 from .state_meta import state_meta_table
 
-_IMPORT_PASSTHROUGH = ("user_id", "model", "end_reason", "cwd", "git_branch", "git_repo_root", "title")
+_IMPORT_PASSTHROUGH = ("user_id", "model", "end_reason", "cwd", "git_branch", "git_repo_root", "git_worktree_root", "title")
 _IMPORT_FLAGS = ("archived", "auto_archived", "pinned", "hidden")
 _MESSAGE_PASSTHROUGH = (
     "tool_call_id", "tool_name", "effect_disposition", "finish_reason", "reasoning", "reasoning_content", "platform_message_id",

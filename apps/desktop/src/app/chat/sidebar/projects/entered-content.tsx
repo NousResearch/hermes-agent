@@ -266,6 +266,7 @@ function RepoFlatSection({
           // "new session here" and "remove worktree" have no single target.
           onNewSession={group.isKanban ? undefined : onNewSession}
           onNewSessionSplit={group.isKanban ? undefined : onNewSessionSplit}
+          onHide={() => dismissWorktree(laneKey(group))}
           onRemove={
             group.isMain ||
             group.isKanban ||

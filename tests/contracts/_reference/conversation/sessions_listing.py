@@ -803,6 +803,13 @@ class SessionListingMixin:
         table = self._table(self._backend.scope)
         return frozenset(SessionId(sid) for sid in session_ids if sid in table and _in_workspace(table[sid], workspace))
 
+    def saved_checkouts(self) -> tuple[PickerRoot, ...]:
+        return tuple(dict.fromkeys(
+            PickerRoot(cwd=row["cwd"], git_repo_root=row["git_repo_root"], git_worktree_root=row["git_worktree_root"])
+            for row in self._table(self._backend.scope).values()
+            if not row["archived"] and row.get("git_worktree_root") is not None and row["git_repo_root"] is not None
+        ))
+
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId],
                              reply_ids: Sequence[SessionId]) -> PickerFacts:
         scope = self._backend.scope

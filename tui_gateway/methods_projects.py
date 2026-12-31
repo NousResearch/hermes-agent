@@ -542,14 +542,14 @@ def _build_project_tree(
         sessions, projects, discovered, active_id = _project_tree_inputs(
             persistence, session_limit, include_discovered=include_discovered, include_pinned=include_pinned,
             include_preview=include_preview)
-        resolve = git_probe.history_resolver(persistence, sessions)
+        paths = [str(f.get("path") or "") for p in projects if not p.get("archived")
+                 for f in (p.get("folders") or [])]
+        paths.extend(str(r.get("root") or "") for r in discovered)
+        resolve = git_probe.history_resolver(persistence, sessions, paths)
     if fetched_count_out is not None:
         fetched_count_out[:] = [len(sessions)]
     # build_tree also resolves declared project folders and discovered roots — warm them too.
-    git_probe.warm_roots(
-        [str(f.get("path") or "") for p in projects if not p.get("archived")
-         for f in (p.get("folders") or [])]
-        + [str(r.get("root") or "") for r in discovered])
+    git_probe.warm_roots(paths)
     tree = project_tree.build_tree(
         projects, sessions, discovered, resolve, preview_limit=preview_limit,
         hydrate=hydrate, is_junk_root=_per_build_memo(_is_repo_junk),

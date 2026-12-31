@@ -346,6 +346,17 @@ def _last_reply(candidates) -> Optional[str]:
     return None
 
 
+def saved_checkouts(holder: StoreHolder) -> list[dict]:
+    """A read-only connection may be looking at a pre-checkout schema."""
+    if "git_worktree_root" in sql_common.absent_optional_columns(holder, "sessions"):
+        return []
+    with holder._read_ctx() as conn:
+        return [dict(row) for row in conn.execute(
+            "SELECT DISTINCT cwd, git_repo_root, git_worktree_root FROM sessions "
+            "WHERE archived = 0 AND git_worktree_root IS NOT NULL AND git_repo_root IS NOT NULL"
+        )]
+
+
 def picker_session_facts(holder: StoreHolder, root_ids: Iterable[str], unlisted_ids: Iterable[str],
                          segment_ids: Iterable[str]) -> tuple[dict, dict, dict]:
     """``(roots, unlisted, last replies)`` in one store checkout. *roots*: opening cwd and saved Git roots.

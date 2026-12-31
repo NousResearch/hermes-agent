@@ -167,6 +167,33 @@ describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
     expect(overlaid.groups.find(g => g.path === other)?.sessions).toEqual([live])
   })
 
+  it('retains a moved share lane beside a discovered checkout with the same name', () => {
+    const path = '//wsl$/Ubuntu/feat'
+    const moved = '//wsl.localhost/Ubuntu/moved'
+    const group = lane({ id: path, label: 'feat', path, isMain: false, sessions: [makeCwdSession(path)] })
+    const repo = { id: 'repo', path: '//wsl$/Ubuntu/repo', label: 'repo', sessionCount: 1, groups: [group] }
+    const groups = mergeRepoWorktreeGroups(repo, [
+      { branch: 'feat', detached: false, isMain: false, locked: false, path: moved }
+    ])
+    const live = makeCwdSession('//wsl$/Ubuntu/moved/src', { id: 'live' })
+    const overlay = overlayRepoLanes({ ...repo, groups }, [live])
+
+    expect(overlay.groups.find(g => g.path === moved)?.sessions).toEqual([live])
+    expect(overlay.groups.find(g => g.path === path)?.sessions).toEqual(group.sessions)
+    expect(overlay.sessionCount).toBe(2)
+  })
+
+  it('keeps an existing chat in its saved checkout when cwd is a junction into the repo', () => {
+    const path = '//host/share/linked'
+    const saved = makeCwdSession('//?/UNC/host/share/repo/alias', { id: 'saved' })
+    const group = lane({ id: path, label: 'linked', isMain: false, isGit: true, path, sessions: [saved] })
+    const repo = { id: 'repo', path: '//host/share/repo', label: 'repo', sessionCount: 1, groups: [group] }
+    const overlay = overlayRepoLanes(repo, [{ ...saved, title: 'updated' }])
+
+    expect(overlay.groups).toHaveLength(1)
+    expect(overlay.groups[0]).toMatchObject({ path, sessions: [{ id: saved.id, title: 'updated' }] })
+  })
+
   it('does not add an empty detached lane for another spelling of a known worktree', () => {
     const saved = String.raw`\\Host\Share\work`
     const group = lane({ id: saved, label: 'topic', isMain: false, path: saved, sessions: [makeCwdSession(saved)] })

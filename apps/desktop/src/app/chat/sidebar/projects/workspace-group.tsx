@@ -35,6 +35,7 @@ interface SidebarWorkspaceGroupProps {
   onNewSessionSplit?: NewSessionSplitHandler
   // When set (linked worktree rows), shows a remove affordance that runs a real
   // `git worktree remove`.
+  onHide?: () => void
   onRemove?: () => void
   /** Another gateway's project: the lane's branch switch runs on that gateway's git. */
   owner?: AgentProfileRoute
@@ -82,6 +83,7 @@ export function SidebarWorkspaceGroup({
   renderRows,
   onNewSession,
   onNewSessionSplit,
+  onHide,
   onRemove,
   owner
 }: SidebarWorkspaceGroupProps) {
@@ -242,13 +244,13 @@ export function SidebarWorkspaceGroup({
           totals={{ tokens: usage?.tokens ?? 0 }}
         />
       ) : (
-        <WorkspaceContextMenu onRemove={onRemove} path={actionPath}>
+        <WorkspaceContextMenu onHide={onHide} onRemove={onRemove} path={actionPath}>
           <WorkspaceHeader
             action={
               (onNewSession || actionPath) && (
                 <div className="flex items-center">
                   {addButton}
-                  {actionPath && <WorkspaceMenu onRemove={onRemove} path={actionPath} />}
+                  {actionPath && <WorkspaceMenu onHide={onHide} onRemove={onRemove} path={actionPath} />}
                 </div>
               )
             }

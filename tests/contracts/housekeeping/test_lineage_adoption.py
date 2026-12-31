@@ -40,7 +40,12 @@ def _rows(store, sid):
 
 def test_adoption_imports_the_lineage_and_retires_the_donor(stores):
     local, donor = stores
+    root, checkout = "//host/share/main", "//host/share/topic"
+    donor.sessions.update_cwd(SessionId("s-atip"), checkout + "/src", "topic", root, git_worktree_root=checkout)
     result = adopt_session_lineage(local, donor, "s-atip")
+    adopted = local.sessions.get(SessionId("s-atip"))
+    assert adopted and adopted.git_worktree_root == checkout
+    assert [(r.git_repo_root, r.git_worktree_root) for r in local.sessions.saved_checkouts()] == [(root, checkout)]
     # CONTRACT: the import counts plus ``adopted`` and ``donor_retired``.
     assert result == {"ok": True, "imported": 2, "skipped": 0, "detached": 0, "imported_ids": ["s-aroot", "s-atip"], "skipped_ids": [],
                       "errors": [], "adopted": True, "donor_retired": True}

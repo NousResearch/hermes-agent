@@ -7,6 +7,7 @@ would otherwise re-spawn ``git`` on every sidebar open, while the TTL keeps ``gi
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from collections.abc import Iterable
@@ -136,6 +137,8 @@ def common_repo_root(cwd: str) -> str:
             gitdir = os.path.normpath(gitdir) if is_unc_path(gitdir) else os.path.realpath(gitdir)
             if os.path.basename(gitdir) == ".git":
                 return os.path.dirname(gitdir).replace(os.sep, "/")
+            # Submodules and separate Git directories name metadata, not the checkout.
+            return repo_root(cwd)
         # A failed second probe on a share does not prove this is the main checkout.
         return "" if is_unc_path(cwd) else repo_root(cwd)
 
@@ -160,8 +163,8 @@ def root_key(path: str) -> str:
     key = os.path.normcase(os.path.normpath(path))
     # Windows file pickers may use the extended namespace for Git's ordinary share.
     if key.startswith(("\\\\?\\unc\\", "\\\\.\\unc\\")):
-        return "\\\\" + key[8:]
-    return key
+        key = "\\\\" + key[8:]
+    return re.sub(r"^\\\\wsl\$(?=\\)", lambda _: r"\\wsl.localhost", key)
 
 
 def checkout_key(path: str) -> str:
@@ -188,49 +191,29 @@ def needs_git_metadata(row) -> bool:
     )
 
 
-def history_resolver(persistence, sessions):
-    """Use stored checkout pairs for this profile and tree only. Never populate the process cache from a DB."""
+def history_resolver(persistence, sessions, extra_paths=()):
+    """Resolve exact saved paths without probing shares or leaking across profiles."""
     if os.name != "nt" or persistence is None:
         return resolve
-    shared = {s["id"]: s for s in sessions if is_unc_path(s.get("cwd") or "")}
-    if not shared:
+    if not any(is_unc_path(s.get("cwd") or "") for s in sessions) and not any(map(is_unc_path, extra_paths)):
         return resolve
-    # One indexed batch, even on compact project pages. Recheck the session identity in case a move
-    # committed between the listing and this read. A branch or subfolder alone never proves a checkout.
-    saved = persistence.sessions.picker_session_facts(tuple(shared), (), ()).roots
+    # A partial covering index keeps this independent of the overview and drill-in limits.
+    # A reused directory with conflicting identities must not retarget a chat.
     pairs: dict[str, dict[str, str] | None] = {}
-    checkouts: set[str] = set()
-    for sid, row in saved.items():
+    for row in persistence.sessions.saved_checkouts():
         root, checkout = row.git_repo_root, row.git_worktree_root
-        if not root or not checkout or not row.cwd or not is_unc_path(checkout):
+        if not root or not checkout or not is_unc_path(checkout):
             continue
-        if row.cwd != shared[sid]["cwd"] or root != shared[sid].get("git_repo_root"):
-            continue
-        # A verified checkout may have been reached via an alias. The alias identifies
-        # this directory only. Descendants can inherit only from an actual checkout.
         top = checkout_key(checkout)
-        if top != checkout_key(root):
-            checkouts.add(top)
         pair = {"repo_root": root, "worktree_root": checkout}
-        for key in (checkout_key(row.cwd), top):
+        for key in (checkout_key(row.cwd or ""), top):
             previous = pairs.setdefault(key, pair)
             if previous and (checkout_key(previous["repo_root"]) != checkout_key(root)
                              or checkout_key(previous["worktree_root"]) != top):
                 pairs[key] = None
 
     def lookup(path):
-        live = resolve(path)
-        if live or not is_unc_path(path):
-            return live
-        key = checkout_key(path)
-        if key in pairs:
-            return pairs[key]
-        # Work upwards, nearest first, without touching the share or walking past its root.
-        while (parent := os.path.dirname(key)) != key:
-            if parent in checkouts:
-                return pairs[parent]
-            key = parent
-        return None
+        return resolve(path) or (pairs.get(checkout_key(path)) if is_unc_path(path) else None)
 
     return lookup
 

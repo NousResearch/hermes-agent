@@ -644,6 +644,9 @@ BEGIN
 # otherwise dies on the bare FK with no hint. It prints the RAISE text verbatim and buckets errors by phrase,
 # so the text must stay free of the words it reads as storage damage, lock contention or disk trouble.
 DEFERRED_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_sessions_saved_checkouts
+    ON sessions(cwd, git_repo_root, git_worktree_root)
+    WHERE archived = 0 AND git_worktree_root IS NOT NULL AND git_repo_root IS NOT NULL;
 DROP TRIGGER IF EXISTS sessions_turn_clock_end;
 CREATE TRIGGER IF NOT EXISTS sessions_turn_clock_end
 AFTER UPDATE OF ended_at ON sessions

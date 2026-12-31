@@ -113,9 +113,6 @@ const segments = (path: string): string[] =>
     .split(/[/\\]/)
     .filter(Boolean)
 
-/** A path with trailing separators stripped, for stable equality checks. */
-const normalizePath = (path: null | string | undefined): string => (path ?? '').replace(/[/\\]+$/, '')
-
 // Windows spellings: drive-letter (`C:\…`), UNC (`\\srv`, `//srv`), or any
 // backslash-rooted path (`\wsl.localhost\…`). A single leading `/` stays POSIX.
 // Mirrors the backend `_is_windows_path` so the live overlay places rows into
@@ -134,28 +131,29 @@ const isWindowsPath = (path: string): boolean =>
  * accented project folder would otherwise render empty (#65014). Mirrors
  * `_comparison_segments` in `tui_gateway/project_tree.py`.
  */
-const comparisonSegments = (path: string): string[] => {
-  // The Windows API may preserve an extended UNC prefix that Git omits.
-  // Strip only that namespace for comparison, never for the emitted path.
+const isShare = (path?: null | string) => /^[/\\]{2}/.test(path ?? '')
+
+const comparisonSegments = (path: string, checkout = false): string[] => {
   const comparable = path.replace(/^[/\\]{2}[?.][/\\]unc[/\\]/i, '//')
-  const segs = segments(comparable).map(seg => seg.normalize('NFC'))
+  const parts = segments(comparable).map(seg => seg.normalize('NFC'))
 
-  return isWindowsPath(path) ? segs.map(seg => seg.toLowerCase()) : segs
-}
-
-/** Canonical per-host comparison key (separator/case/trailing-slash agnostic). */
-const pathKey = (path: null | string | undefined): string => comparisonSegments(path ?? '').join('/')
-
-/** UNC checkout names can be case-sensitive, even when the desktop runs on Windows. */
-export const checkoutKey = (path: null | string | undefined): string => {
-  if (!path || !/^[/\\]{2}/.test(path)) {
-    return pathKey(path)
+  if (!isWindowsPath(path)) {
+    return parts
   }
 
-  const [host, share, ...tail] = segments(path.replace(/^[/\\]{2}[?.][/\\]unc[/\\]/i, '//'))
+  const share = isShare(path)
 
-  return [host?.toLowerCase(), share?.toLowerCase(), ...tail].join('/')
+  if (share && parts[0]?.toLowerCase() === 'wsl$') {
+    parts[0] = 'wsl.localhost'
+  }
+
+  // Windows server/share names ignore case. Folders on the share may not.
+  return parts.map((part, i) => (checkout && share && i >= 2 ? part : part.toLowerCase()))
 }
+
+const pathKey = (path: null | string | undefined): string => comparisonSegments(path ?? '').join('/')
+
+export const checkoutKey = (path: null | string | undefined): string => comparisonSegments(path ?? '', true).join('/')
 
 /** Segment depth of a path, counted like {@link isPathUnder} compares it. */
 export const pathDepth = (path: null | string | undefined): number => comparisonSegments(path ?? '').length
@@ -319,7 +317,7 @@ export function mergeRepoWorktreeGroups(
 
     // A saved share folder can be offline. A matching branch name elsewhere is
     // not evidence that this checkout moved, especially for older chats.
-    if (group.isGit === false || /^[/\\]{2}/.test(group.path ?? '')) {
+    if (group.isGit === false || isShare(group.path)) {
       return group
     }
 
@@ -391,7 +389,15 @@ export function mergeRepoWorktreeGroups(
   const seenPaths = new Set(merged.map(group => checkoutKey(group.path)).filter(Boolean))
   // Dedupe by branch label too: a branch shows once even if it's checked out in
   // a linked worktree AND already has a session lane.
-  const seenLabels = new Set(merged.filter(group => group.isGit !== false).map(group => group.label.toLowerCase()))
+  const seenLabels = new Set(
+    merged
+      .filter(
+        group =>
+          group.isGit !== false &&
+          (group.isMain || !isShare(group.path) || liveBranchByPath.has(checkoutKey(group.path)))
+      )
+      .map(group => group.label.toLowerCase())
+  )
 
   for (const worktree of discoveredWorktrees ?? []) {
     const wtPath = worktree.path?.trim()
@@ -733,7 +739,11 @@ function livePathForRepo(repoRoot: string, session: SessionInfo): string {
  * main checkout -> branch lane, `.worktrees/t_<hex>` -> kanban, any other
  * `.worktrees/<slug>` -> that worktree's own lane.
  */
-function liveLaneForRepo(repoRoot: string, session: SessionInfo): null | SidebarSessionGroup {
+function liveLaneForRepo(
+  repoRoot: string,
+  session: SessionInfo,
+  lanes: SidebarSessionGroup[]
+): null | SidebarSessionGroup {
   const sessionPath = livePathForRepo(repoRoot, session)
 
   if (!sessionPath || !isPathUnder(repoRoot, sessionPath)) {
@@ -747,7 +757,27 @@ function liveLaneForRepo(repoRoot: string, session: SessionInfo): null | Sidebar
 
     return /^t_[0-9a-f]+$/.test(slug)
       ? { id: `${repoRoot}::kanban`, isKanban: true, isMain: false, label: 'kanban', path: worktreesDir, sessions: [] }
-      : { id: worktreeRoot, isMain: false, label: slug, path: worktreeRoot, sessions: [] }
+      : {
+          id: worktreeRoot,
+          isMain: false,
+          ...(isShare(worktreeRoot) ? { isGit: false } : {}),
+          label: slug,
+          path: worktreeRoot,
+          sessions: []
+        }
+  }
+
+  // A case-only match is inconclusive on a share. Preserve the actual folder
+  // instead of moving the live chat to main or to a different checkout.
+  if (isShare(sessionPath) && lanes.some(g => !g.isMain && !g.isKanban && g.path && isPathUnder(g.path, sessionPath))) {
+    return {
+      id: sessionPath,
+      isGit: false,
+      isMain: false,
+      label: baseName(sessionPath) || sessionPath,
+      path: sessionPath,
+      sessions: []
+    }
   }
 
   const branch = (session.git_branch || '').trim() || DEFAULT_BRANCH_LABEL
@@ -875,10 +905,28 @@ function resolveRepoPageTail(
   return options.hasMore ? computeProjectPageTail({ repos: [repo] }) : null
 }
 
-function matchingCheckout(lanes: SidebarSessionGroup[], repoRootKey: string, sessionPath: string) {
+function matchingCheckout(
+  lanes: SidebarSessionGroup[],
+  repoRootKey: string,
+  sessionPath: string,
+  isSame: (row: SessionInfo) => boolean
+) {
   const sessionKey = checkoutKey(sessionPath)
   let match: SidebarSessionGroup | undefined
   let longest = 0
+
+  // The stored chat can name a verified checkout through a junction. A string
+  // prefix cannot place it more accurately until the chat actually moves.
+  if (isShare(sessionPath)) {
+    const saved = lanes.find(
+      lane =>
+        !lane.isMain && !lane.isKanban && lane.sessions.some(row => isSame(row) && checkoutKey(row.cwd) === sessionKey)
+    )
+
+    if (saved) {
+      return saved
+    }
+  }
 
   for (const lane of lanes) {
     const key = checkoutKey(lane.path)
@@ -943,20 +991,20 @@ export function overlayRepoLanes(
     // under the repo root isn't reliable — but the lane carries its real dir.
     // Longest match wins; skip the root lane so an in-tree `.worktrees/<slug>`
     // session isn't swallowed by main.
-    let lane = matchingCheckout(lanes, repoRootKey, sessionPath)
+    let lane = matchingCheckout(lanes, repoRootKey, sessionPath, isSame)
 
     // (2) Else place under the repo root via a computed lane (main / branch /
     // in-tree `.worktrees` / kanban). Match by id, then path (the backend may
     // key a worktree lane off the git-probed root OR a branch-style id), then
     // the main-lane label; create it when the snapshot lacked it.
     if (!lane) {
-      const placed = repo.path ? liveLaneForRepo(repo.path, session) : null
+      const placed = repo.path ? liveLaneForRepo(repo.path, session, lanes) : null
 
       if (!placed) {
         continue
       }
 
-      const placedKey = pathKey(placed.path)
+      const placedKey = checkoutKey(placed.path)
 
       lane =
         lanes.find(g => g.id === placed.id) ??
@@ -972,10 +1020,13 @@ export function overlayRepoLanes(
         (placed.isMain && placedKey
           ? lanes.find(
               g =>
-                g.isMain && pathKey(g.path) === placedKey && !g.id.includes('::branch::') && !g.id.includes('::kanban')
+                g.isMain &&
+                checkoutKey(g.path) === placedKey &&
+                !g.id.includes('::branch::') &&
+                !g.id.includes('::kanban')
             )
           : undefined) ??
-        (!placed.isMain && placedKey ? lanes.find(g => pathKey(g.path) === placedKey) : undefined)
+        (!placed.isMain && placedKey ? lanes.find(g => checkoutKey(g.path) === placedKey) : undefined)
 
       if (!lane) {
         lane = { ...placed, sessions: [] }

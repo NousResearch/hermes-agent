@@ -84,7 +84,9 @@ def _comparison_segments(path: str) -> list[str]:
     folded = [segment.casefold() for segment in segs]
     # Compare extended UNC and ordinary Git paths alike. Keep the original path on the wire.
     if path.startswith(("\\\\", "//")) and folded[:2] in (["?", "unc"], [".", "unc"]):
-        return folded[2:]
+        folded = folded[2:]
+    if folded and folded[0] == "wsl$":
+        folded[0] = "wsl.localhost"
     return folded
 
 
@@ -190,6 +192,36 @@ def _place_by_heuristic(path: str) -> Optional[dict]:
     return _placement(path, _branch_lane_id(path, DEFAULT_BRANCH_LABEL), base, path, True, False, is_git=False)
 
 
+def _share_folder(cwd: str, root: str, branch: str, resolve: Optional[Resolve]) -> dict:
+    """Only a chat with the same recorded repository may inherit a parent checkout."""
+    folder, repo = checkout_key(cwd), checkout_key(root)
+    if resolve:
+        parent = _with_base_name(cwd)
+        while parent and is_unc_path(parent) and checkout_key(parent) != repo:
+            known = resolve(parent)
+            if known:
+                top = known.get("worktree_root") or ""
+                if (checkout_key(known.get("repo_root") or "") == repo
+                        and checkout_key(top) == checkout_key(parent)):
+                    return _place(parent, branch, resolve, root)
+                break
+            parent = _with_base_name(parent)
+
+    # Desktop creates linked worktrees under <repo>/.worktrees/<slug>.
+    # A path shape identifies a safe folder target, not permission to remove it.
+    relative = folder.removeprefix(repo.rstrip("\\") + "\\")
+    if relative != folder or folder == repo:
+        parts = relative.split("\\")
+        if len(parts) < 2 or parts[0] != ".worktrees" or not parts[1]:
+            return _trunk_placement(root, branch)
+        # Trim only the subdirectory, preserving the user's spelling of the share.
+        for _ in parts[2:]:
+            cwd = _with_base_name(cwd)
+        if kanban_dir := kanban_worktree_dir(cwd):
+            return _kanban_placement(root, kanban_dir)
+    return _placement(root, cwd, base_name(cwd) or cwd, cwd, False, False, is_git=False)
+
+
 def _place(
         cwd: str, branch: str, resolve: Optional[Resolve], persisted_root: str) -> Optional[dict]:
     info = resolve(cwd) if resolve else None
@@ -212,11 +244,7 @@ def _place(
         if kanban_dir:
             return _kanban_placement(persisted_root, kanban_dir)
         if is_unc_path(cwd):
-            folder, root = checkout_key(cwd), checkout_key(persisted_root)
-            if folder != root and not folder.startswith(root.rstrip("\\/") + "\\"):
-                # A legacy row has no verified checkout. Keep the saved folder as the
-                # new-session target, without authorizing worktree actions on it.
-                return _placement(persisted_root, cwd, base_name(cwd) or cwd, cwd, False, False, is_git=False)
+            return _share_folder(cwd, persisted_root, branch, resolve)
         return _trunk_placement(persisted_root, branch)
 
     if is_unc_path(cwd):
@@ -323,7 +351,10 @@ def _build_repos(
             group = dict(zip(_LANE_FIELDS, (placement[k] for k in _PLACEMENT_LANE_KEYS)))
             group["sessions"] = []
             lanes[lane_identity] = (group, placement)
-        lanes[lane_identity][0]["sessions"].append(session)
+        group = lanes[lane_identity][0]
+        if placement["is_git"]:
+            group["isGit"] = True
+        group["sessions"].append(session)
     repos: dict[str, dict] = {}
     for group, placement in lanes.values():
         group["sessions"].sort(key=session_order_key, reverse=True)

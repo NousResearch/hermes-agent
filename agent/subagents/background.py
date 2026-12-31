@@ -366,6 +366,17 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
                 " Its subagents can be continued on their own conversation and worktree: "
                 "delegate_task(action='continue', subagent_id=..., message=...); check git state and the "
                 "last tool before re-running side effects.")
+            # Stamp manual-continuation metadata onto each unfinished batch slot (never promising auto_resume).
+            non_done_slots = {
+                r["task_index"]: r for r in recovered_results or ()
+                if r.get("status") not in ("completed", "done", "success")
+            }
+            for sid, record in records.items():
+                if entry := non_done_slots.get(record.get("task_index")):
+                    entry["subagent_id"] = sid
+                    entry["resume_mode"] = record.get("resume_mode") or "manual"
+                    if isinstance(record.get("expires_at"), (int, float)):
+                        entry["resumable_until"] = record["expires_at"]
         reports = {**owed.get(delegation_id, {}), **{sid: records[sid] for sid in promised}}
         if reports:
             # A child still running at owner exit has no partial to identify its slot.
@@ -1497,6 +1508,8 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
             **({"api_calls": result["api_calls"]} if result.get("api_calls") is not None else {}),
             "duration_seconds": result.get("duration_seconds", round(completed_at - dispatched_at, 2)),
             **{k: result[k] for k in _SCHEMA_KEYS if k in result},
+            **{k: result[k] for k in ("subagent_id", "resume_mode", "resumable_until", "auto_resume", "auto_gave_up")
+               if k in result},
             # The late steer is a typed field beside the summary (see ``_missed_steer_lines``).
             **({"missed_steer": result["missed_steer"]} if result.get("missed_steer") else {})}
     evt = {

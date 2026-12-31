@@ -85,6 +85,15 @@ def _add_branch_metadata(sessions_subparsers) -> None:
         command.add_argument("text", help="The label or summary text; an empty string clears it")
 
 
+def _add_tree(sessions_subparsers) -> None:
+    """``hermes sessions tree [id]``: the whole tree of a session (root, children, grandchildren) with labels and
+    summaries, through the read verbs only; no id prints the tree of the most recent session."""
+    tree = sessions_subparsers.add_parser(
+        "tree", help="Print a session's tree (root, children, grandchildren) with labels and summaries")
+    tree.add_argument("session_id", nargs="?", default=None,
+                      help="Session ID (or unique prefix); default: the most recent session")
+
+
 def _add_browse(sessions_subparsers) -> None:
     browse = sessions_subparsers.add_parser(
         "browse", help="Interactive session picker — browse, search, and resume sessions")
@@ -378,6 +387,7 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     _add_browse(sessions_subparsers)
     _add_fork(sessions_subparsers)
     _add_branch_metadata(sessions_subparsers)
+    _add_tree(sessions_subparsers)
 
     sessions_import = sessions_subparsers.add_parser(
         "import", help="Import a Claude Code or Codex CLI session into Hermes",

@@ -1055,6 +1055,55 @@ def _cmd_branch_metadata(args, name, write, *, persistence=None):
     return 0
 
 
+def _cmd_tree(args, *, persistence=None):
+    """``hermes sessions tree [id]``: the whole tree of a session through the read verbs only: the root by walking
+    ``parent_session_id`` up through the record read verb, children enumerated through ``list_sessions`` with
+    ``include_children=True``, labels and summaries from each session's record. A session with no tree prints
+    itself; an unknown id exits 1 with the reason. No new lineage verb."""
+    from datetime import datetime
+    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    raw = getattr(args, "session_id", None)
+    if raw:
+        start = persistence.sessions.resolve_id(raw)
+        if not start:
+            return _not_found(raw)
+    else:
+        rows = persistence.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE), SessionWindow(limit=1))
+        if not rows:
+            print("No session found. Run: hermes sessions list")
+            return 1
+        start = rows[0].session.session_id
+    record = persistence.sessions.get(start)
+    root = start
+    while record is not None and record.parent_session_id is not None:      # up through the record read verb
+        root = record.parent_session_id
+        record = persistence.sessions.get(root)
+    children: dict = {}
+    for entry in persistence.sessions.list_sessions(
+            SessionQuery(order=SessionOrder.LAST_ACTIVE, include_children=True), SessionWindow(limit=100000)):
+        parent = entry.session.parent_session_id
+        if parent is not None:
+            children.setdefault(parent, []).append(entry.session.session_id)
+
+    def show(session_id, depth, seen):
+        if session_id in seen:
+            return
+        seen.add(session_id)
+        rec = persistence.sessions.get(session_id)
+        if rec is None:
+            return
+        when = datetime.fromtimestamp(rec.started_at).strftime("%Y-%m-%d %H:%M") if rec.started_at else "-"
+        label = f"  [{rec.label}]" if rec.label else ""
+        print(f"{'    ' * depth}{session_id}  {rec.title or '(untitled)'}{label}  {when}  ({rec.message_count} messages)")
+        if rec.branch_summary:
+            print(f"{'    ' * depth}    summary: {rec.branch_summary}")
+        for child in sorted(children.get(session_id, ())):
+            show(child, depth + 1, seen)
+
+    show(root, 0, set())
+    return 0
+
+
 def _cmd_pin(args, pinning, *, persistence=None):
     """Durable "keep" flag (exempt from sessions.auto_archive, always listed); every surface shares the store."""
     failures = 0
@@ -1575,6 +1624,7 @@ _DB_HANDLERS = {
     "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "fork": _cmd_fork,
     "label": partial(_cmd_branch_metadata, name="label", write=_write_label),
     "summary": partial(_cmd_branch_metadata, name="summary", write=_write_summary),
+    "tree": _cmd_tree,
     "pinned": _cmd_pinned,
     "prune": partial(_cmd_prune_or_archive, action="prune"), "pin": partial(_cmd_pin, pinning=True),
     "archive": partial(_cmd_prune_or_archive, action="archive"), "unpin": partial(_cmd_pin, pinning=False),

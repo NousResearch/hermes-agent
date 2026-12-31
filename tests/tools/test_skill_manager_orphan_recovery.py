@@ -87,6 +87,27 @@ def test_orphan_skill_recovery_requires_unambiguous_name(skills_root):
     assert category["success"] is False
     assert not (skills_root / "research" / "SKILL.md").exists()
 
+
+def test_failed_batch_leaves_the_folder_as_it_was(skills_root):
+    # The repair and its supporting edits are one batch: a later failure must undo all of it.
+    orphan = skills_root / "research" / "probe-skill"
+    (orphan / "scripts").mkdir(parents=True)
+    script = orphan / "scripts" / "run.py"
+    script.write_text("print('mine')\n")
+    restore = {"action": "write_file", "name": "probe-skill", "file_path": "SKILL.md", "file_content": SKILL_MD}
+    overwrite = {**restore, "file_path": "scripts/run.py", "file_content": "print('new')\n"}
+
+    failed = json.loads(skill_manage(action="", name="", operations=[
+        restore, overwrite, {"action": "patch", "name": "probe-skill", "old_string": "absent", "new_string": "x"}]))
+    assert failed["success"] is False and "all touched skills rolled back" in failed["error"]
+    assert [p.name for p in orphan.rglob("*") if p.is_file()] == ["run.py"]
+    assert script.read_text() == "print('mine')\n"
+
+    done = json.loads(skill_manage(action="", name="", operations=[restore, overwrite]))
+    assert done["success"] is True, done
+    assert script.read_text() == "print('new')\n" and (orphan / "SKILL.md").read_text() == SKILL_MD
+
+
 def test_category_containing_only_orphan_skills_is_not_a_skill(skills_root):
     # A category with no surviving SKILL.md also needs category protection.
     orphan = skills_root / "research" / "probe-skill"

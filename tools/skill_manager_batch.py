@@ -393,11 +393,17 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
     # write, the rollback), never across snapshot copies or edits, so unrelated skills never
     # wait on this batch; a provider change to a target in between is detected at rollback.
     claims = {}
+    restores = {names[i] for i, op in enumerate(operations)
+                if op["action"] == "write_file" and op.get("file_path") == "SKILL.md"}
+
+    def find(name):  # a folder this batch gives its SKILL.md back is copied and undone like any other skill
+        return _smt._find_skill(name) or (
+            _smt._orphan_to_restore(name, "write_file", "SKILL.md") if name in restores else None)
     with _smt._skill_mutation_locks(names):
         try:
             with skill_file_lock(provenance.lock_path()):
                 for i, name in enumerate(names):
-                    existing = _smt._find_skill(name)
+                    existing = find(name)
                     target = existing['path'] if existing else _smt._resolve_skill_dir(name, operations[i].get('category'))
                     provenance.refuse(target, name=name if operations[i]['action'] == 'create' else None)
                     if name not in claims:
@@ -408,7 +414,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))
         create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
                           for i, op in enumerate(operations) if op.get("action") == "create"}
-        snapshots, snap_err = _snapshot_skills(names, snap_root, _smt._find_skill, create_targets)
+        snapshots, snap_err = _snapshot_skills(names, snap_root, find, create_targets)
         if snap_err is not None:
             shutil.rmtree(snap_root, ignore_errors=True)
             return tool_error(snap_err, success=False)

@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 # supervisor thread and warnings forever for the latter.
 MAX_POST_ATTACH_RECONNECT_FAILURES = 5
 
+# Long-lived tabs can stop answering ``Page.enable`` (#69331); past this, start on a fresh tab.
+_INITIAL_PAGE_ENABLE_TIMEOUT_S = 3.0
+
 
 def _redact_cdp_error_text(exc: object) -> str:
     """Redact CDP endpoint credentials from an exception's (or URL's) string form.
@@ -158,7 +161,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             self.stop()
             # ``err`` is a raw ``websockets`` exception embedding the full cdp_url (token /
             # userinfo): re-raise redacted, ``from None`` so the traceback chain leaks nothing.
-            raise RuntimeError(f"CDP supervisor failed to start: {_redact_cdp_error_text(err)}") from None
+            raise RuntimeError(f"CDP supervisor failed to start: {_redact_cdp_error_text(err) or type(err).__name__}") from None
 
     def stop(self, timeout: float = 5.0) -> None:
         """Cancel the supervisor task and join the thread."""
@@ -549,11 +552,23 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         """Find (or create) a page target, attach flattened, enable domains, install dialog bridge."""
         targets = (await self._cdp("Target.getTargets")).get("result", {}).get("targetInfos", [])
         page_target = next((t for t in targets if t.get("type") == "page"), None)
-        if page_target is None:
+        sid = None
+        if page_target is not None:
+            attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
+            self._page_session_id = sid = attach["result"]["sessionId"]
+            try:
+                await self._enable_page_domains(sid, timeout=_INITIAL_PAGE_ENABLE_TIMEOUT_S)
+            except TimeoutError:
+                with contextlib.suppress(Exception):
+                    await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
+                logger.warning("CDP supervisor %s: page %s did not answer Page.enable; opening a fresh tab",
+                               self.task_id, page_target["targetId"])
+                sid = None
+        if sid is None:
             page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
-        attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
-        self._page_session_id = sid = attach["result"]["sessionId"]
-        await self._enable_page_domains(sid, timeout=10.0)
+            attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
+            self._page_session_id = sid = attach["result"]["sessionId"]
+            await self._enable_page_domains(sid, timeout=10.0)
         await self._install_dialog_bridge(sid)
 
     async def _cdp(self, method: str, params: Optional[dict[str, Any]] = None, *,

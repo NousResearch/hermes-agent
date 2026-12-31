@@ -79,3 +79,66 @@ def test_initial_connect_failure_stays_fatal_for_start(monkeypatch):
     assert isinstance(supervisor._start_error, ConnectionError)
     assert supervisor._ready_event.is_set()
     assert supervisor.snapshot().active is False
+
+
+def _fake_cdp(supervisor, monkeypatch, *, silent_sessions=()):
+    """Stub ``_cdp`` with one existing page; sessions in ``silent_sessions`` never answer."""
+    calls: list[tuple[str, dict, str | None]] = []
+    attached = {"existing-tab": "existing-session", "fresh-tab": "fresh-session"}
+
+    async def cdp(method, params=None, *, session_id=None, timeout=10.0):
+        calls.append((method, params or {}, session_id))
+        if session_id in silent_sessions:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=timeout)
+        replies = {
+            "Target.getTargets": {"targetInfos": [{"type": "page", "targetId": "existing-tab"}]},
+            "Target.createTarget": {"targetId": "fresh-tab"},
+            "Target.attachToTarget": {"sessionId": attached.get(params and params.get("targetId"), "")},
+        }
+        return {"result": replies.get(method, {})}
+
+    async def _noop(*_a, **_k):
+        pass
+
+    monkeypatch.setattr(supervisor, "_cdp", cdp)
+    monkeypatch.setattr(supervisor, "_install_dialog_bridge", _noop)
+    return calls
+
+
+def test_initial_attach_reuses_a_responsive_existing_page(monkeypatch):
+    """Regression for #69331: an answering first tab is reused; no new tab accumulates."""
+    supervisor = bs.CDPSupervisor(task_id="attach-reuse", cdp_url="ws://127.0.0.1:9222")
+    calls = _fake_cdp(supervisor, monkeypatch)
+
+    asyncio.run(supervisor._attach_initial_page())
+
+    assert supervisor._page_session_id == "existing-session"
+    assert "Target.createTarget" not in [m for m, _p, _s in calls]
+
+
+def test_initial_attach_falls_back_to_fresh_page_when_first_tab_is_silent(monkeypatch):
+    """Regression for #69331: a first tab that never answers ``Page.enable`` is detached and a
+    fresh about:blank tab is attached instead of failing the supervisor start."""
+    supervisor = bs.CDPSupervisor(task_id="attach-fallback", cdp_url="ws://127.0.0.1:9222")
+    calls = _fake_cdp(supervisor, monkeypatch, silent_sessions={"existing-session"})
+    monkeypatch.setattr(bs, "_INITIAL_PAGE_ENABLE_TIMEOUT_S", 0.05)
+
+    asyncio.run(asyncio.wait_for(supervisor._attach_initial_page(), timeout=5.0))
+
+    assert ("Target.detachFromTarget", {"sessionId": "existing-session"}, None) in calls
+    assert ("Target.createTarget", {"url": "about:blank"}, None) in calls
+    assert ("Target.attachToTarget", {"targetId": "fresh-tab", "flatten": True}, None) in calls
+    assert supervisor._page_session_id == "fresh-session"
+
+
+def test_start_error_names_exception_type_when_its_text_is_empty(monkeypatch):
+    """A bare ``TimeoutError`` used to surface as ``CDP supervisor failed to start: `` (empty)."""
+    supervisor = bs.CDPSupervisor(task_id="empty-start-error", cdp_url="ws://127.0.0.1:9222")
+
+    async def run():
+        raise TimeoutError()
+
+    monkeypatch.setattr(supervisor, "_run", run)
+
+    with pytest.raises(RuntimeError, match="TimeoutError"):
+        supervisor.start(timeout=5.0)

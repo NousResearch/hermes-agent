@@ -163,7 +163,9 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
       <span
         className={cn(
           SCAFFOLD_LABEL_CLASS,
-          'tool-memory-legendary-title review-entrance-title shrink-0 text-transparent'
+          'tool-memory-legendary-title review-entrance-title text-transparent',
+          // A line without a colon is all label: it wraps like the detail does.
+          detail ? 'shrink-0' : 'min-w-0 wrap-anywhere'
         )}
         ref={titleRef}
       >

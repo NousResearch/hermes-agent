@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -206,6 +206,36 @@ describe('self-improvement review row', () => {
 
     expect(label(container)).toBe('自我改进回顾')
     expect(detail(container)).toBe("技能 'theme' 已修补")
+  })
+
+  // Every bundled language's own sentence, with both colons in the summary too.
+  const LOCALES = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../locales')
+  const SUMMARY = "Skill 'theme' (a: b) · 技能：c"
+
+  const templates = readdirSync(LOCALES).flatMap(file => {
+    const line = /^[a-z-]+\.yaml$/.test(file)
+      ? /^ {4}summary_callback: "(.+)"$/m.exec(readFileSync(resolve(LOCALES, file), 'utf8'))
+      : null
+
+    return line ? [[file, line[1]!] as const] : []
+  })
+
+  it('covers the bundled languages', () => expect(templates.length).toBeGreaterThanOrEqual(17))
+
+  it.each(templates)('splits the sentence of %s before its summary', (_file, template) => {
+    // As the review.summary event stores it: without the leading emoji.
+    const text = template.replace('{summary}', SUMMARY).replace(/^[^\p{L}\p{N}]+/u, '')
+    const { container } = render(<Harness text={`review:${text}`} />)
+
+    expect(detail(container)).toBe(SUMMARY)
+    expect(label(container)).toBe(text.slice(0, text.indexOf(SUMMARY)).replace(/\s*[:：]\s*$/, ''))
+  })
+
+  it('lets a line without a colon wrap', () => {
+    const { container } = render(<Harness text="review:Memory updated" />)
+
+    expect(label(container)).toBe('Memory updated')
+    expect(container.querySelector('.tool-memory-legendary-title')?.className).not.toContain('shrink-0')
   })
 })
 

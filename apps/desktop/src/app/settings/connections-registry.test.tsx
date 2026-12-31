@@ -10,7 +10,7 @@ import { $machineVersions } from '@/store/machine-versions'
 import { $notifications } from '@/store/notifications'
 import { $connection, setGatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
-import { $updateOverlayOpen, $updateRunningWork } from '@/store/updates'
+import { $updateCanStopWork, $updateOverlayOpen, $updateRunningWork } from '@/store/updates'
 import { deferred } from '@/test/deferred'
 
 import { connectionTargetKey } from '../../../electron/connection-target'
@@ -742,6 +742,7 @@ describe.each([
           connectionId: 'local',
           kind: 'local',
           label: 'This device',
+          mechanism: 'posix-handoff',
           ok: false,
           reason: 'active-work',
           skipped: true
@@ -763,6 +764,7 @@ describe.each([
     fireEvent.click(within(dialog).getByRole('button', { name: confirmName }))
 
     await waitFor(() => expect($updateRunningWork.get()).toHaveLength(1))
+    expect($updateCanStopWork.get()).toBe(true)
     expect($updateOverlayOpen.get()).toBe(true)
     expect($notifications.get()).toContainEqual(
       expect.objectContaining({ message: en.settings.connections.updateSkippedRunningWork, title: 'This device' })

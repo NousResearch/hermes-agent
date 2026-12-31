@@ -76,6 +76,7 @@ describe.each([false, true] as const)('a macOS or Linux app update while Hermes 
     startActiveUpdate('client')
 
     expect(await screen.findByText('Long report')).toBeTruthy()
+    expect(screen.getByText('Active chat · 1m')).toBeTruthy()
     expect(screen.getByText(/Hermes closes and lets this finish first.*30 minutes/)).toBeTruthy()
 
     fireEvent.click(button('Update when idle'))

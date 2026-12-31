@@ -7,12 +7,19 @@
 
 import type { UpdaterApplyResultWire, UpdaterStrategy } from './index'
 
+/** The gateway's answer as the window can show it: entries that are no work go, a title that is no text goes. */
+function readableWork(work: readonly unknown[]): readonly object[] {
+  return work
+    .filter((unit): unit is { title?: unknown } => typeof unit === 'object' && unit !== null)
+    .map(unit => (unit.title == null || typeof unit.title === 'string' ? unit : { ...unit, title: null }))
+}
+
 /** Why this apply waits for the user, or null to go ahead: nothing it would wait for is running. */
 export async function runningWorkRefusal(
   strategy: Pick<UpdaterStrategy, 'activeWork' | 'mechanism'>,
   confirmed: boolean
 ): Promise<UpdaterApplyResultWire | null> {
-  const activeWork = confirmed ? [] : ((await strategy.activeWork?.()) ?? [])
+  const activeWork = confirmed ? [] : readableWork((await strategy.activeWork?.()) ?? [])
 
   return activeWork.length > 0 ? { ok: false, mechanism: strategy.mechanism, error: 'active-work', activeWork } : null
 }
@@ -20,15 +27,24 @@ export async function runningWorkRefusal(
 // Only for the user's information: an update never waits longer than this for it.
 const LOCAL_WORK_TIMEOUT_MS = 5_000
 
+export interface LocalGatewayWorkDeps {
+  log: (message: string) => void
+  /** Whether the active profile, or the whole app, is served by another computer. */
+  primaryIsRemote: () => boolean
+  request: (request: { connectionId: string; passive: true; path: string; timeoutMs: number }) => Promise<unknown>
+}
+
 /**
  * What this device's gateway is doing: the work `hermes update` would wait for. A passive request over the
- * connection Hermes already has, so a remote window starts no local gateway to ask it. Without an answer in
- * time the update goes on, and still waits for the work.
+ * connection Hermes already has. With a remote primary that connection can lead to the other computer, whose
+ * work this update neither waits for nor stops, so nobody is asked. Without an answer in time the update
+ * goes on, and still waits for the work.
  */
-export async function localGatewayWork(
-  request: (request: { connectionId: string; passive: true; path: string; timeoutMs: number }) => Promise<unknown>,
-  log: (message: string) => void
-): Promise<readonly unknown[]> {
+export async function localGatewayWork({ log, primaryIsRemote, request }: LocalGatewayWorkDeps): Promise<readonly unknown[]> {
+  if (primaryIsRemote()) {
+    return []
+  }
+
   let timer: NodeJS.Timeout | undefined
 
   try {

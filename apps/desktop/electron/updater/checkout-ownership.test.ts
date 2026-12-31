@@ -19,6 +19,7 @@ it.each(['not-a-git-checkout', 'update-root-steward-owned-git-tree', 'fetch-fail
       resolveUpdateRoot: (): string => 'repo',
       resolveUpdaterBinary: vi.fn((): null => null),
       remoteGatewayActive: (): boolean => false,
+      activeWork: async () => [],
       emitUpdateProgress: vi.fn(),
       rememberLog: vi.fn(),
       startHermes: vi.fn(async (): Promise<void> => {}),

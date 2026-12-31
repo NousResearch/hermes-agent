@@ -380,6 +380,7 @@ if not getattr(urllib.request, '_hermes_loopback', False):
         }),
       resolveUpdaterBinary: (): null => null,
       remoteGatewayActive: (): boolean => false,
+      activeWork: async () => [],
 
       emitUpdateProgress: vi.fn(),
       rememberLog: vi.fn(),

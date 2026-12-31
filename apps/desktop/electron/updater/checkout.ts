@@ -69,7 +69,7 @@ export interface CheckoutStrategyDeps {
    */
   remoteGatewayActive: () => boolean
   /** What this device's gateway is doing: on macOS and Linux `hermes update` waits for it. */
-  activeWork?: () => Promise<readonly unknown[]>
+  activeWork: () => Promise<readonly unknown[]>
 
   emitUpdateProgress: (payload: { stage: string; message: string; percent: number | null }) => void
   rememberLog: (chunk: unknown) => void
@@ -465,7 +465,6 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       : buildManualUpdateCommand(branch)
 
     const updater: string | null = deps.resolveUpdaterBinary()
-    const usesRepoScript: boolean = !updater || Boolean(status.channel)
     const root: string = deps.resolveUpdateRoot()
 
     // Earlier PM scripts still demand checkout/venv. Do not invoke that known
@@ -485,8 +484,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       return { ok: true, manual: true, command, hermesRoot: root }
     }
 
-    // Only the script can carry `--force`; the staged updater cannot.
-    if (!deps.isWindows && (usesRepoScript || stopActiveWork)) {
+    if (!deps.isWindows && (!updater || status.channel)) {
       // macOS/Linux: hand off to the repo-owned posix script — same shape as
       // Windows (quit → detached orchestrator → `hermes update` → relaunch),
       // minus the venv-lock gauntlet POSIX doesn't need. The old in-app
@@ -499,7 +497,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       return await applyPosixHandoff(targetArgs, targetLabel, manualCommand, stopActiveWork)
     }
 
-    if (usesRepoScript) {
+    if (!updater || status.channel) {
       // No staged updater binary — this is a CLI-installed user (they ran
       // `hermes desktop`, never the Tauri installer that self-copies
       // hermes-setup.exe into HERMES_HOME). On Windows the repo hand-off

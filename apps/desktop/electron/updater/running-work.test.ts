@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { localGatewayWork, localUpdateAllRow, runningWorkRefusal } from './running-work'
+import { localGatewayWork, type LocalGatewayWorkDeps, localUpdateAllRow, runningWorkRefusal } from './running-work'
 
 const chat = { kind: 'chat', title: 'Long report' }
 
@@ -24,6 +24,22 @@ describe('an install while this machine is working', () => {
     await expect(runningWorkRefusal({ mechanism: 'electron-updater' }, false)).resolves.toBeNull()
   })
 
+  it('shows only what the window can read', async () => {
+    const refuse = (work: unknown[]) =>
+      runningWorkRefusal({ mechanism: 'posix-handoff', activeWork: async () => work }, false)
+
+    await expect(refuse([null, 'x'])).resolves.toBeNull()
+    await expect(refuse([null, chat, { kind: 'cron', title: 5 }])).resolves.toMatchObject({
+      activeWork: [chat, { kind: 'cron', title: null }]
+    })
+  })
+
+  it('tells Update all which update stopped, as only one kind can stop the work', async () => {
+    const refusal = await runningWorkRefusal({ mechanism: 'posix-handoff', activeWork: async () => [chat] }, false)
+
+    expect(localUpdateAllRow({}, refusal!)).toMatchObject({ reason: 'active-work', mechanism: 'posix-handoff' })
+  })
+
   it('is a skipped row in Update all, unlike a failure', () => {
     const base = { connectionId: 'local' }
 
@@ -40,27 +56,37 @@ describe('an install while this machine is working', () => {
 })
 
 describe("what this device's gateway is doing", () => {
+  const ask = (request: LocalGatewayWorkDeps['request'], primaryIsRemote = false) =>
+    localGatewayWork({ log: vi.fn(), primaryIsRemote: () => primaryIsRemote, request })
+
   it('asks passively, over the connection Hermes already has', async () => {
     const request = vi.fn(async () => ({ active_work: [chat], count: 1 }))
 
-    await expect(localGatewayWork(request, vi.fn())).resolves.toEqual([chat])
+    await expect(ask(request)).resolves.toEqual([chat])
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({ connectionId: 'local', passive: true, path: '/api/hermes/update/active-work' })
     )
+  })
+
+  it("never lists another computer's work, which this update would not stop", async () => {
+    const request = vi.fn(async () => ({ active_work: [chat] }))
+
+    await expect(ask(request, true)).resolves.toEqual([])
+    expect(request).not.toHaveBeenCalled()
   })
 
   it.each([
     ['no gateway runs', async () => Promise.reject(new Error('passive'))],
     ['an older gateway answers something else', async () => ({ detail: 'Not Found' })]
   ])('does not hold the update when %s', async (_case, request) => {
-    await expect(localGatewayWork(request, vi.fn())).resolves.toEqual([])
+    await expect(ask(request)).resolves.toEqual([])
   })
 
   it('does not hold the update for a gateway that never answers', async () => {
     vi.useFakeTimers()
 
     try {
-      const work = localGatewayWork(() => new Promise(() => {}), vi.fn())
+      const work = ask(() => new Promise(() => {}))
       await vi.advanceTimersByTimeAsync(5_000)
       await expect(work).resolves.toEqual([])
     } finally {

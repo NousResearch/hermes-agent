@@ -49,6 +49,7 @@ function handoffFixture(remote: boolean, scriptText: string = ''): { root: strin
     resolveUpdateRoot: (): string => root,
     resolveUpdaterBinary: (): null => null,
     remoteGatewayActive: (): boolean => remote,
+    activeWork: async (): Promise<readonly unknown[]> => [],
     emitUpdateProgress: vi.fn(),
     rememberLog: vi.fn(),
     startHermes: vi.fn(async (): Promise<void> => {}),
@@ -121,7 +122,7 @@ describe.skipIf(IS_WINDOWS)('an update while this device is working', () => {
   const chat = { kind: 'chat', title: 'Long report' }
 
   /** The dialog's press, as main.ts runs it; answers the hand-off script's arguments, if it started. */
-  async function press(opts: UpdaterApplyOptions, work: readonly unknown[], stagedUpdater: string | null = null) {
+  async function press(opts: UpdaterApplyOptions, work: readonly unknown[]) {
     const { root, deps } = handoffFixture(false)
     const spawned: string[][] = []
     vi.spyOn(updaterProcess, 'spawnUpdaterProcess').mockImplementation((_command, args, options) => {
@@ -132,12 +133,7 @@ describe.skipIf(IS_WINDOWS)('an update while this device is working', () => {
     })
 
     try {
-      const strategy = createCheckoutStrategy({
-        ...deps,
-        activeWork: async () => work,
-        resolveUpdaterBinary: () => stagedUpdater
-      })
-
+      const strategy = createCheckoutStrategy({ ...deps, activeWork: async () => work })
       const refusal = await runningWorkRefusal(strategy, opts.confirmActiveWork === true)
       const result = refusal ?? (await strategy.apply(opts))
 
@@ -172,8 +168,8 @@ describe.skipIf(IS_WINDOWS)('an update while this device is working', () => {
     expect(spawned[0]).not.toContain('--force')
   })
 
-  it.each([null, '/staged/hermes-setup'])('"update now" passes --force to the script (staged updater: %s)', async staged => {
-    const { result, spawned } = await press({ confirmActiveWork: true, stopActiveWork: true }, [chat], staged)
+  it('"update now" passes --force to the script', async () => {
+    const { result, spawned } = await press({ confirmActiveWork: true, stopActiveWork: true }, [chat])
 
     expect(result).toMatchObject({ ok: true, handedOff: true })
     expect(spawned).toHaveLength(1)

@@ -3410,7 +3410,7 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
     resolveUpdateRoot,
     resolveUpdaterBinary,
     remoteGatewayActive: globalRemoteActive,
-    activeWork: () => localGatewayWork(handleHermesApiRequest, rememberLog),
+    activeWork: () => localGatewayWork({ log: rememberLog, primaryIsRemote: primaryBackendIsRemote, request: handleHermesApiRequest }),
     emitUpdateProgress,
     rememberLog,
     startHermes,

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import type { ResolvedOwner } from '@/api/client'
 import { openSession } from '@/app/open-session'
@@ -64,8 +64,13 @@ function workRowTitle(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string 
   return unit.title?.trim() || sidePromptLabel(unit, copy) || kindFallbackLabel(unit.kind, copy)
 }
 
-function workRowSubtitle(unit: UpdateActiveWorkUnit): string {
+function workRowSubtitle(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string {
   const parts: string[] = []
+
+  // What stopping does depends on the kind of work; without a title of its own, the title already says it.
+  if (unit.title?.trim()) {
+    parts.push(kindFallbackLabel(unit.kind, copy))
+  }
 
   if (unit.profile && unit.profile !== 'default') {
     parts.push(unit.profile)
@@ -141,7 +146,7 @@ function ActiveWorkList({
     <ul className={listClass} data-testid="backend-update-active-work">
       {items.map((unit, index) => {
         const title = workRowTitle(unit, w)
-        const subtitle = workRowSubtitle(unit)
+        const subtitle = workRowSubtitle(unit, w)
         const canOpen = Boolean(unit.session_id)
 
         return (
@@ -180,6 +185,9 @@ function ActiveWorkList({
   )
 }
 
+/** How long the confirm step is on screen before a pointer can confirm it. */
+const CONFIRM_READY_MS = 500
+
 function ForceConfirmBlock({
   body,
   count,
@@ -201,9 +209,23 @@ function ForceConfirmBlock({
     ? 'grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 border-t border-destructive/30 pt-2.5 text-left'
     : 'grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-left'
   const box = useRef<HTMLDivElement>(null)
+  const [shownAt] = useState(() => performance.now())
 
-  // It opens at the end of the notice, where a short window's pinned buttons would cover its own.
-  useEffect(() => box.current?.scrollIntoView({ block: 'nearest' }), [])
+  useEffect(() => {
+    // It opens at the end of the notice, where a short window's pinned buttons would cover its own.
+    box.current?.scrollIntoView({ block: 'nearest' })
+  }, [])
+
+  // That scroll can put the confirm button under the pointer that opened this. A double-click counts as
+  // one whatever its speed in the system settings; two single clicks are told apart by time. Neither
+  // applies to a click from the keyboard or assistive technology, which has detail 0.
+  const handleConfirm = ({ detail }: MouseEvent) => {
+    if (detail > 1 || (detail === 1 && performance.now() - shownAt < CONFIRM_READY_MS)) {
+      return
+    }
+
+    onConfirm()
+  }
 
   return (
     <div className={boxClass} data-testid="backend-update-force-confirm" ref={box}>
@@ -211,9 +233,10 @@ function ForceConfirmBlock({
       <p className="text-xs leading-relaxed text-muted-foreground">{body ?? w.forceConfirmBody(Math.max(1, count))}</p>
       <div className="flex flex-wrap justify-end gap-2">
         <Button disabled={forcing} onClick={onCancel} size="sm" type="button" variant="secondary">
-          {w.keepWaiting}
+          {/* Nothing waits yet on this device: its dialog goes back to the choice. */}
+          {body ? t.common.back : w.keepWaiting}
         </Button>
-        <Button disabled={forcing} onClick={onConfirm} size="sm" type="button" variant="destructive">
+        <Button disabled={forcing} onClick={handleConfirm} size="sm" type="button" variant="destructive">
           {forcing ? w.forcing : w.forceConfirmAction}
         </Button>
       </div>

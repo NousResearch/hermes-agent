@@ -533,7 +533,7 @@ _KEY_QUALIFIED_NAME = (
 )
 _JSON_KEY_NAMES = (
     r"(?:api_?[Kk]ey|token|secret|password|pgpassword|mysql_pwd|sshpass|access_token|refresh_token|auth_token|bearer"
-    r"|secret_value|raw_secret|secret_input|key[_.\-]?material|client[_.\-]?key[_.\-]?data|agent_key"
+    r"|secret_value|raw_secret|secret_input|key[_.\-]?material|client[_.\-]?key[_.\-]?data"
     rf"|{_KEY_QUALIFIED_NAME})"
 )
 _JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"((?:[^"\\]|\\.)++(?="\s*(?:[,}}\]]|$))|[^"]+)"', re.IGNORECASE)
@@ -1401,7 +1401,6 @@ def _redact_userinfo_passwords(text: str) -> str:
 def _redact_credential_store_lines(text: str, *, mask_nonreusable: bool) -> str:
     """``secret_file``-only credential-store pass (agent/redact_credential_stores.py)."""
     mask = _mask_token_nonreusable if mask_nonreusable else _mask_token
-    text = mask_unfinished_fields(text, _mask_token_nonreusable, _is_numeric_secret_key)
     return redact_credential_store_lines(text, mask, lambda k, v: _should_redact_assignment(k, v, check_keyword=True))
 
 
@@ -1631,7 +1630,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     if not keep_phone_numbers and PHONE_GATE_RE.search(text):  # opt-out: agent.redact_phone_policy
         text = _SIGNAL_PHONE_RE.sub(_redact_phone, text)
 
-    return text
+    # Last, so it can only hide more than the passes above did.
+    return mask_unfinished_fields(text, _mask_token_nonreusable, _is_numeric_secret_key) if secret_file else text
 
 
 def _derived_shapes(text: str) -> str:

@@ -90,6 +90,23 @@ def test_read_file_hides_an_unfinished_token():
     assert redact_sensitive_text(known, force=True, file_read=True, secret_file=True) == '"access_token": "«redacted:ghp_…»'
 
 
+def test_a_damaged_agent_key_does_not_show_the_secret_after_it():
+    text = f'{{\n  "agent_key": "{TOKEN[::-1]},\n  "access_token": "{TOKEN}"\n}}'
+    assert TOKEN not in redact_sensitive_text(text, force=True)
+    assert TOKEN not in redact_terminal_output(text, "cat ~/.hermes/auth.json", force=True)
+
+
+def test_an_unfinished_field_does_not_show_a_secret_before_it():
+    text = f"""{{'credential': '{{"pin": "{TOKEN}", "token": "abc'}}"""
+    assert TOKEN not in redact_terminal_output(text, "cat .env", force=True)
+
+
+@pytest.mark.parametrize("end", ["", "\r"])
+def test_an_unfinished_token_is_masked_past_its_known_prefix(end):
+    text = f'{{"access_token": "syt_aGVybWVzYm90_{TOKEN[:20]}_1aB2cD{end}'
+    assert TOKEN[:20] not in redact_sensitive_text(text, force=True, file_read=True, secret_file=True)
+
+
 @pytest.mark.parametrize("command", [
     "cat tests/fixtures/auth.json",
     "cat tests/fixtures/nous_auth.json",

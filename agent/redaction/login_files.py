@@ -18,7 +18,7 @@ _CONFIG_COPIES = ("config.yaml.good.", "config.yaml.corrupt.")
 
 # ``"key": "value`` as the last quoted text there is: nothing after it can be its closing quote or another field's.
 _UNFINISHED_FIELD_RE = re.compile(
-    r'("([A-Za-z0-9_.\-]{1,128}+)"\s*+:\s*+")((?:[^"\\\r\n]|\\.)++\\?+)(?=(?:\r?\n[^"]*+)?\Z)')
+    r'("([A-Za-z0-9_.\-]{1,128}+)"\s*+:\s*+")((?:[^"\\\r\n]|\\.)++\\?+)(?=(?:\r?\n[^"]*+|\r)?\Z)')
 
 
 def is_home_secret_file(parts: list[str]) -> bool:
@@ -33,6 +33,6 @@ def mask_unfinished_fields(text: str, mask: Callable[[str], str], is_secret: Cal
     whose write was cut off (``auth.json.corrupt``) or a read that stops early (``head -c``) ends in one. Its value
     can be any part of a token, so its length and shape do not count."""
     if (m := _UNFINISHED_FIELD_RE.search(text, max(0, text.rfind("\n", 0, text.rfind('"') + 1) + 1))) and is_secret(
-            m.group(2)) and not m.group(3).startswith("«redacted"):
+            m.group(2)) and not re.fullmatch(r"«redacted[^»]*»", m.group(3)):
         return text[:m.start(3)] + mask(m.group(3)) + text[m.end(3):]
     return text

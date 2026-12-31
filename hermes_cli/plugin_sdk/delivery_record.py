@@ -60,7 +60,7 @@ def _ask_gateway(home: Path, params: dict[str, object], data: bytes) -> dict[str
 
 def record(ctx: "PluginContext", home: Path, text: str, title: str | None, scheduled: bool,
            platform: str | None) -> dict[str, object]:
-    from gateway.delivery_record import text_bytes
+    from gateway.delivery_record import MAX_TITLE_CHARS, text_bytes
     from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
     from hermes_sdk.services import SessionStoreError
     from .policy import owner_profile_scope
@@ -73,7 +73,7 @@ def record(ctx: "PluginContext", home: Path, text: str, title: str | None, sched
             raise PermissionError(refusal)
         params: dict[str, object] = {
             "home": str(home), "platform": _own_platform(ctx, platform),
-            "title": title, "scheduled": bool(scheduled),
+            "title": title[:MAX_TITLE_CHARS] if title is not None else None, "scheduled": bool(scheduled),
         }
         answer = _ask_gateway(home, params, data)
     session = answer.get("session")

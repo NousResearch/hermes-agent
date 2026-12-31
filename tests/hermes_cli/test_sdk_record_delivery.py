@@ -156,6 +156,15 @@ def test_a_delivery_is_saved_by_the_serving_gateway(load: Callable[..., Path]) -
     assert not list((home / "runtime").glob("delivery-*"))
 
 
+def test_title_is_shortened_before_the_socket_request(load: Callable[..., Path]) -> None:
+    home = load()
+    report = "x" * INLINE_TEXT_BYTES
+    with _gateway(home):
+        [row] = _record({"text": report, "title": report})
+    assert isinstance(row, dict), row
+    assert _stored(home) == {row["session_id"]: ("ferry", report[:80], [("assistant", report)])}
+
+
 def test_without_a_gateway_nothing_is_saved(load: Callable[..., Path]) -> None:
     home = load()
     for kind, message in _record({"text": "hello"}, {"text": "x" * MAX_TEXT_BYTES}):

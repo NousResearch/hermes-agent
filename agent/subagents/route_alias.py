@@ -18,13 +18,32 @@ def names_alias(route: Mapping[str, Any]) -> bool:
     return route.get("model_alias") not in (None, "")
 
 
-def _unset_key_reason(alias: Any) -> str:
+def _blank_key_reference(name: str) -> str:
+    """The variable alias *name*'s ``api_key`` reads, from config.yaml as written: one that is set but empty expands
+    to "", which looks like an alias with no key. "" when it reads none."""
+    from hermes_cli.config import _worker_config_snapshot, user_config_ignored
+    from hermes_cli.config_env_refs import _ENV_REF_RE, _env_ref_var_name
+    from hermes_cli.config_store import ConfigStore
+    from hermes_cli.managed_scope import apply_managed_overlay
+    from hermes_cli.model_switch_providers import configured_alias
+
+    if _worker_config_snapshot() is not None:
+        return ""  # a frozen worker's config is already expanded
+    user = {} if user_config_ignored() else ConfigStore.active().read("raw", readonly=True)
+    source = configured_alias(name, apply_managed_overlay(user, expand=False))
+    match = _ENV_REF_RE.search(source.api_key) if source else None
+    return (_env_ref_var_name(match[1]) or "") if match else ""
+
+
+def _unset_key_reason(name: str, alias: Any) -> str:
     """Why an alias that declares a key of its own has none, or "" when it declares none: running it anyway would
     bill whichever key the provider or the parent has."""
+    from hermes_cli.config_env_refs import _env_ref_var_name
     from hermes_cli.runtime_provider_missing_key import where_to_set_key
 
     raw = (alias.api_key or "").strip()
-    variable = raw[2:-1].strip() if raw else (alias.key_env or "").strip()  # a literal key is never unset
+    # A key that did not resolve is either ``${...}`` or empty: any other text is a literal key.
+    variable = _env_ref_var_name(raw[2:-1]) if raw else alias.key_env or _blank_key_reference(name)
     if variable:
         return f"it reads {variable}, which is not set for this profile. {where_to_set_key(variable)}"
     return f"its api_key {raw!r} names no variable." if raw else ""
@@ -58,7 +77,7 @@ def alias_credentials(route: Mapping[str, Any], parent_agent: Any) -> dict[str, 
         raise DelegationRouteError(
             f"Model alias {name!r} is not configured (model_aliases in config.yaml), so this task was not started.")
     provider, key = direct_alias_runtime_request(alias)
-    if key is None and (reason := _unset_key_reason(alias)):
+    if key is None and (reason := _unset_key_reason(name, alias)):
         raise DelegationRouteError(f"Model alias {name!r} cannot run: {reason}")
     resolved = {**route, "model": alias.model}
     if alias.base_url:  # the endpoint decides the provider and which key may go there

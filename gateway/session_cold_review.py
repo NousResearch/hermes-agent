@@ -94,6 +94,8 @@ def cold_review_parent(runner, source, session_key, session_id):
             # The reviewer reads the transcript excerpt; this agent never runs a turn of its own.
             skip_memory=True, skip_memory_prompt=bool(policy and policy.ignore_rules))
         agent._end_session_on_close = False
+        judge = getattr(runner, "_daybreak_surface", None)  # as the turn runner: the reviewer answers to this chat
+        agent.daybreak_surface = callable(judge) and judge(source) is True
         try:
             yield agent
         finally:

@@ -11,6 +11,7 @@ from hermes_cli.config import resolve_turn_limit
 from hermes_cli.config_read_errors import FailedConfigRead, _backups_dir_display
 from hermes_cli.fallback_config import scoped_fallback_chain
 from hermes_cli.providers import nous_api_mode
+from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER, _KEYLESS_API_MODES
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -459,6 +460,19 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides, parent_bas
         configured_provider=v["provider"] if provider == _RUNTIME_PROVIDER_CUSTOM else None,
     )
 
+
+def _accepts_alias_key(runtime: dict, key: str) -> bool:
+    """Whether the child on *runtime* runs on the alias's own *key*, not on a login or another key."""
+    from hermes_cli.auth import has_usable_secret  # health: allow PLC0415 -- keep model_tools startup lazy (~55 ms)
+    if runtime.get("api_mode") in _KEYLESS_API_MODES:
+        return False
+    if runtime.get("api_key") == key:
+        return True
+    # A named local endpoint swaps a dummy key for its own placeholder: no other account is chosen.
+    return (runtime.get("provider") == _RUNTIME_PROVIDER_CUSTOM
+            and runtime.get("api_key") == NO_KEY_PLACEHOLDER and not has_usable_secret(key))
+
+
 def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_base_url: Optional[str] = None,
                                   explicit_api_key: Optional[str] = None) -> dict:
     """``delegation.provider`` branch: full bundle via the runtime provider system. ``explicit_base_url`` is handed
@@ -488,7 +502,7 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
             f"Delegation provider '{configured_provider}' resolved but has no API key. "
             f"Set the appropriate environment variable or run 'hermes auth'{endpoint_hint}."
         )
-    if explicit_api_key and not backup and api_key != explicit_api_key:  # its resolver reads only the saved login
+    if explicit_api_key and not backup and not _accepts_alias_key(runtime, explicit_api_key):
         raise ValueError(
             f"Provider '{configured_provider}' does not take a key of its own here and would run on its saved login. "
             f"Remove the key to use that login, or name a provider or base_url that accepts the key.")

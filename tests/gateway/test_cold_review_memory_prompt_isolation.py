@@ -6,7 +6,8 @@ import pytest
 
 
 @pytest.mark.parametrize("isolated", [False, True])
-def test_cold_review_inherits_memory_prompt_isolation(tmp_path, monkeypatch, isolated):
+@pytest.mark.parametrize("owner", [False, True])
+def test_cold_review_inherits_session_policy(tmp_path, monkeypatch, isolated, owner):
     from gateway import session_cold_review as cold
     from gateway.session_policy import build_policy
     import run_agent
@@ -31,6 +32,9 @@ def test_cold_review_inherits_memory_prompt_isolation(tmp_path, monkeypatch, iso
         _resolve_session_reasoning_config=lambda **_k: None,
         _resolve_session_service_tier=lambda **_k: None,
         _refresh_fallback_model=lambda: None)
-    with cold.cold_review_parent(runner, SimpleNamespace(chat_id='chat'), 'key', 'session'):
+    source = SimpleNamespace(chat_id='chat')
+    runner._daybreak_surface = lambda origin: origin is source and owner
+    with cold.cold_review_parent(runner, source, 'key', 'session') as parent:
+        assert parent.daybreak_surface is owner
         assert captured['skip_memory_prompt'] is isolated
         assert 'memory' in captured['enabled_toolsets']

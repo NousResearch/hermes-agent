@@ -145,6 +145,43 @@ def test_an_alias_whose_own_key_is_not_set_is_refused(home: Path, url: dict[str,
     assert _route({"model_alias": "keyless"}).error is None
 
 
+def test_an_alias_ref_that_expands_to_blank_does_not_select_the_shared_account(
+    home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEAM_KEY", "")
+    base = {"model": "m", "provider": "openrouter"}
+    _aliases(home, team={**base, "api_key": "${TEAM_KEY}"}, joined={**base, "api_key": "${env:TEAM_KEY}${TEAM_KEY}"},
+             shared=base)
+    assert _route({"model_alias": "shared"}).error is None
+    for name in ("team", "joined"):
+        route = _route({"model_alias": name})
+        assert "reads TEAM_KEY, which is not set" in (route.error or "")
+        assert route.creds.get("api_key") != "shared-secret"
+
+
+def test_named_local_alias_accepts_a_placeholder(home: Path) -> None:
+    config = yaml.safe_load((home / "config.yaml").read_text())
+    url = "http://127.0.0.1:9/v1"
+    config["providers"] = {"mylocal": {"name": "mylocal", "base_url": url}}
+    (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    _aliases(home, local={"model": "m", "provider": "mylocal", "api_key": "dummy"})
+    route = _route({"model_alias": "local"})
+    assert route.error is None
+    assert (route.creds["base_url"], route.creds["api_key"]) == (url, "no-key-required")
+
+
+def test_an_alias_with_its_own_key_refuses_the_app_server_login(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "default-key")
+    config = yaml.safe_load((home / "config.yaml").read_text())
+    config["model"] = {"provider": "openai", "default": "gpt-5.5", "openai_runtime": "codex_app_server"}
+    (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    base = {"model": "gpt-5.5", "provider": "openai"}
+    _aliases(home, team={**base, "api_key": "team-key"}, login=base)
+    assert _route({"model_alias": "login"}).creds["api_mode"] == "codex_app_server"
+    route = _route({"model_alias": "team"})
+    assert (route.error is not None, route.creds.get("api_mode")) == (True, None)
+
+
 def test_an_alias_key_its_provider_cannot_use_is_refused(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from hermes_cli import runtime_provider
     from hermes_cli.auth import AuthError

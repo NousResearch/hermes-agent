@@ -48,10 +48,7 @@ describe('resolveVoiceInputDevice', () => {
   })
 
   it('ignores non-input devices even when their label matches', () => {
-    const speakerFirst = [
-      { kind: 'audiooutput', deviceId: 'spk', label: 'QuadCast Speakers' },
-      ...devices
-    ]
+    const speakerFirst = [{ kind: 'audiooutput', deviceId: 'spk', label: 'QuadCast Speakers' }, ...devices]
 
     expect(resolveVoiceInputDevice(speakerFirst, 'QuadCast')).toBe('253bc697')
   })

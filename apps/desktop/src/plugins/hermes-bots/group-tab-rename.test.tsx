@@ -87,11 +87,12 @@ it('follows a rename of a gateway room made here and one made elsewhere', async 
       name = params.name
     }
 
-    return method === 'groups.log'
-      ? { events: [] }
-      : { driver_status: {}, room: { members: [], name, room_id: 'r1' } }
+    return method === 'groups.log' ? { events: [] } : { driver_status: {}, room: { members: [], name, room_id: 'r1' } }
   })
-  const key = registerCanonicalGroup({ connectionId: 'local', profile: 'default' }, { members: [], name, room_id: 'r1' })
+  const key = registerCanonicalGroup(
+    { connectionId: 'local', profile: 'default' },
+    { members: [], name, room_id: 'r1' }
+  )
   act(() => openGroupChat(key, 'key'))
   render(<Tabs />)
   await waitFor(() => expect([window.document.title, tabs()]).toEqual(['Harbor crew – Hermes', ['Harbor crew']]))

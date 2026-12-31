@@ -222,26 +222,14 @@ export function useSessionDotState({
  * An idle session shows its project color; the active states own the dot with
  * their semantic color so an attention cue is never masked by the tint.
  */
-export function SessionStatusDot({
-  session,
-  branchStem,
-  className,
-  ...chat
-}: SessionStatusDotProps) {
+export function SessionStatusDot({ session, branchStem, className, ...chat }: SessionStatusDotProps) {
   // Subscribe to the shared color map for reactivity; sessionColorFor falls
   // back to the resolver for a session outside the recents page.
   useStore($sessionColorById)
   const color = sessionColorFor(session) ?? null
   const state = useSessionDotState(chat)
 
-  return (
-    <SessionStatusDotView
-      branchStem={branchStem}
-      className={className}
-      color={color}
-      state={state}
-    />
-  )
+  return <SessionStatusDotView branchStem={branchStem} className={className} color={color} state={state} />
 }
 
 export interface SessionStatusDotViewProps extends Pick<SessionStatusDotProps, 'branchStem' | 'className'> {

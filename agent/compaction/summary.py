@@ -762,10 +762,8 @@ class SummaryDispatchMixin:
             # Unlike a cooldown skip, this pin starts a new attempt without calling the provider.
             # Only abort_on_summary_failure should veto it, even if the previous summary was truncated.
             self._clear_terminal_summary_failures()
-            # Surfaces through the fallback summary's reason line and the host's one-shot user warning.
-            self._last_summary_error = (
-                "summary model stalled on every route; deterministic fallback summary inserted"
-            )
+            # The host reports whether it inserted a fallback or aborted after applying the policy.
+            self._last_summary_error = "summary model stalled on every route"
             telemetry = self._active_compression_telemetry
             if isinstance(telemetry, dict):
                 telemetry["failure_class"] = "stall_deterministic_fallback"

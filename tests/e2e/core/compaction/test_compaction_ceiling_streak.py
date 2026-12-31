@@ -127,6 +127,8 @@ def test_stall_fallback_after_truncation_respects_abort_policy(ceiling_scenario,
     if abort:
         assert attempts[-1] == ("aborted", "summary_generation_aborted")
         assert len(out) == len(saved) == before
+        warning = next(msg for kind, msg in sc.statuses if kind == "warn" and "stalled" in msg)
+        assert "aborted" in warning and "inserted" not in warning
     else:
         assert ("committed", "stall_deterministic_fallback") in attempts, attempts
         assert len(out) < before and len(saved) < before

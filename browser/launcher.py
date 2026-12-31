@@ -203,7 +203,11 @@ def _explicit_executable_configured(chromium_executable) -> bool:
 
 def chromium_installs_on_first_use() -> bool:
     """Whether the next launch without a Chromium would download PM's. Read-only."""
-    return not _autoinstall_attempted and _chromium_autoinstall_allowed()
+    if _autoinstall_attempted or not _chromium_autoinstall_allowed():
+        return False
+    from pm import is_installed
+    # An entry PM still records without its executable is damage, which a lazy install does not repair.
+    return not is_installed("chromium")
 
 
 def _chromium_autoinstall_allowed() -> bool:

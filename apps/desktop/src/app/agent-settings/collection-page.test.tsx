@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getToolsets } from '@/api/toolsets'
 import { $pluginDecisions, $pluginRecords, dropPlugin, publishPlugin } from '@/contrib/plugins-store'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import {
@@ -855,5 +856,67 @@ describe('undoing a bulk flip', () => {
     act(() => retry.onClick())
     await waitFor(() => expect(on.beta).toBe(true))
     expect(on.alpha).toBe(false)
+  })
+
+  it.each([
+    ['skills', setSkillEnabled],
+    ['actions', setToolsetEnabled]
+  ] as const)('Undo on %s leaves alone what the user switches while it saves', async (collection, save) => {
+    const on: Record<string, boolean> = { alpha: true, beta: true, gamma: true }
+    const arrivals: (() => void)[] = []
+    let slow = false
+
+    save.mockImplementation(async (...args: unknown[]) => {
+      const [name, enabled] = args as [string, boolean]
+
+      if (slow) {
+        await new Promise<void>(resolve => arrivals.push(resolve))
+      }
+
+      on[name] = enabled
+
+      return { enabled, name, ok: true }
+    })
+    getSkills.mockImplementation(async () => Object.keys(on).map(name => ({ ...row, enabled: on[name], name })))
+    vi.mocked(getToolsets).mockImplementation(async () =>
+      Object.keys(on).map(name => ({ configured: true, description: '', enabled: on[name], label: name, name, tools: [] }))
+    )
+
+    render(
+      <QueryClientProvider client={sharedQueryClient}>
+        <MemoryRouter>
+          <AgentCollectionPage collection={collection} owner={owner} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all off' }))
+    await waitFor(() => expect($notifications.get()[0]?.action?.label).toBe('Undo'))
+
+    const state = (name: string) => screen.getByRole('switch', { name: new RegExp(name, 'i') })
+    const checked = (name: string) => state(name).getAttribute('aria-checked')
+    await waitFor(() => expect(checked('alpha')).toBe('false'))
+    slow = true
+    act(() => $notifications.get()[0].action?.onClick())
+    await waitFor(() => expect(arrivals).toHaveLength(1))
+    await waitFor(() => expect(checked('beta')).toBe('true'))
+
+    // alpha's own write is on its way, beta's has not started: the user wants both off.
+    fireEvent.click(state('alpha'))
+    fireEvent.click(state('beta'))
+    await act(async () => {})
+
+    // Answers come newest first, so only waiting for the older write keeps the order.
+    for (let quiet = 0; quiet < 5; quiet += 1) {
+      while (arrivals.length) {
+        quiet = 0
+        await act(async () => arrivals.pop()!())
+      }
+
+      await act(async () => void (await new Promise(resolve => setTimeout(resolve, 10))))
+    }
+
+    expect(on).toEqual({ alpha: false, beta: false, gamma: true })
+    await waitFor(() => expect(['alpha', 'beta', 'gamma'].map(checked)).toEqual(['false', 'false', 'true']))
   })
 })

@@ -207,6 +207,7 @@ function mergeInstalled(
         ...entry,
         ...(installed.provider ? { provider: installed.provider, management: installed.management } : {}),
         id: installed.id,
+        folder: installed.folder,
         version: installed.version || entry.version,
         locked: installed.locked,
         usage: installed.usage,

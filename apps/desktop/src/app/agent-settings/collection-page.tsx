@@ -20,7 +20,6 @@ import { useI18n } from '@/i18n'
 import { MoreHorizontal, Trash2 } from '@/lib/icons'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import { useRootAttribute } from '@/lib/root-attribute'
-import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import {
   $agentPlugins,
   $agentPluginsOwnerKey,
@@ -67,6 +66,7 @@ import { SheetError } from './overview-sheets'
 import { AgentToolKeys } from './settings-editor'
 import { useAgentSettingsLayoutCopy } from './settings-layout-copy'
 import { agentCapabilityHref, agentSettingsFullHref } from './settings-routes'
+import { isLatestChoice, saveSwitches } from './switch-writes'
 import { useConfigFieldSave } from './use-config-field-save'
 
 interface CollectionPageProps {
@@ -419,23 +419,6 @@ export function bulkDelta(items: readonly CollectionItem[], enabled: boolean): C
   return items.filter(item => !item.needsSetup && item.enabled !== enabled)
 }
 
-/** Optimistic enable state in the shared cache, undone on a failed write. */
-function setEnabledInCache<T extends { name: string; enabled: boolean; revoked?: string }>(
-  key: readonly unknown[],
-  names: Set<string>,
-  value: boolean
-) {
-  sharedQueryClient.setQueryData<T[]>(key, rows =>
-    rows?.map(row => (names.has(row.name) && !row.revoked ? { ...row, enabled: value } : row))
-  )
-}
-
-/** The flip that last set each switch. An Undo, and its Retry, reverts only the switches its own flip set last:
- *  one switched by hand since, or already reverted by an earlier try, keeps its newer state. */
-const lastFlips = new Map<string, object>()
-
-const flipId = (key: readonly unknown[], name: string) => JSON.stringify([key, name])
-
 /** Runs a bulk flip's Undo. A failed one is reported with a retry, never swallowed while the list snaps back. */
 function undoBulkFlip(revert: () => Promise<void>, copy: { retry: string; undoFailed: string }): void {
   revert().catch(error => {
@@ -452,28 +435,8 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
   const key = skillsQueryKey(owner)
   const [busy, setBusy] = useState(false)
 
-  async function setMany(targets: SkillInfo[], enabled: boolean, flip = {}) {
-    const names = new Set(targets.map(skill => skill.name))
-    await sharedQueryClient.cancelQueries({ queryKey: key, exact: true })
-    setEnabledInCache<SkillInfo>(key, names, enabled)
-    let succeeded = 0
-
-    try {
-      for (const [index, skill] of targets.entries()) {
-        await setSkillEnabled(skill.name, enabled, owner)
-        lastFlips.set(flipId(key, skill.name), flip)
-        succeeded = index + 1
-      }
-    } catch (error) {
-      // Only the item that failed and the ones never attempted go back; the server already has
-      // the succeeded prefix, and Undo must not claim it did not.
-      setEnabledInCache<SkillInfo>(key, new Set(targets.slice(succeeded).map(skill => skill.name)), !enabled)
-      throw error
-    } finally {
-      invalidateSlashCompletions()
-      void sharedQueryClient.invalidateQueries({ queryKey: key, exact: true })
-    }
-  }
+  const setMany = (targets: SkillInfo[], enabled: boolean, choice?: object) =>
+    saveSwitches(key, targets, enabled, name => setSkillEnabled(name, enabled, owner), choice)
 
   const items: CollectionItem[] = (skills.data ?? []).map(skill => ({
     description: skill.description || undefined,
@@ -511,8 +474,8 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
         setBusy(true)
 
         try {
-          const flip = {}
-          await setMany(changed, enabled, flip)
+          const choice = {}
+          await setMany(changed, enabled, choice)
           notify({
             action: {
               label: copy.undo,
@@ -520,7 +483,7 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
                 undoBulkFlip(
                   () =>
                     setMany(
-                      changed.filter(skill => lastFlips.get(flipId(key, skill.name)) === flip),
+                      changed.filter(skill => isLatestChoice(key, skill.name, choice)),
                       !enabled
                     ),
                   copy
@@ -555,30 +518,8 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   const setup = setupName ? (tools.data?.find(row => row.name === setupName) ?? null) : null
   useRootAttribute('data-agent-sheet', setupName !== null)
 
-  async function setMany(targets: ToolsetInfo[], enabled: boolean, flip = {}) {
-    const names = new Set(targets.map(toolset => toolset.name))
-    await sharedQueryClient.cancelQueries({ queryKey: key, exact: true })
-    setEnabledInCache<ToolsetInfo>(key, names, enabled)
-    let succeeded = 0
-
-    try {
-      for (const [index, toolset] of targets.entries()) {
-        await setToolsetEnabled(toolset.name, enabled, owner)
-        lastFlips.set(flipId(key, toolset.name), flip)
-        succeeded = index + 1
-      }
-    } catch (error) {
-      setEnabledInCache<ToolsetInfo>(
-        key,
-        new Set(targets.slice(succeeded).map(toolset => toolset.name)),
-        !enabled
-      )
-      throw error
-    } finally {
-      invalidateSlashCompletions()
-      void sharedQueryClient.invalidateQueries({ queryKey: key, exact: true })
-    }
-  }
+  const setMany = (targets: ToolsetInfo[], enabled: boolean, choice?: object) =>
+    saveSwitches(key, targets, enabled, name => setToolsetEnabled(name, enabled, owner), choice)
 
   const items: CollectionItem[] = (tools.data ?? []).map(toolset => ({
     description: toolset.description || undefined,
@@ -622,8 +563,8 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
           setBusy(true)
 
           try {
-            const flip = {}
-            await setMany(changed, enabled, flip)
+            const choice = {}
+            await setMany(changed, enabled, choice)
             notify({
               action: {
                 label: copy.undo,
@@ -631,7 +572,7 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
                   undoBulkFlip(
                     () =>
                       setMany(
-                        changed.filter(toolset => lastFlips.get(flipId(key, toolset.name)) === flip),
+                        changed.filter(toolset => isLatestChoice(key, toolset.name, choice)),
                         !enabled
                       ),
                     copy

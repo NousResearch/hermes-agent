@@ -21,7 +21,11 @@ const confirm = vi.fn()
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
-  getSkillContent: async (name: string) => ({ content: `---\nname: ${name}\n---\n\n# body\n`, name, path: '' }),
+  getSkillContent: async (name: string, _profile?: unknown, folder = '') => ({
+    content: `---\nname: ${name}\n---\n\n# body ${folder}\n`,
+    name,
+    path: folder
+  }),
   setSkillLocked: (name: string, locked: boolean, profile?: unknown) => setSkillLocked(name, locked, profile)
 }))
 
@@ -149,5 +153,12 @@ describe('SkillDetail hub actions', () => {
     renderDetail('anatomy')
 
     expect(screen.queryByRole('button', { name: /^(Update|Remove): / })).toBeNull()
+  })
+
+  it("reads the text from the row's own folder, not from whatever has its name", async () => {
+    seed({ ...row('hub'), path: '/project/anatomy' })
+    renderDetail('anatomy')
+
+    expect(await screen.findByText(/body \/project\/anatomy/)).toBeTruthy()
   })
 })

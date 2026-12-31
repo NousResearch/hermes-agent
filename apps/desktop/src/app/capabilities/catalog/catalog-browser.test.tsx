@@ -822,11 +822,11 @@ describe('an open detail follows its entry', () => {
     expect(page()).toContain('field-notes')
 
     show([local(declared, 'field-notes')], record)
-    await waitFor(() => expect(page()).toContain('page of installed:field-notes'))
+    await waitFor(() => expect(page()).toContain('page of installed:hub::field-notes'))
 
     // An update may change the declared name.
     show([local('Renamed Notes', 'field-notes')], record)
-    expect(page()).toContain('page of installed:field-notes')
+    expect(page()).toContain('page of installed:hub::field-notes')
 
     show([local('mine', null)], {})
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -845,5 +845,25 @@ describe('an open detail follows its entry', () => {
 
     show([], {})
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 4000 })
+  })
+
+  it('stays on an installed skill whose hub record arrives later', async () => {
+    const early = { ...local('Field Notes', null), path: '/skills/field-notes' }
+    const show = open('installed:Field Notes', [local('mine', null), early])
+    await waitFor(() => expect(page()).toContain('page of installed:Field Notes'))
+
+    show([local('mine', null), { ...early, hub_name: 'field-notes', provenance: 'hub' }], record)
+    await waitFor(() => expect(page()).toContain('page of installed:hub::field-notes'))
+  })
+
+  it('closes on a removed skill instead of moving to the install that has its name in the library', async () => {
+    // `field-notes` is the user's own skill here; the hub install in the folder of that name declares `Journal`.
+    const journal = { ...local('Journal', 'field-notes'), path: '/skills/field-notes' }
+    const own = { ...local('owner/field-notes', null), path: '/project/field-notes' }
+    const show = open('installed:owner/field-notes', [journal, own], record)
+    await waitFor(() => expect(page()).toContain('page of installed:owner/field-notes'))
+
+    show([journal], record)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

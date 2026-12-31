@@ -54,10 +54,14 @@ const isOwned = (entry: CatalogEntry, { isInstalled }: InstallState) =>
 /** The row a missing entry lives on in, or how it went: `gone`, or `emptied` when the whole list went with it. */
 function traceMissing(entry: CatalogEntry, available: CatalogEntry[], install: InstallState) {
   const owned = isOwned(entry, install)
-  const successor = rowOf(available, install.matchInstalled?.(entry)?.id)
 
-  // An uninstalled entry goes back to its library row; that is not the page the user was on.
-  if (successor && (!owned || isOwned(successor, install))) {
+  // An installed row may change its id, once its hub record arrives for one; its folder stays. The library is
+  // asked only about a row that was not installed: a name alone could lead to another skill.
+  const successor = owned
+    ? entry.folder && available.find(row => row.folder === entry.folder)
+    : rowOf(available, install.matchInstalled?.(entry)?.id)
+
+  if (successor) {
     return { successor }
   }
 

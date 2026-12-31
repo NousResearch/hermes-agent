@@ -1,6 +1,6 @@
 import { atom, map } from 'nanostores'
 
-import { getApiRequestConnection, getApiRequestProfile } from '@/api/client'
+import { getApiRequestConnection, getApiRequestProfile, profileScopeKey } from '@/api/client'
 // The Capabilities Skills-list query key, imported rather than re-spelled so a
 // hub (un)install updates the Skills tab, not just the hub.
 import { SKILLS_QUERY_KEY } from '@/app/capabilities/skills/skills-data'
@@ -46,6 +46,13 @@ export interface HubAction {
 // row drives its own button off ITS entry — one install never touches another.
 export const $hubActions = map<Record<string, HubAction | undefined>>({})
 
+/** Updates and removals still running, counted per agent and kept through a profile switch: the processes go on.
+ *  One at a time per agent, since "Update installed" can be working on any of its skills. */
+export const $hubChanges = map<Record<string, number>>({})
+
+export const hubChangeRunning = (changes: Record<string, number>, profile?: ProfileScope) =>
+  (changes[profileScopeKey(pinScope(profile))] ?? 0) > 0
+
 // Optimistic installed overrides so a row flips to its resolved state the instant
 // its own action finishes, instead of waiting on (and racing) the sources
 // refetch. install/update → true, uninstall → false; sources reconciles after.
@@ -87,11 +94,15 @@ async function runHubAction(
   key: string,
   kind: HubActionKind,
   spawn: () => Promise<{ name: string }>,
-  profile?: ProfileScope
+  // Pinned (`pinScope`), so the polls below still reach the right backend after a profile switch.
+  profile: ProfileScope
 ): Promise<void> {
   const epoch = _hubEpoch
+  const agent = profileScopeKey(profile)
+  const count = (by: number) => kind !== 'install' && $hubChanges.setKey(agent, ($hubChanges.get()[agent] ?? 0) + by)
   const switched = () => _hubEpoch !== epoch
 
+  count(1)
   $hubActions.setKey(key, { kind, running: true, lines: [] })
   $hubActiveLog.set(key)
 
@@ -103,13 +114,11 @@ async function runHubAction(
       const status = await getActionStatus(started.name, 200, profile)
 
       // Profile switched mid-flight: the store was cleared for the new profile,
-      // so drop this A-profile result instead of writing it back into B.
-      if (switched()) {
-        return
+      // so keep this A-profile result out of B and only wait for the process.
+      if (!switched()) {
+        upsertDesktopActionTask(status)
+        $hubActions.setKey(key, { kind, running: status.running, lines: status.lines })
       }
-
-      upsertDesktopActionTask(status)
-      $hubActions.setKey(key, { kind, running: status.running, lines: status.lines })
 
       if (!status.running) {
         exitCode = status.exit_code
@@ -122,7 +131,7 @@ async function runHubAction(
 
     // Only flip the row on a clean exit — a failed install/uninstall must not
     // render as installed/removed.
-    if (key !== UPDATE_ALL_KEY && exitCode === 0) {
+    if (key !== UPDATE_ALL_KEY && exitCode === 0 && !switched()) {
       $hubInstalledOverride.setKey(key, kind !== 'uninstall')
     }
 
@@ -161,16 +170,15 @@ async function runHubAction(
       throw new Error(detail || `Action exited with code ${exitCode}`)
     }
   } catch (err) {
-    // A profile switch points the next poll at the new backend, which 404s the
-    // old action name — that's an abandonment, not a failure, so swallow it
-    // instead of letting the caller toast a phantom error. Real (same-profile)
-    // failures still propagate.
+    // The user has moved on to another profile: a toast there would read as that
+    // profile's failure. Same-profile failures still propagate.
     if (switched()) {
       return
     }
 
     throw err
   } finally {
+    count(-1)
     // Skip the running=false write after a switch — it would re-add the key the
     // profile-switch clear just dropped.
     const current = $hubActions.get()[key]
@@ -198,7 +206,9 @@ function pinScope(scope: ProfileScope): ProfileScope {
 }
 
 export function uninstallHubSkill(identifier: string, name: string, profile?: ProfileScope): Promise<void> {
-  return runHubAction(identifier, 'uninstall', () => uninstallSkillFromHub(name, profile), profile)
+  const scope = pinScope(profile)
+
+  return runHubAction(identifier, 'uninstall', () => uninstallSkillFromHub(name, scope), scope)
 }
 
 /** Update one installed hub skill. Keyed by its hub identifier, which is what "View scan" scans when
@@ -216,7 +226,9 @@ export function updateHubSkill(identifier: string, name: string, profile?: Profi
 }
 
 export function updateHubSkills(profile?: ProfileScope): Promise<void> {
-  return runHubAction(UPDATE_ALL_KEY, 'update', () => updateSkillsFromHub(profile), profile)
+  const scope = pinScope(profile)
+
+  return runHubAction(UPDATE_ALL_KEY, 'update', () => updateSkillsFromHub(scope), scope)
 }
 
 export function closeHubLog(): void {

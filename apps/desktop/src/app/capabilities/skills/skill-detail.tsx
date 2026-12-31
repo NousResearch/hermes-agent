@@ -13,7 +13,13 @@ import { queryClient } from '@/lib/query-client'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
-import { $hubActions, notifyHubActionFailed, uninstallHubSkill, updateHubSkill } from '@/store/hub-actions'
+import {
+  $hubChanges,
+  hubChangeRunning,
+  notifyHubActionFailed,
+  uninstallHubSkill,
+  updateHubSkill
+} from '@/store/hub-actions'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 import type { SkillInfo } from '@/types/hermes'
@@ -23,15 +29,13 @@ import type { HubInstall } from '../catalog/skill-catalog-data'
 import { isEditableProvenance } from './skill-provenance'
 import { skillsQueryKey } from './skills-data'
 
-/** A hub skill's own lifecycle. The declared name is only shown; `install.name` is what gets acted on. */
-function useHubSkillControls(skill: SkillInfo, profile: ProfileScope | undefined, install: HubInstall | undefined) {
+/** A hub skill's own lifecycle. The declared name is only shown; the recorded one is what gets acted on. */
+function useHubSkillControls(skill: SkillInfo, profile: ProfileScope | undefined) {
   const { t } = useI18n()
   const h = t.skills.hub
   const { name } = skill
 
-  const busy = useStoreSelector($hubActions, actions =>
-    [install?.name, install?.updateIdentifier].some(key => key && actions[key]?.running)
-  )
+  const busy = useStoreSelector($hubChanges, changes => hubChangeRunning(changes, profile))
 
   const update = (identifier: string, hubName: string) => {
     notify({ kind: 'success', title: h.updateSkillStarted(name), message: h.actionLog })
@@ -95,8 +99,8 @@ export function SkillDetail({
   // provenance, scoped to the Capabilities profile selector. The row list only
   // carries name/description; the pane shows the whole thing.
   const contentQuery = useQuery({
-    queryKey: ['skill-content', skill.name, profileScopeKey(profile)],
-    queryFn: () => getSkillContent(skill.name, profile),
+    queryKey: ['skill-content', skill.name, profileScopeKey(profile), skill.path],
+    queryFn: () => getSkillContent(skill.name, profile, skill.path),
     staleTime: 60_000
   })
 
@@ -132,7 +136,7 @@ export function SkillDetail({
     }
   }
 
-  const controls = useHubSkillControls(skill, profile, hub)
+  const controls = useHubSkillControls(skill, profile)
 
   const parsed = useMemo(
     () => (contentQuery.data ? parseFrontmatter(contentQuery.data.content) : null),

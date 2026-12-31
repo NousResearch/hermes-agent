@@ -19,16 +19,15 @@ from typing import Any, Callable, Dict, Optional
 from urllib.parse import urljoin
 
 from hermes_cli.version_info import hermes_user_agent
-from utils import is_truthy_value
 from speech.elevenlabs_error import elevenlabs_error_detail
 from speech.transcription.audio import _transcode_audio_for_stt
 from speech.transcription.languages import agreed_language, language_codes, single_language
 from speech.transcription.settings import (
-    DEFAULT_GROQ_STT_MODEL, DEFAULT_STT_MODEL, ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL,
-    GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS, STTResponseError,
+    ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL, GROQ_BASE_URL, OPENAI_BASE_URL, STTResponseError,
     XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
-    normalize_xai_stt_model, openai_language_fields, stt_provider_label)
+    elevenlabs_request_fields, normalize_xai_stt_model, openai_language_fields, served_stt_model,
+    stt_provider_label, xai_request_fields)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -133,9 +132,7 @@ def _transcribe_groq(
         return _error_result("GROQ_API_KEY not set")
     if not _HAS_OPENAI:
         return _error_result("openai package not installed")
-    if model_name in OPENAI_MODELS | RETIRED_GROQ_MODELS:  # OpenAI-only or shut-down model
-        logger.info("Model %s not available on Groq, using %s", model_name, DEFAULT_GROQ_STT_MODEL)
-        model_name = DEFAULT_GROQ_STT_MODEL
+    model_name = served_stt_model("groq", model_name, GROQ_BASE_URL)
     language = single_language(language or _resolve_stt_language("groq"))
 
     def _run(client):
@@ -170,10 +167,7 @@ def _transcribe_openai(
     language = language or _resolve_stt_language(provider_label)
     if not _HAS_OPENAI:
         return _error_result("openai package not installed")
-    # Auto-correct a Groq-only model on the native OpenAI path only (third-party endpoints may serve it).
-    if provider_label == "openai" and model_name in GROQ_MODELS | RETIRED_GROQ_MODELS:
-        logger.info("Model %s not available on OpenAI, using %s", model_name, DEFAULT_STT_MODEL)
-        model_name = DEFAULT_STT_MODEL
+    model_name = served_stt_model(provider_label, model_name, base_url)
 
     def _run(client):
         from openai import APIStatusError
@@ -326,11 +320,7 @@ def _transcribe_xai(
         data: dict[str, str] = {"model": resolved_model}
         if language:
             data["language"] = language
-        # ``format`` (inverse text normalization) requires ``language``; /v1/stt answers HTTP 400
-        # "Field 'language' is required when 'format' is true" otherwise, so with stt.language ""
-        # (auto-detect) the flag is dropped instead of failing every transcription.
-        flags = ((("format", True),) if language else ()) + (("diarize", False),)
-        data.update({flag: "true" for flag, default in flags if is_truthy_value(xai_config.get(flag, default))})
+        data.update(xai_request_fields(xai_config, language))
 
         def _post_transcription(bearer: str, endpoint_base_url: str):
             headers = {"Authorization": f"Bearer {bearer}", "User-Agent": hermes_user_agent("Hermes-Agent")}
@@ -381,8 +371,7 @@ def _transcribe_elevenlabs(
     def _post() -> Any:
         data: dict[str, str] = {
             "model_id": model_name,
-            "tag_audio_events": str(is_truthy_value(elevenlabs_config.get("tag_audio_events", False))).lower(),
-            "diarize": str(is_truthy_value(elevenlabs_config.get("diarize", False))).lower(),
+            **elevenlabs_request_fields(elevenlabs_config),
             **({"language_code": language_code} if language_code else {})}
         return _post_audio_multipart(f"{base_url}/speech-to-text", {"xi-api-key": api_key}, file_path, data)
 

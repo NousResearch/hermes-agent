@@ -33,6 +33,8 @@ export interface PreviewGuestWindow {
 interface ScreenState {
   /** The guest whose page or video fills the screen. */
   holder: null | PreviewGuestContents
+  /** Counts the times a guest took the screen. */
+  entries: number
   /** The window is fullscreen because the user made it so, not a guest. */
   own: boolean
 }
@@ -54,7 +56,7 @@ function screenOf(win: PreviewGuestWindow): ScreenState {
     return known
   }
 
-  const state: ScreenState = { holder: null, own: win.isFullScreen() }
+  const state: ScreenState = { entries: 0, holder: null, own: win.isFullScreen() }
 
   const settle = () =>
     void setImmediate(() => {
@@ -94,7 +96,10 @@ export function trackGuestFullscreen(guest: PreviewGuestContents, win: null | Pr
     }
   }
 
-  guest.on('enter-html-full-screen', () => (state.holder = guest))
+  guest.on('enter-html-full-screen', () => {
+    state.holder = guest
+    state.entries++
+  })
   guest.on('leave-html-full-screen', release)
   guest.on('destroyed', release)
 }
@@ -123,8 +128,10 @@ export function handBackScreen(win: null | PreviewGuestWindow): void {
     return
   }
 
+  const { entries } = state
+
   setTimeout(() => {
-    if (state.holder === holder && !win.isDestroyed()) {
+    if (state.holder === holder && state.entries === entries && !win.isDestroyed()) {
       state.own = false
       win.setFullScreen(false)
     }
@@ -245,6 +252,10 @@ export function isLetterKey(
 
   return !isComposing && /^\p{L}$/u.test(key) && code === `Key${letter.toUpperCase()}`
 }
+
+/** Exactly Cmd+Shift+R, the key of the macOS View menu's Force Reload. */
+export const isHardReloadChord = (input: PreviewGuestInput): boolean =>
+  Boolean(input.meta && input.shift && !input.alt && !input.control) && isLetterKey(input, 'r')
 
 /**
  * Recognize the `--close-preview` summon flag in an argv, accepting both

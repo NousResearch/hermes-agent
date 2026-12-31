@@ -83,8 +83,10 @@ class RoomWindows:
             windows.remove(holder)
         claimed = ask_connections(stream, session_id, "preview.tab", {"action": "claim", **member}, windows,
                                   timeout=_CLAIM_TIMEOUT_S, cancelled=cancelled)
-        if claimed is None or claimed[1] is None:
+        if claimed is None:
             return ""
+        if claimed[1] is None:
+            return json.dumps({"success": False, "error": _NOT_SHOWN})
         _holders[key] = claimed[1]
         answer = ask(claimed[1])
         return answer[0] if answer else ""

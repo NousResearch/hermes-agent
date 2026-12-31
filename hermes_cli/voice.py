@@ -109,7 +109,7 @@ def format_voice_record_key_for_status(raw: Any) -> str:
     return prefix + key[0].upper() + key[1:]
 
 
-from speech.voice_mode_transcript import is_voice_stop_phrase, is_whisper_hallucination
+from speech.voice_mode_transcript import is_voice_stop_phrase
 from speech.voice.mode import create_audio_recorder, play_audio_file, transcribe_recording
 
 logger = logging.getLogger(__name__)
@@ -170,8 +170,8 @@ def _transcribe_wav(wav_path: str, fail_msg: str, debug_prefix: Optional[str] = 
     """Transcribe ``wav_path``, unlink it, and return the cleaned transcript (or None).
 
     transcribe_recording returns {"success", "transcript", "error"?} — NOT {"text"}; the wrong key
-    silently masqueraded as "not hearing the user". Empty text and Whisper hallucinations are
-    dropped; failures are logged with ``fail_msg``.
+    silently masqueraded as "not hearing the user". It has already dropped Whisper hallucinations;
+    failures are logged with ``fail_msg``.
     """
     try:
         result = transcribe_recording(wav_path)
@@ -179,7 +179,7 @@ def _transcribe_wav(wav_path: str, fail_msg: str, debug_prefix: Optional[str] = 
         text = (result.get("transcript") or "").strip()
         if debug_prefix:
             _debug(f"{debug_prefix}: transcribe -> success={success} text={text!r} err={result.get('error')!r}")
-        if success and text and not is_whisper_hallucination(text):
+        if success and text:
             return text
     except Exception as e:
         logger.warning(fail_msg, e)

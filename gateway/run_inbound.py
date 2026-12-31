@@ -27,7 +27,7 @@ from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
+from gateway.run_inbound_media import clarify_reply, record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
@@ -403,7 +403,7 @@ class GatewayInboundMixin(
         if _pending_clarify is None or self._refused_clarify(event, _pending_clarify.clarify_id):
             return None  # another member's message is their own message, not this clarify's answer
         _clarify_has_audio = bool(self._pending_event_audio_paths(event))
-        _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
+        _typed_reply, _raw_clarify_reply, _has_file = await clarify_reply(self, event, source, _pending_clarify)
 
         def _retain(why: str) -> str:
             logger.info(
@@ -412,11 +412,15 @@ class GatewayInboundMixin(
             )
             return ""
 
-        if _clarify_has_audio and not _raw_clarify_reply:
+        if _clarify_has_audio and not _raw_clarify_reply and not _has_file:
             return _retain("voice transcription produced no usable text")
         # Slash commands: the user wanted a command, not to answer the clarify. Leave it pending so
         # they can retry; on timeout the agent unblocks with an empty response.
-        if not _raw_clarify_reply or _raw_clarify_reply.startswith("/"):
+        if _typed_reply.startswith("/"):
+            return None
+        # A file with no text still goes on: a prompt that takes only its choices rejects it below, which
+        # releases the question and leaves the file to a normal turn.
+        if not _raw_clarify_reply and not _has_file:
             return None
         # Settle only the clarify the sender was checked against: transcription awaits, and the
         # session may hold another member's question by now. If ours is gone, this is a message.
@@ -441,8 +445,8 @@ class GatewayInboundMixin(
                         await _clarify_adapter.retire_clarify_card(
                             _pending_clarify.clarify_id,
                             t("gateway.clarify.answered",
-                              response=_raw_clarify_reply if _pending_clarify.response == _clarify_mod.SKIPPED
-                              else _pending_clarify.response or _raw_clarify_reply))
+                              response=(_typed_reply or "📎") if _pending_clarify.response in (
+                                  _clarify_mod.SKIPPED, _raw_clarify_reply) else _pending_clarify.response))
                     except Exception:
                         logger.debug("Failed to retire clarify card after typed answer", exc_info=True)
             return ""

@@ -315,7 +315,7 @@ export function useTerminalSession({
       // OSC 8 hyperlinks (gh, cargo, npm, ls --hyperlink) activate through this
       // handler; without it xterm shows a raw confirm() and then a window.open
       // Electron denies.
-      linkHandler: terminalLinkHandler,
+      linkHandler: terminalLinkHandler(gateway ?? null),
       // Full-screen TUIs (hermes --tui, vim) grab the mouse, so a plain drag
       // can't select — ⌥-drag (macOS) / Shift-drag (else) forces a native
       // selection over mouse-mode apps, which ⌘/Ctrl+L then sends to chat.
@@ -338,7 +338,7 @@ export function useTerminalSession({
     term.loadAddon(fit)
     term.loadAddon(serialize)
     term.loadAddon(new Unicode11Addon())
-    term.loadAddon(terminalWebLinksAddon())
+    term.loadAddon(terminalWebLinksAddon(gateway ?? null))
     term.unicode.activeVersion = '11'
 
     const stripBootGap = createBootGapFilter()

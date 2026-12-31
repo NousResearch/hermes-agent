@@ -1955,7 +1955,7 @@ export async function openFolderAsProject(dir?: string): Promise<void> {
     } catch (err) {
       // Stale backend (no projects.* RPC) or a failed write: still open the
       // folder as a plain workspace session below — the project row can wait.
-      notify({ kind: 'warning', message: err instanceof Error ? err.message : String(err) })
+      notify({ kind: 'warning', durationMs: 0, message: err instanceof Error ? err.message : String(err) })
     }
   }
 

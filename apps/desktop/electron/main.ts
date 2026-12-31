@@ -74,6 +74,7 @@ import {
   packagedReleaseChannel
 } from './app-version'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
+import { watchHeldKeys } from './ask-once'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
 import {
   execText,
@@ -497,8 +498,9 @@ import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
+import { allPreviewGuests, guardBrowserWindowClose } from './preview-guest-unsaved'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
-import { PreviewReachRegistry } from './preview-reach'
+import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
 import { previewHttpUrlTarget } from './preview-url-target'
 import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
@@ -565,10 +567,10 @@ import {
   backendOwnedByApp,
   mergeActiveWork,
   normalizeActiveWork,
-  quitPromptFor,
   shouldGuardWindowClose,
   type UnsavedEditsAction
 } from './quit-guard'
+import { createQuitHold } from './quit-hold'
 import {
   backendQuitNeedsWait,
   backendTeardownOptions,
@@ -664,7 +666,7 @@ import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
 import { createSyncReceiptReader } from './sync-receipt'
 import { installSystemCaTrust } from './system-ca'
-import { terminalGatewayTarget } from './terminal-gateway-target'
+import { requestedTerminalGateway, type TerminalGatewayOwner, terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
 import { applyTitleBarOverlay, isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
 import { requireTransferRoute } from './transfer-destination'
@@ -685,7 +687,7 @@ import {
 } from './translucency'
 import { tryReadUiPreferences, uiPreferencesPath, uiPreferencesRoot } from './ui-preferences'
 import { registerMachineUiPreferences } from './ui-preferences-ipc'
-import { confirmQuit, confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
+import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
 import {
   UPDATE_HANDOFF_DWELL_MS,
   UPDATE_WAIT_POLL_MS,
@@ -711,6 +713,7 @@ import { heldWaitMessage, holdTicker } from './update-marker-gate'
 import { updateAllConnections } from './update-order'
 import {
   resolveUpdaterMechanism,
+  type UpdaterApplyOptions,
   type UpdaterApplyResultWire,
   type UpdaterStatusWire,
   type UpdaterStrategy
@@ -742,7 +745,7 @@ import {
   reportFailedMacUpdate
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
-import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
+import { applyFailed, localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { dialedRoute, dialedSource, registerUserDeviceIpc } from './user-device/ipc'
@@ -3382,7 +3385,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 }
 
 async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
-  const [{ createCheckoutStrategy }, { readSourceUpdate }] = await Promise.all([
+  const [{ createCheckoutStrategy }, { readSourceActiveWork, readSourceUpdate }] = await Promise.all([
     import('./updater/checkout'), import('./updater/checkout-source')
   ])
 
@@ -3409,6 +3412,7 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
     resolveUpdaterBinary,
     remoteGatewayActive: globalRemoteActive,
 
+    activeWork: async updateRoot => readSourceActiveWork({ python: await findPythonForRoot(updateRoot), updateRoot, hermesHome: HERMES_HOME }, rememberLog),
     emitUpdateProgress,
     rememberLog,
     startHermes,
@@ -3524,12 +3528,6 @@ async function restoreBundledBackend(mode?: 'store-rollback'): Promise<void> {
 // set, window-all-closed calls app.quit() on every platform so the process
 // actually dies and the hand-off script can proceed immediately.
 let isQuittingForHandoff = false
-
-// Quit-guard latches: one while the confirmation is on screen (a second
-// Cmd-Q must not stack dialogs), one after the user has said "quit anyway"
-// (the app.quit() that follows re-enters before-quit and must pass through).
-let quitPromptOpen = false
-let quitConfirmedWithActiveWork = false
 
 // Resolve the staged updater binary the desktop may hand an update to. On
 // Windows that binary owns ALL repo mutation — running `hermes update` +
@@ -4138,7 +4136,7 @@ const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =
 //
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
-async function applyUpdates(opts?: { confirmActiveWork?: boolean }): Promise<UpdaterApplyResultWire> {
+async function applyUpdates(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     const declined = await declinedRestartForUnsavedEdits()
 
@@ -5675,18 +5673,18 @@ function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
  * pane. `reload` also has an app-level fallback (reload the window); `back` and
  * `forward` mean nothing outside the browser, so the renderer just ignores them.
  */
-function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload') {
+function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload', target = mainWindow) {
   // The user is inside the page itself — main is the only party that can see
   // that, so act here and never round-trip.
   if (commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
     return
   }
 
-  if (!mainWindow || mainWindow.isDestroyed()) {
+  if (!target || target.isDestroyed()) {
     return
   }
 
-  const { webContents } = mainWindow
+  const { webContents } = target
 
   if (!webContents || webContents.isDestroyed()) {
     return
@@ -5882,8 +5880,8 @@ function buildApplicationMenu() {
     submenu: [
       // Not `role: 'reload'`: that hard-reloads the RENDERER (every pane, the
       // whole shell) and a focused in-app browser needs ⌘R to mean "reload
-      // this page", the way it does in every other browser. ⇧⌘R
-      // (`forceReload`) below stays the unconditional escape hatch.
+      // this page", the way it does in every other browser. ⇧⌘R does
+      // too (browser-nav-gestures.ts); the `forceReload` item reloads the app.
       //
       // No accelerator: ⌘R is claimed in `installPreviewShortcut`, which works
       // on every platform (this menu exists only on macOS). Declaring it here
@@ -6029,11 +6027,11 @@ function installPreviewShortcut(window) {
     // ⌘R rides here rather than on the View menu item for the same reason:
     // the application menu only exists on macOS (it is set to null elsewhere,
     // see #77845), so a menu accelerator would leave Windows and Linux with no
-    // way to reload a page at all. ⇧⌘R is left alone — that is `forceReload`,
-    // the unconditional whole-window escape hatch.
+    // way to reload a page at all. ⇧⌘R is claimed in
+    // browser-nav-gestures.ts.
     if (action === 'reload') {
       event.preventDefault()
-      sendPreviewNavCommand('reload')
+      sendPreviewNavCommand('reload', window)
     }
   })
 }
@@ -8225,6 +8223,11 @@ function activeSshTerminalTarget(webContentsId?: number) {
   return state && state.ssh ? { ssh: state.ssh, scope } : 'pending'
 }
 
+const ensureGatewayBackend = (owner: TerminalGatewayOwner) =>
+  backendDialClaims.run(backendDialKey(owner.connectionId, owner.profile), () =>
+    ensureRegistryBackend(owner.connectionId, owner.profile)
+  )
+
 async function ensureTerminalBackend(webContentsId: number) {
   const windowRoute = windowConnectionRoutes.get(webContentsId)
 
@@ -8246,29 +8249,7 @@ async function ensureTerminalBackend(webContentsId: number) {
   )
 }
 
-// Loopback reach for the browser pane. Scoped to the SSH connection that
-// authorized it: a different host (or none) must never inherit live forwards
-// into somebody else's machine.
-const previewReachByWebContents = new Map<number, { registry: PreviewReachRegistry; scope: string }>()
-
-async function resetPreviewReach(webContentsId?: number) {
-  if (typeof webContentsId === 'number') {
-    const current = previewReachByWebContents.get(webContentsId)
-
-    previewReachByWebContents.delete(webContentsId)
-
-    if (current) {
-      await current.registry.closeAll()
-    }
-
-    return
-  }
-
-  const open = [...previewReachByWebContents.values()]
-
-  previewReachByWebContents.clear()
-  await Promise.allSettled(open.map(entry => entry.registry.closeAll()))
-}
+const previewReach = new PreviewReachPool()
 
 /**
  * Rewrite a gateway-loopback URL into one this machine can actually load.
@@ -8278,32 +8259,36 @@ async function resetPreviewReach(webContentsId?: number) {
  * remote with no tunnel to borrow. Callers must not treat an unchanged URL as
  * failure; the pane explains an unreachable one on its own.
  */
-async function reachablePreviewUrl(webContentsId: number, rawUrl: string): Promise<string> {
-  let target = activeSshTerminalTarget(webContentsId)
+async function reachablePreviewUrl(
+  webContentsId: number,
+  rawUrl: string,
+  from: null | TerminalGatewayOwner = null
+): Promise<string> {
+  // `from`: the gateway the address was written on; the window's own takes the window's route.
+  const route = windowConnectionRoutes.get(webContentsId)
+  const owner = from && (from.connectionId !== route?.connectionId || (from.profile && from.profile !== route?.profile)) ? from : null
+
+  const currentTarget = () =>
+    owner
+      ? terminalGatewayTarget(owner, readDesktopConnectionsRegistry(), sshConnections)
+      : activeSshTerminalTarget(webContentsId)
+
+  let target = currentTarget()
 
   if (target === 'pending') {
-    await ensureTerminalBackend(webContentsId).catch(() => undefined)
-    target = activeSshTerminalTarget(webContentsId)
+    await (owner ? ensureGatewayBackend(owner) : ensureTerminalBackend(webContentsId)).catch(() => undefined)
+    target = currentTarget()
   }
 
-  if (!target || target === 'pending') {
-    // No SSH transport behind this renderer's gateway. Another window's forward must never be reused for this preview.
-    await resetPreviewReach(webContentsId)
-
+  if (!target || typeof target === 'string') {
+    // No SSH transport behind that gateway. Forwards already open serve other chats' pages.
     return rawUrl
   }
 
   const { scope, ssh } = target as { scope: string; ssh: any }
-  let reach = previewReachByWebContents.get(webContentsId)
-
-  if (!reach || reach.scope !== scope) {
-    await resetPreviewReach(webContentsId)
-    reach = { registry: new PreviewReachRegistry(), scope }
-    previewReachByWebContents.set(webContentsId, reach)
-  }
 
   try {
-    const rewritten = await reach.registry.resolve(rawUrl, {
+    const rewritten = await previewReach.registry(webContentsId, scope).resolve(rawUrl, {
       cancel: (localPort, remotePort) => ssh.cancelForward(localPort, remotePort),
       forward: (localPort, remotePort, remoteHost) => ssh.forward(localPort, remotePort, remoteHost),
       isCurrent: () => sshConnections.get(scope)?.ssh === ssh,
@@ -9221,15 +9206,14 @@ function profileRouteOptions(
   const key = connectionScopeKey(profile) || primaryProfileKey()
 
   return launchedProfiles.routeOptions(config, {
-    // A desktop profile can be only a client-side routing alias. Keep backend
-    // endpoint filters in the target's namespace (e.g. mara → default for a
-    // managed SSH, gris → main-gris for a URL-remote/cloud per-profile host).
+    // Desktop labels are aliases: keep backend filters in the target's namespace.
     backendProfile: sshOverride?.remoteProfile || urlOverride?.remoteProfile,
     globalRemote: globalRemoteActive(),
     primaryProfile: primaryProfileKey(),
     localPrimaryOwner: primaryProfilePin.localOwner,
     profileRemoteOverride: Boolean(urlOverride || sshOverride),
     profileUrlOverride: Boolean(urlOverride && !urlOverride.launcher && !sshOverride),
+    profileSshOverride: Boolean(sshOverride),
     // The primary profile's own backend resolves to a remote host (its
     // per-profile override, env, or global). Unknown sub-profiles on that
     // gateway must route THROUGH it, not spawn local backends (#88296).
@@ -9459,6 +9443,7 @@ async function ensureRegistryBackend(
     return {
       ...primary,
       profile: profileKey,
+      remoteProfile: primary.ssh?.remoteProfile || '',
       ...dialedSource(source)
     }
   }
@@ -10899,13 +10884,15 @@ function installPreviewGuestPreload() {
 // builder live in session-windows.ts so they stay unit-testable.
 const sessionWindows = createSessionWindowRegistry()
 
+const showMainWindow = () =>
+  ensureMainWindow(mainWindow, { isReady: app.isReady(), createWindow, focusWindow: activateWindow })
+
 const minimizeToTray = createMinimizeToTray({
   preferencesPath: path.join(app.getPath('userData'), 'minimize-to-tray.json'),
   getIconPath: getAppIconPath,
   // A tray click is an explicit relaunch gesture (#130810): restore with
   // activation (show + focus), not the ambient showInactive path.
-  restoreMainWindow: () =>
-    ensureMainWindow(mainWindow, { isReady: app.isReady(), createWindow, focusWindow: activateWindow }),
+  restoreMainWindow: showMainWindow,
   isQuittingForHandoff: () => isQuittingForHandoff,
   log: rememberLog
 })
@@ -11087,6 +11074,7 @@ function spawnBrowserWindow(tabId) {
   })
 
   minimizeToTray.registerWindow(win)
+  guardBrowserWindowClose(win, () => quitInProgress || quitHold.isSettled())
   win.on('closed', () => {
     notifyBrowserPopoutClosed(tabId)
     // Deferred: browserWindows' own self-delete 'closed' listener is attached
@@ -12727,7 +12715,7 @@ function recordWindowConnectionRoute(sender: Electron.WebContents, route: unknow
     previous?.profile !== next?.profile ||
     previous?.registryScoped !== next?.registryScoped
   ) {
-    void resetPreviewReach(id)
+    void previewReach.close(id)
   }
 
   if (!windowConnectionRouteOwners.has(id)) {
@@ -12735,7 +12723,7 @@ function recordWindowConnectionRoute(sender: Electron.WebContents, route: unknow
     sender.once('destroyed', () => {
       windowConnectionRoutes.delete(id)
       windowConnectionRouteOwners.delete(id)
-      void resetPreviewReach(id)
+      void previewReach.close(id)
     })
   }
 }
@@ -15449,7 +15437,9 @@ ipcMain.handle('hermes:stop-find-in-page', event => {
 
 // The renderer can't know whether a loopback URL is reachable — only main
 // knows which transport backs this gateway. Ask before loading one.
-ipcMain.handle('hermes:preview:reach', async (event, url) => reachablePreviewUrl(event.sender.id, String(url || '')))
+ipcMain.handle('hermes:preview:reach', async (event, url, owner) =>
+  reachablePreviewUrl(event.sender.id, String(url || ''), requestedTerminalGateway(owner))
+)
 
 ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
   if (!(await openPreviewInBrowser(url))) {
@@ -15617,10 +15607,7 @@ const terminalIpc = registerTerminalIpc({
   ensureBackend: webContentsId => ensureTerminalBackend(webContentsId),
   getSshConnectionState: scope => sshConnections.get(scope),
   gatewayTarget: owner => terminalGatewayTarget(owner, readDesktopConnectionsRegistry(), sshConnections),
-  ensureGatewayBackend: owner =>
-    backendDialClaims.run(backendDialKey(owner.connectionId, owner.profile), () =>
-      ensureRegistryBackend(owner.connectionId, owner.profile)
-    )
+  ensureGatewayBackend
 })
 
 const disposeTerminalSession = terminalIpc.disposeTerminalSession
@@ -15647,11 +15634,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
-  applyUpdates(payload).catch(error => ({
-    ok: false,
-    error: 'apply-failed',
-    message: error?.message || String(error)
-  }))
+  applyUpdates(payload).catch(applyFailed)
 )
 
 ipcMain.handle('hermes:updates:channel:set', async (_event, name: unknown): Promise<UpdaterStatusWire> => {
@@ -16291,13 +16274,12 @@ app.whenReady().then(async () => {
   onSessionEnd({
     app,
     powerMonitor,
-    quit: () => app.quit(),
     settle: reason => {
       settleExit()
       rememberLog(`[quit] the desktop session is ending (${reason})`)
       // Windows ends the process without a quit, so the buffered line would be lost.
       flushDesktopLogBufferSync()
-      quitConfirmedWithActiveWork = true
+      quitHold.confirm()
     }
   })
   const launchGuards = await runBundleLaunchGuards({
@@ -16390,6 +16372,7 @@ app.whenReady().then(async () => {
 
   installPreviewGuestEscapeHatch()
   installPreviewGuestPreload()
+  watchHeldKeys(app)
   installPreviewPageZoom()
 
   ensureWslWindowsFonts()
@@ -16557,63 +16540,44 @@ function quitStopsBackendWork(): boolean {
   return backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached })
 }
 
-// Ask before a quit kills a turn in flight. True when the quit was intercepted
-// and the confirmation is on screen; the confirm button re-enters before-quit with
-// the latch set and falls straight through to the teardown below.
-function heldQuitForActiveWork(event: Electron.Event): boolean {
-  if (SKIP_QUIT_CONFIRM || quitConfirmedWithActiveWork || isQuittingForHandoff) {
-    return false
-  }
-
-  if (quitPromptOpen) {
-    event.preventDefault()
-
-    return true
-  }
-
+// Ask before a quit kills a turn in flight, or takes a page with unsaved text (quit-hold.ts).
+const quitHold = createQuitHold({
+  hiddenWindow: () => unsavedEditsWindow() ?? [...chatWindows][0],
+  mustGo: () => SKIP_QUIT_CONFIRM || isQuittingForHandoff,
+  ownsBackend: quitStopsBackendWork,
+  pages: () => (quitInProgress ? [] : allPreviewGuests()),
+  prompts: dialog,
+  quit: () => app.quit(),
+  // A tray quit with live work still needs the ordinary visible confirmation.
+  restoreFromTray: () => {
+    if (minimizeToTray.status().available) {
+      minimizeToTray.restore()
+    }
+  },
+  showMainWindow,
+  unhide: () => app.show?.(),
+  windows: () => [focusedAppWindow(), ...BrowserWindow.getAllWindows()].filter(window => window !== null),
+  // A hidden aux window must never parent the quit prompt: the dialog would
+  // be invisible and the held quit unanswerable (#116376 §E).
+  workWindow: () =>
+    focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow(),
   // The per-webContents map can read empty at quit time even though a turn
   // is live (a stream can reload its webContents mid-turn, dropping the entry
   // before the guard runs), so merge in the cache across every window.
-  const work = mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
-
-  const prompt = quitPromptFor(work, isQuittingForHandoff, quitStopsBackendWork())
-
-  // A tray quit with live work still needs the ordinary visible confirmation.
-  if (prompt && minimizeToTray.status().available) {
-    minimizeToTray.restore()
-  }
-
-  // A hidden aux window must never parent the quit prompt: the dialog would
-  // be invisible and the held quit unanswerable (#116376 §E).
-  const parent = focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
-
-  if (!prompt || !parent || parent.isDestroyed()) {
-    return false
-  }
-
-  event.preventDefault()
-  quitPromptOpen = true
-
-  void confirmQuit(prompt, parent, dialog, Boolean(work.unsavedFiles)).then(confirmed => {
-    quitPromptOpen = false
-
-    if (confirmed) {
-      quitConfirmedWithActiveWork = true
-      app.quit()
-    }
-  })
-
-  return true
-}
+  work: () => mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
+})
 
 // Intercept the close of the LAST chat window while the window and its
 // active-work report are still alive. On Windows/Linux the primary quit
 // gesture is the title-bar close button: closing the final window destroys
 // its webContents (clearing the active-work map) BEFORE window-all-closed
-// reactively calls app.quit() — by the time before-quit runs, heldQuitForActiveWork
+// reactively calls app.quit() — by the time before-quit runs, quitHold
 // finds nothing and the app exits silently (#96139). Running the same guard
 // here, on the close event itself, catches it in time; "Quit Anyway" re-enters
 // before-quit with the latch set and falls through.
+// Browser pages count only where this close ends the app: a popped-out Browser window keeps it running.
+const endsWithChatWindow = () => browserWindows.size === 0 && quitHold.hasPages()
+
 function registerChatWindow(window: BrowserWindow) {
   chatWindows.add(window)
   window.on('close', (event: Electron.Event) => {
@@ -16626,11 +16590,11 @@ function registerChatWindow(window: BrowserWindow) {
 
     const work = mergeActiveWork(activeWorkByWebContents.values())
 
-    if (!shouldGuardWindowClose(work, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
+    if (!shouldGuardWindowClose({ ...work, unsavedPages: endsWithChatWindow() ? [''] : [] }, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
       return
     }
 
-    heldQuitForActiveWork(event)
+    quitHold.hold(event)
   })
   window.once('closed', () => {
     chatWindows.delete(window)
@@ -16661,7 +16625,7 @@ app.on('before-quit', event => {
   // Runs ahead of every teardown below, so "Keep Running" leaves the app
   // exactly as it was: a held quit is not a quit in progress, and the
   // overlay-suppression latch must not leak into the next close (#130810).
-  if (heldQuitForActiveWork(event)) {
+  if (quitHold.hold(event)) {
     appQuitting = false
     quitInProgress = false
 

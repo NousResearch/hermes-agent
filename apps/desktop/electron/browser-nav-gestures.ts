@@ -1,6 +1,7 @@
 import type { BrowserWindow, WebContents } from 'electron'
 
 import { browserNavOwner } from './browser-nav-gesture'
+import { isHardReloadChord } from './preview-guest-escape'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 
 interface BrowserNavHost {
@@ -9,7 +10,7 @@ interface BrowserNavHost {
 
 /** A swipe that main answered itself, awaiting the renderer's "was a preview pane focused?" reply. */
 interface PendingPreviewNav {
-  command: 'back' | 'forward'
+  command: 'back' | 'forward' | 'hard-reload'
   requestId: number
   window: BrowserWindow
 }
@@ -49,11 +50,34 @@ function navigateHostHistory(window: BrowserWindow, command: 'back' | 'forward')
  *
  * The renderer answers `notePreviewNavClaim`; only an unclaimed swipe moves the window's history.
  */
-function requestPreviewNav(window: BrowserWindow, command: 'back' | 'forward') {
+function requestPreviewNav(window: BrowserWindow, command: PendingPreviewNav['command']): number {
   const requestId = nextPreviewNavRequest++
 
   pendingPreviewNav.set(window.webContents.id, { command, requestId, window })
   window.webContents.send('hermes:preview-nav', command, requestId)
+
+  return requestId
+}
+
+/** A window that hangs answers nothing, and reloading it is what the key is for then. */
+const HARD_RELOAD_ANSWER_MS = 1_000
+
+/** Cmd+Shift+R on macOS with the focus in the app's own window, not in a page. The View menu's item would
+ *  reload the whole app, also from a Browser tab's address field, so the key is claimed before it. */
+function claimHardReload(window: BrowserWindow): void {
+  window.webContents.on('before-input-event', (event, input) => {
+    if (process.platform !== 'darwin' || input.type !== 'keyDown' || !isHardReloadChord(input)) {
+      return
+    }
+
+    event.preventDefault()
+
+    if (!input.isAutoRepeat) {
+      const { webContents } = window
+      const requestId = requestPreviewNav(window, 'hard-reload')
+      setTimeout(() => notePreviewNavClaim(webContents, requestId, false), HARD_RELOAD_ANSWER_MS)
+    }
+  })
 }
 
 /** The renderer's verdict for one swipe request. False = no preview pane claimed it, so the window
@@ -72,7 +96,13 @@ export function notePreviewNavClaim(sender: WebContents, requestId: number, clai
 
   pendingPreviewNav.delete(sender.id)
 
-  if (!claimed) {
+  if (claimed) {
+    return
+  }
+
+  if (pending.command === 'hard-reload') {
+    sender.reloadIgnoringCache()
+  } else {
     navigateHostHistory(pending.window, pending.command)
   }
 }
@@ -97,6 +127,7 @@ export function notePreviewNavClaim(sender: WebContents, requestId: number, clai
  * mouse Back would use — rather than the primary window's.
  */
 export function installBrowserNavGestures(window: BrowserWindow, host: BrowserNavHost): void {
+  claimHardReload(window)
   window.on('swipe', (_event, direction) => {
     if (direction !== 'left' && direction !== 'right') {
       return

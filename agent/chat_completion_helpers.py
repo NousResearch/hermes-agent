@@ -44,7 +44,7 @@ from agent.conversation_loop import _apply_context_engine_selection
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
-from agent.usage_pricing import has_chat_usage_counts
+from agent.usage_pricing import has_chat_usage_counts, hoist_choice_usage
 from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
 from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
@@ -801,7 +801,7 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client, 
         # MoA facade above and the suite's stand-in clients are unaffected.
         api_kwargs = bypass_chat_sdk_request_transform(api_kwargs, request_client)
         _commit_send()
-        response = _chat_completion_capturing_headers(agent, request_client, api_kwargs)
+        response = hoist_choice_usage(_chat_completion_capturing_headers(agent, request_client, api_kwargs))
     if hooks is not None:
         hooks[1](response)
     return response
@@ -2922,7 +2922,7 @@ class _StreamingCall(StreamingWaitMonitor):
         tool_calls_acc = tool_calls.acc
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
         carriers = StreamCarriers()
-        finish_reason = model_name = usage_obj = exit_usage = None
+        finish_reason = model_name = usage_obj = exit_usage = usage_in_choice = None
         response_id = upstream_provider = None  # the provider's own id / serving upstream, from the chunks
         role = "assistant"
         _diag = self._new_diag()
@@ -2973,7 +2973,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 if self._attempt_request_client is not None:
                     self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
 
-        for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
+        for chunk in map(hoist_choice_usage, _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response)):
             is_progress = self._take_chunk(_diag, chunk, llamacpp)
             active = self._stream_attempt_is_active(stream_attempt_id)  # hold final receipts first: the next read can fail
             held_usage = self._refresh_held_receipt(stream_attempt_id, chunk, active=active, progress=is_progress)
@@ -2986,11 +2986,11 @@ class _StreamingCall(StreamingWaitMonitor):
                 continue
             if is_progress:
                 continue
-            model_name, response_id, upstream_provider = self._chunk_identity(
-                _diag, chunk, model_name, response_id, upstream_provider)
+            model_name, response_id, upstream_provider = self._chunk_identity(_diag, chunk, model_name, response_id, upstream_provider)
             if not chunk.choices:
                 usage, finish_reason = self._choiceless_chunk(_diag, chunk, finish_reason)
                 usage_obj = usage if usage and (usage_obj is None or has_chat_usage_counts(usage)) else usage_obj  # {} never replaces counts
+                usage_in_choice = usage_in_choice and not usage  # a usage trailer ends the stream
                 continue
 
             choice = chunk.choices[0]
@@ -3000,7 +3000,7 @@ class _StreamingCall(StreamingWaitMonitor):
             finish_reason = _normalize_finish_reason(getattr(choice, "finish_reason", None)) or finish_reason
             self._mark_finish_seen(_diag, finish_reason)
             if getattr(chunk, "usage", None) and (usage_obj is None or has_chat_usage_counts(chunk.usage)):
-                usage_obj = chunk.usage
+                usage_obj, usage_in_choice = chunk.usage, getattr(chunk.choices[0], "usage", None) is not None
 
             reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
             # Same ``model_extra`` fallback as the non-streaming path: a reasoning-only stream
@@ -3088,13 +3088,13 @@ class _StreamingCall(StreamingWaitMonitor):
             self._log_runaway_cut(runaway)
         tool_calls.materialize()
         self._close_managed_stream()
-        self._hold_receipt(stream_attempt_id, stream.final_response)
+        self._hold_receipt(stream_attempt_id, hoist_choice_usage(stream.final_response))
         if self._stream_attempt_was_cancelled(stream_attempt_id):
             raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded")
         if stream.final_response is not None:
             return self._adopt_final_response(stream.final_response)
         response = self._finish_chat_stream(stream, role, content_parts, reasoning_parts, tool_calls_acc,
-            "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
+            "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text, usage_ends=not usage_in_choice,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
         if exit_usage is not None:  # interrupt exit only; after assembly keeps partial-vs-stop
@@ -3191,7 +3191,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _finish_chat_stream(self, stream, role, content_parts, reasoning_parts, tool_calls_acc, finish_reason,
         model_name, usage_obj, *, flush_pending, response_id=None, upstream_provider=None, reasoning_details=None,
-        refusal_parts=None):
+        refusal_parts=None, usage_ends=True):
         """Assemble the non-streaming-shaped response after the chunk loop. No finish_reason is a drop, not a
         completion: return a partial-stream stub so the loop fails fast, not running empty args or stamping "stop"."""
         full_content = "".join(content_parts) or None
@@ -3219,9 +3219,9 @@ class _StreamingCall(StreamingWaitMonitor):
             return _build_partial_stream_stub(
                 role, full_content, full_reasoning, model_name, usage_obj, dropped_tool_names=_dropped_names or None,
                 clean_eof=True)
-        if finish_reason is None and (content_parts or reasoning_parts) and not tool_calls_acc and usage_obj is None:
+        if finish_reason is None and (content_parts or reasoning_parts) and not tool_calls_acc and (usage_obj is None or not usage_ends):
             # Text/reasoning-only drop: else the partial is stamped "stop" and the next step lost (reasoning-only:
-            # finish_text_response would surface a truncated thought). Usage proves a finish (include_usage chunk).
+            # finish_text_response would surface a truncated thought). Usage proves a finish, a choice's running count does not.
             logger.warning(
                 "Clean EOF, no finish_reason: server ended the stream (no transport exception) after delivering "
                 "text with no tool calls. The server or a proxy closed the stream cleanly.")

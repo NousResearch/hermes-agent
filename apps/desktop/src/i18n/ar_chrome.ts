@@ -150,6 +150,10 @@ export const arChrome = {
       'composer.help': 'مساعدة سريعة',
       'composer.history': 'التنقل في النافذة المنبثقة / السجل',
       'composer.cancel': 'إغلاق النافذة المنبثقة · إلغاء التشغيل',
+      'browser.reload': 'صفحة المتصفح: إعادة التحميل',
+      'browser.hardReload': 'صفحة المتصفح: إعادة التحميل دون ذاكرة التخزين المؤقت',
+      'browser.address': 'صفحة المتصفح: الانتقال إلى حقل العنوان',
+      'browser.print': 'صفحة المتصفح: طباعة إلى PDF',
       'editor.save': 'حفظ الملف',
       'editor.comment': 'تعليق الأسطر أو إلغاء تعليقها',
       'editor.indent': 'زيادة المسافة البادئة',
@@ -735,6 +739,8 @@ export const arChrome = {
     },
     page: {
       copyPageUrl: 'نسخ رابط الصفحة',
+      print: 'طباعة إلى PDF…',
+      saveAs: 'حفظ الصفحة باسم…',
       inspectElement: 'فحص العنصر'
     }
   }

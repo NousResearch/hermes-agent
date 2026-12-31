@@ -151,17 +151,20 @@ def _worker_config(authority, policy):
     """The frozen session config the child binds as its only config (``bind_worker_policy``).
     ``command_allowlist`` is approval state rather than launch policy: an ``always`` grant an
     earlier worker of an ordinary session persisted, or one the operator removed by hand, comes
-    from the live profile file, as it did before the child's config was frozen. Bypass sessions
-    never read the profile."""
+    from the live profile file, as it did before the child's config was frozen. So does
+    ``openrouter.min_coding_score``, a request option. Bypass sessions never read the profile."""
     config = policy.config(authority)
     home = Path(str(authority.profile_id))
     if policy.ignore_user_config or not home.is_absolute():
         return config
     from gateway.run import _load_gateway_config
+    from hermes_cli.config import cfg_get
     live = _load_gateway_config(home / 'config.yaml')
     config.pop('command_allowlist', None)
     if live.get('command_allowlist') is not None:
         config['command_allowlist'] = live['command_allowlist']
+    config['openrouter'] = {**(config.get('openrouter') or {}),
+                            'min_coding_score': cfg_get(live, 'openrouter', 'min_coding_score')}
     return config
 
 

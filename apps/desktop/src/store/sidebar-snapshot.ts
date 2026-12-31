@@ -29,6 +29,7 @@ import { atom } from 'nanostores'
 import type { HermesConnection } from '@/global'
 import { sshAgentKey, sshTargetKey } from '@/lib/connection-scoped'
 import { readKey, writeKey } from '@/lib/storage'
+import { clearClosedErrors } from '@/store/closed-errors'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
 import { $connection, $sessions, $unlistedSessionOwnerRows, setSessions, setSessionsLoading } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
@@ -715,6 +716,8 @@ function cancelSnapshotPersist(): void {
  *  event that invalidates all of this window's (machine, profile) caches: the
  *  next account's launch must not paint the previous account's chats. */
 export function clearAllSidebarSnapshots(): void {
+  // Every sign-out and account change comes through here, also those that stay on the page.
+  clearClosedErrors()
   cancelSnapshotPersist()
   lastSavedRowsByScope.clear()
   painted = { key: null, source: 'none' }

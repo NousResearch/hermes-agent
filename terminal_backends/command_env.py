@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from agent.secret_scope import current_secret_scope
+from agent.session_client_env import toolchain_environ
 from hermes_cli import managed_scope
 from hermes_cli.config import cfg_get, get_config_path
 from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -169,9 +170,9 @@ def withheld_from_commands(env: Mapping[str, str], *, sign_in: bool = True) -> f
     return frozenset(name.upper() for name in names if not is_env_passthrough(name))
 
 
-def drop_withheld_from_commands(env: dict[str, str]) -> dict[str, str]:
+def drop_withheld_from_commands(env: dict[str, str], *, sign_in: bool = True) -> dict[str, str]:
     """Drop :func:`withheld_from_commands` from *env* in place; returns *env*."""
-    withheld = withheld_from_commands(env)
+    withheld = withheld_from_commands(env, sign_in=sign_in)
     for name in [name for name in env if name.upper() in withheld]:
         del env[name]
     return env
@@ -186,3 +187,10 @@ def drop_foreign_sign_in(env: dict[str, str], home: str | Path) -> dict[str, str
         for name in [name for name in env if (launch_name(name) or name.upper()) in _ENTRA_SIGN_IN_ENV]:
             del env[name]
     return env
+
+
+def command_base_env(base: Mapping[str, str]) -> dict[str, str]:
+    """What a turn's command starts from: *base* with the session's client toolchain. ``strict`` covers that
+    too, because the client's shell exports secrets (``CONDA_PASS``, a database URL in ``NODE_*``). A sign-in
+    variable the client sends is one the user listed in ``client_env_passthrough``: *base* went without its own."""
+    return drop_withheld_from_commands(toolchain_environ(base), sign_in=False)

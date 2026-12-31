@@ -14,13 +14,13 @@ from pathlib import Path
 from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
-from agent.session_client_env import listed_tool_names, tool_env, toolchain_environ
+from agent.session_client_env import listed_tool_names, tool_env
 from agent.turn_lineage import mark_turn_child_env
 from hermes_cli.profile_env import is_global_env
 from pm.environments import site_import_paths, site_packages
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
-from terminal_backends.command_env import holds_password
+from terminal_backends.command_env import command_base_env, holds_password
 from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _is_always_strip, _plugin_terminal_env_strip_folded)
 from terminal_backends.local import routed_terminal_base
@@ -161,9 +161,9 @@ def _session_environ() -> dict[str, str]:
     def process_wide(name: str) -> bool:
         return is_global_env(name) and not name.startswith("TERMINAL_")  # those are the launch profile's settings
 
-    return toolchain_environ({name: os.environ[name] if process_wide(name) else value
-                              for name, value in routed_terminal_base().items()
-                              if name in os.environ or not process_wide(name)})
+    return command_base_env({name: os.environ[name] if process_wide(name) else value
+                             for name, value in routed_terminal_base().items()
+                             if name in os.environ or not process_wide(name)})
 
 
 def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,

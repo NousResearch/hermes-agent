@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from agent import secret_scope
+from agent.session_client_env import client_env_rules, client_env_scope, collect_client_env
+from agent.terminal_env_provider import HostSandbox
 from cron.scheduler_script import _run_job_script
 from hermes_cli import config, config_effective, env_loader, managed_scope
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -259,6 +261,71 @@ def test_the_administrators_value_wins_while_the_users_file_is_broken(layers, va
     layers("user", BROKEN)
     layers("managed", f"terminal: {{env_filter: {value}}}\n")
     assert _pick(local._make_run_env({})) == (STRICT if strict else VALUES)
+
+
+CLIENT = {"CONDA_PASS": VALUE, "NODE_DB_URL": DB_URL, "LISTED_PASS": VALUE, "CONDA_DEFAULT_ENV": VALUE, "NVM_SAFE_DIR": VALUE}
+
+
+@pytest.fixture
+def client_shell(home, monkeypatch):
+    """A local CLI session whose shell exports ``CLIENT``. A secret source supplied ``CONDA_DEFAULT_ENV``."""
+    monkeypatch.setattr(env_loader, "_SOURCE_SUPPLIED_NAMES", {"CONDA_DEFAULT_ENV"})
+    listed = {"terminal": {"client_env_passthrough": ["LISTED_PASS"]}}
+    with client_env_scope(collect_client_env(CLIENT, listed), rules=client_env_rules(listed)):
+        yield home
+
+
+@pytest.mark.parametrize("surface", ["foreground", "background", "execute_code"])
+@pytest.mark.parametrize("setting, seen, in_a_script", [
+    # execute_code withholds the first two by its own rule.
+    ("env_filter: default", {*CLIENT}, {*CLIENT} - {"CONDA_PASS", "NODE_DB_URL"}),
+    ("env_filter: strict", {"NVM_SAFE_DIR"}, {"NVM_SAFE_DIR"}),
+    ("env_filter: strict, env_passthrough: [CONDA_PASS, CONDA_DEFAULT_ENV]",
+     {"NVM_SAFE_DIR", "CONDA_PASS", "CONDA_DEFAULT_ENV"}, {"NVM_SAFE_DIR", "CONDA_PASS", "CONDA_DEFAULT_ENV"}),
+], ids=["default", "strict", "strict-passthrough"])
+def test_values_of_the_clients_shell_are_filtered_too(client_shell, surface, setting, seen, in_a_script):
+    _config(client_shell, setting)
+    if surface == "execute_code":
+        code = f"import json, os\nprint(json.dumps([k for k in {[*CLIENT]!r} if k in os.environ]))"
+        assert {*run_code(code)} == in_a_script
+        return
+    if surface == "background":
+        child = observe_job(CLIENT, client_shell.parent)
+    else:
+        env = local.LocalEnvironment(cwd=str(client_shell.parent), timeout=30)
+        try:
+            child = observe_terminal(env, CLIENT)
+        finally:
+            env.cleanup()
+    assert child == {name: CLIENT[name] if name in seen else None for name in CLIENT}
+
+
+class _Box(HostSandbox):
+    def prefix(self, launch):
+        return ("env", "IN_BOX=yes")
+
+
+@pytest.mark.parametrize("sandbox", [False, pytest.param(True, marks=pytest.mark.platforms("posix"))])
+def test_turning_it_on_reaches_a_running_shell_of_a_client(client_shell, sandbox):
+    folder = str(client_shell.parent)
+    env = _Box().open(cwd=folder, timeout=30, scratch=folder) if sandbox else local.LocalEnvironment(cwd=folder, timeout=30)
+    try:
+        assert observe_terminal(env, CLIENT) == CLIENT
+        _config(client_shell, "env_filter: strict")
+        assert observe_terminal(env, CLIENT) == {**dict.fromkeys(CLIENT), "NVM_SAFE_DIR": VALUE}
+    finally:
+        env.cleanup()
+
+
+def test_a_sign_in_variable_listed_for_the_client_is_kept(home, monkeypatch):
+    """``client_env_passthrough`` names it for the client's own value; the process's stays out."""
+    name = "AZURE_CLIENT_CERTIFICATE_PATH"
+    monkeypatch.setenv(name, "the-process-one")
+    (home / "config.yaml").write_text("model: {provider: azure-foundry, auth_mode: entra_id}\n", encoding="utf-8")
+    assert name not in local._make_run_env({})
+    listed = {"terminal": {"client_env_passthrough": [name]}}
+    with client_env_scope(collect_client_env({name: "/client.pem"}, listed), rules=client_env_rules(listed)):
+        assert local._make_run_env({})[name] == "/client.pem"
 
 
 def test_an_explicit_value_for_one_command_is_kept(home):

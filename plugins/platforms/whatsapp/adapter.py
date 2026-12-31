@@ -1449,6 +1449,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         Level-triggered: every poll repeats the state, so a repeat is a no-op."""
         if not isinstance(health, dict) or health.get("state") not in {"failing", "ok"}:
             return
+        self._log_group_key_loss(health.get("groupKeys"))
         was_desynced = self.send_path_degraded
         if health["state"] == "ok":
             self._session_desync_message = None
@@ -1467,6 +1468,19 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             logger.error("[%s] %s", self.name, message)
         if self._running:
             self._mark_degraded()
+
+    def _log_group_key_loss(self, group_keys: Any) -> None:
+        """Warn when more group members have messages the bridge could not decrypt or recover (#176492).
+        Only those members are affected, so the platform stays connected and no re-pair is suggested."""
+        senders = group_keys.get("senders") if isinstance(group_keys, dict) else None
+        if not isinstance(senders, int):
+            return  # a bridge that predates the field
+        if senders > getattr(self, "_group_key_loss_senders", 0):  # getattr: tests build adapters via __new__
+            logger.warning(
+                "[%s] WhatsApp group messages from %d member(s) could not be decrypted (%s lost in the last day): their "
+                "group sender key never reached the bridge. Other messages are not affected.",
+                self.name, senders, group_keys.get("unrecovered"))
+        self._group_key_loss_senders = senders
 
     def _log_delivery_status(self, data: dict[str, Any]) -> None:
         """One gateway.log line per delivery/read status change of a message Hermes sent (Baileys

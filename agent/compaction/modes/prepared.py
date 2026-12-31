@@ -950,23 +950,12 @@ class PreparedCompaction:
                 source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
                 worker = _worker_copy(compressor)  # the gating scan mutated the first copy
                 turns = worker._scan_window_handoffs(source, start, end, source[start:end]).turns_to_summarize
-                from agent.compaction.modes.warm_fork import allow_warm_compaction_fork, try_warm_fork_summary
+                from agent.compaction.modes.warm_fork import plan_warm_fork
 
-                prefix_slice = messages[:end]
-                warm_messages = (
-                    copy.deepcopy(prefix_slice)
-                    if allow_warm_compaction_fork(agent, compressor, prefix_slice)
-                    else None
-                )
-                warm_fn = (
-                    (lambda: try_warm_fork_summary(
-                        agent, compressor, warm_messages, focus_topic=focus, cancel_event=token.cancelled,
-                    ))
-                    if warm_messages is not None else None
-                )
+                warm_fork = plan_warm_fork(agent, compressor, messages[:end], turns, token.cancelled)
                 thread = spawn_context_thread(
                     self._run_pass, name="compaction-prepare",
-                    args=(worker, copy.deepcopy(turns), focus, token, origin, warm_fn),
+                    args=(worker, copy.deepcopy(turns), focus, token, origin, warm_fork),
                 )
             thread.start()
             _record("pass_started", origin=origin)
@@ -984,22 +973,16 @@ class PreparedCompaction:
 
     def _run_pass(
         self, worker: Any, turns: list[dict[str, Any]], focus: Optional[str], token: _PendingPass, origin: str,
-        warm_fork_fn: Optional[Callable[[], Optional[str]]] = None,
+        warm_fork: Any = None,
     ) -> None:
-        """Write the text summary of *turns* on *worker*."""
+        """Write the text summary of *turns* on *worker*, from the chat's warm cache when *warm_fork* is set."""
 
         def summarize() -> _Prepared:
             from agent.compaction.modes.summary_call_state import SummaryCallState, summary_failure_class
 
             window = token.window
-            if token.cancelled.is_set():
-                raise _PassFailed("cancelled before summarize", None)
-            if warm_fork_fn is not None:
-                # Route warm-fork text through _generate_summary so redaction, output caps,
-                # [SKILL_PRUNED] restoration, snapshot grounding, and lean user quotes all run.
-                summary = worker._generate_summary(turns, focus_topic=focus, warm_fork_fn=warm_fork_fn)
-            else:
-                summary = worker._generate_summary(turns, focus_topic=focus)
+            extra = {"warm_fork": warm_fork} if warm_fork is not None else {}
+            summary = worker._generate_summary(turns, focus_topic=focus, **extra)
             if not summary:
                 raise _PassFailed(
                     worker._last_summary_error or "summariser returned nothing", summary_failure_class(worker),

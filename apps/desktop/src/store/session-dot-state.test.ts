@@ -268,13 +268,15 @@ describe('summarizeLiveDotStates', () => {
       dominant: 'needs-input',
       needsInput: 1,
       running: 2,
+      unread: 1,
       working: 2
     })
 
-    expect(summarizeLiveDotStates(sessions, { a: 'idle', b: 'unread' })).toEqual({
+    expect(summarizeLiveDotStates(sessions, { a: 'idle', b: 'unread', c: 'unread' })).toEqual({
       dominant: null,
       needsInput: 0,
       running: 0,
+      unread: 2,
       working: 0
     })
   })

@@ -17,11 +17,14 @@ const EMPTY_SUMMARY: CollapsedLiveSummary = {
   dominant: null,
   needsInput: 0,
   running: 0,
+  unread: 0,
   working: 0
 }
 
 function encodeSummary(summary: CollapsedLiveSummary): string {
-  return summary.dominant ? `${summary.dominant}|${summary.needsInput}|${summary.working}|${summary.running}` : ''
+  return summary.dominant || summary.unread
+    ? `${summary.dominant ?? ''}|${summary.needsInput}|${summary.working}|${summary.running}|${summary.unread}`
+    : ''
 }
 
 function decodeSummary(encoded: string): CollapsedLiveSummary {
@@ -29,12 +32,13 @@ function decodeSummary(encoded: string): CollapsedLiveSummary {
     return EMPTY_SUMMARY
   }
 
-  const [dominant, needsInput, working, running] = encoded.split('|')
+  const [dominant, needsInput, working, running, unread] = encoded.split('|')
 
   return {
-    dominant: dominant as CollapsedLiveSummary['dominant'],
+    dominant: (dominant || null) as CollapsedLiveSummary['dominant'],
     needsInput: Number(needsInput),
     running: Number(running),
+    unread: Number(unread),
     working: Number(working)
   }
 }

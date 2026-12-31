@@ -1398,7 +1398,7 @@ def _nested_payloads(source: str, eval_depth: int, capped: list[str] | None):
 
 
 def _skip_shell_whitespace(command: str, pos: int) -> int:
-    while pos < len(command) and command[pos].isspace():
+    while pos < len(command) and command[pos] in " \t\n":
         pos += 1
     return pos
 
@@ -1407,7 +1407,7 @@ def _read_shell_word(command: str, pos: int) -> tuple[int, int, str]:
     """Read one shell word without executing expansions."""
     start = end = _skip_shell_whitespace(command, pos)
     for kind, i, j, quote in _scan_shell(command, start, subst="u", brace=True):
-        if kind == "char" and quote is None and (command[i].isspace() or command[i] in ";&|<>()"):
+        if kind == "char" and quote is None and command[i] in " \t\n;&|<>()":
             break
         end = j
     return (start, end, command[start:end])
@@ -1502,7 +1502,7 @@ def _iter_shell_command_starts(command: str):
                 # `{` opens a brace group only as its own word (after whitespace or a separator): `${IFS}`
                 # is a parameter expansion and `-{delete,print}` a brace-expansion word, and a start
                 # marked inside either splits the word the flat patterns need to see intact.
-                if command[i] in "(;\n" or (command[i] == "{" and (i == 0 or command[i - 1].isspace()
+                if command[i] in "(;\n" or (command[i] == "{" and (i == 0 or command[i - 1] in " \t\n"
                                                                    or command[i - 1] in "(;&|)")):
                     starts.append(i + 1)
                 elif command[i] in "&|":

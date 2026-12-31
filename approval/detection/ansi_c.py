@@ -77,11 +77,15 @@ def escape_bytes_as_text(command: str) -> str:
 
 def _is_shell_comment_start(command: str, index: int) -> bool:
     """Whether the ``#`` at *index* starts a comment: it must begin a word. An escaped separator
-    (``echo \\ #``) is part of the previous word, so its ``#`` is literal and what follows runs."""
+    (``echo \\ #``) is part of the previous word, so its ``#`` is literal and what follows runs.
+
+    POSIX: word boundaries are IFS whitespace (space/tab/newline) plus command operators --
+    ``\\r``, ``\\xa0`` etc. are ordinary characters, and ``(``/``)`` after ``$(...)`` continue
+    the word, so ``touch ok\\r#x; rm -rf x`` still surfaces the ``rm``."""
     if command[index] != "#" or index == 0:
         return command[index] == "#"
     prev = command[index - 1]
-    if not (prev.isspace() or prev in ";&|()<>"):
+    if prev not in " \t\n;&|<>":
         return False
     j = index - 2
     while j >= 0 and command[j] == "\\":

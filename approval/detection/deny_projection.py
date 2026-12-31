@@ -59,7 +59,7 @@ def _deny_projection_variants(command: str, capped: list[str]):
             # Collapse only unquoted inter-word whitespace; quoted prose is data.
             parts, bare = [], []
             for kind, i, j, quote in _scan_shell(tail):
-                if kind == "char" and quote is None and tail[i].isspace():
+                if kind == "char" and quote is None and tail[i] in " \t\n":
                     if not parts or parts[-1] != " ":
                         parts.append(" ")
                         bare.append(" ")

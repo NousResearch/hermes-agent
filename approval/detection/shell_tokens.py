@@ -42,7 +42,7 @@ def _shell_tokens_with_spans(segment: str, start: int):
     for kind, i, _, _ in _scan_shell(segment, start):
         ch = segment[i]
         if kind == "char" and not quote:
-            if ch.isspace() and ch != "\n":
+            if ch in " \t":
                 if token_start is not None:
                     flush(i)
                     value, token_start = [], None

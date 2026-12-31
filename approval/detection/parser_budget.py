@@ -238,6 +238,7 @@ def _scan_shell(text: str, start: int = 0, end: int | None = None, *, subst: str
     escaped (the quoted-prose masker's historical behavior)."""
     n = len(text) if end is None else end
     quote: str | None = None
+    ansi = False  # inside $'...' ANSI-C quoting, where backslash escapes apply
     i = start
     budget = active()
     while i < n:
@@ -251,7 +252,7 @@ def _scan_shell(text: str, start: int = 0, end: int | None = None, *, subst: str
             kind, j = "comment", text.find("\n", i, n)
             if j < 0:
                 j = n
-        elif quote != "'" and ch == "\\" and i + 1 < n:
+        elif (quote != "'" or ansi) and ch == "\\" and i + 1 < n:
             kind, j = "esc", i + 2
         elif ch == quote or (quote is None and ch in "'\""):
             kind = "quote"
@@ -271,8 +272,21 @@ def _scan_shell(text: str, start: int = 0, end: int | None = None, *, subst: str
                 return
         yield (kind, i, j, quote)
         if kind == "quote":
-            quote = None if quote else ch
+            if quote:
+                quote, ansi = None, False
+            else:
+                ansi = ch == "'" and i > 0 and text[i - 1] == "$" and not _is_escaped(text, i - 1)
+                quote = ch
         i = j
+
+
+def _is_escaped(text: str, index: int) -> bool:
+    """True when ``text[index]`` follows an odd backslash run (``\\$'`` is a
+    literal ``$``, so the ``'`` is a plain quote, not ANSI-C)."""
+    j = index - 1
+    while j >= 0 and text[j] == "\\":
+        j -= 1
+    return (index - j - 1) % 2 == 1
 
 
 def _scan_dollar_paren_end(command: str, start: int) -> int | None:

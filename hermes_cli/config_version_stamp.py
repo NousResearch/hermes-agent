@@ -226,7 +226,9 @@ def patch_with_browser_choice(on_disk: dict, sets: dict, unsets: tuple[str, ...]
 
     if not any(_split_key_path(key)[0] in ("browser", "security") for key in (*sets, *unsets)):
         return sets, unsets
-    after = deepcopy(on_disk)
+    # Like the writer, start a section that is no mapping afresh; _set_nested would index into a list.
+    after = {**on_disk, **{name: deepcopy(on_disk[name]) if isinstance(on_disk.get(name), dict) else {}
+                           for name in ("browser", "security") if name in on_disk}}
     for key, value in sets.items():
         _set_nested(after, key, deepcopy(value))
     for key in unsets:

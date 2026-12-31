@@ -381,3 +381,14 @@ def test_unsetting_the_security_key_says_that_off_is_kept(tmp_path, monkeypatch,
 
     assert "security.allow_private_urls is saved as false" in capsys.readouterr().out
     assert _read(tmp_path / "home")["security"] == {"allow_private_urls": False, "redact_secrets": False}
+
+
+@pytest.mark.parametrize("version", [67, 68])
+@pytest.mark.parametrize("section, key", [("security", "redact_secrets"), ("browser", "headed")])
+def test_a_patch_still_repairs_a_section_that_is_no_mapping(tmp_path, monkeypatch, version, section, key):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _write(tmp_path / "home", {"_config_version": version, section: []})
+
+    _patch({f"{section}.{key}": True})
+
+    assert _read(tmp_path / "home")[section] == {key: True}

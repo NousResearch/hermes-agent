@@ -1854,7 +1854,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   width: min(24rem, calc(100vw - var(--workspace-left, 0px) - var(--workspace-right, 0px) - 2rem));
 }
 
-@supports (right: anchor(--a right, 0px)) and (width: anchor-size(--a width, 0px)) {
+/* Not Firefox: it measures this anchor (a size container) as 0px wide, which made every toast
+   there invisible. It keeps the edges above. */
+@supports (right: anchor(--a right, 0px)) and (width: anchor-size(--a width, 0px)) and (not (-moz-appearance: none)) {
   :where(:root[data-shell='portal']) .hermes-toast-region {
     right: calc(anchor(--portal-workspace right, var(--workspace-right, 0px)) + 1rem + var(--portal-safe-end));
     width: min(24rem, calc(anchor-size(--portal-workspace width, 100vw) - 2rem));

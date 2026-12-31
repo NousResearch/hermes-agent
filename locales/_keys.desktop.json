@@ -5054,6 +5054,7 @@
     "rightSidebar.terminalNew",
     "rightSidebar.terminalNewOn",
     "rightSidebar.terminalOpenInteractive",
+    "rightSidebar.terminalPasteRefused",
     "rightSidebar.terminalReadOnly",
     "rightSidebar.terminalReadOnlyHelp",
     "rightSidebar.terminalsAria",

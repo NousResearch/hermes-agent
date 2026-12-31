@@ -23,6 +23,7 @@ vi.mock('@/components/pane-shell/tree/store', async () => {
     $layoutTree: atom(null),
     $narrowViewport: atom(false),
     $paneVisible: () => atom(false),
+    $userPlacedPanes: atom(new Set()),
     noteActiveTreeGroup: vi.fn()
   }
 })

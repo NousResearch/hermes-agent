@@ -67,6 +67,15 @@ def _is_json_object(text: str) -> bool:
         return False
 
 
+def _is_unfinished_object(text: str) -> bool:
+    """Whether cut ``text`` is one JSON object still open at its end (not a log of complete objects)."""
+    try:
+        json.JSONDecoder().raw_decode(text)
+        return False
+    except json.JSONDecodeError:
+        return text.startswith("{")
+
+
 def _block_message(primary: Any, secondary: Any) -> str:
     """Validated string block message (primary wins), falling back to the default."""
     raw = primary or secondary

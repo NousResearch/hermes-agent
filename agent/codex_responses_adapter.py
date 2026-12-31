@@ -1786,7 +1786,7 @@ def _untrusted_completed_issuers() -> frozenset:
 
 def _normalize_codex_response(
     response: Any, *, issuer_kind: Optional[str] = None, issuer_model: Optional[str] = None,
-    recover_leaked_tool_call: bool = True,
+    recover_leaked_tool_call: bool = True, allow_reasoning_salvage: bool = True,
 ) -> tuple[Any, str]:
     """Normalize a Responses API object to ``(assistant_message, finish_reason)``.
     ``issuer_kind`` / ``issuer_model`` are stamped onto captured reasoning items for provenance replay drops.
@@ -1837,7 +1837,8 @@ def _normalize_codex_response(
         final_text = ""
     # xAI grok-4.x sometimes puts the final answer inside the reasoning item after a ``<response>`` delimiter; without
     # salvage the reasoning-only rule marks the turn incomplete and every continuation is byte-identical. Promote the tail.
-    if issuer_kind == "xai_responses" and not final_text and not tool_calls and reasoning_parts:
+    if (allow_reasoning_salvage and issuer_kind == "xai_responses"
+            and not final_text and not tool_calls and reasoning_parts):
         joined_reasoning = "\n\n".join(reasoning_parts)
         marker = joined_reasoning.rfind("<response>")
         salvaged = joined_reasoning[marker + len("<response>"):].split("</response>", 1)[0].strip() if marker != -1 else ""

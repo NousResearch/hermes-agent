@@ -11,6 +11,7 @@ from typing import Any, List, Optional, Tuple
 
 def _parse_codex_final_response(
     final: Any, *, issuer_kind: Optional[str] = None, issuer_model: Optional[str] = None,
+    visible_only: bool = False,
 ) -> tuple[list[str], list[Any], Any, str]:
     """Normalize Responses output without losing phase or completion state for aux callers."""
     from agent.codex_responses_adapter import _lower_or_none, _normalize_codex_response
@@ -32,6 +33,7 @@ def _parse_codex_final_response(
     # and goes through the normalizer's own phase/completion gates (no clear, no WARNING).
     message, finish_reason = _normalize_codex_response(
         normalized_final, issuer_kind=issuer_kind, issuer_model=issuer_model, recover_leaked_tool_call=False,
+        allow_reasoning_salvage=not visible_only,
     )
     # Aux consumers speak Chat Completions: "length" activates their existing
     # partial-summary rejection/fallback, whereas Codex's "incomplete" does not.

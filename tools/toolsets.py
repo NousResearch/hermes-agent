@@ -34,7 +34,7 @@ _HERMES_CORE_TOOLS = [
     "web_search", "web_extract",
     "terminal", "process_manage",
     "read_file", "write_file", "patch", "search_files",
-    "vision_analyze", "image_generate",
+    "vision_analyze", "vision_ocr", "image_generate",
     "skills_list", "skill_view", "skill_manage",
     "browser_exec",  # THE browser: Python over CDP (browser-harness)
     "browser_cdp", "browser_dialog",
@@ -100,7 +100,7 @@ TOOLSETS = {
         "X (Twitter) Search.",
         ["x_search"],
     ),
-    "vision": _ts("Image analysis and vision tools", ["vision_analyze"]),
+    "vision": _ts("Image analysis and vision tools", ["vision_analyze", "vision_ocr"]),
     "video": _ts("Video analysis and understanding tools (opt-in, not in default toolset)", ["video_analyze"]),
     "image_gen": _ts("Creative generation tools (images)", ["image_generate"]),
     "video_gen": _ts(
@@ -628,7 +628,7 @@ def _is_dispatcher_owned_worker() -> bool:
 _LEGACY_TOOLSET_MAP = {
     "web_tools": ["web_search", "web_extract"],
     "terminal_tools": ["terminal"],
-    "vision_tools": ["vision_analyze"],
+    "vision_tools": ["vision_analyze", "vision_ocr"],
     "image_tools": ["image_generate"],
     "skills_tools": ["skills_list", "skill_view", "skill_manage"],
     "cronjob_tools": ["cronjob_manage"],
@@ -726,7 +726,7 @@ CONFIGURABLE_TOOLSETS = [
     ("terminal",        "💻 Terminal & Processes",      "terminal, process"),
     ("file",            "📁 File Operations",           "read, write, patch, search"),
     ("code_execution",  "⚡ Code Execution",            "execute_code"),
-    ("vision",          "👁️  Vision / Image Analysis",  "vision_analyze"),
+    ("vision",          "👁️  Vision / Image Analysis",  "vision_analyze, vision_ocr"),
     ("video",           "🎬 Video Analysis",            "video_analyze (requires video-capable model)"),
     ("image_gen",       "🎨 Image Generation",          "image_generate"),
     ("video_gen",       "🎬 Video Generation",          "video_generate (text/image/reference)"),

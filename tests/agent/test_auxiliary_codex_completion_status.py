@@ -76,6 +76,9 @@ _LEAK_LIKE_ANSWER = 'Summary of work.\nRunning the tests next.\n{"cmd": "pytest 
 _PARTIAL_TOOL_CALL = SimpleNamespace(
     type="function_call", status="in_progress", call_id="call_2", name="inspect", arguments='{"pa',
 )
+_XAI_REASONING = SimpleNamespace(
+    type="reasoning", id="rs_xai", summary=[SimpleNamespace(text="thinking <response>Answer</response>")],
+)
 _CODEX_REASONING_ONLY = SimpleNamespace(
     type="reasoning", id="rs_test", encrypted_content=None, summary=[SimpleNamespace(text="still thinking")],
 )
@@ -110,6 +113,8 @@ _CODEX_REASONING_ONLY = SimpleNamespace(
         # Route-sensitive normalization: the issuer comes from the request's route classification.
         pytest.param("https://chatgpt.com/backend-api/codex", "completed", [_CODEX_REASONING_ONLY], None, None, "length",
                      id="codex-reasoning-only"),
+        pytest.param("https://api.x.ai/v1", "completed", [_XAI_REASONING], None, "Answer", "stop",
+                     id="xai-non-ocr-salvage"),
     ],
 )
 def test_actual_adapter_preserves_completion_contract(

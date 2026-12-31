@@ -1,0 +1,29 @@
+{
+  "description": "Read text from a screenshot, document or other image using the configured OCR model. Accuracy and layout support depend on the model.",
+  "name": "vision_ocr",
+  "parameters": {
+    "properties": {
+      "image_url": {
+        "description": "HTTP(S) URL, local image path or data URL.",
+        "type": "string"
+      },
+      "question": {
+        "description": "Optional focus, such as the total on a receipt.",
+        "type": "string"
+      },
+      "region": {
+        "description": "Optional crop [x1, y1, x2, y2] in original image pixels before resizing.",
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 4,
+        "minItems": 4,
+        "type": "array"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}

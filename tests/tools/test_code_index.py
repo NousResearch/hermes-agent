@@ -409,3 +409,158 @@ class TestCredentialExclusion:
         assert "leaked_pem" not in symbols
         assert "leaked_key2" not in symbols
         assert "public_fn" in symbols
+
+
+class TestSymbolExtractionRegressions:
+    def test_blank_line_separated_top_level_functions_not_duplicated_as_methods(self):
+        from tools.code_index import _extract_symbols
+        content = "def first():\n    pass\n\n\ndef second():\n    pass\n"
+        symbols = _extract_symbols(content, "python")
+        functions = [s["name"] for s in symbols if s["type"] == "function"]
+        methods = [s["name"] for s in symbols if s["type"] == "method"]
+        assert functions == ["first", "second"]
+        assert methods == []
+
+    def test_typescript_interface_not_classified_as_class(self):
+        from tools.code_index import _extract_symbols
+        content = "export interface User {\n  name: string;\n}\nexport class Service {}\n"
+        symbols = _extract_symbols(content, "typescript")
+        by_name = {s["name"]: s["type"] for s in symbols}
+        assert by_name["User"] == "interface"
+        assert by_name["Service"] == "class"
+
+    def test_project_relative_glob_rejects_unintended_matches(self):
+        from tools.code_index import _matches_file_pattern
+        assert _matches_file_pattern("src/app.ts", "*.ts")
+        assert not _matches_file_pattern("src/app.tsx", "*.ts")
+        assert not _matches_file_pattern("ts_dir/app.py", "*.ts")
+        assert not _matches_file_pattern("src/app.ts.bak", "*.ts")
+        assert _matches_file_pattern("src/a.py", "src/**/*.py")
+        assert _matches_file_pattern("src/pkg/a.py", "src/**/*.py")
+        assert not _matches_file_pattern("other/a.py", "src/**/*.py")
+
+
+class TestFilterAwarePruning:
+    def test_filtered_refresh_preserves_unselected_language_rows(self, tmp_path):
+        import time
+        from tools.code_index import code_index
+        from tools.symbol_search import symbol_search
+        root = tmp_path / "mixed"
+        root.mkdir()
+        (root / "keep.py").write_text("def py_keep():\n    pass\n")
+        ts_file = root / "app.ts"
+        ts_file.write_text("export function ts_one() { return 1; }\n")
+        built = json.loads(code_index(str(root), operation="build"))
+        assert built["success"] is True
+        assert built["stats"]["new_files"] == 2
+
+        time.sleep(0.02)
+        ts_file.write_text(
+            "export function ts_one() { return 1; }\nexport function ts_two() { return 2; }\n"
+        )
+        refreshed = json.loads(code_index(str(root), operation="build", file_pattern="*.ts"))
+        assert refreshed["success"] is True, refreshed
+        assert refreshed["stats"]["stale_files_pruned"] == 0
+        # Python rows outside the selected filter scope remain indexed/searchable.
+        assert json.loads(symbol_search("py_keep", str(root)))["total"] == 1
+        assert json.loads(symbol_search("ts_two", str(root)))["total"] >= 1
+        assert json.loads(code_index(str(root), operation="status"))["files"] == 2
+
+        # A second unchanged *.ts refresh still keeps the Python rows.
+        again = json.loads(code_index(str(root), operation="build", file_pattern="*.ts"))
+        assert again["stats"]["stale_files_pruned"] == 0
+        assert json.loads(symbol_search("py_keep", str(root)))["total"] == 1
+
+
+class TestTaskAwareRoots:
+    def test_relative_root_uses_task_context_for_index_and_lookup(self, tmp_path, monkeypatch):
+        import terminal_backends.workspace_paths as wp
+        from tools.code_index import code_index
+        from tools.symbol_search import symbol_search
+        project = tmp_path / "task_project"
+        project.mkdir()
+        (project / "mod.py").write_text("class TaskSymbol:\n    pass\n\ndef task_func():\n    pass\n")
+        cwd_dir = tmp_path / "process_cwd"
+        cwd_dir.mkdir()
+        monkeypatch.chdir(cwd_dir)
+        calls = []
+
+        def fake_resolve(filepath, task_id="default"):
+            calls.append((filepath, task_id))
+            if filepath == "rel_project" and task_id == "task-B":
+                return project
+            raise AssertionError(f"unexpected resolve {filepath!r} for {task_id!r}")
+
+        monkeypatch.setattr(wp, "_resolve_path_for_task", fake_resolve)
+        built = json.loads(code_index("rel_project", operation="build", task_id="task-B"))
+        assert built["success"] is True, built
+        found = json.loads(symbol_search("TaskSymbol", "rel_project", task_id="task-B"))
+        assert found["success"] is True
+        assert found["total"] == 1
+        assert found["results"][0]["name"] == "TaskSymbol"
+        assert calls == [("rel_project", "task-B"), ("rel_project", "task-B")]
+
+    def test_unsupported_backend_rejected_before_host_walk(self, tmp_path, monkeypatch):
+        import tools.builtin.files.tool as file_tool
+        from tools.code_index import code_index
+        from tools.symbol_search import symbol_search
+        root = tmp_path / "host_project"
+        root.mkdir()
+        (root / "a.py").write_text("def x(): pass\n")
+        monkeypatch.setattr(file_tool, "_file_ops_uses_host_paths", lambda ops: False)
+        monkeypatch.setattr(file_tool, "_get_file_ops", lambda task_id="default": object())
+        res = json.loads(code_index(str(root), operation="build", task_id="remote"))
+        assert res["success"] is False
+        assert "requires a host-local terminal backend" in res["error"]
+        res2 = json.loads(symbol_search("x", str(root), task_id="remote"))
+        assert res2["success"] is False
+        assert "requires a host-local terminal backend" in res2["error"]
+
+
+class TestRegistryDiscovery:
+    def test_fresh_registry_discovers_and_dispatches_code_search_tools(self, tmp_path):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        project = tmp_path / "discover_proj"
+        project.mkdir()
+        (project / "sample.py").write_text("class DiscoveredSymbol:\n    pass\n")
+        home = tmp_path / "hermes_home"
+        home.mkdir()
+        repo_root = Path(__file__).resolve().parents[2]
+        env = dict(os.environ)
+        env["HERMES_HOME"] = str(home)
+        code = f'''
+import json, sys
+import tools.registry as reg
+assert "tools.code_index" not in sys.modules
+assert "tools.symbol_search" not in sys.modules
+imported = reg.discover_builtin_tools()
+assert "tools.code_index" in imported and "tools.symbol_search" in imported
+for name, toolset in (("code_index", "code_search"), ("symbol_search", "code_search")):
+    entry = reg.registry.get_entry(name)
+    assert entry is not None and entry.toolset == toolset, (name, entry)
+built = json.loads(reg.registry.dispatch(
+    "code_index", {{"project_root": {str(project)!r}, "operation": "build"}},
+))
+assert built["success"] is True, built
+found = json.loads(reg.registry.dispatch(
+    "symbol_search", {{"project_root": {str(project)!r}, "query": "DiscoveredSymbol"}},
+))
+assert found["success"] is True and found["total"] >= 1, found
+print("ok")
+'''
+        proc = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(repo_root), env=env,
+            capture_output=True, text=True, timeout=240, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:] + proc.stdout[-2000:]
+        assert "ok" in proc.stdout
+
+    def test_code_search_in_configurable_and_default_off_lists(self):
+        import tools.toolsets as ts
+        configurable = {entry[0] for entry in ts.CONFIGURABLE_TOOLSETS}
+        assert "code_search" in configurable
+        assert "code_search" in ts._DEFAULT_OFF_TOOLSETS

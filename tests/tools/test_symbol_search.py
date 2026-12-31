@@ -186,3 +186,44 @@ class TestCredentialExclusionInUsages:
         assert usage_files == {"app.py"}
         assert ".env" not in usage_files
         assert "id_rsa" not in usage_files
+
+
+class TestUsageScanningGrouped:
+    """Usage search scans each indexed file once per query and bounds retained samples."""
+
+    def test_duplicate_names_scan_each_file_once_and_bound_samples(self, tmp_path, monkeypatch):
+        import builtins
+        from tools.code_index import code_index
+        from tools.symbol_search import symbol_search
+
+        root = tmp_path / "usage_group"
+        root.mkdir()
+        calls = "\n".join("Dup()" for _ in range(40))
+        (root / "a.py").write_text("def Dup():\n    pass\n\n" + calls + "\n")
+        (root / "b.py").write_text("def Dup():\n    pass\n\nDup()\n")
+
+        built = json.loads(code_index(str(root), operation="build"))
+        assert built["success"] is True
+        assert built["stats"]["new_files"] == 2
+
+        opened: list[str] = []
+        real_open = builtins.open
+
+        def counting_open(file, *args, **kwargs):
+            opened.append(os.fspath(file))
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", counting_open)
+        res = json.loads(symbol_search("Dup", str(root), exact=True, find_usages=True))
+        monkeypatch.undo()
+
+        assert res["success"] is True
+        assert res["total"] == 2  # two declarations named Dup (a.py, b.py)
+        scanned = [p for p in opened if p.endswith(".py")]
+        assert sorted(os.path.basename(p) for p in scanned) == ["a.py", "b.py"]
+        # Each result gets the full occurrence count (43: 41 in a.py + 2 in b.py)
+        # but at most 30 retained context samples.
+        for result in res["results"]:
+            assert result["usage_count"] == 43
+            assert len(result["usages"]) == 30
+            assert result["usage_count"] > len(result["usages"])

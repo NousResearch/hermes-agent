@@ -5,13 +5,14 @@ Provides codebase indexing: symbol extraction, dependency graph,
 and persistent storage for fast code search and navigation.
 """
 
+import fnmatch
 import hashlib
 import json
 import logging
 import os
 import re
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from hermes_constants import get_hermes_home
 
@@ -24,6 +25,55 @@ MAX_FILE_SIZE = 5 * 1024 * 1024
 def _canonical_root(project_root: str) -> str:
     """Canonical project root: absolute with symlinks resolved, so every spelling shares one index."""
     return os.path.realpath(os.path.abspath(project_root))
+
+
+def _resolve_task_root(project_root: str, task_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """Resolve *project_root* in the active task namespace and require a host-local backend.
+
+    Uses the same task-aware resolution and file-ops backend check as
+    ``tools/builtin/files/tool.py`` so relative roots follow the task/session working
+    directory; remote or sandboxed file backends return an explicit unsupported error
+    before any host filesystem walk.
+    """
+    tid = task_id or "default"
+    try:
+        from terminal_backends.workspace_paths import _resolve_path_for_task
+
+        resolved = str(_resolve_path_for_task(project_root, tid))
+    except Exception as exc:
+        return None, f"Project root could not be resolved: {exc}"
+    try:
+        from tools.builtin.files.tool import _file_ops_uses_host_paths, _get_file_ops
+
+        file_ops = _get_file_ops(tid)
+    except Exception as exc:
+        return None, f"Task file backend unavailable: {exc}"
+    if not _file_ops_uses_host_paths(file_ops):
+        return None, (
+            "code_index requires a host-local terminal backend; this task's file backend "
+            "is remote/sandboxed and direct directory indexing is unsupported."
+        )
+    if not os.path.isdir(resolved):
+        return None, f"Project root not found: {project_root}"
+    return _canonical_root(resolved), None
+
+
+def _matches_file_pattern(rel_path: str, pattern: Optional[str]) -> bool:
+    """Project-relative glob match (``*.ts``, ``src/**/*.py``) with no accidental substring hits.
+
+    Matching is anchored against the POSIX-style project-relative path: ``*.ts`` matches
+    ``src/app.ts`` but not ``src/app.tsx`` or a directory merely containing ``.ts``; ``**/``
+    also matches zero directories.
+    """
+    if not pattern:
+        return True
+    rel_posix = rel_path.replace(os.sep, "/")
+    pat = pattern.replace("\\", "/")
+    variants = {pat}
+    while "**/" in pat:
+        pat = pat.replace("**/", "", 1)
+        variants.add(pat)
+    return any(fnmatch.fnmatchcase(rel_posix, variant) for variant in variants)
 
 
 def _index_db_path(abs_root: str) -> str:
@@ -94,13 +144,16 @@ def _extract_symbols(content: str, language: str) -> list[dict[str, Any]]:
             (r"^class\s+(\w+)", "class"),
             (r"^def\s+(\w+)", "function"),
             (r"^async\s+def\s+(\w+)", "function"),
-            (r"^\s+class\s+(\w+)", "class"),
-            (r"^\s+def\s+(\w+)", "method"),
-            (r"^\s+async\s+def\s+(\w+)", "method"),
+            # Horizontal indentation only: ``\s+`` would consume blank lines before an
+            # unindented top-level def and misclassify it as a method.
+            (r"^[ \t]+class\s+(\w+)", "class"),
+            (r"^[ \t]+def\s+(\w+)", "method"),
+            (r"^[ \t]+async\s+def\s+(\w+)", "method"),
         ]
     elif language in ("javascript", "typescript"):
         patterns = [
-            (r"(?:export\s+)?(?:class|interface)\s+(\w+)", "class"),
+            (r"(?:export\s+)?class\s+(\w+)", "class"),
+            (r"(?:export\s+)?interface\s+(\w+)", "interface"),
             (r"(?:export\s+)?function\s+(\w+)", "function"),
             (r"(?:export\s+)?(?:const|let|var)\s+(\w+)\s*[=:]\s*(?:async\s+)?(?:\(|function)", "function"),
             (r"(?:export\s+)?(?:const|let|var)\s+(\w+)", "variable"),
@@ -180,13 +233,12 @@ def code_index(
     task_id: Optional[str] = None,
 ) -> str:
     """Build and maintain a persistent code index."""
-    if not os.path.isdir(project_root):
+    abs_root, root_error = _resolve_task_root(project_root, task_id)
+    if root_error or abs_root is None:
         return json.dumps({
             "success": False,
-            "error": f"Project root not found: {project_root}",
+            "error": root_error or f"Project root not found: {project_root}",
         })
-
-    abs_root = _canonical_root(project_root)
     db_path = _index_db_path(abs_root)
 
     if operation == "clear":
@@ -335,10 +387,8 @@ def code_index(
                         continue
                     rel_path = os.path.relpath(file_path, abs_root)
 
-                    if file_pattern:
-                        pat = file_pattern.replace("*", ".*").replace("?", ".")
-                        if not re.search(pat, file_path):
-                            continue
+                    if file_pattern and not _matches_file_pattern(rel_path, file_pattern):
+                        continue
 
                     try:
                         stat_info = os.stat(file_path)
@@ -393,8 +443,10 @@ def code_index(
 
             # Prune stale rows for files that no longer exist on disk. A full build prunes
             # every unseen path; a targeted update prunes only paths inside its own scope so
-            # the rest of the index is preserved. The same scope rule keeps rows for files
-            # that became credential files (no longer in seen_files) out of the index.
+            # the rest of the index is preserved. When file_pattern is set, rows outside the
+            # selected pattern scope are preserved (refreshing *.ts must not delete Python
+            # rows). The same rules keep rows for files that became credential files out of
+            # the index.
             cursor.execute("SELECT path FROM files")
             for (existing_path,) in cursor.fetchall():
                 if existing_path in seen_files:
@@ -403,6 +455,8 @@ def code_index(
                     in_scope = existing_path == scope_rel or existing_path.startswith(scope_rel + os.sep)
                     if not in_scope:
                         continue
+                if file_pattern and not _matches_file_pattern(existing_path, file_pattern):
+                    continue
                 cursor.execute("DELETE FROM symbols WHERE file_path = ?", (existing_path,))
                 cursor.execute("DELETE FROM dependencies WHERE file_path = ?", (existing_path,))
                 cursor.execute("DELETE FROM files WHERE path = ?", (existing_path,))
@@ -450,6 +504,11 @@ CODE_INDEX_SCHEMA = {
         "- build: Scan project, extract symbols (classes, functions), track dependencies\n"
         "- status: Show index statistics (files, symbols, indexed paths)\n"
         "- clear: Remove the index\n\n"
+        "Setup and refresh: run operation='build' after code changes (or pass path for a\n"
+        "targeted file/directory refresh; path='.' or the absolute root is a full rebuild).\n"
+        "file_pattern globs match project-relative paths and refresh only that pattern scope,\n"
+        "preserving rows outside it. Requires a host-local terminal backend; relative roots\n"
+        "resolve against the active task/session working directory.\n\n"
         "Extracts: classes, functions, methods, interfaces, structs, enums, traits\n"
         "Supported: Python, TypeScript, JavaScript, Go, Rust"
     ),

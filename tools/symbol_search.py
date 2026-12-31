@@ -12,7 +12,15 @@ import sqlite3
 from typing import Any, Dict, List, Optional
 
 from hermes_constants import get_hermes_home
-from tools.code_index import _canonical_root, _index_db_path, _is_read_denied, _is_sensitive_file
+from tools.code_index import (
+    _index_db_path,
+    _is_read_denied,
+    _is_sensitive_file,
+    _resolve_task_root,
+)
+
+# Bound retained usage context samples per symbol name; occurrences are still counted in full.
+_MAX_USAGE_SAMPLES = 30
 
 
 def symbol_search(
@@ -26,13 +34,12 @@ def symbol_search(
     task_id: Optional[str] = None,
 ) -> str:
     """Search for symbols (classes, functions, variables) across the indexed codebase."""
-    if not os.path.isdir(project_root):
+    abs_root, root_error = _resolve_task_root(project_root, task_id)
+    if root_error or abs_root is None:
         return json.dumps({
             "success": False,
-            "error": f"Project root not found: {project_root}",
+            "error": root_error or f"Project root not found: {project_root}",
         })
-
-    abs_root = _canonical_root(project_root)
     db_path = _index_db_path(abs_root)
 
     if not os.path.isfile(db_path):
@@ -97,38 +104,50 @@ def symbol_search(
                 "language": lang,
             })
 
-        # Cross-file usage search: search ALL indexed source files, not
-        # just the definition's own file. Credential/dot files are never read.
+        # Cross-file usage search: group selected names, scan each indexed source file ONCE,
+        # count every occurrence per name, and keep only bounded context samples. Credential
+        # and dot files are never read.
         if find_usages and results:
             cursor.execute("SELECT path FROM files")
             all_indexed = [r[0] for r in cursor.fetchall()]
 
-            for r in results:
-                usages = []
-                pattern = re.compile(r"\b" + re.escape(r["name"]) + r"\b", re.MULTILINE)
-                for indexed_path in all_indexed:
-                    full = os.path.join(indexed_root, indexed_path)
-                    if _is_sensitive_file(os.path.basename(indexed_path)) or _is_read_denied(full):
-                        continue
-                    try:
-                        with open(full, "r", encoding="utf-8", errors="replace") as f:
-                            content = f.read()
-                    except Exception:
-                        continue
+            patterns = {
+                name: re.compile(r"\b" + re.escape(name) + r"\b", re.MULTILINE)
+                for name in {r["name"] for r in results}
+            }
+            counts: dict[str, int] = {name: 0 for name in patterns}
+            samples: dict[str, list[dict]] = {name: [] for name in patterns}
+
+            for indexed_path in all_indexed:
+                full = os.path.join(indexed_root, indexed_path)
+                if _is_sensitive_file(os.path.basename(indexed_path)) or _is_read_denied(full):
+                    continue
+                try:
+                    with open(full, "r", encoding="utf-8", errors="replace") as f:
+                        content = f.read()
+                except Exception:
+                    continue
+                for name, pattern in patterns.items():
                     for match in pattern.finditer(content):
+                        counts[name] += 1
+                        bucket = samples[name]
+                        if len(bucket) >= _MAX_USAGE_SAMPLES:
+                            continue
                         line_num = content[:match.start()].count("\n") + 1
                         line_start = content.rfind("\n", 0, match.start()) + 1
                         line_end = content.find("\n", match.end())
                         line_content = content[
                             line_start : line_end if line_end != -1 else len(content)
                         ].strip()
-                        usages.append({
+                        bucket.append({
                             "file": indexed_path,
                             "line": line_num,
                             "context": line_content[:120],
                         })
-                r["usages"] = usages[:30]
-                r["usage_count"] = len(usages)
+
+            for r in results:
+                r["usages"] = list(samples[r["name"]])
+                r["usage_count"] = counts[r["name"]]
 
         per_file: dict[str, list[dict]] = {}
         for r in results:

@@ -1,7 +1,7 @@
 """ChatConsole.print hides OSC payloads from the classic CLI without losing the lines around them.
 
 prompt_toolkit's ANSI parser drops the ESC of an OSC sequence and shows its payload as text, so
-``ChatConsole.print`` removes OSC sequences (``utils.text.OSC_RE``) from Rich's output and keeps
+``ChatConsole.print`` removes OSC sequences (``utils.text.CONTROL_STRING_RE``) from Rich's output and keeps
 the colours.
 """
 
@@ -13,7 +13,7 @@ from rich.text import Text
 
 import cli
 from hermes_cli.cli_render import ChatConsole
-from utils.text import OSC_RE
+from utils.text import CONTROL_STRING_RE
 
 
 def _render(monkeypatch, renderable):
@@ -35,6 +35,12 @@ def test_wrapped_clipboard_and_image_payloads_stay_hidden(monkeypatch, payload):
     assert shown == "beforeafter"
 
 
+def test_tmux_and_screen_wrappers_leave_nothing_behind(monkeypatch):
+    tmux = "\x1bPtmux;\x1b\x1b]52;c;QUJD\x1b\x1b\\\x1b\\"
+    screen = "\x1bP\x1b]52;c;QUJD\x1b\\"
+    assert _render(monkeypatch, Text(f"a{tmux}b{screen}c")) == "abc"
+
+
 def test_unclosed_title_keeps_the_lines_after_it(monkeypatch):
     body = Text("\x1b]0;my title\nbuild step 1\nERROR: boom\n")
     body.append("later ", style="bold")
@@ -47,6 +53,6 @@ def test_unclosed_title_keeps_the_lines_after_it(monkeypatch):
 def test_unclosed_titles_stay_linear():
     raw = "".join(f"\x1b]0;t{i}\nline {i}\n" for i in range(20_000)) + "\x07"
     started = time.perf_counter()
-    shown = OSC_RE.sub("", raw)
+    shown = CONTROL_STRING_RE.sub("", raw)
     assert time.perf_counter() - started < 2.0
     assert shown.count("line ") == 20_000

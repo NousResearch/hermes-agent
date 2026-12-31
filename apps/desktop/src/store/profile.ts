@@ -981,6 +981,42 @@ async function resolveConnectionForProfile(profile: string): Promise<HermesConne
   }
 }
 
+/** Whether the socket in front already serves this profile. The renderer-side $activeGatewayProfile mirror alone is
+ *  not proof of the socket (#89206): see the fast path in `ensureGatewayProfile`. */
+function profileRouteAgrees(target: string, forceLegacyRoute = false): boolean {
+  // A saved legacy default names a door, not just a profile. A registry
+  // source can serve the SAME name without being that legacy backend.
+  if (forceLegacyRoute && activeGatewayConnectionId() !== null) {
+    return false
+  }
+
+  if (normalizeProfileKey($activeGatewayProfile.get()) !== target || $gateway.get()?.connectionState !== 'open') {
+    return false
+  }
+
+  if (normalizeProfileKey(activeGatewayProfileKey()) === target) {
+    return true
+  }
+
+  const descriptor = $connection.get()
+
+  return Boolean(descriptor && descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target)
+}
+
+/** Whether `ensureGatewayAgent(connectionId, profile)` would have nothing to do right now. */
+export function gatewayAgentReady(connectionId: null | string | undefined, profile: string): boolean {
+  const target = normalizeProfileKey(profile)
+  const connection = (connectionId ?? '').trim()
+
+  if (gatewaySwitch) {
+    return false
+  }
+
+  return connection
+    ? $gatewayActivationEpoch.get() === frontActivationEpoch && agentIsInFront(connection, target)
+    : profileRouteAgrees(target)
+}
+
 // Make `profile`'s backend the active gateway, lazily opening its socket if it
 // isn't live yet. Unlike the old single-socket swap, background profiles keep
 // their sockets — so their sessions keep streaming concurrently. A null/empty
@@ -1018,29 +1054,7 @@ export async function ensureGatewayProfile(
   // registry route stays on the primary while the atom carries the request
   // scope — recognized via the active descriptor so global-remote keeps its
   // fast path instead of re-running the swap on every create.
-  const routeAgrees = (): boolean => {
-    // A saved legacy default names a door, not just a profile. A registry
-    // source can serve the SAME name without being that legacy backend.
-    if (forceLegacyRoute && activeGatewayConnectionId() !== null) {
-      return false
-    }
-
-    if (normalizeProfileKey($activeGatewayProfile.get()) !== target || $gateway.get()?.connectionState !== 'open') {
-      return false
-    }
-
-    const routeKey = normalizeProfileKey(activeGatewayProfileKey())
-
-    if (routeKey === target) {
-      return true
-    }
-
-    const descriptor = $connection.get()
-
-    return Boolean(
-      descriptor && descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target
-    )
-  }
+  const routeAgrees = () => profileRouteAgrees(target, forceLegacyRoute)
 
   if (!gatewaySwitch && routeAgrees()) {
     return
@@ -1288,12 +1302,7 @@ export async function ensureGatewayAgent(
   // Another chat of the agent already in front: nothing to activate. Re-running the switch asked
   // main for the same descriptor and republished $connection, which redrew every mounted chat.
   // A caller with a commit hook still gets its serialized section.
-  if (
-    !gatewaySwitch &&
-    !beforeActivate &&
-    $gatewayActivationEpoch.get() === frontActivationEpoch &&
-    agentIsInFront(connection, target)
-  ) {
+  if (!beforeActivate && gatewayAgentReady(connection, target)) {
     if (!preserveFailureRetry) {
       dismissProfileSwitchFailure()
     }

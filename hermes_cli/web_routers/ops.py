@@ -157,6 +157,8 @@ async def clear_pending_pairing(profile: Optional[str] = None):
 
 
 def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> dict[str, Any]:
+    route_profile = route.get("profile") or "default"
+    prefix = f"/p/{route_profile}" if route_profile != "default" else ""
     return {
         "name": name,
         "description": route.get("description", ""),
@@ -167,7 +169,7 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         "script": route.get("script", ""),
         "skills": list(route.get("skills") or []),
         "created_at": route.get("created_at"),
-        "url": f"{base_url}/webhooks/{name}",
+        "url": f"{base_url}{prefix}/webhooks/{name}",
         "signature": route.get("signature"),
         "secret_set": bool(route.get("secret")),
         # Default-enabled; only an explicit enabled:false turns a route off.
@@ -251,7 +253,10 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
 
     expected = await config_scoped_to_thread(profile, _snapshot)
 
-    secret = body.secret or secrets.token_urlsafe(32)
+    # Like the CLI, a re-POST keeps the stored secret its senders sign with. The profile stays with it:
+    # that secret authorizes one agent, so dropping the binding would let it run the default one.
+    existing = expected if isinstance(expected, dict) else {}
+    secret = body.secret or existing.get("secret") or secrets.token_urlsafe(32)
     route: dict[str, Any] = {
         "description": body.description or f"Dashboard-created subscription: {name}",
         "events": [e.strip() for e in body.events if e.strip()],
@@ -261,6 +266,7 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         "deliver": body.deliver or "log",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **_dashboard_route_signature(body.signature, expected),
+        **({"profile": existing["profile"]} if "profile" in existing else {}),
     }
     if body.script and body.script.strip():
         route["script"] = body.script.strip()
@@ -277,7 +283,7 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         return _webhook_route_summary(name, published, wh._get_webhook_base_url())
 
     summary = await config_scoped_to_thread(profile, _save)
-    summary["secret"] = secret  # surfaced exactly once, on create
+    summary["secret"] = secret  # surfaced on create and re-save, never on list
     return summary
 
 

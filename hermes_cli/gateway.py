@@ -34,6 +34,7 @@ PROJECT_ROOT = Path(_startup_fast.project_root_str())
 from gateway.config import coerce_systemd_watchdog_seconds, load_gateway_config
 from gateway.status import terminate_pid
 from agent.deadline import poll_until
+from hermes_cli.gateway_port_probe import wait_for_tcp_port_free as _wait_for_tcp_port_free
 from utils.env import env_var_enabled
 from gateway.restart import (
     DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
@@ -3813,50 +3814,6 @@ def _wait_for_gateway_exit(timeout: float = 10.0, force_after: float | None = 5.
         print(f"⚠ Gateway PID {remaining_pid} still running after {timeout}s — restart may fail")
         return False
     return True
-
-
-def _wait_for_tcp_port_free(host: str, port: int, *, timeout: float = 10.0) -> bool:
-    """Wait until nothing accepts TCP connections on host:port.
-
-    PID exit is not enough on macOS: api_server disables SO_REUSEADDR, so a restart that wins
-    the race logs EADDRINUSE and keeps running with no API. Connection-refused means the
-    listener is gone; a timed-out connect is either a live listener with a slow accept queue
-    or (on some Windows loopback stacks) a port whose listener already closed, so it is
-    verified with a bind before treating the port as occupied.
-    """
-
-    def _timeout_means_free() -> bool:
-        """Binding every resolved address mirrors what the replacement api_server does next.
-
-        Every address must bind: ``getaddrinfo("localhost", ...)`` can list ``::1`` before
-        ``127.0.0.1``, and a bind on the first succeeding while the real listener holds the
-        other would declare a busy port free.
-        """
-        try:
-            addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            if not addresses:
-                raise OSError("No resolved listener addresses")
-            for family, socktype, proto, _, address in addresses:
-                with socket.socket(family, socktype, proto) as probe:
-                    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                        probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-                    probe.bind(address)
-        except OSError:
-            return False  # the listener is still holding the port, or the probe cannot bind yet
-        return True
-
-    def _port_free() -> bool:
-        try:
-            with socket.create_connection((host, port), timeout=0.2):
-                return False
-        except ConnectionRefusedError:
-            return True
-        except TimeoutError:
-            return _timeout_means_free()
-        except OSError:
-            return True  # unresolvable/unreachable address: nothing to wait for; the bind retry covers it
-
-    return poll_until(_port_free, timeout, 0.1)
 
 
 def _wait_for_api_server_port_free(*, timeout: float = 10.0) -> bool:

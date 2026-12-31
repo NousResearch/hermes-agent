@@ -278,7 +278,7 @@ export function PreviewAttachment({ target }: { target: string }) {
       }
     } catch (error) {
       if (mountedRef.current) {
-        notifyError(error, t.fileMenu.downloadFailed)
+        notifyError(error, t.fileMenu.downloadFailed, { durationMs: 0 })
       }
     } finally {
       if (mountedRef.current) {

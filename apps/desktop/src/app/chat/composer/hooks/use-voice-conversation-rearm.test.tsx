@@ -264,7 +264,8 @@ describe('useVoiceConversation playback rearm', () => {
     act(() => {
       hook.result.current.toggleMute()
     })
-    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+    // The reply goes on: only the mic is off.
+    expect(hook.result.current.status).toBe('speaking')
     const armed = mocks.bargeMonitor.mock.calls.length
 
     // The turn is no longer busy and its speech session is still playing (done stays pending).

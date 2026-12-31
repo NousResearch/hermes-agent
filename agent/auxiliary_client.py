@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- #180500 follow-up: a fallback entry's client and destination must share one api_mode; a bare custom entry naming the configured Claude model at model.base_url otherwise built an OpenAI-wire client while its destination planned Anthropic cache_control sections (sent to /v1/chat/completions). The growth is only that mode resolution at the existing fallback chokepoint.
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
@@ -53,8 +54,10 @@ from agent.codex_headers import (
     codex_cloudflare_headers as _codex_cloudflare_headers,
     is_official_codex_base_url as _is_official_codex_base_url,
 )
+from agent.backend_identity import FailureScope, _failed_backend_skip, _fallback_lane, client_credential, credential_fingerprint, entry_credential
 from agent.codex_runtime import _codex_event_has_content
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+from agent.usage_pricing import has_chat_usage_counts, hoist_choice_usage
 from hermes_cli.timeouts import FloorTimeout
 
 # `openai.OpenAI` is imported lazily (~240 ms cold); `OpenAI` below is a proxy
@@ -2301,9 +2304,9 @@ def _try_nous(vision: bool = False, model: Optional[str] = None) -> tuple[Option
             )
             _mark_provider_unhealthy("nous", ttl=60, reason="no usable Nous inference JWT", level=logging.DEBUG)
             return None, None
-        base_url = str(
-            (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
-        ).rstrip("/")
+        from hermes_cli.nous_auth.stored_url import usable_inference_url
+        base_url = str(usable_inference_url(nous or {}) or _scoped_key_env("NOUS_INFERENCE_BASE_URL")
+                       or _NOUS_DEFAULT_BASE_URL).rstrip("/")
     with contextlib.suppress(Exception):
         from agent.nous_rate_guard import nous_rate_limit_remaining, on_chatgpt_plan
         from hermes_cli.anon_auth import is_anonymous_request
@@ -2813,7 +2816,7 @@ def _try_custom_endpoint() -> tuple[Optional[Any], Optional[str]]:
         return None, None
     if custom_base.lower().startswith(_CODEX_AUX_BASE_URL.lower()):
         return None, None
-    model = _read_main_model_for_aux() or "gpt-4o-mini"
+    model = _normalize_resolved_model(_read_main_model_for_aux(), "custom", custom_base) or "gpt-4o-mini"
     logger.debug("Auxiliary client: custom endpoint (%s, api_mode=%s)", model, custom_mode or "chat_completions")
     _clean_base, _dq = _extract_url_query_params(custom_base)
     _extra = {"default_query": _dq} if _dq else {}
@@ -3058,6 +3061,7 @@ _AUX_UNHEALTHY_TTL_SECONDS = 600  # 10 minutes
 _aux_unhealthy_until: dict[Any, float] = {}
 _aux_unhealthy_logged_at: dict[Any, float] = {}
 _aux_unhealthy_reason: dict[Any, str] = {}
+_aux_unhealthy_accounts: dict[Any, dict[str, float]] = {}  # credential fingerprint -> its expiry; "" = every account
 # resolved_provider / explicit-config names → chain labels.
 _AUX_UNHEALTHY_LABEL_ALIASES = {
     "openrouter": "openrouter", "nous": "nous", "custom": "local/custom",
@@ -3079,9 +3083,10 @@ _AUX_UNHEALTHY_PAYMENT_REASON = "payment / credit error"
 def _mark_provider_unhealthy(
     provider: str, ttl: Optional[float] = None, *, base_url: Optional[str] = None,
     reason: str = _AUX_UNHEALTHY_PAYMENT_REASON, level: int = logging.WARNING, model: Optional[str] = None,
+    credential: str = "",
 ) -> None:
-    """Hide one provider endpoint until the TTL expires. ``reason`` is what the log says and what the
-    skip line echoes: absent credentials are an expected state (DEBUG), a confirmed 402 is a fault
+    """Hide one provider endpoint (for the account ``credential`` names, when known) until the TTL expires.
+    ``reason`` is what the log says and what the skip line echoes: absent credentials are an expected state (DEBUG), a confirmed 402 is a fault
     (WARNING) — the old fixed payment wording sent local-only users chasing billing (#64144)."""
     label = _normalize_chain_label(provider)
     if not label:
@@ -3090,7 +3095,9 @@ def _mark_provider_unhealthy(
     label = f"{label} model {model}" if model else label
     ttl = _AUX_UNHEALTHY_TTL_SECONDS if ttl is None else ttl
     expires_at = time.time() + ttl
-    _aux_unhealthy_until[key] = expires_at
+    accounts = _aux_unhealthy_accounts.get(key, {}) if key in _aux_unhealthy_until else {}
+    _aux_unhealthy_accounts[key] = accounts = {**accounts, credential: expires_at}
+    _aux_unhealthy_until[key] = max(accounts.values())
     _aux_unhealthy_reason[key] = reason
     logger.log(
         level,
@@ -3100,11 +3107,13 @@ def _mark_provider_unhealthy(
     )
 
 
-def _is_provider_unhealthy(label: str, base_url: Optional[str] = None, model: Optional[str] = None) -> bool:
-    """True iff this provider endpoint (or that ``model`` on it) is unhealthy and unexpired; lazily evicts expired entries."""
+def _is_provider_unhealthy(label: str, base_url: Optional[str] = None, model: Optional[str] = None,
+                           credential: str = "") -> bool:
+    """True iff this provider endpoint (or that ``model`` on it) is unhealthy and unexpired; lazily evicts expired
+    entries. A known ``credential`` is healthy while only other accounts are held."""
     if not label:
         return False
-    if model and _is_provider_unhealthy(label, base_url):
+    if model and _is_provider_unhealthy(label, base_url, credential=credential):
         return True
     key = _unhealthy_cache_key(label, base_url, model)
     expires_at = _aux_unhealthy_until.get(key)
@@ -3114,8 +3123,10 @@ def _is_provider_unhealthy(label: str, base_url: Optional[str] = None, model: Op
         _aux_unhealthy_until.pop(key, None)
         _aux_unhealthy_logged_at.pop(key, None)
         _aux_unhealthy_reason.pop(key, None)
+        _aux_unhealthy_accounts.pop(key, None)
         return False
-    return True
+    accounts = _aux_unhealthy_accounts.get(key)
+    return not (credential and accounts and max(accounts.get(credential, 0.0), accounts.get("", 0.0)) <= time.time())
 
 
 def _log_skip_unhealthy(
@@ -3140,6 +3151,7 @@ def _reset_aux_unhealthy_cache() -> None:
     _aux_unhealthy_until.clear()
     _aux_unhealthy_logged_at.clear()
     _aux_unhealthy_reason.clear()
+    _aux_unhealthy_accounts.clear()
 
 
 def _contains_any(text: str, needles: tuple[str, ...]) -> bool:
@@ -3812,6 +3824,7 @@ def _plan_fallback_candidate(
 def _quarantine_fallback_candidate(
     task: Optional[str], fb_label: str, fb_provider: str, fb_err: Exception, *,
     base_url: str = "", tag: str = "", reason: Optional[str] = None, model: Optional[str] = None,
+    credential: str = "",
 ) -> None:
     """The candidate cannot serve this walk (``reason`` = its ``aux_errors.fallback_label``,
     None = dead token): mark it unhealthy so the ordered re-walk skips it and the caller moves on to
@@ -3820,7 +3833,8 @@ def _quarantine_fallback_candidate(
     _mark_provider_unhealthy(
         fb_provider or fb_label, ttl=fallback_candidate_quarantine_ttl(reason),
         base_url=base_url, reason=reason or "stale fallback credential",
-        model=model if reason in (aux_errors.MODEL_NOT_FOUND, aux_errors.MODEL_INCOMPATIBLE) else None)
+        model=model if reason in (aux_errors.MODEL_NOT_FOUND, aux_errors.MODEL_INCOMPATIBLE) else None,
+        credential=credential)
     why = f"is out of capacity ({reason})" if reason else "has a stale/unrefreshable credential"
     logger.warning("Auxiliary %s%s: fallback candidate %s %s (%s) — skipping to next fallback",
                    task or "call", tag, fb_label, why, fb_err)
@@ -3949,33 +3963,9 @@ def _try_payment_fallback(
     return None, None, ""
 
 
-def _fallback_lane(client: Any, model: Optional[str], label: str) -> tuple[str, Optional[str], str]:
-    return label, model, str(getattr(client, "base_url", "") or "")  # one candidate's identity within a walk
-
-
-def _failed_backend_skip(
-    failed_provider: str, failed_model: Optional[str], *, failed_base_url: str = "",
-    failure_scope: Any = None,
-) -> Callable[..., bool]:
-    """Predicate ``skip(provider, model, base_url="")`` → True when a candidate must be skipped for the failed
-    route. Scope: ``failed_model`` → model-scoped (only that deployment; timeout/connection/rate-limit);
-    None → credential-wide (whole provider; auth/payment)."""
-    from agent.backend_identity import BackendIdentity, FailureScope, should_skip_candidate
-    skip_model = (failed_model or "").strip().lower() or None
-    failed_ident = BackendIdentity.build(
-        provider=failed_provider, model=skip_model, base_url=failed_base_url)
-    failure_scope = failure_scope or (FailureScope.MODEL if skip_model else FailureScope.CREDENTIAL)
-
-    def _skip(provider: str, model: Optional[str], base_url: str = "") -> bool:
-        return should_skip_candidate(
-            BackendIdentity.build(provider=provider, model=model, base_url=base_url), failed_ident, failure_scope,
-        )
-    return _skip
-
-
 def _try_main_agent_model_fallback(
     failed_provider: str, task: str | None = None, reason: str = "error",
-    failed_model: Optional[str] = None, failed_base_url: str = "", failure_scope: Any = None,
+    failed_model: Optional[str] = None, failed_base_url: str = "", failure_scope: Any = None, failed_credential: str = "",
 ) -> tuple[Optional[Any], Optional[str], str]:
     """Last-resort fallback to the main agent provider + model after the configured chain is exhausted.
     ``failed_model`` scoping per ``_failed_backend_skip``; same-URL custom endpoints serve many models,
@@ -3998,11 +3988,12 @@ def _try_main_agent_model_fallback(
                     reason, failed_provider, main_provider)
         return None, None, ""
     main_base_url = _custom_health_base_url(main_provider)
+    account = entry_credential({"provider": main_provider}, failed_provider)
     if _failed_backend_skip(
-            failed_provider, failed_model, failed_base_url=failed_base_url,
-            failure_scope=failure_scope)(main_provider, main_model, main_base_url):
+            failed_provider, failed_model, failed_base_url=failed_base_url, failed_credential=failed_credential,
+            failure_scope=failure_scope)(main_provider, main_model, main_base_url, account):
         return None, None, ""
-    if _is_provider_unhealthy(main_provider, main_base_url, main_model):
+    if _is_provider_unhealthy(main_provider, main_base_url, main_model, account):
         _log_skip_unhealthy(main_provider, task, base_url=main_base_url, model=main_model)
         return None, None, ""
     try:
@@ -4071,7 +4062,7 @@ def _context_too_small(
 
 def _try_configured_fallback_chain(
     task: str, failed_provider: str, reason: str = "error", failed_model: Optional[str] = None, *,
-    failed_base_url: str = "", failure_scope: Any = None, skip_lanes=(),
+    failed_base_url: str = "", failure_scope: Any = None, skip_lanes=(), failed_credential: str = "",
 ) -> tuple[Optional[Any], Optional[str], str]:
     """Try auxiliary.<task>.fallback_chain entries in order (each needs ``provider``; model/base_url/api_key optional).
     ``failed_model`` scoping per ``_failed_backend_skip`` (sibling models on the same provider still run after a
@@ -4081,8 +4072,8 @@ def _try_configured_fallback_chain(
     chain = _get_auxiliary_task_config(task).get("fallback_chain")
     if not chain or not isinstance(chain, list):
         return None, None, ""
-    skip = _failed_backend_skip(
-        failed_provider, failed_model, failed_base_url=failed_base_url, failure_scope=failure_scope)
+    skip = _failed_backend_skip(failed_provider, failed_model, failed_base_url=failed_base_url,
+                                failure_scope=failure_scope, failed_credential=failed_credential)
     tried = []
     min_ctx = _task_minimum_context_length(task)
     for i, entry in enumerate(chain):
@@ -4093,9 +4084,9 @@ def _try_configured_fallback_chain(
             continue
         fb_model_raw = str(entry.get("model", "")).strip()
         fb_base_url = _custom_health_base_url(fb_provider, entry.get("base_url"))
-        if skip(fb_provider, fb_model_raw, fb_base_url):
+        if skip(fb_provider, fb_model_raw, fb_base_url, entry_credential(entry, failed_provider)):
             continue
-        if _is_provider_unhealthy(fb_provider, fb_base_url, fb_model_raw):
+        if _is_provider_unhealthy(fb_provider, fb_base_url, fb_model_raw, entry_credential(entry)):
             _log_skip_unhealthy(fb_provider, task, base_url=fb_base_url, model=fb_model_raw)
             tried.append(f"fallback_chain[{i}]({fb_provider}) (unhealthy)")
             continue
@@ -4138,20 +4129,41 @@ def _fallback_entry_api_key(entry: dict[str, Any]) -> Optional[str]:
     return resolve_entry_api_key(entry)
 
 
+def _fallback_entry_api_mode(
+    entry: dict[str, Any], provider: str, base_url: str, model: Optional[str]
+) -> Optional[str]:
+    """The one ``api_mode`` a fallback candidate's client AND its destination run on.
+
+    An entry's own ``api_mode`` (or legacy ``transport``) wins. A bare ``custom`` entry without one
+    names a model the runtime router resolves itself — e.g. the configured Claude model at
+    ``model.base_url`` on an Anthropic-Messages gateway. The destination already takes that verdict
+    from ``resolve_runtime_provider`` (``_complete_fallback_destination``), so the client must be
+    built for it too: an OpenAI-wire client with an ``anthropic_messages`` destination ships the
+    planned ``cache_control`` sections to ``/v1/chat/completions``, which the endpoint rejects.
+    """
+    api_mode = str(entry.get("api_mode") or entry.get("transport") or "").strip() or None
+    if api_mode or str(provider or "").strip().lower() != "custom":
+        return api_mode
+    return _complete_fallback_destination(provider, base_url, None, model).api_mode
+
+
 def _resolve_fallback_entry(entry: dict[str, Any]) -> tuple[Optional[Any], Optional[str]]:
     """Resolve one fallback entry through the central provider router."""
     provider = str(entry.get("provider") or "").strip()
     model = str(entry.get("model") or "").strip() or None
     if not provider or not model:
         return None, None
+    base_url = str(entry.get("base_url") or "").strip()
+    api_mode = _fallback_entry_api_mode(entry, provider, base_url, model)
     client, resolved_model = resolve_provider_client(
-        provider, model=model, explicit_base_url=str(entry.get("base_url") or "").strip() or None,
-        explicit_api_key=_fallback_entry_api_key(entry),
-        api_mode=str(entry.get("api_mode") or entry.get("transport") or "").strip() or None,
+        provider, model=model, explicit_base_url=base_url or None,
+        explicit_api_key=_fallback_entry_api_key(entry), api_mode=api_mode,
     )
     if client is not None:
         with contextlib.suppress(Exception):
-            client._hermes_fallback_destination = _fallback_destination_from_entry(entry, client, resolved_model)
+            destination = _fallback_destination_from_entry(entry, client, resolved_model)
+            # One mode for the wire and the cache/target planning (see _fallback_entry_api_mode).
+            client._hermes_fallback_destination = destination._replace(api_mode=api_mode) if api_mode else destination
             client._hermes_fallback_pins = entry_pins(entry)
     return client, resolved_model
 
@@ -4159,6 +4171,7 @@ def _resolve_fallback_entry(entry: dict[str, Any]) -> tuple[Optional[Any], Optio
 def _try_main_fallback_chain(
     task: Optional[str], failed_provider: str = "", reason: str = "error", *,
     failed_model: Optional[str] = None, failed_base_url: str = "", failure_scope: Any = None, skip_lanes=(),
+    failed_credential: str = "",
 ) -> tuple[Optional[Any], Optional[str], str]:
     """Top-level main-agent fallback chain for a ``provider: auto`` auxiliary call: auto tasks honour the
     user's main fallback policy before the built-in discovery chain; read via ``get_fallback_chain`` so
@@ -4172,8 +4185,8 @@ def _try_main_fallback_chain(
         return None, None, ""
     if not chain:
         return None, None, ""
-    skip = _failed_backend_skip(
-        failed_provider, failed_model, failed_base_url=failed_base_url, failure_scope=failure_scope)
+    skip = _failed_backend_skip(failed_provider, failed_model, failed_base_url=failed_base_url,
+                                failure_scope=failure_scope, failed_credential=failed_credential)
     tried: list[str] = []
     min_ctx = _task_minimum_context_length(task)
     for i, entry in enumerate(chain):
@@ -4186,10 +4199,10 @@ def _try_main_fallback_chain(
         fb_norm = fb_provider.lower()
         label = f"fallback_providers[{i}]({fb_provider})"
         fb_base_url = _custom_health_base_url(fb_provider, entry.get("base_url"))
-        if fb_norm == "auto" or skip(fb_provider, fb_model, fb_base_url):
+        if fb_norm == "auto" or skip(fb_provider, fb_model, fb_base_url, entry_credential(entry, failed_provider)):
             tried.append(f"{label} (skipped)")
             continue
-        if _is_provider_unhealthy(fb_norm, fb_base_url, fb_model):
+        if _is_provider_unhealthy(fb_norm, fb_base_url, fb_model, entry_credential(entry)):
             _log_skip_unhealthy(fb_norm, task, base_url=fb_base_url, model=fb_model)
             tried.append(f"{label} (unhealthy)")
             continue
@@ -4294,7 +4307,8 @@ def _try_main_provider_route(
         explicit_api_key = runtime_api_key
     # Skip if the main provider was recently 402'd (unhealthy TTL bounds the bypass).
     main_chain_label = _normalize_chain_label(resolved_provider)
-    if main_chain_label and _is_provider_unhealthy(main_chain_label, health_base_url):
+    account = health_base_url and (credential_fingerprint(explicit_api_key) or entry_credential({"provider": main_provider}))
+    if main_chain_label and _is_provider_unhealthy(main_chain_label, health_base_url, credential=account):
         _log_skip_unhealthy(main_chain_label, base_url=health_base_url)
         return None
     client, resolved = resolve_provider_client(
@@ -4447,13 +4461,13 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     return install_llm_response_hook(AsyncOpenAI(**async_kwargs)), model
 
 
-def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
+def _normalize_resolved_model(model_name: Optional[str], provider: str, base_url: str = "") -> Optional[str]:
     """Normalize a resolved model for the provider that will receive it."""
     if not model_name:
         return model_name
     try:
-        from hermes_cli.model_normalize import normalize_model_for_provider
-        return normalize_model_for_provider(model_name, provider)
+        from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
+        return normalize_model_for_provider(strip_ollama_prefix(model_name, base_url), provider)
     except Exception:
         return model_name
 
@@ -4791,7 +4805,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
             from hermes_cli.auth import normalize_actual_base_url
             custom_base = normalize_actual_base_url(custom_base)
         final_model = _normalize_resolved_model(
-            model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini", provider,
+            model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini", provider, custom_base,
         )
         _clean_base, _dq = _extract_url_query_params(custom_base)
         extra = {"default_query": _dq} if _dq else {}
@@ -4808,7 +4822,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
     for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
         client, default = try_fn()
         if client is not None:
-            final_model = _normalize_resolved_model(model or default, provider)
+            final_model = _normalize_resolved_model(model or default, provider, str(getattr(client, "base_url", "") or ""))
             # ``client.api_key`` may be a callable (Azure Entra bearer provider);
             # wrapping decisions only need base_url + api_mode.
             _raw_ckey = getattr(client, "api_key", "")
@@ -4873,7 +4887,7 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         or (req.main_runtime.get("model") if req.main_runtime else None)
         or _read_main_model_for_aux()
         or "gpt-4o-mini",
-        provider,
+        provider, custom_base,
     )
     # An OpenCode-family entry (``opencode-go-bridge``, #85589) persisted the api_mode of whichever
     # model was selected at save time; the relay picks the wire per model (#98799).
@@ -6459,9 +6473,7 @@ def _validate_llm_response(
 
     Also the single aux-usage accounting chokepoint: every successful non-streaming response
     passes here exactly once; *provider*/*base_url* are optional hints. Async callers
-    await this off-loop because accounting may commit through synchronous worker RPC.
-
-    See #7264.
+    await this off-loop because accounting may commit through synchronous worker RPC. See #7264.
     Recording is best-effort and never affects validation. *provider*/*base_url* are optional accounting
     hints — fallback-path calls omit them and the row keeps the model (read from the response itself) with
     an empty route. See #23270. *client* produced *response*; only its credential's cost lookup reads it.
@@ -6470,7 +6482,7 @@ def _validate_llm_response(
         raise RuntimeError(
             f"Auxiliary {task or 'call'}: LLM returned None response"
         )
-    response = _unwrap_data_envelope(response, task)
+    response = hoist_choice_usage(_unwrap_data_envelope(response, task))
     from agent.aux_accounting import ServingCredential, record_aux_usage
     record_aux_usage(response, task, provider=provider, base_url=base_url, serving=ServingCredential.of(client))
     # Adapter SimpleNamespace responses are fine — they have .choices[0].message.
@@ -6920,8 +6932,8 @@ class _ChatStreamAccumulator:
         self._check_deadlines()
         self.resp_id = getattr(chunk, "id", None) or self.resp_id
         self.resp_model = getattr(chunk, "model", None) or self.resp_model
-        chunk_usage = getattr(chunk, "usage", None)
-        if chunk_usage:
+        chunk_usage = getattr(hoist_choice_usage(chunk), "usage", None)
+        if chunk_usage and (self.usage is None or has_chat_usage_counts(chunk_usage)):  # {} never replaces counts
             self.usage = chunk_usage
         if progress is not None:
             # llama-server is still reading the prompt: new tokens read keep the compression fence
@@ -7309,17 +7321,17 @@ def _parameter_rungs(client: Any, max_tokens: Optional[int]) -> tuple:
         (_is_structured_output_rejection, _without_structured_output_format,
          "provider rejected the structured-output format field; retrying without it "
          "(schema enforcement degrades to prompt compliance)", remember_structured_output_rejection),
-        # A chat-only model on an OpenAI-compatible relay rejects the profile's thinking-off encoding
-        # (top-level ``reasoning_effort: none``), and strict-schema gateways reject the generic
-        # ``extra_body.reasoning`` fallback outright (#109774); the caller only wanted "no thinking",
-        # so retry with every reasoning field omitted and let the route default apply (#112781).
+        # A chat-only model on an OpenAI-compatible relay rejects the profile's thinking-off encoding (top-level
+        # ``reasoning_effort: none``), and strict-schema gateways reject the generic ``extra_body.reasoning`` fallback
+        # outright (#109774): retry with every reasoning field omitted and let the route default apply (#112781).
         # The endpoint refuses the *disable* rather than the field (Nous Portal gpt-6-astra: "Reasoning is
         # mandatory ... cannot be disabled"): step the effort up to the floor and remember the route so
         # the next thinking-off aux call starts there. Ordered before the strip so a floor that still
         # 400s falls through to it.
         (_is_reasoning_required_rejection, with_reasoning_floor,
          "provider requires reasoning; retrying at the floor effort", remember_reasoning_floor),
-        (_is_reasoning_field_rejection, _without_reasoning_fields,
+        (lambda exc: _is_reasoning_field_rejection(exc) or aux_errors.is_nvidia_reasoning_rejection(
+            str(exc), str(getattr(client, "base_url", ""))), _without_reasoning_fields,
          "provider rejected the reasoning field; retrying without it (route default applies)", None),
         (lambda exc: max_tokens is not None and _is_max_tokens_rejection(exc, client), _without_max_tokens,
          "provider rejected the output cap; retrying without it", None),
@@ -7507,6 +7519,7 @@ def _ladder_credential_rungs(
 def _next_fallback_after_quarantine(
     task: Optional[str], resolved_provider: str, is_auto: bool, route: _LadderRoute,
     failed_model: Optional[str], failure_scope: Any, *, task_chain_only: bool = False, skip_lanes=(),
+    failed_credential: str = "",
 ) -> tuple[Optional[Any], Optional[str], str]:
     """Next candidate after a fallback entry was quarantined mid-request (dead credential or a
     capacity error): remaining configured entries (task chain, then main chain on auto) before the
@@ -7514,11 +7527,12 @@ def _next_fallback_after_quarantine(
     stops at the task chain — the user never opted that task into discovery or the main model."""
     walk = dict(reason="fallback candidate unavailable", failed_base_url=route.base_info,
                 failure_scope=failure_scope, skip_lanes=skip_lanes)
-    fb = _try_configured_fallback_chain(task, resolved_provider or "auto", failed_model=failed_model, **walk)
+    chain: dict[str, Any] = {**walk, "failed_model": failed_model, "failed_credential": failed_credential}
+    fb = _try_configured_fallback_chain(task, resolved_provider or "auto", **chain)
     if task_chain_only:
         return fb
     if fb[0] is None and is_auto:
-        fb = _try_main_fallback_chain(task, resolved_provider or "auto", failed_model=failed_model, **walk)
+        fb = _try_main_fallback_chain(task, resolved_provider or "auto", **chain)
     if fb[0] is None:
         fb = _try_payment_fallback(resolved_provider, task, main_runtime=route.main_runtime, **walk)
     return fb
@@ -7541,6 +7555,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     )
     if reason is None or not (is_auto or is_capacity_error or explicit_auth_with_task_chain):
         return None
+    failed_credential = client_credential(_failure_sender(route, failure))
     if reason == "payment error":
         # Mark the concrete backend (not the "auto" label) that sent the failed request unhealthy, so later aux
         # calls skip it instead of paying another doomed RTT: a rebuilt retry may have reached another backend.
@@ -7549,7 +7564,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         sender_url = "" if sender is route.client else str(getattr(sender, "base_url", "") or "")
         _mark_provider_unhealthy(
             failed_provider or _classification_provider(sender, resolved_provider, route.main_runtime),
-            base_url=sender_url or route.base_info)
+            base_url=sender_url or route.base_info, credential=failed_credential)
     if reason == "request timed out":
         # WARNING, naming the endpoint, the budget and the knob: the only other trace of a slow
         # local model is the fallback provider's complaint about a model it never had (#89445).
@@ -7565,7 +7580,6 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     # auth keeps skipping the credential surface, while billing is scoped to the endpoint:
     # separate custom URLs can carry separate credentials (or no billing relationship at all).
     _chain_failed_model = None if reason in ("auth error", "payment error") else route.final_model
-    from agent.backend_identity import FailureScope
     _chain_failure_scope = (
         FailureScope.ENDPOINT
         if reason == "payment error" and _custom_health_base_url(resolved_provider, route.base_info)
@@ -7573,11 +7587,13 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     )
     fb_client, fb_model, fb_label = _try_configured_fallback_chain(
         task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
-        failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
+        failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
+        failed_credential=failed_credential)
     if fb_client is None and is_auto:
         fb_client, fb_model, fb_label = _try_main_fallback_chain(
             task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
-            failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
+            failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
+            failed_credential=failed_credential)
         if fb_client is None:
             fb_client, fb_model, fb_label = _try_payment_fallback(
                 resolved_provider, task, reason=reason, failed_base_url=route.base_info,
@@ -7585,7 +7601,8 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     elif fb_client is None and not explicit_auth_with_task_chain:
         fb_client, fb_model, fb_label = _try_main_agent_model_fallback(
             resolved_provider, task, reason=reason, failed_model=_chain_failed_model,
-            failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
+            failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
+            failed_credential=failed_credential)
     # Ordered walk (#106367): a candidate returning None was quarantined (dead credential, capacity error such as a 429),
     # so re-walking the CONFIGURED chains reaches the next entry, then discovery; selectors skip tried lanes (a moved
     # quarantine cannot hide later entries), a repeat lane ends it. Exhaustion raises the PRIMARY error: restore its route.
@@ -7607,7 +7624,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
             break
         fb_client, fb_model, fb_label = _next_fallback_after_quarantine(
             task, resolved_provider, is_auto, route, _chain_failed_model, _chain_failure_scope,
-            task_chain_only=explicit_auth_with_task_chain, skip_lanes=tried_lanes)
+            task_chain_only=explicit_auth_with_task_chain, skip_lanes=tried_lanes, failed_credential=failed_credential)
     # All fallback layers exhausted: one user-visible warning (#26882), then the caller re-raises.
     logger.warning("Auxiliary %s%s: %s on %s and all fallbacks exhausted "
                    "(fallback_chain + main agent model). Raising the primary error.",

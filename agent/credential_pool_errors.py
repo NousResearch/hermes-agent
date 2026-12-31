@@ -49,6 +49,22 @@ def redact_error_text(text: str, known_secrets: Iterable[Optional[str]] = ()) ->
     return redact_sensitive_text(text, force=True)
 
 
+def extract_allowance_scope_context(context: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Return validated allowance-scope classifier hints, or ``{}`` when absent/invalid.
+
+    ``allowance_free_exempt`` is preserved only alongside a non-empty ``allowance_scope``.
+    """
+    if not isinstance(context, dict):
+        return {}
+    scope = context.get("allowance_scope")
+    if not isinstance(scope, str) or not scope.strip():
+        return {}
+    out: dict[str, Any] = {"allowance_scope": scope.strip().lower()}
+    if context.get("allowance_free_exempt") is True:
+        out["allowance_free_exempt"] = True
+    return out
+
+
 def _normalize_error_context(
     error_context: Optional[dict[str, Any]], known_secrets: Iterable[Optional[str]] = ()
 ) -> dict[str, Any]:
@@ -78,6 +94,7 @@ def _normalize_error_context(
             parsed_reset_at = time.time() + retry_delay_seconds
     if parsed_reset_at is not None:
         normalized["reset_at"] = parsed_reset_at
+    normalized.update(extract_allowance_scope_context(error_context))
     return normalized
 
 

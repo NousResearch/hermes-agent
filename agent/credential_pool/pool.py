@@ -1447,7 +1447,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
         self._maybe_hydrate_claude_code_row(new_selection)
-        for entry in self._usable_rows():
+        rows, blocked_keys = self._apply_legacy_scoped_migrations(
+            self._usable_rows(), now, commit=clear_expired,
+        )
+        for entry in rows:
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
@@ -1465,7 +1468,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 # re-create them anyway). DEAD never re-enters via TTL — only a
                 # write-side re-auth sync clears it. Agent-CLI logins stay: an emptied pool reads as
                 # "none configured" and the CLI would quietly run on its default login.
-                if _is_manual_source(entry.source) and not auth_mod.pool_is_per_profile(self.provider):
+                # A DEAD row that blocks a same-key sibling must not be pruned while that key is active.
+                if (not (blocked_keys and entry.runtime_api_key in blocked_keys)
+                        and _is_manual_source(entry.source) and not auth_mod.pool_is_per_profile(self.provider)):
                     dead_at = entry.last_status_at or 0
                     if dead_at and now - dead_at > DEAD_MANUAL_PRUNE_TTL_SECONDS:
                         logger.warning(
@@ -1479,7 +1484,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                         entries_to_prune.append(entry.id)  # can't mutate while iterating
                         cleared_any = True
                 continue
-            if model_cooldown_until(entry, model) is not None:
+            if (blocked_keys and entry.runtime_api_key in blocked_keys) or model_cooldown_until(entry, model) is not None:
                 continue
             if entry.last_status == STATUS_EXHAUSTED:
                 reopened_early = active_exhaustion(entry, now=now, sole=sole_credential)
@@ -1595,12 +1600,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             status_code = 429  # OpenRouter's in-flight 402: a throttle until its Retry-After, not an empty account
         _label = entry.label or entry.id[:8]
         if self._is_model_scoped_failure(status_code, model, failure_reason, error_context):
-            # A generic Anthropic 429 (per-model rate limit) or a Codex account model
-            # entitlement rejection: bench this model only, the credential stays
-            # available for its siblings. The store first: a reset run elsewhere must
-            # not come back with this pool's older cooldowns.
+            # A generic Anthropic 429 (per-model rate limit), Codex account model
+            # entitlement rejection, or allowance-scoped failure: bench only the affected
+            # scope; the credential stays available for eligible siblings. The store first:
+            # a reset run elsewhere must not come back with this pool's older cooldowns.
             with self._store_synced():
-                self._cool_down_model(entry, model, error_context, failure_reason=failure_reason)
+                self._cool_down_model(
+                    entry, model or "", error_context, failure_reason=failure_reason, status_code=status_code,
+                )
             logger.info("credential pool: %s unavailable for model %s; other models stay available", _label, model)
             self._current_id = None
             return frozenset(), model

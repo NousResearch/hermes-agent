@@ -68,8 +68,14 @@ def auth_refresh(verdict: ClassifiedError) -> bool:
 
 
 def model_refusal(verdict: ClassifiedError) -> dict[str, Any]:
-    """What a verdict that refuses one model, not the key, tells the credential pool (its reset wins over the text's)."""
-    return verdict.error_context if verdict.error_context.get("model_credits") else {}
+    """What a verdict that refuses one model or allowance, not the key, tells the credential pool (its reset wins over the text's)."""
+    from agent.credential_pool_errors import extract_allowance_scope_context
+
+    ctx = verdict.error_context or {}
+    allowance = extract_allowance_scope_context(ctx)
+    if ctx.get("model_credits"):
+        return {**ctx, **allowance}
+    return allowance
 
 
 def same_key_retry(verdict: ClassifiedError) -> bool:

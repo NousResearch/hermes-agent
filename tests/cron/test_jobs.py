@@ -30,6 +30,7 @@ from cron.jobs import (
     save_job_output,
     _hermes_now,
 )
+from cron.output_retention import prune_job_output
 
 
 # =========================================================================
@@ -1291,10 +1292,9 @@ class TestCronOutputRetention:
         return names
 
     def test_prune_keeps_newest_n(self, tmp_path):
-        from cron.jobs import _prune_job_output
         d = tmp_path / "job"
         names = self._seed(d, 10)
-        assert _prune_job_output(d, keep=3) == 7
+        assert prune_job_output(d, keep=3) == 7
         assert sorted(p.name for p in d.glob("*.md")) == names[-3:]
 
     @staticmethod
@@ -1321,16 +1321,14 @@ class TestCronOutputRetention:
         assert user_file.read_text(encoding="utf-8") == "keep me"
 
     def test_stale_tmp_swept_when_retention_disabled(self, tmp_path):
-        from cron.jobs import _prune_job_output
         d = tmp_path / "job"
         d.mkdir(parents=True)
         stale = self._tmp(d / ".output_stale.tmp", 7200)
 
-        assert _prune_job_output(d, keep=0) == 0
+        assert prune_job_output(d, keep=0) == 0
         assert not stale.exists()
 
     def test_tmp_files_do_not_count_toward_output_keep(self, tmp_path):
-        from cron.jobs import _prune_job_output
         d = tmp_path / "job"
         names = self._seed(d, 2)
         stale = self._tmp(d / ".output_stale.tmp", 7200)
@@ -1338,7 +1336,7 @@ class TestCronOutputRetention:
         user_file = d / "monitor_last_output.txt"
         user_file.write_text("keep me", encoding="utf-8")
 
-        assert _prune_job_output(d, keep=1) == 1
+        assert prune_job_output(d, keep=1) == 1
         # Only the older *.md was retention-pruned: temps never consume a keep slot.
         assert [p.name for p in d.glob("*.md")] == names[-1:]
         assert not stale.exists()

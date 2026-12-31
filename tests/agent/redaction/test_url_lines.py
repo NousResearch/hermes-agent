@@ -43,6 +43,25 @@ def test_a_setting_next_to_a_url_line_is_masked(show, line, layout):
     "https://downloads.example.com/customers/northwind/december/\nreport.pdf?expires=3600&auth_token=abc123xyz789",
     "https://downloads.example.com/customers/northwind/december/\nreport.pdf?auth_token=abc123xyz789",
     "https://accounts.example.com/reset?user=alice.example&lang=en&source=mail&reset_\ntoken=abc123xyz789",
+    # Pieces between the first line and the token that hold no parameter of their own.
+    "https://auth.example/authorize/step\n/one/two/three/four\n/five/six?x=1&user_token=abc123xyz789",
+    "  https://auth.example/authorize/step\n  /one/two/three/four\n  /five/six?x=1&user_token=abc123xyz789",
+    "https://auth.example/authorize?x=1\n23456789\n&user_token=abc123xyz789",
+    "https://auth.example/authorize?sig=ab\nc==&user_token=abc123xyz789",
+    "https://auth.example\n/v1/redirect:login?user_token=abc123xyz789",
+    "https://auth.example/authorize?client=desktop\n&download&user_token=abc123xyz789",
+    "\x1b[36mhttps://auth.example/authorize?client=desktop&\x1b[0m\nuser_token=abc123xyz789",
+    "https://auth.example/authorize?client=desktop&  \nuser_token=abc123xyz789",
+    "https://auth.example/authorize?client=desktop&sco\npe=a&  \nuser_token=abc123xyz789",
+    "https://auth.example.com/callback/fin\nish#state=abcdef&token_type=bearer&access_token=abc123xyz789",
+    "https://auth.example.com/callback\n#state=abcdef&token_type=bearer&access_token=abc123xyz789",
+    "https://auth.example.com/portal\n/#/invite?lang=en&access_token=abc123xyz789",
+    "https://sso\n.auth.example.com:8443/authorize?client=desktop&user_token=abc123xyz789",
+    "https://auth.exam\nple.com:8443/authorize?client=desktop&user_token=abc123xyz789",
+    "https://auth.example/authorize?scope=re\nad:user&user_token=abc123xyz789",
+    "https://auth.example/authorize?client=desktop&re\ndirect_uri=http://localhost:8085/cb&scope=openid&\nuser_token=abc123xyz789",
+    # A narrow terminal, known from two lines of one width.
+    "https://auth.example/authorize/step\n/one/two/three/four?x=1&mode=aaa&us\ner_token=abc123xyz789",
 ])
 def test_the_parameters_of_a_link_stay_readable(text):
     assert redact_sensitive_text(text) == text
@@ -57,6 +76,26 @@ def test_the_parameters_of_a_link_stay_readable(text):
 def test_settings_below_a_link_are_masked(url, value):
     out = redact_sensitive_text(f"{url}\ndb_password={value}\napi_token={value}\n")
     assert out.startswith(url + "\n") and SECRET[8:] not in out
+
+
+LONG_FLAG = "https://hooks.example.com/services/northwind/platform/callback?mode=fast&debug"
+
+
+@pytest.mark.parametrize("text", [
+    f"{URL}\ndb_password={SECRET}&", f"{URL}\ndb_password={SECRET}&mode=1", f"{URL}?tls=1\ndb_password={SECRET}&",
+    f"curl https://api.example/ping&\ndb_password={SECRET}", f"curl https://api.example/ping&\npassword: {SECRET}",
+    f"{URL}?tls=1&\npassword: {SECRET}", f"{URL}?tls=1&\nspring.datasource.password={SECRET}",
+    f"{LONG_FLAG}\npassword: {SECRET}", f"{LONG_FLAG}\nspring.datasource.password={SECRET}",
+    f"{URL}\ndb_password=abc?k={SECRET}", f"{URL}?tls=1\npassword:{SECRET}\n&x=1",
+    f"curl https://api.example/ping&\ndb_password={SECRET}&mode=1", f"{URL}?tls=1\nmode=fast&\ndb_password={SECRET}",
+    f"+{URL}?tls=1\n+db_password={SECRET}&mode&1", f"+{URL}?tls=1\n+#db_password={SECRET}",
+    f"a.env:1:{URL}?tls=1\na.env:2:mode=fast\na.env:3:db_password={SECRET}&",
+    f"{URL}\ndb_password=\n{SECRET[:8]}?{SECRET[8:]}", f"{URL}?tls=1\n#mode=fast\n#db_password={SECRET}&",
+    f"https://dl.example/file?download\n{'0a1b2c3d' * 8}\ndb_password={SECRET}",
+])
+def test_a_setting_is_not_taken_for_the_rest_of_a_link(text):
+    out = redact_sensitive_text(text)
+    assert SECRET not in out and SECRET[8:] not in out
 
 
 def test_both_words_of_a_quoted_value_are_masked():

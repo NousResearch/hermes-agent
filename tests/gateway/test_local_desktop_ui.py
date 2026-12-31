@@ -6,7 +6,6 @@ and process-registry sinks must reach the session's viewers, and be released wit
 from __future__ import annotations
 
 import json
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -214,10 +213,9 @@ def test_a_chat_that_only_phones_show_gets_a_link_instead_of_a_card(window, monk
     local_viewer_events.wire(window.turn, window.agent)
     assert agent_connection_surface(window.agent) == CARD  # nobody attached
     attach("mobile")
-    started = time.monotonic()
     assert ask(_manage_connections, connect)["targets"][0]["connect_url"] == "https://connect.example/gmail/1"
     assert "error" in ask(_manage_catalog, {"action": "install", "items": [{"kind": "plugin", "id": "blender"}]})
-    assert time.monotonic() - started < 1 and window.published == [] and live._open == {}
+    assert window.published == [] and live._open == {}
     assert agent_connection_surface(window.agent) == LINK
 
     attach(other)

@@ -175,11 +175,14 @@ A unified plugin package has two halves, and each one has a single scope:
 - **The agent half is per agent.** Each agent runs the `plugin.yaml` package
   installed in its own home.
 - **"The current agent" is the agent the plugin is being used for.** That is the
-  owner of the focused chat, or a draft's agent, else the window's own agent. It is
+  owner of the focused chat, or a draft's agent, else the window's own agent. A chat
+  listed without a machine belongs to the one the window talks to; a chat that several
+  machines or agents claim is never guessed and counts as the window's agent. It is
   never the socket's home: one multiplexed backend serves every agent, so the socket
   stays where it was when you open another agent's chat. `store/focused-agent.ts` is
-  the one derivation. `host.state.profile`, `focusedSessionOwner` and
-  `focusedSessionProfile` read it, and so do `ctx.rest` and `ctx.socket` (a plugin's
+  the one derivation, fallbacks included (`$pluginAgent`). `host.state.profile` and
+  `focusedSessionProfile` read it, and so do a plugin request's `windowServesProfile`,
+  `ctx.rest` and `ctx.socket` (a plugin's
   backend calls carry that agent's profile and connection; every plugin socket URL
   names it as `?profile=` through `pluginSocketPathFor`, whatever credential the dial
   rides on). A plugin that has to

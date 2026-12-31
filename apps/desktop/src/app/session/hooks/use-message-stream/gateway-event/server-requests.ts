@@ -1,6 +1,7 @@
-import type { SetupBeat } from '@hermes/shared'
+import { JSON_RPC_REQUEST_ABANDONED, type SetupBeat } from '@hermes/shared'
 
-import { $apiRequestScope } from '@/api/client'
+import { ambientOwnerConnectionId, getApiRequestConnection } from '@/api/client'
+import { listenPluginRequestScope, pluginRequestScope } from '@/api/plugins'
 import {
   hasLivePreviewSurface,
   requestPopoutPreviewAct,
@@ -24,6 +25,7 @@ import type { PreviewActAction } from '@/lib/preview-act/act-in-page'
 import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
+import { windowConnectionId } from '@/store/focused-agent'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { previewTabIdsVisibleTo } from '@/store/preview'
@@ -39,17 +41,24 @@ import {
 import { noteRoomMemberSession, roomMemberIsOpen } from '@/store/room-views'
 import { rememberServerRequest } from '@/store/server-requests'
 import {
+  $connection,
   $selectedStoredSessionId,
   $sessions,
+  getSessionOwnerHints,
+  knownSessionOwner,
   lineageAliases,
+  ownerLookupSessionRows,
   sessionMatchesStoredId,
   setSessionOwnerHint
 } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
+import type { SessionOwnerScope } from '@/store/session-request-router'
+import { getRuntimeSessionOwner } from '@/store/session-runtime-owners'
 import {
   $focusedRuntimeId,
   $sessionStates,
-  $sessionTiles
+  $sessionTiles,
+  storedSessionIdForRuntimeId
 } from '@/store/session-states'
 import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
@@ -865,6 +874,44 @@ const setupBeat: Handler = ctx => {
 
 // ── plugin.request ──────────────────────────────────────────────────────────
 
+/** The agent of chat `sessionId` on machine `asking`, from the strongest source that knows that machine's
+ *  copy: its tile, the owner it was opened with, its rows, its events. An owner without a machine is the
+ *  window's own. Undefined when none does, or when two agents there claim it. */
+function chatProfileOn(sessionId: string, asking: string, machine: (id?: null | string) => string): string | undefined {
+  const storedId = storedSessionIdForRuntimeId(sessionId) ?? sessionId
+  const windowMachine = windowConnectionId($connection.get())
+
+  const sources: SessionOwnerScope[][] = [
+    $sessionTiles
+      .get()
+      .filter(tile => tile.storedSessionId === storedId)
+      .map(tile => tile.ownerRoute ?? tile.ownerProfile),
+    getSessionOwnerHints(storedId),
+    ownerLookupSessionRows()
+      .filter(row => sessionMatchesStoredId(row, storedId))
+      .map(row => (!row.connection_id && row.profile?.trim()) || knownSessionOwner([row], storedId)),
+    [getRuntimeSessionOwner(sessionId)]
+  ]
+
+  for (const owners of sources) {
+    const profiles = new Set<string>()
+
+    for (const owner of owners) {
+      const route = typeof owner === 'string' ? { connectionId: windowMachine, profile: owner } : owner
+
+      if (route?.profile && machine(route.connectionId) === asking) {
+        profiles.add(normalizeProfileKey(route.profile))
+      }
+    }
+
+    if (profiles.size) {
+      return profiles.size === 1 ? [...profiles][0] : undefined
+    }
+  }
+
+  return undefined
+}
+
 /** A plugin's Python half asking its own desktop half (`ctx.request_client` →
  *  `ctx.onRequest`). The plugin decides whether this window is the place to
  *  act (`windowShowsSession`, `request.decline()`); a window without the
@@ -882,12 +929,23 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
   }
 
   // windowHostsSession's rule (the primary view or an open session tile), and only for a chat of the
-  // (connection, profile) this window's REST calls go to ($apiRequestScope, which follows the active
-  // gateway): the handler's `ctx.rest` talks to that one, so a background profile's chat with a same-id
-  // tile must never act on the foreground profile's data.
-  const profile = normalizeProfileKey(request.profile)
-  const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  // (connection, profile) the plugin's `ctx.rest` goes to now (the agent of the chat in front): the
+  // handler talks to that one, so another agent's chat must never act on its data.
+  // A request or scope without a machine is the primary's, which has a name only when it is this device.
+  const machine = (id?: null | string) => id || (getApiRequestConnection() ? '' : (ambientOwnerConnectionId() ?? ''))
+  // The socket the request came on names the machine, always: a chat moved to another machine keeps its
+  // id there. One socket serves every agent and tags a request with the window's, so the agent is the
+  // chat's own where this machine's copy names one.
+  const asking = machine(request.connectionId)
+  const profile = normalizeProfileKey(chatProfileOn(sessionId, asking, machine) ?? request.profile)
+  const owner = `${asking}|${profile}`
+
+  const restOwner = () => {
+    const scope = pluginRequestScope()
+
+    return `${machine(scope.connectionId)}|${normalizeProfileKey(scope.profile)}`
+  }
+
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =
@@ -897,25 +955,32 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
         .get()
         .some(tile => tile.runtimeId === sessionId && normalizeProfileKey(tile.ownerProfile ?? profile) === profile))
 
-  const outcome = runPluginRequest(pluginId, name, request.id, {
-    payload: p.payload ?? null,
-    sessionId,
-    windowServesProfile: inWindowScope,
-    windowShowsSession
-  })
+  // Bringing another agent's chat to the front, or switching profile or gateway, while the handler works
+  // ends the request here: a handler may ignore the abort, and what it reads from then on is the new
+  // agent's. Not a decline, which would run it again in the next window.
+  let abandoned = false
 
-  // The scope is checked once, here: a window that switches profile or gateway while the handler
-  // works aborts it, so a late `ctx.rest` write never lands on the newly selected owner.
   const stopWatchingOwner = inWindowScope
-    ? $apiRequestScope.listen(scope => {
-        if (restOwner(scope) !== owner) {
+    ? listenPluginRequestScope(() => {
+        if (!abandoned && restOwner() !== owner) {
+          abandoned = true
           abortPluginRequest(request.id)
+          request.fail(JSON_RPC_REQUEST_ABANDONED, 'This window moved to another agent before the plugin answered.')
         }
       })
     : () => {}
 
-  void outcome.then(outcome => {
+  void runPluginRequest(pluginId, name, request.id, {
+    payload: p.payload ?? null,
+    sessionId,
+    windowServesProfile: inWindowScope,
+    windowShowsSession
+  }).then(outcome => {
     stopWatchingOwner()
+
+    if (abandoned) {
+      return
+    }
 
     if (outcome.kind === 'decline') {
       declineNotShown(request)

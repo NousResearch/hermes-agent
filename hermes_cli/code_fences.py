@@ -43,6 +43,11 @@ def parse_code_fences(source: str) -> list[dict]:
         fence_char = match.group(1)[0]
         fence_length = len(match.group(1))
         info_string = match.group(2).strip()
+        # CommonMark: a backtick fence's info string may not contain a backtick, so an inline span
+        # such as ```code``` is paragraph text, never an opener. Tilde info strings allow them.
+        if fence_char == '`' and '`' in info_string:
+            i += 1
+            continue
         open_line_index = i
         i += 1
 

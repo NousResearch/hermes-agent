@@ -78,7 +78,7 @@ import {
   $sessionTileDelegateRevision,
   $sessionTiles,
   closeSessionTile,
-  discardSessionTile,
+  discardObsoleteTile,
   dropSessionState,
   patchSessionTile,
   type SessionTile,
@@ -1057,7 +1057,7 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
               draft.attachments.length === 0
             ) {
               // Not `closeSessionTile`: a dead id must not sit on the reopen stack.
-              discardSessionTile(tile.storedSessionId)
+              discardObsoleteTile(current)
             }
           })
           .catch(() => undefined)

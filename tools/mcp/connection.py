@@ -63,7 +63,6 @@ from tools.mcp.models import (
     _PARKED_PROBE_BACKOFF_MAX,
     _PARKED_RETRY_INTERVAL,
     _RECYCLED_RECONNECT_TIMEOUT,
-    _STDIO_RESPAWN_WAIT_SEC,
     _get_lifecycle_seconds,
     _jittered,
     _resolve_tool_timeout,
@@ -113,6 +112,8 @@ class _RetryBudget:
     initial_retries: int = 0
     backoff: float = 1.0
     started: float = field(default_factory=time.monotonic)
+    # When the scheduled attempt is due, while an extra one that a tool call asked for runs before it.
+    due: Optional[float] = None
 
 
 def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
@@ -150,6 +151,8 @@ class MCPServerTask:
         self._adopter_tool_names: dict[str, set[str]] = {}
         self._in_connect_attempt: bool = False
         self._connect_failure_seq: int = 0
+        self._woken_by_call: bool = False
+        self._outage_wait_until: Optional[float] = None
         self._config: dict = {}
         self._error: Optional[BaseException] = None
         self._editor_frozen_manifest: Optional[str] = None
@@ -773,6 +776,7 @@ class MCPServerTask:
                 run_transport = self._run_http if self._is_http() else self._run_stdio
                 self._resolved_identity = None
                 self._reconnect_event.clear()
+                self._woken_by_call = False
                 self._in_connect_attempt = True
                 try:
                     lifecycle_reason = await self._run_attempt(config, run_transport)
@@ -804,6 +808,7 @@ class MCPServerTask:
             )
             self.session = None
             return await self._wait_for_reconnect_or_shutdown() != "shutdown"
+        budget.due = None
         logger.debug("MCP server '%s': reconnecting (OAuth recovery or manual refresh)", self.name)
         if self._teardown_race and not self._session_proven:
             logger.info(
@@ -877,14 +882,20 @@ class MCPServerTask:
         return True
 
     async def _backoff_sleep(self, budget: _RetryBudget) -> None:
-        delay = _jittered(budget.backoff)
+        """Wait for the next attempt. A tool call may bring one forward, but that one is extra: the schedule stays
+        (``budget.due``), so a model that keeps calling does not hurry a server that is restarting into parking."""
+        delay = _jittered(budget.backoff) if budget.due is None else max(0.0, budget.due - time.monotonic())
+        due, budget.due = time.monotonic() + delay, None
         if (self._rate_limit_wait() or 0.0) > delay:
             await self._wait_out_rate_limit()
             budget.backoff = min(budget.backoff * 2, _models._MAX_BACKOFF_SECONDS)
             return
         outcome = await self._wait_for_reconnect_or_shutdown(timeout=delay)
         if outcome == "reconnect":
-            budget.backoff = 1.0
+            if self._woken_by_call and self._ever_connected:
+                budget.due = due
+            else:
+                budget.backoff = 1.0
             # A reconnect signal ends the backoff early, never a Retry-After shorter than the backoff.
             await self._wait_out_rate_limit()
         elif outcome == "self-probe":
@@ -906,13 +917,16 @@ class MCPServerTask:
             self._recycled_reason = None
         if not self._ever_connected:
             return await self._on_initial_connect_error(exc, root, failure_class, budget)
+        if self._ready.is_set():
+            budget.due = None  # it did connect, then dropped: that counts, whoever asked for the attempt
         self._ready.clear()
         if self._shutdown_event.is_set():
             logger.debug("MCP server '%s' disconnected during shutdown: %s: %s", self.name, type(root).__name__, root)
             return False
         if failure_class == "permanent":
             return await self._on_permanent_error(root, budget)
-        self._reconnect_retries += 1
+        if budget.due is None:
+            self._reconnect_retries += 1
         if self._reconnect_retries > _models._MAX_RECONNECT_RETRIES:
             self._log_park(
                 "MCP server '%s' failed after %d reconnection attempts, parking; will self-probe after %ds, "
@@ -1198,6 +1212,7 @@ class MCPServerTask:
         self._in_connect_attempt = False
         self._http_rejection.clear()  # discovery succeeded too: the connect phase is over
         self._reconnect_event.clear()
+        self._outage_wait_until = None
         self._ready.set()
         self._ever_connected = True
         _models._reset_server_error(self.name)

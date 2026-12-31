@@ -2252,6 +2252,7 @@ export const jaOverrides = {
     importProfile: 'プロファイルをインポート…',
     exportProfile: 'プロファイルをエクスポート…',
     imported: 'プロファイルをインポートしました',
+    importLeftOut: '共有された config.yaml からコピーしなかった設定（必要なら自分で設定してください）',
     exported: 'プロファイルをエクスポートしました',
     failedImport: 'プロファイルのインポートに失敗しました',
     failedExport: 'プロファイルのエクスポートに失敗しました',
@@ -4316,7 +4317,12 @@ export const jaOverrides = {
         cronjob: { done: 'Cron ジョブ', pending: 'Cron ジョブをスケジュール中', pendingAction: 'スケジュール中' },
         edit_file: { done: 'ファイルを編集しました', pending: 'ファイルを編集中', pendingAction: '編集中' },
         execute_code: { done: 'コードを実行しました', pending: 'スクリプト作成中', pendingAction: 'スクリプト作成中' },
-        image_generate: { done: '画像を生成しました', pending: '画像を生成中', pendingAction: '生成中' },
+        image_generate: {
+          done: '画像を生成しました',
+          failed: '画像を生成できませんでした',
+          pending: '画像を生成中',
+          pendingAction: '生成中'
+        },
         list_files: {
           done: 'ファイルを一覧表示しました',
           pending: 'ファイルを一覧表示中',

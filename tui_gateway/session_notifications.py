@@ -15,6 +15,7 @@ _session_profile_runtime_scope: Any
 _session_db: Any
 _persistence_for: Any
 _launch_home: Any
+_session_profile_record: Any
 logger: Any
 
 
@@ -50,6 +51,13 @@ def _notif_lineage_tip(persistence, evt_key: str) -> str | None:
     answer is confirmed with ``lineage.tip``, which raises."""
     tip = persistence.lineage.resolve_resume_target(evt_key) or evt_key
     return None if tip == evt_key and persistence.lineage.tip(evt_key) != evt_key else tip
+
+
+def _notif_from_this_profile(session: dict, evt: dict) -> bool:
+    """Whether ``session``'s profile started the process ``evt`` is about: an API client names its session, so two
+    profiles can hold the same key. True for an event that records no profile."""
+    from terminal_backends.process_owner import same_profile
+    return same_profile(str(evt.get("owner_home") or ""), _session_profile_record(session))
 
 
 def _notif_store_key(session: dict) -> str:
@@ -135,6 +143,8 @@ def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict, *,
     evt_key = str(evt.get("session_key") or "")
     if not evt_key:
         return False
+    if not _notif_from_this_profile(session, evt):
+        return _notif_other_profile_session_owns(sid, session, evt, resolve=resolve)
     current_keys = _notif_current_keys(sid, session)
     # Compression can rotate AIAgent.session_id while the detached child is still running: map the event's original
     # key to its continuation tip so it reaches the live session instead of becoming an orphan any poller may consume.
@@ -195,7 +205,7 @@ def _session_owns_notification_event(sid: str, session: dict, evt: dict, *, reso
     if str(evt.get("origin_ui_session_id") or "") == str(sid or ""):
         return True
     evt_key = str(evt.get("session_key") or "")
-    if not evt_key:
+    if not evt_key or not _notif_from_this_profile(session, evt):
         return False
     current_keys = _notif_current_keys(sid, session)
     if evt_key in current_keys and not _notif_shares_store(session):
@@ -562,7 +572,7 @@ def _session_owns_pending_process_notification(session: dict) -> bool:
         return False
     from terminal_backends.process_registry import process_registry
     from agent.completion_notices.awaiting import awaits_notification
-    return awaits_notification(process_registry, _session_process_owners(session))
+    return awaits_notification(process_registry, _session_process_owners(session), _session_profile_record(session))
 
 
 def _session_process_owners(session: dict) -> set:

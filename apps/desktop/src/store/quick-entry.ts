@@ -18,6 +18,7 @@
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
+import { notifyError } from '@/store/notifications'
 
 export interface QuickEntryState {
   enabled: boolean
@@ -108,8 +109,9 @@ export async function saveQuickEntrySettings(patch: { enabled?: boolean; shortcu
 
   try {
     applyStatus(await setSettings(patch))
-  } catch {
+  } catch (error) {
     $quickEntry.set(previous)
+    notifyError(error, translateNow('sharedMetrics.saveFailed'))
   }
 }
 

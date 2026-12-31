@@ -20,7 +20,7 @@ import {
   untombstoneSessions
 } from '@/store/session-removal'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
-import { closeSessionTile, dropSessionState } from '@/store/session-states'
+import { closeSessionTile, closeTileInOtherWindows, dropSessionState } from '@/store/session-states'
 import { forgetSessionUnread } from '@/store/session-unread'
 import { $archivedSessions, reloadOpenArchivedView } from '@/store/sidebar-archive'
 
@@ -250,6 +250,7 @@ export function useArchiveActions({
         // An archived session is hidden from the sidebar; its tile must go too.
         const tiledRuntimeId = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)
         closeSessionTile(storedSessionId)
+        closeTileInOtherWindows(storedSessionId, archiveRoute ?? profile)
 
         if (tiledRuntimeId) {
           runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)

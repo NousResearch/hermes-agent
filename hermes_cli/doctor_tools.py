@@ -241,7 +241,8 @@ def _check_ssh_backend(issues: list[str]) -> None:
         cmd += ["-p", ssh_port]
     if ssh_key:
         cmd += ["-i", os.path.expanduser(ssh_key)]
-    cmd += [f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host, "echo ok"]
+    # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
+    cmd += ["--", f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host, "echo ok"]
     _require(_run_ok(cmd, timeout=15, text=True, encoding='utf-8', errors='replace'),
              f"SSH connection to {ssh_host}", (f"SSH connection to {ssh_host}", ""), f"Check SSH configuration for {ssh_host}", issues)
 

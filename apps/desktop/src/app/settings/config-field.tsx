@@ -264,12 +264,19 @@ function ListField({
   placeholder
 }: {
   value: unknown
-  onChange: (value: unknown) => void
+  /** The page's onChange may return whether it accepted the edit, when it has to ask first. */
+  onChange: (value: unknown) => void | Promise<boolean>
   placeholder: string
 }) {
   const normalizedValue = Array.isArray(value) ? value.join(', ') : String(value ?? '')
   const [draft, setDraft] = useState(normalizedValue)
   const focusedRef = useRef(false)
+  // The saved value can change while a confirmation is open.
+  const savedRef = useRef(normalizedValue)
+
+  useLayoutEffect(() => {
+    savedRef.current = normalizedValue
+  }, [normalizedValue])
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -280,7 +287,14 @@ function ListField({
   const commitDraft = () => {
     const parsed = parseListFieldDraft(draft)
     setDraft(parsed.join(', '))
-    onChange(parsed)
+
+    // A refused edit (the user cancelled a confirmation) leaves the saved value unchanged, so
+    // nothing re-syncs the draft: put it back here instead of showing a value that was never kept.
+    void onChange(parsed)?.then(accepted => {
+      if (!accepted) {
+        setDraft(savedRef.current)
+      }
+    })
   }
 
   // Leaving by keyboard never blurs the field: hand over what was typed.
@@ -311,6 +325,9 @@ function ListField({
       }}
       onKeyDown={e => {
         if (e.key === 'Enter') {
+          // The blur can open a dialog that takes focus; without this the same keypress then
+          // lands on its default button and answers the question.
+          e.preventDefault()
           e.currentTarget.blur()
         }
       }}

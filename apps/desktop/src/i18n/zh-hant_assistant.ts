@@ -113,6 +113,11 @@ export const zhHantAssistant = {
         streaming: '回覆完成前連線已中斷。請重試以重新傳送。'
       },
       errorCodes: {
+        compression_deferred: {
+          title: '需要先為此對話產生摘要',
+          body: '對話較長時，Hermes 需要先縮短內容才能回覆。內容不會遺失。請稍後再傳送一次訊息。',
+          bodyNoRetry: '部分工具可能已執行。請先檢查執行結果，再繼續。'
+        },
         auth: {
           title: provider => `${provider} 拒絕了你的 API 金鑰`,
           body: () => '已儲存的金鑰無效或已被撤銷。請更新金鑰，然後重新傳送訊息。'
@@ -630,7 +635,12 @@ export const zhHantAssistant = {
         cronjob: { done: 'Cron 工作', pending: '正在安排 Cron 工作', pendingAction: '正在安排' },
         edit_file: { done: '已編輯檔案', pending: '正在編輯檔案', pendingAction: '正在編輯' },
         execute_code: { done: '已執行程式碼', pending: '正在撰寫腳本', pendingAction: '正在撰寫腳本' },
-        image_generate: { done: '已生成圖片', pending: '正在生成圖片', pendingAction: '正在生成' },
+        image_generate: {
+          done: '已生成圖片',
+          failed: '未能生成圖片',
+          pending: '正在生成圖片',
+          pendingAction: '正在生成'
+        },
         list_files: { done: '已列出檔案', pending: '正在列出檔案', pendingAction: '正在列出' },
         memory: { done: '已儲存至記憶', pending: '正在儲存至記憶', pendingAction: '正在儲存' },
         patch: { done: '已修補檔案', pending: '正在修補檔案', pendingAction: '正在修補' },

@@ -86,8 +86,9 @@ meaningful:
    plugin that needs a capability the SDK lacks asks for an SDK hook instead
    of patching around it.
 9. **No runtime overrides of Hermes core.** A listed plugin extends Hermes only
-   through public surfaces: hooks, middleware, provider profiles and the
-   other `register_*` APIs, and Desktop SDK slots and routes. It must not
+   through public surfaces: the Python SDK (`hermes_sdk`); for plugins still on
+   `register(ctx)`, hooks, middleware, provider profiles and the other
+   `register_*` APIs; and Desktop SDK slots and routes. It must not
    replace, wrap or rebind core functions, methods, module attributes or
    private dicts in place (`AIAgent.<method> = ...`, `setattr(server, ...)`,
    `sys.modules[...]`, writes into a core module's tables). Two plugins
@@ -111,16 +112,20 @@ meaningful:
    recent floor alone is not grounds to hold an entry.
 
 11. **Credentials come through Hermes, never from files.** A plugin gets
-   secrets only through Hermes's routes. Its declared `requires_env` and
-   `config_schema` secrets are read with `agent.secret_scope.get_secret(NAME)`,
-   which honours the active agent (a bare `os.environ` read can pick up another
+   secrets only through Hermes's routes. An SDK plugin reads the secrets it
+   declares in `requires_env` or `optional_env` with `services.secrets.get(NAME)`.
+   A plugin still on `register(ctx)` reads its declared `requires_env` and
+   `config_schema` secrets with `agent.secret_scope.get_secret(NAME)`. Both
+   honour the active agent (a bare `os.environ` read can pick up another
    agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT
-   or Nous Portal) is used only through `credentialed_provider_request` with
-   `requires_auth`: Hermes attaches the token itself, never hands the plugin its
-   auth objects, and redacts that token from what the response echoes back. An
+   or Nous Portal) is declared under `requires_auth` and used only through
+   `services.http.request(..., auth=...)` in the SDK, or
+   `credentialed_provider_request` on the legacy route: Hermes attaches the token
+   itself, never hands the plugin its auth objects, and redacts that token from
+   what the response echoes back. An
    OAuth client for a third-party API (the user's own Google Cloud client, for
    example) is declared under `oauth:` in `plugin.yaml`, signed in with
-   `hermes auth add <plugin>:<id>` and used through the same helper; Hermes
+   `hermes auth add <plugin>:<id>` and used through the same call on each route; Hermes
    stores and refreshes that token too. Its `authorize_url`, `token_url` and
    `hosts` are `https` only, and its `hosts` belong to the API the scopes are for. A plugin never reads `.env` files, Hermes's `auth.json`, another tool's login (a
    vendor CLI's token file, a browser profile, a keychain) or any other

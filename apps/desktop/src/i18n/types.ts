@@ -104,6 +104,8 @@ export type ToolTitleKey =
 
 interface ToolTitleCopy {
   done: string
+  /** The row's title when its own status is an error (never the completed wording). */
+  failed?: string
   pending: string
   pendingAction: string
 }
@@ -2733,6 +2735,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     exportProfile: string
     exportMenu: string
     imported: string
+    /** Title over the config.yaml settings an import did not keep. */
+    importLeftOut: string
     exported: string
     failedImport: string
     failedExport: string

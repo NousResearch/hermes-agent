@@ -44,6 +44,7 @@ import {
 } from './gateway'
 import {
   $activeGatewayProfile,
+  $freshSessionRequestOptions,
   $newChatConnectionId,
   $newChatProfile,
   $newChatRoute,
@@ -113,6 +114,12 @@ afterEach(() => {
   $newChatRoute.set(null)
   $defaultProfileRoute.set(null)
   window.history.replaceState({}, '', '/')
+})
+
+it("asks for the keyboard when New chat was the user's own, not when it was spoken", () => {
+  expect($freshSessionRequestOptions.get().byHand).toBe(true)
+  newSessionInAgent({ connectionId: 'homelab', profile: 'default' }, { byHand: false })
+  expect($freshSessionRequestOptions.get().byHand).toBe(false)
 })
 
 it('re-homes an explicit draft with the selected source, including the return trip', async () => {

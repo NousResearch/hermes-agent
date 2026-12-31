@@ -6,7 +6,7 @@
  * once instead of landing in whichever copy the reporter happened to use.
  */
 
-import type { ReplySegment } from './gateway-contract.generated.js'
+import type { ReplySegment, ReplyStyle } from './gateway-contract.generated.js'
 
 /** A slash COMMAND invocation: `/` at position 0, a bare name, then whitespace
  *  or end. `/usr/local` (second slash) and `run /clean` (not at 0) are prose. */
@@ -134,8 +134,30 @@ export type CommandDispatchResponse =
   | SendCommandDispatchResponse
   | SkillCommandDispatchResponse
 
-const isReplySegment = (value: unknown): value is ReplySegment =>
-  typeof value === 'object' && value !== null && 'text' in value && typeof value.text === 'string'
+const REPLY_STYLES: Record<ReplyStyle, true> = { code: true, em: true, link: true, strong: true }
+
+const isReplyStyle = (value: unknown): value is ReplyStyle =>
+  typeof value === 'string' && Object.hasOwn(REPLY_STYLES, value)
+
+/** The styled runs of an answer. A style this client does not know is plain text; a run without text
+ *  would lose words, so then there are no runs and `output` is shown. */
+function replySegments(value: unknown): ReplySegment[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+
+  const segments: ReplySegment[] = []
+
+  for (const row of value as ({ style?: unknown; text?: unknown } | null)[]) {
+    if (typeof row?.text !== 'string') {
+      return undefined
+    }
+
+    segments.push(isReplyStyle(row.style) ? { style: row.style, text: row.text } : { text: row.text })
+  }
+
+  return segments
+}
 
 const str = (value: unknown) => (typeof value === 'string' ? value : undefined)
 
@@ -154,12 +176,11 @@ export function parseCommandDispatch(raw: unknown): CommandDispatchResponse | nu
 
     case 'exec':
 
-    case 'plugin':
-      return {
-        output: str(row.output),
-        ...(Array.isArray(row.segments) && { segments: row.segments.filter(isReplySegment) }),
-        type: row.type
-      }
+    case 'plugin': {
+      const segments = replySegments(row.segments)
+
+      return { output: str(row.output), ...(segments && { segments }), type: row.type }
+    }
 
     case 'prefill':
       return typeof row.message === 'string' ? { message: row.message, notice: str(row.notice), type: 'prefill' } : null

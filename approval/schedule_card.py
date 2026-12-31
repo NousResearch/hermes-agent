@@ -10,6 +10,7 @@ from approval import context as approval_context
 from approval.context import _get_session_platform, _should_fall_through_to_cli_approval, get_current_session_key
 from approval.gate import (_ACTION_GATE, _entry_for_request, _gateway_notify_cb, _gateway_queues, _human_decision,
                            _lock, _presence, is_approved, withdraw_gateway_approval)
+from approval.gateway_wait import live_entries
 
 
 def pending_gateway_approvals(session_key: str, request_ids) -> list[dict]:
@@ -37,7 +38,7 @@ def is_optional_card(data: dict) -> bool:
 def has_required_approval(session_key: str) -> bool:
     """Something other than an optional suggestion waits for an answer in *session_key*."""
     with _lock:
-        return any(not is_optional_card(e.data) for e in _gateway_queues.get(session_key, []))
+        return any(not is_optional_card(e.data) for e in live_entries(_gateway_queues.get(session_key, [])))
 
 
 def dismiss_optional_cards(session_key: str, request_ids=None, cause: str = DISMISSED_BY_INPUT) -> int:
@@ -60,7 +61,7 @@ def number_required_approvals(session_key: str) -> list[tuple[int, dict]]:
     that asks which one. An entry keeps its number and a session never gives one out twice, so a number read
     off an older list never names another command."""
     with _lock:
-        required = [e for e in _gateway_queues.get(session_key, []) if not is_optional_card(e.data)]
+        required = [e for e in live_entries(_gateway_queues.get(session_key, [])) if not is_optional_card(e.data)]
         for entry in required:
             if entry.typed_number is None:
                 entry.typed_number = _numbers_given[session_key] = _numbers_given.get(session_key, 0) + 1
@@ -89,7 +90,7 @@ def typed_answer_targets(session_key: str, *, target: str | None, resolve_all: b
     all or gives *numbers* (:func:`number_required_approvals`): the person may have read only the newest
     prompt. One number that is no longer waiting, or was never listed, answers nothing at all."""
     with _lock:
-        entries = list(_gateway_queues.get(session_key, []))
+        entries = live_entries(_gateway_queues.get(session_key, []))
     optional = [e for e in entries if is_optional_card(e.data)]
     required = [e for e in entries if not is_optional_card(e.data)]
     if numbers is not None:

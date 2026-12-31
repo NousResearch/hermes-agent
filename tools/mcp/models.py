@@ -91,7 +91,6 @@ _MAX_BACKOFF_SECONDS = 60
 _RECYCLED_RECONNECT_TIMEOUT = 15.0
 _PARKED_RETRY_INTERVAL = 300
 _PARKED_PROBE_BACKOFF_MAX = 3600
-_STDIO_RESPAWN_WAIT_SEC = 15.0
 _DEFAULT_KEEPALIVE_INTERVAL = 180
 _MIN_KEEPALIVE_INTERVAL = 5
 _MCP_LOOP_DRAIN_TIMEOUT = 3.0
@@ -461,6 +460,10 @@ class _AdmissionLapsed(Exception):
 
 _UNGUARDED = object()
 _call_admission: contextvars.ContextVar = contextvars.ContextVar("mcp_call_admission", default=_UNGUARDED)
+
+# Set in a tool call's captured context when that call ended without a result (``handlers._tool_call_scope``).
+call_ended_without_result: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mcp_call_ended_without_result", default=False)
 
 
 def _check_call_admission(server) -> None:

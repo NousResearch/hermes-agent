@@ -48,6 +48,7 @@ import {
 import type { BrowserWindowConstructorOptions, Session } from 'electron'
 
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
+import { createActiveWorkCache } from './active-work-cache'
 import { ExpectedApiNotFound } from './api-expected-404'
 import {
   destroyKeepaliveAgents,
@@ -234,10 +235,12 @@ import type { RosterProfileMetadata } from './connection-registry-profile-metada
 import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } from './connection-registry-remove'
 import { buildRemoteBlock } from './connection-remote-block'
 import { dialUrlRoute, followEditedGateway, saveGatewayEdit } from './connection-route-follow'
+import { withRouteOwner } from './connection-route-identity'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { parseDataUrl } from './data-url'
+import { createDataUrlReadMaxSetting } from './data-url-read-max-setting'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS, defaultPluginsBootStep } from './default-plugins-preflight'
 import { looksLikeDesktopAppBinary } from './desktop-app-binary'
@@ -294,7 +297,7 @@ import {
   terminalScriptExtension,
   tuiResumeArgs
 } from './external-terminal'
-import { f12ShortcutDecision, toF12KeyboardEventPayload } from './f12-shortcut'
+import { f12ShortcutDecision, toF12KeyboardEventPayload, toggleDevTools } from './f12-shortcut'
 import { resolveLaunchFacts, sshGatewayAttachEnabled } from './feature-flags'
 import {
   installFindShortcut,
@@ -324,11 +327,8 @@ import { registerGitIpc } from './git-ipc'
 import {
   assertExistingPathForOpen,
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
-  clampDataUrlReadMaxMb,
   composerImageBufferFromIpc,
   composerPasteTextFromIpc,
-  DATA_URL_READ_DEFAULT_MAX_MB,
-  dataUrlReadMaxBytesFromMb,
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret as encryptDesktopSecretStrict, errorCode, errorMessage,
@@ -360,6 +360,7 @@ import { snapHudBounds } from './hud-snap'
 import { createHudSnapShortcut } from './hud-snap-shortcut'
 import { buildHudWindowUrl } from './hud-url'
 import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
+import { fetchImageUrl } from './image-fetch'
 import { assertLocalBackendAllowed, INSTALL_STAMP, installShape, isLightVariant } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
 import { createKeepAwakeController } from './keep-awake-controller'
@@ -425,7 +426,7 @@ import {
   waitForManagedUpdateOperations
 } from './managed-ssh-update'
 import { registerMcpOauthCallbackIpc } from './mcp-oauth-callback-ipc'
-import { isMediaCapturePermission } from './media-capture-permission'
+import { askSystemForCapture, isMediaCapturePermission } from './media-capture-permission'
 import { createMediaProtocolHandler, MEDIA_PROTOCOL, mediaProtocolDownloadName } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
 import { createMinimizeToTray } from './minimize-to-tray'
@@ -494,7 +495,9 @@ import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './p
 import { previewGuestInputAction } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
+import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
+import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachRegistry } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
 import { previewHttpUrlTarget } from './preview-url-target'
@@ -522,7 +525,7 @@ import {
   applyRemoteProfileSessionOutcomes,
   buildSidebarSessionSliceParams,
   composeUnifiedSessionResponse,
-  fetchPrimaryProfileSessions,
+  fetchOwnedPrimarySessions,
   fetchProfileRemoteSessionList,
   findRemoteOwnerProfileForSession,
   hasPinnedRegistrySessionSource,
@@ -535,7 +538,7 @@ import {
   remoteProfileQueryScope,
   settleRemoteProfileSessions,
   shouldIncludeLocalRegistrySessionSource,
-  tagPrimaryAggregateRows,
+  tagAppWideResponse,
   tagRegistrySessionResponse,
   uncoveredRegistryConnections,
   withUncoveredConnections
@@ -557,7 +560,6 @@ import {
   normalizeActiveWork,
   quitPromptFor,
   shouldGuardWindowClose,
-  turnsOnly,
   type UnsavedEditsAction
 } from './quit-guard'
 import {
@@ -582,15 +584,9 @@ import { releaseHolderRetry } from './release-holder-consent'
 import { resolveRemoteLaunchTarget, waitForRemoteBackendWithCloudCascade } from './remote-launch-target'
 import * as remoteLifecycle from './remote-lifecycle'
 import {
-  attachPowerResumeRemoteRevalidation,
-  ensureHealthyPooledRemoteBackendForDispatch,
-  REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS,
-  RemoteLivenessTracker,
-  type RemoteRevalidateOptions,
-  RemoteRevalidationCoordinator,
-  revalidatePooledRemoteBackends,
-  revalidateRemoteConnection,
-  revalidateSuspectPooledRemoteBackends
+  attachPowerResumeRemoteRevalidation, ensureHealthyPooledRemoteBackendForDispatch, evictDeadSshConnectionsAfterResume,
+  REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS, RemoteLivenessTracker, type RemoteRevalidateOptions,
+  RemoteRevalidationCoordinator, revalidatePooledRemoteBackends, revalidateRemoteConnection, revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
 import { type RemoteLogins, windowLogins } from './remote-logins'
 import {
@@ -621,10 +617,9 @@ import { registerSaveDialogIpc } from './save-text-file'
 import { dropOldScriptCache, privilegedSchemes } from './script-cache'
 import {
   classifyStoredSecret,
-  readSecretStoragePolicy,
+  createSecretStoragePolicyStore,
   SECRET_STORAGE_POLICY_FILE,
-  type SecretStoragePolicy,
-  writeSecretStoragePolicy
+  turnEncryptionOff
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { binaryRuns, cachedBinaryResolver, selectRunnableBinary } from './select-runnable-binary'
@@ -640,8 +635,10 @@ import {
   SESSION_WINDOW_MIN_HEIGHT,
   SESSION_WINDOW_MIN_WIDTH
 } from './session-windows'
+import { writeSettingFile } from './setting-file'
 import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
+import { registerSignInAnnouncements } from './sign-in-announce'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
 import { resolveSourcePython } from './source-python'
 import { registerSpellcheckDictionaryIpc } from './spellcheck-dictionary-ipc'
@@ -741,11 +738,11 @@ import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
 import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
-import { registerUserDeviceIpc } from './user-device/ipc'
+import { dialedRoute, dialedSource, registerUserDeviceIpc } from './user-device/ipc'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
-import { windowAcceleratorAction } from './window-accelerator'
+import { toggleWindowFullscreen, windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
 import { type WindowChromeKind } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
@@ -758,6 +755,7 @@ import { windowMenuTemplate } from './window-menu'
 import { createWindowOpenHandler } from './window-open-policy'
 import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
 import { wireWindowReveal } from './window-reveal'
+import { registerWindowShortcutOwnership } from './window-shortcut-ownership'
 import {
   bindGeometryPersistence,
   computeWindowOptions,
@@ -2010,6 +2008,7 @@ const remoteWsHeaderStore = createRemoteWsHeaderStore()
 const previewWatchers = new Map()
 let previewShortcutActive = false
 const f12ShortcutActiveWindows = new Set<number>()
+const f11ShortcutActiveWindows = new Set<number>()
 
 let bootProgressState = {
   error: null,
@@ -3341,7 +3340,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
         pythonPath: payloadPythonPath(payload), env: process.env, channel: resolveUpdaterChannelFromStamp(),
-        windowHandle: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
+        windowHandle: () => (focusedAppWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
         appVersion: app.getVersion(), teardown: handoff.teardown, restore: handoff.restore,
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
         registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
@@ -4120,7 +4119,7 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 const unsavedEditsWindow = () => revealUnsavedWindow(BrowserWindow.getAllWindows(), activeWorkByWebContents)
 
 const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =>
-  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), BrowserWindow.getFocusedWindow() ?? unsavedEditsWindow(), dialog, action)
+  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), focusedAppWindow() ?? unsavedEditsWindow(), dialog, action)
 
 // applyUpdates — hand off to the installer's --update flow, then exit.
 //
@@ -4622,18 +4621,6 @@ function readDefaultProjectDir(usable = directoryExists) {
   }
 
   return null
-}
-
-function writeDefaultProjectDir(dir) {
-  const target = defaultProjectDirConfigPath()
-  const payload = dir ? JSON.stringify({ dir: path.resolve(dir) }, null, 2) : JSON.stringify({}, null, 2)
-
-  try {
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(target, payload, 'utf8')
-  } catch (error) {
-    rememberLog(`[settings] write default project dir failed: ${errorMessage(error)}`)
-  }
 }
 
 const installedRuntimeGate = createInstalledRuntimeGate(process.env, rememberLog)
@@ -5166,31 +5153,11 @@ async function resourceBufferFromUrl(rawUrl) {
     return { buffer, mimeType: mimeTypeForPath(resolvedPath) }
   }
 
-  const parsed = new URL(rawUrl)
-  const client = parsed.protocol === 'https:' ? https : http
+  if (/^https?:/i.test(rawUrl)) {
+    return fetchImageUrl(rawUrl)
+  }
 
-  return new Promise((resolve, reject) => {
-    const req = client.get(parsed, res => {
-      if ((res.statusCode || 500) >= 400) {
-        reject(new Error(`Failed to fetch ${rawUrl}: ${res.statusCode}`))
-        res.resume()
-
-        return
-      }
-
-      const chunks: Buffer[] = []
-      res.on('error', reject)
-      res.on('data', chunk => chunks.push(chunk))
-      res.on('end', () => {
-        resolve({
-          buffer: Buffer.concat(chunks),
-          mimeType: res.headers['content-type'] || 'application/octet-stream'
-        })
-      })
-    })
-
-    req.on('error', reject)
-  })
+  throw new Error('Unsupported image URL: ' + rawUrl)
 }
 
 async function saveImageFromUrl(rawUrl) {
@@ -5961,20 +5928,6 @@ function buildApplicationMenu() {
   return Menu.buildFromTemplate(template)
 }
 
-function toggleDevTools(window) {
-  // DevTools is enabled in packaged builds so users can diagnose renderer
-  // issues without needing a dev build. Trade-off: tiny attack surface
-  // increase versus a much better support story when WS connection or
-  // CSP issues surface in the field.
-  const { webContents } = window
-
-  if (webContents.isDevToolsOpened()) {
-    webContents.closeDevTools()
-  } else {
-    webContents.openDevTools({ mode: 'detach' })
-  }
-}
-
 function installDevToolsShortcut(window) {
   // Only Ctrl+Shift+I (or Cmd+Opt+I on Mac) opens DevTools.
   // F12 is explicitly blocked so Chromium's built-in handler doesn't open it.
@@ -6027,13 +5980,25 @@ function installPreviewShortcut(window) {
   window.on('focus', () => windowFocusClock.noteFocus(window))
 
   window.webContents.on('before-input-event', (event, input) => {
-    const action = windowAcceleratorAction(input, IS_MAC, windowFocusClock.msSinceFocus(window))
+    const action = windowAcceleratorAction(
+      input,
+      IS_MAC,
+      windowFocusClock.msSinceFocus(window),
+      f11ShortcutActiveWindows.has(window.webContents.id)
+    )
 
     // A ⌘W/⌘R that auto-repeats or lands right as focus arrives belongs to
     // the app that just lost focus (#105498). Claim it so the renderer's
     // keybind doesn't act on it either, and do nothing.
     if (action === 'swallow') {
       event.preventDefault()
+
+      return
+    }
+
+    if (action === 'toggle-fullscreen') {
+      event.preventDefault()
+      toggleWindowFullscreen(window)
 
       return
     }
@@ -6075,9 +6040,11 @@ import {
   DEFAULT_ZOOM_LEVEL,
   installZoomReassertOnNavigation,
   installZoomReassertOnWindowEvents,
+  installZoomShortcuts,
   percentToZoomLevel,
   ZOOM_STEP,
   ZOOM_STORAGE_KEY,
+  type ZoomAction,
   zoomLevelToPercent,
   zoomWiringForWindowKind
 } from './zoom'
@@ -6154,45 +6121,15 @@ function restorePersistedZoomLevel(window) {
 }
 
 function syncZoomChrome(window) {
+  reassertPageZooms()
   sendWindowStateChanged(undefined, window)
 }
 
-function installZoomShortcuts(window) {
-  // Override Ctrl/Cmd + +/-/0 with half Chromium's default zoom step (ZOOM_STEP
-  // is 0.1 vs Chromium's 0.2). The menu items handle this on macOS (where the
-  // menu is always present), but on Linux/Windows the menu is null and
-  // Chromium's default handler would use the full 0.2 step, so we intercept
-  // here for consistency. Ctrl/Cmd+0 resets to DEFAULT_ZOOM_LEVEL, not Chromium 0.
-  window.webContents.on('before-input-event', (event, input) => {
-    const action = windowAcceleratorAction(input, IS_MAC)
-
-    if (action === 'zoom-reset') {
-      event.preventDefault()
-      setAndPersistZoomLevel(window, DEFAULT_ZOOM_LEVEL)
-    } else if (action === 'zoom-in') {
-      // Zoom-in must accept the shift modifier: on US layouts Plus is
-      // physically Shift+=, so Cmd+Plus arrives as Cmd+Shift+'+' (or '='
-      // depending on platform). The old blanket shift guard silently
-      // dropped keyboard zoom-in on macOS (#43517).
-      event.preventDefault()
-      setAndPersistZoomLevel(window, window.webContents.getZoomLevel() + ZOOM_STEP)
-    } else if (action === 'zoom-out') {
-      event.preventDefault()
-      setAndPersistZoomLevel(window, window.webContents.getZoomLevel() - ZOOM_STEP)
-    }
-  })
-
-  // Ctrl/Cmd + mouse wheel — the standard desktop/browser zoom gesture
-  // (#40295). Chromium surfaces it as the main-process 'zoom-changed' event
-  // (wheel events are DOM-side, so before-input-event never sees them).
-  // Route through the same persist+notify funnel as the keyboard shortcuts
-  // so wheel zoom survives restarts and the settings Scale control stays in
-  // sync, and use the same half step for consistency.
-  window.webContents.on('zoom-changed', (event, zoomDirection) => {
-    event.preventDefault()
-    const delta = zoomDirection === 'in' ? ZOOM_STEP : -ZOOM_STEP
-    setAndPersistZoomLevel(window, window.webContents.getZoomLevel() + delta)
-  })
+// Chords and wheel step by ZOOM_STEP, half Chromium's own; reset goes to
+// DEFAULT_ZOOM_LEVEL. Same persist+notify funnel as the menu and Settings.
+function changeWindowZoom(window: BrowserWindow, action: ZoomAction) {
+  const step = action === 'zoom-in' ? ZOOM_STEP : -ZOOM_STEP
+  setAndPersistZoomLevel(window, action === 'zoom-reset' ? DEFAULT_ZOOM_LEVEL : window.webContents.getZoomLevel() + step)
 }
 
 /**
@@ -7152,25 +7089,12 @@ function purgeLegacyPortalCookiesAtStartup() {
 // ---------------------------------------------------------------------------
 const SECRET_STORAGE_POLICY_PATH = path.join(app.getPath('userData'), SECRET_STORAGE_POLICY_FILE)
 
-const _secretStoragePolicyIo = {
+const secretStoragePolicyStore = createSecretStoragePolicyStore({
   readText: () => fs.readFileSync(SECRET_STORAGE_POLICY_PATH, 'utf8'),
   writeText: (text: string) => writeSecretFileAtomic(SECRET_STORAGE_POLICY_PATH, text, { encoding: 'utf8' })
-}
+})
 
-let _secretStoragePolicy: SecretStoragePolicy | null = null
-
-function secretStoragePolicy(): SecretStoragePolicy {
-  if (!_secretStoragePolicy) {
-    _secretStoragePolicy = readSecretStoragePolicy(_secretStoragePolicyIo)
-  }
-
-  return _secretStoragePolicy
-}
-
-function setSecretStoragePolicy(next: SecretStoragePolicy) {
-  _secretStoragePolicy = { on: next.on === true, migrated: next.migrated === true }
-  writeSecretStoragePolicy(_secretStoragePolicy, _secretStoragePolicyIo)
-}
+const { get: secretStoragePolicy, set: setSecretStoragePolicy } = secretStoragePolicyStore
 
 /**
  * Keychain availability as the renderer should see it. With encryption
@@ -7324,9 +7248,14 @@ function applySecretStorageEncryption(on: boolean) {
     return { on: enable }
   }
 
-  if (enable) {
-    const needsEncrypt = (secret: any) => secret?.encoding === 'plain' && Boolean(secret.value)
+  const needsEncrypt = (secret: any) => secret?.encoding === 'plain' && Boolean(secret.value)
 
+  const encryptAll = () =>
+    rewriteAllStoredSecrets(needsEncrypt, secret =>
+      needsEncrypt(secret) ? encryptDesktopSecretStrict(String(secret.value), safeStorage) : secret
+    )
+
+  if (enable) {
     // Probe FIRST so an unusable keychain fails before any store is touched.
     if (
       !(() => {
@@ -7345,9 +7274,7 @@ function applySecretStorageEncryption(on: boolean) {
     setSecretStoragePolicy({ on: true, migrated: true })
 
     try {
-      rewriteAllStoredSecrets(needsEncrypt, secret =>
-        needsEncrypt(secret) ? encryptDesktopSecretStrict(String(secret.value), safeStorage) : secret
-      )
+      encryptAll()
     } catch (error) {
       // Encryption failed midway: revert the policy so reads keep working
       // against whatever encodings are on disk (mixed stores read fine —
@@ -7363,17 +7290,18 @@ function applySecretStorageEncryption(on: boolean) {
   // still readable, then flip the policy.
   const needsDecrypt = (secret: any) => secret?.encoding === SAFE_STORAGE_ENCODING
 
-  rewriteAllStoredSecrets(needsDecrypt, (secret: any) => {
-    if (!needsDecrypt(secret)) {
-      return secret
-    }
+  const decryptAll = () =>
+    rewriteAllStoredSecrets(needsDecrypt, (secret: any) => {
+      if (!needsDecrypt(secret)) {
+        return secret
+      }
 
-    const plaintext = decryptDesktopSecret(secret)
+      const plaintext = decryptDesktopSecret(secret)
 
-    return plaintext ? { encoding: 'plain', value: plaintext } : secret
-  })
+      return plaintext ? { encoding: 'plain', value: plaintext } : secret
+    })
 
-  setSecretStoragePolicy({ on: false, migrated: true })
+  turnEncryptionOff(secretStoragePolicyStore, { decryptAll, encryptAll })
 
   return { on: false }
 }
@@ -8619,7 +8547,8 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
 
   let ssh = sshConnections.get(scope)?.ssh
 
-  if (ssh && !(await ssh.isAlive())) {
+  // Verify the mux channel (not just local -O check) before reusing a cached master (#178393).
+  if (ssh && !(await ssh.isAlive({ signal: lease.signal, verifyMux: true }))) {
     await discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key))
     ssh = null
   }
@@ -8864,7 +8793,7 @@ async function resolveRemoteBackend(
       }
     )
 
-    return { ...connection, connectionId: source.id }
+    return { ...connection, ...dialedSource(source) }
   }
 
   const config = readDesktopConnectionConfig()
@@ -8919,7 +8848,7 @@ async function resolveRemoteBackend(
     Object.assign(connection, { launcher: route.launcher, remoteProfile: route.remoteProfile })
   }
 
-  return route.connectionId ? { ...connection, connectionId: route.connectionId } : connection
+  return dialedRoute(registry, route, withRouteOwner(connection, registry, route, { headers: decryptRemoteHeaders, token: decryptDesktopSecret }))
 }
 
 // A remote profile's sessions live on its remote host's state.db, not on a local
@@ -9247,6 +9176,13 @@ function broadcastConnectionsChanged(payload: ConnectionsChange) {
   sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:connections:changed', payload)
 }
 
+const announceSignIn = registerSignInAnnouncements(ipcMain, {
+  broadcast: broadcastConnectionsChanged,
+  dropDials: id => { void stopRegistryConnectionBackends(id); backendDialClaims.forgetScope(backendScopePrefix(id)) },
+  log: rememberLog, loginsFor, partitionFor: resolveOauthPartitionForUrl, registry: readDesktopConnectionsRegistry,
+  v1RemoteUrl: () => readDesktopConnectionConfig()?.remote?.url
+})
+
 // The profile the primary (window) backend was actually LAUNCHED as. Pinned by
 // startHermes() and cleared when the primary is torn down; while a primary is
 // live this must NOT follow active-profile.json (see primary-profile-pin.ts).
@@ -9517,7 +9453,7 @@ async function ensureRegistryBackend(
     return {
       ...primary,
       profile: profileKey,
-      connectionId: id
+      ...dialedSource(source)
     }
   }
 
@@ -9658,8 +9594,8 @@ async function connectRegistryBackend(
 
     return {
       ...connection,
+      ...dialedSource(source),
       profile: profileKey,
-      connectionId: source.id,
       // The remote process runs as this profile; the desktop-side profile key
       // is only the routing label. hermes:api uses it to translate explicit
       // self-profile query filters into the backend's namespace.
@@ -9694,8 +9630,8 @@ async function connectRegistryBackend(
 
   return {
     ...connection,
+    ...dialedSource(source),
     profile: profileKey,
-    connectionId: source.id,
     // One host, many profiles: REST paths must carry ?profile= (same contract
     // as the global-remote shared-primary route).
     sharedRemote: true,
@@ -10853,13 +10789,16 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   if (zoom) {
     // Lock trackpad visual pinch-zoom (unobserved by webContents zoom-changed) so traffic lights never collide.
     void win.webContents.setVisualZoomLevelLimits?.(1, 1).catch(() => undefined)
-    installZoomShortcuts(win)
+    installZoomShortcuts(win.webContents, IS_MAC, action => changeWindowZoom(win, action))
     // (Chromium can drop webContents zoom after these window transitions), on
     // EVERY full load — not once, since crash recovery reloads and would
     // outlive a spent `once` listener (#46429) — and after in-page navigation,
     // where Chromium applies the target hash route's own per-URL zoom record
     // (see installZoomReassertOnNavigation; #48658, #38854, #79863).
-    const reassertZoom = () => restorePersistedZoomLevel(win)
+    const reassertZoom = () => {
+      restorePersistedZoomLevel(win)
+      reassertPageZooms()
+    }
 
     installZoomReassertOnWindowEvents(win, reassertZoom)
     installZoomReassertOnNavigation(win.webContents, reassertZoom)
@@ -10892,30 +10831,39 @@ function installPreviewGuestEscapeHatch() {
     contents.on('before-input-event', (event, input) => {
       const owner = BrowserWindow.fromWebContents(contents.hostWebContents ?? contents)
       const msSinceFocus = windowFocusClock.msSinceFocus(owner)
+      const hostOwnsF11 = Boolean(owner && f11ShortcutActiveWindows.has(owner.webContents.id))
 
-      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus)) {
+      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus, hostOwnsF11)) {
         case 'exit-fullscreen': {
           event.preventDefault()
-
           if (owner && !owner.isDestroyed()) {
             owner.setFullScreen(false)
           }
-
           break
         }
+        case 'toggle-fullscreen':
+          event.preventDefault()
+          toggleWindowFullscreen(owner)
+          break
+
+        // The guest holds focus, so the owning renderer never saw this F11.
+        case 'forward-f11':
+          event.preventDefault()
+          if (owner && !owner.isDestroyed()) {
+            owner.webContents.send('hermes:f11-shortcut', toF12KeyboardEventPayload(input))
+          }
+          break
 
         case 'close-preview': {
           event.preventDefault()
           // The guest's own window (never main as a fallback for a lost owner).
           sendClosePreviewRequested(owner)
-
           break
         }
 
         // Plain ⌘W within FOCUS_GRACE_MS of activation: claim it, do nothing (#105498).
         case 'swallow': {
           event.preventDefault()
-
           break
         }
 
@@ -10932,13 +10880,8 @@ function installPreviewGuestEscapeHatch() {
  * partition, so the partition is the ownership key: any future webview that does not opt into that partition
  * gets no preload at all, not even one it names itself; web security stays on for every guest.
  *
- * The preload (preview-guest-preload-entry.ts) never opens anything itself.
- * It forwards a clicked `_blank` anchor to the host renderer via
- * `sendToHost`, and the pane admits the scheme and routes the URL through the
- * audited `hermes:openExternal` channel. Popup requests themselves stay
- * denied-by-omission: the webview has no `allowpopups`, and the
- * `setWindowOpenHandler` contract (GHSA-9f4c-93c8-jc8g) stays side-effect
- * free.
+ * What a guest page may open (tabs, sign-in popups) and the click that has to be behind it live in
+ * preview-guest-popups.ts (GHSA-9f4c-93c8-jc8g).
  */
 function installPreviewGuestPreload() {
   app.on('web-contents-created', (_event, contents) => {
@@ -10951,6 +10894,9 @@ function installPreviewGuestPreload() {
         installPreviewFileScope(session.fromPartition(p))
       )
     })
+    contents.on('did-attach-webview', (_attachEvent, guest) =>
+      installPreviewGuestPopups(guest, contents, { log: rememberLog, openExternal: openExternalUrl })
+    )
   })
 }
 
@@ -11197,7 +11143,7 @@ const instanceWindows = new Set<any>()
 // exactly on top of its source. Falls back to the persisted primary geometry
 // when there's no live source window (e.g. all windows closed on macOS). The
 // pure cascade math lives in session-windows.ts (instanceWindowBounds).
-function nextInstanceBounds(source: BrowserWindow | null = BrowserWindow.getFocusedWindow() || mainWindow) {
+function nextInstanceBounds(source: BrowserWindow | null = focusedAppWindow() || mainWindow) {
   const displays = screen.getAllDisplays()
 
   const fallback = computeWindowOptions(
@@ -11217,7 +11163,7 @@ function nextInstanceBounds(source: BrowserWindow | null = BrowserWindow.getFocu
 // joins the requested pooled backend through its own connection/profile route.
 function createInstanceWindow(
   options?: DesktopProfileRoute,
-  source: BrowserWindow | null = BrowserWindow.getFocusedWindow() || mainWindow
+  source: BrowserWindow | null = focusedAppWindow() || mainWindow
 ) {
   const route = resolveDesktopWindowLaunch(
     options,
@@ -12108,15 +12054,6 @@ function readQuickEntrySettings() {
   }
 }
 
-function writeQuickEntrySettings(settings) {
-  try {
-    fs.mkdirSync(path.dirname(QUICK_ENTRY_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(QUICK_ENTRY_CONFIG_PATH, JSON.stringify(settings, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[quick-entry] write failed: ${errorMessage(error)}`)
-  }
-}
-
 function quickEntryUrl() {
   if (DEV_SERVER) {
     return `${DEV_SERVER.endsWith('/') ? DEV_SERVER.slice(0, -1) : DEV_SERVER}/?win=quick#/`
@@ -12860,9 +12797,10 @@ ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteReval
     ])
 
     if (result.rebuilt) {
-      if ((await connectionPromise.catch(() => null))?.remoteKind === 'ssh') {
-        const profile = primaryProfileKey()
-        await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(profile), () => teardownSshConnection(profile))
+      const rebuilt = await connectionPromise.catch(() => null)
+      if (rebuilt?.remoteKind === 'ssh') {
+        const sshTarget = rebuilt.source === 'profile' ? primaryProfileKey() : null
+        await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(sshTarget), () => teardownSshConnection(sshTarget))
       }
     }
 
@@ -12903,31 +12841,25 @@ function redialPoolBackendAfterResume(poolKey: string) {
 // in-flight sweep instead of stacking probes.
 const suspectPoolSweepScope = {}
 
-// Sleep/wake recovery for POOLED remote/SSH backends (#93910). The primary
-// renderer socket already has wake-path probe/reconnect nudges, but pooled
-// descriptors (Bots pane, secondary connections) kept serving dead SSH
-// tunnels after macOS resume: no child 'exit' fires for a remote, and the
-// background failure-streak policy takes several rounds to drop one. On
-// resume every pooled remote is suspect — probe each once (bounded), tear
-// down the dead ones (pool entry + SSH bootstrap + tunnel/master) and rebuild
-// them through the claim-guarded dial path.
+// Sleep/wake recovery for cached SSH transports and pooled remotes (#93910, #178393).
 function revalidateSuspectPoolAfterResume() {
-  return remoteRevalidation.run(suspectPoolSweepScope, () =>
-    revalidateSuspectPooledRemoteBackends({
-      entries: backendPool.entries(),
-      log: rememberLog,
+  return remoteRevalidation.run(suspectPoolSweepScope, async () => {
+    await evictDeadSshConnectionsAfterResume({
+      bootstraps: sshBootstrapCoordinator, connections: sshConnections.entries(), currentConnection: scope => sshConnections.get(scope),
+      currentPrimaryPromise: () => backendConnectionState.getPromise(),
+      discard: (scope, state) => discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key), state),
+      log: sshRememberLog, resetPrimary: () => resetHermesConnectionState({ soft: true })
+    })
+    return revalidateSuspectPooledRemoteBackends({
+      entries: backendPool.entries(), log: rememberLog, tracker: remoteLiveness,
       probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
       rebuild: poolKey => redialPoolBackendAfterResume(poolKey),
       retire: async poolKey => {
         await stopPoolBackend(poolKey)
-        // The pool key doubles as the SSH scope for registry SSH backends and
-        // resolves through sshScopeKey() for bare-profile remotes; both
-        // teardown calls no-op when the scope holds no SSH state.
         await sshBootstrapCoordinator.cancelAndWait(poolKey, () => teardownSshConnection(poolKey))
-      },
-      tracker: remoteLiveness
+      }
     })
-  )
+  })
 }
 
 ipcMain.handle('hermes:gateway:ws-url', async (_event, profile, opts) => {
@@ -13926,6 +13858,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
       // Confirmed sign-in — release the reauth latch so the next
       // startHermes() re-dials instead of replaying the stale rejection.
       remoteReauthFailure = null
+      announceSignIn(baseUrl, { connectionId: loginConnectionId, pendingAuthMode, pendingKind }, true)
 
       return { ok: true, baseUrl, connected: true, connectionId: loginConnectionId || undefined }
     } catch (error) {
@@ -13960,6 +13893,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
     nativeAccessTokenCoordinator.clearTokens(baseUrl)
     loginsFor(_event.sender).signIn(baseUrl, null)
     remoteReauthFailure = null
+    announceSignIn(baseUrl, identity, false)
   }
 
   return { ok: true, baseUrl, connected, connectionId: loginConnectionId || undefined }
@@ -14144,25 +14078,10 @@ registerPreviewSignins({
 // so nothing may subscribe to `app` at module-evaluation time.
 registerEditMenuShortcuts()
 
-ipcMain.on('hermes:f12ShortcutActive', (event, active) => {
-  if (active) {
-    f12ShortcutActiveWindows.add(event.sender.id)
-  } else {
-    f12ShortcutActiveWindows.delete(event.sender.id)
-  }
-})
+registerWindowShortcutOwnership(ipcMain, app, f12ShortcutActiveWindows, 'hermes:f12ShortcutActive')
+registerWindowShortcutOwnership(ipcMain, app, f11ShortcutActiveWindows, 'hermes:f11ShortcutActive')
 
-app.on('web-contents-created', (_event, contents) => {
-  contents.once('destroyed', () => f12ShortcutActiveWindows.delete(contents.id))
-})
-
-ipcMain.handle('hermes:requestMicrophoneAccess', async () => {
-  if (!IS_MAC || typeof systemPreferences.askForMediaAccess !== 'function') {
-    return true
-  }
-
-  return systemPreferences.askForMediaAccess('microphone')
-})
+ipcMain.handle('hermes:requestMicrophoneAccess', () => askSystemForCapture('microphone', systemPreferences))
 
 // read_window_below tool: which OS window is directly underneath this one.
 // Metadata only (app, title, bounds) — never pixels. On macOS, other apps'
@@ -14401,11 +14320,11 @@ async function fetchProfilesSessionSlice(searchParams, remoteProfiles, registryS
   const requested = (searchParams.get('profile') || 'all').trim() || 'all'
 
   if (requested !== 'all') {
+    const aggregate = globalRemoteSessions.fetchOptions()
+
     const data = profileHasRemoteOverride(requested)
       ? await remoteSessionList(requested, searchParams)
-      : await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, {
-          aggregate: globalRemoteSessions.fetchOptions()
-        })
+      : (await fetchOwnedPrimarySessions(searchParams, fetchJsonForProfile, { aggregate }, pinnedConnectionId)).data
 
     // The batched sidebar's Load more reads this profile's own flag; a slice read
     // straight from /api/profiles/sessions carries only totals (HADESK-1174).
@@ -14426,14 +14345,12 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   const offset = Math.max(0, Number(searchParams.get('offset')) || 0)
   const order = searchParams.get('order') === 'created' ? 'started_at' : 'last_active'
 
-  const base = (await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, {
-    prefixForMerge: true,
-    aggregate: globalRemoteSessions.fetchOptions()
-  })) as any
+  const aggregate = globalRemoteSessions.fetchOptions()
 
   // The gateway the primary aggregate read. A URL/cloud registry primary is served by the primary backend
   // (reuseMatchingPrimaryRemoteBackend), never as a pooled registry source: answered here unless the read failed.
-  const primaryOwner = pinned ? await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned) : null
+  const { data, owner: primaryOwner } = await fetchOwnedPrimarySessions(searchParams, fetchJsonForProfile, { prefixForMerge: true, aggregate }, pinned)
+  const base = data as any
 
   // Over-fetch each remote from offset 0 (limit+offset rows) so the merged window
   // is correct for this page — mirrors the primary's per-profile over-fetch.
@@ -14730,7 +14647,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     await profileRename?.complete()
   }
 
-  return response
+  return tagAppWideResponse(request, connection, response, () => readDesktopConnectionsRegistry().connections)
 }
 
 ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => {
@@ -14808,48 +14725,10 @@ const nativeNotifications = registerNativeNotifications({
 // persisted MB value so every IPC read honours Settings → Chat without the
 // renderer having to pass maxBytes on each call. Default is 16 MB; clamp
 // lives in hardening.ts.
-const DATA_URL_READ_MAX_CONFIG_PATH = path.join(app.getPath('userData'), 'data-url-read-max.json')
+const dataUrlReadMax = createDataUrlReadMaxSetting(path.join(app.getPath('userData'), 'data-url-read-max.json'))
 
-function readPersistedDataUrlReadMaxMb() {
-  try {
-    return clampDataUrlReadMaxMb(JSON.parse(fs.readFileSync(DATA_URL_READ_MAX_CONFIG_PATH, 'utf8')).maxMb)
-  } catch {
-    return DATA_URL_READ_DEFAULT_MAX_MB
-  }
-}
-
-let dataUrlReadMaxMb = readPersistedDataUrlReadMaxMb()
-
-function persistDataUrlReadMaxMb(maxMb) {
-  const next = clampDataUrlReadMaxMb(maxMb)
-  dataUrlReadMaxMb = next
-
-  try {
-    fs.mkdirSync(path.dirname(DATA_URL_READ_MAX_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(DATA_URL_READ_MAX_CONFIG_PATH, JSON.stringify({ maxMb: next }, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[data-url-read-max] write failed: ${errorMessage(error)}`)
-  }
-
-  return next
-}
-
-ipcMain.handle('hermes:data-url-read-max:get', () => ({
-  maxMb: dataUrlReadMaxMb,
-  // Keep the default bytes constant visible for tests / diagnostics.
-  defaultMaxMb: DATA_URL_READ_DEFAULT_MAX_MB,
-  maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb)
-}))
-
-ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => {
-  const next = persistDataUrlReadMaxMb(maxMb)
-
-  return {
-    maxMb: next,
-    defaultMaxMb: DATA_URL_READ_DEFAULT_MAX_MB,
-    maxBytes: dataUrlReadMaxBytesFromMb(next)
-  }
-})
+ipcMain.handle('hermes:data-url-read-max:get', () => dataUrlReadMax.get())
+ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => dataUrlReadMax.set(maxMb))
 
 ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   // Backend-reported paths are WSL/POSIX (`/home/...`, `/mnt/c/...`); on a
@@ -14859,7 +14738,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   try {
     return await readBridged(bridgedPath, readPath => readFileDataUrlForIpc(readPath, {
       automatic: mode === 'automatic',
-      maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
+      maxBytes: dataUrlReadMax.get().maxBytes,
       mimeType: mimeTypeForPath(resolveRequestedPathForIpc(readPath, { purpose: 'File preview' })),
       purpose: 'File preview'
     }))
@@ -14874,7 +14753,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
 
 ipcMain.handle('hermes:uploadLocalFile', withCloudSignInSentinel(createLocalFileUploader({
   destination: (profile, path) => profileRequestSource(profile, path, profileRouteOptions, remoteRouteFor),
-  imageMaxBytes: () => dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
+  imageMaxBytes: () => dataUrlReadMax.get().maxBytes,
   log: line => {
     rememberLog(line)
     scheduleDesktopLogFlush()
@@ -15098,14 +14977,13 @@ ipcMain.handle('hermes:stopPreviewFileWatch', (_event, id) => stopPreviewFileWat
 // merged picture. Keyed by webContents id so a closed window stops counting.
 const activeWorkByWebContents = new Map<number, ActiveWork>()
 
-// Synchronous, webContents-independent cache of the most recent active-work
-// summary we heard from *any* renderer. The per-webContents map above is
-// dropped the moment a webContents is destroyed (a stream can reload its
-// webContents mid-turn), so at quit time it can read empty even though a turn
-// is live. This cached value survives that and is what the quit guard falls
-// back to. It is only ever refreshed by real publishes, so an idle app
-// (count=0) clears it — no false positives after a turn ends.
-let lastActiveWorkSeen: ActiveWork = { count: 0, titles: [] }
+// Synchronous, webContents-independent cache of what each window last reported.
+// The map above is dropped when a webContents is destroyed (a stream can reload
+// mid-turn), so at quit time it can read empty even though a turn is live. This
+// cache survives that and is what the quit guard falls back to. Merging every
+// window means an idle window's `{ count: 0 }` cannot erase another window's
+// in-flight turn; it clears only when all windows are idle or long gone.
+const activeWorkCache = createActiveWorkCache()
 
 // Every window that hosts a chat surface (primary, session, instance). The
 // last-window close guard below is installed centrally for all of them.
@@ -15151,6 +15029,7 @@ ipcMain.on('hermes:active-work', (event, payload) => {
       event.sender.off('destroyed', forget)
       event.sender.off('render-process-gone', forget)
       activeWorkByWebContents.delete(id)
+      activeWorkCache.forget(id)
 
       if (owner) {
         streamThrottle.setVoiceActive(owner, false)
@@ -15168,7 +15047,7 @@ ipcMain.on('hermes:active-work', (event, payload) => {
 
   const work = normalizeActiveWork(payload)
   activeWorkByWebContents.set(id, work)
-  lastActiveWorkSeen = turnsOnly(work)
+  activeWorkCache.record(id, work)
 
   if (owner?.webContents === event.sender && event.senderFrame === event.sender.mainFrame) {
     streamThrottle.setVoiceActive(owner, payload?.voiceActive === true)
@@ -15258,7 +15137,7 @@ ipcMain.on('hermes:translucency:support', event => {
 ipcMain.on('hermes:feature-flags', (event: IpcMainEvent): void => {
   const isMainSender = !mainWindow || mainWindow.isDestroyed() || event.sender.id === mainWindow.webContents.id
   const isRemote = Boolean(windowConnectionRoutes.get(event.sender.id) || primaryBackendIsRemote())
-  const remoteLaunch = !isMainSender || windowConnectionRoutes.get(event.sender.id) || !primaryBackendIsRemote() ? null : resolveRemoteLaunchTarget({ profile: primaryProfileKey(), config: readDesktopConnectionConfig(), registry: readAvailableConnections(), env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, normalizeBaseUrl: normalizeRemoteBaseUrl, loadNativeTokens: _loadNativeTokens, decryptSecret: decryptDesktopSecret })
+  const remoteLaunch = !isMainSender || windowConnectionRoutes.get(event.sender.id) || !primaryBackendIsRemote() ? null : resolveRemoteLaunchTarget({ profile: primaryProfileKey(), config: readDesktopConnectionConfig(), registry: readAvailableConnections(), env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, normalizeBaseUrl: normalizeRemoteBaseUrl, loadNativeTokens: _loadNativeTokens, decryptHeaders: decryptRemoteHeaders, decryptSecret: decryptDesktopSecret })
   event.returnValue = resolveLaunchFacts({ argv: process.argv, canary: resolveUpdaterChannelFromStamp() === 'canary', localProfile: isRemote ? null : profileBeforeConnect({ hermesHome: HERMES_HOME, profile: readActiveDesktopProfile() }, primaryProfileKey()), packaged: app.isPackaged, remoteLaunch })
 })
 
@@ -15360,7 +15239,7 @@ ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
     return { ...quickEntryShortcut.current(), enabled: current.enabled, error: 'invalid' }
   }
 
-  writeQuickEntrySettings(next)
+  writeSettingFile(QUICK_ENTRY_CONFIG_PATH, next)
   return applyQuickEntrySettings(next)
 })
 
@@ -15544,7 +15423,7 @@ ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
 
 // User-configurable default project directory. The renderer reads this on
 // settings mount and seeds the value into the picker; writing back persists
-// it via writeDefaultProjectDir so resolveHermesCwd picks it up on the next
+// it via writeSettingFile so resolveHermesCwd picks it up on the next
 // session spawn (no app restart needed).
 ipcMain.handle('hermes:setting:defaultProjectDir:get', async () => ({
   dir: readDefaultProjectDir(),
@@ -15565,7 +15444,7 @@ ipcMain.handle('hermes:setting:defaultProjectDir:set', async (_event, dir) => {
     }
   }
 
-  writeDefaultProjectDir(next)
+  writeSettingFile(defaultProjectDirConfigPath(), next ? { dir: path.resolve(next) } : {})
 
   return { dir: next }
 })
@@ -15994,8 +15873,8 @@ async function probeUninstallSummary(): Promise<UninstallSummaryDetails> {
         })
       )
 
-      child.stdout?.on('data', (chunk: Buffer): void => {
-        stdout += chunk.toString()
+      child.stdout?.setEncoding('utf8').on('data', (chunk: string): void => {
+        stdout += chunk
       })
       child.on('error', (): void => done(fallbackUninstallSummary()))
       child.on('exit', (code: number | null): void => {
@@ -16475,6 +16354,7 @@ app.whenReady().then(async () => {
 
   installPreviewGuestEscapeHatch()
   installPreviewGuestPreload()
+  installPreviewPageZoom()
 
   ensureWslWindowsFonts()
   configureSpellChecker()
@@ -16657,8 +16537,8 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
 
   // The per-webContents map can read empty at quit time even though a turn
   // is live (a stream can reload its webContents mid-turn, dropping the entry
-  // before the guard runs), so merge in the last summary any renderer sent.
-  const work = mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen])
+  // before the guard runs), so merge in the cache across every window.
+  const work = mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
 
   const prompt = quitPromptFor(work, isQuittingForHandoff, quitStopsBackendWork())
 
@@ -16669,7 +16549,7 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
 
   // A hidden aux window must never parent the quit prompt: the dialog would
   // be invisible and the held quit unanswerable (#116376 §E).
-  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
+  const parent = focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
 
   if (!prompt || !parent || parent.isDestroyed()) {
     return false

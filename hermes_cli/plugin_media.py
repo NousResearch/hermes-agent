@@ -205,9 +205,9 @@ class PluginMedia:
     @_in_owner_profile
     def accepts_images(self) -> bool:
         """Whether the current model and routing policy allow inline tool-result images."""
-        from tools.vision_tools import _should_use_native_vision_fast_path
+        from tools.vision_tools import _native_vision_for_this_call
 
-        return _should_use_native_vision_fast_path()
+        return _native_vision_for_this_call()
 
     async def native_image(self, source: str, question: str) -> NativeImage:
         """Prepare an inline image without falling back to a separate model call."""

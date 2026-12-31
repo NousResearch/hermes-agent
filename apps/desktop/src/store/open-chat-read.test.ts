@@ -26,10 +26,11 @@ import {
   _resetSessionOwnerHintsForTests,
   requestSessionResume,
   setSelectedStoredSessionId,
-  setSessions
+  setSessions,
+  setUnlistedSessionOwnerRows
 } from './session'
 import { $sessionTiles, clearAllSessionStates } from './session-states'
-import { $unreadWriteGuard, markSessionUnread } from './session-unread-remote'
+import { $unreadWriteGuard, type HiddenChatRead, markSessionUnread, setHiddenChatReadRows } from './session-unread-remote'
 
 // The gateway's `last_read_at` is what the other devices see. Opening a chat stamps it once, so a reply
 // that lands in the chat on screen would show there as unread (#171466).
@@ -127,6 +128,8 @@ describe('the chat on screen stays read for the other devices', () => {
     $sessionResumeRequest.set(null)
     _resetSessionOwnerHintsForTests({ storage: true })
     $unreadWriteGuard.set(new Map())
+    setHiddenChatReadRows('bots', [])
+    setUnlistedSessionOwnerRows([])
     patch.mockReset()
     patch.mockResolvedValue({ ok: true })
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -289,6 +292,67 @@ describe('the chat on screen stays read for the other devices', () => {
     setSessions([row({ last_read_at: null, title: 'and the next' })])
     await settle()
     expect(writes()).toEqual([false])
+  })
+
+  // A bot's own chat is in no list: its plugin publishes the gateway's read state for it.
+  const ops = { connectionId: 'remote-a', profile: 'ops' }
+  const botChat = (over: Partial<HiddenChatRead> = {}): HiddenChatRead => ({
+    connectionId: ops.connectionId,
+    id,
+    lastReadAt: 10,
+    messageCount: 2,
+    otherIds: ['bot-root'],
+    profile: ops.profile,
+    unread: false,
+    ...over
+  })
+
+  it("reads a bot's own chat marked unread elsewhere once its transcript shows, on the bot's gateway", () => {
+    $routeOverlayOpen.set(true)
+    setHiddenChatReadRows('bots', [botChat({ lastReadAt: 0, unread: true })])
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    expect(writes()).toEqual([])
+
+    $routeOverlayOpen.set(false)
+    expect(patch.mock.calls).toEqual([[id, false, ops]])
+  })
+
+  it("moves a bot chat's watermark once per reply while it is on screen", () => {
+    setHiddenChatReadRows('bots', [botChat()])
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    expect(writes()).toEqual([])
+
+    setHiddenChatReadRows('bots', [botChat({ messageCount: 4, unread: true })])
+    setHiddenChatReadRows('bots', [botChat({ messageCount: 4, unread: true })])
+    expect(writes()).toEqual([false])
+  })
+
+  it('reads a reply to an open bot chat although its open left an older stub in the loaded rows', () => {
+    setUnlistedSessionOwnerRows([row({ connection_id: ops.connectionId, profile: ops.profile })])
+    setHiddenChatReadRows('bots', [botChat()])
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    expect(patch).not.toHaveBeenCalled()
+
+    setHiddenChatReadRows('bots', [botChat({ lastReadAt: 10, messageCount: 4, unread: true })])
+    expect(patch.mock.calls).toEqual([[id, false, ops]])
+  })
+
+  it('reads a bot chat marked unread elsewhere that a tab opened under its registry id', () => {
+    setHiddenChatReadRows('bots', [botChat({ id: 'bot-tip', lastReadAt: 0, otherIds: [id], unread: true })])
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    expect(patch.mock.calls).toEqual([['bot-tip', false, ops]])
+  })
+
+  it("leaves a bot chat's reply unread while the window is in the background", () => {
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    setHiddenChatReadRows('bots', [botChat({ messageCount: 4, unread: true })])
+    expect(writes()).toEqual([])
   })
 
   it('starts no read tracking on a messaging chat', () => {

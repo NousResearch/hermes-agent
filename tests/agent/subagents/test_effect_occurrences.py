@@ -1,5 +1,9 @@
 """pending_calls: every unanswered tool-call occurrence, paired by durable uid first, legacy id order second."""
 
+import itertools
+
+import pytest
+
 from agent.subagents.effect_occurrences import pending_calls
 
 
@@ -78,3 +82,52 @@ def test_explicit_uids_are_exact_and_win_over_ids():
     # A generated disambiguator must not consume another call's real saved identity.
     mixed = _asst(_call("x"), _call("x"), _call("y"), uids={"y": "x#2"})
     assert _uids([mixed]) == ["x", "x#3", "x#2"]
+
+
+W1, W2, READ = ("remote_submit", '{"ticket": 1}'), ("remote_submit", '{"ticket": 2}'), ("read_file", '{"path": "a"}')
+LOST = '{"error": "connection closed", "outcome_uncertain": true}'
+
+
+def _siblings(calls, replies, name_key=None, uid=None, items=False):
+    """One message whose *calls* all have id ``c``, then *replies* as ``(call, content)`` in the order they were stored."""
+    entries = [{"id": "c", "type": "function", "function": {"name": name, "arguments": args}} for name, args in calls]
+    if items:
+        for n, entry in enumerate(entries):
+            entry["response_item_id"] = f"fc_{n}"
+    rows = [_asst(*entries, uids={"c": uid} if uid else None)]
+    for call, content in replies:
+        row = _tool(f"c|fc_{calls.index(call)}" if items else "c", content, uid=uid)
+        rows.append({**row, name_key: call[0]} if name_key else row)
+    return rows
+
+
+def _pending(history):
+    return [(c["function"]["name"], c["function"]["arguments"]) for c, _ in pending_calls(history)]
+
+
+@pytest.mark.parametrize("name_key", ["tool_name", "name"])
+@pytest.mark.parametrize("uid", [None, "u1"], ids=["no uid", "one uid for both"])
+@pytest.mark.parametrize("calls", [(W1, READ), (READ, W1)], ids=["write first", "read first"])
+@pytest.mark.parametrize("order", [o for n in (1, 2) for o in itertools.permutations((W1, READ), n)],
+                         ids=lambda order: " then ".join(name for name, _ in order))
+@pytest.mark.parametrize("written", ["ok", LOST], ids=["write done", "write lost"])
+def test_a_named_reply_settles_only_the_sibling_it_names(calls, order, written, uid, name_key):
+    history = _siblings(calls, [(call, written if call is W1 else "ok") for call in order], name_key, uid)
+    settled = {call for call in order if call is READ or written == "ok"}
+    assert _pending(history) == [call for call in calls if call not in settled]
+
+
+@pytest.mark.parametrize("calls", [(W1, W2), (W2, W1), (W1, READ), (READ, W1)],
+                         ids=["two writes", "two writes, swapped", "write first", "read first"])
+@pytest.mark.parametrize("order", [(0,), (1,), (0, 1), (1, 0)], ids=str)
+@pytest.mark.parametrize("lost", [None, 0, 1], ids=["none lost", "first lost", "second lost"])
+def test_a_reply_that_different_siblings_could_own_settles_neither_until_all_are_answered(calls, order, lost):
+    history = _siblings(calls, [(calls[i], LOST if i == lost else "ok") for i in order])
+    all_done = len(order) == 2 and lost is None
+    assert _pending(history) == ([] if all_done else list(calls))
+
+
+@pytest.mark.parametrize("answered", [0, 1])
+def test_a_full_composite_id_names_one_sibling(answered):
+    calls = (W1, W2)
+    assert _pending(_siblings(calls, [(calls[answered], "ok")], items=True)) == [calls[1 - answered]]

@@ -11,10 +11,14 @@ import { DOCS_URL } from '@/lib/docs'
 import type * as ExternalLinkModule from '@/lib/external-link'
 import { openExternalLink } from '@/lib/external-link'
 import { $commandPaletteOpen, $commandPalettePage, $commandPaletteSeed } from '@/store/command-palette'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+
+import { agentSettingsPage } from '../agent-settings/agent-page-route'
 
 import type * as PluginSettingsModule from './plugin-settings'
 import { redesignSettingsLabels } from './redesign-navigation'
@@ -99,6 +103,8 @@ afterEach(() => {
   previewInterfaceMode(null)
   $activeGatewayProfile.set('default')
   $connection.set(null)
+  $connectionsRegistry.set(null)
+  $fleetRoster.set(null)
   $settingsHomeBannerDismissed.set(false)
   $commandPaletteOpen.set(false)
   $commandPalettePage.set(null)
@@ -141,6 +147,21 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect(params.get('tab')).toBe(tab)
   })
 
+  it('opens Chat behavior and attachments from Advanced', async () => {
+    vi.mocked(window.hermesDesktop.api).mockImplementation(async ({ path }) =>
+      path === '/api/config/schema' ? { fields: {} } : {}
+    )
+    renderSettings('/settings')
+
+    fireEvent.click(within(home()).getByRole('button', { name: /^Advanced/ }))
+    fireEvent.click(await screen.findByText(en.settings.sections.chat))
+
+    expect(location().params.get('tab')).toBe('config:chat')
+    expect(await screen.findByRole('tab', { name: en.settings.subpages.chatBehavior, selected: true })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: en.settings.subpages.chatAttachments }))
+    expect(location().params.get('page')).toBe('attachments')
+  })
+
   it('opens Providers & Keys on the active agent page, preserving the active agent and connection', () => {
     $activeGatewayProfile.set('research')
     $connection.set({ connectionId: 'studio-mac' } as HermesConnection)
@@ -153,6 +174,61 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect(params.get('agentProfile')).toBe('research')
     expect(params.get('connection')).toBe('studio-mac')
     expect(params.get('panel')).toBe('settings')
+  })
+
+  it.each([
+    ['Chat', 'chat'],
+    ['Voice', 'voice'],
+    ['Safety & Approvals', 'safety'],
+    ['Memory & Context', 'memory'],
+    ['Browser & Logins', 'browser']
+  ])('opens the full %s page of the agent in use, on the machine in use', (label, section) => {
+    $activeGatewayProfile.set('research')
+    $connection.set({ connectionId: 'studio-mac' } as HermesConnection)
+    renderSettings('/settings')
+
+    const group = within(home()).getByRole('heading', { name: 'Settings for research' }).closest('section')!
+    fireEvent.click(within(group).getByRole('button', { name: new RegExp(`^${label}`) }))
+
+    const { pathname, params } = location()
+    expect(pathname).toBe('/settings')
+    expect(params.get('agentProfile')).toBe('research')
+    expect(params.get('connection')).toBe('studio-mac')
+    expect(agentSettingsPage(params)).toEqual({ kind: 'legacy', section })
+  })
+
+  const agentHeading = () => within(home()).getByRole('heading', { name: /^Settings for / }).textContent
+
+  it('names the machine in the agent heading before that machine has listed its agents', () => {
+    $connectionsRegistry.set({
+      connections: [
+        { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
+        { id: 'srv', kind: 'remote', label: 'Studio', tokenPreview: null, tokenSet: false }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    })
+    $connection.set({ connectionId: 'srv' } as HermesConnection)
+    $activeGatewayProfile.set('research')
+    renderSettings('/settings')
+
+    expect(agentHeading()).toBe('Settings for research · Studio')
+  })
+
+  it('names the active agent, not an alias that the same profile serves', () => {
+    const row = { connectionId: 'local', connectionKind: 'local', connectionLabel: 'This device' }
+    $fleetRoster.set({
+      agents: [
+        { ...row, handle: 'alpha', profile: 'alpha', targetProfile: 'default' },
+        { ...row, handle: 'default', profile: 'default' }
+      ],
+      primaryConnectionId: 'local',
+      sources: []
+    } as unknown as NonNullable<typeof $fleetRoster.value>)
+    renderSettings('/settings')
+
+    expect(agentHeading()).toBe('Settings for Hermes')
   })
 
   it('names Backup & Transfer as Backup on a Hermes Cloud-served Webapp, and opens its tab', () => {

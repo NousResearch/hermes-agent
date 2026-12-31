@@ -31,7 +31,8 @@ def test_only_usable_windows_are_adopted_and_saved(window, stated, adopted):
         context_compressor=ContextCompressor(model="local-m", config_context_length=window, quiet_mode=True),
         _buffer_vprint=notices.append,
     )
-    state = SimpleNamespace(agent=agent, approx_tokens=300_000)
+    # ``_Recovery``'s surface: the overflow verdict sizes the full request through ``request_tokens()``.
+    state = SimpleNamespace(agent=agent, approx_tokens=300_000, request_tokens=lambda: 300_000)
     assert _adopt_provider_context_limit(state, _ERROR.format(n=stated), window) == adopted
     assert agent.context_compressor.context_length == (adopted or window)
     assert get_cached_context_length("local-m", _URL) == (adopted if stated >= MINIMUM_CONTEXT_LENGTH else None)

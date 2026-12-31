@@ -14,6 +14,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from utils.json_schema import schema_validator_class
+
 logger = logging.getLogger(__name__)
 
 _JSON_DECODER = json.JSONDecoder()
@@ -46,9 +48,16 @@ def coerce_output_schema(raw: Any) -> tuple[Optional[dict[str, Any]], Optional[s
         validator_for(raw).check_schema(raw)
     except ImportError:
         # Degrade to accepting the dict as-is so delegation still works without jsonschema.
+        # Nothing resolves a reference then either, so the check below has nothing to protect.
         logger.debug("jsonschema unavailable; skipping output_schema meta-validation")
+        return raw, None
     except Exception as exc:
         return None, f"output_schema is not a valid JSON Schema: {exc}"
+    from tools.deferral import _schema_has_external_ref
+    if _schema_has_external_ref(raw):
+        return None, ('output_schema must be self-contained: every "$ref"/"$dynamicRef" has to resolve '
+                      'inside it. Put shared definitions under "$defs" and reference them as '
+                      '"#/$defs/<name>".')
     return raw, None
 
 
@@ -151,27 +160,47 @@ def extract_json_candidate(text: str, openers: str = "{[") -> str:
     return sole_json_value(raw, openers) or outermost or (spans[0][1] if spans else raw)
 
 
-def validate_output(text: str, schema: dict[str, Any]) -> tuple[bool, list[str]]:
-    """``(True, [])`` or ``(False, errors)`` with strings suitable for the retry turn."""
+def check_output(text: str, schema: dict[str, Any]) -> tuple[bool, list[str], bool]:
+    """``(valid, errors, correctable)``. ``correctable`` is False when the schema itself could not be
+    applied: the child cannot repair that, so a retry could only replace its finished answer."""
     openers = {"object": "{", "array": "["}.get(str(schema.get("type")), "{[")
     candidate = extract_json_candidate(text or "", openers)
     if not candidate.strip():
-        return False, ["Response was empty — expected a JSON object matching the schema."]
+        return False, ["Response was empty — expected a JSON object matching the schema."], True
     try:
         parsed = json.loads(candidate)
     except (ValueError, TypeError) as exc:
-        return False, [f"Response is not valid JSON: {exc}"]
+        return False, [f"Response is not valid JSON: {exc}"], True
     try:
-        from jsonschema.validators import validator_for  # type: ignore[import-untyped]
+        validator_class = schema_validator_class(schema)
+        from referencing import Registry  # type: ignore[import-untyped]
+        from referencing.exceptions import Unresolvable  # type: ignore[import-untyped]
     except ImportError:
-        logger.debug("jsonschema unavailable; accepting parsed JSON without validation")
-        return True, []
-    validator = validator_for(schema)(schema)
-    errors = sorted(validator.iter_errors(parsed), key=lambda e: list(e.absolute_path))
+        logger.debug("jsonschema/referencing unavailable; accepting parsed JSON without validation")
+        return True, [], True
+    # Without an explicit registry jsonschema fetches any non-local ref with urllib
+    # (http(s), file://); an empty one only resolves refs inside the schema.
+    validator = validator_class(schema, registry=Registry())
+    # A broken schema (dangling ref, ref to a non-schema value) must not raise: the caller would
+    # replace the child's finished answer with an error entry. Name the ref, not str(exc):
+    # referencing's message embeds the whole schema, which must not be pasted into the result entry.
+    try:
+        errors = sorted(validator.iter_errors(parsed), key=lambda e: list(e.absolute_path))
+    except Unresolvable as exc:
+        return False, [f"output_schema has an unresolvable reference: {str(exc.ref)[:200]}"], False
+    except Exception as exc:  # health: allow BLE001 -- any failure here is the model-written schema's
+        logger.warning("output_schema could not be applied to a child's answer", exc_info=True)
+        return False, [f"output_schema could not be applied: {type(exc).__name__}: {str(exc)[:200]}"], False
     rendered = [  # bound error volume for the retry prompt
         "$" + "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in err.absolute_path) + f": {err.message}"
         for err in errors[:10]]
-    return not rendered, rendered
+    return not rendered, rendered, True
+
+
+def validate_output(text: str, schema: dict[str, Any]) -> tuple[bool, list[str]]:
+    """``(True, [])`` or ``(False, errors)`` with strings suitable for the retry turn."""
+    valid, errors, _correctable = check_output(text, schema)
+    return valid, errors
 
 
 def build_retry_message(errors: list[str]) -> str:

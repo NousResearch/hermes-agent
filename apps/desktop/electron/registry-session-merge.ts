@@ -4,8 +4,6 @@ import {
   connectionIdOf,
   fetchRegistrySessionRows,
   type GetJsonForDescriptor,
-  joinPrimaryRead,
-  type PartialReads,
   primaryAggregateConnectionId,
   profileSessionId,
   type RegistrySessionSource,
@@ -243,8 +241,8 @@ export type RegistrySessionTotals = Map<string, Record<string, number>>
 /** Fetch and merge one registry scan, retaining its backend totals for deep pages. Each source's
  *  `backendId` and `identity.primaryBackendId` decide which totals are the same backend.
  *  `connectionTotals` receives every connection's reported per-profile totals. `primary` asks for
- *  one row per connection to the same backend (see `spliceRegistrySessionRows`). `partial` receives
- *  the connections that answered for some of their profiles only, `primaryRead` being one more read of its owner. */
+ *  one row per connection to the same backend (see `spliceRegistrySessionRows`). `missed`: see
+ *  `fetchRegistrySessionRows`. */
 export async function mergeRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
@@ -255,15 +253,10 @@ export async function mergeRegistrySessionRows(
   answered?: Set<string>,
   connectionTotals?: RegistrySessionTotals,
   primary?: PrimaryAggregateRows,
-  partial?: PartialReads,
-  primaryRead?: { data: unknown; owner: null | string }
+  missed?: Map<string, string[]>
 ): Promise<number> {
   const reportedTotals = new Map<string, number>()
-  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered, partial)
-
-  if (partial && primaryRead) {
-    joinPrimaryRead(partial, primaryRead.data, primaryRead.owner)
-  }
+  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered, missed)
 
   if (connectionTotals) {
     for (const [scope, value] of reportedTotals) {

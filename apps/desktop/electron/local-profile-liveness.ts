@@ -42,14 +42,3 @@ export function localProfileIsLive(hermesHome: string, profile: string): boolean
 
   return hasIdentity && !stat(path.join(profilesRoot, DELETED_PROFILES_DIR, profile), true)
 }
-
-/** This device's profiles: the default one and every live named one. */
-export function localProfilesOnDisk(hermesHome: string): string[] {
-  try {
-    const names = fs.readdirSync(path.join(hermesHome, 'profiles'))
-
-    return ['default', ...names.filter(name => localProfileIsLive(hermesHome, name))]
-  } catch {
-    return ['default']
-  }
-}

@@ -4,6 +4,7 @@
  *  plus owner-scoped error filtering and uncovered-connection carry-forward
  *  so `use-session-list-actions.ts` stays focused on list fetching and paging. */
 import type { SessionInfo } from '@/hermes'
+import type { AgentWasRead } from '@/store/agent-reads'
 import { latestCoveredRows } from '@/store/covered-session-rows'
 import {
   deltaSessionExclusionKey,
@@ -19,7 +20,6 @@ import {
   tombstoneRowIds
 } from '@/store/session-removal'
 import { confirmUnreadWrites } from '@/store/session-unread-remote'
-import type { PaginatedSessions } from '@/types/hermes'
 
 interface ScopedProfileScanError {
   connection_id?: string
@@ -28,10 +28,10 @@ interface ScopedProfileScanError {
 }
 
 interface ReconcileCoveredSlicePageParams {
+  agentWasRead?: AgentWasRead
   defaultOwner: null | string
   errors?: null | ScopedProfileScanError[]
   incoming: SessionInfo[]
-  partialConnections?: PaginatedSessions['partial_connections']
   previous: SessionInfo[]
   previousOnScreen?: SessionInfo[]
   slice?: 'cron' | 'messaging' | 'recents'
@@ -99,14 +99,6 @@ function carryForwardOwnedProfileErrors(
   return next
 }
 
-/** Whether the answer covers this row's gateway but did not read its profile. */
-function inUnreadProfile(session: SessionInfo, partial: PaginatedSessions['partial_connections']): boolean {
-  const reads = partial?.[(session.connection_id ?? '').trim()]
-  const profile = (session.profile ?? '').trim() || 'default'
-
-  return reads ? (reads.unread?.includes(profile) ?? !reads.read?.includes(profile)) : false
-}
-
 /** Carry forward the rows no read replaced (`unread`) using connection-scoped identity
  *  (`connection_id + profile + id`) so a healthy copy on another gateway with
  *  the same profile and session id never suppresses an offline gateway's copy. */
@@ -137,25 +129,22 @@ function carryForwardUnreadRows(
 }
 
 /** Reconcile one fetched slice against partial per-profile scan errors and
- *  uncovered gateways or profiles. Applies partial per-profile carry-forward first so
+ *  uncovered gateways or agents. Applies partial per-profile carry-forward first so
  *  `latestCoveredRows` remembers the complete covered page per gateway. */
 export function reconcileCoveredSlicePage(params: ReconcileCoveredSlicePageParams): SessionInfo[] {
   const onScreen = params.previousOnScreen ?? params.previous
   const carriedPage = carryForwardUnreadRows(
     onScreen,
     carryForwardOwnedProfileErrors(params.previous, params.incoming, params.errors, params.defaultOwner),
-    session => inUnreadProfile(session, params.partialConnections)
+    session => params.agentWasRead?.(session) === false
   )
   const coveredPrevious = params.slice
     ? latestCoveredRows(params.slice, onScreen, carriedPage, params.uncoveredConnections)
     : onScreen
 
-  // By the row's own tag: an unread This device is not the untagged remote primary this answer read.
   const uncovered = new Set(params.uncoveredConnections)
 
-  return carryForwardUnreadRows(coveredPrevious, carriedPage, session =>
-    uncovered.has((session.connection_id ?? '').trim())
-  )
+  return carryForwardUnreadRows(coveredPrevious, carriedPage, session => uncovered.has(sessionOwner(session)))
 }
 
 /** Exact survivor rows kept from `previous` (never rows present in `fetched`,
@@ -304,8 +293,7 @@ export function recordListSliceRefreshCommit(
   // On a primary `profile: 'all'` scan error, per-profile remote overrides can still
   // return fresh untagged rows in the same unified response; pass their exact keys
   // so those returned rows stay fenced while carried primary rows stay eligible.
-  // An unread This device shares its delta key with an untagged remote primary, whose returned rows were read.
-  const coveredSessionKeys = excludedProfiles?.includes('all') || params.uncoveredConnections?.includes('local')
+  const coveredSessionKeys = excludedProfiles?.includes('all')
     ? sessionKeysForRows(params.fetchedRows, params.connectionId)
     : undefined
   recordDeltaRefreshCommit({

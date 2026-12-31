@@ -1,181 +1,263 @@
-import { beforeEach, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { SidebarSessionsResponse } from '@/api/sessions'
+import { $agentChatDepths } from '@/store/agent-chat-pages'
+import { agentReads } from '@/store/agent-reads'
+import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
+import {
+  isDeltaTargetCurrent,
+  nextDeltaFenceTick,
+  resetDeltaRefreshWatermarks
+} from '@/store/delta-refresh-watermarks'
+import { loadArchivedSessions } from '@/store/sidebar-archive'
 import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 
 import {
-  fetchOwnedPrimarySessions,
-  fetchRegistrySessionRows,
-  type PartialReads,
   type RegistrySessionSource,
-  uncoveredRegistryConnections
+  uncoveredRegistryConnections,
+  unreadAgents
 } from '../../../../electron/profile-session-routing'
 import { mergeRegistrySessionRows } from '../../../../electron/registry-session-merge'
 
+import { withAgentPages } from './agent-recents'
 import { reconcileCoveredSlicePage } from './session-list-refresh-coverage'
 
-const chat = (connection_id: string | undefined, profile: string, id: string) =>
-  ({ connection_id, id, last_active: 1, profile, started_at: 1 }) as unknown as SessionInfo
+const listAllProfileSessions = vi.hoisted(() => vi.fn())
 
-const names = (rows: readonly SessionInfo[]) =>
-  rows.map(row => `${row.connection_id ?? '-'}/${row.profile}/${row.id}`).toSorted()
+vi.mock('@/hermes', async original => ({ ...(await original<object>()), listAllProfileSessions }))
+vi.mock('@/api/sessions', async original => ({ ...(await original<object>()), listAllProfileSessions }))
 
-// The window is on the remote primary `studio`; `office` or This device is spliced into its answer.
+type Row = { id: string; profile: string }
+type Agents = Record<string, string[]>
+
+// What the sidebar shows of each agent, and what the machine holds by the time of the refresh.
+const BEFORE = ['kept', 'deleted', 'archived', 'before-compaction']
+const NOW = ['kept', 'after-compaction']
+const CHATS = [...BEFORE, 'after-compaction']
+
+const rowsOf = (agents: Agents): Row[] =>
+  Object.entries(agents).flatMap(([profile, ids]) => ids.map(id => ({ id, last_active: 1, profile, started_at: 1 })))
+
+const shown = (machine: string | undefined, agents: string[]) =>
+  rowsOf(Object.fromEntries(agents.map(name => [name, BEFORE]))).map(row => ({ ...row, connection_id: machine })) as SessionInfo[]
+
+const failure = (profile: string) => ({ error: 'Could not read the session store.', profile })
+
+interface Primary {
+  /** The saved machine the primary is; null for a remote primary without a saved id. */
+  owner: null | string
+  data: { errors?: object[]; sessions: Row[] }
+}
+
+const studio: Primary = { data: { sessions: [] }, owner: 'studio' }
+
 const saved = [
   { id: 'local', kind: 'local' },
   { id: 'studio', kind: 'remote' },
   { id: 'office', kind: 'ssh' }
 ]
 
-type Reply = (descriptor: unknown, path: string) => unknown
+/** The answer `mergeRemoteProfileSessions` (main.ts) gives for these reads. */
+async function answerOf(
+  { data, owner }: Primary,
+  source: null | RegistrySessionSource,
+  reply: (backend: unknown, path: string) => unknown
+): Promise<PaginatedSessions> {
+  const sessions = data.sessions.map(row => ({ ...row, ...(owner ? { connection_id: owner } : {}) })) as unknown[]
+  const answered = new Set(owner && !data.errors ? [owner] : [])
+  const missed = new Map<string, string[]>()
 
-async function refresh(source: RegistrySessionSource, onScreen: SessionInfo[], reply: Reply): Promise<string[]> {
-  const answered = new Set(['studio'])
-  const partial: PartialReads = {}
-
-  const rows = await fetchRegistrySessionRows(
-    [source],
+  await mergeRegistrySessionRows(
+    source ? [source] : [],
     new URLSearchParams({ limit: '20' }),
-    async (descriptor, path) => reply(descriptor, path),
-    undefined,
+    async (backend, path) => reply(backend, path),
+    sessions,
+    {},
+    {},
     answered,
-    partial
+    undefined,
+    undefined,
+    missed
   )
 
-  const answer = JSON.parse(JSON.stringify({ partial, rows })) as {
-    partial: PaginatedSessions['partial_connections']
-    rows: SessionInfo[]
-  }
-
-  return names(
-    reconcileCoveredSlicePage({
-      defaultOwner: null,
-      incoming: answer.rows,
-      partialConnections: answer.partial,
-      previous: onScreen,
-      slice: 'recents',
-      uncoveredConnections: uncoveredRegistryConnections(saved, answered, false)
+  return JSON.parse(
+    JSON.stringify({
+      errors: data.errors,
+      sessions,
+      uncovered_connections: uncoveredRegistryConnections(saved, answered, false),
+      ...unreadAgents(missed, answered, owner, data)
     })
   )
 }
 
-const office = [chat('office', 'default', 'kept'), chat('office', 'default', 'gone'), chat('office', 'work', 'w1')]
+/** One refresh of the sidebar: the agents the user paged are read again on their own first. */
+async function refresh(recents: PaginatedSessions, previous: SessionInfo[], defaultOwner: null | string) {
+  const empty = { sessions: [] }
 
-const ownBackends = (connectionId: string, kind: string, ...profiles: string[]) => ({
-  backends: profiles.map(profile => ({ descriptor: profile, profileLabel: profile })),
+  const { answer } = await withAgentPages(
+    { cron: empty, messaging: empty, recents } as unknown as SidebarSessionsResponse,
+    { owner: defaultOwner, scope: 'all' }
+  )
+
+  return reconcileCoveredSlicePage({
+    agentWasRead: agentReads(answer.recents as PaginatedSessions),
+    defaultOwner,
+    errors: answer.recents.errors,
+    incoming: answer.recents.sessions as SessionInfo[],
+    previous,
+    slice: 'recents',
+    uncoveredConnections: answer.recents.uncovered_connections
+  })
+}
+
+const chatsOf = (rows: SessionInfo[], agent: string) =>
+  rows
+    .filter(row => row.profile === agent && row.connection_id !== 'studio')
+    .map(row => row.id)
+    .toSorted()
+
+const shared = (kind: string): RegistrySessionSource => ({
+  backends: [{ descriptor: 'office', profileLabel: null }],
+  connectionId: 'office',
+  kind
+})
+
+const own = (connectionId: string, kind: string, ...agents: string[]): RegistrySessionSource => ({
+  backends: agents.map(name => ({ descriptor: name, profileLabel: name })),
   connectionId,
   kind
 })
 
-beforeEach(_resetCoveredSessionRowsForTests)
+type State = 'deleted' | 'overridden' | 'read' | 'unread'
 
-it('keeps the chats of a profile that failed while its gateway answered for the others', async () => {
-  const list = await refresh({ ...ownBackends('office', 'ssh'), backends: [{ descriptor: 'o', profileLabel: 'default' }] }, office, () => ({
-    errors: [{ error: 'database is locked', profile: 'work' }],
-    sessions: [{ id: 'kept', profile: 'default' }]
-  }))
+/** A refresh in which the machine's agent `work` is in this state; its other agent answers. */
+type Machine = (state: State) => Promise<PaginatedSessions>
 
-  expect(list).toEqual(['office/default/kept', 'office/work/w1'])
+const aggregate = (state: State) => ({
+  ...(state === 'unread' ? { errors: [failure('work')] } : {}),
+  sessions: rowsOf(state === 'read' ? { default: NOW, work: NOW } : { default: NOW })
 })
 
-it('keeps the chats of profiles an older gateway serves from backends that did not answer or are not connected', async () => {
-  const onScreen = [...office, chat('office', 'idle', 'i1')]
-
-  const list = await refresh(ownBackends('office', 'ssh', 'default', 'work'), onScreen, (descriptor, path) => {
-    if (descriptor !== 'default' || path.startsWith('/api/profiles/')) {
-      throw new Error('404')
-    }
-
-    return { sessions: [{ id: 'kept' }] }
-  })
-
-  expect(list).toEqual(['office/default/kept', 'office/idle/i1', 'office/work/w1'])
-})
-
-it("keeps This device's other profiles when only one of them is running, until they are deleted", async () => {
-  const onScreen = [chat('local', 'default', 'gone'), chat('local', 'work', 'w1'), chat('local', 'deleted', 'd1')]
-  const source = { ...ownBackends('local', 'local', 'default'), profilesOnDisk: ['default', 'work'] }
-
-  expect(await refresh(source, onScreen, () => ({ sessions: [{ id: 'new' }] }))).toEqual(['local/default/new', 'local/work/w1'])
-})
-
-it('drops what is gone from a gateway that answered for all its profiles', async () => {
-  const source = { ...ownBackends('office', 'ssh'), backends: [{ descriptor: 'o', profileLabel: 'default' }] }
-
-  expect(await refresh(source, office, () => ({ sessions: [{ id: 'kept', profile: 'default' }] }))).toEqual(['office/default/kept'])
-})
-
-it('does not take the rows of a remote primary it read for those of an unread This device', () => {
-  const page = reconcileCoveredSlicePage({
-    defaultOwner: null,
-    incoming: [],
-    previous: [chat(undefined, 'default', 'deleted-on-the-primary'), chat('local', 'default', 'mine')],
-    uncoveredConnections: ['local']
-  })
-
-  expect(names(page)).toEqual(['local/default/mine'])
-})
-
-/** A window pinned to `office`: the primary is read first, then This device's pool, where only the default agent runs. */
-async function pinnedRefresh(primary: object, onScreen: SessionInfo[], answer: object): Promise<string[]> {
-  const params = new URLSearchParams({ limit: '20', profile: 'all' })
-
-  const aggregate = {
-    fetchJsonForGlobalRemote: async () => answer,
-    globalRemote: false,
-    primaryProfileRemoteOverride: false,
-    servedBy: async () => primary
+const flat = (state: State) => (backend: unknown, path: string) => {
+  if (path.startsWith('/api/profiles/') || (backend === 'work' && state === 'unread')) {
+    throw new Error('404: not here')
   }
 
-  const { data, owner } = await fetchOwnedPrimarySessions(params, async () => answer, { aggregate }, 'office')
-  const rows = [...(data.sessions as unknown[])]
-  const answered = new Set(owner ? [owner] : [])
-  const partial: PartialReads = {}
-
-  await mergeRegistrySessionRows(
-    [{ ...ownBackends('local', 'local', 'default'), profilesOnDisk: ['default', 'work'] }],
-    params,
-    async () => ({ sessions: [{ id: 'd1' }] }),
-    rows,
-    {},
-    {},
-    answered,
-    undefined,
-    undefined,
-    partial,
-    { data, owner }
-  )
-
-  return names(
-    reconcileCoveredSlicePage({
-      defaultOwner: 'office',
-      incoming: rows as SessionInfo[],
-      partialConnections: partial,
-      previous: onScreen,
-      slice: 'recents',
-      uncoveredConnections: uncoveredRegistryConnections(saved.slice(0, 1), answered, owner === 'local')
-    })
-  )
+  return { sessions: NOW.map(id => ({ id })) }
 }
 
-const mine = [chat('local', 'default', 'd1'), chat('local', 'work', 'archived'), chat('local', 'work', 'before-compaction')]
+const MACHINES: Record<string, { id?: string; keepsUnread: boolean; owner?: string; read: Machine }> = {
+  'a gateway that lists all its agents': {
+    id: 'office',
+    keepsUnread: true,
+    read: state => answerOf(studio, shared('remote'), () => aggregate(state))
+  },
+  'an older SSH gateway with one backend per agent': {
+    id: 'office',
+    keepsUnread: true,
+    read: state => answerOf(studio, own('office', 'ssh', ...(state === 'deleted' ? ['default'] : ['default', 'work'])), flat(state))
+  },
+  'a gateway that is also the primary': {
+    id: 'office',
+    keepsUnread: true,
+    owner: 'office',
+    read: state => answerOf({ data: aggregate(state), owner: 'office' }, shared('ssh'), () => aggregate(state))
+  },
+  'a remote primary without a saved id': {
+    keepsUnread: true,
+    read: state => answerOf({ data: aggregate(state), owner: null }, null, () => null)
+  },
+  // As before this change: an agent of this device that is not running, or has its own remote, leaves the list.
+  'this device': {
+    id: 'local',
+    keepsUnread: false,
+    read: state => answerOf(studio, own('local', 'local', ...(state === 'read' ? ['default', 'work'] : ['default'])), flat('read'))
+  }
+}
 
-it('drops an archived chat and lists a compacted one once when the primary read This device in full', async () => {
-  const answer = { sessions: [{ id: 'd1', profile: 'default' }, { id: 'after-compaction', profile: 'work' }] }
-
-  expect(await pinnedRefresh({ mode: 'local' }, mine, answer)).toEqual(['local/default/d1', 'local/work/after-compaction'])
+beforeEach(() => {
+  _resetCoveredSessionRowsForTests()
+  resetDeltaRefreshWatermarks()
+  $agentChatDepths.set({})
+  listAllProfileSessions.mockReset()
 })
 
-it('keeps the chats of a profile that no read of This device covered', async () => {
-  const answer = { errors: [{ error: 'database is locked', profile: 'work' }], sessions: [{ id: 'd1', profile: 'default' }] }
-  const all = ['local/default/d1', 'local/work/archived', 'local/work/before-compaction']
+describe.each(Object.entries(MACHINES))('%s', (_name, { id, keepsUnread, owner = null, read }) => {
+  const before = shown(id, ['default', 'work'])
 
-  expect(await pinnedRefresh({ mode: 'local' }, mine, answer)).toEqual(all)
+  // Only an agent of this device can be pointed at a remote of its own.
+  const states = ['read', 'unread', 'read next time', 'reread', 'deleted', ...(id === 'local' ? ['overridden'] : [])]
+
+  describe.each(states as (State | 'read next time' | 'reread')[])('agent %s', state => {
+    const list = async () => {
+      if (state === 'read next time') {
+        return refresh(await read('read'), await refresh(await read('unread'), before, owner), owner)
+      }
+
+      if (state !== 'reread') {
+        return refresh(await read(state), before, owner)
+      }
+
+      // The user paged this agent: it is asked again on its own, and answers.
+      $agentChatDepths.set({ [agentSidebarKey({ connectionId: id ?? null, profile: 'work' })]: 50 })
+      listAllProfileSessions.mockResolvedValue({
+        sessions: NOW.map(chat => ({ connection_id: id, id: chat, last_active: 1, profile: 'work', started_at: 1 })),
+        total: NOW.length
+      })
+
+      return refresh(await read('unread'), before, owner)
+    }
+
+    const known = state === 'read' || state === 'read next time' || (state === 'reread' && id !== undefined && !owner)
+    // An agent the primary itself failed on is not asked again: its error keeps its chats, as before.
+    const kept = keepsUnread && !known && (state === 'unread' || state === 'reread')
+
+    it.each(CHATS)('chat %s', async chat => {
+      const rows = await list()
+
+      expect(chatsOf(rows, 'work').includes(chat)).toBe(known ? NOW.includes(chat) : kept && BEFORE.includes(chat))
+      expect(chatsOf(rows, 'default').includes(chat)).toBe(NOW.includes(chat))
+    })
+  })
 })
 
-it('does not count a remote primary without a saved id as a read of This device', async () => {
-  const answer = { sessions: [{ id: 'r1', profile: 'work' }] }
-  const list = await pinnedRefresh({ mode: 'remote' }, mine, answer)
+it('counts an agent as read when only one of two reads of its machine missed it', async () => {
+  const data = { sessions: rowsOf({ default: NOW, work: NOW }) }
+  const answer = await answerOf({ data, owner: 'office' }, shared('ssh'), () => aggregate('unread'))
 
-  expect(list).toEqual(['-/work/r1', 'local/default/d1', 'local/work/archived', 'local/work/before-compaction'])
+  expect(answer.unread_agents).toBeUndefined()
+  expect(chatsOf(await refresh(answer, shown('office', ['work']), 'office'), 'work')).toEqual(NOW.toSorted())
+})
+
+it('names nothing for a machine that did not answer: it is uncovered as a whole', async () => {
+  const answer = await answerOf(studio, own('office', 'ssh', 'default', 'work'), () => {
+    throw new Error('offline')
+  })
+
+  expect(answer.unread_agents).toBeUndefined()
+  expect(answer.uncovered_connections).toContain('office')
+})
+
+it('replaces the chats of a remote that runs as a named agent', async () => {
+  const answer = await answerOf(studio, shared('remote'), (_backend, path) => {
+    if (path.startsWith('/api/profiles/')) {
+      throw new Error('404: not here')
+    }
+
+    return { sessions: rowsOf({ work: NOW }) }
+  })
+
+  expect(chatsOf(await refresh(answer, shown('office', ['work']), null), 'work')).toEqual(NOW.toSorted())
+})
+
+it('an archive refresh still outranks older replies for the machines it covers', async () => {
+  const answer = await answerOf(studio, shared('remote'), () => aggregate('unread'))
+  const older = nextDeltaFenceTick()
+  listAllProfileSessions.mockResolvedValue({ ...answer, total: 0, uncovered_connections: [] })
+  await loadArchivedSessions()
+
+  expect(isDeltaTargetCurrent('archived', { connectionId: 'office', profile: 'default' }, older)).toBe(false)
+  expect(isDeltaTargetCurrent('archived', { connectionId: null, profile: 'default' }, older)).toBe(false)
 })

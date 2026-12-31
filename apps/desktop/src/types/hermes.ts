@@ -654,8 +654,8 @@ export interface PaginatedSessions {
   /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
    *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
   uncovered_connections?: string[]
-  /** Connections this answer covers for some profiles only: all but `read`, or `unread`, were not read. */
-  partial_connections?: Record<string, { read?: string[]; unread?: string[] }>
+  /** By covered connection: the agents it was asked for and could not read. Read it through `agentReads`. */
+  unread_agents?: Record<string, string[]>
   /** Each machine's own `profile_totals`, by connection id, when the answer spans machines. */
   agent_totals?: Record<string, Record<string, number>>
 }

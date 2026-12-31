@@ -225,6 +225,40 @@ class TestPromptProgressNotice:
         assert mon._show_prompt_progress(53.0) is False
         mon.agent._emit_wait_notice.assert_called_with("")
 
+    @pytest.mark.parametrize("interrupted", [False, True])
+    def test_local_progress_keeps_lifetime_and_interrupt_checks(self, interrupted):
+        class DoneAfterOnePoll:
+            checks = 0
+
+            def is_set(self):
+                self.checks += 1
+                return self.checks > 1
+
+            def wait(self, timeout):
+                return False
+
+        mon = self._monitor()
+        mon.agent.base_url = "http://127.0.0.1:1234/v1"
+        mon.agent.provider = "custom"
+        mon.agent._interrupt_requested = interrupted
+        mon.api_kwargs = {"model": "local"}
+        mon.last_chunk_time = {"t": time.time()}
+        mon._stream_stale_timeout = 900.0
+        mon._call_done = DoneAfterOnePoll()
+        mon.prompt_progress["t"] = time.time()
+        mon._check_stream_lifetime = MagicMock()
+        mon._abort_for_interrupt = MagicMock()
+
+        with patch("agent.chat_completion_stream_monitor.is_local_server", return_value=True):
+            mon._poll_until_done()
+
+        mon.agent._emit_wait_notice.assert_called_once()
+        mon._check_stream_lifetime.assert_called_once_with()
+        if interrupted:
+            mon._abort_for_interrupt.assert_called_once()
+        else:
+            mon._abort_for_interrupt.assert_not_called()
+
 
 class TestLocalStaleBreakerReset:
     def test_healthy_local_server_gets_one_attempt(self):

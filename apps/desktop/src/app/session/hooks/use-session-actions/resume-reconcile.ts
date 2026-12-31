@@ -12,7 +12,7 @@
  * transcript refresh.
  */
 
-import { type ChatMessage, rearmRunningToolTail, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, keepNoticesOfUnchangedTurns, rearmRunningToolTail, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage, SessionMessagesResponse, SessionResumeResult } from '@/types/hermes'
 
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
@@ -160,11 +160,14 @@ export function selectResumeTranscript({
       // messages_omitted branch produced.
       const liveProjection = dedupeInflightUserAgainstTranscript(prefetchedTranscriptMessages, runtimeMessages, resumed)
 
-      const resumedMessages = reconcileAuthoritativeChatMessages(
-        prefetchedTranscriptMessages,
-        previousMessages,
-        liveProjection,
-        prefetchedResult?.messages
+      const resumedMessages = keepNoticesOfUnchangedTurns(
+        reconcileAuthoritativeChatMessages(
+          prefetchedTranscriptMessages,
+          previousMessages,
+          liveProjection,
+          prefetchedResult?.messages
+        ),
+        currentMessages
       )
 
       const withConcurrentChanges = overlayConcurrentMessageChanges(resumedMessages, snapshotBaseline, currentMessages)

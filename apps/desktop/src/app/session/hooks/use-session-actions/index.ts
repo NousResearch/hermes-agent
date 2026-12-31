@@ -19,6 +19,7 @@ import {
 import { useI18n } from '@/i18n'
 import {
   type ChatMessage,
+  keepNoticesOfUnchangedTurns,
   preserveLocalAssistantErrors,
   restorePendingClarifyToolCall,
   settlePendingClarifyToolCall,
@@ -1640,7 +1641,10 @@ export function useSessionActions({
                   reconciledCurrentLiveTurn = currentLiveTurn !== null
                   activatedMessages =
                     currentLiveTurn ??
-                    reconcileAuthoritativeChatMessages(persistedMessages, previousMessages, liveProjection)
+                    keepNoticesOfUnchangedTurns(
+                      reconcileAuthoritativeChatMessages(persistedMessages, previousMessages, liveProjection),
+                      cachedViewState.messages
+                    )
                 }
               }
 

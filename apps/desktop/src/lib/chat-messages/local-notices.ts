@@ -1,3 +1,5 @@
+import { sameAttachmentTurn } from './attachment-turn'
+import { userTurnAttachmentRefs } from './hydration'
 import { chatMessageText, partsText } from './parts'
 import type { ChatMessage } from './types'
 
@@ -77,17 +79,40 @@ function closingAnswer(message: ChatMessage): { row?: number; text: string } {
   return { row: stored?.sourceRowId ?? message.rowId, text: partsText(parts).trim() }
 }
 
-/** The same row: by the stored row it ends with, else, when a side does not know its own, by the whole text. */
-function sameRow(a: ChatMessage | undefined, b: ChatMessage | undefined): boolean {
-  if (!a || !b || a.role !== b.role) {
-    return a === b
+/** The same prompt: the stored text can carry attachment markers, or have its leading file references lifted out. */
+function samePromptText(stored: ChatMessage, local: ChatMessage): boolean {
+  const [left, right] = [stored, local].map(message => userTurnAttachmentRefs(chatMessageText(message)).text.trim())
+
+  return (left !== '' && left === right) || sameAttachmentTurn(stored, local)
+}
+
+/** The same row: by the stored row it ends with, else, when a side does not know its own, by the whole text. A reply
+ *  that was still running here may have grown since, or be behind on the other side while it still runs there. */
+function sameRow(stored: ChatMessage | undefined, local: ChatMessage | undefined): boolean {
+  if (!stored || !local || stored.role !== local.role) {
+    return stored === local
   }
 
-  const [left, right] = [closingAnswer(a), closingAnswer(b)]
+  const [left, right] = [closingAnswer(stored), closingAnswer(local)]
+  const [text, localText] = [stored, local].map(message => chatMessageText(message).trim())
 
-  return left.row !== undefined && right.row !== undefined
-    ? left.row === right.row && left.text === right.text
-    : chatMessageText(a).trim() === chatMessageText(b).trim()
+  if (left.row !== undefined && right.row !== undefined) {
+    if (left.row !== right.row) {
+      return false
+    }
+
+    if (left.text === right.text) {
+      return true
+    }
+  }
+
+  if (text === localText || local.role === 'user') {
+    return text === localText || samePromptText(stored, local)
+  }
+
+  return Boolean(
+    local.pending && text && localText && (text.startsWith(localText) || (stored.pending && localText.startsWith(text)))
+  )
 }
 
 /** The row of `messages` that is `rows[at]` in the same turn: the same row, unchanged, answering the same prompt.

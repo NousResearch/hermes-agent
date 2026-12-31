@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   chatMessageText,
   type GatewayEventPayload,
+  isLocalSystemNotice,
   isTurnPrompt,
   keepNoticesOfUnchangedTurns,
   preserveLocalAssistantErrors,
@@ -1304,8 +1305,13 @@ export function removeRepresentedLocalLiveProjection(
     )
   }
 
+  // A command or review line of the running turn goes too: without its reply it would move up to the previous turn.
   return previousMessages.filter(
-    (_message, index) => index !== inflightUserIndex && index !== assistantIndex && index !== queuedUserIndex
+    (message, index) =>
+      index !== inflightUserIndex &&
+      index !== assistantIndex &&
+      index !== queuedUserIndex &&
+      !(index > inflightUserIndex && isLocalSystemNotice(message))
   )
 }
 

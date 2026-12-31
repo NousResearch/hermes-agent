@@ -12,16 +12,19 @@ import copy
 import json
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from agent.aux_accounting import reset_accounting_context, set_accounting_context
 from agent.child_identity import ChildIdentity
 from agent.i18n import t
 from agent.memory_delta import dropped_changes_note
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
+from agent.review_evidence import user_lines
 from agent.review_signals import before_memory_trigger
 from agent.thread_scoped_output import thread_scoped_silence
 from agent.turn_surface_tools import request_tools
@@ -81,6 +84,7 @@ class _BackgroundReviewRun:
         # The fork's model loop ran to completion: its snapshot was fully examined, so a cancel
         # that lands afterwards (a live turn during teardown) leaves nothing to redo.
         self.examined = False
+        self.skills_settled = False  # the question before the review found nothing for a skill
 
     def begin_request(self, review_agent: Any) -> bool:
         """Atomically admit the first provider-capable review phase."""
@@ -579,6 +583,18 @@ _SHORT_CHAT_REVIEW_PROMPT = _SKILL_REVIEW_PROMPT.replace(
     "formats and conventions for doing work always go in a skill, never in memory.\n\n"
     "If there is no evidence, say",
 )
+
+# Asked before a review that is due only because the user replied. It sees nothing but the
+# user's messages, so it costs a fraction of the review, which rereads the whole chat.
+_ASK_FIRST_PROMPT = (
+    "Below are the messages a user sent to an assistant in one chat, in order. Did the user tell it anything worth "
+    "keeping for FUTURE chats: a correction of how something is done, a rule or lasting preference, a fact that is "
+    "missing or wrong in the files, a changed value, a way of working?\n"
+    "Not worth keeping: thanks, questions, ordinary requests, choices that belong to this one item only "
+    "(\"make this one shorter\", \"leave X off this one\").\n"
+    "If in doubt, answer yes. Answer with one word: yes or no.\n\n"
+)
+_ASK_FIRST_MAX_TOKENS = 600  # room for a model that thinks before the one word
 
 _COMBINED_REVIEW_PROMPT = (
     "Review the conversation above and decide whether memory or the skill library should change.\n\n"
@@ -1492,6 +1508,54 @@ def _run_review_fork(
     st.review_agent = None
 
 
+def _user_taught_nothing(
+    agent: Any, messages_snapshot: list[dict], task_cfg: Optional[dict[str, Any]],
+    review_run: Optional[_BackgroundReviewRun], store: Any,
+) -> bool:
+    """One small call on the review's own route: did the user's messages hold nothing to keep? Any answer but a
+    no, an error or a cancel reads as False."""
+    from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection, call_llm
+    from agent.chat_completion_helpers import _provider_preferences_for_agent
+    from agent.message_metadata import data_use_requirement
+
+    said, rt = user_lines(messages_snapshot), _resolve_review_runtime(agent, task_cfg)
+    if not said or not rt["base_url"]:  # without its endpoint the call could resolve to another provider
+        return False
+    # Limits the user set for their requests (OpenRouter's data_collection, extra headers) reach the review, not this call.
+    if rt["request_overrides"] or (not rt["routed"] and _provider_preferences_for_agent(agent)):
+        return False
+    accounting = set_accounting_context(agent._session_db, agent.session_id, persistence=store)
+    try:
+        with aux_interrupt_protection(cancel_event=review_run.cancel_requested if review_run else None):
+            response = call_llm(
+                task="background_review", **{key: rt[key] for key in ("provider", "model", "base_url", "api_key", "api_mode")},
+                main_runtime=agent._current_main_runtime(), messages=[{"role": "user", "content": _ASK_FIRST_PROMPT + said}],
+                temperature=0, max_tokens=_ASK_FIRST_MAX_TOKENS, data_use=data_use_requirement(messages_snapshot),
+                fallback=False)
+        answer = agent._strip_think_blocks(response.choices[0].message.content or "")
+        return re.fullmatch(r"\W*no\W*", answer, re.IGNORECASE) is not None  # not "nothing" or "not sure"
+    except (Exception, AuxiliaryExplicitCancellation) as exc:  # health: allow BLE001 -- a failed question never costs a review
+        logger.info("Question before the background review got no answer: %s", exc)
+        return False
+    finally:
+        reset_accounting_context(accounting)
+
+
+def _prompt_after_asking(
+    agent: Any, messages_snapshot: list[dict], prompt: str, task_cfg: Optional[dict[str, Any]],
+    review_run: Optional[_BackgroundReviewRun], store: Any, review_memory: bool,
+) -> Optional[str]:
+    """What is left to review once the user's messages were looked at: ``prompt``, only memory's own due review, or None."""
+    if not _user_taught_nothing(agent, messages_snapshot, task_cfg, review_run, store):
+        return None if review_run and review_run.cancel_requested.is_set() else prompt
+    logger.info("Background skill review skipped: the user's messages hold nothing to keep")
+    memory_due = review_memory and not before_memory_trigger(agent)  # else it only joined the skill review
+    if review_run:
+        review_run.skills_settled, review_run.examined = True, not memory_due
+        review_run.owed_scope = review_run.owed_scope and (memory_due, False)
+    return getattr(agent, "_MEMORY_REVIEW_PROMPT", _MEMORY_REVIEW_PROMPT) if memory_due else None
+
+
 def _publish_review_summary(agent: Any, actions: list[str]) -> None:
     summary = " · ".join(dict.fromkeys(actions))
     agent._safe_print(t("display.review.summary_cli", summary=summary))
@@ -1504,6 +1568,7 @@ def _run_review_in_thread(
     agent: Any, messages_snapshot: list[dict], prompt: str,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
     review_memory: bool = False, explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
+    ask_first: bool = False,
 ) -> None:
     """Daemon-thread worker: build the fork, run the prompt, surface the action summary via
     ``agent._safe_print`` / ``background_review_callback``. ``review_run`` (from
@@ -1546,6 +1611,11 @@ def _run_review_in_thread(
         # to devnull and leaves all other threads on the real streams.
         from tools.skills_tool import bind_turn_secret_capture
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
+            if ask_first:
+                left = _prompt_after_asking(agent, messages_snapshot, prompt, task_cfg, review_run, st.store, review_memory)
+                if left is None:
+                    return
+                prompt = left
             _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit,
                              media=media)
         # Muting controls delivery, not the outcome recorded in the completion log.
@@ -1608,7 +1678,7 @@ def spawn_background_review_thread(
     agent: Any, messages_snapshot: list[dict], review_memory: bool = False,
     review_skills: bool = False, focus: Optional[str] = None,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
-    explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
+    explicit: bool = False, media: Optional[list[tuple[str, str]]] = None, ask_first: bool = False,
 ):
     """Return ``(target, prompt)``; the caller builds the ``threading.Thread`` so test patches of
     ``run_agent.threading.Thread`` keep working. ``focus`` (``/refine [instructions]``) is appended
@@ -1616,7 +1686,8 @@ def spawn_background_review_thread(
     ``auxiliary.background_review`` block; when omitted it is read once here. ``explicit``
     (/refine) propagates to the fork's write origin so user-requested reviews keep the full
     memory operation set. ``media`` (/refine evidence, ``(path, mime)`` pairs) rides the fork's
-    request as native parts; callers check it first with :func:`check_review_media`."""
+    request as native parts; callers check it first with :func:`check_review_media`.
+    ``ask_first``: a small model call may find that there is nothing to review (:func:`_prompt_after_asking`)."""
     if task_cfg is None:
         task_cfg = _background_review_task_config()
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
@@ -1633,6 +1704,8 @@ def spawn_background_review_thread(
 
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)
         kwargs = {"media": _media_arg(media)} if media else {}  # (tests patch with the historical signature)
+        if ask_first:
+            kwargs["ask_first"] = True
         _run_review_in_thread(
             agent, messages_snapshot, prompt, task_cfg=task_cfg, review_run=review_run,
             review_memory=review_memory, explicit=explicit, **kwargs)

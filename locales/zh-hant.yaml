@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ 指令已批准（永久允許該模式）（{count} 條指令）。代理正在恢復…"
   background:
     usage: "用法：/bg <提示>\n範例：/bg 摘要今天 HN 上的熱門故事\n\n在獨立工作階段中執行該提示。你可以繼續聊天 — 完成後結果將顯示於此。"
+    voice_prompt: "🎙️ 語音訊息"
     started: "🔄 背景任務已啟動：「{preview}」\n任務 ID：{task_id}\n你可以繼續聊天 — 完成後結果將顯示於此。"
     task_finished: "✅ 背景任務已完成"
     task_failed: "❌ 背景任務失敗"

@@ -27,7 +27,6 @@ import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $layoutTree,
   focusedSessionTabAnchor,
-  isPaneVisible,
   moveTreePane,
   noteActiveTreeGroup,
   revealTreePane
@@ -50,6 +49,7 @@ import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './c
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from './desktop-metrics'
 import { clearDurableStatusState } from './durable-status-holds'
+import { frontPane } from './fronted-chat'
 import { dialedGatewayModeFor } from './gateway'
 import { primaryConnectionForProfile } from './gateway-shared-route'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
@@ -2159,17 +2159,8 @@ export function focusOpenSession(
 
   if (tile) {
     const paneId = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
-    revealTreePane(paneId) // un-dismiss + adopt + front in its group
-    const tree = $layoutTree.get()
-    const group = tree ? findGroupOfPane(tree, paneId) : null
 
-    if (!group || !isPaneVisible(paneId)) {
-      return null
-    }
-
-    noteActiveTreeGroup(group.id)
-
-    return 'tile'
+    return frontPane(paneId) ? 'tile' : null // un-dismiss + adopt + front in its group
   }
 
   // Already the main session: front the workspace tab and drop tile focus so the readouts +

@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "Использование: /backup import <архив.tar.gz> [--name <имя>]"
       imported: "✓ Профиль «{name}» импортирован в {path}"
+      left_out: "Не скопировано из общего config.yaml (при необходимости задайте сами): {settings}"
       wrapper_created: "Создана обёртка: {path}"
       use_it: "Запуск: hermes -p {name}"
     stop:

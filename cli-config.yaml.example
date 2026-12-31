@@ -2372,6 +2372,10 @@ auth:
   # no usable login of its own. Their refresh tokens are single-use, so two programs on one login
   # can log each other out; set false to make Hermes use only its own logins.
   adopt_external_logins: true
+  # In a named profile: use the default profile's logins and stored API keys for a provider the
+  # profile has none for. false = only the profile's own (`hermes -p <name> auth add <provider>`).
+  # Set it in that profile's config.yaml; it does nothing in the default profile.
+  inherit_default_logins: true
   # How `hermes auth add openai-codex` / `hermes model` sign in to OpenAI Codex.
   #   device_code (default) — open a URL and enter a code.
   #   browser — authorization-code + PKCE on http://localhost:1455/auth/callback (the redirect

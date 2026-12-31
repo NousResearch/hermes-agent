@@ -244,7 +244,7 @@ function artifactKind(value: string): ArtifactKind {
   return 'link'
 }
 
-function artifactHref(value: string, profile?: string, sessionId?: string): string {
+export function artifactHref(value: string, profile?: string, sessionId?: string): string {
   if (value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:')) {
     return value
   }
@@ -730,7 +730,7 @@ function isRetryableLargePageError(error: unknown): boolean {
   )
 }
 
-async function loadArtifactPageWithFallback(
+export async function loadArtifactPageWithFallback(
   session: SessionInfo,
   loadPage: SessionMessagePageLoader,
   offset: number,

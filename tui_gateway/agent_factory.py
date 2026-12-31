@@ -645,6 +645,33 @@ def _startup_system_prompt(cfg: dict, task_id: str) -> str:
     return system_prompt
 
 
+def _session_gateway_key(session_id, session_db):
+    """The durable gateway key of the conversation a resume continues (#128675): memory providers scope
+    per messaging identity, so a Desktop/TUI resume of a messaging-origin session must build its agent
+    with the stored row's ``session_key`` — the runtime TUI session id is only the local transport
+    identity and would file memories under the wrong scope. The canonical gateway path reads the same
+    field (gateway/session_route_recovery.py ``_mount_plan``) and passes it at build; the legacy backend
+    factory covers both its builds here: the eager resume (a dedicated profile handle) and the deferred
+    launch-profile build (``session_db`` None → the shared launch store). A local session (no stored
+    key) and an unknown id resolve to None by a clean lookup; a failing store read is logged with its
+    traceback and still resolves to None, like ``_resume_materialize_minted``'s warning — a silent swallow
+    would leave the provider unscoped again.
+    """
+    if not session_id:
+        return None
+    db = session_db if session_db is not None else _get_db()
+    if db is None:
+        return None
+    try:
+        record = db.sessions.get(session_id)
+    except Exception:
+        logger.warning("gateway session key lookup failed for %s", session_id, exc_info=True)
+        return None
+    if record is None:
+        return None
+    return record.session_key or None
+
+
 def _make_agent(
     sid: str, key: str, session_id: str | None = None, session_db=None,
     model_override: dict | str | None = None, provider_override: str | None = None,
@@ -675,6 +702,9 @@ def _make_agent(
     ignore_rules = is_truthy_value(os.environ.get("HERMES_IGNORE_RULES"))
     with _sessions_lock:
         session = _sessions.get(sid)
+    # Resuming a messaging-origin conversation carries its stored row's durable gateway key, so memory
+    # providers keep the messaging identity's scope instead of the runtime TUI session id (#128675).
+    gateway_session_key = _session_gateway_key(session_id, session_db)
     # Built for the user's computer a Desktop connection declared (tui_gateway/user_device_sidecar.py).
     with user_device_sidecar.build_scope(sid, (session or {}).get("transport") or current_transport()):
         agent = AIAgent(
@@ -695,7 +725,7 @@ def _make_agent(
             providers_allowed=_pr.get("only"), providers_ignored=_pr.get("ignore"), providers_order=_pr.get("order"),
             provider_sort=_pr.get("sort"), provider_require_parameters=_pr.get("require_parameters", False),
             provider_data_collection=_pr.get("data_collection"), platform=platform, session_id=session_id or key,
-            cwd=cwd_override,
+            gateway_session_key=gateway_session_key, cwd=cwd_override,
             # The dashboard login identity reaches memory providers as the runtime user, like a gateway user id.
             # Builds that run before the record exists (branch, eager resume, compute host) pass it explicitly.
             user_id=auth_user_id if auth_user_id is not None else _session_auth_user_id(session),

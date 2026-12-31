@@ -161,7 +161,8 @@ def candidate_ladder(
             refresh_kwargs = {"failed_api_key": getattr(client, "api_key", "")} if fb_provider == "anthropic" else {}
             if fb_provider not in {"auto", "", None} and aux._refresh_provider_credentials(fb_provider, **refresh_kwargs):
                 retry = _rebuilt_request(
-                    fb_provider, destination, rebuild, async_mode=async_mode, base_url=destination.base_url)
+                    fb_provider, destination, rebuild, async_mode=async_mode, base_url=destination.base_url,
+                    is_vision=(task == "ocr"))
         if retry is None and not key_pinned:
             route = blank._replace(client=client, resolved_provider=provider)
             pool_provider, login = _spare_login_pool(route, failure)
@@ -169,7 +170,7 @@ def candidate_ladder(
                 tried.add(login)
                 if aux._recover_failure_pool(route, failure):
                     retry = _rebuilt_request(pool_provider, destination, rebuild, async_mode=async_mode,
-                                             base_url=base_url, is_vision=(task == "vision"))
+                                             base_url=base_url, is_vision=(task in aux._IMAGE_AUX_TASKS))
                 if retry is not None and client_login(retry[0]) in tried:
                     retry = None
                 if retry is not None:

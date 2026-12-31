@@ -707,11 +707,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # and aggregated. Case-insensitive URL substrings; some vendor endpoints are always
         # stream-only.
         "stream_only_base_urls": [],
-        # Per-task blocks share one shape (_aux): provider "auto" = inherit the main model; base_url
-        # overrides provider; api_key falls back to OPENAI_API_KEY (OpenAI hosts only); reasoning_effort:
-        # none|minimal|low|medium|high|xhigh|max|ultra ("" = provider default); extra_body =
-        # OpenAI-compatible request fields. Vision: download_timeout = image HTTP download (s).
-        "vision": _aux(120, download_timeout=30),
+        # _aux: provider "auto" inherits main. base_url overrides provider. api_key can fall back to
+        # OPENAI_API_KEY on OpenAI hosts only. reasoning_effort: none|minimal|low|medium|high|xhigh|max|ultra
+        # ("" = provider default). extra_body adds request fields. Vision download_timeout is in seconds.
+        "vision": _aux(120, download_timeout=30, ocr_context=False),
+        "ocr": _aux(120),
         # web_extract, session_search, skills_hub: no aux LLM any more, leftover blocks are ignored.
         # Compression: raise timeout for local models. no_progress_timeout: seconds a streamed call
         # goes without a substantive chunk before it fails fast into retry/fallback; None = built-in

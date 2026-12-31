@@ -870,6 +870,7 @@ def _resolve_provider_vision_default(provider: str) -> Optional[str]:
 # Main providers vision auto skips to the aggregator chain without a per-model check. kimi-coding-cn
 # (api.moonshot.cn) stays here only because its image support is unverified; the rest are gated per model.
 _PROVIDERS_WITHOUT_VISION: frozenset = frozenset({"kimi-coding-cn"})
+_IMAGE_AUX_TASKS = frozenset({"vision", "ocr"})
 
 # OpenRouter app attribution (always sent). `X-Title` is what the dashboard reads.
 _OR_HEADERS_BASE = {
@@ -3517,7 +3518,8 @@ def _prepare_same_provider_retry(
     else:
         retry_client, retry_model = _get_cached_client(
             resolved_provider, resolved_model, async_mode=async_mode, base_url=resolved_base_url,
-            api_key=resolved_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime, task=task,
+            api_key=resolved_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime,
+            task=task, is_vision=(task == "ocr"),
         )
         effective_provider = _effective_provider_for_client(retry_client, resolved_provider)
     if retry_client is None:
@@ -3942,7 +3944,8 @@ def _try_payment_fallback(
     skip_backend = _failed_backend_skip(
         failed_provider, None, failed_base_url=failed_base_url, failure_scope=failure_scope)
     tried = []
-    for label, try_fn in _get_provider_chain():
+    chain = _get_ocr_discovery_chain() if task == "ocr" else _get_provider_chain()
+    for label, try_fn in chain:
         candidate_base_url = _custom_health_base_url(label)
         if (not failed_base_url and label in skip_chain_labels) or skip_backend(
                 label, None, candidate_base_url):
@@ -3980,12 +3983,12 @@ def _try_main_agent_model_fallback(
         main_provider, main_model = _agg_provider, _agg_model
     if not main_provider or not main_model or main_provider.lower() in {"auto", ""}:
         return None, None, ""
-    if task == "vision" and (
+    if task in _IMAGE_AUX_TASKS and (
             main_provider in _PROVIDERS_WITHOUT_VISION or not _main_model_supports_vision(main_provider, main_model)):
         # Same capability gate as the auto-route (_vision_main_provider_client): handing an image to a
         # text-only main model turns a transient 429 into a guaranteed 400 (#108349).
-        logger.info("Auxiliary vision: %s on %s — main agent provider %s accepts no image input, not falling back",
-                    reason, failed_provider, main_provider)
+        logger.info("Auxiliary %s: %s on %s — main agent provider %s accepts no image input, not falling back",
+                    task, reason, failed_provider, main_provider)
         return None, None, ""
     main_base_url = _custom_health_base_url(main_provider)
     account = entry_credential({"provider": main_provider}, failed_provider)
@@ -3997,7 +4000,9 @@ def _try_main_agent_model_fallback(
         _log_skip_unhealthy(main_provider, task, base_url=main_base_url, model=main_model)
         return None, None, ""
     try:
-        client, resolved_model = resolve_provider_client(provider=main_provider, model=main_model)
+        client, resolved_model = resolve_provider_client(
+            provider=main_provider, model=main_model, is_vision=(task == "ocr"), task="ocr" if task == "ocr" else None,
+        )
     except Exception:
         client, resolved_model = None, None
     if client is None:
@@ -4093,10 +4098,12 @@ def _try_configured_fallback_chain(
         fb_model = fb_model_raw or None
         label = f"fallback_chain[{i}]({fb_provider})"
         try:
-            fb_client, resolved_model = _resolve_fallback_entry(entry)
+            fb_client, resolved_model = _resolve_fallback_entry(entry, is_vision=True) if task == "ocr" else _resolve_fallback_entry(entry)
         except Exception:
             fb_client, resolved_model = None, None
-        if fb_client is not None and _fallback_lane(fb_client, resolved_model or fb_model, label) not in skip_lanes:
+        if fb_client is not None and (
+            not skip_lanes or _fallback_lane(fb_client, resolved_model or fb_model, label) not in skip_lanes
+        ):
             too_small = _context_too_small(
                 entry, fb_provider, resolved_model, min_ctx, task=task, label=label, name_model=True,
             ) if resolved_model else None
@@ -4147,17 +4154,20 @@ def _fallback_entry_api_mode(
     return _complete_fallback_destination(provider, base_url, None, model).api_mode
 
 
-def _resolve_fallback_entry(entry: dict[str, Any]) -> tuple[Optional[Any], Optional[str]]:
+def _resolve_fallback_entry(entry: dict[str, Any], *, is_vision: bool = False) -> tuple[Optional[Any], Optional[str]]:
     """Resolve one fallback entry through the central provider router."""
     provider = str(entry.get("provider") or "").strip()
     model = str(entry.get("model") or "").strip() or None
     if not provider or not model:
         return None, None
+    if is_vision and (_normalize_aux_provider(provider) == "auto" or not _main_model_supports_vision(provider, model)):
+        return None, None
     base_url = str(entry.get("base_url") or "").strip()
     api_mode = _fallback_entry_api_mode(entry, provider, base_url, model)
+    route_options: dict[str, Any] = {"is_vision": True, "task": "ocr"} if is_vision else {}
     client, resolved_model = resolve_provider_client(
         provider, model=model, explicit_base_url=base_url or None,
-        explicit_api_key=_fallback_entry_api_key(entry), api_mode=api_mode,
+        explicit_api_key=_fallback_entry_api_key(entry), api_mode=api_mode, **route_options,
     )
     if client is not None:
         with contextlib.suppress(Exception):
@@ -4207,11 +4217,13 @@ def _try_main_fallback_chain(
             tried.append(f"{label} (unhealthy)")
             continue
         try:
-            fb_client, resolved_model = _resolve_fallback_entry(entry)
+            fb_client, resolved_model = _resolve_fallback_entry(entry, is_vision=True) if task == "ocr" else _resolve_fallback_entry(entry)
         except Exception as exc:
             logger.debug("Auxiliary %s: main fallback %s failed to resolve: %s", task or "call", label, exc)
             fb_client, resolved_model = None, None
-        if fb_client is not None and _fallback_lane(fb_client, resolved_model or fb_model, fb_provider) not in skip_lanes:
+        if fb_client is not None and (
+            not skip_lanes or _fallback_lane(fb_client, resolved_model or fb_model, fb_provider) not in skip_lanes
+        ):
             too_small = _context_too_small(
                 entry, fb_provider, resolved_model or fb_model, min_ctx, task=task, label=label,
             )
@@ -4274,9 +4286,14 @@ def _main_route_target(runtime: dict[str, Any], task: Optional[str]) -> tuple[st
 
 def _try_main_provider_route(
     main_provider: str, main_model: str, runtime_base_url: str, runtime_api_key: Any, runtime_api_mode: str,
+    *, is_vision: bool = False,
 ) -> Optional[tuple[Any, str, str]]:
     """Step 1: route aux onto the main provider + main model; None if unusable."""
     if not (main_provider and main_model and main_provider not in {"auto", ""}):
+        return None
+    if is_vision and (
+        main_provider in _PROVIDERS_WITHOUT_VISION or not _main_model_supports_vision(main_provider, main_model)
+    ):
         return None
     resolved_provider = main_provider
     explicit_base_url = runtime_base_url or None
@@ -4313,7 +4330,8 @@ def _try_main_provider_route(
         return None
     client, resolved = resolve_provider_client(
         resolved_provider, main_model, explicit_base_url=explicit_base_url,
-        explicit_api_key=explicit_api_key, api_mode=runtime_api_mode or None,
+        explicit_api_key=explicit_api_key, api_mode=runtime_api_mode or None, is_vision=is_vision,
+        task="ocr" if is_vision else None,
     )
     if client is None:
         return None
@@ -4336,10 +4354,13 @@ def _discovery_chain_allowed(main_provider: str, task: Optional[str] = None) -> 
     return False
 
 
-def _try_discovery_chain() -> tuple[Optional[OpenAI], Optional[str], str]:
+def _try_discovery_chain(
+    task: Optional[str] = None, model: Optional[str] = None,
+) -> tuple[Optional[OpenAI], Optional[str], str]:
     """Step 3: hardcoded aggregator/fallback chain, skipping unhealthy providers."""
     tried = []
-    for label, try_fn in _get_provider_chain():
+    chain = _get_ocr_discovery_chain(model) if task == "ocr" else _get_provider_chain()
+    for label, try_fn in chain:
         candidate_base_url = _custom_health_base_url(label)
         if _is_provider_unhealthy(label, candidate_base_url):
             _log_skip_unhealthy(label, base_url=candidate_base_url)
@@ -4361,7 +4382,8 @@ def _try_discovery_chain() -> tuple[Optional[OpenAI], Optional[str], str]:
 
 
 def _resolve_auto_route(
-    main_runtime: Optional[dict[str, Any]] = None, task: Optional[str] = None
+    main_runtime: Optional[dict[str, Any]] = None, task: Optional[str] = None,
+    *, image_model: Optional[str] = None, image_api_mode: Optional[str] = None,
 ) -> tuple[Optional[OpenAI], Optional[str], str]:
     """Full auto-detection chain, including the selected provider identity. Priority: (1) main provider +
     main model, regardless of provider type ("auto" means "my main model for side tasks too"; explicit
@@ -4371,21 +4393,27 @@ def _resolve_auto_route(
     runtime = _normalize_main_runtime(main_runtime)
     _warn_stale_openai_base_url(runtime.get("provider", ""))
     main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task)
-    routed = _try_main_provider_route(main_provider, main_model, base_url, api_key, api_mode)
+    routed = _try_main_provider_route(
+        main_provider, image_model or main_model, base_url, api_key, image_api_mode or api_mode,
+        is_vision=(task == "ocr"),
+    )
     if routed is not None:
         return routed
+    # Auto OCR may have skipped a text-only main model. Explicit fallback entries can still
+    # name a different image model or endpoint on that same provider.
+    unavailable_provider = "" if task == "ocr" else main_provider or "auto"
     if task:
         fb_client, fb_model, fb_label = _try_configured_fallback_chain(
-            task, main_provider or "auto", reason="main provider unavailable")
+            task, unavailable_provider, reason="main provider unavailable")
         if fb_client is not None:
             return fb_client, fb_model, _fallback_provider_from_label(fb_label)
     fb_client, fb_model, fb_label = _try_main_fallback_chain(
-        task, main_provider or "auto", reason="main provider unavailable")
+        task, unavailable_provider, reason="main provider unavailable")
     if fb_client is not None:
         return fb_client, fb_model, fb_label
     if not _discovery_chain_allowed(main_provider, task):
         return None, None, ""
-    return _try_discovery_chain()
+    return _try_discovery_chain(task, image_model)
 
 
 def _effective_provider_for_client(client: Any, fallback: str) -> str:
@@ -4673,10 +4701,16 @@ def _route_or_warn(req: _ResolveRequest, client: Any, default: Optional[str], un
 
 def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
     """Auto: try all providers in priority order; tag the client with the effective provider (survives cache reuse)."""
-    client, resolved, effective_provider = _resolve_auto_route(main_runtime=req.main_runtime, task=req.task)
+    if req.task == "ocr":
+        client, resolved, effective_provider = _resolve_auto_route(
+            main_runtime=req.main_runtime, task=req.task, image_model=req.model, image_api_mode=req.api_mode,
+        )
+    else:
+        client, resolved, effective_provider = _resolve_auto_route(main_runtime=req.main_runtime, task=req.task)
     if client is None:
         return None, None
-    model = req.model
+    # The OCR router has already paired the requested or fallback model with its provider.
+    model = resolved if req.task == "ocr" else req.model
     # An OpenRouter-format model override won't work on a non-OpenRouter provider (e.g. local
     # server); drop it for the provider's default.
     if model and "/" in model and resolved and "/" not in resolved:
@@ -4762,6 +4796,17 @@ def _resolve_xai_oauth_branch(req: _ResolveRequest) -> _ResolveResult:
 def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
     """Custom endpoint (OPENAI_BASE_URL + OPENAI_API_KEY)."""
     provider, model, main_runtime = req.provider, req.model, req.main_runtime
+    if req.task == "ocr" and not req.explicit_base_url:
+        runtime = main_runtime or {}
+        if runtime.get("provider") == "custom" and runtime.get("base_url"):
+            base_url, api_key, api_mode = runtime["base_url"], runtime.get("api_key"), runtime.get("api_mode")
+        else:
+            base_url, api_key, api_mode = _resolve_custom_runtime()
+        if not base_url:
+            return None, None
+        # Use the saved endpoint's wire and credentials with the OCR model and image headers.
+        req = req._replace(explicit_base_url=base_url, explicit_api_key=req.explicit_api_key or api_key,
+                           api_mode=req.api_mode or api_mode)
     # wrap_base: base for the Anthropic-wrap decision. anthropic_messages must keep the raw
     # /anthropic base while the plain OpenAI client uses the /v1-rewritten custom_base (never
     # /anthropic/chat/completions). Empty means "use custom_base".
@@ -5255,6 +5300,18 @@ def _resolve_strict_vision_backend(provider: str, model: Optional[str] = None) -
     return backend(model) if backend is not None else (None, None)
 
 
+def _resolve_ocr_discovery_backend(provider: str, model: Optional[str]) -> tuple[Optional[Any], Optional[str]]:
+    client, resolved = _resolve_strict_vision_backend(provider, model)
+    if client is not None and _main_model_supports_vision(provider, resolved):
+        return client, resolved
+    return None, None
+
+
+def _get_ocr_discovery_chain(model: Optional[str] = None) -> list[tuple]:
+    return [(provider, functools.partial(_resolve_ocr_discovery_backend, provider, model))
+            for provider in _VISION_AUTO_PROVIDER_ORDER]
+
+
 def get_available_vision_backends() -> list[str]:
     """Available vision backends in auto-selection order (active provider → OpenRouter → Nous → DeepInfra).
 
@@ -5723,6 +5780,8 @@ def _get_cached_client(
         provider, async_mode=async_mode, base_url=base_url, api_key=api_key, api_mode=api_mode,
         main_runtime=main_runtime, is_vision=is_vision, task=task, model=model,
     )
+    # OCR's auto route can pair a configured fallback model with a different provider.
+    model_override = None if task == "ocr" and provider == "auto" else model
     with _client_cache_lock:
         if cache_key in _client_cache:
             cached_client, cached_default, cached_loop = _client_cache[cache_key]
@@ -5730,7 +5789,7 @@ def _get_cached_client(
                 cached_loop is not None and cached_loop is current_loop and not cached_loop.is_closed()
             )
             if loop_ok:
-                return cached_client, _compat_model(cached_client, model, cached_default)
+                return cached_client, _compat_model(cached_client, model_override, cached_default)
             # Stale async entry — evict. Only a closed owner loop may be awaited here; a live
             # foreign loop stays force-neutered.
             _close_cached_client(cached_client, close_async=cached_loop is not None and cached_loop.is_closed())
@@ -5757,7 +5816,7 @@ def _get_cached_client(
         # shares the runtime key, and a cached one is served to every later caller — the
         # next probe dies in _compat_model() on stub attribute access, so check_fns flip to
         # False and vision tools vanish for the process lifetime (#87654).
-        return client, model or default_model
+        return client, model_override or default_model
     if client is not None:
         with _client_cache_lock:
             if cache_key not in _client_cache:
@@ -5771,7 +5830,7 @@ def _get_cached_client(
                 client, default_model, _ = _client_cache[cache_key]
                 # Race loser was never exposed to a caller — safe to close now.
                 _close_cached_client(built_client, close_async=async_mode)
-    return client, _compat_model(client, model, default_model)
+    return client, _compat_model(client, model_override, default_model)
 
 
 # MoA virtual provider: an *explicit* `provider: moa` override (either the caller-passed `provider` arg or
@@ -5922,6 +5981,8 @@ def _resolve_task_provider_model(
         return kept, resolved_model, base_url, api_key, resolved_api_mode
     if provider:
         return provider, resolved_model, base_url, api_key, resolved_api_mode
+    if task == "ocr" and cfg_base_url and cfg_provider in {None, "auto"}:
+        return "custom", resolved_model, cfg_base_url, cfg_api_key, resolved_api_mode
     if cfg_base_url and cfg_api_key:
         kept = cfg_provider if (cfg_provider and cfg_provider.strip().lower() in _LOCAL_SERVER_ALIASES) else "custom"
         return kept, resolved_model, cfg_base_url, cfg_api_key, resolved_api_mode
@@ -6825,18 +6886,20 @@ def _dispatch_chat(client, kwargs, task, force_stream, provider, clock):
         return chunks
     from agent.auxiliary_stream_watchdog import chat_stream_windows
     return _aggregate_chat_stream(
-        chunks, model=model, total_ceiling=total_ceiling, clock=clock, no_progress=chat_stream_windows(client, kwargs, task))
+        chunks, model=model, total_ceiling=total_ceiling, clock=clock,
+        no_progress=chat_stream_windows(client, kwargs, task), visible_only=(task == "ocr"))
 
 
 def _aggregate_chat_stream(
     chunks: Any, *, model: str = "", total_ceiling: Optional[float] = None,
-    no_progress: Optional[tuple[float, Optional[float]]] = None, clock=None,
+    no_progress: Optional[tuple[float, Optional[float]]] = None, clock=None, visible_only: bool = False,
 ) -> Any:
     """Consume a chunk stream into a complete response; TimeoutError (phrased "timed out" so the
     classifier reads a timeout) past *total_ceiling* or the *no_progress* windows (#100501)."""
     from agent.auxiliary_stream_watchdog import _close_chunk_stream, consume_chat_stream
     acc = _ChatStreamAccumulator(
-        model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock)
+        model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock,
+        visible_only=visible_only)
     try:
         consume_chat_stream(chunks, acc, no_progress)
     finally:
@@ -6852,7 +6915,8 @@ class _ChatStreamAccumulator:
     """Shared per-chunk accumulation so sync and async aggregation cannot drift."""
 
     def __init__(self, model: str = "", total_ceiling: Optional[float] = None,
-                 host_deadline: float | Callable[[], float | None] | None = None, clock=None):
+                 host_deadline: float | Callable[[], float | None] | None = None, clock=None,
+                 *, visible_only: bool = False):
         self._clock = clock or time.monotonic
         self._started = self._clock()
         # llama-server prompt reading doesn't count toward the ceiling (``local_prompt_progress``).
@@ -6861,6 +6925,7 @@ class _ChatStreamAccumulator:
         # Absolute instant the waiting host gives up, checked as well as (not instead of) the ceiling, which
         # still bounds callers with no host deadline; unaffected by pre-construction dispatch/TTFT (#99692).
         self._host_deadline = host_deadline
+        self._visible_only = visible_only
         self.content_parts: list[str] = []
         self.reasoning_parts: list[str] = []
         self.reasoning_details: list[Any] = []
@@ -6952,12 +7017,17 @@ class _ChatStreamAccumulator:
             return False
         made_progress = False
         from session_rules.turns import flatten_message_text
-        from agent.reasoning_carriers import route_google_thought
+        from agent.reasoning_carriers import route_google_thought, typed_block_reasoning
         reasoning_piece = getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None)
         if reasoning_piece is None and isinstance(getattr(delta, "model_extra", None), dict):
             reasoning_piece = delta.model_extra.get("reasoning") or delta.model_extra.get("reasoning_content")
+        content = getattr(delta, "content", None)
+        if self._visible_only:
+            # Filter typed thinking before the stream flattener can turn it into visible text.
+            reasoning_piece = reasoning_piece or typed_block_reasoning(content, fragment=True)
+            content = _visible_content_text(content)
         # Vertex/Google OpenAI-compat flags thought summaries on ``content`` (#147482).
-        piece, reasoning_piece = route_google_thought(delta, getattr(delta, "content", None), flatten_message_text(reasoning_piece, sep=""))
+        piece, reasoning_piece = route_google_thought(delta, content, flatten_message_text(reasoning_piece, sep=""))
         if piece:
             self.content_parts.append(piece)
             made_progress = True
@@ -6989,11 +7059,12 @@ class _ChatStreamAccumulator:
 
 
 async def _aggregate_chat_stream_async(
-    chunks: Any, *, model: str = "", total_ceiling: Optional[float] = None, clock=None
+    chunks: Any, *, model: str = "", total_ceiling: Optional[float] = None, clock=None, visible_only: bool = False,
 ) -> Any:
     """Async mirror of :func:`_aggregate_chat_stream` (AsyncOpenAI streams need ``async for``)."""
     acc = _ChatStreamAccumulator(
-        model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock)
+        model=model, total_ceiling=total_ceiling, host_deadline=_current_aux_stream_deadline, clock=clock,
+        visible_only=visible_only)
     try:
         async for chunk in chunks:
             acc.feed(chunk)
@@ -7052,7 +7123,8 @@ async def _adispatch_chat(client, kwargs, task, force_stream, provider, clock):
     if hasattr(chunks, "choices"):  # shims may hand back a complete response despite stream=True
         _notify_aux_provider_response()
         return chunks
-    return await _aggregate_chat_stream_async(chunks, model=model, total_ceiling=total_ceiling, clock=clock)
+    return await _aggregate_chat_stream_async(
+        chunks, model=model, total_ceiling=total_ceiling, clock=clock, visible_only=(task == "ocr"))
 
 
 # Shared request head + recovery ladder for call_llm / async_call_llm: the entry points differ
@@ -7072,7 +7144,7 @@ def _resolve_call_client(
     resolved_base_url: Optional[str], resolved_api_key: Optional[str],
     resolved_api_mode: Optional[str], main_runtime: Optional[dict[str, Any]], async_mode: bool,
 ) -> _ResolvedAuxRoute:
-    """Resolve the client for one aux call: vision chain, or cached text client with the
+    """Resolve the client for one aux call: vision chain, or cached task client with the
     explicit-provider fallback_chain / auto-chain rescue; RuntimeError when nothing is configured."""
     effective_provider = resolved_provider
     if task == "vision":
@@ -7093,37 +7165,58 @@ def _resolve_call_client(
         client, final_model = _get_cached_client(
             resolved_provider, resolved_model, async_mode=async_mode, base_url=resolved_base_url,
             api_key=resolved_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime,
-            task=task)
+            task=task, is_vision=(task == "ocr"))
         effective_provider = _effective_provider_for_client(client, resolved_provider)
         if client is None:
             # Explicit provider with no credentials: honor the task fallback_chain before
             # raising (fallback entries may use OAuth / credential-pool auth).
             _explicit = (resolved_provider or "").strip().lower()
-            if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
+            needs_credentials = bool(_explicit and _explicit not in {"auto", "openrouter", "custom"})
+            if needs_credentials or (task == "ocr" and _explicit not in {"", "auto"}):
                 fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
                     task, _explicit)
-                if fb_client is None:
+                if fb_client is None and needs_credentials:
                     nous_detail = nous_credential_failure_detail() if _explicit == "nous" else None
                     raise AuxiliaryClientUnavailable(
                         nous_detail or missing_provider_credentials_message(_explicit))
-                client, final_model = fb_client, fb_model
-                if async_mode:
-                    client, final_model = _to_async_client(
-                        fb_client, fb_model or "", is_vision=(task == "vision"))
-                resolved_provider = fb_label or resolved_provider
-                effective_provider = resolved_provider
+                if fb_client is not None:
+                    client, final_model = fb_client, fb_model
+                    if async_mode:
+                        client, final_model = _to_async_client(
+                            fb_client, fb_model or "", is_vision=(task in _IMAGE_AUX_TASKS))
+                    resolved_provider = fb_label or resolved_provider
+                    effective_provider = resolved_provider
             # Auto/custom with no credentials: walk the full auto chain (not just OpenRouter).
-            # model=None so each provider uses its own default.
-            if client is None and not resolved_base_url:
+            # OCR keeps its selected model and wire mode; other tasks use each provider's default.
+            if client is None and not resolved_base_url and (task != "ocr" or resolved_provider != "auto"):
                 logger.info("Auxiliary %s: provider %s unavailable, trying auto-detection chain",
                             task or "call", resolved_provider)
                 client, final_model = _get_cached_client(
-                    "auto", async_mode=async_mode, main_runtime=main_runtime, task=task)
+                    "auto", resolved_model if task == "ocr" else None, async_mode=async_mode,
+                    api_mode=resolved_api_mode if task == "ocr" else None, main_runtime=main_runtime, task=task,
+                    is_vision=(task == "ocr"))
                 effective_provider = _effective_provider_for_client(client, "auto")
     if client is None:
         raise AuxiliaryClientUnavailable(f"No LLM provider configured for task={task} "
                                          f"provider={resolved_provider}. Run: hermes setup")
     return _ResolvedAuxRoute(client, final_model, resolved_provider, effective_provider)
+
+
+def check_ocr_auxiliary_available() -> bool:
+    """Probe the same configured OCR route as a real request, including its fallbacks."""
+    provider, model, base_url, api_key, api_mode = _resolve_task_provider_model("ocr")
+    if not model:
+        return False
+    try:
+        with aux_probe_mode():
+            _resolve_call_client(
+                "ocr", provider=None, model=None, base_url=None, api_key=None,
+                resolved_provider=provider, resolved_model=model, resolved_base_url=base_url,
+                resolved_api_key=api_key, resolved_api_mode=api_mode, main_runtime=None, async_mode=False,
+            )
+    except AuxiliaryClientUnavailable:
+        return False
+    return True
 
 
 class _PreparedAuxRequest(NamedTuple):
@@ -7385,7 +7478,7 @@ def _refreshed_nous_step(route: _LadderRoute, kwargs: dict[str, Any], message: s
         lookup_model=route.resolved_model, lookup_task=route.task, async_mode=route.async_mode,
         base_url=route.resolved_base_url, api_key=route.resolved_api_key,
         api_mode=route.resolved_api_mode, main_runtime=route.main_runtime,
-        is_vision=(route.task == "vision"),
+        is_vision=(route.task in _IMAGE_AUX_TASKS),
     )
     if refreshed_client is None:
         return None
@@ -7408,7 +7501,7 @@ def _ladder_nous_rungs(
     # 404s); force a fresh Portal fetch and retry once.
     if first_err.verdict.reason is FailoverReason.model_not_found and client_is_nous:
         healed_model = _refresh_nous_recommended_model(
-            vision=(task == "vision"), stale_model=kwargs.get("model"))
+            vision=(task in _IMAGE_AUX_TASKS), stale_model=kwargs.get("model"))
         if healed_model and healed_model != kwargs.get("model"):
             logger.warning("Auxiliary %s%s: model %r no longer in Nous catalog; "
                            "retrying with refreshed recommendation %r",
@@ -7979,6 +8072,31 @@ def _message_field(msg, name):
     return msg.get(name) if isinstance(msg, dict) else getattr(msg, name, None)
 
 
+def _visible_content_text(content: Any) -> str:
+    if isinstance(content, list):
+        return "".join(
+            part if isinstance(part, str) else text
+            for part in content
+            if isinstance(part, str) or (
+                _message_field(part, "type") in {"text", "output_text"}
+                and isinstance(text := _message_field(part, "text"), str)
+            )
+        )
+    return content if isinstance(content, str) else ""
+
+
+def extract_visible_content(response: Any) -> str:
+    """Return visible assistant text from a response or bare message."""
+    from agent.agent_runtime_helpers import strip_think_blocks
+    from agent.reasoning_carriers import is_google_thought_delta
+
+    msg = _coerce_llm_message(response)
+    if is_google_thought_delta(msg):
+        return ""
+    content = msg if isinstance(msg, str) else _message_field(msg, "content")
+    return strip_think_blocks(None, _visible_content_text(content)).strip()
+
+
 def extract_content_or_reasoning(response, *, max_reasoning_chars: int | None = None) -> str:
     """Extract content from an LLM response, falling back to reasoning fields.
     Order: ``content`` (inline think blocks stripped) → ``reasoning``/``reasoning_content`` →
@@ -8105,7 +8223,7 @@ async def _async_call_llm_impl(
         classify_as = _candidate_classification_provider(fb_client, fb_model, fb_label, task)
         pins = getattr(fb_client, "_hermes_fallback_pins", None)
         if not kw.get("refused"):  # a refused client already is the async one
-            fb_client, _ = _to_async_client(fb_client, fb_model or "", is_vision=(task == "vision"))
+            fb_client, _ = _to_async_client(fb_client, fb_model or "", is_vision=(task in _IMAGE_AUX_TASKS))
         return await _call_fallback_candidate_async(
             fb_client, fb_model, fb_label, classify_as=classify_as, pins=pins, **kw)
     return await _drive_ladder_async(

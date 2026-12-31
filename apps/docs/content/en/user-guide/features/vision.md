@@ -217,6 +217,23 @@ This is the knob to reach for when a backend accepts text but rejects native ima
 
 Which auxiliary model handles the text-description path is configurable under `auxiliary.vision` — see [Auxiliary Models](../configuration.mdx#auxiliary-models).
 
+### OCR context
+
+To extract text from an image, set `auxiliary.ocr.model` and its provider in `config.yaml`. The `vision_ocr` tool appears when Hermes can resolve that route. You can ask it to focus on specific text or crop the image with `region`. Accuracy and layout support depend on the model.
+
+To also use OCR for automatic image descriptions and auxiliary `vision_analyze` calls, set `ocr_context: true`. It defaults to `false`.
+
+```yaml
+auxiliary:
+  vision:
+    ocr_context: true
+  ocr:
+    provider: "openrouter"
+    model: "google/gemini-3.5-flash"
+```
+
+Enabling this sends the same prepared image to the OCR provider first, which can add latency and cost. Hermes includes up to 4,000 characters of visible OCR text in the scene request as untrusted image content. If OCR fails or returns no visible text, the description proceeds without it. Native image handling is unchanged.
+
 ### Audio files and videos
 
 Models that take audio natively (for example GPT-6.3 Astra on the OpenAI API, a Codex subscription, Nous Portal or OpenRouter) receive attached audio files as real audio. They can hear tone, music and background sound, not only the words. Voice notes keep going through speech-to-text.

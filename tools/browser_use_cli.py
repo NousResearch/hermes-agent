@@ -129,7 +129,13 @@ _STDERR_CAP_CHARS = 4000
 
 _TASK_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")  # filesystem-safe task ids
 # Screenshot paths printed by capture_screenshot(): POSIX or Windows drive-letter absolute.
-_IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
+# Spaces and apostrophes are legal inside a path; the class stops at line breaks, quotes and
+# angle brackets. No trailing lookahead: closing punctuation after the extension (`(/x.png)`)
+# must not reject a path the previous matcher accepted.
+_IMAGE_PATH_RE = re.compile(
+    r"((?:[A-Za-z]:[\\/]|/)[^\r\n\"<>]*?\.(?:png|jpe?g|webp))",
+    re.IGNORECASE,
+)
 # http(s) URL literals in exec code, checked against the browser URL policy
 _URL_RE = re.compile(r"https?://[^\s'\"\\)]+", re.IGNORECASE)
 
@@ -340,13 +346,20 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
 
 def _find_screenshot(stdout: str, since: float) -> Optional[str]:
     """Last screenshot path printed during this exec that exists and was written after
-    the exec started, or None."""
-    for path in reversed(_IMAGE_PATH_RE.findall(stdout or "")):
+    the exec started, or None.
+
+    A candidate that allows spaces may start at an earlier slash (a URL or a prose
+    directory) and run through the real path; when it fails validation, the candidates
+    inside it are tried next. Each inner candidate is strictly shorter, so this ends."""
+    candidates = list(_IMAGE_PATH_RE.findall(stdout or ""))
+    while candidates:
+        path = candidates.pop()
         try:
             if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
                 return path
         except OSError:
-            continue
+            pass
+        candidates.extend(_IMAGE_PATH_RE.findall(path[1:]))
     return None
 
 

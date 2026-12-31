@@ -557,15 +557,15 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
         if (progress := job_progress_for(agent)) is not None:
             progress.tool_item(call_id, name, args, result)
 
-    def _note_answer_text() -> None:
+    def _note_request_output() -> None:
         from agent.turn_usage import job_progress_for
         if (progress := job_progress_for(agent)) is not None:
             progress.request_output()
 
     def _fire_delta(params: dict, attr: str) -> None:
         text = _delta_text(params)
-        if text and attr == "_fire_stream_delta":
-            _note_answer_text()
+        if text:
+            _note_request_output()
         # Single-writer guard (#65991): a superseded stream must not pollute the turn's accumulated text
         # (which also feeds the interim-visible-text de-dup comparison), even when a caller reaches this
         # directly (the tool-suppressed content path) rather than through _fire_stream_delta.
@@ -575,7 +575,7 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     def _fire_agent_message_completed(item: dict) -> None:
         text = item.get("text") or ""
         if text and not getattr(agent, "_current_streamed_assistant_text", ""):
-            _note_answer_text()  # no deltas carried this message
+            _note_request_output()  # no deltas carried this message
         # display.show_commentary=false keeps mid-turn narration off the interim path too (codex_responses contract).
         if isinstance(text, str) and text.strip() and getattr(agent, "show_commentary", True):
             agent_cb("_emit_interim_assistant_message", "_emit_interim_assistant_message raised",
@@ -596,6 +596,8 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
         if not isinstance(item, dict):
             return
         item_type = item.get("type") or ""
+        if not completed and item_type == "reasoning":
+            _note_request_output()
         if item_type in _CODEX_TOOL_ITEM_TYPES:
             (_fire_tool_completed if completed else _fire_tool_started)(item)
         elif completed and item_type == "agentMessage":

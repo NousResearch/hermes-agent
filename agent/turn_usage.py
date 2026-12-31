@@ -511,8 +511,27 @@ def publish_anthropic_event_usage(agent, seen: dict, event_type: str | None, eve
     payload = _jsonable_dict(event)
     if event_type == "message_start":
         payload = payload.get("message") or {}
-    seen.update({key: value for key, value in (payload.get("usage") or {}).items() if value is not None})
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict):
+        return
+    seen.update({key: value for key, value in usage.items() if value is not None})
     publish_job_usage(agent, seen)
+
+
+def call_job_summary(compressor, call, kwargs):
+    """Count only the bound agent's compression, including a call still in flight at the deadline."""
+    bound = job_capture.get()
+    if bound is None or getattr(bound[0], "context_compressor", None) is not compressor:
+        return call(**kwargs)
+    progress = bound[1]
+    progress.start_auxiliary()
+    response = call(**kwargs)
+    raw = getattr(response, "usage", None)
+    if raw:
+        route = kwargs.get("route_info") or {}
+        progress.record_reported(normalize_usage(raw, provider=route.get("provider") or compressor.provider,
+                                                 api_mode=route.get("api_mode") or compressor.api_mode))
+    return response
 
 
 def stream_chunk_usage(agent, usage):

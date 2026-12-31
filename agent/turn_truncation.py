@@ -341,6 +341,12 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
     return None
 
 
+def _keep_job_fragment(agent: Any, loose_seam: bool) -> None:
+    from agent.turn_usage import job_progress_for
+    if (progress := job_progress_for(agent)) is not None:
+        progress.continue_answer(loose_seam)
+
+
 def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -> TruncationVerdict:
     """Text truncation (no tool calls): append the fragment + a continuation nudge (up to
     4), then the ceiling exit that drops the fragment trail and keeps the stitched partial.
@@ -367,6 +373,7 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         interim_msg["_length_continuation_fragment"] = "loose" if loose_seam else True  # ceiling exit drops these
         append_message(messages, interim_msg)
         st.truncated_response_parts.append((_interim_content, loose_seam))
+        _keep_job_fragment(agent, loose_seam)
         if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
             # This path skips the response intake: a real partial reply is the response boundary for
             # every correction its request carried, even if the continuation then stalls (EDGE-031).
@@ -724,6 +731,7 @@ def continue_codex_incomplete(
             return CODEX_FALLBACK_ACTIVATED
         # No fallback left: fall through to the terminal sentinel.
     elif n < 3 or reasoning_only:
+        _keep_job_fragment(agent, False)
         # A reasoning-only streak below 3 continues even once partials used up the aggregate
         # cap, so the mixed partial-then-stall variant reaches the ladder above.
         # If the interim has nothing the Responses converter will replay, a bare retry is

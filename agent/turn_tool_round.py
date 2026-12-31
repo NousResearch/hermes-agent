@@ -56,11 +56,6 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
         maybe_prepare(agent, messages, origin="tool-batch")
 
 
-def _unflushed_tool_rows(messages: list) -> list[dict]:
-    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
-    return [m for m in messages if isinstance(m, dict) and m.get("role") == "tool" and not m.get(_DB_PERSISTED_MARKER)]
-
-
 def _report_persisted_tools(agent: Any, messages: list, rows: list[dict]) -> None:
     if not rows:
         return
@@ -145,6 +140,7 @@ def run_tool_round(
     turn_tool_tally.count_issued(agent, assistant_msg)
 
     # Mixed batch: error-result invalid calls and drop them from execution.
+    first_invalid = len(messages)
     if _invalid_batch_calls:
         for tc in _invalid_batch_calls:
             append_message(messages, {
@@ -161,7 +157,6 @@ def run_tool_round(
 
     # Persist the tool-call turn before any tool side effects so resume sees the executed
     # block if a destructive tool restarts Hermes.
-    _unflushed_tools = _unflushed_tool_rows(messages)
     try:
         _tool_turn_persisted = agent._flush_messages_to_session_db(messages, conversation_history)
     except Exception as exc:
@@ -188,7 +183,9 @@ def run_tool_round(
         failed = True
         return _verdict("break")
 
-    _report_persisted_tools(agent, messages, _unflushed_tools)
+    # Compaction may have copied older tool rows without persistence markers.
+    # Only mixed-batch errors were added here. The executor publishes its own results.
+    _report_persisted_tools(agent, messages, messages[first_invalid:])
 
     # A UI must never observe an assistant/tool-call row that is only an in-memory
     # projection: emit interim commentary after the DB append.

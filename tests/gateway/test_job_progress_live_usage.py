@@ -236,3 +236,123 @@ def test_iteration_summary_reports_its_usage():
         assert _summary_text(agent, response) == "summary"
         result = progress.finish()
     assert (result["total_tokens"], result["usage_incomplete"]) == (15, False)
+
+
+def test_length_continuation_preserves_only_visible_fragments_across_retries():
+    from agent.turn_truncation import _continue_text
+
+    agent = _agent(_build_assistant_message=lambda *args: {"role": "assistant", "content": "private"},
+                   _strip_think_blocks=lambda s: s, _vprint=lambda *a, **k: None, log_prefix="")
+    st = SimpleNamespace(agent=agent, messages=[], length_continue_retries=0, is_stub=True, finish_reason="length",
+                         response=SimpleNamespace(), truncated_response_parts=[], window_filled=None, done=lambda x: x)
+    with _job(agent) as progress:
+        start_job_call(agent)
+        progress.delta("visible ")
+        _continue_text(st, SimpleNamespace(), SimpleNamespace(content="private"))
+        start_job_call(agent)
+        progress.delta("failed attempt")
+        start_job_call(agent)
+        progress.delta("answer")
+        assert progress.finish()["final_response"] == "visible answer"
+
+
+def test_reasoning_after_a_codex_tool_starts_a_new_request_without_exposing_thoughts():
+    from agent.transports.codex_app_server_session import TurnResult
+    from agent.transports.codex_event_projector import CodexEventProjector
+
+    agent = _agent("codex_app_server", "openai-codex")
+    with _job(agent) as progress:
+        start_job_call(agent)
+        session, turn, projector = _codex_session(agent), TurnResult(), CodexEventProjector()
+        for note in [_codex_usage(110, 110), _TOOL, {"method": "item/reasoning/delta", "params": {"delta":"private"}}]:
+            session._absorb_notification(turn, projector, note)
+        progress.request_usage(CanonicalUsage())
+        result = progress.finish()
+    assert "private" not in str(result)
+    assert (result["api_calls"], result["total_tokens"], result["usage_incomplete"]) == (2, 110, True)
+
+
+def test_summary_usage_does_not_replace_the_active_turn(monkeypatch):
+    from agent.compaction.context_compressor import ContextCompressor
+    compressor = ContextCompressor("test", quiet_mode=True, config_context_length=16000)
+    agent = _agent(context_compressor=compressor)
+
+    def answer(**kwargs):
+        return SimpleNamespace(usage={"prompt_tokens": 100, "completion_tokens": 7},
+                               choices=[SimpleNamespace(message=SimpleNamespace(content="summary"), finish_reason="stop")])
+
+    monkeypatch.setattr(compressor, "_summary_call_llm", lambda: answer)
+    with _job(agent) as progress:
+        start_job_call(agent)
+        progress.delta("visible")
+        progress.usage(CanonicalUsage(input_tokens=12))
+        compressor._call_summary_llm([{"role": "user", "content": "summarize"}], 0)
+        result = progress.finish()
+    assert result["final_response"] == "visible"
+    assert (result["api_calls"], result["total_tokens"], result["usage_incomplete"]) == (2, 119, False)
+
+
+def test_malformed_usage_does_not_abort_the_stream_or_complete_the_receipt():
+    from agent.turn_usage import publish_anthropic_event_usage
+    agent = _agent()
+    with _job(agent) as progress:
+        start_job_call(agent)
+        for kind, event in [("message_start", {"message": "bad"}), ("message_delta", {"usage": "bad"})]:
+            publish_anthropic_event_usage(agent, {}, kind, event)
+        progress.usage(CanonicalUsage())
+        result = progress.finish()
+    assert result["usage_incomplete"] and "total_tokens" not in result
+
+
+def test_copied_tool_history_is_not_published_again_after_compaction(monkeypatch):
+    import agent.turn_tool_round as rounds
+    from agent.compaction.turn.preflight_flow import TurnCompactionGuard
+    from tests.agent.test_guardrail_sidecar_prune import _agent as tool_agent, _converse, _tool_use
+
+    agent = tool_agent()
+    history = [
+        {"role": "assistant", "tool_calls": [{"id": "old", "type": "function",
+         "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "old", "name": "read_file", "content": "old result"},
+    ]
+
+    class Flushed(Exception):
+        pass
+
+    def stop_at_publication(_msg):
+        raise Flushed
+
+    monkeypatch.setattr(rounds, "stage_tool_call_message", lambda *args, **kwargs: ({"role":"assistant"}, False))
+    agent._flush_messages_to_session_db = lambda *args: True
+    agent._emit_interim_assistant_message = stop_at_publication
+    with _job(agent) as progress:
+        progress.tool(history)
+        progress.delta("still visible")
+        with pytest.raises(Flushed):
+            rounds.run_tool_round(
+                agent, assistant_message=_converse(_tool_use("next", path="new")), finish_reason="tool_calls",
+                messages=[dict(row) for row in history], conversation_history=[], api_call_count=1, effective_task_id="t",
+                user_message="go", system_message="", active_system_prompt="", compression_attempts=0,
+                max_compression_attempts=1, final_response=None, failed=False, _turn_exit_reason=None,
+                truncated_tool_call_retries=0, current_turn_user_idx=0, turn_compaction_guard=TurnCompactionGuard(),
+            )
+        result = progress.finish()
+    assert result["final_response"] == "still visible"
+    assert [m["content"] for m in result["messages"] if m["role"] == "tool"] == ["old result"]
+
+
+def test_codex_incomplete_turn_keeps_the_visible_prefix():
+    from agent.turn_truncation import continue_codex_incomplete
+    from tests.agent.test_codex_incomplete_budget_escalation import _agent as codex_agent
+
+    agent = codex_agent()
+    partial = SimpleNamespace(content="first ", tool_calls=None, reasoning=None, codex_reasoning_items=None)
+    agent._interim_assistant_visible_text.return_value = partial.content
+    with _job(agent) as progress:
+        start_job_call(agent)
+        progress.delta(partial.content)
+        continue_codex_incomplete(agent, partial, "incomplete", messages=[{"role": "user", "content": "go"}],
+                                  conversation_history=None, api_call_count=1)
+        start_job_call(agent)
+        progress.delta("second")
+        assert progress.finish()["final_response"] == "first second"

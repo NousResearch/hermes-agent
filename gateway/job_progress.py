@@ -18,6 +18,8 @@ class JobProgress:
         self._closed = False
         self._calls = 0
         self._text: list[str] = []
+        self._fragments: list[tuple[str, bool]] = []
+        self._reported_current = False
         self._messages: list[dict] = []
         self._seen_rows: dict[int, int] = {}
         self._row_refs: list[dict] = []
@@ -41,25 +43,38 @@ class JobProgress:
                 return
             self._calls += 1
             self._text = []
+            self._reported_current = False
             self._request_reported = self._tool_landed = False
             if self._current is not None:
                 self._reported += self._current
                 self._current = None
 
+    def continue_answer(self, loose_seam: bool) -> None:
+        """Seal only text the stream actually released. A retry replaces just its own fragment."""
+        with self._lock:
+            if not self._closed and self._text:
+                self._fragments.append(("".join(self._text), loose_seam))
+                self._text = []
+
+    def start_auxiliary(self) -> None:
+        """An independent summary has its own usage, never the main request's answer."""
+        with self._lock:
+            if not self._closed:
+                self._calls += 1
+
     def usage(self, value: CanonicalUsage, *, final: bool = True) -> None:
         # Streaming counters are cumulative. The normalized final report supersedes them.
         with self._lock:
-            if not self._closed:
-                # An empty report never erases counts the same request already streamed.
-                if value.total_tokens or self._current is None:
-                    self._current = value
-                if final:
+            if not self._closed and value.total_tokens:
+                self._current = value
+                if final and not self._reported_current:
+                    self._reported_current = True
                     self._final_reports += 1
 
     def record_reported(self, value: CanonicalUsage) -> None:
         """Add completed usage from an independent request (e.g. a MoA advisor)."""
         with self._lock:
-            if not self._closed:
+            if not self._closed and value.total_tokens:
                 self._reported += value
                 self._final_reports += max(1, int(value.request_count or 1))
 
@@ -76,7 +91,7 @@ class JobProgress:
     def request_usage(self, value: CanonicalUsage) -> None:
         """One request's own usage. Never clears text: the answer may already be streaming."""
         with self._lock:
-            if self._closed:
+            if self._closed or not value.total_tokens:
                 return
             if self._request_reported:
                 self._next_request()
@@ -126,6 +141,7 @@ class JobProgress:
                 self._messages.extend(pair)
                 self._seen_rows[row_key] = len(self._messages) - 1
                 self._row_refs.append(row)
+                self._fragments.clear()
                 self._text = []
 
     def update_tool(self, row: dict) -> None:
@@ -162,6 +178,7 @@ class JobProgress:
         with self._lock:
             if not self._closed:
                 self._messages.extend(pair)
+                self._fragments.clear()
                 self._text = []
                 self._tool_landed = True
 
@@ -174,7 +191,12 @@ class JobProgress:
         self.freeze()
         from agent.redact import redact_sensitive_text
 
-        text = redact_sensitive_text("".join(self._text).strip(), force=True)
+        answer = "".join(self._text)
+        if self._fragments:
+            from agent.conversation_loop import _join_truncated_parts
+
+            answer = _join_truncated_parts([*self._fragments, (answer, False)])
+        text = redact_sensitive_text(answer.strip(), force=True)
         messages = self._messages.copy()
         if text:
             messages.append({"role": "assistant", "content": text})

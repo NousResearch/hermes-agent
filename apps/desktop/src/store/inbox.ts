@@ -320,7 +320,7 @@ const rowKey = ({ connectionId, profile, session_id }: InboxResultRef): string =
 export const inboxAlertId = (ref: InboxResultRef): string => `inbox:${rowKey(ref)}`
 
 // An alert carries its result in the address, not in memory, so a click still finds it after a reload.
-function inboxResultPath({ connectionId, profile, session_id }: InboxResultRef): string {
+export function inboxResultPath({ connectionId, profile, session_id }: InboxResultRef): string {
   const params = new URLSearchParams({ result: session_id, agent: profile })
 
   if (connectionId) {
@@ -592,12 +592,17 @@ function beginWrite(item: InboxRow, read: boolean): null | ReadWrite {
     })
   }
 
-  // An alert can open a result of an agent this window does not show: there is no list to paint.
-  if (scope?.connectionId !== connectionId || !scope.profiles.includes(profile)) {
-    return { item, send, undo: () => true }
+  // An alert can open a result this window has not listed, or whose agent it does not show: nothing to
+  // paint. A list read already under way may still say unread, so a visible agent is asked again after it.
+  if (
+    scope?.connectionId !== connectionId ||
+    !scope.profiles.includes(profile) ||
+    !page?.items.some(entry => entry.key === key)
+  ) {
+    return { item, send: () => send().then(() => void refreshInbox(new Set([profile]))), undo: () => true }
   }
 
-  if (!isLive(scope) || !page || !paintUnread(page, key, !read)) {
+  if (!isLive(scope) || !paintUnread(page, key, !read)) {
     return null
   }
 

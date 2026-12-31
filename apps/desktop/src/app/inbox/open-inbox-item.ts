@@ -1,10 +1,13 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 
 import { translateNow } from '@/i18n'
-import { $frontedChat, frontPane } from '@/store/fronted-chat'
-import { findInboxResult, inboxAlertId, inboxResultFromSearch, type InboxRow, markInboxItemRead } from '@/store/inbox'
+import { $activeConnectionId } from '@/store/connections'
+import { $frontedChat, frontPane, watchOpen } from '@/store/fronted-chat'
+import { findInboxResult, inboxAlertId, inboxResultFromSearch, inboxResultPath, type InboxRow, markInboxItemRead } from '@/store/inbox'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
+import { requestRoute } from '@/store/recovery-requests'
 import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
 import { currentUserSessionOpen } from '@/store/session-open-intent'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
@@ -76,33 +79,52 @@ export function openInboxItem(
   }
 }
 
-// Only the newest alert click may act: an older one can still be waiting for its agent's answer.
-let alertClicks = 0
+// Marks the hook's own cleanup of the address, the one arrival at the Inbox that is not a person moving on.
+const ADDRESS_READ = 'inboxAlertRead'
 
 /** An alert about one result lands on the Inbox with that result named in the address. Its agent is
- *  asked for it first, so a result deleted meanwhile leaves the person on the list with a notice. */
+ *  asked for it first, so a result deleted meanwhile leaves the person on the list with a notice. Once
+ *  they have moved on (another page, alert, agent, machine or chat), a late answer does nothing. */
 export function useInboxAlertTarget(navigate: OpenSessionNavigate): void {
-  const { pathname, search } = useLocation()
+  const { key, pathname, search, state } = useLocation()
+  const lookup = useRef(new AbortController())
 
+  useEffect(() => () => lookup.current.abort(), [])
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the lookup under way, not an atom mirror
   useEffect(() => {
+    if (state === ADDRESS_READ) {
+      return
+    }
+
+    lookup.current.abort()
     const target = pathname === INBOX_ROUTE ? inboxResultFromSearch(search) : null
 
     if (!target) {
       return
     }
 
-    const click = (alertClicks += 1)
+    const { signal } = (lookup.current = new AbortController())
+    const watch = watchOpen()
     const opens = currentUserSessionOpen()
-    const superseded = () => click !== alertClicks || opens !== currentUserSessionOpen()
+    const agent = () => `${$activeConnectionId.get()} ${$activeGatewayProfile.get()}`
+    // Still connecting after a reload: the first agent to appear is not the person switching.
+    const from = $activeConnectionId.get() ? agent() : null
+
+    const movedOn = () =>
+      signal.aborted ||
+      opens !== currentUserSessionOpen() ||
+      (from !== null && from !== agent()) ||
+      (watch.movedOn && Boolean(window.document.activeElement?.closest('[data-slot="composer-rich-input"]')))
 
     // Going back or reloading must not open it again.
-    navigate(INBOX_ROUTE, { replace: true })
+    navigate(INBOX_ROUTE, { replace: true, state: ADDRESS_READ })
     // The system notification was clicked: its card has nothing left to say, and would cover a notice.
     dismissNotification(inboxAlertId(target))
 
     findInboxResult(target).then(
       item => {
-        if (superseded()) {
+        if (movedOn()) {
           return
         }
 
@@ -113,10 +135,12 @@ export function useInboxAlertTarget(navigate: OpenSessionNavigate): void {
         }
       },
       error => {
-        if (!superseded()) {
-          notifyError(error, translateNow('inbox.loadFailed'))
+        if (!movedOn()) {
+          notifyError(error, translateNow('inbox.loadFailed'), {
+            action: { label: translateNow('common.retry'), onClick: () => requestRoute(inboxResultPath(target)) }
+          })
         }
       }
     )
-  }, [navigate, pathname, search])
+  }, [key, navigate, pathname, search, state])
 }

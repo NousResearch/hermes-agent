@@ -45,8 +45,6 @@ import { MarkAllReadButton } from './mark-all-read-button'
 import { inboxRun, openInboxItem, useInboxAlertTarget } from './open-inbox-item'
 import { useInboxFilter } from './use-inbox-filter'
 
-export { inboxRun } from './open-inbox-item'
-
 type InboxViewProps = React.ComponentProps<'section'>
 
 function useMinuteClock(): number {

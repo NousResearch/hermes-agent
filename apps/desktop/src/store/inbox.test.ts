@@ -642,6 +642,30 @@ describe('inbox store', () => {
     expect($inboxUnreadCount.get()).toBe(1)
   })
 
+  it.each(['has not loaded', 'loaded before it was filed'])('reads a result opened while its list %s', async state => {
+    const loaded = state !== 'has not loaded'
+
+    if (loaded) {
+      serveList([item('older')])
+      await refreshInbox()
+    }
+
+    const lists = holdLists()
+    const refresh = refreshInbox()
+    const row = { ...item('new'), connectionId: 'local', key: JSON.stringify(['local', 'default', 'new']), profile: 'default' }
+    await markInboxItemRead(row)
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'default', 'inbox.read', { read: true, session_id: 'new' })
+    // The list read that was under way answers from before the write.
+    lists.answer('default', item('new'))
+    await vi.waitFor(() => expect(lists.waiting()).toEqual(['default']))
+    lists.answer('default', item('new', { unread: false }))
+    await refresh
+
+    expect($inboxItems.get().map(entry => entry.unread)).toEqual([false])
+    expect($inboxUnreadCount.get()).toBe(0)
+  })
+
   it('rolls an optimistic read back when inbox.read fails, and keeps it through a stale page', async () => {
     serveList([item('a'), item('b')])
     await refreshInbox()

@@ -1,11 +1,15 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as Gateway from '@/store/gateway'
 import { _resetInboxForTests, refreshInbox } from '@/store/inbox'
 import type * as NativeNotifications from '@/store/native-notifications'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $routeRequest } from '@/store/recovery-requests'
+import { $connection } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import { registerFloatingComposer } from '../chat/composer/floating-target'
 
@@ -144,4 +148,67 @@ it('opens only the last of two alerts clicked, whichever agent answers first', a
   await act(async () => early.forEach(answer => answer()))
 
   expect(path()).toMatch(/^\/second/)
+})
+
+describe('an answer that comes after the person moved on', () => {
+  const moves: Array<[string, () => void, RegExp]> = [
+    ['left the Inbox', () => go('/settings'), /^\/settings$/],
+    ['came back to the Inbox from an alert about several results', () => go('/inbox'), /^\/inbox$/],
+    ['switched agent', () => $activeGatewayProfile.set('work'), /^\/inbox$/],
+    ['switched machine', () => $connection.set({ connectionId: 'lab' } as never), /^\/inbox$/],
+    ['opened another chat', () => noteUserSessionOpen(), /^\/inbox$/],
+    ['went to the chat beside it', () => window.document.querySelector<HTMLElement>('#beside')!.focus(), /^\/inbox$/]
+  ]
+
+  it.each(moves)('does nothing when they %s', async (_case, move, where) => {
+    const beside = window.document.body.appendChild(window.document.createElement('textarea'))
+    beside.id = 'beside'
+    beside.dataset.slot = 'composer-rich-input'
+    const profile = $activeGatewayProfile.get()
+    const connection = $connection.get()
+
+    try {
+      for (const settle of ['found', 'gone', 'failed']) {
+        $connection.set({ connectionId: 'local' } as never)
+        const [alert] = await alertsFor('result')
+        let answer!: () => void
+        requestGatewayForAgent.mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              answer = () =>
+                settle === 'failed' ? reject(new Error('gone away')) : resolve(filed(...(settle === 'found' ? ['result'] : [])))
+            })
+        )
+        await act(async () => void go(alert))
+        clearNotifications()
+        await act(async () => move())
+        await act(async () => answer())
+
+        expect(path()).toMatch(where)
+        expect($notifications.get()).toEqual([])
+
+        beside.blur()
+        $activeGatewayProfile.set(profile)
+        $connection.set(connection)
+        dispatchNativeNotification.mockClear()
+        _resetInboxForTests()
+      }
+    } finally {
+      beside.remove()
+      $activeGatewayProfile.set(profile)
+      $connection.set(connection)
+    }
+  })
+})
+
+it('offers Retry when the lookup failed, and it opens the result', async () => {
+  const [alert] = await alertsFor('result')
+  requestGatewayForAgent.mockRejectedValueOnce(new Error('reconnecting'))
+  await act(async () => void go(alert))
+
+  const retry = $notifications.get().find(entry => entry.action?.label === 'Retry')
+  retry?.action?.onClick()
+  await act(async () => void go($routeRequest.get()!.path))
+
+  expect(path()).toMatch(/^\/result/)
 })

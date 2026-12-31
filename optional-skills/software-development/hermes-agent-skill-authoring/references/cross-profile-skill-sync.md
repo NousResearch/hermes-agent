@@ -622,6 +622,8 @@ A curator pass, a post-turn hook or any other unattended writer keeps editing th
 
 **Stage by PATH and run every gate before committing.** The order is stage → generate docs → lint → test → commit → push, so a failure anywhere leaves the tree staged and recoverable rather than committed-and-broken.
 
+**Run the gates INSIDE the repo's environment, and read a gate's refusal as a statement about the ENVIRONMENT until you have checked.** A gate script pinned to a newer interpreter than the ambient shell resolves exits with a version complaint having judged NOTHING, and that complaint reads exactly like a verdict on the change. Run the gates through the checkout's activation (`source ./activate`) or its virtualenv, and treat an interpreter complaint as a report about the interpreter — `python3 --version` in the same shell answers it in one command. A cycle that attributes such a refusal to the content never carries the lesson, and reports a failure that no amount of editing can clear.
+
 **Prove the cycle end to end against a LOCAL remote before trusting it to push.** Make the worktree, the branch and the push target overridable, point the push at a local bare repository, and run the whole path — propagation, merge, gates, commit, push, ledger. A cycle that has never completed its path is a script, not a mechanism.
 
 **A chained shell command whose `cd` fails runs the REST of the chain in the PREVIOUS directory.** With `;` chaining, a failed `cd` leaves the shell where it was, and the following commands then mutate the real worktree or the real remote — repointing a live SSH remote, checking a test branch out over the production branch, or pushing to the wrong place. Assert the directory after each `cd` before any mutating command, and never chain a setup `cd` into a mutation without that guard.
@@ -634,6 +636,31 @@ A curator pass, a post-turn hook or any other unattended writer keeps editing th
 should run on a cadence, run it from a persistent background process and treat
 the scheduled card as the optional, human-approved variant — a card nobody
 answers saves nothing.
+
+**A watcher's notification budget is FINITE and PER PROCESS, and exhausting
+it is SILENT.** The runner keeps working, but it stops waking the human on
+real changes — it falls back to notifying only when it exits, which for a
+long-lived watcher means never. The budget is per process, so the repair is
+to restart the watcher for a fresh one; leaving it running trades a working
+alert channel for a quiet process. Keep an INDEPENDENT monitor — a scheduled
+job reading a one-line status — as the backstop, so the alert path does not
+depend on one process's remaining budget.
+
+**An unattended agent's prompt is its MAP, and it must enumerate every
+target it can act on.** A judgment prompt written for one target goes blind
+when a second target appears: the agent resolves the wrong worktree, or
+adjudicates a conflict it has no branch for. When the pipeline gains a
+target, update the prompt in the same change — and re-read the STORED
+prompt afterwards, because the prompt file on disk and the prompt the
+scheduler actually runs are two things.
+
+**The unattended push must never FORCE, and the prompt must say so.** A
+branch rewritten locally is not a fast-forward, so the push fails — and that
+failure is the CONSENT GATE working. A prompt that does not forbid
+force-pushing lets the agent read the failed push as an obstacle and remove
+the gate by adding `--force`. Forbid it in the prompt as well as in the
+push command: the command is the backstop, the prompt is what stops the
+agent from reaching for it.
 
 **The change signal must be a STABLE SUMMARY LINE, not the whole report.** A
 watcher that compares the entire output fires on any change in the report's
@@ -652,6 +679,57 @@ settlement, because a settlement is void the moment the file's bytes change —
 a name-only record silently skips the writer's NEXT edit while the queue
 reports itself empty. The merge side of this rule is in
 `references/porting-changes-upstream.md`.
+
+**Take the settlement's hash at PORT time, not at settle time.** Copying and
+settling are two separate moments, and the writer can edit a file between
+them. A hash read when the queue is updated describes the LATER content, so
+the record claims an edit reached the target when only the earlier one was
+carried — and because that recorded hash then MATCHES the source's current
+bytes, the edit is retired permanently and the queue reports itself empty
+while the lesson never arrived. Record the fingerprint of the content that
+was actually copied, and let a later edit differ from it.
+
+**A pending list must be DERIVED, not STORED.** A stored pending list
+outlives the rule that produced it: a target that is skipped in a cycle
+keeps whatever list it had, so one stale entry there keeps a file queued for
+ever — reported on every tick and retired by nobody, because the target that
+would retire it does not own it. Recompute every target's pending list from
+the ownership rule and the LIVE fingerprints, and take the queue to be the
+union of those lists.
+
+**The ownership rule must have ONE implementation, and both the router and
+the queue must call it.** Two components that each decide which target owns a
+file drift apart as soon as a target is added, and the drift is silent: one
+routes the file to a branch that does not carry the package while the other
+keeps it queued there for ever. Keep the rule in one place, and have the
+route decision and the pending computation read the same function.
+
+**A settlement records PUBLISHED state, and a merged-but-unpushed worktree
+is PREPARED state.** A merge can succeed into a worktree whose branch was
+never pushed: the content exists locally, the commit is ahead of the
+remote, and the target's PR still shows the old file. A settlement written
+at that moment tells the queue the work is done, so the file never reaches
+the target that actually needs it. **Settle a target only after that
+target's push has landed.** This is why the merge step must not treat
+"already present in the worktree" as a terminal state on its own — that
+phrase covers both a published file and an unpublished local merge, and
+only the settle-after-push path can tell them apart.
+
+**A FAILED run leaves its prepared state in the worktree, and the next run
+reads that state as DONE.** A gate that fails after the merge leaves the
+merged file sitting in the worktree, so the following cycle's
+"already present in the worktree" check reports it as carried and never
+commits it — the lesson stays prepared forever. After a failed run, RESTORE
+the worktree to the last published state, and let the next cycle re-derive
+the merge from scratch.
+
+**Every pending item needs a RESOLUTION: an owning target or a recorded
+adjudication.** Ownership is what routes an edit to the branch that carries
+the package. A file that belongs to no target — a general reference rather
+than a package member — stays pending on every tick, so the queue never
+reaches zero and the cycle keeps reporting work it can never finish. Route
+it to the target owning the surrounding scope, or record it as adjudicated
+with its reason so it is not re-offered forever.
 
 **A hand adjudication must SURVIVE every rewrite of the queue file.** The
 queue is rewritten by the propagation step, the port step and the settlement

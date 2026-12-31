@@ -160,9 +160,9 @@ def _schedule_hints_block() -> str:
         return ""
     try:
         from tools.skills_tool import skill_schedule_triggers
-        rows = skill_schedule_triggers()
-    except Exception:
+    except ImportError:
         return ""
+    rows = skill_schedule_triggers()
     if not rows:
         return ""
     lines = ["", "Declared skill schedules (context only — never dispatch or invent a trigger):"]

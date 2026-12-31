@@ -89,6 +89,18 @@ def _parse_workspace_flag(value: Optional[str]) -> tuple[Optional[str], Optional
                                      "worktree:<path>, or dir:<path>")
 
 
+def _print_stages(stages: list) -> None:
+    """Render a card's stage pipeline for ``kanban show`` (nothing when it has none)."""
+    if not stages:
+        return
+    print()
+    print(f"Stages ({len(stages)}):")
+    for s in stages:
+        print(f"  {s.ordinal + 1}. {s.name:20s} {s.status}")
+        if s.result:
+            print(f"       → {s.result.splitlines()[0][:160]}")
+
+
 def _parse_stage_flag(raw: str) -> str:
     """Validate one ``--stage NAME::PROMPT`` value; returns it normalised."""
     if "::" not in raw:
@@ -608,13 +620,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
         field("children", ", ".join(children))
     if task.body:
         _print_section("Body:", [task.body])
-    if stages:
-        print()
-        print(f"Stages ({len(stages)}):")
-        for s in stages:
-            print(f"  {s.ordinal + 1}. {s.name:20s} {s.status}")
-            if s.result:
-                print(f"       → {s.result.splitlines()[0][:160]}")
+    _print_stages(stages)
     if task.result:
         _print_section("Result:", [task.result])
     elif latest_summary:

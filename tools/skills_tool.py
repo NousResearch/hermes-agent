@@ -626,7 +626,10 @@ def skill_schedule_triggers() -> list[dict[str, str]]:
         try:
             frontmatter, _ = _memo_parse("row", Path(path), _read_skill_text(Path(path))[:4000],
                                          _catalog_row_fields)
-        except Exception:
+        except (OSError, UnicodeError):
+            continue
+        except Exception as e:
+            logger.debug("Skipping skill %s: failed to parse frontmatter: %s", path, e, exc_info=True)
             continue
         trigger = frontmatter.get("schedule") if isinstance(frontmatter, dict) else None
         if isinstance(trigger, str) and trigger.strip():

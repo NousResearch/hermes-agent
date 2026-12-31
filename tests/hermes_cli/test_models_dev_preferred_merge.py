@@ -63,8 +63,9 @@ class TestProviderModelIdsPreferred:
         """Coding keys discover K3; legacy Moonshot keys must not advertise it."""
 
         class Response:
-            def __init__(self, body: bytes):
+            def __init__(self, body: bytes, headers: dict | None = None):
                 self._body = body
+                self.headers = headers or {}
 
             def read(self):
                 return self._body
@@ -120,6 +121,67 @@ class TestProviderModelIdsPreferred:
         assert all(model.lower() != "k3" for model in custom_models)
         # Legacy / custom endpoints never advertise the k3 family at all
         # via live discovery (their curated floor may still carry kimi-k3).
+
+    def _discover_kimi_coding_with_body(self, body: bytes, headers: dict | None = None) -> list[str]:
+        """Run provider_model_ids('kimi-coding') against one canned /coding/v1/models body.
+
+        Asserts the Kimi profile really advertised ``Accept-Encoding: gzip`` on the probe so
+        these cases exercise the exact header/transport combination that fails in #156423.
+        """
+        class Response:
+            def __init__(self, raw: bytes, resp_headers: dict | None = None):
+                self._raw = raw
+                self.headers = resp_headers or {}
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def fake_open(req, **_kwargs):
+            assert req.full_url == "https://api.kimi.com/coding/v1/models"
+            sent = {k.lower(): v for k, v in req.header_items()}
+            assert "gzip" in sent.get("accept-encoding", "").lower()
+            return Response(body, headers)
+
+        with (
+            patch("hermes_cli.urllib_security.open_credentialed_url", side_effect=fake_open),
+            patch(
+                "hermes_cli.auth.resolve_api_key_provider_credentials",
+                return_value={"api_key": "sk-kimi-test", "base_url": "https://api.kimi.com/coding"},
+            ),
+        ):
+            return provider_model_ids("kimi-coding")
+
+    def test_kimi_coding_gzip_catalog_discovers_live_only_id(self):
+        """A gzip-encoded /models reply must surface a model absent from the static list."""
+        import gzip
+
+        assert "k3.2-flash" not in _PROVIDER_MODELS["kimi-coding"]
+        body = gzip.compress(b'{"data":[{"id":"k3.2-flash"},{"id":"k3.1-pro"}]}')
+        models = self._discover_kimi_coding_with_body(body, {"Content-Encoding": "gzip"})
+        assert "k3.2-flash" in models
+        assert all(m.lower() != "k3" for m in models)
+
+    def test_kimi_coding_plain_catalog_discovers_live_only_id(self):
+        """Control: plain JSON discovery still surfaces the same live-only ID."""
+        assert "k3.2-flash" not in _PROVIDER_MODELS["kimi-coding"]
+        body = b'{"data":[{"id":"k3.2-flash"}]}'
+        models = self._discover_kimi_coding_with_body(body, {"Content-Type": "application/json"})
+        assert "k3.2-flash" in models
+        assert all(m.lower() != "k3" for m in models)
+
+    def test_kimi_coding_malformed_gzip_falls_back_to_curated(self):
+        """Corrupt gzip must hit the existing None -> curated fallback, never raise."""
+        corrupt = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03not-a-valid-deflate-stream"
+        models = self._discover_kimi_coding_with_body(corrupt, {"Content-Encoding": "gzip"})
+        assert isinstance(models, list) and models
+        assert "k3.2-flash" not in models
+        assert all(mid in models for mid in _PROVIDER_MODELS["kimi-coding"])
 
     def test_kimi_setup_flow_uses_same_coding_plan_catalog(self):
         """The setup wizard must not carry a stale duplicate Kimi model list."""

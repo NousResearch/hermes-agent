@@ -746,6 +746,9 @@ class ProviderProfile:
         and forwards self.default_headers. Override to customise auth, path,
         response shape, or to return None for providers with no REST catalog.
 
+        Compressed bodies (gzip magic, or ``Content-Encoding: deflate``) are
+        decompressed before JSON parsing. Malformed compressed bodies return None.
+
         Callers must always fall back to the static _PROVIDER_MODELS list
         when this returns None.
         """
@@ -774,8 +777,10 @@ class ProviderProfile:
                 url += "/v1"
             url += "/models"
 
+        import gzip
         import json
         import urllib.request
+        import zlib
 
         from hermes_cli.urllib_security import open_credentialed_url
 
@@ -792,7 +797,25 @@ class ProviderProfile:
 
         try:
             with open_credentialed_url(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode())
+                raw = resp.read()
+                headers = getattr(resp, "headers", None)
+                content_encoding = (
+                    str(headers.get("Content-Encoding") or "").strip().lower()
+                    if headers is not None
+                    else ""
+                )
+                # urllib never decompresses, yet profiles forward inference headers such as
+                # Kimi's ``Accept-Encoding: gzip`` (an httpx brotli workaround) on this probe.
+                # Without inflating here the body fails UTF-8 decode and the picker silently
+                # falls back to the static curated catalog (#156423). Trust the gzip magic
+                # bytes when present and only inflate ``deflate`` on its header so plain
+                # JSON mislabelled as gzip still parses; corrupt bodies raise into the
+                # existing ``return None`` fallback below.
+                if raw[:2] == b"\x1f\x8b":
+                    raw = gzip.decompress(raw)
+                elif "deflate" in content_encoding:
+                    raw = zlib.decompress(raw)
+                data = json.loads(raw.decode("utf-8"))
             items = data if isinstance(data, list) else data.get("data", [])
             from hermes_cli.chat_catalog import chat_catalog_ids
 

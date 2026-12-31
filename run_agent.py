@@ -1038,7 +1038,7 @@ class AIAgent(
         from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming
         try:
             warming_in_flight = bool(cancel_prompt_cache_warming(self, "agent_close"))
-        except Exception:
+        except Exception:  # health: allow BLE001 -- a warmer failure must never block agent teardown
             warming_in_flight = False
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)

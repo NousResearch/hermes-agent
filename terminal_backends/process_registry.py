@@ -37,7 +37,7 @@ from agent.completion_notices.rendering import (
     HEARTBEAT_OUTPUT_CHARS, format_process_notification, is_child_process_notification, should_surface_notification)
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
-from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, ensure_output_log, open_output_log, record_exit_command, worker_output_log
+from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, ensure_output_log, open_output_log, record_exit_command, relay_output_command, worker_output_log
 from terminal_backends.process_owner import conversation_home, started_in_profile
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
@@ -782,7 +782,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                                     persist_on_release=persist_on_release)
         pty_scope_attempted = False
         # A worker's pipe or PTY dies with the worker (the child's next write is SIGPIPE): write to a log.
-        log = worker_output_log(session.id)
+        log, wrap = worker_output_log(session.id), record_exit_command
         if use_pty and log is None:
             try:
                 return self._spawn_local_pty(session, safe_command, env_vars)
@@ -801,10 +801,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                         ) from e
                     session.systemd_unit = ""
         if log is None and _IS_LINUX and _is_supervised_gateway_process() and _systemd_run_user_scope_available():
-            log = ensure_output_log(session.id)  # a scoped job outlives a gateway restart; its pipe would not (#178927)
+            log, wrap = ensure_output_log(session.id), relay_output_command  # the job outlives a restart, its pipe would not (#178927)
         _popen_kwargs = {"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}
         unit_suffix = f"{session.id}-pipe-fallback" if pty_scope_attempted else session.id
-        spawn_argv = self._scope_argv(session, record_exit_command(log, safe_command) if log else safe_command,
+        spawn_argv = self._scope_argv(session, wrap(log, safe_command) if log else safe_command,
                                       unit_suffix, "Local")
         spawn_env = self._spawn_env(env_vars)
         if session.systemd_unit:

@@ -11,6 +11,7 @@ import codecs
 from contextlib import suppress
 import logging
 import os
+import shlex
 from pathlib import Path
 import time
 from typing import Optional
@@ -67,9 +68,24 @@ def _exit_path(log) -> Path:
 def record_exit_command(log: Path, command: str) -> str:
     """Prefix ``command`` so the shell writes its exit status beside the log: an interpreter
     that adopts the process after the spawner exited has no Popen to wait on."""
-    import shlex
     target = shlex.quote(_exit_path(log).as_posix())
     return f"__hermes_exit_file={target}; trap 'printf \"%s\\n\" \"$?\" > \"$__hermes_exit_file\"' EXIT\n{command}"
+
+
+def relay_output_command(log: Path, command: str) -> str:
+    """``record_exit_command`` for a job in its own systemd scope, whose command writes to a pipe that
+    a ``cat`` beside it appends to the log. With the log itself as its stdout, ``echo x >/dev/stderr`` would
+    reopen the file and empty it. The ``cat`` outlives the spawner as the command does. A child left behind
+    keeps the pipe open, so the last output is awaited one second at most."""
+    pipe, status = (shlex.quote(path.as_posix()) for path in (Path(log).with_suffix(".pipe"), _exit_path(log)))
+    # A fifo, not ``> >(cat)``: the user's shell may be a plain ``sh``. ``$(... &)`` keeps an interactive
+    # shell from announcing the job, and ending on a subshell's status keeps a login shell from saying "logout".
+    return (
+        f"mkfifo -m 600 {pipe}; exec 8>&1; __hermes_cat=$( (exec >&8 8>&-; exec cat <{pipe}) & echo $!); exec 9>{pipe}; rm -f {pipe}\n"
+        f"(\n{command}\n) >&9 2>&1 8>&- 9>&-; __hermes_rc=$?; exec 8>&- 9>&-; __hermes_i=0\n"
+        'while [ "$__hermes_i" -lt 20 ] && kill -0 "$__hermes_cat" 2>/dev/null; do '
+        "sleep 0.05; __hermes_i=$((__hermes_i+1)); done\n"
+        f"printf '%s\\n' \"$__hermes_rc\" >{status}; (exit \"$__hermes_rc\")")
 
 
 def recorded_exit_code(log) -> Optional[int]:

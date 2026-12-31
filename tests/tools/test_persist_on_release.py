@@ -212,6 +212,26 @@ def test_a_scoped_job_outlives_a_requested_restart_but_not_a_forced_one(tmp_path
 
 
 @pytest.mark.platforms("linux")
+@pytest.mark.parametrize("command, code, output", [
+    ("echo first; echo err >/dev/stderr; echo last; exit 3", 3, "first\nerr\nlast"),  # reopens its own stdout
+    ("sleep 30 & echo DONE", 0, "DONE"),  # a child that keeps the output open does not hold the job
+])
+def test_a_scoped_job_keeps_all_its_output_and_ends_with_its_command(tmp_path, monkeypatch, command, code, output):
+    from terminal_backends import process_registry as pr
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(pr, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(pr, "_systemd_run_user_scope_available", lambda: True)
+    monkeypatch.setattr(pr, "_build_systemd_scope_argv", lambda argv, unit_suffix, **kw: list(argv))
+    monkeypatch.setattr(pr, "_stop_systemd_unit", lambda unit: True)
+    registry = pr.ProcessRegistry()
+    job = registry.spawn_local(command, cwd=str(tmp_path), task_id="t")
+    result = registry.wait(job.id, timeout=20)
+    assert (result["status"], result["exit_code"]) == ("exited", code), result
+    assert output in result["output"], result
+
+
+@pytest.mark.platforms("linux")
 def test_after_a_restart_each_profile_finds_its_own_job(tmp_path, monkeypatch):
     """The registry is shared, so the launch profile's checkpoint also lists beta's job. Only beta's own
     pass can read that job's log; adopting it from the launch profile lost its output and exit code."""

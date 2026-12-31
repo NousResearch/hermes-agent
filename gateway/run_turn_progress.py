@@ -102,6 +102,18 @@ def _owed_send_failed(st) -> bool:
     return True
 
 
+# An edit whose anchor message was deleted is the one recoverable edit failure: the bubble can be
+# re-created with the complete coalesced history and editing continues on the new id. Chat-level
+# not-found, permission and markup failures stay send-only.
+_STALE_PROGRESS_EDIT_MARKERS = ("message to edit not found", "message_id_invalid")
+
+
+def _is_stale_progress_edit_error(error: Any) -> bool:
+    """True only for a verified stale/deleted-message edit failure."""
+    normalized = str(error or "").lower()
+    return any(marker in normalized for marker in _STALE_PROGRESS_EDIT_MARKERS)
+
+
 def _is_unconfirmed_edit(result) -> bool:
     """True when an edit may have landed and nothing shows that any of it did (an SDK transport's
     ``uncertain`` receipt). Repeating it on the same message posts nothing twice."""
@@ -812,6 +824,86 @@ class GatewayTurnProgressMixin:
         st.owed_fresh = st.flood_pending = bool(rest)
         return True
 
+    async def _send_progress_only(self, st, msg) -> bool:
+        """Send-only progress: split an oversized item into platform-sized pieces before sending."""
+        ctx = self._ctx  # ty: ignore[missing-attribute]
+        lines = [msg] if isinstance(msg, str) else list(msg)
+        for group in self._split_progress_groups(st, lines):
+            result = await self._send_progress_text(st, self._progress_text(group))
+            if self._settle_partial_progress(st, result, []):
+                st.can_edit = False
+                return True
+            if not result.success:
+                flooded = _note_flood(st, result)
+                if st.owed_fresh and not flooded and _owed_send_failed(st):
+                    return True
+                if not flooded:
+                    st.flood_pending = False
+                    if _latest_only(ctx):
+                        st.progress_lines = []
+                return True
+            st.flood_pending = False
+            st.owed_fresh, st.owed_send_failures = False, 0
+            if result.message_id:
+                st.progress_msg_id = result.message_id
+        if _latest_only(ctx):
+            st.progress_lines = []
+        return True
+
+    async def _send_progress_groups_bounded(self, st, lines: list) -> str:
+        """Deliver *lines* as fresh cap-sized progress bubbles without an editable anchor yet.
+
+        Returns ``"editable"`` (last bubble became the anchor), ``"sent_only"`` (landed, editing
+        unavailable), ``"owed"`` (confirmed non-delivery: unsent lines stay in ``progress_lines``)
+        or ``"settled"`` (partial/ambiguous/chronic failure: the history must not be replayed).
+        """
+        groups = self._split_progress_groups(st, lines)
+        editable = st.can_edit
+        for i, group in enumerate(groups):
+            result = await self._send_progress_text(st, self._progress_text(group))
+            rest = [line for g in groups[i + 1:] for line in g]
+            if self._settle_partial_progress(st, result, rest):
+                st.can_edit = False
+                return "settled"
+            if result.success:
+                st.flood_pending = False
+                if not result.message_id:
+                    editable = st.can_edit = False
+                elif editable:
+                    st.progress_msg_id = result.message_id
+                continue
+            if _note_flood(st, result):
+                st.progress_msg_id = None
+                st.progress_lines = [line for g in groups[i:] for line in g]
+                st.can_edit = editable
+                return "owed"
+            if editable and getattr(result, "retryable", False) and not BasePlatformAdapter._is_timeout_error(result.error):
+                st.progress_msg_id = None
+                st.progress_lines = [line for g in groups[i:] for line in g]
+                if _owed_send_failed(st):
+                    st.can_edit = True
+                    return "owed"
+                st.can_edit = False
+                st.progress_lines = []
+                return "settled"
+            st.progress_msg_id, st.can_edit, st.progress_lines = None, False, []
+            st.flood_pending = False
+            return "settled"
+        st.flood_pending = False
+        if editable and st.can_edit:
+            st.progress_lines = groups[-1]
+            st.owed_send_failures = 0
+            return "editable"
+        st.can_edit, st.progress_lines = False, []
+        return "sent_only"
+
+    async def _replace_stale_progress_anchor(self, st) -> str:
+        """The editable bubble was deleted: re-send the complete coalesced buffer as fresh bubbles."""
+        st.progress_msg_id, st.shown, st.can_edit = None, None, True
+        if not st.progress_lines:
+            return "settled"
+        return await self._send_progress_groups_bounded(st, st.progress_lines)
+
     async def _owed_tail_blocks(self, st) -> bool:
         """Deliver the owed tail of a partial split first; True while it is still owed (newer progress
         then waits behind it, so the chat reads in order)."""
@@ -859,6 +951,9 @@ class GatewayTurnProgressMixin:
             if not result.success:
                 if getattr(result, "retryable", False) or _note_flood(st, result):
                     logger.debug("[%s] Transient overflow edit failure — keeping can_edit=True", st.adapter.name)
+                    return True
+                if _is_stale_progress_edit_error(getattr(result, "error", "")):
+                    await self._replace_stale_progress_anchor(st)
                     return True
                 st.can_edit = False
                 # Fall back to the existing non-edit behavior.
@@ -926,9 +1021,24 @@ class GatewayTurnProgressMixin:
 
     async def _flush_progress_edit(self, st) -> None:
         text = self._progress_text(st.progress_lines)
-        if st.can_edit and text and st.progress_msg_id and not _in_flood_window(st) and st.shown != (st.progress_msg_id, text):
-            with suppress(Exception):
-                await self._edit_progress_message(st, st.progress_msg_id, text)
+        if not (st.can_edit and text and st.progress_msg_id) or _in_flood_window(st) or st.shown == (st.progress_msg_id, text):
+            return
+        result = None
+        with suppress(Exception):
+            result = await self._edit_progress_message(st, st.progress_msg_id, text)
+        if result is None or result.success:
+            return
+        if _owe_unconfirmed_edit(st, result) or self._settle_partial_progress(st, result, []):
+            return
+        flooded = _note_flood(st, result)
+        if getattr(result, "retryable", False) or flooded:
+            return  # deferred: the buffer and anchor stay pending, no fresh-message fallback
+        if _is_stale_progress_edit_error(getattr(result, "error", "")):
+            await self._replace_stale_progress_anchor(st)
+            return
+        st.progress_msg_id, st.can_edit = None, False
+        await self._send_progress_only(st, text)
+        st.progress_lines, st.flood_pending = [], False
 
     async def _flush_unsent_lines(self, st) -> None:
         """Turn end without edits (one message per tool): the held line and everything still queued go out
@@ -1002,8 +1112,10 @@ class GatewayTurnProgressMixin:
     async def _progress_send_or_edit(self, st, msg) -> bool:
         """Deliver this tick's bubble. Returns False on a transient edit failure (retry next tick).
 
-        Transient network errors (ConnectError, timeouts) must not disable editing; only permanent
-        failures (not found, permissions) set can_edit=False. Flood control backs off but keeps editing.
+        Transient network errors (ConnectError, timeouts) must not disable editing; a verified
+        stale/deleted-message failure re-anchors the complete history on a fresh editable bubble,
+        while other permanent failures (permissions, chat-level not found) set can_edit=False.
+        Flood control backs off but keeps editing.
         """
         ctx = self._ctx  # ty: ignore[missing-attribute]
         if _in_flood_window(st):
@@ -1033,21 +1145,24 @@ class GatewayTurnProgressMixin:
                 # stays intact; a later tick (or the final flush) edits the same bubble.
                 logger.info("[%s] Progress edit flood control, backing off", st.adapter.name)
                 return False
+            if _is_stale_progress_edit_error(getattr(result, "error", "")):
+                outcome = await self._replace_stale_progress_anchor(st)
+                return outcome != "owed"
             st.can_edit = False
+            st.progress_msg_id = None
             if _latest_only(ctx):
                 return await self._progress_send_or_edit(st, msg)
-            result = await self._send_progress_text(st, msg)
-            if not self._settle_partial_progress(st, result, []):
-                _settle_progress_send(st, result)
-            return True
+            return await self._send_progress_only(st, msg)
         if not st.can_edit and _latest_only(ctx):  # without edits only text that is not a tool action goes out
             st.progress_lines = _unshown_lines(st, st.progress_lines, actions=False)
             msg = self._progress_text(st.progress_lines)
             if not msg:
                 st.flood_pending = False
                 return True
-        # First tool: send all accumulated text as a new message; editing unsupported: just this line.
-        result = await self._send_progress_text(st, "\n".join(st.progress_lines) if st.can_edit else msg)
+        if not st.can_edit:
+            return await self._send_progress_only(st, msg)
+        # First tool: send all accumulated text as a new message.
+        result = await self._send_progress_text(st, "\n".join(st.progress_lines))
         if self._settle_partial_progress(st, result, []):
             return True
         if st.owed_fresh and not result.success and not _note_flood(st, result) and _owed_send_failed(st):

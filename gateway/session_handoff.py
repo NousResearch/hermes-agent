@@ -9,8 +9,6 @@ home channel) is that profile's, the one the watcher delivers through. SQLite ru
 import asyncio
 from functools import partial
 
-from agent.i18n import t
-from gateway.early_attach import is_open
 from gateway.session_busy_controls import authorize
 from gateway.session_persistence import authority_persistence
 from persistence.authority.coordination import HandoffStatus
@@ -88,7 +86,9 @@ async def request(connection, ref, params):
     if not isinstance(platform_name, str) or not platform_name.strip():
         raise HandoffRefusal('invalid_params', 'platform required', field='platform')
     platform_name = platform_name.strip().lower()
+    from gateway.early_attach import is_open
     if is_open(connection.authority.runner):
+        from agent.i18n import t
         # Its consumer starts after the logins; clients give up on a pending handoff after a minute.
         raise HandoffRefusal('command_unavailable', t('gateway.busy.still_starting_retry'))
     live = connection.authority.sessions[ref.session_id]

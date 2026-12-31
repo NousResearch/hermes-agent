@@ -96,8 +96,9 @@ async def test_a_turn_a_limit_cut_short_names_that_limit(result, stop_reason):
 def test_only_the_models_own_output_cap_counts_as_one():
     """``truncated`` also stamps a dropped stream, a full context window and a loop Hermes cut itself."""
     from types import SimpleNamespace
+    from unittest.mock import MagicMock
     from agent.chat_completion_helpers import PARTIAL_STREAM_STUB_ID
-    from agent.turn_truncation import _Trunc
+    from agent.turn_truncation import _Trunc, continue_codex_incomplete
 
     def capped(window_filled=None, **response):
         agent = SimpleNamespace(_persist_session=lambda *_a: None)
@@ -109,13 +110,7 @@ def test_only_the_models_own_output_cap_counts_as_one():
     assert capped(id='r', _runaway_repetition=True) is False
     assert capped(id='r', window_filled=(100, 100)) is False
 
-
-def test_a_responses_reply_that_keeps_hitting_its_cap_counts_too():
-    """The Responses API continues a capped reply on its own path; the turn still ended on the output cap."""
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-    from agent.turn_truncation import continue_codex_incomplete
-
+    # The Responses API continues a capped reply on its own path.
     def ended(reason):
         agent = MagicMock(_codex_incomplete_retries=2, _codex_reasoning_only_streak=0)
         agent._build_assistant_message.return_value = {"role": "assistant", "content": "section 3"}

@@ -295,6 +295,9 @@ Use `keep_env` for declared profile values, not literal credentials. A custom cl
 can read `services.login_dir` and `services.owner_setting(key)` without opening profile files.
 Use `services.plugin_setting(key, default)` for a setting each profile chooses for itself. It reads the
 serving profile's `plugins.entries.<id>.settings` on every call. `owner_setting` ignores the serving profile.
+Start your own CLI with `services.process_env(keep)`. It includes the standard proxy and CA variables, and a
+proxy URL may contain a password, so never log it. `services.env_present(names)` reports which declared names
+are set, without their values.
 
 For a model profile that stores a listing, use `plugin.model_provider(factory)`.
 The factory takes `ModelServices` and returns a `ModelProvider` or `ProviderProfile`.

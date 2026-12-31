@@ -778,12 +778,28 @@ ModelServices.plugin_setting(key: str, default: object = None) -> object
 
 A new environment for a process this package starts, with Hermes' secrets removed.
 
-Built by Hermes for the serving profile. Each name in *keep* carries that profile's own value.
-Hermes passes basic runtime variables such as PATH and HOME. Each additional name
-needs `requires_env` or `optional_env`. Names Hermes never passes to a child raise `ValueError`.
+Built by Hermes for the serving profile. Hermes passes basic runtime variables such as PATH, HOME,
+USER and TZ, and the standard proxy and CA bundle variables. A proxy URL may contain a user name
+and password, so do not log this mapping.
+
+Each name in *keep* carries that profile's own value and needs `requires_env` or `optional_env`.
+Names Hermes never passes to a child raise `ValueError`.
 
 ```python
 ModelServices.process_env(keep: Sequence[str] = ()) -> dict[str, str]
+```
+
+### ModelServices.env_present [#model-services-env-present]
+
+Which of *names* are set to a non-empty value for the serving profile. Returns no values.
+
+Counts variables Hermes removes from a child, such as another provider's base URL, so a package
+can refuse a conflicting setup. So a name can be reported as set although `process_env(keep)` does
+not pass it to a served profile's child. Each name needs `requires_env` or `optional_env`; any other
+raises `ValueError`.
+
+```python
+ModelServices.env_present(names: Sequence[str]) -> frozenset[str]
 ```
 
 ## NavigationDecision [#navigation-decision]

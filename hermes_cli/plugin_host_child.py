@@ -1025,6 +1025,9 @@ class _RelayedModelHost:
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
         return {str(name): str(value) for name, value in self._fact("process_env")(keep).items()}
 
+    def env_present(self, names: tuple[str, ...]) -> frozenset[str]:
+        return frozenset(self._fact("env_present")(names))
+
 
 def _host_unsupported_reason(profile: Any) -> str | None:
     """Why *profile* cannot run behind the plugin host (Hermes then refuses it), or None."""

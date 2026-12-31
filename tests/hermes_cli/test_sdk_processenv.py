@@ -219,6 +219,101 @@ def test_model_package_reads_its_plugins_settings_in_the_serving_profile(
                         host.shutdown()
 
 
+_ENVIRONMENT = """
+from hermes_sdk import Plugin
+from hermes_sdk.providers import ProviderProfile
+
+plugin = Plugin()
+
+
+def build(services):
+    class Environment(ProviderProfile):
+        def build_extra_body(self, keep=(), names=(), **kwargs):
+            return {"env": services.process_env(keep), "present": sorted(services.env_present(names))}
+    try:
+        services.env_present(("CLI_FLAG",))
+    except RuntimeError:
+        return Environment(name="environment")
+
+
+plugin.model_provider(build)
+"""
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_model_package_children_keep_network_settings_but_no_other_profiles_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    home = _home_with_plugins(tmp_path, monkeypatch, {"environment": _ENVIRONMENT}, isolation=mode)
+    names = ("CLI_FLAG", "CLI_BLANK", "LAUNCH_FLAG", "CLI_TOKEN", "ANTHROPIC_BASE_URL")
+    (home / "plugins" / "environment" / "plugin.yaml").write_text(
+        f"name: environment\nkind: model-provider\noptional_env: [{', '.join(names)}]\n")
+    served = home / "profiles" / "work"
+    served.mkdir(parents=True)
+    shutil.copytree(home / "plugins", served / "plugins")
+    shutil.copy(home / "config.yaml", served / "config.yaml")
+    (home / ".env").write_text("LAUNCH_FLAG=launch\n")
+    proxy = "HTTPS_PROXY" if os.name == "nt" else "https_proxy"  # Windows folds the case
+    inherited = {"USER": "someone", "TZ": "UTC", proxy: "http://user:pass@shell.invalid:1", "NO_PROXY": "localhost",
+                 "NODE_EXTRA_CA_CERTS": "/ca.pem"}
+    exported = {"CLI_FLAG": "1", "CLI_BLANK": "", "LAUNCH_FLAG": "launch", "CLI_TOKEN": "launch-token",
+                "ANTHROPIC_BASE_URL": "https://launch.invalid"}
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {**inherited, **exported, "PRIVATE_LABEL": "x"}.items():
+        monkeypatch.setenv(name, value)
+    keep = tuple(name for name in names if name != "ANTHROPIC_BASE_URL")
+    managers = []
+
+    def ask(where: Path, secrets: dict[str, str], **query: tuple[str, ...]) -> dict:
+        with bind_state(scope_for_profile(where), secrets=secrets, terminal=False):
+            profile = providers.get_provider_profile("environment")
+            assert profile is not None, providers.plugin_load_errors()
+            return profile.build_extra_body(**query)
+
+    with isolated_provider_registry():
+        try:
+            for where in (home, served):
+                with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+                    managers.append(plugins.get_plugin_manager())
+                    managers[-1].discover_and_load(force=True)
+            own = ask(home, {}, keep=keep, names=names)
+            assert inherited.items() <= own["env"].items() and "PRIVATE_LABEL" not in own["env"]
+            assert {name: own["env"][name] for name in keep} == {name: exported[name] for name in keep}
+            assert own["present"] == sorted(set(names) - {"CLI_BLANK"})
+
+            other = ask(served, {}, keep=keep, names=names)
+            assert inherited.items() <= other["env"].items() and "PRIVATE_LABEL" not in other["env"]
+            assert not set(keep) & other["env"].keys()
+            assert "ANTHROPIC_BASE_URL" in other["present"] and "LAUNCH_FLAG" not in other["present"]
+
+            mine = {"HTTPS_PROXY": "http://work.invalid:2", "CLI_FLAG": "0", "CLI_TOKEN": "work-token"}
+            env = ask(served, mine, keep=("CLI_FLAG", "CLI_TOKEN"))["env"]
+            assert mine.items() <= env.items() and "https_proxy" not in env
+
+            with pytest.raises(Exception, match="declare PRIVATE_LABEL"):
+                ask(home, {}, names=("PRIVATE_LABEL",))
+        finally:
+            for where, manager in zip((home, served), managers):
+                with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+                    manager.unload()
+                    if host := manager._running_plugin_host():
+                        host.shutdown()
+
+
+def test_acp_settings_still_replace_an_inherited_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hermes_sdk.models import AcpOptions, ExternalProcess, ModelProvider
+    from providers.model import acp_environment
+
+    monkeypatch.setenv("https_proxy", "http://shell.invalid:1")
+    monkeypatch.setenv("TZ", "UTC")
+    options = AcpOptions(env={"HTTPS_PROXY": "http://plugin.invalid:2"})
+    env = acp_environment(ModelProvider("acp", ExternalProcess("sample-cli", acp=options)).profile())
+    assert (env["HTTPS_PROXY"], env["TZ"], "https_proxy" in env) == ("http://plugin.invalid:2", "UTC", False)
+    with pytest.raises(ValueError, match="cannot override"):
+        acp_environment(ModelProvider("acp", ExternalProcess("sample-cli", acp=AcpOptions(env={"PATH": "/x"}))).profile())
+
+
 def test_native_registration_keeps_no_credential(monkeypatch: pytest.MonkeyPatch) -> None:
     from hermes_sdk.models import ClientOptions, ExternalProcess, ModelProvider, ProcessClient
 

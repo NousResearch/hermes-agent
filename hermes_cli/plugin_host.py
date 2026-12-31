@@ -1059,6 +1059,7 @@ def _model_host_refs(host: Callable[[], ModelHost]) -> dict[str, tuple[int, Call
         "owner_setting": lambda key: host().owner_setting(key),
         "plugin_setting": lambda key: host().plugin_setting(key),
         "process_env": lambda keep: host().process_env(tuple(keep)),
+        "env_present": lambda names: host().env_present(tuple(names)),
     }
     return {name: (-1 - secrets.randbits(128), fn) for name, fn in facts.items()}
 

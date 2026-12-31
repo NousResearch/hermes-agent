@@ -10,6 +10,11 @@ if TYPE_CHECKING:
 
 CLI_LOGIN_DIRS = "cli-logins"
 
+_PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+# Passed to every CLI besides the basic runtime names. A provider's own ``AcpOptions.env`` may replace them.
+NETWORK_ENV = ("USER", "LOGNAME", "TZ", *_PROXY_ENV, *(name.lower() for name in _PROXY_ENV),
+               "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")
+
 
 def model_manifest(directory: Path, installed: Path | None = None) -> "PluginManifest":
     """*directory*'s manifest. A package its parent plugin lists under ``provides_model_providers`` is keyed
@@ -62,6 +67,8 @@ class ModelHost(Protocol):
 
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]: ...
 
+    def env_present(self, names: tuple[str, ...]) -> frozenset[str]: ...
+
 
 class ProfileModelHost:
     """Answers for one model package from the profile scope bound to the calling thread."""
@@ -90,6 +97,9 @@ class ProfileModelHost:
 
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
         return process_env(keep, self._manifest)
+
+    def env_present(self, names: tuple[str, ...]) -> frozenset[str]:
+        return env_present(names, self._manifest)
 
 
 def owner_setting(package: str, key: str) -> tuple[object, ...]:
@@ -146,7 +156,8 @@ def process_env(keep: Sequence[str], manifest: "PluginManifest | None") -> dict[
     Each name in *keep* carries the serving profile's own value. A name Hermes never passes to a child is
     refused; each additional name needs a declaration in *manifest*.
     """
-    from agent.secret_scope import get_secret
+    from agent.secret_scope import current_secret_scope, get_secret
+    from hermes_cli.profile_env import is_global_env
     from hermes_cli.plugins_manifest import require_declared_env
     from terminal_backends.local import _scrub_credentials, served_profile_child_env
 
@@ -162,8 +173,31 @@ def process_env(keep: Sequence[str], manifest: "PluginManifest | None") -> dict[
     runtime = ("PATH", "HOME", "HERMES_HOME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "TERM",
                "USERPROFILE", "SYSTEMROOT", "SystemRoot", "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC")
     env = {key: base[key] for key in runtime if key in base}
+    own = {key: value for key, value in (current_secret_scope() or {}).items() if not is_global_env(key)}
+    # A profile's own HTTPS_PROXY also replaces an inherited https_proxy, which many clients read first.
+    inherited = base.keys() - {spelling for key in own for spelling in (key.upper(), key.lower())}
+    for name in NETWORK_ENV:
+        if name in own:
+            env[name] = own[name]
+        elif name in inherited:
+            env[name] = base[name]
     for name in names:
         value = get_secret(name)
         if value is not None:
             env[name] = value
     return env
+
+
+def env_present(names: Sequence[str], manifest: "PluginManifest") -> frozenset[str]:
+    """Which of *names* have a non-empty value for the serving profile, before the scrub removes any.
+
+    A value from the ``.env`` or secret source of another profile does not count.
+    """
+    from agent.secret_scope import get_secret
+    from hermes_cli.plugins_manifest import require_declared_env
+    from terminal_backends.local import build_subprocess_env
+
+    for name in names:
+        require_declared_env(manifest, name)
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, strip_launch_profile=True)
+    return frozenset(name for name in names if get_secret(name) or env.get(name))

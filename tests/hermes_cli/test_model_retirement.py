@@ -4,6 +4,17 @@ from __future__ import annotations
 import pytest
 
 
+@pytest.mark.parametrize("provider", ["openai-api", "anthropic", ""])
+def test_startup_skips_model_normalization_for_providers_without_retirements(provider, monkeypatch):
+    from hermes_cli.model_retirement import warn_retired_models_at_startup
+
+    def unexpected_normalization(*args, **kwargs):
+        pytest.fail("Startup should not load the model catalog for an unrelated provider")
+
+    monkeypatch.setattr("hermes_cli.model_normalize.normalize_model_for_provider", unexpected_normalization)
+    warn_retired_models_at_startup({"model": {"provider": provider, "default": "gpt-5.5"}})
+
+
 @pytest.mark.parametrize(("provider", "model", "retired"), [
     ("openai-codex", "gpt-5.5", True),
     ("chatgpt", "openai/gpt-5.4-900k", True),

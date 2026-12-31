@@ -1,6 +1,7 @@
-"""Host facts for model-provider packages: manifest, declared secrets, owner settings and child environment."""
+"""Host facts for model-provider packages: manifest, declared secrets, settings and child environment."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from datetime import date, time
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -14,17 +15,20 @@ def model_manifest(directory: Path, installed: Path | None = None) -> "PluginMan
     """*directory*'s manifest. A package its parent plugin lists under ``provides_model_providers`` is keyed
     ``<plugin>/<dir>``, as provider discovery labels it: its own ``name`` may be another plugin's.
     *installed*: where the package is installed, when *directory* is a copy of it."""
+    from hermes_cli.plugin_identity import tree_key
     from hermes_cli.plugins_manifest import companion_providers, parse_manifest_file
     from pm.plugin_declarations import native_manifest_file, read_native_manifest
     from .manifest import _manifest
 
     parent = (installed or directory).parent
     owner = native_manifest_file(parent)
-    declared = read_native_manifest(owner).get("provides_model_providers") if owner else None
-    prefix = parent.name if directory.name in companion_providers(declared, parent) else ""
+    owned = read_native_manifest(owner) if owner else {}
+    prefix = parent.name if directory.name in companion_providers(owned.get("provides_model_providers"), parent) else ""
     manifest = parse_manifest_file(_manifest(directory), directory, "user", prefix)
     if manifest is None or manifest.kind != "model-provider":
         raise ValueError("Expected a model-provider manifest")
+    if prefix:
+        manifest.companion_of = str(tree_key("", parent.name, owned.get("name", parent.name)))
     return manifest
 
 
@@ -54,6 +58,8 @@ class ModelHost(Protocol):
 
     def owner_setting(self, key: str) -> tuple[object, ...]: ...
 
+    def plugin_setting(self, key: str) -> tuple[object, ...]: ...
+
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]: ...
 
 
@@ -78,6 +84,9 @@ class ProfileModelHost:
 
     def owner_setting(self, key: str) -> tuple[object, ...]:
         return owner_setting(self._manifest.key, key)
+
+    def plugin_setting(self, key: str) -> tuple[object, ...]:
+        return plugin_setting(self._manifest.companion_of or self._manifest.key, key)
 
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
         return process_env(keep, self._manifest)
@@ -106,6 +115,29 @@ def owner_setting(package: str, key: str) -> tuple[object, ...]:
         if value is not unset:
             values.append(copy.deepcopy(value))
     return tuple(values)
+
+
+def plugin_setting(plugin: str, key: str) -> tuple[object, ...]:
+    """*plugin*'s setting *key* in the serving profile's config as a one-item tuple, empty where it is not set."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.plugins_state import _nested_plugin_value, _plugin_relative_segments, _plugin_settings_entry
+
+    segments = _plugin_relative_segments(key)
+    entry = _plugin_settings_entry(load_config_readonly(), plugin) or {}
+    unset = object()
+    value = _nested_plugin_value(entry.get("settings"), segments, unset)
+    return () if value is unset else (_plain_setting(value),)
+
+
+def _plain_setting(value: object) -> object:
+    """A copy of a YAML value holding what the plugin host's wire carries, so both loaders return the same."""
+    if isinstance(value, (date, time)):  # a datetime is a date
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        return {str(_plain_setting(name)): _plain_setting(item) for name, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_plain_setting(item) for item in value]
+    return value
 
 
 def process_env(keep: Sequence[str], manifest: "PluginManifest | None") -> dict[str, str]:

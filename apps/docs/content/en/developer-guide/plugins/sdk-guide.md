@@ -293,6 +293,8 @@ with `computer_use.backend`; drivers require `plugins.isolation: in_process`. Dr
 Use `keep_env` for declared profile values, not literal credentials. A custom client supplies
 `create` for synchronous completions and `acreate` for asynchronous ones. Its model factory
 can read `services.login_dir` and `services.owner_setting(key)` without opening profile files.
+Use `services.plugin_setting(key, default)` for a setting each profile chooses for itself. It reads the
+serving profile's `plugins.entries.<id>.settings` on every call. `owner_setting` ignores the serving profile.
 
 For a model profile that stores a listing, use `plugin.model_provider(factory)`.
 The factory takes `ModelServices` and returns a `ModelProvider` or `ProviderProfile`.
@@ -341,7 +343,7 @@ The SDK import check does not accept internal Hermes modules as substitutes.
 
 ### Ship a model provider with another plugin
 
-List the direct child directory under `provides_model_providers: [route]` in the parent manifest. Give `route/plugin.yaml` its own `kind: model-provider` and declare the `ProviderProfile` in `route/__init__.py`. Hermes loads it in place. Disabling or removing the parent withdraws the profile from new lookups and removes its cached extraction. Do not copy the folder into another plugin directory. The companion's data directory, login folder and `plugins.entries.<id>.settings` belong to `<plugin folder>/route`, not to the `name` in `route/plugin.yaml`.
+List the direct child directory under `provides_model_providers: [route]` in the parent manifest. Give `route/plugin.yaml` its own `kind: model-provider` and declare the `ProviderProfile` in `route/__init__.py`. Hermes loads it in place. Disabling or removing the parent withdraws the profile from new lookups and removes its cached extraction. Do not copy the folder into another plugin directory. The companion's data directory, login folder and `plugins.entries.<id>.settings` belong to `<plugin folder>/route`, not to the `name` in `route/plugin.yaml`. `services.plugin_setting(key)` in the companion reads the parent plugin's settings instead, so both share one section.
 
 ## Add a CLI subcommand
 

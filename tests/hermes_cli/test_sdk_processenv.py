@@ -1,6 +1,7 @@
 """Model packages read host facts and start CLIs with Hermes' scrubbed environment, in both loaders."""
 
 import os
+import shutil
 from pathlib import Path
 from typing import Unpack
 
@@ -140,6 +141,82 @@ def test_model_package_reads_owner_facts_and_starts_clis_without_hermes_secrets(
             manager.unload()
             if mode == "host":
                 manager._plugin_host().shutdown()
+
+
+_SETTINGS = """
+from hermes_sdk import Plugin
+from hermes_sdk.providers import ProviderProfile
+
+plugin = Plugin()
+
+
+def build(services):
+    class Settings(ProviderProfile):
+        def build_extra_body(self, key="mode", **kwargs):
+            return {"value": services.plugin_setting(key, "unset")}
+    try:
+        services.plugin_setting("mode")
+    except RuntimeError:
+        return Settings(name=PROFILE)
+
+
+plugin.model_provider(build)
+"""
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_model_package_reads_its_plugins_settings_in_the_serving_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    home = _home_with_plugins(tmp_path, monkeypatch, {"solo": "PROFILE = 'solo'\n" + _SETTINGS}, isolation=mode)
+    served = home / "profiles" / "work"
+    (home / "plugins" / "solo" / "plugin.yaml").write_text("name: solo\nkind: model-provider\n")
+    kit = home / "plugins" / "kit-folder"
+    (kit / "route").mkdir(parents=True)
+    (kit / "plugin.yaml").write_text("name: kit\nprovides_model_providers: [route]\n")
+    (kit / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+    (kit / "route" / "plugin.yaml").write_text("name: kit-route\nkind: model-provider\n")
+    (kit / "route" / "__init__.py").write_text("PROFILE = 'kit-route'\n" + _SETTINGS)
+    shutil.copytree(home / "plugins", served / "plugins")
+
+    def configure(where: Path, value: str) -> None:
+        (where / "config.yaml").write_text(
+            f"plugins:\n  isolation: {mode}\n  enabled: [solo, kit]\n  entries:\n"
+            f"    solo: {{settings: {{mode: {value}, until: 2026-01-02T03:04:05, days: {{1: [2026-01-02]}}, blank: null}}}}\n"
+            f"    kit: {{settings: {{mode: kit-{value}}}}}\n    kit-folder/route: {{settings: {{mode: companion}}}}\n")
+
+    configure(home, "launch")
+    configure(served, "work")
+
+    def read(where: Path, name: str, key: str) -> object:
+        with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+            profile = providers.get_provider_profile(name)
+            assert profile is not None, providers.plugin_load_errors()
+            return profile.build_extra_body(key=key)["value"]
+
+    managers = []
+    with isolated_provider_registry():
+        try:
+            for where in (home, served):
+                with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+                    managers.append(plugins.get_plugin_manager())
+                    managers[-1].discover_and_load(force=True)
+            assert [read(where, "solo", "mode") for where in (home, served)] == ["launch", "work"]
+            assert [read(where, "kit-route", "mode") for where in (home, served)] == ["kit-launch", "kit-work"]
+            assert read(served, "solo", "until") == "2026-01-02T03:04:05"
+            assert read(served, "solo", "days") == {"1": ["2026-01-02"]}
+            assert read(served, "solo", "days.missing") == "unset"
+            assert read(served, "solo", "blank") is None
+            with pytest.raises(Exception, match="plugin-relative config key"):
+                read(served, "solo", "model.default")
+            configure(served, "changed")
+            assert read(served, "solo", "mode") == "changed"
+        finally:
+            for where, manager in zip((home, served), managers):
+                with bind_state(scope_for_profile(where), secrets={}, terminal=False):
+                    manager.unload()
+                    if host := manager._running_plugin_host():
+                        host.shutdown()
 
 
 def test_native_registration_keeps_no_credential(monkeypatch: pytest.MonkeyPatch) -> None:

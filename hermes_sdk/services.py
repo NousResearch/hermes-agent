@@ -1479,6 +1479,17 @@ class ModelServices:
         """
         return self._host.owner_setting(key)
 
+    def plugin_setting(self, key: str, default: object = None) -> object:
+        """This plugin's own setting *key* in the serving profile's config, or *default* when it is not set.
+
+        Read-only and read fresh on every call, from `plugins.entries.<id>.settings`. Dots select nested
+        values. A package shipped inside another plugin (`provides_model_providers`) reads that plugin's
+        settings. YAML dates and times arrive as ISO 8601 strings. For a guard a served profile must not
+        lift, use `owner_setting`.
+        """
+        found = self._host.plugin_setting(key)
+        return found[0] if found else default
+
     def process_env(self, keep: Sequence[str] = ()) -> dict[str, str]:
         """A new environment for a process this package starts, with Hermes' secrets removed.
 

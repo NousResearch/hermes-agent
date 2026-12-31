@@ -50,6 +50,10 @@ logger = logging.getLogger("gateway.run")
 # How long a turn ended in setup waits for its message to be stored; the write itself is never dropped.
 _ENDED_SETUP_WRITE_WAIT_S = 5.0
 
+# show_reasoning counts on these platforms only when set under display.platforms.<name>: Mattermost
+# threads get noisy, and an A2A reply is read by another agent, often one a different operator runs.
+_REASONING_PLATFORM_OPT_IN = frozenset({"mattermost", "a2a"})
+
 
 def _acp_launch(runner, source) -> bool:
     """An editor session: ACP shows no reasoning event yet, so its reply keeps the projected block."""
@@ -242,7 +246,7 @@ class GatewayTurnPersistenceMixin:
 
     def _hmwa_prepend_reasoning(self, agent_result, response, source, _intentional_silence):
         """Prepend the last reasoning block when show_reasoning is on for this platform. Mattermost
-        requires an explicit per-platform opt-in (scratch text, not final-answer content)."""
+        and A2A require an explicit per-platform opt-in (scratch text, not final-answer content)."""
         block = self._hmwa_reasoning_block(agent_result, response, source, _intentional_silence)
         return f"{block}\n\n{response}" if block else response
 
@@ -259,16 +263,20 @@ class GatewayTurnPersistenceMixin:
             return False
         from gateway.run import _load_gateway_config, _platform_config_key, _resolve_gateway_display_bool
         try:
+            config, key = _load_gateway_config(), _platform_config_key(source.platform)
+            if key in _REASONING_PLATFORM_OPT_IN and isinstance(config.get("display"), dict):
+                # Only the platform's own value counts: a blank one must not fall through to the global key.
+                config = {"display": {"platforms": config["display"].get("platforms")}}
             return _resolve_gateway_display_bool(
-                _load_gateway_config(), _platform_config_key(source.platform), "show_reasoning",
+                config, key, "show_reasoning",
                 default=bool(getattr(self, "_show_reasoning", False)), platform=source.platform,
-                require_platform_override_for={Platform.MATTERMOST},
+                require_platform_override_for=set(_REASONING_PLATFORM_OPT_IN),
             )
         except Exception:
             logger.debug("show_reasoning resolution failed; using the gateway default", exc_info=True)
-            return (
-                False if source.platform == Platform.MATTERMOST else bool(getattr(self, "_show_reasoning", False))
-            )
+            if getattr(source.platform, "value", source.platform) in _REASONING_PLATFORM_OPT_IN:
+                return False
+            return bool(getattr(self, "_show_reasoning", False))
 
     def _hmwa_reasoning_block(self, agent_result, response, source, _intentional_silence) -> str:
         """The rendered reasoning block for this turn's reply, or "" when none is shown."""

@@ -1,42 +1,37 @@
-.PHONY: setup test lint build clean install help
+.PHONY: help setup dev test test-all check lint lint-fix typecheck docs-install docs-build clean
 
-VENV ?= .venv
-PYTHON ?= python3
+help: ## Show available just recipes
+	@just --list
 
-help: ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
+setup: ## Provision the managed Python/test environment and JS workspace
+	just setup
+	just js-install
 
-setup: ## Install all dependencies
-	pip install uv
-	$(PYTHON) -m uv sync --locked --python 3.14 --extra all --group dev --extra anthropic --extra mistral --extra fal --extra modal --extra daytona --extra parallel-web --extra keychain
-	cd ui-tui && npm install
-	cd website && npm install
+dev: setup ## Provision the managed dev environment
+	@echo "Hermes Agent dev environment ready. Run 'make test ARGS=\"tests/agent/\"' to verify."
 
-test: ## Run test suite (pass args via ARGS, e.g. make test ARGS="tests/agent/ -v")
-	scripts/run_tests.sh $(ARGS)
+test: ## Run tests (pass ARGS="tests/agent/ -v"; defaults to the full suite)
+	@if [ -n "$(ARGS)" ]; then just test $(ARGS); else just test-all; fi
 
-lint: ## Run linting checks
-	ruff check .
-	ruff format --check .
+test-all: ## Run the full Python test suite
+	just test-all
 
-lint-fix: ## Auto-fix linting issues
-	ruff check --fix .
-	ruff format .
+check: ## Run every blocking lint/typecheck check CI runs
+	just check
 
-typecheck: ## Run type checking
-	ty check hermes_cli/ agent/ tools/
+lint: check ## Alias for check
 
-build: ## Build package
-	uv build
+lint-fix: ## Apply repo autofixes (pinned ruff + JS workspaces)
+	just fix
 
-clean: ## Clean build artifacts
-	rm -rf dist/ build/ *.egg-info .pytest_cache/ .ruff_cache/
-	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+typecheck: ## Typecheck through the repo check harness
+	just check
 
-install: ## Install in editable mode
-	pip install -e ".[all]"
+docs-install: ## Install the docs app's npm dependencies
+	just docs-install
 
-dev: setup install ## Full dev setup
-	@echo "Hermes Agent dev environment ready. Run 'make test' to verify."
+docs-build: ## Build the docs app
+	just docs-build
 
-.PRECIOUS: $(VENV)
+clean: ## Remove local cache artifacts
+	rm -rf .pytest_cache .ruff_cache

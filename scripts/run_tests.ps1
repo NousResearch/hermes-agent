@@ -1,15 +1,16 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Canonical test runner for hermes-agent on Windows.
-    Run this instead of calling pytest directly to match CI behavior.
+    Windows entry point for the canonical hermes-agent test runner.
 
 .DESCRIPTION
-    Enforces:
-      * Per-file subprocess isolation via run_tests_parallel.py (matches CI)
-      * TZ=UTC, LANG=C.UTF-8 (approximation on Windows)
-      * Credential env vars blanked
-      * Proper venv activation
+    Delegates to scripts/run_tests.sh through Bash so Windows uses the same
+    managed test-environment provisioning (run-in-hermes-env / PM test env),
+    child-environment allowlist, deterministic variables, and per-file
+    subprocess runner as every other host. This wrapper keeps no environment
+    selection or credential-filtering logic of its own.
+
+    Requires Bash (Git for Windows provides it; WSL works too).
 
     Usage:
       scripts\run_tests.ps1                          # full suite
@@ -24,80 +25,43 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# Activate venv (prefer .venv, fall back to venv)
-$venvPaths = @(
-    Join-Path $PSScriptRoot "..\.venv\Scripts\Activate.ps1"
-    Join-Path $PSScriptRoot "..\venv\Scripts\Activate.ps1"
-)
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$candidates = @()
+$bashCommand = Get-Command bash.exe -ErrorAction SilentlyContinue
+if ($bashCommand) { $candidates += $bashCommand.Source }
+if ($env:ProgramFiles) {
+    $candidates += (Join-Path $env:ProgramFiles "Git\bin\bash.exe")
+    $candidates += (Join-Path $env:ProgramFiles "Git\usr\bin\bash.exe")
+}
+if (${env:ProgramFiles(x86)}) {
+    $candidates += (Join-Path ${env:ProgramFiles(x86)} "Git\bin\bash.exe")
+}
+if ($env:LOCALAPPDATA) {
+    $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe")
+}
+$bash = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 
-$activated = $false
-foreach ($vp in $venvPaths) {
-    if (Test-Path $vp) {
-        Write-Host "[run_tests.ps1] Activating $vp" -ForegroundColor Cyan
-        . $vp
-        $activated = $true
-        break
+if (-not $bash) {
+    Write-Error "scripts/run_tests.ps1 needs Bash (Git for Windows or WSL). Install Git for Windows, or run scripts/run_tests.sh from Bash."
+    exit 1
+}
+
+$consoleEncoding = [System.Text.Encoding]::UTF8
+if ([Console]::IsOutputRedirected -eq $false) {
+    try {
+        [Console]::OutputEncoding = $consoleEncoding
+        $OutputEncoding = $consoleEncoding
+    } catch {
+        # Non-interactive hosts may not expose a console; keep going.
     }
 }
 
-if (-not $activated) {
-    Write-Host "[run_tests.ps1] No virtualenv found. Creating one..." -ForegroundColor Yellow
-    $venvDir = Join-Path $PSScriptRoot "..\.venv"
-    python -m venv $venvDir
-    . (Join-Path $venvDir "Scripts\Activate.ps1")
-    pip install uv
-    uv sync --locked --extra all --extra dev
-}
-
-# Enforce deterministic environment
-$env:TZ = "UTC"
-$env:PYTHONHASHSEED = "0"
-$env:LANG = "C.UTF-8"
-
-# Blank credential env vars (belt-and-suspenders with conftest.py)
-$credSuffixes = @("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_KEY", "_ID", "_CLIENT_ID", "_CLIENT_SECRET")
-$env.Keys | Where-Object {
-    foreach ($suffix in $credSuffixes) {
-        if ($_ -like "*$suffix") { return $true }
-    }
-    return $false
-} | ForEach-Object {
-    Set-Item -Path "env:$_" -Value ""
-}
-
-# Ensure pytest is installed
-$check = python -m pytest --version 2>&1
-if ($LASTEXITCODE -ne 0) {
-    pip install pytest pytest-asyncio
-}
-
-# Use run_tests_parallel.py for per-file subprocess isolation (matches CI).
-# No xdist — fresh interpreter per file prevents cross-file state leakage.
-$runner = Join-Path $PSScriptRoot "run_tests_parallel.py"
-
-# Build args for the parallel runner
-$runnerArgs = @("--jobs", "4", "--tb=short", "-v")
-if ($pytestArgs) {
-    $runnerArgs += $pytestArgs
-}
-
-Write-Host "[run_tests.ps1] Running: python $runner $($runnerArgs -join ' ')" -ForegroundColor Cyan
-Write-Host "[run_tests.ps1] TZ=$env:TZ PYTHONHASHSEED=$env:PYTHONHASHSEED" -ForegroundColor Cyan
-
-# Emit output directly — do not capture in a variable, so failing runs
-# preserve their traceback and pytest summary.
-python $runner @runnerArgs
-$exitCode = $LASTEXITCODE
-
-if ($exitCode -eq 0) {
-    Write-Host "[run_tests.ps1] All tests passed." -ForegroundColor Green
-} else {
-    Write-Host "[run_tests.ps1] Tests failed with exit code $exitCode" -ForegroundColor Red
-}
-
-# Deactivate venv
-if (Test-Path function:deactivate) {
-    deactivate
+Push-Location $repoRoot
+try {
+    & $bash "scripts/run_tests.sh" @pytestArgs
+    $exitCode = $LASTEXITCODE
+} finally {
+    Pop-Location
 }
 
 exit $exitCode

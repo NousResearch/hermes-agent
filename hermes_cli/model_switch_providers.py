@@ -517,7 +517,7 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
     contributes its curated list instead of stalling the whole picker (#114215)."""
     from hermes_cli.chat_catalog import without_generation_models
     from hermes_cli.models import (
-        _MODELS_DEV_PREFERRED, _merge_with_models_dev,
+        _MODELS_DEV_PREFERRED, _drop_delisted_live_first_models, _merge_with_models_dev,
         cached_provider_model_ids, fetch_openrouter_models,
     )
 
@@ -526,12 +526,16 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
         model_ids = [mid for mid, _ in fetch_openrouter_models(cache_only=non_blocking)]
     else:
         model_ids = cached_provider_model_ids(slug, non_blocking=non_blocking)
+        # Scrub delisted slugs unconditionally: a pre-fix cache entry (1h TTL / 7d SWR window)
+        # still surfaces via cached_provider_model_ids, so filter the returned rows too.
+        model_ids = _drop_delisted_live_first_models(slug, model_ids)
     if not model_ids:
         if incomplete is not None:
             incomplete.add(slug)
         model_ids = _first_curated(curated, fallback_keys or (slug,))
         if merge_models_dev and slug in _MODELS_DEV_PREFERRED:
             model_ids = _merge_with_models_dev(slug, model_ids)
+        model_ids = _drop_delisted_live_first_models(slug, model_ids)
     return without_generation_models(model_ids)
 
 

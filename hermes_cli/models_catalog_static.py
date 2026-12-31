@@ -693,6 +693,31 @@ _BORROWED_MODEL_PROVIDERS: frozenset[str] = frozenset()
 _LIVE_FIRST_PICKER_PROVIDERS: frozenset[str] = frozenset({"opencode-zen", "opencode-go", "meta-ai"})
 
 
+# ``-free`` slugs a live-first relay (or models.dev) still LISTS but no longer serves: the Go-only
+# twin (``ox-alpha-free``), promos delisted without removal from ``/models``
+# (``deepseek-v4-flash-free``, ``x-preview-f-free``), and ids only ever listed by models.dev
+# (``cat-jam-free``, ``mimo-v2-flash-free``; the Zen relay answers 400 'Model is unavailable').
+# Live-first pickers filter through this at every merge point so a stale listing can never
+# route into a 400/403 (#111749, #115496).
+_DELISTED_LIVE_FIRST_MODELS: frozenset[str] = frozenset({
+    "ox-alpha-free", "deepseek-v4-flash-free", "x-preview-f-free",
+    "cat-jam-free", "mimo-v2-flash-free",
+})
+
+
+def _drop_delisted_live_first_models(provider: str, rows: list[str] | None) -> list[str] | None:
+    """Drop delisted slugs from the FINAL rows for every live-first picker (Zen/Go/meta-ai).
+
+    A live-first relay (or models.dev) still LISTS delisted ids it no longer serves, and the
+    curated floor (merged back in as the secondary half, or served alone when there is no key)
+    carries retired ids too. Filtering the final rows at each merge point means no path can
+    offer a slug that 401s (#111749, #115496). The provider id is lowercased here so callers
+    passing a raw (unnormalized) slug still get the filter."""
+    if rows and str(provider).lower() in _LIVE_FIRST_PICKER_PROVIDERS:
+        return type(rows)(m for m in rows if str(m).lower() not in _DELISTED_LIVE_FIRST_MODELS)
+    return rows
+
+
 # Models supporting OpenAI Priority Processing (service_tier="priority"; see
 # openai.com/api-priority-processing). Pattern-based: any OpenAI flagship (gpt-*, o1*, o3*, o4*).
 # Non-OpenAI endpoints (OpenRouter/opencode-zen and other proxies) strip service_tier, so false

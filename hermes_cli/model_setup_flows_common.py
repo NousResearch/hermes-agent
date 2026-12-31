@@ -227,20 +227,25 @@ def _oauth_gate(logged_in: bool, name: str, login_fn, *login_args, fresh_name: s
 def _models_dev_merged(provider_id: str, curated) -> list:
     """Curated ids first (our agentic picks lead, and models.dev lag can't hide new ones), then
     models.dev agentic models not yet listed (case-insensitive; models.dev's spelling wins since
-    it comes from the provider). Live-first providers keep
-    models.dev order ahead of curated, matching ``_profile_live_catalog``. Empty list when
-    models.dev has nothing / is unavailable."""
-    from hermes_cli.models_catalog_static import _LIVE_FIRST_PICKER_PROVIDERS
+    it comes from the provider). Live-first providers skip models.dev entirely — matching
+    ``_merge_with_models_dev``, whose registry carries ids the relay does not serve — and get
+    the curated floor minus delisted slugs. Empty list when models.dev has nothing / is
+    unavailable (non-live-first providers)."""
+    from hermes_cli.models_catalog_static import (
+        _LIVE_FIRST_PICKER_PROVIDERS,
+        _drop_delisted_live_first_models,
+    )
+    if str(provider_id).lower() in _LIVE_FIRST_PICKER_PROVIDERS:
+        return _drop_delisted_live_first_models(provider_id, list(curated)) or []
     mdev_models: list = []
     with contextlib.suppress(Exception):
         from agent.models_dev import list_agentic_models
         mdev_models = list_agentic_models(provider_id)
     if not mdev_models:
         return []
-    primary, secondary = (mdev_models, curated) if provider_id in _LIVE_FIRST_PICKER_PROVIDERS else (curated, mdev_models)
     canonical = {m.lower(): m for m in mdev_models}
     merged: dict = {}
-    for m in [*primary, *secondary]:
+    for m in [*curated, *mdev_models]:
         merged.setdefault(m.lower(), canonical.get(m.lower(), m))
     return list(merged.values())
 

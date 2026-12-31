@@ -33,6 +33,7 @@ _RUNTIME_FIELDS = (
 
 _SWITCH_INIT_FIELDS = (
     "_reasoning_user_set", "_model_is_default", "acp_command", "acp_args", "_credential_pool", "_provider_source",
+    "_credential_source",
     "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature")
 
 

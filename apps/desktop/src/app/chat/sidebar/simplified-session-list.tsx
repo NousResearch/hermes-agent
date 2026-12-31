@@ -850,7 +850,7 @@ function StoredSessionRow({
   // Drafts are keyed like the composer keys them: by the chat's lineage root, which outlives a
   // compression that moves `row.id` to the new tip.
   const draftLabel = useStoreSelector($draftTitles, titles =>
-    !selected && titles[sessionPinId(row)] ? t.sidebar.row.draft : undefined
+    !selected && titles[sessionPinId(row)] !== undefined ? t.sidebar.row.draft : undefined
   )
   const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
   const rowAccessibleName = [archived.spoken(spokenName), draftLabel].filter(Boolean).join(', ')

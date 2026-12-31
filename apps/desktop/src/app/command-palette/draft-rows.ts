@@ -54,7 +54,7 @@ export function unsentDraftRows(
 
 /**
  * The palette's Unsent drafts entry and page, read when the palette opens (its body remounts per
- * open). The flush then lands the open chat's last keystrokes, which the composer saves on a
+ * open). The flush then lands every open chat's last keystrokes, which a composer saves on a
  * debounce, so a draft typed a moment ago is listed too. The root entry (with the count) only
  * shows while there is something to find; selecting a page row opens its chat as a chat row does.
  */
@@ -63,7 +63,7 @@ export function useUnsentDrafts(rows: readonly SessionInfo[], openChat: OpenChat
 
   // After mount, never during render: the flush publishes draft titles every sidebar row reads.
   useEffect(() => {
-    requestComposerDraftSync('flush')
+    requestComposerDraftSync('flush', '*')
     setDrafts(savedChatDrafts())
   }, [])
 

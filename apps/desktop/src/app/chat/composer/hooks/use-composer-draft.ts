@@ -986,7 +986,7 @@ export function useComposerDraft({
   useEffect(
     () =>
       onComposerDraftSyncRequest(({ mode, scope, target: requested }) => {
-        if (requested !== target || (scope !== undefined && draftKey(scope) !== draftKey(draftScopeRef.current))) {
+        if ((requested !== target && requested !== '*') || (scope !== undefined && draftKey(scope) !== draftKey(draftScopeRef.current))) {
           return true
         }
 

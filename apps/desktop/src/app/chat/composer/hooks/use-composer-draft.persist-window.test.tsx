@@ -14,6 +14,7 @@ import { browseBackward, resetBrowseState } from '@/store/composer-input-history
 import { TYPING_STORE_IDLE_MS } from '../composer-store-writer'
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
 import { RICH_INPUT_SLOT } from '../rich-editor'
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
 import { useComposerDraft } from './use-composer-draft'
 
@@ -223,5 +224,20 @@ describe('useComposerDraft — the draft stash window starts at the keystroke', 
       requestComposerDraftSync('flush')
     })
     expect(takeSessionDraft(SCOPE).text).toBe('')
+  })
+
+  it('saves text just typed in a tab when every composer is asked to', () => {
+    const { getByTestId } = render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, target: `tile:${SCOPE}` }}>
+        <Harness />
+      </ComposerScopeProvider>
+    )
+    getByTestId('editor').textContent = 'typed in a tab'
+
+    requestComposerDraftSync('flush')
+    expect(takeSessionDraft(SCOPE).text).toBe('')
+
+    act(() => void requestComposerDraftSync('flush', '*'))
+    expect(takeSessionDraft(SCOPE).text).toBe('typed in a tab')
   })
 })

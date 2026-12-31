@@ -435,11 +435,12 @@ export function patchMainComposerAttachmentOccurrence(
  * key, so a rename repaints one label rather than the strip.
  *
  * Seeded from the persisted texts: a draft left open across a restart comes
- * back already named.
+ * back already named. Every draft with text has a key; a bare slash command's
+ * title is '', so readers wanting a name fall back and the Draft tag still shows.
  */
 export const $draftTitles = atom<Record<string, string>>(
   Object.fromEntries(
-    [...draftsBySession].map(([key, draft]) => [key, deriveDraftTitle(draft.text)]).filter(([, title]) => title)
+    [...draftsBySession].filter(([, { text }]) => text.trim()).map(([key, { text }]) => [key, deriveDraftTitle(text)])
   )
 )
 
@@ -450,19 +451,20 @@ export const draftTitleIn = (titles: Record<string, string>, scope: string | nul
 
 export const draftTitleFor = (scope: string | null | undefined): string => draftTitleIn($draftTitles.get(), scope)
 
-function publishDraftTitle(key: string, title: string): void {
+function publishDraftTitle(key: string, text: string): void {
   const current = $draftTitles.get()
+  const title = text.trim() ? deriveDraftTitle(text) : undefined
 
-  if ((current[key] ?? '') === title) {
+  if (current[key] === title) {
     return
   }
 
   const next = { ...current }
 
-  if (title) {
-    next[key] = title
-  } else {
+  if (title === undefined) {
     delete next[key]
+  } else {
+    next[key] = title
   }
 
   $draftTitles.set(next)
@@ -498,7 +500,7 @@ function applyStoredDraft(key: string, entry: StashEntry): void {
     draftsBySession.delete(key)
   }
 
-  publishDraftTitle(key, deriveDraftTitle(entry.text ?? ''))
+  publishDraftTitle(key, entry.text ?? '')
 }
 
 /** Merge storage with this window's copy (plus `local`, this window's new save) and write back what storage lacks. */
@@ -572,7 +574,7 @@ interface ComposerDraftSyncDetail {
   scope?: string | null
 }
 
-/** A scoped request only touches the named draft. False means its editor is busy editing a queued row. */
+/** Target '*' reaches every mounted composer. A scoped request only touches the named draft. False means its editor is busy editing a queued row. */
 export function requestComposerDraftSync(mode: ComposerDraftSyncMode, target = 'main', scope?: string | null): boolean {
   if (typeof window === 'undefined') {
     return true
@@ -623,7 +625,7 @@ export function stashSessionDraft(scope: string | null | undefined, text: string
     syncPersistedDrafts({ key, text: saved })
   }
 
-  publishDraftTitle(key, deriveDraftTitle(text))
+  publishDraftTitle(key, text)
 }
 
 export function takeSessionDraft(scope: string | null | undefined): SessionDraft {

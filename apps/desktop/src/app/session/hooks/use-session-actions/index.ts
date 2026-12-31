@@ -1,7 +1,7 @@
 // health: allow FILE_LINES -- #174420: replay-gap resume/recovery lives in this shared session-actions hook; splitting resumeSession's phases out is separate work
 import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { clearColdResumePreview, createColdResumePreview } from '@/app/chat/session-view'
 import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
@@ -42,6 +42,7 @@ import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { flushPresenceForSubmit } from '@/store/presence'
+import { askingPages } from '@/store/preview-chat-delete'
 import {
   $newChatProfile,
   $profiles,
@@ -2975,7 +2976,7 @@ export function useSessionActions({
     createBackendSessionForSend,
     openNewSessionTile,
     openSettings,
-    removeSession,
+    removeSession: useMemo(() => askingPages(removeSession), [removeSession]),
     resumeSession,
     selectSidebarItem,
     startFreshSessionDraft,

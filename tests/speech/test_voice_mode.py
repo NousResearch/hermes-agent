@@ -525,6 +525,15 @@ class TestWhisperHallucinationFilter:
             assert shipped.match(heard), heard  # the Desktop's direct path agrees
         assert is_whisper_hallucination("Thanks for watching 👍") is True
 
+    def test_one_okay_is_an_answer_and_a_loop_of_them_is_not(self):
+        from speech.voice.client_config import stt_hallucination_filter
+        from speech.voice_mode_transcript import is_whisper_hallucination
+
+        shipped = re.compile(stt_hallucination_filter()["repeat_regex"], re.IGNORECASE)
+        for heard, noise in (("Okay.", False), ("OK!", False), ("okay", False), ("OK. Okay.", True), ("Okay, bye.", True)):
+            assert is_whisper_hallucination(heard) is noise, heard
+            assert bool(shipped.match(heard)) is noise, heard  # the Desktop's direct path agrees
+
     @pytest.mark.parametrize("caption", ["**BEEP** ", "*a* ", "[music] ", "== x == ", "**a** *b* == c == ", "Bye. "])
     def test_many_captions_and_then_speech_are_read_in_one_pass(self, caption):
         """A pattern with several readings per caption never comes back from this: its own process."""

@@ -4,7 +4,7 @@
 Built-in providers: local (TinyASR, the free default, or a Whisper size the user picked), local_command, groq, openai
 (also serves the managed ``nous`` selection), mistral, xai, elevenlabs, deepinfra, gemini; plus
 user-declared command providers and plugin providers. ``transcribe_audio(path)`` returns
-``{"success", "transcript", "error"?, "provider"?}``. This module owns provider resolution,
+``{"success", "transcript", "error"?, "provider"?, "language"?, "language_probability"?}``. This module owns provider resolution,
 the dispatcher and the cached local model + idle-unload state; backends live in
 ``transcription_{common,audio,local,cloud,command}``.
 """
@@ -481,7 +481,10 @@ def _transcribe_local(
         idle_timeout = _get_idle_unload_seconds(local_cfg)
         if idle_timeout > 0:
             _start_idle_unload_watcher(idle_timeout)
-        return _ok_result(transcript, "local")
+        # Without a detection pass (language set, or an English-only model) faster-whisper answers a flat 1.
+        detected = getattr(info, "all_language_probs", None)
+        return _ok_result(transcript, "local", language=info.language,
+                          language_probability=info.language_probability if detected else None)
     except Exception as e:
         logger.error("Local transcription failed: %s", e, exc_info=True)
         return _error_result(f"Local transcription failed: {e}")

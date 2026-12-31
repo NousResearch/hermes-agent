@@ -1,0 +1,21 @@
+name: pi-rpc-provider
+title: Pi RPC Provider
+repo: https://github.com/vincentsativa/hermes-pi-rpc
+sha: 4f4fe6b3839c87d629d44b2106b92baf05ec3f1b
+description: "Runs the Pi coding agent (@earendil-works/pi-coding-agent) as a Hermes model provider over `pi --mode rpc` on stdio. Disclosure — starts the Pi CLI with your user permissions (one long-lived child per Hermes conversation), passes a minimal environment plus OLLAMA_API_KEY when set and any variables named in HERMES_PI_ENV_PASSTHROUGH, reads Pi's settings.json and models.json under the configured Pi agent directory, and projects tool rows and notices through current internal Hermes gateway session-event helpers (Hermes issue #171056). The Pi child reaches whichever model providers you configure for Pi with Pi's own credentials; the plugin makes no network calls of its own and does not update itself."
+maintainer: vincentsativa
+tier: community
+category: models
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/vincentsativa/hermes-pi-rpc#readme
+version: "1.0.0"
+readme: true
+platforms: [linux, macos, windows]
+known_issues:
+  - "Node.js and the Pi coding agent (@earendil-works/pi-coding-agent) must be installed separately with at least one Pi provider configured."
+  - "Tool rows depend on current internal Hermes gateway session-event helpers (issue #171056) and may stop rendering if those helpers change."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

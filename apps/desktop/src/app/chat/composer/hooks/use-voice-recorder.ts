@@ -67,6 +67,9 @@ export function useVoiceRecorder({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = owner ?? scope
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
+  // Transcribing takes a while: the send runs on the composer as it is by then (reply ended, file added).
+  const sendRef = useRef(onTranscriptAndSend)
+  sendRef.current = onTranscriptAndSend
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [partial, setPartial] = useState('')
@@ -159,7 +162,7 @@ export function useVoiceRecorder({
     // whatever the person already typed); plain stop just closes silently.
     const settle = (text: string) => {
       if (andSend) {
-        onTranscriptAndSend?.(text)
+        sendRef.current?.(text)
 
         return
       }

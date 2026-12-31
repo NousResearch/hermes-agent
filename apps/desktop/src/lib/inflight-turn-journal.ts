@@ -266,8 +266,7 @@ function isValidSnapshotPart(part: unknown): boolean {
 
   if (candidate.type === 'text' || candidate.type === 'reasoning') {
     return (
-      typeof candidate.text === 'string' &&
-      (candidate.parentId === undefined || typeof candidate.parentId === 'string')
+      typeof candidate.text === 'string' && (candidate.parentId === undefined || typeof candidate.parentId === 'string')
     )
   }
 
@@ -456,9 +455,7 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
 
   if (part.type === 'tool-call') {
     const completedAt =
-      typeof part.completedAt === 'number' && Number.isFinite(part.completedAt)
-        ? { completedAt: part.completedAt }
-        : {}
+      typeof part.completedAt === 'number' && Number.isFinite(part.completedAt) ? { completedAt: part.completedAt } : {}
 
     // Tool payloads can contain multi-megabyte command output. Recovery only
     // needs invocation identity, timing, and failure state; args/results are
@@ -721,10 +718,16 @@ function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage, runStart?
   const submissionId = promptSubmissionId(prompt)
 
   // Identity outranks content (e.g. blob URLs become retained paths).
-  const exact = messages.findLastIndex((row, index) => index >= afterIndex && compatible(row) && (
-    submissionId ? promptHoldsSubmission(row, submissionId) :
-      prompt.rowId !== undefined ? row.rowId === prompt.rowId : row.id === prompt.id
-  ))
+  const exact = messages.findLastIndex(
+    (row, index) =>
+      index >= afterIndex &&
+      compatible(row) &&
+      (submissionId
+        ? promptHoldsSubmission(row, submissionId)
+        : prompt.rowId !== undefined
+          ? row.rowId === prompt.rowId
+          : row.id === prompt.id)
+  )
   // With the opener outside this page a correction needs identity of its own.
   if (exact >= 0 || runStart === -1) {
     return exact
@@ -840,15 +843,22 @@ function mergeRows(base: ChatMessage[], rows: ChatMessage[], at: number): ChatMe
   const result = [...base]
   const append: ChatMessage[] = []
   for (const row of rows) {
-    const index = base.findIndex(m => m.role === row.role && (m.rowId !== undefined && row.rowId !== undefined
-      ? m.rowId === row.rowId : m.id === row.id))
+    const index = base.findIndex(
+      m =>
+        m.role === row.role &&
+        (m.rowId !== undefined && row.rowId !== undefined ? m.rowId === row.rowId : m.id === row.id)
+    )
     if (index < 0) {
       append.push(row)
     } else if (row.role === 'assistant') {
       const current = result[index]
       const merged = mergeProgress(overlayProjectionRow(current, row, false), current)
       if (!sameReplySnapshot(current, row)) {
-        const extra = current.parts.filter(p => p.type === 'text' && !row.parts.some(q => q.type === 'text' && normalizedText(q.text) === normalizedText(p.text)))
+        const extra = current.parts.filter(
+          p =>
+            p.type === 'text' &&
+            !row.parts.some(q => q.type === 'text' && normalizedText(q.text) === normalizedText(p.text))
+        )
         merged.parts = [...mergeProgress(row, current).parts, ...extra]
       }
       result[index] = merged
@@ -865,7 +875,10 @@ function missingProgress(row: ChatMessage, part: ChatMessagePart): boolean {
     return !part.toolCallId || !row.parts.some(p => sameToolCall(p, part))
   }
   if (part.type === 'reasoning') {
-    return !row.parts.some(p => p.type === 'reasoning' && p.parentId === part.parentId && normalizedText(p.text) === normalizedText(part.text))
+    return !row.parts.some(
+      p =>
+        p.type === 'reasoning' && p.parentId === part.parentId && normalizedText(p.text) === normalizedText(part.text)
+    )
   }
   return false
 }
@@ -958,11 +971,7 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
 
   const projectionIndex = baseMessages.findLastIndex(
     (message, index) =>
-      index >= start &&
-      index < end &&
-      message.role === 'assistant' &&
-      !message.interim &&
-      isLiveProjectionRow(message)
+      index >= start && index < end && message.role === 'assistant' && !message.interim && isLiveProjectionRow(message)
   )
 
   if (projectionIndex < 0) {
@@ -994,15 +1003,19 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
   let merged = projection
   if (lastJournalRow && (compatible || input.correctionTurn === 'active')) {
     merged = mergeProgress(overlayProjectionRow(projection, lastJournalRow, !compatible), projection)
-  } else if (lastJournalRow && (lastJournalRow.rowId !== undefined && lastJournalRow.rowId === projection.rowId ||
-    lastJournalRow.id === projection.id && !isLiveTailReplyId(projection.id))) {
+  } else if (
+    lastJournalRow &&
+    ((lastJournalRow.rowId !== undefined && lastJournalRow.rowId === projection.rowId) ||
+      (lastJournalRow.id === projection.id && !isLiveTailReplyId(projection.id)))
+  ) {
     merged = mergeRows([projection], [lastJournalRow], 0)[0]
   } else if (lastJournalRow) {
     // A runtime stream address can be recycled across admissions. Without
     // confirmation, seal the distinct snapshot under a replay-stable key.
-    const id = lastJournalRow.id === projection.id
-      ? `recovered-${baseMessages[start - 1]?.id}-${lastJournalRow.id}`
-      : lastJournalRow.id
+    const id =
+      lastJournalRow.id === projection.id
+        ? `recovered-${baseMessages[start - 1]?.id}-${lastJournalRow.id}`
+        : lastJournalRow.id
     sealedRows.push({ ...lastJournalRow, id, pending: false, recovered: true })
   }
 
@@ -1116,7 +1129,12 @@ function isNewerUncoveredTool(
   const ownTime = partOwnTimestamp(part) ?? messageTime
   const alreadyCommitted = Boolean(part.toolCallId && committedToolCallIds.has(part.toolCallId))
 
-  return !alreadyCommitted && newestCommittedTimestamp !== undefined && ownTime !== undefined && ownTime >= newestCommittedTimestamp
+  return (
+    !alreadyCommitted &&
+    newestCommittedTimestamp !== undefined &&
+    ownTime !== undefined &&
+    ownTime >= newestCommittedTimestamp
+  )
 }
 
 function isPartStale(
@@ -1302,7 +1320,9 @@ function mergePageTruncatedTurn(
   const turnAssistants =
     lastPromptIndex < 0
       ? committedAssistants
-      : baseMessages.slice(lastPromptIndex + 1).filter(message => message.role === 'assistant' && isCommittedRow(message))
+      : baseMessages
+          .slice(lastPromptIndex + 1)
+          .filter(message => message.role === 'assistant' && isCommittedRow(message))
 
   if (hasCompletedCommittedReply(turnAssistants)) {
     return { ...noop, caughtUp: true }
@@ -1370,9 +1390,7 @@ function restoreEarlierCorrections(base: ChatMessage[], start: number, anchor: n
   const matches = (i: number, j: number) => findPromptIndex([stored[i]], pending[j]) === 0
   for (let i = 0; i < stored.length; i++) {
     for (let j = 0; j < pending.length; j++) {
-      scores[i + 1][j + 1] = matches(i, j)
-        ? scores[i][j] + 1
-        : Math.max(scores[i][j + 1], scores[i + 1][j])
+      scores[i + 1][j + 1] = matches(i, j) ? scores[i][j] + 1 : Math.max(scores[i][j + 1], scores[i + 1][j])
     }
   }
   const run: ChatMessage[] = []
@@ -1398,49 +1416,76 @@ function restoreEarlierCorrections(base: ChatMessage[], start: number, anchor: n
 // of the same submission, compare the underlying wire string, not its slices.
 function projectedSnapshotTarget(base: ChatMessage[], tail: ChatMessage[]) {
   const id = promptSubmissionId(tail[0])
-  if (!id || !promptHoldsSubmission(base[0], id)) { return }
+  if (!id || !promptHoldsSubmission(base[0], id)) {
+    return
+  }
   const corrections = (rows: ChatMessage[]) => rows.slice(1).filter(row => row.role === 'user')
   const current = corrections(base)
   const saved = corrections(tail)
-  if (!saved.length || !current.every(row => row.id.startsWith('user-inflight-correction-'))) { return }
-  if (!saved.every((row, i) => current[i]?.id === row.id && chatMessageText(current[i]) === chatMessageText(row))) { return }
+  if (!saved.length || !current.every(row => row.id.startsWith('user-inflight-correction-'))) {
+    return
+  }
+  if (!saved.every((row, i) => current[i]?.id === row.id && chatMessageText(current[i]) === chatMessageText(row))) {
+    return
+  }
 
   const live = base.filter(row => row.role === 'assistant')
   const journal = tail.filter(row => row.role === 'assistant')
   const target = live.at(-1)
-  if (!target?.pending || target.id !== journal.at(-1)?.id) { return }
-  if (![...live, ...journal].every(row => isLiveTailReplyId(row.id) && !row.error &&
-    row.parts.every(part => part.type === 'text'))) { return }
+  if (!target?.pending || target.id !== journal.at(-1)?.id) {
+    return
+  }
+  if (
+    ![...live, ...journal].every(
+      row => isLiveTailReplyId(row.id) && !row.error && row.parts.every(part => part.type === 'text')
+    )
+  ) {
+    return
+  }
   const flat = (rows: ChatMessage[]): ChatMessage => ({
-    ...target, parts: [{ type: 'text', text: rows.map(chatMessageText).join('') }]
+    ...target,
+    parts: [{ type: 'text', text: rows.map(chatMessageText).join('') }]
   })
   return matchSnapshotParts([flat(live)], [flat(journal)]).complete ? target.id : undefined
 }
 
 function overlayInterval(rows: ChatMessage[], saved: ChatMessage[]) {
   const segment = rows.at(-1)!
-  if (!rows.slice(0, -1).every(message => message.durableComplete === false)) { return null }
+  if (!rows.slice(0, -1).every(message => message.durableComplete === false)) {
+    return null
+  }
   const { stored, complete, remainder } = matchSnapshotParts(rows, saved)
   const projected = segment.pending || (segment.interim && segment.id.startsWith('inflight-assistant-segment-'))
-  const durable = segment.durableComplete === false && (
-    saved.some(message => message.rowId !== undefined && message.rowId === segment.rowId) ||
-    segment.parts.some(part => remainder.some(other => sameToolCall(part, other)))
-  )
-  if (!projected && !durable) { return null }
-  if (complete) { return stored }
+  const durable =
+    segment.durableComplete === false &&
+    (saved.some(message => message.rowId !== undefined && message.rowId === segment.rowId) ||
+      segment.parts.some(part => remainder.some(other => sameToolCall(part, other))))
+  if (!projected && !durable) {
+    return null
+  }
+  if (complete) {
+    return stored
+  }
 
   // Only overlay progress not already placed on an earlier stored row.
   const row = { ...saved[0], parts: remainder }
-  if (!sameReplySnapshot(segment, row)) { return null }
+  if (!sameReplySnapshot(segment, row)) {
+    return null
+  }
   // An open, unstructured backend dump may include thinking chatter (#76444).
   // A correction seals the answer; until then require evidence of stored parts.
-  const flatDump = segment.pending && segment.rowId === undefined &&
+  const flatDump =
+    segment.pending &&
+    segment.rowId === undefined &&
     segment.parts.every(part => part.type === 'text' && part.sourceRowId === undefined)
   const overlay = overlayProjectionRow(segment, row, !flatDump && !chatMessageText(row).trim())
   const merged = mergeProgress(overlay, segment)
-  return stored.with(-1, durable && chatMessageText(segment) === chatMessageText(merged)
-    ? mergeProgress({ ...merged, parts: segment.parts }, merged)
-    : merged)
+  return stored.with(
+    -1,
+    durable && chatMessageText(segment) === chatMessageText(merged)
+      ? mergeProgress({ ...merged, parts: segment.parts }, merged)
+      : merged
+  )
 }
 
 // A correction can seal the journal's last reply while the renderer is away.
@@ -1450,22 +1495,40 @@ function overlaySnapshotSegments(base: ChatMessage[], start: number, tail: ChatM
   let saved = 1
   for (let i = start + 1; i < base.length && saved < tail.length; i++) {
     if (base[i].role === 'user') {
-      if (tail[saved].role !== 'user' || findPromptIndex([base[i]], tail[saved]) !== 0) { break }
+      if (tail[saved].role !== 'user' || findPromptIndex([base[i]], tail[saved]) !== 0) {
+        break
+      }
       saved++
       continue
     }
     const first = i
-    while (base[i + 1]?.role === 'assistant') { i++ }
-    if (base[i + 1]?.role !== 'user' && !base[i].pending) { break }
+    while (base[i + 1]?.role === 'assistant') {
+      i++
+    }
+    if (base[i + 1]?.role !== 'user' && !base[i].pending) {
+      break
+    }
 
     const from = saved
-    while (saved < tail.length && tail[saved].role === 'assistant') { saved++ }
-    if (from === saved) { break }
-    if (base[i].pending && saved < tail.length) { break }
+    while (saved < tail.length && tail[saved].role === 'assistant') {
+      saved++
+    }
+    if (from === saved) {
+      break
+    }
+    if (base[i].pending && saved < tail.length) {
+      break
+    }
     const interval = overlayInterval(base.slice(first, i + 1), tail.slice(from, saved))
-    if (!interval) { break }
-    if (messages === base) { messages = [...base] }
-    interval.forEach((row, index) => { messages[first + index] = row })
+    if (!interval) {
+      break
+    }
+    if (messages === base) {
+      messages = [...base]
+    }
+    interval.forEach((row, index) => {
+      messages[first + index] = row
+    })
 
     // The owner has advanced beyond this snapshot. Only its open reply, not
     // the matched interim row, may receive the next delta or completion.
@@ -1518,7 +1581,12 @@ function locatePromptRun(baseMessages: ChatMessage[], tail: ChatMessage[]) {
 export function mergeInFlightMessages(
   baseMessages: ChatMessage[],
   tailMessages: ChatMessage[],
-  options: { keepPending?: boolean; promptPredatesPage?: boolean; sameActiveTurn?: boolean; turnStartedAt?: null | number } = {}
+  options: {
+    keepPending?: boolean
+    promptPredatesPage?: boolean
+    sameActiveTurn?: boolean
+    turnStartedAt?: null | number
+  } = {}
 ): InFlightRecoveryResult {
   const noop: InFlightRecoveryResult = {
     applied: false,
@@ -1528,7 +1596,10 @@ export function mergeInFlightMessages(
     turnStartedAt: null
   }
 
-  const tail = normalizeRecoveredTail(tailMessages.filter(m => !queuedPromptAwaitsNextTurn([m])), Boolean(options.keepPending))
+  const tail = normalizeRecoveredTail(
+    tailMessages.filter(m => !queuedPromptAwaitsNextTurn([m])),
+    Boolean(options.keepPending)
+  )
 
   if (!tail.some(assistantHasRecoverableContent)) {
     return noop
@@ -1556,12 +1627,18 @@ export function mergeInFlightMessages(
 
   if (options.keepPending && turnStart >= 0) {
     const streamId = projectedSnapshotTarget(baseMessages.slice(turnStart), tail.slice(firstUserIndex))
-    if (streamId) { return { ...noop, applied: true, streamId } }
+    if (streamId) {
+      return { ...noop, applied: true, streamId }
+    }
   }
 
   if (options.sameActiveTurn && options.keepPending && firstUserIndex >= 0) {
     const start = turnStart < 0 ? matchingUserIndex : turnStart
-    const snapshot = overlaySnapshotSegments(baseMessages, start, tail.slice(turnStart < 0 ? tailUserIndex : firstUserIndex))
+    const snapshot = overlaySnapshotSegments(
+      baseMessages,
+      start,
+      tail.slice(turnStart < 0 ? tailUserIndex : firstUserIndex)
+    )
     if (snapshot.streamId !== undefined) {
       return { ...noop, ...snapshot, applied: true }
     }
@@ -1578,14 +1655,22 @@ export function mergeInFlightMessages(
   }
 
   const remainder = withoutCoveredAssistantPrefix(afterUser.filter(isCommittedRow), tailAssistants)
-  const restored = turnStart >= 0 && matchingUserIndex > turnStart
-    ? restoreEarlierCorrections(baseMessages, turnStart, matchingUserIndex, tail.slice(firstUserIndex + 1, tailUserIndex))
-    : baseMessages
+  const restored =
+    turnStart >= 0 && matchingUserIndex > turnStart
+      ? restoreEarlierCorrections(
+          baseMessages,
+          turnStart,
+          matchingUserIndex,
+          tail.slice(firstUserIndex + 1, tailUserIndex)
+        )
+      : baseMessages
   const inserted = restored.length - baseMessages.length
-  const hasCorrection = turnStart >= 0 && tail.slice(firstUserIndex + 1).some(row => {
-    const id = promptSubmissionId(row)
-    return row.role === 'user' && !(id && promptHoldsSubmission(baseMessages[turnStart], id))
-  })
+  const hasCorrection =
+    turnStart >= 0 &&
+    tail.slice(firstUserIndex + 1).some(row => {
+      const id = promptSubmissionId(row)
+      return row.role === 'user' && !(id && promptHoldsSubmission(baseMessages[turnStart], id))
+    })
 
   return mergeTailIntoSlice({
     baseMessages: restored,
@@ -1794,7 +1879,10 @@ export function journalFallbackAnchors(
   const tailAssistants = tail.slice(tailUserIndex + 1)
   const committedAssistants = baseMessages.filter(message => message.role === 'assistant' && isCommittedRow(message))
 
-  if (!hasCommittedPromptRow(baseMessages) && withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants) !== null) {
+  if (
+    !hasCommittedPromptRow(baseMessages) &&
+    withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants) !== null
+  ) {
     return empty
   }
 

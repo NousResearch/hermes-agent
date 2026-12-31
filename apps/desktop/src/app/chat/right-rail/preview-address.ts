@@ -42,7 +42,9 @@ function isWords(text: string): boolean {
 
   return (
     pieces.every(piece => WORD.test(piece)) &&
-    (pieces.length === 1 ? !TOO_LONG.test(text) : pieces.length < 4 && pieces.every(piece => piece.length <= MAX_SLASHED))
+    (pieces.length === 1
+      ? !TOO_LONG.test(text)
+      : pieces.length < 4 && pieces.every(piece => piece.length <= MAX_SLASHED))
   )
 }
 
@@ -71,7 +73,8 @@ function parsed(url: string): null | string {
 
 function hostParts(text: string): HostParts | null {
   const [, authority = '', rest = ''] = /^([^/?#]*)(.*)$/s.exec(text) ?? []
-  const [, host = '', port = ''] = /^(\[[\da-f:.]+\]|[^:[\]]+)(?::(\d{1,5}))?$/i.exec(authority.replace(/^.*@/, '')) ?? []
+  const [, host = '', port = ''] =
+    /^(\[[\da-f:.]+\]|[^:[\]]+)(?::(\d{1,5}))?$/i.exec(authority.replace(/^.*@/, '')) ?? []
 
   return host ? { host: host.toLowerCase(), port, rest } : null
 }
@@ -138,10 +141,7 @@ function looksLikeAddress(text: string, { host, port, rest }: HostParts): boolea
   const maybeWords = /\s/.test(text) || isWords(text)
 
   // `@name` and `mailto:` lead to a person. `127.1/x` is a host, `3.14` a number.
-  if (
-    /\s|^(?:@|mailto:)/i.test(authority) ||
-    !isPlausibleHost(located || !maybeWords ? fullHost(host) : host)
-  ) {
+  if (/\s|^(?:@|mailto:)/i.test(authority) || !isPlausibleHost(located || !maybeWords ? fullHost(host) : host)) {
     return false
   }
 

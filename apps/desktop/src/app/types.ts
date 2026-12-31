@@ -164,6 +164,8 @@ export interface ClientSessionState {
   provider: string
   revision?: number
   modelRevision?: number
+  /** The newest revision that reported fast mode or the service tier; their defaults look like an answer. */
+  tierRevision?: number
   reasoningEffort: string
   /** Gateway-reported wire level for `reasoningEffort`; '' until the backend
    *  has stamped the current pick (so a clamp is never inferred client-side). */

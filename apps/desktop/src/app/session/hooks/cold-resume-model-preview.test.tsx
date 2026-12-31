@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { QueryClient } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { useEffect, useRef } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -22,7 +23,7 @@ import {
 import { clearAllSessionStates } from '@/store/session-states'
 import type { SessionInfo, SessionResumeResult } from '@/types/hermes'
 
-import { handleSessionUpdatedEvent } from './use-message-stream/gateway-event/session-info'
+import { handleSessionInfoEvent, handleSessionUpdatedEvent } from './use-message-stream/gateway-event/session-info'
 import type { GatewayEventContext } from './use-message-stream/gateway-event/types'
 import { useSessionActions } from './use-session-actions'
 import { useSessionStateCache } from './use-session-state-cache'
@@ -197,6 +198,53 @@ it('keeps the labels of a reply that a change of something else overtook', async
   expect($activeSessionId.get()).toBe(runtime)
   expect(labels()).toEqual(['GPT-5.4', 'High'])
   expect(cache.sessionStateByRuntimeIdRef.current.get(runtime)?.revision).toBe(5)
+})
+
+it('fills only the missing model when newer settings overtook the reply too', async () => {
+  const flight = await startColdResume('gpt-5')
+  const deps = {
+    ...cache,
+    activeSessionIdRef: { current: null },
+    lastCwdInfoSessionRef: { current: null },
+    queryClient: new QueryClient(),
+    scheduleSessionsRefresh: vi.fn()
+  }
+
+  const receive = (handle: (ctx: GatewayEventContext) => boolean, type: string, payload: Record<string, unknown>) =>
+    act(async () => {
+      handle({
+        deps,
+        event: { type },
+        explicitSid: runtime,
+        fromActiveSource: () => true,
+        isActiveEvent: false,
+        payload,
+        sessionId: runtime
+      } as unknown as GatewayEventContext)
+    })
+
+  await receive(handleSessionUpdatedEvent, 'session.updated', { operation: 'sidebar', revision: 5, session_id: runtime })
+  // Another window turns fast mode off and lowers the effort before the older reply arrives.
+  await receive(handleSessionInfoEvent, 'session.info', {
+    fast: false,
+    reasoning_effort: 'low',
+    reasoning_effort_wire: 'low',
+    revision: 5,
+    service_tier: ''
+  })
+  await flight.publish({ ...info, fast: true, reasoning_effort_wire: 'high', service_tier: 'priority' })
+  await flight.complete()
+
+  expect(labels()).toEqual(['GPT-5.4', 'Low'])
+  expect(cache.sessionStateByRuntimeIdRef.current.get(runtime)).toMatchObject({
+    fast: false,
+    model: 'gpt-5.4',
+    provider: 'custom',
+    reasoningEffort: 'low',
+    reasoningEffortWire: 'low',
+    revision: 5,
+    serviceTier: ''
+  })
 })
 
 it('keeps the labels provisional when the reply does not identify the selected chat', async () => {

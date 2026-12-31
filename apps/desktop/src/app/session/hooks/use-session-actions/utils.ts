@@ -1981,6 +1981,7 @@ type SessionRuntimeStatePatch = Partial<
     | 'reasoningEffortWire'
     | 'revision'
     | 'serviceTier'
+    | 'tierRevision'
     | 'usage'
     | 'yolo'
   >

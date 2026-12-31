@@ -352,6 +352,16 @@ EditTransport.edit(chat_id: str, message_id: str, text: str, *, final: bool) -> 
 
 See [`Receipt`](./platform.md#receipt).
 
+## GatewayTopology [#gateway-topology]
+
+Runtime facts about the gateway hosting a platform connection, not its configuration.
+
+`from hermes_sdk.platform import GatewayTopology`
+
+```python
+GatewayTopology(primary_profile: str, multiplexed: bool, revision: int)
+```
+
 ## HomeChat [#home-chat]
 
 The chat where Hermes sends proactive messages for a platform.

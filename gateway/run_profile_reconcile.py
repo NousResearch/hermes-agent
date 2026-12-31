@@ -131,6 +131,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
     """Runtime reconciliation of the multiplexed served-profile set (hot add / unroute / credential-add);
     each profile's own platform adapters follow its config through the platform reconcile base."""
 
+    _topology_revision: int = 0
     _served_profile_homes: Optional[dict[str, Path]] = None
     _served_profile_signatures: Optional[dict[str, tuple]] = None
     _profile_reconcile_lock: Optional[asyncio.Lock] = None
@@ -155,6 +156,8 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
     def _note_served_profiles(self, profile_homes) -> None:
         """Called by ``_record_served_profiles``: remember the served set and each home's signature."""
         homes = {str(name): Path(home) for name, home in profile_homes}
+        if homes != self._served_profile_homes:
+            self._topology_revision += 1
         self._served_profile_homes = homes
         sigs = self._served_profile_signatures if isinstance(self._served_profile_signatures, dict) else {}
         self._served_profile_signatures = {name: sigs.get(name) or profile_serve_signature(home)
@@ -491,6 +494,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             activate_multi_profile_hosting()
             rekey_unscoped_connections(hermes_home_key(launch))
             self.config.multiplex_profiles = True
+            self._topology_revision += 1
             self.config._runtime_profile_homes = (("default", launch),)
             registry = getattr(self, "session_authorities", None)
             if registry is not None:
@@ -646,8 +650,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 store = getattr(self, attr, None)
                 if isinstance(store, dict):
                     store.pop(name, None)
-            if isinstance(self._served_profile_homes, dict):
-                self._served_profile_homes.pop(name, None)
+            if isinstance(self._served_profile_homes, dict) and name in self._served_profile_homes:
+                del self._served_profile_homes[name]
+                self._topology_revision += 1
             if isinstance(self._served_profile_signatures, dict):
                 self._served_profile_signatures.pop(name, None)
             from gateway.session import _session_key_namespace

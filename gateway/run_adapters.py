@@ -25,6 +25,7 @@ from gateway.config import (
     Platform,
     platform_binds_port as _platform_binds_port,
 )
+from gateway.platform_adapter import GatewayTopology
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import carry_inbound_dedup, hand_over_held_inbound
 from gateway.platforms.plugin import letting_go
@@ -69,6 +70,10 @@ UNRESOLVED_PROFILE_HOME = _UnresolvedProfileHome()
 
 class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     """Adapter lifecycle: connect/teardown, fatal recovery, reconnect watcher, multiplex profiles."""
+
+    if TYPE_CHECKING:  # GatewayRuntimeInitMixin and GatewayProfileReconcileMixin on GatewayRunner
+        _primary_profile_name: str
+        _topology_revision: int
 
     @staticmethod
     async def _wait_or_detach(task: asyncio.Future, timeout: float) -> bool:
@@ -1464,6 +1469,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         await self._prepare_one_profile_adapters(profile_name, profile_home, claimed, batch)
         return await self._connect_staged_profile_adapters(batch, claimed)
 
+    def _gateway_topology(self) -> GatewayTopology:
+        return GatewayTopology(self._primary_profile_name, self._multiplex_on(), self._topology_revision)
+
     def _wire_adapter_handlers(
         self, adapter: BasePlatformAdapter, *, message_handler=None, fatal_error_handler=None,
         busy_session_handler=None, authorization_check=None, platform_event_handler=None,
@@ -1472,6 +1480,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     ) -> None:
         """Install the runner callbacks every adapter needs (defaults = primary handlers;
         secondary wiring passes profile-scoped variants). ``set_reaction_handler`` is optional."""
+        set_topology = getattr(adapter, "_set_gateway_topology_reader", None)
+        if callable(set_topology):
+            set_topology(self._gateway_topology)
         adapter.set_message_handler(message_handler or self._primary_message_handler())
         adapter.set_fatal_error_handler(fatal_error_handler or self._handle_adapter_fatal_error)
         adapter.set_session_store(self.session_store)

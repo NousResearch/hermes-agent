@@ -207,6 +207,86 @@ async def test_external_cron_gateway_starts_the_builtin_ticker_once_a_second_pro
 
 @pytest.mark.platforms("linux")
 @pytest.mark.asyncio
+async def test_transport_can_reread_gateway_topology_without_reconnecting(standalone_host):
+    from gateway.config import Platform, PlatformConfig
+    from gateway.platforms.plugin import PluginAdapter
+
+    class Listener:
+        async def connect(self, dispatch, *, report_failure, is_reconnect, gateway_topology=None):
+            self.read = gateway_topology
+            self.fail = report_failure
+            return True
+
+        async def disconnect(self):
+            pass
+
+    runner, home, _ = standalone_host
+    transport = Listener()
+    adapter = PluginAdapter(PlatformConfig(enabled=True), Platform.TELEGRAM, transport)
+    runner._wire_adapter_handlers(adapter, fatal_error_handler=lambda _adapter: None)
+    assert await adapter.connect()
+    read = transport.read
+    assert read is not None
+    initial = await read()
+    assert initial.primary_profile == "default" and initial.multiplexed is False
+    bot = _mkprofile(home, "news")
+    assert "news" in (await runner.reconcile_served_profiles())["added"]
+    multi = await read()
+    assert multi.primary_profile == "default" and multi.multiplexed is True
+    assert initial.multiplexed is False and multi.revision > initial.revision
+    await runner.reconcile_served_profiles()
+    assert await read() == multi
+
+    secondary = PluginAdapter(PlatformConfig(enabled=True), Platform.DISCORD, Listener())
+    runner._configure_profile_adapter(secondary, "news", Platform.DISCORD)
+    assert await secondary.connect()
+    peer = await secondary.transport.read()
+    assert peer.primary_profile == "default" and peer.multiplexed is True
+    await secondary.disconnect()
+    assert await secondary.transport.read() is None
+
+    shutil.rmtree(bot)
+    assert "news" in (await runner.reconcile_served_profiles())["removed"]
+    after = await read()
+    assert after.multiplexed is True and after.revision > multi.revision
+    await adapter.disconnect()
+    assert await read() is None
+    assert await adapter.connect(is_reconnect=True)
+    assert await read() is None and (await transport.read()).multiplexed is True
+    await transport.fail("listener stopped", retryable=False)
+    assert await transport.read() is None
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raises", [False, True])
+async def test_gateway_topology_reader_retires_on_failed_connect(standalone_host, raises):
+    from gateway.config import Platform, PlatformConfig
+    from gateway.platforms.plugin import PluginAdapter
+
+    class Listener:
+        async def connect(self, dispatch, *, report_failure, is_reconnect, gateway_topology=None):
+            self.read = gateway_topology
+            self.initial = await gateway_topology()
+            if raises:
+                raise OSError("bind failed")
+            return False
+
+    runner, _, _ = standalone_host
+    transport = Listener()
+    adapter = PluginAdapter(PlatformConfig(enabled=True), Platform.TELEGRAM, transport)
+    runner._wire_adapter_handlers(adapter)
+    if raises:
+        with pytest.raises(OSError, match="bind failed"):
+            await adapter.connect()
+    else:
+        assert not await adapter.connect()
+    assert transport.initial.primary_profile == "default"
+    assert await transport.read() is None
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
 async def test_profile_created_after_a_single_profile_boot_is_served_without_a_restart(standalone_host):
     """End to end through the creator's real signal: the control socket's ``rescan-profiles`` verb."""
     from gateway import control_socket

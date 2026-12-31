@@ -18,10 +18,9 @@ from approval.clarify_gateway import get_pending
 from gateway.config import Platform, PlatformConfig
 from gateway.dead_targets import refused_for_good
 from gateway.platform_adapter import (
-    AdapterFactory, ApprovalCard, Authorized, ButtonPress, ClarifyCard, DeleteTransport, Dispatch, EditTransport,
-    Inbound, IntakeAllowed, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt, ReportFailure,
-    ReportStatus, ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport, hold_transport,
-    release_transport,
+    AdapterFactory, ApprovalCard, ButtonPress, ClarifyCard, DeleteTransport, EditTransport,
+    GatewayTopology, Inbound, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt,
+    ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport, hold_transport, release_transport,
 )
 from gateway.platforms._shared import get_scoped_secret
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
@@ -130,7 +129,11 @@ class PluginAdapter(BasePlatformAdapter):
         self.transport = transport
         self.policy_env = policy_env
         self._connection: object | None = None
-        self._callbacks: tuple[Dispatch, ReportFailure, ReportStatus, Authorized, IntakeAllowed] | None = None
+        self._callbacks: tuple[Callable[..., object], ...] | None = None
+        self._topology_reader: Callable[[], GatewayTopology] | None = None
+
+    def _set_gateway_topology_reader(self, read: Callable[[], GatewayTopology]) -> None:
+        self._topology_reader = read
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Connect the transport and mark the platform connected."""
@@ -190,10 +193,17 @@ class PluginAdapter(BasePlatformAdapter):
             with owner_scope():
                 return self._connection is connection and self._admits(user_id, chat_type, chat_id or "")
 
+        # Hosted async callbacks run on the gateway loop, not on the RPC worker thread.
+        async def gateway_topology() -> GatewayTopology | None:
+            if self._connection is not connection or self._topology_reader is None:
+                return None
+            return self._topology_reader()
+
         # A hosted transport reaches these through weak references; they live until the next connect.
-        self._callbacks = (dispatch, report_failure, report_status, authorized, intake_allowed)
+        readers = (report_status, authorized, intake_allowed, gateway_topology)
+        self._callbacks = (dispatch, report_failure, *readers)
         accepted = declaration(self.transport.connect).parameters
-        optional = {fn.__name__: fn for fn in (report_status, authorized, intake_allowed) if fn.__name__ in accepted}
+        optional = {fn.__name__: fn for fn in readers if fn.__name__ in accepted}
         connected = False
         try:
             connected = await self.transport.connect(

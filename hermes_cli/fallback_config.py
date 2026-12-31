@@ -261,14 +261,9 @@ def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
     # content change, so the per-message no-op refresh keeps the memo's rate-limiting benefit.
     # See #60955.
     if new_chain != old_chain:
-        unavailable = getattr(agent, "_unavailable_fallback_keys", None)
-        if unavailable:
-            unavailable.clear()
-        # A config edit can fix a benched rung (new credential, new endpoint): re-admit auth
-        # failures and forget rungs the edit removed.
-        from agent.fallback_rung_health import clear_auth_failures, forget_rungs
-        clear_auth_failures(agent)
-        forget_rungs(agent, new_chain)
+        for memo in (getattr(agent, "_unavailable_fallback_keys", None), getattr(agent, "_fallback_holds", None)):
+            if memo:
+                memo.clear()
 
 
 def scoped_fallback_chain(

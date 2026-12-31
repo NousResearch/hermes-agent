@@ -292,6 +292,8 @@ def check_api_response(
     start_prompt_cache_warming(agent, api_kwargs, response)
 
     _retry.has_retried_429 = False
+    from agent.fallback_cooldown import release_answering_fallback
+    release_answering_fallback(agent)
     # Clearing Nous rate-limit state proves the limit reset so other sessions may resume.
     if agent.provider == "nous":
         try:

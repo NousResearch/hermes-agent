@@ -169,11 +169,6 @@ def perform_api_call(
                 bool(agent._pending_redirect) if _redirect_lock is not None
                 else agent._has_pending_redirect()
             )
-    if response is not None:
-        # The route answered: clear any remembered fallback failure for it, so a rung that
-        # recovered is re-admitted at once instead of waiting out its TTL.
-        from agent.fallback_rung_health import record_rung_success
-        record_rung_success(agent, agent.provider, agent.model)
     if _redirect_crossed_response:
         # Response and redirect can cross threads: stop the spinner first, then book the
         # completed attempt in the session ledger (without mutating context) before

@@ -173,9 +173,10 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
             if not IS_WINDOWS and (waiter := open_fd_waiter(fd)) is None:
                 return  # already closed: nothing to drain
             # After ``stop``, read on until the pipe is empty, or past the most a pipe can hold when a helper
-            # keeps writing: all the hook itself wrote is in by then.
+            # keeps writing: all the hook itself wrote is in by then. Empty means now: a helper that logs a
+            # line every few milliseconds would beat any wait here, for hours.
             while after_stop <= _MAX_PIPE_BYTES:
-                if waiter is not None and not waiter.wait(0.1):
+                if waiter is not None and not waiter.wait(0 if stop.is_set() else 0.1):
                     if stop.is_set():
                         return
                     continue

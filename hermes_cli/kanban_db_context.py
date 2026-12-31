@@ -56,7 +56,7 @@ def _ctx_cap(s: Optional[str], task_id: str, capped: bool, limit: int = _CTX_MAX
     s = s.strip()
     if not capped or len(s) <= limit:
         return s
-    return s[:limit] + f'… [truncated, {len(s) - limit} chars omitted; kanban_show(task_id="{task_id}") has the full text]'
+    return s[:limit] + f'… [truncated, {len(s) - limit} chars omitted; kanban_show(task_id="{task_id}", detail="full") has the full text]'
 
 
 def _ctx_stamp(ts: int, now: int) -> str:

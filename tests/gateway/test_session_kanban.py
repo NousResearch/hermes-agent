@@ -8,7 +8,8 @@ import pytest
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
-def test_claim_freezes_task_policy_and_rejects_forgery(tmp_path, monkeypatch):
+@pytest.mark.parametrize('claimed_limit', [None, 7])
+def test_claim_freezes_task_policy_and_rejects_forgery(tmp_path, monkeypatch, claimed_limit):
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect
     from gateway.session_contract import SessionActor
@@ -27,19 +28,22 @@ def test_claim_freezes_task_policy_and_rejects_forgery(tmp_path, monkeypatch):
     with closing(connect(board='owned')) as conn:
         task_id = kb.create_task(conn, title='Owned acceptance', body='Goal criteria', assignee='default',
             workspace_kind='dir', workspace_path=str(workspace), skills=['owned-skill'], goal_mode=True,
-            goal_max_turns=3, model_override='loop-model', provider_override='custom')
+            goal_max_turns=3, model_override='loop-model', provider_override='custom', max_iterations=claimed_limit)
         kb.recompute_ready(conn)
         task = kb.claim_task(conn, task_id)
+        kb.set_task_limits(conn, task_id, max_iterations=13)
     actor = SessionActor('owner', str(tmp_path), frozenset({'session:create'}), 'transport')
     connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(tmp_path)), actor=actor, native_owner=True)
     params = dict(board='owned', task_id=task.id, run_id=task.current_run_id, claim_lock=task.claim_lock)
     from gateway.session_kanban import build_kanban_policy
+    # A code worktree must not collapse a worker into the coding posture.
     config = {'model': {'default': 'loop-model', 'provider': 'custom'}, 'platform_toolsets': {'cli': ['terminal', 'file']},
-              'agent': {'coding_context': 'focus'}}  # the worktree must not collapse a worker into the coding posture
+              'agent': {'coding_context': 'focus', 'max_turns': 17}}
     policy, _secrets = build_kanban_policy(connection, params, config)
     context = json.loads(policy.kanban_json)
     assert policy.source == 'kanban' and policy.cwd == str(workspace)
     assert policy.model == task.model_override and policy.provider == task.provider_override
+    assert policy.max_turns == (17 if claimed_limit is None else claimed_limit)
     assert {'kanban', 'terminal', 'file'} <= set(policy.toolsets)
     assert context['task_id'] == task.id and context['run_id'] == task.current_run_id
     assert context['board'] == 'owned' and context['claim_lock'] == task.claim_lock
@@ -56,7 +60,7 @@ def test_claim_freezes_task_policy_and_rejects_forgery(tmp_path, monkeypatch):
         build_policy({'source': 'kanban', 'cwd': str(workspace)}, config)
 
 
-@pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+@pytest.mark.parametrize('mode', ['complete', 'goal_budget', 'timeout', 'rate_limit', 'billing', 'crash'])
 def test_real_dispatcher_lifecycle(tmp_path, mode):
     import os
     import subprocess
@@ -70,6 +74,9 @@ def test_real_dispatcher_lifecycle(tmp_path, mode):
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = json.loads((tmp_path / 'state' / 'receipt.json').read_text())
     print(json.dumps(receipt))
+    if mode == 'goal_budget':
+        assert receipt['goal_calls'] == 5
+        assert receipt['run_outcome'] == 'timed_out' and receipt['failures'] == 1
     if mode != 'complete':
         assert receipt['task_status'] == 'ready'
         return

@@ -13,6 +13,16 @@ import time
 from local_recovery_probe import daemon, websocket, rpc
 
 
+def goal_turn_request(body):
+    from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+    user_texts = [str(m.get('content')) for m in body.get('messages', ()) if m['role'] == 'user']
+    # Exhaustion summaries can retain tool schemas to preserve the cached prefix.
+    return bool(body.get('tools')) and not any(MAX_ITERATIONS_SUMMARY_REQUEST in text for text in user_texts) and any(
+        '[The work looks complete, but the task is still open]' in text or '[Continuing toward this kanban task' in text
+        for text in user_texts
+    )
+
+
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -40,7 +50,12 @@ class Model(BaseHTTPRequestHandler):
         finish = 'stop'
         if messages and not body.get('tools'):
             message['content'] = json.dumps({'verdict': 'done', 'reason': 'Owned acceptance satisfied'})
-        elif messages and (not has_result or messages[-1]['role'] == 'user'):
+        elif self.server.mode == 'goal_budget' and goal_turn_request(body):
+            message = {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0,
+                'id': f'goal-comment-{len(self.server.requests)}', 'type': 'function',
+                'function': {'name': 'kanban_comment', 'arguments': json.dumps({'body': 'Progress'})}}]}
+            finish = 'tool_calls'
+        elif messages and (not has_result or self.server.mode != 'goal_budget' and messages[-1]['role'] == 'user'):
             continuation = has_result
             message = {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0, 'id': 'owned-complete',
                 'type': 'function', 'function': {'name': 'kanban_complete' if continuation else 'kanban_comment', 'arguments': json.dumps({'summary': 'Owned probe complete'} if continuation else {'body': 'Owned first turn'})}}]}
@@ -83,6 +98,8 @@ def main():
         'platform_toolsets': {'cli': ['terminal', 'file']},
         'terminal': {'backend': 'local'}, 'agent': {'api_max_retries': 1}, 'kanban': {'dispatch_in_gateway': False},
         'hooks': {'post_tool_call': [{'command': f'{sys.executable} {hook}'}]}}
+    if peer.mode == 'goal_budget':
+        cfg['agent']['max_turns'] = 7
     (home / 'config.yaml').write_text(json.dumps(cfg), encoding='utf-8')
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect
@@ -94,7 +111,8 @@ def main():
     with closing(connect(board='owned')) as conn:
         tid = kb.create_task(conn, title='KANBAN_TASK_SENTINEL', body='Acceptance: finish owned card', assignee='default',
             workspace_kind='dir', workspace_path=str(workspace), skills=['owned-skill'],
-            goal_mode=peer.mode == 'complete', goal_max_turns=2,
+            goal_mode=peer.mode in {'complete', 'goal_budget'}, goal_max_turns=2,
+            max_iterations=5 if peer.mode == 'goal_budget' else None,
             max_runtime_seconds=3600 if peer.mode == 'timeout' else None)
     env = dict(os.environ)
     receipt, clients = {}, []
@@ -201,6 +219,7 @@ def main():
             child.wait(timeout=10)
         peer.shutdown()
         peer.server_close()
+        receipt['goal_calls'] = sum(1 for request in peer.requests if goal_turn_request(request))
         (home / 'model-requests.json').write_text(json.dumps(peer.requests, indent=2), encoding='utf-8')
         (home / 'receipt.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
         print(json.dumps(receipt))

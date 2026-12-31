@@ -211,7 +211,7 @@ def _profile_author() -> str:
 
 
 _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
-    "init", "create", "swarm", "assign", "reclaim", "reassign", "link", "unlink",
+    "init", "create", "swarm", "assign", "set-limits", "reclaim", "reassign", "link", "unlink",
     "claim", "comment", "attach", "attach-rm", "complete", "edit", "block",
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
@@ -397,10 +397,11 @@ def _cmd_create(args: argparse.Namespace) -> int:
         max_runtime = _parse_duration(getattr(args, "max_runtime", None))
     except ValueError as exc:
         return _err(f"kanban: --max-runtime: {exc}", 2)
-    max_retries = getattr(args, "max_retries", None)
-    if max_retries is not None and max_retries < 1:
-        return _err(f"kanban: --max-retries must be >= 1 (got {max_retries}); "
-                    "use 1 to trip on the first failure.", 2)
+    try:
+        max_retries = kb.normalize_task_budget(getattr(args, "max_retries", None), "--max-retries")
+        max_iterations = kb.normalize_task_budget(getattr(args, "max_iterations", None), "--max-iterations")
+    except ValueError as exc:
+        return _err(f"kanban: {exc}", 2)
     with kbc.connect_closing() as conn:
         task_id = kb.create_task(
             conn, title=args.title, body=body, assignee=args.assignee,
@@ -410,7 +411,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             parents=tuple(args.parent or ()), triage=bool(getattr(args, "triage", False)),
             idempotency_key=getattr(args, "idempotency_key", None),
             max_runtime_seconds=max_runtime, skills=getattr(args, "skills", None) or None,
-            max_retries=max_retries, model_override=getattr(args, "model_override", None),
+            max_retries=max_retries, max_iterations=max_iterations,
+            model_override=getattr(args, "model_override", None),
             provider_override=getattr(args, "provider_override", None),
             goal_mode=bool(getattr(args, "goal_mode", False)),
             goal_max_turns=getattr(args, "goal_max_turns", None),
@@ -512,6 +514,23 @@ def _print_section(title: str, lines) -> None:
         print(line)
 
 
+def _print_task_limits(task: kb.Task) -> None:
+    """Print effective retry and iteration limits for ``hermes kanban show``."""
+    # Effective retry threshold (task > config > default) explains auto-blocks.
+    if task.max_retries is not None:
+        print(f"  max-retries: {task.max_retries} (task)")
+    else:
+        cfg_val = _kanban_config().get("failure_limit")
+        if cfg_val is not None and int(cfg_val) != kb.DEFAULT_FAILURE_LIMIT:
+            print(f"  max-retries: {int(cfg_val)} (config kanban.failure_limit)")
+        else:
+            print(f"  max-retries: {kb.DEFAULT_FAILURE_LIMIT} (default)")
+    if task.max_iterations is not None:
+        print(f"  max-iterations: {task.max_iterations} (task)")
+    else:
+        print("  max-iterations: profile/global default")
+
+
 def _cmd_show(args: argparse.Namespace) -> int:
     rsk, rc = _run_state_kwargs(args, "show")
     if rc:
@@ -557,15 +576,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
     if task.model_override:
         _prov = f" (provider: {task.provider_override})" if task.provider_override else ""
         field("model", f"{task.model_override}{_prov}")
-    # Effective retry threshold (task > config > default) explains auto-blocks.
-    if task.max_retries is not None:
-        print(f"  max-retries: {task.max_retries} (task)")
-    else:
-        cfg_val = _kanban_config().get("failure_limit")
-        if cfg_val is not None and int(cfg_val) != kb.DEFAULT_FAILURE_LIMIT:
-            print(f"  max-retries: {int(cfg_val)} (config kanban.failure_limit)")
-        else:
-            print(f"  max-retries: {kb.DEFAULT_FAILURE_LIMIT} (default)")
+    _print_task_limits(task)
     field("created", f"{_fmt_ts(task.created_at)} by {task.created_by or '-'}")
 
     # Diagnostics up top so CLI users see distress signals before scrolling.
@@ -636,6 +647,35 @@ def _cmd_set_model(args: argparse.Namespace) -> int:
         print(f"Set model override on {args.task_id}: {label} (applies on next dispatch)")
     else:
         print(f"Cleared model override on {args.task_id} (worker uses its profile default)")
+    return 0
+
+
+def _limit_arg(raw: str, name: str) -> Optional[int]:
+    if raw.strip().lower() in {"none", "-", "null", ""}:
+        return None
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer or 'none'") from exc
+    return kb.normalize_task_budget(value, name)
+
+
+def _cmd_set_limits(args: argparse.Namespace) -> int:
+    if args.max_retries is None and args.max_iterations is None:
+        return _err("kanban: provide --max-retries and/or --max-iterations", 2)
+    try:
+        limits = {
+            name: _limit_arg(value, "--" + name.replace("_", "-"))
+            for name, value in (("max_retries", args.max_retries), ("max_iterations", args.max_iterations))
+            if value is not None
+        }
+        with kbc.connect_closing() as conn:
+            if not kb.set_task_limits(conn, args.task_id, **limits):
+                return _err(f"no such task: {args.task_id}")
+    except (ValueError, RuntimeError) as exc:
+        return _err(f"kanban: {exc}", 2)
+    changes = ", ".join(f"{name.replace('_', '-')}={value or 'default'}" for name, value in limits.items())
+    print(f"Set limits on {args.task_id}: {changes}")
     return 0
 
 
@@ -1415,7 +1455,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
 _HANDLERS = {
     "init": _cmd_init, "create": _cmd_create, "swarm": _cmd_swarm,
     "list": _cmd_list, "ls": _cmd_list, "show": _cmd_show,
-    "assign": _cmd_assign, "set-model": _cmd_set_model,
+    "assign": _cmd_assign, "set-model": _cmd_set_model, "set-limits": _cmd_set_limits,
     "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,
     "diagnostics": _cmd_diagnostics, "diag": _cmd_diagnostics,
     "link": _cmd_link, "unlink": _cmd_unlink, "claim": _cmd_claim,

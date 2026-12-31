@@ -162,9 +162,9 @@ def test_worker_context_is_whole_until_the_total_is_too_large(kanban_home):
         capped = kb.build_worker_context(conn, tid)
     assert "ACCEPTANCE" in whole and "cLAST" in whole and "truncated" not in whole
     from tools.kanban_tools import _handle_show
-    shown = jsonlib.loads(_handle_show({"task_id": tid}))
+    shown = jsonlib.loads(_handle_show({"task_id": tid, "detail": "full"}))
     assert shown["task"]["body"].endswith("ACCEPTANCE") and "truncated" in shown["worker_context"]
-    assert len(capped) < 100_000 and f'kanban_show(task_id="{tid}") has the full text' in capped
+    assert len(capped) < 100_000 and f'kanban_show(task_id="{tid}", detail="full") has the full text' in capped
 
 
 def test_extract_json_blob_survives_trailing_prose_with_braces():

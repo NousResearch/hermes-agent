@@ -500,7 +500,7 @@ off in the worker.
 
 | Tool | Purpose | Required params |
 |---|---|---|
-| `kanban_show` | Read the current task (title, body, prior attempts, parent handoffs, comments, full pre-formatted `worker_context`). Defaults to the env's task id. | — |
+| `kanban_show` | Read the full task body, limits, dependencies and recent history. Use `detail="full"` for all records and `worker_context`. Defaults to the worker’s task ID. | — |
 | `kanban_list` | List task summaries with filters for `assignee`, `status`, `tenant`, archived visibility, and limit. Intended for orchestrators discovering board work. | — |
 | `kanban_complete` | Finish with `summary` + `metadata` structured handoff. | at least one of `summary` / `result` |
 | `kanban_request_review` | Start same-card review with a durable `summary`, optional `metadata`, and optional reviewer agent. The task moves to `review`; this is not a block. | `summary` |
@@ -513,6 +513,7 @@ off in the worker.
 | `kanban_attachments` | List a task's attachments. | — |
 | `kanban_create` | (Orchestrators) fan out into child tasks with an `assignee`, optional `parents`, `skills`, etc. Returns `gated: true` + `gated_by` when an open parent parked the new card in `todo`. | `title`, `assignee` |
 | `kanban_link` | (Orchestrators) add a `parent_id → child_id` dependency edge after the fact. Returns `gated: true` when the child was `ready` and got demoted back to `todo` because the parent is not done — the child will only run after the parent completes. Refused with `child is already running` when the child is already claimed — an edge added after the claim cannot serialise the run (a worker may still link its *own* running card ahead of a `kind=dependency` block). | `parent_id`, `child_id` |
+| `kanban_set_limits` | (Orchestrators) Set or clear a card’s retry and iteration limits. | `task_id` and at least one of `max_retries`, `max_iterations` |
 | `kanban_unblock` | (Orchestrators) restore a blocked task to its source phase (`review` or `ready`), or `todo` while a parent remains open. | `task_id` |
 
 A typical worker turn looks like:
@@ -520,7 +521,7 @@ A typical worker turn looks like:
 ```
 # Model's tool calls, in order:
 kanban_show()                                     # no args — uses HERMES_KANBAN_TASK
-# (model reads the returned worker_context, does the work via terminal/file tools)
+# (model reads the returned task, does the work via terminal/file tools)
 kanban_heartbeat(note="halfway through — 4 of 8 files transformed")
 # (more work)
 kanban_complete(
@@ -550,7 +551,7 @@ kanban_create(
 kanban_complete(summary="decomposed into 2 research tasks + 1 writer; linked dependencies")
 ```
 
-The "(Orchestrators)" tools — `kanban_list`, `kanban_create`, `kanban_link`, `kanban_unblock`, and `kanban_comment` on foreign tasks — are available through the same toolset; the convention (encoded in the auto-injected kanban guidance) is that worker agents don't fan out or route unrelated work, and orchestrator agents don't execute implementation work. Dispatcher-spawned workers are still task-scoped for destructive lifecycle operations and cannot mutate unrelated tasks.
+The "(Orchestrators)" tools — `kanban_list`, `kanban_create`, `kanban_link`, `kanban_set_limits`, `kanban_unblock`, and `kanban_comment` on foreign tasks — are available through the same toolset; the convention (encoded in the auto-injected kanban guidance) is that worker agents don't fan out or route unrelated work, and orchestrator agents don't execute implementation work. Dispatcher-spawned workers are still task-scoped for destructive lifecycle operations and cannot mutate unrelated tasks.
 
 ### Why tools instead of shelling to `hermes kanban`
 
@@ -602,7 +603,7 @@ does exist, such as source URLs, issue ids, or manual review steps.
 
 Every agent that works kanban tasks automatically gets the worker lifecycle — it's injected into the worker's system prompt at spawn (the `KANBAN_GUIDANCE` block), so there is **nothing to install or configure**. It teaches the worker the full lifecycle in **tool calls**, not CLI commands:
 
-1. On spawn, call `kanban_show()` to read title + body + parent handoffs + prior attempts + full comment thread. The `worker_context` in it is complete up to 100,000 characters; on a larger task each field is shortened and says which `kanban_show` call returns the full text.
+1. On spawn, call `kanban_show()` for the task body and recent comments, runs and events. For older entries, pass the corresponding `history` section’s `next_before_id` as `before_comment_id`, `before_run_id` or `before_event_id`. Use `kanban_show(detail="full")` for the complete history and `worker_context`, including parent handoffs. Large contexts mark shortened fields.
 2. `cd $HERMES_KANBAN_WORKSPACE` (via the terminal tool) and do the work there.
 3. Call `kanban_heartbeat(note="...")` every few minutes during long operations. **If your work may run longer than 1 hour, call `kanban_heartbeat` at least once an hour** — the dispatcher reclaims tasks that have been running past `kanban.dispatch_stale_timeout_seconds` (default 4 h) with no heartbeat in the last hour, on the assumption the worker crashed without cleanup. A reclaim is benign (the task goes back to `ready` for re-dispatch without a failure-counter tick) but you lose your current run's progress.
 4. Complete with `kanban_complete(summary="...", metadata={...})`, hand a code change off for same-card review with `kanban_request_review(summary="...")`, or `kanban_block(reason="...")` if stuck.
@@ -996,7 +997,7 @@ hermes kanban create "<title>" [--body ...] [--assignee <profile>]
                                 [--branch <name>]
                                 [--priority N] [--triage] [--idempotency-key KEY]
                                 [--max-runtime 30m|2h|1d|<seconds>]
-                                [--max-retries N]
+                                [--max-retries N] [--max-iterations N]
                                 [--goal] [--goal-max-turns N]
                                 [--skill <name>]...
                                 [--json]
@@ -1005,6 +1006,7 @@ hermes kanban list [--mine] [--assignee P] [--status S] [--tenant T] [--archived
         [--sort completed-desc|created|created-desc|priority|priority-desc|status|assignee|title|updated]
         [--json]
 hermes kanban show <id> [--json]
+hermes kanban set-limits <id> [--max-retries N|none] [--max-iterations N|none]
 hermes kanban assign <id> <profile>                    # or 'none' to unassign
 hermes kanban reassign <id>... <profile>               # bulk re-assign tasks to a profile
 hermes kanban edit <id> [--title ...] [--body ...]     # edit task title / body / priority in place
@@ -1055,6 +1057,10 @@ hermes kanban gc [--event-retention-days N]            # workspaces + old events
 All commands are also available as a slash command in the interactive CLI and in the messaging gateway (see [`/kanban` slash command](#kanban-slash-command) below).
 
 `--max-retries` is a per-task circuit-breaker override for the dispatcher. `--max-retries 1` blocks the task on the first non-successful attempt, while `--max-retries 3` allows two retries and blocks on the third failure. Omit it to use `kanban.failure_limit` from `config.yaml`, then the built-in default.
+
+`--max-iterations` sets the worker’s iteration cap for each turn, including each goal turn, recovery turn and follow-up turn started by `/steer`. Each turn gets a fresh budget, so `kanban_show` reports the per-turn cap and goal turn limit separately. The dispatcher records this cap when it claims the card. Omit it to use the worker profile’s limit.
+
+For example, `hermes kanban set-limits t_abcd --max-iterations 5 --max-retries none` sets the next run’s iteration cap to five and restores the dispatcher’s retry threshold immediately, including for failures of the active run. Omit either option to leave it unchanged. The `kanban_create` and `kanban_set_limits` tools take positive integers for `max_iterations` and `max_retries`. Pass `null` to `kanban_set_limits` to clear an override.
 
 ### Concurrency, scheduling, and child promotion config
 
@@ -1255,7 +1261,7 @@ The board supports these eight patterns without any new primitives:
 A parent link is not just a scheduling gate — it is the context handoff channel from a **completed** card to a new one. When you create a card with `--parent <done-card-id>`, two things happen:
 
 1. **It's immediately eligible.** `create_task` sets status by parent state: a child whose parents are all `done` is created directly in `ready` — no waiting, no manual promotion. (Children of still-open parents sit in `todo` until `recompute_ready` promotes them when the last parent finishes.)
-2. **The parent's handoff rides along.** The worker context assembled for the child (`build_worker_context`, what `kanban_show()` returns) contains a `## Parent task results` section with each parent's completion `summary` and `metadata`, verbatim:
+2. **The parent's handoff rides along.** The worker context assembled for the child (`build_worker_context`, returned by `kanban_show(detail="full")`) contains a `## Parent task results` section with each parent's completion `summary` and `metadata`, verbatim:
 
 ```
 ## Parent task results

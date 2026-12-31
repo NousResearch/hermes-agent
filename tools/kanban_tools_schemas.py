@@ -50,18 +50,49 @@ def _schema(name: str, description: str, properties: dict[str, Any], required: l
 KANBAN_SHOW_SCHEMA = _schema(
     "kanban_show",
     (
-        "Read a task's full state: body, assignee, parent handoffs, attempts, comments. "
-        "It also carries the title and recent events. Use this to (re)orient yourself before "
-        "starting work, especially on retries. The response includes a "
-        "pre-formatted ``worker_context`` string suitable for inclusion "
-        "verbatim in your reasoning. Outside a dispatcher-spawned worker "
-        "there is no default task: a bare call returns a pointer to "
+        "Read a task's complete body, current state, and recent comments, runs, and events. "
+        "The iteration cap applies per turn. A /steer follow-up starts a fresh turn. "
+        "For older records, pass the history section's next_before_id as the matching "
+        "before_*_id. Use detail='full' for the complete audit history and worker_context. "
+        "Outside a dispatcher-spawned worker there is no default task: a bare call returns a pointer to "
         "``kanban_list`` instead of task state."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
+        "detail": {
+            "type": "string",
+            "enum": ["compact", "full"],
+            "description": "Defaults to compact.",
+        },
+        "comment_limit": _prop("integer", "Compact-mode newest comments (1-20, default 5)."),
+        "run_limit": _prop("integer", "Compact-mode newest runs (1-20, default 5)."),
+        "event_limit": _prop("integer", "Compact-mode newest events (1-50, default 10)."),
+        "before_comment_id": _prop("integer", "Return comments with IDs less than this one."),
+        "before_run_id": _prop("integer", "Return runs with IDs less than this one."),
+        "before_event_id": _prop("integer", "Return events with IDs less than this one."),
     },
     [],
+)
+
+KANBAN_SET_LIMITS_SCHEMA = _schema(
+    "kanban_set_limits",
+    (
+        "Edit task limits (orchestrator only). The retry limit applies to failures of the active run. "
+        "The per-turn iteration cap takes effect on the next claim. "
+        "Supply at least one limit and pass null to clear that override."
+    ),
+    {
+        "task_id": _prop("string", "Task id. Use kanban_list to discover ids."),
+        "max_retries": {
+            "type": ["integer", "null"],
+            "description": "Failure count at which retries stop. Use a positive integer or null to clear.",
+        },
+        "max_iterations": {
+            "type": ["integer", "null"],
+            "description": "Native tool-loop cap per worker turn. Use a positive integer or null to clear.",
+        },
+    },
+    ["task_id"],
 )
 
 KANBAN_LIST_SCHEMA = _schema(
@@ -471,6 +502,14 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "Per-task runtime cap. When exceeded, the "
                 "dispatcher SIGTERMs the worker and re-queues the "
                 "task with outcome='timed_out'."
+        )),
+        "max_retries": _prop("integer", (
+                "Failure count at which retries stop. Use a positive integer, "
+                "or omit to use the dispatcher default."
+        )),
+        "max_iterations": _prop("integer", (
+                "Native tool-loop cap per worker turn. Use a positive integer, "
+                "or omit to use the assignee profile's setting."
         )),
         "initial_status": {
             "type": "string",

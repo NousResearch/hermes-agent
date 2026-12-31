@@ -27,7 +27,7 @@ class _Agent:
         return self.results.pop(0)
 
 
-def _claimed_frame(tmp_path, monkeypatch, *, expired=False, goal_mode=False):
+def _claimed_frame(tmp_path, monkeypatch, *, expired=False, goal_mode=False, max_iterations=None):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_KANBAN_TURN_RECOVERY", raising=False)
     # The owner/gateway process carries a FOREIGN (stale) env carrier: the proof must ignore it.
@@ -39,7 +39,7 @@ def _claimed_frame(tmp_path, monkeypatch, *, expired=False, goal_mode=False):
     kb.init_db()
     path = kb.kanban_db_path()
     with connect_closing(path) as conn:
-        task_id = kb.create_task(conn, title="recover", assignee="default")
+        task_id = kb.create_task(conn, title="recover", assignee="default", max_iterations=max_iterations)
         task = kb.claim_task(conn, task_id, claimer="private-host:owner")
         assert task is not None
         with kb.write_txn(conn):

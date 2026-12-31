@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import process_cwd
-from hermes_cli.goals import judge_goal
+from hermes_cli.goals import DEFAULT_MAX_TURNS, judge_goal
 from terminal_backends.workspace_paths import _authoritative_workspace_root
 from tools.registry import no_cache_check_fn, registry, tool_error
 from utils.url_safety import create_ssrf_safe_client, is_safe_url
@@ -30,7 +30,8 @@ from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
     KANBAN_COMPLETE_SCHEMA, KANBAN_CREATE_SCHEMA, KANBAN_HEARTBEAT_SCHEMA, KANBAN_LINK_SCHEMA,
     KANBAN_LIST_DEFAULT_LIMIT, KANBAN_LIST_MAX_LIMIT, KANBAN_LIST_SCHEMA, KANBAN_REQUEST_CHANGES_SCHEMA,
-    KANBAN_REQUEST_REVIEW_SCHEMA, KANBAN_SCHEDULE_SCHEMA, KANBAN_SHOW_SCHEMA, KANBAN_UNBLOCK_SCHEMA)
+    KANBAN_REQUEST_REVIEW_SCHEMA, KANBAN_SCHEDULE_SCHEMA, KANBAN_SET_LIMITS_SCHEMA, KANBAN_SHOW_SCHEMA,
+    KANBAN_UNBLOCK_SCHEMA)
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,7 @@ def _check_kanban_mode() -> bool:
 
 @no_cache_check_fn
 def _check_kanban_orchestrator_mode() -> bool:
-    """Board-routing tools (kanban_list, kanban_unblock): hidden from task workers."""
+    """Board-routing and budget-editing tools are hidden from task workers."""
     return _visible(to_env_worker=False)
 
 
@@ -446,13 +447,19 @@ def _opt_int(value: Any, default: Optional[int] = None) -> Optional[int]:
 _TASK_FIELDS = tuple(
     "id title body assignee status tenant priority workspace_kind workspace_path created_by "
     "created_at started_at completed_at result current_run_id model_override "
-    "provider_override completion_contract last_failure_error".split())
+    "provider_override goal_mode goal_max_turns max_retries max_iterations "
+    "completion_contract last_failure_error".split())
 _TASK_SUMMARY_FIELDS = tuple(
     "id title assignee status priority tenant workspace_kind workspace_path project_id created_by "
     "created_at started_at completed_at current_run_id model_override provider_override".split())
-_RUN_FIELDS = tuple("id profile status outcome summary error metadata started_at ended_at".split())
-_COMMENT_FIELDS = ("author", "body", "created_at")
-_EVENT_FIELDS = ("kind", "payload", "created_at", "run_id")
+_RUN_FIELDS = tuple("id profile status outcome summary error metadata max_iterations started_at ended_at".split())
+_COMMENT_FIELDS = ("id", "author", "body", "created_at")
+_EVENT_FIELDS = ("id", "kind", "payload", "created_at", "run_id")
+_SHOW_HISTORY = (
+    ("comment", _COMMENT_FIELDS, 5, 20),
+    ("run", _RUN_FIELDS, 5, 20),
+    ("event", _EVENT_FIELDS, 10, 50),
+)
 _ATTACHMENT_FIELDS = tuple(
     "id filename content_type size uploaded_by stored_path created_at".split())
 _CREATED_FIELDS = ("status", "workspace_kind", "workspace_path", "project_id")
@@ -702,7 +709,9 @@ def inject_new_comments_from_env(agent: Any) -> bool:
 
 @_kanban_handler("kanban_show")
 def _handle_show(args: dict, **kw) -> str:
-    """Full task state: row, parents, children, comments, runs, last 50 events."""
+    """Task state and paged history; full history is opt-in."""
+    detail = args.get("detail", "compact")
+    _check(detail in ("compact", "full"), "detail must be 'compact' or 'full'")
     tid = _default_task_id(args.get("task_id"))
     if not tid:
         # No dispatcher task in scope and no explicit id: the caller asked "what
@@ -713,7 +722,7 @@ def _handle_show(args: dict, **kw) -> str:
             "hint": (
                 "No dispatcher-assigned task in this session, so there is no "
                 "task to show by default. Call kanban_list to see task ids on "
-                "the board, then kanban_show(task_id=<id>) for full state."),
+                "the board, then kanban_show(task_id=<id>) for task state."),
         })
     with _board(args.get("board")) as (kb, conn):
         task = _existing_task(kb, conn, tid)
@@ -725,17 +734,63 @@ def _handle_show(args: dict, **kw) -> str:
             "unsatisfied_parents": [
                 {"id": pid, "status": status} for pid, status in kb.unsatisfied_parents(conn, tid)],
             "children": kb.child_ids(conn, tid),
-            "comments": [_fields(c, _COMMENT_FIELDS) for c in kb.list_comments(conn, tid)],
-            # Capped; full log via CLI.
-            "events": [_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)[-50:]],
-            "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
-            # Same string build_worker_context hands the dispatcher at spawn time.
-            "worker_context": kb.build_worker_context(conn, tid)}
+            "execution_budget": _execution_budget(kb, conn, task),
+        }
+        shown.update(_show_history(kb, conn, tid, args, detail))
+        if detail == "full":
+            shown["worker_context"] = kb.build_worker_context(conn, tid)
         result = json.dumps(shown)
-        if len(result) > DEFAULT_RESULT_SIZE_CHARS:
+        if detail == "full" and len(result) > DEFAULT_RESULT_SIZE_CHARS:
             # Every long field is in here twice; the context's copy is the one to shorten.
             result = json.dumps({**shown, "worker_context": kb.build_worker_context(conn, tid, compact=True)})
         return result
+
+
+def _show_history(kb, conn, tid: str, args: dict, detail: str) -> dict[str, Any]:
+    limits = {} if detail == "compact" else None
+    history = {"detail": detail, "limits": limits}
+    shown: dict[str, Any] = {"history": history}
+    for kind, fields, default_limit, max_limit in _SHOW_HISTORY:
+        key = f"{kind}s"
+        cursor_name = f"before_{kind}_id"
+        cursor = kb.normalize_task_budget(args.get(cursor_name), cursor_name)
+        limit = None
+        if limits is not None:
+            limit_name = f"{kind}_limit"
+            limit = kb.normalize_task_budget(args.get(limit_name), limit_name) or default_limit
+            _check(limit <= max_limit, f"{limit_name} must be between 1 and {max_limit}")
+            limits[key] = limit
+        rows, page = kb.list_task_history_page(conn, tid, kind=key, before_id=cursor, limit=limit)
+        shown[key] = [_fields(row, fields) for row in rows]
+        history[key] = page
+    return shown
+
+
+def _execution_budget(kb, conn, task) -> dict[str, Optional[int]]:
+    current_run = kb.get_run(conn, task.current_run_id) if task.current_run_id is not None else None
+    max_iterations = current_run.max_iterations if current_run is not None else task.max_iterations
+    goal_turns = None
+    if task.goal_mode:
+        goal_turns = task.goal_max_turns
+        if goal_turns is None or goal_turns < 1:
+            goal_turns = DEFAULT_MAX_TURNS
+    return {
+        "max_iterations_per_turn": max_iterations,
+        "goal_turns": goal_turns,
+    }
+
+
+@_kanban_handler("kanban_set_limits")
+def _handle_set_limits(args: dict, **kw) -> str:
+    _reject_delegated_child_mutation("kanban_set_limits")
+    _require_orchestrator_tool("kanban_set_limits")
+    tid = _require_task_id(args)
+    updates = {name: args[name] for name in ("max_retries", "max_iterations") if name in args}
+    _check(updates, "set max_retries and/or max_iterations")
+    with _board(args.get("board")) as (kb, conn):
+        _check(kb.set_task_limits(conn, tid, **updates), f"task {tid} not found")
+        task = _existing_task(kb, conn, tid)
+        return _ok(task_id=tid, max_retries=task.max_retries, max_iterations=task.max_iterations)
 
 
 @_kanban_handler("kanban_list")
@@ -1205,6 +1260,7 @@ def _handle_create(args: dict, **kw) -> str:
             creator_task_id=self_tid,
             idempotency_key=args.get("idempotency_key"),
             max_runtime_seconds=_opt_int(args.get("max_runtime_seconds")), skills=skills,
+            max_retries=args.get("max_retries"), max_iterations=args.get("max_iterations"),
             model_override=model_override, provider_override=provider_override,
             goal_mode=goal_mode, goal_max_turns=_opt_int(args.get("goal_max_turns")),
             completion_contract=args.get("completion_contract"),
@@ -1353,10 +1409,10 @@ def _handle_link(args: dict, **kw) -> str:
 
 # --- Registration (order preserved: it is the order tools appear in the schema) ---
 
-# kanban_list / kanban_unblock route the board and are hidden from task workers.
-_ORCHESTRATOR_TOOLS = frozenset({"kanban_list", "kanban_unblock"})
+_ORCHESTRATOR_TOOLS = frozenset({"kanban_list", "kanban_unblock", "kanban_set_limits"})
 _TOOLS = (
     ("kanban_show", KANBAN_SHOW_SCHEMA, _handle_show, "📋"),
+    ("kanban_set_limits", KANBAN_SET_LIMITS_SCHEMA, _handle_set_limits, "⚙"),
     ("kanban_list", KANBAN_LIST_SCHEMA, _handle_list, "📋"),
     ("kanban_complete", KANBAN_COMPLETE_SCHEMA, _handle_complete, "✔"),
     ("kanban_block", KANBAN_BLOCK_SCHEMA, _handle_block, "⏸"),

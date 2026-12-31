@@ -194,6 +194,9 @@ _SPECS = [
                   f"first failure (no retries), --max-retries 3 allows two retries. Omit to use "
                   f"the dispatcher's kanban.failure_limit config (default "
                   f"{kc.DEFAULT_FAILURE_LIMIT})."),
+        _arg("--max-iterations", type=int, metavar="N",
+             help="Worker iteration cap per turn, including each --goal turn and /steer follow-up. "
+                  "Omit to use the profile default."),
         _arg("--model", dest="model_override",
              help="Pin the worker to this model (passed as -m <model>) without "
                   "changing the profile's configured model. Combine with --provider "
@@ -255,6 +258,13 @@ _SPECS = [
              help="Provider the model belongs to (worker is spawned with "
                   "--provider <name>). Cleared together with the model."),
     ], help="Set or clear a task's model/provider override (takes effect on the next dispatch)"),
+    _cmd("set-limits", [
+        _TASK_ID,
+        _arg("--max-retries", metavar="N",
+             help="Failure threshold, including failures of the active run. Use 'none' to clear."),
+        _arg("--max-iterations", metavar="N",
+             help="Per-turn iteration cap starting with the next claim. Use 'none' to clear."),
+    ], help="Set or clear per-task retry and iteration limits"),
     _cmd("reclaim", [_TASK_ID, _RECLAIM_REASON], help="Release an active worker claim on a running task"),
     _cmd("reassign", [
         _TASK_ID,
@@ -364,15 +374,15 @@ _SPECS = [
     _cmd("dispatch", [
         _arg("--dry-run", action="store_true", help="Don't actually spawn processes; just print what would happen"),
         _arg("--max", type=int, help="Cap number of spawns this pass"),
-        _arg("--failure-limit", type=int, default=kc.DEFAULT_FAILURE_LIMIT,
-             help=f"Auto-block a task after this many consecutive non-success attempts "
-                  f"(spawn_failed, timed_out, or crashed; default: {kc.DEFAULT_FAILURE_LIMIT})"),
+        _arg("--failure-limit", type=int,
+             help="Auto-block after this many consecutive failures. Defaults to kanban.failure_limit "
+                  f"({kc.DEFAULT_FAILURE_LIMIT} if unset)."),
         _json_flag(),
     ], help="One dispatcher pass: reclaim stale, promote ready, spawn workers"),
     _cmd("daemon", [
         _arg("--interval", type=float, default=60.0, help="Seconds between dispatch ticks (default: 60)"),
         _arg("--max", type=int, help="Cap number of spawns per tick"),
-        _arg("--failure-limit", type=int, default=kc.DEFAULT_FAILURE_LIMIT),
+        _arg("--failure-limit", type=int),
         _arg("--pidfile", help="Write the daemon's PID to this file on start"),
         _arg("--verbose", "-v", action="store_true", help="Log each tick's outcome to stdout"),
         # Escape hatch for hosts that truly cannot run the gateway; hidden from

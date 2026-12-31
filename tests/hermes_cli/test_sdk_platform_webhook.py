@@ -67,6 +67,10 @@ class Hook:
             reader, writer = await asyncio.open_connection("127.0.0.1", order["wait"])
             try:
                 await reader.read()
+            except asyncio.CancelledError:
+                if not order.get("stubborn"):
+                    raise
+                await reader.read()
             finally:
                 writer.close()
         if order.get("raise"):
@@ -252,6 +256,26 @@ def test_a_failing_or_slow_handler_answers_without_leaking_its_error(hosted, mon
 
     asyncio.run(run())
     assert not [row for row in caplog.records if row.levelname == "WARNING" and "private text" in row.getMessage()]
+
+
+@pytest.mark.parametrize("install", ["in_process"], indirect=True)
+def test_a_handler_that_delays_its_cancellation_keeps_its_slot_not_the_sender(hosted, monkeypatch):
+    monkeypatch.setattr(plugin_webhook, "HANDLER_TIMEOUT_SECONDS", 2.0)
+    monkeypatch.setattr(plugin_webhook, "_MAX_RUNNING", 1)
+
+    async def run():
+        async with _connected(_adapter()) as (client, url), _gate() as gate:
+            async with asyncio.timeout(10):
+                async with client.post(url, **_signed({"wait": gate.port, "stubborn": True})) as reply:
+                    assert reply.status == 503
+                assert gate.started.is_set()
+                async with client.post(url, **_signed({})) as reply:
+                    assert reply.status == 503  # the only slot is still taken
+            gate.release.set()
+            async with client.post(url, **_signed({})) as reply:
+                assert reply.status == 202
+
+    asyncio.run(run())
 
 
 def test_disconnecting_answers_running_requests_at_once(hosted):

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -44,7 +44,7 @@ afterEach(() => {
   $projectTree.set([])
 })
 
-it('leaves the folder of an archived project out of the project rows', () => {
+it('leaves the folder of an archived project out of the project rows', async () => {
   const auto = { isAuto: true, repos: [], sessionCount: 1 }
   $projectTree.set([
     { ...auto, id: '/work/docs', label: 'docs', path: '/work/docs' },
@@ -60,6 +60,7 @@ it('leaves the folder of an archived project out of the project rows', () => {
   )
 
   const palette = screen.getByRole('dialog')
-  expect(palette.querySelector('[data-value$="project-/work/docs"]')).not.toBeNull()
+  // The rows are drawn just after the palette opens.
+  await waitFor(() => expect(palette.querySelector('[data-value$="project-/work/docs"]')).not.toBeNull())
   expect(palette.querySelector('[data-value$="project-/work/retired"]')).toBeNull()
 })

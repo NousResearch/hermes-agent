@@ -233,3 +233,30 @@ def test_foreground_result_and_saved_log_skip_lines_inside_a_traceback(run):
 def test_a_diagnostic_that_reads_like_a_credential_does_not_hide_the_next_one():
     text = "ERROR: Unexpected token: punc (})\nreal.c:7: error: real failure\n"
     assert terminal_tool_result._hidden_failure(text, "head") == "real.c:7: error: real failure"
+
+
+@pytest.mark.parametrize("diagnostic", [
+    "FAILED: 0.o", "src/file.ts:3:5 - error TS2322: incompatible types",
+    "npm error code ENOENT", "gmake[1]: *** [Makefile:23: test] Error 1",
+    "E   assert 1 == 2", "E   Failed: DID NOT RAISE", "CMake Error at CMakeLists.txt:9 (find_package):",
+])
+def test_hidden_tool_diagnostic_wins_over_the_final_summary(diagnostic):
+    from tools.terminal_hints import first_failure_line
+
+    assert first_failure_line(f"work\n{diagnostic}\n1 failed\n") == diagnostic
+
+
+def test_ninja_object_starting_with_zero_still_warns_about_a_masked_failure():
+    from tools.terminal_hints import annotate_masked_success
+
+    assert annotate_masked_success("ninja | tail", "FAILED: 0.o\n")
+    assert not annotate_masked_success("ninja | tail", "FAILED: 0\r\n")
+    assert not annotate_masked_success("cat build.log | tail", "FAILED: 0.o")
+
+
+def test_traceback_ends_before_cleanup_even_if_the_error_cannot_be_promoted():
+    from tools.terminal_hints import failure_lines
+
+    assert not list(failure_lines(_FRAMES + "ValueError: " + "x" * 5000 + "\nDone\n"))
+    text = _FRAMES + "ERROR: Unexpected token: punc (})\nDone\nreal.c:7: error: real failure\n"
+    assert terminal_tool_result._hidden_failure(text, "head") == "real.c:7: error: real failure"

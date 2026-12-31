@@ -144,10 +144,11 @@ _FAILURE_SHAPES = re.compile(
     r"|(?m:^(?:=+ )?[1-9]\d* failed)"         # pytest summary (nonzero count only)
     r"|(?m:^FAILED (?:\S+::|\S+\.py))"        # pytest per-test lines
     r"|compilation terminated\."              # gcc/clang
-    r"|npm ERR!"                              # npm
+    r"|npm ERR!|(?m:^npm error(?:[ \t]|$))"  # npm, including npm 10+
+    r"|(?m:^CMake Error (?:at|in) )"
     r"|(?:BUILD|Build) FAILED(?!:[ \t]*0[ \t]*(?:[,;]|(?m:$)))"  # gradle/msbuild/echoed fallbacks
-    r"|FAILED:(?=[ \t])(?![ \t]*0\b)"         # ninja (exclude zero-count summaries)
-    r"|(?m:^make(?:\[\d+\])?: \*\*\*)"        # make
+    r"|FAILED:(?=[ \t])(?![ \t]*0[ \t]*(?:[,;]|(?m:\r?$)))"         # ninja (exclude zero-count summaries)
+    r"|(?m:^g?make(?:\[\d+\])?: \*\*\*)"        # make
     r")")
 
 
@@ -161,11 +162,12 @@ _EXCEPTION_NAME = (
 _DIAGNOSTIC_LINE = re.compile(
     rf"(?:^|:|\])\s*(?:fatal )?error(?:[ \t]+[A-Z]+\d+)?:{_REAL_VALUE}"
     rf"|^\s*(?:[|+][ \t]*)?{_EXCEPTION_NAME}"
+    rf"|:\d+:\d+\s+-\s+error TS\d+:{_REAL_VALUE}"
     rf"|^\s*panic:{_REAL_VALUE}",
     re.IGNORECASE,
 )
 _PYTEST_E_EXCEPTION = re.compile(
-    rf"E\s+(?:{_EXCEPTION_NAME}|(?:(?:[A-Za-z_]\w*|<locals>)\.)*(?:[A-Z]\w*)?(?:Error|Exception|ExceptionGroup)$)"
+    rf"E\s+(?:assert\s+\S|Failed:\s*\S|{_EXCEPTION_NAME}|(?:(?:[A-Za-z_]\w*|<locals>)\.)*(?:[A-Z]\w*)?(?:Error|Exception|ExceptionGroup)$)"
 )
 _TB_GUTTER_RE = re.compile(r"^[ \t]*[|+][ \t]*")
 _TB_HEADERS = frozenset({
@@ -205,6 +207,9 @@ def failure_lines(redacted_output: str) -> Iterator[str]:
     maybe, maybe_rank = "", 0  # best line so far that might name the current traceback's exception
     for match in re.finditer(r"[^\r\n]+", redacted_output):
         if match.end() - match.start() > 4096:
+            # The line we skip can itself be the exception. Don't promote
+            # an unrelated cleanup message as the end of this traceback.
+            tb_remaining, maybe, maybe_rank = 0, "", 0
             continue
         line = match.group()
         body = _TB_GUTTER_RE.sub("", line, count=1) if line.lstrip().startswith(("|", "+")) else line
@@ -227,6 +232,7 @@ def failure_lines(redacted_output: str) -> Iterator[str]:
         if is_header:
             tb_remaining = 40
         elif diagnostic:
+            tb_remaining = 0
             yield line.strip()
     if maybe:
         yield maybe

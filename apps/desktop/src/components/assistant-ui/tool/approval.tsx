@@ -51,7 +51,9 @@ import {
   type ApprovalFileDiff,
   approvalFollowsUnanswered,
   type ApprovalJob,
+  approvalKey,
   type ApprovalRequest,
+  approvalSeen,
   clearApprovalRequest,
   isScheduleApproval,
   isSpendApproval,
@@ -281,8 +283,6 @@ async function sendApproval(
   void replayPendingApproval(gateway, request.sessionId).catch(() => undefined)
 }
 
-const approvalKey = (request: ApprovalRequest) => request.requestId ?? request.serverRequestId ?? 'legacy'
-
 export function ApprovalQueue({
   requests,
   total,
@@ -300,12 +300,17 @@ export function ApprovalQueue({
     holdApprovalFocus(stack)
   }, [])
 
+  const onReplacedLive = useCallback((key: string | undefined, stack: HTMLElement | null) => {
+    approvalSeen(key)
+    passHeldApprovalFocus(stack)
+  }, [])
+
   return (
     <CardStack
       getKey={approvalKey}
       items={requests}
       onReplaced={onReplaced}
-      onReplacedLive={passHeldApprovalFocus}
+      onReplacedLive={onReplacedLive}
       onSwipe={(request, _side, action) => {
         void action
           .depart(() => sendApproval(request, 'deny', () => announce(answerSpoken(request, 'deny', t.assistant.approval))))

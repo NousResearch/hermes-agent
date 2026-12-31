@@ -27,9 +27,9 @@ interface CardStackProps<T> {
    *  replacement takes no input until it alone has been in view for `REPLACED_PAUSE_MS`, so a press
    *  meant for the old card never lands on the new one. Called with the new front key, if any, and the stack. */
   onReplaced?: (key: string | undefined, stack: HTMLElement | null) => void
-  /** That pause is over: the replacement takes input, or the stack stayed empty. */
-  onReplacedLive?: (stack: HTMLElement | null) => void
-  /** Whether the first front card already replaced one while this stack was not mounted. */
+  /** That pause is over: the card with this key takes input, or the stack stayed empty. */
+  onReplacedLive?: (key: string | undefined, stack: HTMLElement | null) => void
+  /** Whether a card that comes to an empty or newly mounted stack replaces one that left it before. */
   startsReplaced?: (item: T) => boolean
 }
 
@@ -88,11 +88,17 @@ export function CardStack<T>({
     setFrontKey(currentKey)
   }, [currentKey])
 
-  // The front card that last took input, and the one this window is answering.
-  const [liveKey, setLiveKey] = useState(() => (front && startsReplaced?.(front) ? '' : currentKey))
+  // The front card that last took input (undefined: none since the stack was empty or mounted; '' while the
+  // first one after that waits), and the one this window is answering.
+  const [liveKey, setLiveKey] = useState<string>()
   const [answeredKey, setAnsweredKey] = useState<string>()
 
-  const waiting = Boolean(onReplaced) && liveKey !== undefined && liveKey !== currentKey && liveKey !== answeredKey
+  const replaced =
+    liveKey === undefined
+      ? Boolean(front && startsReplaced?.(front))
+      : liveKey !== currentKey && liveKey !== answeredKey
+
+  const waiting = Boolean(onReplaced) && replaced
 
   useLayoutEffect(() => {
     if (!waiting) {
@@ -102,6 +108,8 @@ export function CardStack<T>({
       return
     }
 
+    // Should this card leave unseen too, the wait goes on.
+    setLiveKey(key => key ?? '')
     onReplaced?.(currentKey, host.current)
 
     // Behind another tab or page: the count starts when the pane is shown again.
@@ -132,7 +140,7 @@ export function CardStack<T>({
 
       if (seen >= REPLACED_PAUSE_MS) {
         setLiveKey(currentKey)
-        onReplacedLive?.(host.current)
+        onReplacedLive?.(currentKey, host.current)
       } else if (alone) {
         frame = requestAnimationFrame(look)
       } else {

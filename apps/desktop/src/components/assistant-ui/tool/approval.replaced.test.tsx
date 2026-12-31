@@ -14,7 +14,7 @@ import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { handleApprovalKey, releaseApprovalKey, spendHeldApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $gateway } from '@/store/gateway'
 import { clearNotifications } from '@/store/notifications'
-import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
+import { clearAllPrompts, replayPendingApproval, setApprovalRequest } from '@/store/prompts'
 import { rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $activeSessionId } from '@/store/session'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
@@ -322,6 +322,127 @@ it('a card replaced in another chat does not stop the key held in this one', asy
   spendHeldApprovalKey(window.document.createElement('div'))
   press('Enter', true)
   await waitFor(() => expect(answers.map(([id]) => id)).toEqual(['A', 'B']))
+})
+
+describe('the next request comes long after the first expired', () => {
+  /** The expired card is gone and its pause over; the rest of *ms* is only a jump of the clock. */
+  const later = async (ms: number) => {
+    await waitFor(() => expect(window.document.querySelector('[data-stack-waiting], [data-stack-key]')).toBeNull(), {
+      timeout: 4000
+    })
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout'] })
+    await act(() => vi.advanceTimersByTimeAsync(ms))
+    vi.useRealTimers()
+  }
+
+  const attempts: Record<string, () => void> = {
+    Enter: () => void press('Enter'),
+    Escape: () => void press('Escape'),
+    click: () => void fireEvent.click(run('B'))
+  }
+
+  it.each([2000, 30_000].flatMap(ms => Object.keys(attempts).map(how => [ms, how] as const)))(
+    '%i ms later, %s in its first half second answers nothing',
+    async (ms, how) => {
+      park('A')
+      render(<Panel />)
+      settle('A')
+      await later(ms)
+      act(() => park('B'))
+
+      const arrived = performance.now()
+
+      while (performance.now() - arrived < 400) {
+        attempts[how]()
+        releaseApprovalKey()
+        await pause(50)
+      }
+
+      expect(answers).toEqual([])
+      await live('B')
+      press('Enter')
+      await waitFor(() => expect(answers).toEqual([['B', { choice: 'once' }]]))
+    }
+  )
+
+  it('waits after every expiry, and not after the user’s own answer', async () => {
+    park('A')
+    render(<Panel />)
+    settle('A')
+    await later(2000)
+    act(() => park('B'))
+    await live('B')
+    fireEvent.click(run('B'))
+    await later(2000)
+    expect(answers.map(([id]) => id)).toEqual(['B'])
+
+    act(() => park('C'))
+    expect(run('C').disabled, 'nothing expired since the user answered').toBe(false)
+    settle('C')
+    await later(2000)
+    act(() => park('D'))
+    fireEvent.click(run('D'))
+    expect(answers.map(([id]) => id)).toEqual(['B'])
+  })
+
+  it('keeps waiting when the late request expires unseen, also with nothing behind it', async () => {
+    park('A')
+    render(<Panel />)
+    settle('A')
+    await later(2000)
+    act(() => park('B'))
+    await pause(100)
+    settle('B')
+    expect([press('Enter'), press('Escape')], 'the shortcuts reached the chat').toEqual([true, true])
+    releaseApprovalKey()
+    await later(2000)
+    act(() => park('C'))
+    fireEvent.click(run('C'))
+    expect(answers).toEqual([])
+  })
+
+  it('is live at once in the next turn, and when it replaced nothing', async () => {
+    render(<Panel />)
+    act(() => park('A'))
+    expect(run('A').disabled).toBe(false)
+    settle('A')
+    await later(2000)
+    act(() => clearAllPrompts('s', 'turn-end'))
+    act(() => park('B'))
+    expect(run('B').disabled).toBe(false)
+  })
+
+  it('does not wait again once it was live: pane hidden and shown, stack mounted anew', async () => {
+    park('A')
+    const { rerender, unmount } = render(<Panel />)
+    settle('A')
+    await later(2000)
+    act(() => park('B'))
+    rerender(<Panel placement="floating" />)
+    expect(run('B').disabled, 'the other placement skipped the wait').toBe(true)
+    await live('B')
+
+    rerender(<Panel paneVisible={false} />)
+    await pause(100)
+    rerender(<Panel />)
+    expect(run('B').disabled).toBe(false)
+
+    unmount()
+    render(<Panel />)
+    expect(run('B').disabled).toBe(false)
+  })
+
+  it('waits when the first one ended while this window was disconnected', async () => {
+    park('A')
+    render(<Panel />)
+    const request = vi.fn().mockResolvedValue({ approvals: [] })
+    await act(() => replayPendingApproval({ request } as unknown as HermesGateway, 's'))
+    expect(card('A')?.dataset.stackActive).not.toBe('true')
+    await later(2000)
+    act(() => park('B'))
+    fireEvent.click(run('B'))
+    expect(answers).toEqual([])
+  })
 })
 
 describe('a replaced card, the screen reader and the other chats', () => {

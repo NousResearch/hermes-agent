@@ -583,9 +583,13 @@ export const clearApprovalRequest = approval.clear
 const followsUnanswered = new Set<string>()
 const endedUnanswered = new Set<string>()
 
+/** Names one request; an older gateway sends no approval id. */
+export const approvalKey = (request: ApprovalRequest): string =>
+  request.requestId ?? request.serverRequestId ?? 'legacy'
+
 export function setApprovalRequest(request: ApprovalRequest): void {
-  if (endedUnanswered.delete(keyFor(request.sessionId)) && request.requestId) {
-    followsUnanswered.add(request.requestId)
+  if (endedUnanswered.delete(keyFor(request.sessionId))) {
+    followsUnanswered.add(approvalKey(request))
   }
 
   approval.set(request)
@@ -596,17 +600,20 @@ export function withdrawApprovalRequest(sessionId: string | null, requestId?: st
   const key = keyFor(sessionId)
   const wasFront = approval.$all.get()[key]?.requestId === requestId
   clearApprovalRequest(sessionId, requestId)
-  const next = approval.$all.get()[key]?.requestId
+  const next = approval.$all.get()[key]
 
   if (wasFront && next) {
-    followsUnanswered.add(next)
+    followsUnanswered.add(approvalKey(next))
   } else if (wasFront) {
     endedUnanswered.add(key)
   }
 }
 
 export const approvalFollowsUnanswered = (request: ApprovalRequest): boolean =>
-  followsUnanswered.has(request.requestId ?? '')
+  followsUnanswered.has(approvalKey(request))
+
+/** The request with this `approvalKey` was in view long enough: it does not wait again, wherever it is shown. */
+export const approvalSeen = (key: string | undefined): void => void followsUnanswered.delete(key ?? '')
 
 export async function receiveApprovalRequest(gateway: ApprovalGateway | null, request: ApprovalRequest): Promise<void> {
   // Nothing is parked for it, so nothing is acknowledged either.
@@ -694,7 +701,7 @@ export async function replayPendingApproval(gateway: ApprovalGateway | null, ses
 
   for (const request of previous ?? EMPTY_APPROVALS) {
     if (request.requestId && !ids.has(request.requestId)) {
-      clearApprovalRequest(sessionId, request.requestId)
+      withdrawApprovalRequest(sessionId, request.requestId)
     }
   }
 

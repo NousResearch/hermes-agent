@@ -34,7 +34,7 @@ const chord = (code: string, key: string, held: Partial<PageKeyEvent> = {}): Pag
 function mount() {
   const tabId = `browser:keys-${++tab}`
 
-  const webview = Object.assign(document.createElement('div'), {
+  const webview = Object.assign(window.document.createElement('div'), {
     getTitle: () => 'Trip: 1/2',
     getURL: () => 'https://a.example/trip',
     getWebContentsId: () => 7,

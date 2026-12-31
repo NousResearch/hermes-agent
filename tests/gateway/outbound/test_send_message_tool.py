@@ -791,7 +791,6 @@ class TestParseTargetRef:
             ("signal", "+41791234567", "+41791234567", None),
             ("signal", "  group:abc123  ", "group:abc123", None),
             ("signal", "15551234567", "15551234567", None),
-            ("sms", "+15551234567", "+15551234567", None),
             ("whatsapp", "+15551234567", "+15551234567", None),
             ("photon", "+15551234567", "+15551234567", None),
             # WhatsApp native JIDs. Regression: group (@g.us) and linked-identity

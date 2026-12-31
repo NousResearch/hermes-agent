@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import hermes_yaml as yaml
 import pytest
 
+from agent.child_identity import bind_child_identity
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation, session_row
 from tests.fixtures.storage_seed import seed_session
@@ -42,12 +43,13 @@ class _ScriptedModel:
     def __call__(self, **kw):
         from hermes_constants import get_hermes_home
 
-        child = MagicMock(_delegate_continue_history=None)
+        child = MagicMock(_delegate_continue_history=None, _session_init_model_config={})
         child.session_id = kw.get("session_id") or f"child-sess-{len(self.builds)}"
         child.model, child.provider = kw.get("model"), kw.get("provider")
         child._parent_session_id = kw.get("parent_session_id")  # the ownership spine, as AIAgent stamps it
         child.get_activity_summary.return_value = {"api_call_count": 1, "current_tool": None, "last_activity_ts": 0}
         db = child._session_db = kw["session_db"]
+        bind_child_identity(child, kw.get("child_identity"))  # as AIAgent's construction binds it
 
         def run_conversation(user_message, conversation_history=None, **_):
             from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -229,7 +231,6 @@ def test_continue_after_the_parent_rotated_keeps_the_child_marked_as_its_parents
 
         def __call__(self, **kw):
             child = super().__call__(**kw)
-            child._session_init_model_config = {}
             run_turn = child.run_conversation.side_effect
 
             def run_and_persist_config(*args, **kwargs):

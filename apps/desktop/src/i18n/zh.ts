@@ -150,6 +150,7 @@ export const zhOverrides = {
     send: '发送',
     set: '设置',
     skip: '跳过',
+    suggestions: '建议',
     update: '更新',
     tryHint: term => `试试“${term}”`,
     on: '开',
@@ -334,6 +335,7 @@ export const zhOverrides = {
       microphoneStartFailed: '无法开始麦克风录音。',
       microphoneUnsupported: '当前运行环境不支持麦克风录音。',
       noMicrophone: '未找到麦克风。',
+      chosenMicrophoneMissing: name => `“${name}”未连接，正在使用默认麦克风。`,
       noSpeechDetected: '没有检测到语音',
       playbackFailed: '语音播放失败',
       ackCode: '正在处理。',
@@ -342,6 +344,7 @@ export const zhOverrides = {
       ackWeb: '我这就查一下。',
       promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
       promptChoices: list => `选项：${list}。`,
+      promptNotChosen: '我还没有选择任何选项。',
       fullAnswerInChat: '完整回答在聊天里。',
       progressCode: '还在处理，正在看细节。',
       progressCodeLater: '还在处理，正在整理到一起。',
@@ -461,7 +464,8 @@ export const zhOverrides = {
       profiles: '配置',
       session: '会话',
       navigation: '导航',
-      view: '视图'
+      view: '视图',
+      editor: '文件编辑器（固定按键）'
     },
     actions: {
       'keybinds.openPanel': '打开键盘快捷键',
@@ -523,6 +527,7 @@ export const zhOverrides = {
       'view.findInPage': '页面内查找',
       'view.findNext': '查找下一个',
       'view.findPrevious': '查找上一个',
+      'view.editPreview': '编辑预览中的文件',
       'appearance.toggleMode': '切换浅色/深色',
       'profile.default': '切换到默认配置',
       'profile.switch.1': '切换到配置 1',
@@ -557,7 +562,20 @@ export const zhOverrides = {
       'composer.slash': '斜杠命令面板',
       'composer.help': '快速帮助',
       'composer.history': '切换弹窗/历史',
-      'composer.cancel': '关闭弹窗·取消运行'
+      'composer.cancel': '关闭弹窗·取消运行',
+      'browser.reload': '浏览器页面：重新加载',
+      'browser.hardReload': '浏览器页面：忽略缓存重新加载',
+      'browser.address': '浏览器页面：转到地址栏',
+      'browser.print': '浏览器页面：打印为 PDF',
+      'editor.save': '保存文件',
+      'editor.comment': '注释或取消注释行',
+      'editor.indent': '增加缩进',
+      'editor.outdent': '减少缩进',
+      'editor.moveLine': '上移 / 下移行',
+      'editor.deleteLine': '删除行',
+      'editor.undo': '撤销',
+      'editor.redo': '重做',
+      'editor.cancel': '取消编辑'
     }
   },
 
@@ -873,6 +891,8 @@ export const zhOverrides = {
       hideThreadTimelineDesc: '隐藏每个对话右侧边缘的导航条。',
       reasoningCollapsedTitle: '默认折叠推理过程',
       reasoningCollapsedDesc: '保留流式推理内容，但在您打开前保持折叠。',
+      turnWorkFoldTitle: '将已结束的回合折叠为一行',
+      turnWorkFoldDesc: '回合结束后，把它的工具调用行和其中的说明折叠为一行“已工作”。关闭后，工作记录会保留在对话中。',
       uiScaleTitle: '界面缩放',
       uiScaleDesc: (percent: number) =>
         `缩放整个应用的文字和界面。也可使用 Cmd/Ctrl 加 +、- 或 0 调整。当前：${percent}%`,
@@ -1408,7 +1428,7 @@ export const zhOverrides = {
       deleteFailed: '删除失败',
       title: '自定义端点',
       deleteEndpoint: '删除端点',
-      emptyDescription: '在下方添加兼容 OpenAI 的端点。',
+      emptyDescription: '每个智能体都有自己的自定义端点。在下方添加兼容 OpenAI 的端点。',
       emptyTitle: '暂无自定义端点',
       namePlaceholder: '我的代理',
       contextPlaceholder: '自动'
@@ -2474,6 +2494,12 @@ export const zhOverrides = {
       noFindings: '无安全发现。',
       installStarted: name => `正在安装 ${name}…`,
       uninstallStarted: name => `正在卸载 ${name}…`,
+      uninstallConfirmTitle: name => `移除 ${name}？`,
+      uninstallConfirmBody: name =>
+        `${name} 将从此智能体中移除。之后可从技能中心重新安装。`,
+      updateOneUnsupported:
+        '此智能体所在的 Hermes 版本过旧，无法只更新一个技能。请使用“更新已安装”，或更新那个 Hermes。',
+      updateSkillStarted: name => `正在更新 ${name}…`,
       updateStarted: '正在更新已安装技能…',
       actionFailed: '技能操作失败',
       actionLog: '操作日志',
@@ -3097,6 +3123,7 @@ export const zhOverrides = {
     importProfile: '导入配置档案…',
     exportProfile: '导出配置档案…',
     imported: '配置档案已导入',
+    importLeftOut: '未从共享的 config.yaml 复制（如有需要请自行设置）',
     exported: '配置档案已导出',
     failedImport: '导入配置档案失败',
     failedExport: '导出配置档案失败',
@@ -3802,6 +3829,9 @@ export const zhOverrides = {
     attach: '附加',
     queued: count => `${count} 条排队`,
     queuedPaused: count => `${count} 条排队 — 已暂停`,
+    queuedOffline: count => `${count} 条排队 — 等待重新连接`,
+    queueUnconfirmedNote: '可能已经运行。再次发送前请先查看对话。',
+    queueNotSentNote: '未能发送，请重新发送。',
     queuedAutomatic: count => `${count} 条自动`,
     queueAutomaticNote: '自动添加，并非由你发送',
     attachmentOnly: '仅附件回合',
@@ -3859,6 +3889,7 @@ export const zhOverrides = {
     removeAttachment: label => `移除 ${label}`,
     dictating: '听写中',
     preparingAudio: '正在准备音频',
+    tapToHearReply: '点按即可听取回复',
     speakingResponse: '正在朗读回复',
     readingAloud: '朗读中',
     themeSuggestions: '桌面主题建议',
@@ -4013,6 +4044,8 @@ export const zhOverrides = {
       continuationQueued: '目标已恢复 — 后续内容已排队，将在当前回合结束后发送',
       continuationBusy: '目标已恢复 — 会话正忙，请先停止当前回复（Stop 按钮或 Esc）以继续',
       controlUnavailable: msg => `会话控制不可用: ${msg}`,
+      mustUsePlatform: platform => `这是 ${platform} 对话。请在 ${platform} 中执行此操作。`,
+      cannotControl: '无法从这里控制此对话。',
       dismissError: '关闭错误',
       add: '添加'
     },
@@ -4314,7 +4347,7 @@ export const zhOverrides = {
   pageDescriptions: {
     library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
     agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
-    providers: '你的智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
+    providers: '此智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
     toolsKeys: '让你的智能体使用外部工具（如网页搜索或语音）的密钥。',
     mainModel: '新对话开始使用的模型，以及它的思考强度。',
     behavior: '你的智能体如何与你交流，以及在对话中显示什么。',
@@ -4504,7 +4537,14 @@ export const zhOverrides = {
       off: '关闭',
       offDescription: '不显示审批提示，直接运行',
       unread: '未知',
-      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。'
+      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。',
+      managedDescription: '由管理员或安装 Hermes 的软件包管理器设定，无法在此处更改。',
+      notSaved: '无法将新模式保存到此智能体的设置中。',
+      yoloDescription:
+        '此对话已开启 YOLO，运行时不会请求审批。在对话中输入 /yolo 即可关闭。下方的模式适用于此智能体的其他对话。',
+      unchangedTitle: '审批模式未更改',
+      unchangedMessage: mode => `审批模式仍为${mode}，所请求的更改未生效。`,
+      updateFailed: mode => `审批模式仍为${mode}`
     },
     statusbar: {
       unknown: '未知',
@@ -4686,7 +4726,10 @@ export const zhOverrides = {
     terminalGatewayNoShellBody: '此网关不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
     terminalGatewayTooOldBody: '此网关上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
     terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的网关，此终端暂时无法打开。加载完成后会自动打开。',
+    terminalPasteRefused: '浏览器阻止了粘贴。请按 Shift+Insert，或在浏览器设置中允许粘贴后重试。',
     terminalDisconnectedBody: '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell 已结束（${code ? `退出码 ${code}` : `信号 ${signal}`}）。按 Enter 启动新的 shell；滚动记录会保留。`,
     addToChat: '添加到对话'
   },
 
@@ -4728,6 +4771,8 @@ export const zhOverrides = {
     saveScopeChanged: '请切换回原来的连接和配置文件以保存此草稿。',
     diskChangedTitle: '文件已在磁盘上更改',
     diskChangedBody: '此文件自打开以来已更改。用你的版本覆盖，还是放弃你的编辑并重新加载？',
+    diskChangedKeepBoth: '你编辑时，Hermes 或其他程序更改了此文件。双方改动的位置不同，因此可以都保留。',
+    keepBoth: '两者都保留',
     overwrite: '覆盖',
     discardReload: '放弃并重新加载',
     console: {
@@ -4847,6 +4892,8 @@ export const zhOverrides = {
     },
     page: {
       copyPageUrl: '复制页面 URL',
+      print: '打印为 PDF…',
+      saveAs: '页面另存为…',
       inspectElement: '检查元素'
     }
   },
@@ -4861,6 +4908,7 @@ export const zhOverrides = {
       processingPrompt: '正在处理提示词',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回复',
+      waitingForNetwork: host => `正在等待网络：无法连接 ${host}。恢复后 Hermes 会自动继续。按“停止”可结束。`,
       waitingSlowModel: model => `正在等待 ${model} · 耗时较平时更长`,
       waitingSlowResponse: '耗时较平时更长',
       stillThinking: '仍在思考',
@@ -5055,6 +5103,10 @@ export const zhOverrides = {
       credentialsHeading: '凭据'
     },
     mcpSetup: {
+      signInGatewayOld: '另一台机器上的 Hermes 版本过旧，无法从这里完成登录。请更新后重试。',
+      signInNoAddress: '运行 Hermes 的机器没有公开网址，登录页面无法返回到此浏览器。请在该机器上设置 webapp.public_url，或从 Hermes Desktop 登录。',
+      signInDeclined: '登录在浏览器中被拒绝。',
+      signInTimedOut: '登录未在规定时间内完成。',
       installTitle: '添加 MCP 服务器',
       enableTitle: '启用 MCP 服务器',
       authorizeTitle: '授权 MCP 服务器',
@@ -5240,7 +5292,12 @@ export const zhOverrides = {
         cronjob: { done: 'Cron 任务', pending: '正在安排 Cron 任务', pendingAction: '正在安排' },
         edit_file: { done: '已编辑文件', pending: '正在编辑文件', pendingAction: '正在编辑' },
         execute_code: { done: '已运行代码', pending: '正在编写脚本', pendingAction: '正在编写脚本' },
-        image_generate: { done: '已生成图片', pending: '正在生成图片', pendingAction: '正在生成' },
+        image_generate: {
+          done: '已生成图片',
+          failed: '未能生成图片',
+          pending: '正在生成图片',
+          pendingAction: '正在生成'
+        },
         list_files: { done: '已列出文件', pending: '正在列出文件', pendingAction: '正在列出' },
         memory: { done: '已保存到记忆', pending: '正在保存到记忆', pendingAction: '正在保存' },
         patch: { done: '已修补文件', pending: '正在修补文件', pendingAction: '正在修补' },

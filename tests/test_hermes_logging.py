@@ -20,6 +20,7 @@ import hermes_logging
 # (the #44873 fix) but keeps stdlib RotatingFileHandler on POSIX, so importing
 # the name from the module under test keeps the two in lockstep.
 from hermes_logging import RotatingFileHandler
+from tests.waiting import wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -1065,6 +1066,32 @@ class TestRolloverPreservesLogOwnership:
         monkeypatch.setattr(os, "chown", _refuse)
         self._rolled_handler(log_path)
         assert log_path.exists()
+
+
+@pytest.mark.skipif(
+    RotatingFileHandler.close is not logging.FileHandler.close, reason="concurrent-log-handler has its own close()"
+)
+def test_file_handler_close_never_holds_its_lock_while_taking_the_logging_module_lock(tmp_path):
+    """``dictConfig`` holds ``logging._lock`` and waits on each live handler's lock, while the listener
+    thread closes a file handler: the close must let go of its own lock before it asks for the module's."""
+    handler = hermes_logging._new_file_handler(
+        tmp_path / "logs" / "agent.log", level=logging.INFO, max_bytes=0, backup_count=0, formatter=None
+    )
+    handler.handle(logging.makeLogRecord({"msg": "last line"}))
+    stream = handler.stream
+    closer = threading.Thread(target=handler.close, daemon=True)
+
+    with logging._lock:  # as dictConfig's configure() does across _clearExistingHandlers()
+        closer.start()
+        wait_until(lambda: stream.closed, timeout=10, what="log stream closed")
+        acquired = handler.lock.acquire(timeout=5)  # logging.shutdown -> h.acquire()
+        if acquired:
+            handler.lock.release()
+
+    closer.join(10)
+    assert acquired, "close() held the handler's lock while waiting on logging._lock"
+    assert not closer.is_alive()
+    assert (tmp_path / "logs" / "agent.log").read_text(encoding="utf-8") == "last line\n"
 
 
 def test_profile_router_never_holds_its_lock_while_taking_the_logging_module_lock(hermes_home, monkeypatch):

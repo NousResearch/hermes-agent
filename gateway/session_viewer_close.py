@@ -294,6 +294,14 @@ def startup_orphan_delays(authority, session_ids):
             for sid in session_ids if grace and orphan_candidate(authority, sid)}
 
 
+def viewer_joined(authority, live, session_id):
+    """A viewer was added to *live*: no pending close stands, and a waiting producer (``on_viewer``) starts."""
+    authority.pending_closes.pop(session_id, None)
+    cancel_orphan_close(authority, session_id)
+    if live.on_viewer is not None:
+        live.on_viewer()
+
+
 def cancel_orphan_close(authority, session_id):
     handle = authority.orphan_closes.pop(session_id, None)
     if handle is not None:

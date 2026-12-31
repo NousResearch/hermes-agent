@@ -52,3 +52,35 @@ def test_slim_held_rows_still_refuse_a_rewritten_row(worker):
         store.archive_and_compact('owned', [dict(m) for m in live], held_for_cas=live)
     rows = get_messages_as_conversation(persistence.holder(), 'owned')
     assert [m['content'] for m in rows] == ['question', 'answer', 'next']
+
+def _twin_user_rows(store):
+    """Held dicts of a session whose two active ``user`` rows carry one ``message_uid`` (a mid-turn steer
+    and the compaction summary row carrying it): loaded exactly as the proactive prune loads them."""
+    store.append_messages_batch('owned', [
+        {'role': 'user', 'content': 'steer', 'message_uid': 'twin'},
+        {'role': 'assistant', 'content': 'working'},
+        {'role': 'user', 'content': 'summary with steer', 'message_uid': 'twin'},
+        {'role': 'assistant', 'content': 'r' * 1000}])
+    return store.get_messages_as_conversation('owned', repair_alternation=True)
+
+
+def test_two_held_rows_sharing_a_uid_are_each_compared_with_their_own_row(worker):
+    """Each held copy is compared with the row it was loaded from, so an unchanged duplicate-uid pair
+    passes the CAS fence and the prune commits (#180228)."""
+    _, store = worker
+    held = _twin_user_rows(store)
+    store.archive_and_compact('owned', [*held[:3], dict(held[3], content='[pruned]')], held_for_cas=held)
+    assert [m['content'] for m in store.get_messages_as_conversation('owned')] == [
+        'steer', 'working', 'summary with steer', '[pruned]']
+
+
+def test_a_stale_copy_of_a_shared_uid_is_still_refused(worker):
+    """Pairing the copies in order must not weaken the fence: with the older copy's digest set to the
+    newest row's (what a single-fetch compare reads) only its own row's digest can refuse it (#180228)."""
+    persistence, store = worker
+    held = _twin_user_rows(store)
+    held[0]['_db_row_snapshot'] = held[2]['_db_row_snapshot']
+    with pytest.raises(HeldRowRewrittenError):
+        store.archive_and_compact('owned', [*held[:3], dict(held[3], content='[pruned]')], held_for_cas=held)
+    rows = get_messages_as_conversation(persistence.holder(), 'owned')
+    assert [m['content'] for m in rows] == ['steer', 'working', 'summary with steer', 'r' * 1000]

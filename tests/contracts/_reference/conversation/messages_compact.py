@@ -168,10 +168,23 @@ def _tail_originals(covered_active: list[int], tail_count: int, merged_away: set
 
 
 def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessage]) -> list[int]:
-    """Ids of persisted held messages whose active row no longer holds what they hold (``SessionPruneRewriteMixin.held_row_mismatches``): the ownership version when the message carries one, else the load-lens identity; a message without a row id is named by its uid when it carries a version. Absent and inactive rows are not reported."""
+    """Ids of persisted held messages whose active row no longer holds what they hold (``SessionPruneRewriteMixin.held_row_mismatches``): the ownership version when the message carries one, else the load-lens identity; a message without a row id is named by its uid when it carries a version, and paired with its own row when several active rows carry that uid. Absent and inactive rows are not reported."""
     if transcript is None:
         return []
     by_id = {row.id: row for row in transcript.rows}
+    # A logical uid can have several active rows; the held copies and the newest of those rows are
+    # paired in ascending order, each copy against the row it was loaded from (#180228).
+    by_uid: dict[tuple[str, str], list[HeldMessage]] = {}
+    for message in held:
+        if (message.persisted and message.role in ("user", "assistant", "tool") and message.row_id is None
+                and message.db_row_snapshot is not None and message.message_uid):
+            by_uid.setdefault((message.role, message.message_uid), []).append(message)
+    by_uid_row: dict[int, _StoredRow] = {}
+    for (role, uid), copies in by_uid.items():
+        rows = [row for row in transcript.active()
+                if row.message.role == role and row.message.message_uid == uid][-len(copies):]
+        for message, row in zip(copies, rows):
+            by_uid_row[id(message)] = row
     mismatches: list[int] = []
     for message in held:
         if not message.persisted or message.role not in ("user", "assistant", "tool"):
@@ -179,7 +192,7 @@ def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessag
         if message.row_id is not None:
             row = by_id.get(int(message.row_id))
         elif message.db_row_snapshot is not None and message.message_uid:
-            row = next((r for r in reversed(transcript.active()) if r.message.role == message.role and r.message.message_uid == message.message_uid), None)
+            row = by_uid_row.get(id(message))
         else:
             continue
         if row is None or row.visibility is not RowVisibility.ACTIVE:

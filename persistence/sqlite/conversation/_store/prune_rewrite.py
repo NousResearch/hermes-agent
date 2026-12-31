@@ -76,12 +76,12 @@ def held_row_mismatches(holder: StoreHolder, conn, session_id: str, held: list[d
     # name with durable identity join the fence; anything else keeps the loader-lens behavior
     # of the activity check (absence of evidence is not permission to publish, but a dict the
     # store cannot name at all has always belonged to the caller's fallback rules).
-    by_uid = {}
+    by_uid: dict[tuple[Any, str], list[dict[str, Any]]] = {}
     for message, row_id in exact:
         if row_id is None and isinstance(message.get(DB_ROW_SNAPSHOT), str):
             uid = message_uid_or_none(message)
             if uid is not None:
-                by_uid[uid] = message
+                by_uid.setdefault((message.get("role"), uid), []).append(message)
     if not session_id or not (by_id or by_uid):
         return []
     stored: dict[int, Any] = {}
@@ -90,24 +90,23 @@ def held_row_mismatches(holder: StoreHolder, conn, session_id: str, held: list[d
             f"SELECT * FROM messages WHERE session_id = ? AND id IN ({_placeholders(chunk)})",
             (session_id, *chunk)).fetchall():
             stored[int(row["id"])] = row
-    by_uid_row: dict[str, Any] = {}
-    for uid, message in by_uid.items():
-        # Newest active row, same rule as the loader's _active_logical_message_row: a logical
-        # message_uid can have several active physical rows (a carried or concurrent compaction
-        # cloning one back beside its archived twin), and the loader stamps the held dict from
-        # the newest. A bare fetchone() could return an older copy whose payload still matches
-        # the held digest — the newest row was rewritten by another writer, and the lease-less
-        # fallback would republish the stale held payload over that newer generation (#124102).
-        row = conn.execute(
+    by_uid_row: dict[int, Any] = {}
+    for (role, uid), messages in by_uid.items():
+        # A logical message_uid can have several active physical rows (a carried or concurrent
+        # compaction cloning one back beside its archived twin), and the loader stamps each held
+        # dict from its own row. Fetch the newest len(messages) of them and pair the copies with
+        # the rows in ascending order, so a copy is compared with the row it was loaded from: one
+        # fetchone() paired every copy with the newest row, whose differing payload made one copy
+        # always look rewritten (#180228, #124102).
+        rows = conn.execute(
             "SELECT * FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND message_uid = ? "
-            "ORDER BY id DESC LIMIT 1",
-            (session_id, message.get("role"), uid)).fetchone()
-        if row is not None:
-            by_uid_row[uid] = row
-            stored[int(row["id"])] = row
+            "ORDER BY id DESC LIMIT ?",
+            (session_id, role, uid, len(messages))).fetchall()
+        for message, row in zip(messages, reversed(rows)):
+            by_uid_row[id(message)] = row
     mismatches: list[int] = []
     for message, row_id in exact:
-        row = stored.get(row_id) if row_id is not None else by_uid_row.get(message_uid_or_none(message) or "")
+        row = stored.get(row_id) if row_id is not None else by_uid_row.get(id(message))
         if row is None or not int(row["active"] or 0):
             continue  # the activity staleness check owns absent/inactive rows
         snapshot = message.get(DB_ROW_SNAPSHOT)

@@ -108,6 +108,44 @@ def test_failed_batch_leaves_the_folder_as_it_was(skills_root):
     assert script.read_text() == "print('new')\n" and (orphan / "SKILL.md").read_text() == SKILL_MD
 
 
+def test_approving_a_staged_restore_never_discards_a_newer_edit(skills_root, monkeypatch):
+    import approval.write_approval as wa
+    from tools import skill_manager_tool as smt
+
+    orphan = skills_root / "research" / "probe-skill"
+    (orphan / "scripts").mkdir(parents=True)
+    script = orphan / "scripts" / "run.py"
+    script.write_text("print('mine')\n")
+    restore = {"action": "write_file", "name": "probe-skill", "file_path": "SKILL.md", "file_content": SKILL_MD}
+    overwrite = {**restore, "file_path": "scripts/run.py", "file_content": "print('new')\n"}
+    monkeypatch.setattr(wa, "write_approval_enabled", lambda *a, **k: True)
+    staged = json.loads(skill_manage(action="", name="", operations=[restore, overwrite]))
+    assert staged.get("staged"), staged
+
+    script.write_text("print('edited since')\n")
+    record = wa.list_pending(wa.SKILLS)[0]
+    refused = json.loads(smt.apply_skill_pending(record["payload"]))
+    assert refused["success"] is False, refused
+    assert script.read_text() == "print('edited since')\n" and not (orphan / "SKILL.md").exists()
+
+    # Two such folders: a bare name would mean the other one once the first is restored.
+    monkeypatch.setattr(wa, "write_approval_enabled", lambda *a, **k: False)
+    (skills_root / "development" / "probe-skill").mkdir(parents=True)
+    unclear = json.loads(skill_manage(action="", name="", operations=[
+        {**restore, "name": "development/probe-skill"}, overwrite]))
+    assert unclear["success"] is False and "Multiple orphan directories" in unclear["error"]
+    assert not (skills_root / "development" / "probe-skill" / "SKILL.md").exists()
+
+
+def test_a_folder_inside_a_skill_is_not_restored_as_a_skill(skills_root):
+    (skills_root / "foo" / "examples").mkdir(parents=True)
+    (skills_root / "foo" / "SKILL.md").write_text(SKILL_MD.replace("probe-skill", "foo"))
+    (skills_root / "lost" / "scripts").mkdir(parents=True)
+    for name in ("examples", "foo/examples", "lost/scripts"):
+        denied = json.loads(skill_manage(action="write_file", name=name, file_path="SKILL.md", file_content=SKILL_MD))
+        assert denied["success"] is False, name
+
+
 def test_category_containing_only_orphan_skills_is_not_a_skill(skills_root):
     # A category with no surviving SKILL.md also needs category protection.
     orphan = skills_root / "research" / "probe-skill"

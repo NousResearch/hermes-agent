@@ -26,7 +26,7 @@ from tools.connectors.event_inbox import EventInbox
 def _events(tmp_path, *raws):
     inbox = EventInbox(tmp_path / "event_inbox.db")
     inbox.save("agent_1", INCARNATION, len(raws), raws)
-    return AppItems("default", None, inbox.waiting("default"))
+    return AppItems("default", None, inbox.waiting("default", "agent_1"))
 
 
 def _of_chat(waiting, session_key):

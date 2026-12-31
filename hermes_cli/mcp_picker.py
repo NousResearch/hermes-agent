@@ -458,6 +458,57 @@ def _run_server_detail(
         current = refreshed
 
 
+class MCPChatMenu:
+    """Drive the picker's two menu callbacks through the active slash-command panel."""
+
+    def __init__(self, prompt: Callable[..., str | None]):
+        self.prompt = prompt
+
+    def radio(self, title, items, *, selected, cancel_returns, description=None, **kwargs):
+        from hermes_cli.curses_ui import radio_item_plain
+
+        labels = [radio_item_plain(item).strip() for item in items]
+        picked = self._choose(title, labels, description or "", selected)
+        return cancel_returns if picked is None else picked
+
+    def checklist(self, title, items, selected, *, cancel_returns):
+        chosen = set(selected)
+        picked = 0
+        while True:
+            labels = [f"[{'x' if i in chosen else ' '}] {label}" for i, label in enumerate(items)]
+            detail = f"{len(chosen)}/{len(items)} selected. Toggle tools, then apply to save."
+            picked = self._choose(title, labels, detail, picked, checklist=True)
+            if picked is None:
+                return cancel_returns
+            if picked == len(items):
+                return chosen
+            chosen.symmetric_difference_update({picked})
+
+    def _choose(self, title, labels, detail, selected, *, checklist=False):
+        # The modal has single-digit shortcuts and no scrolling. Keep each page small.
+        size = 5
+        start = selected // size * size
+        while True:
+            end = min(start + size, len(labels))
+            choices = [(f"item-{i}", labels[i], "") for i in range(start, end)]
+            if start:
+                choices.append(("prev", "Previous page", ""))
+            if end < len(labels):
+                choices.append(("next", "Next page", ""))
+            if checklist:
+                choices.append(("apply", "Apply", "Save tool selection"))
+            page_title = f"{title} ({start + 1}–{end}/{len(labels)})" if len(labels) > size else title
+            result = self.prompt(title=page_title, detail=detail, choices=choices)
+            if result == "next":
+                start += size
+            elif result == "prev":
+                start -= size
+            elif result == "apply":
+                return len(labels)
+            else:
+                return next((i for i in range(start, end) if result == f"item-{i}"), None)
+
+
 def run_mcp_picker(
     *,
     on_reload: Callable[[], None] | None = None,

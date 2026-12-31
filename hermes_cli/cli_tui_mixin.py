@@ -135,7 +135,7 @@ class CLITuiMixin:
         selected = state.get("selected", 0)
         footer = t("cli.tui.confirm_footer")
         choice_labels = [
-            f"{'❯' if idx == selected else ' '} [{idx + 1}] {label} — {desc}"
+            f"{'❯' if idx == selected else ' '} [{idx + 1}] {label}" + (f" — {desc}" if desc else "")
             for idx, (_value, label, desc) in enumerate(choices)]
 
         preview_lines = [w for line in detail.splitlines() for w in wrap(line, 72)]

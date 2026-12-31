@@ -38,7 +38,7 @@ def managed(tmp_path, monkeypatch):
 
 
 def _profile(config: dict):
-    return patch("hermes_cli.config.read_raw_config", return_value=config)
+    return patch("hermes_cli.config.read_raw_config", return_value={"_config_version": 67, **config})
 
 
 def _resolves_to(ip: str):
@@ -153,7 +153,7 @@ def test_a_managed_null_leaves_a_routed_profiles_own_file_deciding(managed, tmp_
     managed(managed_text)
     home = tmp_path / "home"
     home.mkdir()
-    (home / "config.yaml").write_text(f"{key}:\n  allow_private_urls: true\n", encoding="utf-8")
+    (home / "config.yaml").write_text(f"_config_version: 67\n{key}:\n  allow_private_urls: true\n", encoding="utf-8")
     token = set_hermes_home_override(home)
     try:
         assert url_safety._global_allow_private_urls() is expected

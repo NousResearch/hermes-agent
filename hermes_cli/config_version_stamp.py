@@ -94,6 +94,7 @@ def note_first_stamp(
     (``left_core_migration.record_core_use``; a Labs row is not, a missing file proving no use), or the stamp
     would make a home that ran the core feature look newer than the split, and move its AGENT_BROWSER_* settings (``config_migrations_browser``), which
     nothing reads any more. Returns those browser moves."""
+    keep_new_browser_choice_browser_only(on_disk, to_write)  # every save, stamped or not
     if "_config_version" in on_disk or "_config_version" not in to_write:
         return []
     from agent.safe_worker_policy import worker_config_snapshot
@@ -185,23 +186,56 @@ def edit_for_config_set(path, key: str, value: str, force: bool):
                     f"Cannot set {key} until config migration reaches version 60. "
                     "Resolve any migration warnings and run `hermes config migrate` first."
                 )
-        if key in ("browser", "browser.allow_private_urls"):
-            _keep_private_urls_choice_browser_only(doc, key, value)
         yield doc
 
 
-def _keep_private_urls_choice_browser_only(doc: dict, key: str, value: str) -> None:
-    """``config set`` leaves the stamp alone, so the v67 step still runs on an older or unstamped file and would take
-    this choice for one made when the key opened every tool. Write the answer it looks for; an opt-in already there,
-    or a security value, stays as it is."""
-    from hermes_cli.config import _coerce_config_set_value
+def browser_key_opens_every_tool(doc: dict) -> bool:
+    """Whether *doc* is from before v67 and its ``browser.allow_private_urls`` still stands for every tool: the v67
+    step has not reached it yet (a served profile, a restored backup, a file below the migration floor)."""
     from hermes_cli.config_migrations import owes_private_urls_key
 
-    parsed = _coerce_config_set_value(key, value)
-    chosen = {"browser": parsed if key == "browser" else {"allow_private_urls": parsed}, "security": doc.get("security")}
-    if (_coerce_config_version(doc.get("_config_version")) < 67 and owes_private_urls_key(chosen)
-            and not owes_private_urls_key(doc)):
-        doc["security"] = {**(doc.get("security") or {}), "allow_private_urls": False}
+    return _coerce_config_version(doc.get("_config_version")) < 67 and owes_private_urls_key(doc)
+
+
+def keep_new_browser_choice_browser_only(on_disk: dict, to_write: dict) -> bool:
+    """A write that leaves the file below v67 must not turn into the old opt-in for every tool, by setting the browser
+    key or by removing the security value next to it. Write the ``false`` the v67 step looks for and return True; an
+    opt-in already in *on_disk* stays as it is."""
+    if not browser_key_opens_every_tool(to_write) or browser_key_opens_every_tool(on_disk):
+        return False
+    to_write["security"] = {**(to_write.get("security") or {}), "allow_private_urls": False}
+    return True
+
+
+def write_config_choice(path, doc: dict) -> None:
+    """The write of ``hermes config set`` / ``unset``: *doc* is the file with the edit applied."""
+    from hermes_cli.config import _write_user_config, require_readable_config_before_write
+    from hermes_cli.config_backend import keeping_read_base
+
+    if browser_key_opens_every_tool(doc) and keep_new_browser_choice_browser_only(
+            keeping_read_base(lambda: require_readable_config_before_write(path)), doc):
+        print("  (note: security.allow_private_urls is saved as false: browser.allow_private_urls counts for the browser only)")
+    _write_user_config(path, doc)
+
+
+def patch_with_browser_choice(on_disk: dict, sets: dict, unsets: tuple[str, ...]) -> tuple[dict, tuple[str, ...]]:
+    """*sets* and *unsets* of one dotted-key patch, with :func:`keep_new_browser_choice_browser_only` applied to the
+    document they produce."""
+    from copy import deepcopy
+    from hermes_cli.config import _set_nested, _split_key_path, _unset_nested
+
+    if not any(_split_key_path(key)[0] in ("browser", "security") for key in (*sets, *unsets)):
+        return sets, unsets
+    after = deepcopy(on_disk)
+    for key, value in sets.items():
+        _set_nested(after, key, deepcopy(value))
+    for key in unsets:
+        _unset_nested(after, key)
+    if not keep_new_browser_choice_browser_only(on_disk, after):
+        return sets, unsets
+    whole = "security" in sets or "security" in unsets
+    key = "security" if whole else "security.allow_private_urls"
+    return {**sets, key: after["security"] if whole else False}, tuple(k for k in unsets if k != key)
 
 
 def stamp_missing_config() -> bool:

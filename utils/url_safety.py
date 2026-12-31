@@ -181,6 +181,11 @@ def _resolve_allow_private_urls() -> bool:
         block = cfg.get("security")
         if isinstance(block, dict) and is_truthy_value(block.get("allow_private_urls"), default=False):
             return True
+        # health: allow HX018 -- only the config schema knows which version a file was written for
+        # health: allow PLC0415 -- lazy like the config reads here: hermes_cli imports this module
+        from hermes_cli.config_version_stamp import browser_key_opens_every_tool
+        if browser_key_opens_every_tool(cfg):
+            return True  # not migrated to v67 yet: answer as that step will write it, whichever way the file got here
     except Exception:
         pass  # config unavailable (tests, early import) — keep default
     if served is not None:

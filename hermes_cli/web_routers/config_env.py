@@ -236,10 +236,14 @@ async def update_config(
                 # Explicit English must survive default stripping: an absent
                 # language lets the desktop follow the OS on its next launch.
                 # Ordinary settings saves include merged defaults, not a choice.
+                preserve = {("display", "language")} if preserve_language else set()
+                # So must "off" for private addresses: while the file is below v67 an absent key can stand for "on".
+                # A record with the whole section comes from GET, where "off" may only be the default.
+                security = incoming.get("security")
+                if isinstance(security, dict) and DEFAULT_CONFIG["security"].keys() - security.keys():
+                    preserve.add(("security", "allow_private_urls"))
                 with _require_removals(body.unset) if body.unset else contextlib.nullcontext():
-                    save_config(
-                        merged, preserve_keys={("display", "language")} if preserve_language else None
-                    )
+                    save_config(merged, preserve_keys=preserve)
         _invalidate_plugins_hub_cache()
         # REST saves bypass the config.set RPC (which re-emits itself), so
         # refresh live sessions' cached approval/YOLO indicators after a mode

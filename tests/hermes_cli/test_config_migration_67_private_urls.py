@@ -47,7 +47,7 @@ def test_browser_opt_out_becomes_an_explicit_security_opt_out(tmp_path, monkeypa
     monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
     home = tmp_path / "home"
     _write(home, {"_config_version": 66, "browser": {"allow_private_urls": True}, "security": security})
-    assert _global_allow_private(home) is False  # the browser key alone no longer lifts the guard
+    assert _global_allow_private(home) is True  # not migrated yet: read as the step will write it
 
     results = _step(home)
 
@@ -251,3 +251,131 @@ def test_config_set_of_the_browser_key_writes_nothing_else_when_no_step_is_owed(
     set_config_value("browser.allow_private_urls", value)
 
     assert "security" not in _read(home)
+
+
+@pytest.mark.parametrize("version", [None, 11, 66, 67], ids=["unversioned", "below-floor", "older-version", "current"])
+@pytest.mark.parametrize("security, own_answer", [(None, None), ({"allow_private_urls": False}, False)],
+                         ids=["security-unset", "security-off"])
+def test_a_served_profile_no_migration_reached_keeps_its_access(tmp_path, monkeypatch, version, security, own_answer):
+    """The gateway migrates the profile it starts from only; a restored backup or a file below the migration floor
+    is in the same state. Checked through the profile scope of a turn, down to one URL."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from utils.url_safety import is_safe_url
+
+    monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch"))
+    _write(tmp_path / "launch", {"_config_version": 67})
+    served = tmp_path / "profiles" / "lan"
+    cfg = {"browser": {"allow_private_urls": True}}
+    if version is not None:
+        cfg["_config_version"] = version
+    if security is not None:
+        cfg["security"] = security
+    _write(served, cfg)
+
+    assert is_safe_url("http://192.168.1.1/") is False
+    token = set_hermes_home_override(served)
+    try:
+        allowed = is_safe_url("http://192.168.1.1/")
+    finally:
+        reset_hermes_home_override(token)
+
+    assert allowed is (version != 67 if own_answer is None else own_answer)
+
+
+_NEW, _OLD, _OFF = {"terminal": {"timeout": 90}}, {"browser": {"allow_private_urls": True}}, {
+    "browser": {"allow_private_urls": True}, "security": {"allow_private_urls": False, "redact_secrets": False}}
+
+
+def _save_config(edit):
+    from hermes_cli.config import load_config, save_config
+
+    cfg = load_config()
+    edit(cfg)
+    save_config(cfg)
+
+
+def _patch(sets=None, unsets=()):
+    from hermes_cli.config_store import ConfigStore
+
+    ConfigStore.active().patch_keys(set_keys=sets, unset_keys=unsets)
+
+
+def _cli(verb, *args, **kwargs):
+    from hermes_cli import config
+
+    getattr(config, f"{verb}_config_value")(*args, **kwargs)
+
+
+def _put(body, route="/api/config"):
+    from starlette.testclient import TestClient
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+
+    client = TestClient(app, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
+    if body == "defaulted-record":
+        body = {"config": client.get(route).json()}
+    response = client.put(route, json=body)
+    assert response.status_code == 200, response.text
+
+
+_BROWSER, _SECURITY = "browser.allow_private_urls", "security.allow_private_urls"
+_ON, _SEC_OFF = {"browser": {"allow_private_urls": True}}, {"security": {"allow_private_urls": False}}
+
+
+@pytest.mark.parametrize("version", [None, 66], ids=["unversioned", "older-version"])
+@pytest.mark.parametrize("before, write, opened", [
+    # the browser key turned on by this write: the browser only
+    (_NEW, lambda: _save_config(lambda cfg: cfg["browser"].update(allow_private_urls=True)), False),
+    (_NEW, lambda: _put({"config": _ON}), False),
+    (_NEW, lambda: _patch({_BROWSER: True}), False),
+    (_NEW, lambda: _patch({"browser": {"allow_private_urls": True}, "security": {"redact_secrets": False}}), False),
+    (_OFF, lambda: _patch({_BROWSER: "yes"}, (_SECURITY,)), False),
+    (_NEW, lambda: _patch({_BROWSER: True, _SECURITY: True}), True),  # both chosen in one write
+    # the security value next to it removed or replaced: the default, not the old opt-in
+    (_OFF, lambda: _cli("unset", _SECURITY), False),
+    (_OFF, lambda: _cli("unset", "security"), False),
+    (_OFF, lambda: _cli("set", _SECURITY, "null"), False),
+    (_OFF, lambda: _cli("set", "security", '{"redact_secrets": true}', force=True), False),
+    (_OFF, lambda: _patch(unsets=(_SECURITY,)), False),
+    (_OFF, lambda: _patch(unsets=("security",)), False),
+    # "off" written over an old opt-in
+    (_OLD, lambda: _put({"config": _SEC_OFF}), False),
+    (_OLD, lambda: _put({"yaml_text": yaml.safe_dump({**_OLD, **_SEC_OFF})}, "/api/config/raw"), False),
+    (_OLD, lambda: _patch({_SECURITY: False}), False),
+    # an old opt-in and a write about something else
+    (_OLD, lambda: _put("defaulted-record"), True),
+    (_OLD, lambda: _put({"config": {"security": {"redact_secrets": False}}}), True),
+    (_OLD, lambda: _patch({_BROWSER: True, "browser.headed": True}), True),
+    (_OLD, lambda: _cli("set", "browser.headed", "true"), True),
+], ids=["save-on", "put-on", "patch-on", "patch-sections", "patch-on-security-removed", "patch-both-on",
+        "cli-unset-key", "cli-unset-section", "cli-set-null", "cli-replace-section", "patch-unset-key",
+        "patch-unset-section", "put-off", "raw-editor-off", "patch-off", "put-defaulted-record", "put-other-key",
+        "patch-other-key", "cli-other-key"])
+def test_every_writer_leaves_the_answer_the_user_gave(tmp_path, monkeypatch, version, before, write, opened):
+    """On a file the v67 step still runs on. The answer is the same before that step and after it."""
+    from hermes_cli.post_update import step_migrate_config
+    from utils import url_safety
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
+    _write(home, before if version is None else {"_config_version": version, **before})
+
+    write()
+
+    assert _read(home)["browser"]["allow_private_urls"] in (True, "yes")
+    assert url_safety._resolve_allow_private_urls() is opened
+    assert step_migrate_config()["ok"] is True
+    assert url_safety._resolve_allow_private_urls() is opened
+
+
+def test_unsetting_the_security_key_says_that_off_is_kept(tmp_path, monkeypatch, capsys):
+    from hermes_cli.config import unset_config_value
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _write(tmp_path / "home", {"_config_version": 66, **_OFF})
+
+    unset_config_value(_SECURITY)
+
+    assert "security.allow_private_urls is saved as false" in capsys.readouterr().out
+    assert _read(tmp_path / "home")["security"] == {"allow_private_urls": False, "redact_secrets": False}

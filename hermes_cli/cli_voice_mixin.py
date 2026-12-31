@@ -224,7 +224,7 @@ class CLIVoiceMixin:
                 _cprint(f"{_DIM}{t('cli.voice.transcribing')}{_RST}")
             from speech.voice_mode_transcript import is_voice_stop_phrase
             from speech.voice.mode import transcribe_recording
-            result = transcribe_recording(wav_path, model=stt_model)
+            result = transcribe_recording(wav_path, model=stt_model, hands_free=True)
             if result.get("success") and result.get("transcript", "").strip():
                 transcript = result["transcript"].strip()
                 if is_voice_stop_phrase(transcript):
@@ -457,7 +457,7 @@ class CLIVoiceMixin:
         submitted = False
         try:
             from speech.voice.mode import transcribe_recording
-            result = transcribe_recording(wav_path, model=self._voice_stt_model())
+            result = transcribe_recording(wav_path, model=self._voice_stt_model(), hands_free=True)
             transcript = (result.get("transcript") or "").strip() if result.get("success") else ""
             if transcript:
                 from speech.voice_mode_transcript import is_voice_stop_phrase

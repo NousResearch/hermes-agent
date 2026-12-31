@@ -52,6 +52,7 @@ _AUDIO_MIME_EXTENSIONS: dict[str, str] = {
 }
 
 _MAX_TRANSCRIPTION_UPLOAD_BYTES = 25 * 1024 * 1024
+_MAX_CHECKED_STREAM_S = 60
 
 _SPEAK_MIME_BY_EXT = {
     ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav",
@@ -88,10 +89,8 @@ def _audio_extension_for_mime(mime_type: str) -> str:
     return _AUDIO_MIME_EXTENSIONS.get(normalized, ".webm")
 
 
-@router.post("/api/audio/transcribe")
-async def transcribe_audio_upload(
-    payload: AudioTranscriptionRequest, profile: Optional[str] = None
-):
+def _posted_recording(payload: AudioTranscriptionRequest) -> tuple[bytes, str]:
+    """``(audio bytes, file extension)`` of a posted recording; a malformed one is an HTTP error."""
     data_url = (payload.data_url or "").strip()
     if not data_url.startswith("data:") or "," not in data_url:
         raise HTTPException(status_code=400, detail="Invalid audio payload")
@@ -114,12 +113,41 @@ async def transcribe_audio_upload(
         raise HTTPException(status_code=400, detail="Audio recording is empty")
     if len(audio_bytes) > _MAX_TRANSCRIPTION_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Audio recording is too large")
+    return audio_bytes, _audio_extension_for_mime(mime_type)
+
+
+@router.post("/api/audio/speech-check")
+async def speech_check_upload(payload: AudioTranscriptionRequest):
+    """Whether anybody speaks in a hands-free take that Desktop sends to its provider directly.
+
+    ``speech`` is null when this host cannot tell; the client drops a take only on false."""
+    from speech.transcription.speech_check import speech_in
+
+    audio_bytes, suffix = _posted_recording(payload)
+
+    def _check() -> Optional[bool]:
+        with tempfile.TemporaryDirectory(prefix="hermes-desktop-voice-", ignore_cleanup_errors=True) as work:
+            path = os.path.join(work, f"take{suffix}")
+            with open(path, "wb") as out:
+                out.write(audio_bytes)
+            return speech_in(path)
+
+    return {"ok": True, "speech": await asyncio.to_thread(_check)}
+
+
+@router.post("/api/audio/transcribe")
+async def transcribe_audio_upload(
+    payload: AudioTranscriptionRequest, profile: Optional[str] = None, purpose: Optional[str] = None
+):
+    """Text of one recording. ``?purpose=conversation`` marks a hands-free Voice Chat take, which answers
+    with an empty transcript when nobody spoke; dictation and voice notes are always transcribed."""
+    audio_bytes, suffix = _posted_recording(payload)
 
     temp_path = ""
     try:
         with http_failure("Desktop voice transcription failed", 500, "Transcription failed"):
             with tempfile.NamedTemporaryFile(
-                prefix="hermes-desktop-voice-", suffix=_audio_extension_for_mime(mime_type),
+                prefix="hermes-desktop-voice-", suffix=suffix,
                 delete=False,
             ) as tmp:
                 tmp.write(audio_bytes)
@@ -131,7 +159,8 @@ async def transcribe_audio_upload(
             # and re-listens instead of surfacing a 400 on every quiet turn.
             from speech.voice.mode import transcribe_recording
 
-            result = await _run_config_scoped(profile, lambda: transcribe_recording(temp_path))
+            result = await _run_config_scoped(
+                profile, lambda: transcribe_recording(temp_path, hands_free=purpose == "conversation"))
     finally:
         if temp_path:
             _unlink_quietly(temp_path)
@@ -639,6 +668,9 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
 
     forwarder = asyncio.ensure_future(_forward_partials())
     ended = False
+    rate = 0
+    # Voice Chat is hands-free: keep the take to check that somebody spoke in it. A longer one is not checked.
+    heard: Optional[bytearray] = bytearray() if purpose == "conversation" and not preview else None
     try:
         first = json.loads(await ws.receive_text())
         rate = int(first.get("sample_rate") or 0)
@@ -651,6 +683,10 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
                 break
             if message.get("bytes"):
                 session.push_audio(message["bytes"])
+                if heard is not None:
+                    heard += message["bytes"]
+                    if len(heard) > _MAX_CHECKED_STREAM_S * 2 * rate:
+                        heard = None
             elif message.get("text") and json.loads(message["text"]).get("eos"):
                 ended = True
                 break
@@ -664,7 +700,14 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
         with grant_home_scope(grant), _config_profile_scope(profile):
             return session.finalize()
 
-    result = await loop.run_in_executor(None, _finalize)
+    def _nobody_spoke() -> bool:
+        from speech.transcription.speech_check import speech_in_pcm
+        return bool(heard) and speech_in_pcm(bytes(heard), rate) is False
+
+    # Side by side, so a spoken turn waits for the slower of the two, not for both.
+    result, silent = await asyncio.gather(loop.run_in_executor(None, _finalize), asyncio.to_thread(_nobody_spoke))
+    if silent and result.get("success"):
+        result = {**result, "transcript": ""}
     await asyncio.sleep(0)  # let the last partial flush before the final frame
     forwarder.cancel()
     with contextlib.suppress(Exception):

@@ -174,7 +174,7 @@ def _transcribe_wav(wav_path: str, fail_msg: str, debug_prefix: Optional[str] = 
     failures are logged with ``fail_msg``.
     """
     try:
-        result = transcribe_recording(wav_path)
+        result = transcribe_recording(wav_path, hands_free=True)
         success = bool(result.get("success"))
         text = (result.get("transcript") or "").strip()
         if debug_prefix:

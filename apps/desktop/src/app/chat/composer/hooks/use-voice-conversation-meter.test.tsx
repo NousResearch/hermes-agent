@@ -98,7 +98,7 @@ describe('useVoiceConversation with a failed level meter', () => {
       lastStartOptions().onMeterFailure?.()
     })
 
-    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledWith(take.audio, expect.anything()))
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledWith(take.audio, expect.anything(), true))
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('what time is it'))
   })
 

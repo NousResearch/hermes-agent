@@ -12,12 +12,14 @@ Covers the seams the integration relies on:
 import ipaddress
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import psutil
@@ -25,6 +27,7 @@ import psutil
 import tools.browser_use_cli as bu_cli
 from browser import session as bs
 from browser import session_cloud as bs_cloud
+from tools.registry import registry
 
 
 @pytest.fixture(autouse=True)
@@ -371,6 +374,14 @@ class TestBackendCdpResolution:
         assert env["BU_CDP_WS"] == "ws://127.0.0.1:47000/devtools/browser/t1"
         assert _fake_managed_chromium == ["t1"]
 
+    def test_working_provider_reports_no_fallback(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
+        monkeypatch.setattr(bs, "get_session_info", lambda key: {"cdp_url": "wss://browser.example/cdp/" + key})
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, "cat > /dev/null\necho ok\n")])
+        result = json.loads(bu_cli.browser_exec("print(1)", task_id="t-cloud"))
+        assert result["success"] is True and "cloud_fallback" not in result
+
     def test_provider_without_cdp_returns_error(self, monkeypatch):
 
         monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
@@ -582,6 +593,29 @@ class TestOwnTabPreamble:
         # and composes with model code
         ast.parse(bu_cli._OWN_TAB_PREAMBLE + "print('x')")
 
+    @pytest.mark.platforms("any")  # the file-name rule it guards is Windows'
+    def test_pin_once_per_daemon_even_when_pid_is_reused(self, tmp_path, monkeypatch):
+        pid_path = tmp_path / "daemon.pid"
+        ipc = SimpleNamespace(pid_path=lambda name: pid_path)
+        monkeypatch.setitem(sys.modules, "browser_harness", SimpleNamespace(_ipc=ipc))
+        monkeypatch.setenv("BU_NAME", "r7k2")
+        monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+        switched = []
+
+        def cdp(method, *, url):
+            assert (method, url) == ("Target.createTarget", "about:blank")
+            return {"targetId": f"tab-{len(switched)}"}
+
+        for started in (100, 200):
+            pid_path.write_text(json.dumps({"pid": 42, "started": started}))
+            for _ in range(2):
+                exec(bu_cli._OWN_TAB_PREAMBLE, {"cdp": cdp, "switch_tab": switched.append})
+
+        assert switched == ["tab-0", "tab-1"]
+        # POSIX allows raw JSON in filenames, but Windows does not.
+        for marker in tmp_path.glob("hermes-bu-owntab-*"):
+            assert not set('<>:"/\\|?*').intersection(marker.name)
+
     @pytest.mark.platforms("posix")
     def test_marker_write_never_follows_a_planted_symlink(self, tmp_path, monkeypatch):
         """The marker name in the shared temp root is predictable: a planted link must not create its target."""
@@ -594,6 +628,50 @@ class TestOwnTabPreamble:
         exec(bu_cli._OWN_TAB_PREAMBLE, {"cdp": lambda *a, **k: {}, "switch_tab": lambda _tid: None})
 
         assert not victim.exists()
+
+
+class TestUnnamedCallTabOwner:
+    """Unnamed calls share the ``default`` daemon, which gives every ``BH_OWNER`` its own tab: the owner is the
+    conversation, so chats, subagents and cron runs on one shared browser keep apart (#141692)."""
+
+    @pytest.fixture
+    def call(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "http://127.0.0.1:9222")
+        monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
+        monkeypatch.setattr("browser.session_cloud.get_cloud_provider", lambda: None)
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "${BU_NAME:-default} $BH_OWNER"\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+
+        def run(session="", **ids):
+            result = json.loads(registry.dispatch("browser_exec", {"code": "print(1)", "session": session}, **ids))
+            return tuple(result["output"].split())
+        return run
+
+    def test_each_conversation_owns_its_tab_on_the_shared_daemon(self, call):
+        chat_a = call(task_id="turn-1", session_id="20261228_101500_abc123")
+        chat_b = call(task_id="turn-2", session_id="20261228_101501_def456")
+        assert chat_a[0] == chat_b[0] == "default"
+        assert chat_a[1] != chat_b[1]
+        # The harness writes part of an owner that is not plain hex into the page's own title.
+        assert re.fullmatch(r"[0-9a-f]{16,}", chat_a[1])
+
+    def test_a_conversation_keeps_its_tab_when_the_next_turn_has_a_new_task_id(self, call):
+        assert call(task_id="turn-1", session_id="chat") == call(task_id="turn-2", session_id="chat")
+
+    def test_a_caller_without_a_session_id_is_told_apart_by_task(self, call):
+        assert call(task_id="a") != call(task_id="b")
+
+    def test_a_long_lived_process_keeps_no_record_per_finished_conversation(self, call, monkeypatch):
+        """The shared daemon is never stopped by the idle sweep, so whatever is kept beside it is kept for good."""
+        monkeypatch.setattr(bu_cli, "_driven_daemons", {})
+        for n in range(5):
+            call(session_id=f"chat-{n}")
+        (daemon,) = bu_cli.named_harness_daemons("default")
+        assert len(bu_cli.driven_daemon_owners(daemon)) <= 1
+
+    def test_one_session_name_is_one_tab_for_every_conversation(self, call):
+        """How a parent hands its page to a subagent: both pass the same ``session``."""
+        assert call(session="shop", session_id="parent") == call(session="shop", session_id="child")
 
 
 class TestProviderPickerIntegration:
@@ -1044,6 +1122,23 @@ class TestTimeoutProcessGroupKill:
         while time.time() < deadline and psutil.pid_exists(pid):
             time.sleep(0.05)
         assert not psutil.pid_exists(pid)
+
+    @pytest.mark.platforms("posix")
+    def test_timeout_after_an_action_says_read_the_page_before_repeating(self, tmp_path, monkeypatch):
+        """The script acted, then ran out of time: a plain "retry" would submit twice."""
+        from tools.registry import registry
+
+        submitted = tmp_path / "submitted"
+        cli = _fake_cli(tmp_path, f'cat > /dev/null\necho submit >> "{submitted}"\nsleep 60\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        monkeypatch.setattr(bu_cli, "_MIN_TIMEOUT_S", 2)
+
+        error = json.loads(registry.dispatch("browser_exec", {"code": "submit()", "timeout_s": 2}))["error"]
+
+        assert submitted.read_text(encoding="utf-8").splitlines() == ["submit"]
+        assert "may already have taken effect" in error
+        assert error.index("Do not repeat") < error.index("timeout_s")
+        assert "outcome is unknown" in error and "unchanged page" in error
 
     def test_post_kill_drain_is_bounded(self, monkeypatch):
         """If even the post-kill drain misses its deadline, give up instead of wedging."""

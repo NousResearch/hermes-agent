@@ -40,6 +40,7 @@ import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { notify } from '@/store/notifications'
 import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $portalShell } from '@/store/shell-variant'
+import { trackUnsentInput } from '@/store/unsent-input'
 
 import { type ComposerStoreWriter, createComposerStoreWriter } from '../composer-store-writer'
 import {
@@ -177,6 +178,13 @@ export function useComposerDraft({
   const draftRef = useRef('')
   const fileGeneration = useRef({ pendingPastes: 0 })
   const hasPendingFiles = () => fileGeneration.current.pendingPastes > 0
+
+  useEffect(
+    () =>
+      trackUnsentInput(() => attachmentScope.$attachments.get().length > 0 || fileGeneration.current.pendingPastes > 0),
+    [attachmentScope]
+  )
+
   // The uncertain send this draft was restored from, while the text is still exactly that send.
   const draftRetryRef = useRef<ComposerDraftRetry | undefined>(undefined)
   const pendingDraftPersistRef = useRef<{ scope: string | null; text: string } | null>(null)
@@ -234,32 +242,44 @@ export function useComposerDraft({
       const editor = editorRef.current
 
       if (editor) {
-        // A durable-scope rekey can repaint the SAME unsent draft while this
-        // editor remains the browser's active element and another composer
-        // temporarily owns the focus-routing bus. Preserve that native caret
-        // across the text-node replacement, but only for an unchanged draft:
-        // programmatic inserts/restores keep their existing "caret to end"
-        // semantics.
-        const caretOffset =
-          preserveFocusedCaret &&
-          visibleRef.current &&
-          document.activeElement === editor &&
-          !isElementInHiddenPane(editor) &&
-          composerPlainText(editor) === next
-            ? caretOffsetInEditor(editor)
-            : null
+        // An empty-to-empty switch with preserveFocusedCaret does not need to
+        // replace children or touch window.getSelection() — removeAllRanges /
+        // addRange synchronously flush style + layout during useLayoutEffect
+        // (~50–80 ms on a dirty switch tree). focusEditorWithCaret places the
+        // caret whenever the editor actually receives focus.
+        const hasOnlyEmptySentinel =
+          editor.childNodes.length === 0 ||
+          (editor.childNodes.length === 1 && editor.firstChild?.nodeName === 'BR')
+        const alreadyEmpty = preserveFocusedCaret && next === '' && hasOnlyEmptySentinel && 'empty' in editor.dataset
 
-        renderComposerContents(editor, next, { trailingCommitted: true })
+        if (!alreadyEmpty) {
+          // A durable-scope rekey can repaint the SAME unsent draft while this
+          // editor remains the browser's active element and another composer
+          // temporarily owns the focus-routing bus. Preserve that native caret
+          // across the text-node replacement, but only for an unchanged draft:
+          // programmatic inserts/restores keep their existing "caret to end"
+          // semantics.
+          const caretOffset =
+            preserveFocusedCaret &&
+            visibleRef.current &&
+            document.activeElement === editor &&
+            !isElementInHiddenPane(editor) &&
+            composerPlainText(editor) === next
+              ? caretOffsetInEditor(editor)
+              : null
 
-        if (caretOffset !== null) {
-          placeCaretAtOffset(editor, Math.min(caretOffset, composerPlainText(editor).length))
-        } else if (visibleRef.current && getActiveComposer('caret') === target && !isElementInHiddenPane(editor)) {
-          // Selection is document-global: a keep-alive composer in a hidden tab
-          // may repaint when its background session updates, but moving its caret
-          // here steals the selection from the visible composer without changing
-          // document.activeElement. The foreground then still looks focused while
-          // printable keydowns produce no input.
-          placeCaretEnd(editor)
+          renderComposerContents(editor, next, { trailingCommitted: true })
+
+          if (caretOffset !== null) {
+            placeCaretAtOffset(editor, Math.min(caretOffset, composerPlainText(editor).length))
+          } else if (visibleRef.current && getActiveComposer('caret') === target && !isElementInHiddenPane(editor)) {
+            // Selection is document-global: a keep-alive composer in a hidden tab
+            // may repaint when its background session updates, but moving its caret
+            // here steals the selection from the visible composer without changing
+            // document.activeElement. The foreground then still looks focused while
+            // printable keydowns produce no input.
+            placeCaretEnd(editor)
+          }
         }
       }
 
@@ -948,12 +968,21 @@ export function useComposerDraft({
 
   useEffect(
     () =>
-      onComposerDraftSyncRequest(({ mode, target: requested }) => {
-        if (requested === target) {
-          syncDraftRef.current(mode)
+      onComposerDraftSyncRequest(({ mode, scope, target: requested }) => {
+        if (requested !== target || (scope !== undefined && draftKey(scope) !== draftKey(draftScopeRef.current))) {
+          return true
         }
+
+        // The visible text belongs to a queue row, not the preserved draft Library would replace.
+        if (scope !== undefined && queueEditRef.current) {
+          return false
+        }
+
+        syncDraftRef.current(mode)
+
+        return true
       }),
-    [target]
+    [queueEditRef, target]
   )
 
   // pagehide is load-bearing: React skips effect cleanups on reload, so Cmd+R

@@ -4,7 +4,7 @@ import type { RelaunchOptions } from 'electron'
 
 import { LAUNCHER_READY_FD_ENV } from './linux-launcher-ready'
 import { restoreLaunchTmpdir } from './linux-sandbox-relaunch'
-import { canRelaunch, relaunchTarget, spawnRelaunch } from './relaunch-target'
+import { canRelaunch, pendingAppImageRollback, relaunchTarget, spawnRelaunch } from './relaunch-target'
 
 interface RelaunchHost {
   relaunch(options: RelaunchOptions): void
@@ -82,7 +82,10 @@ export function createAppRelauncher(
 
       if (canRelaunch(target, 'relaunching through Electron instead', childEnv)) {
         try {
-          helper = spawnRelaunch(target, args, childEnv, execPath)
+          const rollback = pendingAppImageRollback(execPath, env)
+          helper = rollback
+            ? spawnRelaunch(target, args, childEnv, execPath, { rollback })
+            : spawnRelaunch(target, args, childEnv, execPath)
 
           return
         } catch (error) {

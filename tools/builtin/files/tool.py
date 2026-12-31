@@ -17,35 +17,42 @@ import stat
 import threading
 import time
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
-from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
-from tools.results import GUARDRAIL_REFUSAL_KEY
+from agent.file_safety import (
+    get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path, write_approval_key)
+from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path, expired_archive_fields, policy_stop_fields
 from tools.user_device.routes import current_machine_shell
+from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.search import PreviewMatch
 from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
-    normalize_read_pagination, normalize_search_pagination, settle_tail, tail_offset,
+    normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
-from tools.builtin.files import state as file_state
+from tools.builtin.files.remote_listing import remote_directory_listing
+from tools.builtin.files import guards as _write_guards, state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
+from agent.redaction.cut import CUT_LINE_MARK, seal
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
     _resolve_path_for_task)
 from tools.builtin.files.guards import (
-    _READ_DEDUP_STATUS_MESSAGE, _check_approval_required_write, _check_binary_document_write,
+    _READ_DEDUP_STATUS_MESSAGE, _approval_required_write_refusal, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
     _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.builtin.files.tracking import (
     _bump_consecutive, _cap_read_tracker_data,
-    _check_not_found_cache, _dedup_lookup,
-    _file_metadata, _file_version, _invalidate_dedup_for_path, _on_host,
+    _check_not_found_cache, _dedup_lookup, _dedup_version,
+    _file_metadata, _file_version, _invalidate_dedup_for_path, _is_unchanged, _on_host,
     _mark_verification_stale, _note_read_coverage, _note_read_served, _patch_failure_lock,
     _patch_failure_tracker, _read_tracker, _read_tracker_lock, _record_not_found,
     _record_patch_failure, _reset_patch_failures, _task_data, is_programmatic_read)
@@ -124,6 +131,25 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
             " Note: the first line alone exceeded the budget and was "
             "clamped mid-line; its remainder is not retrievable via offset.")
     return trimmed
+
+
+def _redact_page(content: str, uncut: str, cut_lines: dict[int, str], offset: int, secret_file: bool) -> str:
+    """*content* with its secrets hidden, without the part of one that a shortened line ends in. *uncut* is the
+    page before the char budget."""
+    def hide(text: str) -> str:
+        return redact_sensitive_text(text, file_read=True, secret_file=secret_file)
+
+    rows = content.split("\n")
+    first = uncut.split("\n", 1)[0]
+    if len(rows) == 1 and len(rows[0]) < len(first):
+        rest = first[len(rows[0]):].removesuffix(CUT_LINE_MARK) + cut_lines.get(offset, "")
+        rows[0] = hide(seal("", rows[0], rest, hide))
+    for number, after in cut_lines.items():
+        row = number - offset
+        if row < len(rows) and rows[row].endswith(CUT_LINE_MARK):
+            # Hidden before the mark goes on: "...", put right after a value, reads as already shortened.
+            rows[row] = hide(seal("", rows[row].removesuffix(CUT_LINE_MARK), after, hide)) + CUT_LINE_MARK
+    return hide("\n".join(rows))
 
 
 # Above this size, a wide read (limit > 200) gets a hint toward targeted reads.
@@ -245,30 +271,13 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
     return is_blocked_device_path(resolved)
 
 
-def _resolved_match_path(path: str, task_id: str) -> str:
-    """Best-effort task-cwd resolution of a search hit's path.
-
-    Search backends may return cwd-relative paths while the process cwd differs, so both the
-    read-block filter and the redaction classifier must resolve against the task cwd. An
-    unresolvable path is used as-is (the raw path is still worth classifying).
-    """
-    try:
-        return str(_resolve_path_for_task(path, task_id))
-    except (OSError, ValueError, RuntimeError):
-        return path
-
-
-def _filter_read_blocked_search_results(result, task_id: str = "default") -> int:
-    """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count.
-
-    Each path is resolved against the task cwd first (search backends may
-    return cwd-relative paths; the process cwd can differ).
-    """
+def _filter_read_blocked_search_results(result, paths: ResultPaths) -> int:
+    """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count."""
     omitted = 0
 
     def _allowed(path: str) -> bool:
         nonlocal omitted
-        if get_read_block_error(_resolved_match_path(path, task_id)):
+        if paths.blocked(path):
             omitted += 1
             return False
         return True
@@ -279,6 +288,10 @@ def _filter_read_blocked_search_results(result, task_id: str = "default") -> int
         result.files = [f for f in result.files if _allowed(f)]
     if getattr(result, "counts", None):
         result.counts = {f: c for f, c in result.counts.items() if _allowed(f)}
+    if getattr(result, "zero_match_hints", None):
+        # A hint is steering text, not a result row: a denied hit leaves it silently (no
+        # "_omitted" line), or a match count that tracks a guess would still be an oracle.
+        result.drop_hint_paths(paths.blocked)
     return omitted
 
 
@@ -499,6 +512,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     byte_path = str(_resolved) if _file_ops_uses_host_paths(file_ops) else path
     try:
         binary = file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES)
+        if binary._not_regular and (listing := _remote_directory_listing(path, task_id)):
+            return listing
         if binary.error or binary.base64_content is None:
             raise ExtractionError(binary.error or "Document bytes unavailable")
         document_bytes = base64.b64decode(binary.base64_content, validate=True)
@@ -530,7 +545,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     offset = tail_start(total_lines, tail, offset)
     end_line = offset + limit - 1
     # A blank final row is part of the page, not a string terminator.
-    numbered, truncated_lines = ShellFileOperations._number_lines(lines[offset - 1:end_line], offset)
+    cut_lines: dict[int, str] = {}
+    numbered, truncated_lines = ShellFileOperations._number_lines(lines[offset - 1:end_line], offset, cut_lines)
     result_dict = {
         "content": numbered,
         "total_lines": total_lines,
@@ -550,9 +566,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         _apply_char_budget(result_dict, result_dict["content"], offset, total_lines, max_chars)
     if result_dict["content"]:
         rendered = result_dict["content"]
-        result_dict["content"] = redact_sensitive_text(
-            rendered, file_read=True,
-            secret_file=_is_secret_file_arg(str(_resolved)))
+        result_dict["content"] = _redact_page(rendered, numbered, cut_lines, offset, _is_secret_file_arg(str(_resolved)))
         redacted = result_dict["content"] != rendered
     else:
         redacted = False
@@ -564,7 +578,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         # process's own locks on a database it has open (#162877).
         resolved_str = str(_resolved)
         _invalidate_dedup_for_path(resolved_str, task_id)
-        if is_sqlite_database(resolved_str):
+        # A sandbox path names no file of this host, so it gets UNKNOWN too, like the plain read.
+        if is_sqlite_database(resolved_str) or not _file_ops_uses_host_paths(file_ops):
             version = file_state.UNKNOWN
         else:
             snap = _file_version(resolved_str)
@@ -573,25 +588,45 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     return json.dumps(result_dict, ensure_ascii=False)
 
 
+def _read_continuation(result_dict: dict, offset: int, end_line: int) -> dict | None:
+    """Where a truncated read stopped (``None`` when it reached the end), in the
+    fields a refusal of a repeat must carry so the model can page on."""
+    if not result_dict.get("truncated"):
+        return None
+    return {"truncated": True, "next_offset": end_line + 1,
+            "total_lines": result_dict.get("total_lines"), "shown_lines": f"{offset}-{end_line}"}
+
+
+def _continuation_note(cont: dict) -> str:
+    return (f" That read was truncated after lines {cont['shown_lines']} of "
+            f"{cont['total_lines']}: call read_file with offset={cont['next_offset']} "
+            "to read the rest.")
+
+
 def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
     """Return the "unchanged" stub for a repeated identical read, escalating to a
-    hard BLOCK after 2 stubs so weak tool-followers don't loop forever."""
+    hard BLOCK after 2 stubs so weak tool-followers don't loop forever. A repeat of
+    a TRUNCATED read names its ``next_offset`` in both, or "still current" strands
+    the model on the first page with no way to the rest."""
     with _read_tracker_lock:
         hits = task_data["dedup_hits"].get(dedup_key, 0) + 1
         task_data["dedup_hits"][dedup_key] = hits
+        cont = task_data.get("dedup_continuations", {}).get(dedup_key)
         _cap_read_tracker_data(task_data)
+    note = _continuation_note(cont) if cont else ""
 
     if hits >= 2:
         return tool_error(
             f"BLOCKED: You have called read_file on this "
             f"exact region {hits + 1} times and the file "
             "has NOT changed. STOP calling read_file for "
-            "this path — the content from your earlier "
+            "this range — the content from your earlier "
             "read_file result in this conversation is "
             "still current. Proceed with your task using "
-            "the information you already have.",
+            "the information you already have." + note,
             path=path,
             already_read=hits + 1,
+            **(cont or {}),
             # A REFUSAL the harness chose, not a failure the tool hit: without the
             # marker the failure classifiers count the block and a repeated read
             # escalates to `repeated_exact_failure_steer` over calls that never failed.
@@ -599,10 +634,11 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
 
     return json.dumps({
         "status": "unchanged",
-        "message": _READ_DEDUP_STATUS_MESSAGE,
+        "message": _READ_DEDUP_STATUS_MESSAGE + note,
         "path": path,
         "dedup": True,
         "content_returned": False,
+        **(cont or {}),
     }, ensure_ascii=False)
 
 
@@ -610,7 +646,8 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
                             offset: int, limit: int, dedup_key: tuple, *, partial: bool,
                             redacted: bool = False, end_line: int | None = None,
                             total_lines=None, version_before=None, snapshot=None,
-                            uses_host: bool = True, content: str | None = None) -> int:
+                            uses_host: bool = True, content: str | None = None,
+                            continuation: dict | None = None) -> int:
     """Bookkeeping after a real (non-stub) read; returns the consecutive-read count."""
     ledger = file_state.get_ledger()
     snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
@@ -618,10 +655,10 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
     ledger_version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
     complete = False
     with _read_tracker_lock:
-        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content)
+        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content, continuation)
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
-            dedup[dedup_key] = version_before
+            dedup[dedup_key] = _dedup_version(snap)
             complete = ledger.has_complete_view(task_id, resolved_str, ledger_version)
             if not complete:
                 complete = not partial
@@ -673,6 +710,53 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
+def _remote_directory_listing(path: str, task_id: str) -> str | None:
+    """``_denied_or_directory_listing``'s listing for a folder on a backend with its own files, else None.
+    Asked only after a read found no regular file, so an ordinary remote read costs nothing extra."""
+    file_ops = _get_file_ops(task_id)
+    if _file_ops_uses_host_paths(file_ops):
+        return None
+    cell = is_programmatic_read()
+    listing = remote_directory_listing(file_ops, path, structured=cell,
+                                       max_chars=None if cell else _get_max_read_chars())
+    return None if listing is None else json.dumps(listing, ensure_ascii=False)
+
+
+def _unread_reply(result, result_dict: dict, path: str, resolved_str: str, task_id: str) -> str | None:
+    """The whole answer when the read produced no text page: a remote folder's listing, a failure or a
+    binary file. None for an ordinary page. A failed read cannot establish whole-file knowledge."""
+    if result._not_regular and (listing := _remote_directory_listing(path, task_id)):
+        return listing
+    err = result_dict.get("error") or ""
+    if isinstance(err, str) and err.startswith("File not found:"):
+        result_dict.update(expired_archive_fields(path))
+        if "\n\n" in err:  # a missing-folder note: a cached miss rechecks only the file, so the note could go stale
+            return json.dumps(result_dict, ensure_ascii=False)
+        _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
+    if err or result_dict.get("is_binary"):
+        return json.dumps(result_dict, ensure_ascii=False)
+    return None
+
+
+def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
+    """Resolve a tail before dedup; defer an ordinary page until we know it isn't cached."""
+    host = _file_ops_uses_host_paths(file_ops)
+    source = resolved if host else path
+    before = _file_metadata(resolved) if host else None
+    result = None
+    if tail is not None:
+        offset, result = file_ops.read_tail(source, tail, limit)
+    key = (resolved, offset, limit)
+    data, cached, served = _dedup_lookup(task_id, key)
+    # A review fork shares its parent's task ID but needs its own read (#95976).
+    if (served and not is_background_review() and _is_unchanged(resolved, cached, before)
+            and (tail is None or _file_metadata(resolved) == before)):
+        return offset, None, before, data, key
+    if result is None:
+        result = file_ops.read_file(source, offset, limit)
+    return offset, result, before, data, key
+
+
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
     """Read a file with pagination and line numbers.
 
@@ -705,6 +789,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 
         # A read on a FIFO/socket blocks until the exec timeout: a self-shipped DoS.
         if _file_ops_uses_host_paths(_get_file_ops(task_id)):
+            _resolved = current_archive_path(path, _resolved)  # the guards below check the file really read
             kind = _special_file_kind(_resolved)
             if kind is not None:
                 return json.dumps({
@@ -730,7 +815,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         # The extension is a claim, so this message names only the extension;
         # the content-sniffing path names the actual magic-byte type.
         if has_binary_extension(str(_resolved)):
-            return tool_error(
+            return _remote_directory_listing(path, task_id) or tool_error(
                 f"Cannot read binary file '{path}' ({_resolved.suffix.lower()}). "
                 "Use vision_analyze for images, or terminal to inspect binary files.")
 
@@ -739,33 +824,15 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if cached_not_found is not None:
             return cached_not_found
         file_ops = _get_file_ops(task_id)
-        read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path
-        offset = tail_offset(file_ops, read_path, tail, offset)
-
-        # Dedup: identical (path, offset, limit) on an unchanged file returns a
-        # lightweight stub instead of re-sending the content.
-        dedup_key = (resolved_str, offset, limit)
-        task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, dedup_key)
-        # Same rule as skill_view: the review fork shares the parent's task_id and its
-        # read-before-write guard needs a real read, which the stub path never records (#95976).
-        version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
-        if (cached_version is not None and not is_background_review()
-                and version_before == cached_version and content_served_in_generation):
+        offset, result, version_before, task_data, dedup_key = _read_page(
+            file_ops, resolved_str, path, task_id, offset, limit, tail)
+        if result is None:
             return _dedup_stub_or_block(task_data, dedup_key, path)
-
-        offset, result = settle_tail(file_ops, read_path, tail, offset, limit,
-                                     file_ops.read_file(read_path, offset, limit))
-        dedup_key = (resolved_str, offset, limit)
         result_dict = result.to_dict()
 
-        # Failed reads cannot establish whole-file knowledge.
-        _err = result_dict.get("error") or ""
-        if isinstance(_err, str) and _err.startswith("File not found:"):
-            from tools.results import expired_archive_fields
-            result_dict.update(expired_archive_fields(path))
-            _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
-        if _err or result_dict.get("is_binary"):
-            return json.dumps(result_dict, ensure_ascii=False)
+        early = _unread_reply(result, result_dict, path, resolved_str, task_id)
+        if early is not None:
+            return early
 
         # Char budget on the FORMATTED content (what enters context), BEFORE
         # redaction (skip the regex pass on huge content); truncate gracefully
@@ -773,15 +840,16 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         file_size = result_dict.get("file_size", 0)
         max_chars = _get_max_read_chars()
         # A cell's read is consumed by code (only what it prints enters context): no char budget.
-        if len(result.content or "") > max_chars and not is_programmatic_read():
+        uncut = result.content or ""
+        if len(uncut) > max_chars and not is_programmatic_read():
             result.content = _apply_char_budget(
                 result_dict, result.content or "", offset,
                 result_dict.get("total_lines", "unknown"), max_chars)
         redacted = False
         if result.content:
             unredacted = result.content
-            result.content = redact_sensitive_text(
-                unredacted, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
+            result.content = _redact_page(
+                unredacted, uncut, getattr(result, "_cut_lines", {}), offset, _is_secret_file_arg(resolved_str))
             redacted = result.content != unredacted
             result_dict["content"] = result.content
         result_dict.update(cell_read_fields(result.content, is_programmatic_read(),
@@ -809,6 +877,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             end_line = offset + limit - 1
             if isinstance(total_lines, int) and total_lines > 0:
                 end_line = min(end_line, total_lines)
+        cont = _read_continuation(result_dict, offset, end_line)
         count = _record_successful_read(task_data, task_id, path, resolved_str, offset, limit,
                                         dedup_key, partial=(offset > 1) or bool(result_dict.get("truncated")),
                                         redacted=redacted or bool(result_dict.get("truncated_lines")),
@@ -816,14 +885,15 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                                         version_before=version_before,
                                         snapshot=getattr(result, "_snapshot", None),
                                         uses_host=_file_ops_uses_host_paths(file_ops),
-                                        content=result.content)
+                                        content=result.content, continuation=cont)
         if count >= 4:
             return tool_error(
                 f"BLOCKED: You have read this exact file region {count} times in a row. "
                 "No content is returned for this repeated request. "
-                "STOP re-reading and proceed with your task.",
+                "STOP re-reading and proceed with your task." + (_continuation_note(cont) if cont else ""),
                 path=path,
                 already_read=count,
+                **(cont or {}),
                 **{GUARDRAIL_REFUSAL_KEY: True})
         if count >= 3:
             result_dict["_warning"] = (
@@ -846,9 +916,10 @@ def _resolve_or_none(filepath: str, task_id: str, *, entry: bool = False) -> str
         return None
 
 
-def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: str,
-                          cross_profile: bool) -> str | None:
-    """Run the shared write/patch guards in order; return the first error string.
+def _write_precheck_refusal(paths: list[str], content_paths: list[str], task_id: str,
+                            cross_profile: bool, preview=None) -> dict | None:
+    """Run the shared write/patch guards in order; return the first refusal's tool-result fields
+    (``message``, plus the approval gate's policy-stop marker when it carried one).
 
     Order matters: hard denies (sensitive path, mirror) and the corruption
     guard run before anything that could prompt the user, and ONE approval
@@ -858,13 +929,77 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
         err = _check_sensitive_path(p, task_id) or (
             None if cross_profile else _check_cross_profile_path(p, task_id))
         if err:
-            return err
+            return {"message": err}
     for p in content_paths:
         err = _check_binary_document_write(p, task_id)
         if err:
-            return err
-    return (_check_protected_instruction_write(paths, task_id)
-            or _check_approval_required_write(paths, task_id))
+            return {"message": err}
+    if err := _check_protected_instruction_write(paths, task_id, preview):
+        return {"message": err}
+    return _approval_required_write_refusal(paths, task_id, preview)
+
+
+def _current_text(path: str, task_id: str) -> str | None:
+    """The file's text before a write, read through the task's own file ops (the backend the write
+    targets): ``""`` for a file that does not exist yet, None when it cannot be read as text or is (a link
+    to) a file the agent may not read or write, whose content no prompt may show."""
+    real = os.path.realpath(path)
+    if get_read_block_error(real) or get_write_denied_error(real) or (
+            _is_secret_file_arg(real) and not write_approval_key(real)):  # a shell startup file shows its change
+        return None
+    try:
+        result = _get_file_ops(task_id).read_file_raw(path)
+        if result.not_found:
+            return ""
+        return None if result.error or result.is_binary else result.content
+    except Exception:  # boundary: any backend failure only downgrades the diff to the full content
+        logger.debug("protected-write preview: current file unreadable", exc_info=True)
+        return None
+
+
+def _preview_context(path: str) -> int:
+    """Unchanged lines shown around a change: none in a shell startup or SSH config file, where a neighbour
+    (``alias db='mysql -p...'``) can hold a password the edit never touched."""
+    return 0 if write_approval_key(path) else 3
+
+
+def _write_file_preview(path: str, content: str, task_id: str):
+    """Approval-prompt preview for a protected ``write_file`` (#101655): a diff against the current
+    file, or the whole new content when that cannot be read. Built lazily, only once the gate fires."""
+    def build() -> tuple[str, dict | None]:
+        target = _resolve_or_none(path, task_id) or path
+        old = _current_text(target, task_id)
+        if old is None:
+            return _write_guards._protected_instruction_preview(
+                "write_file", target, content, body=f"(the current file could not be read)\n{content}")
+        return _write_guards._protected_instruction_preview(
+            "write_file" if old else "write_file (new file)", target, content, old=old,
+            context=_preview_context(target))
+    return build
+
+
+def _patch_preview(path: str | None, old_string: str | None, new_string: str | None, patch: str | None,
+                   paths: list[str], task_id: str, replace_all: bool = False):
+    """Approval-prompt preview for a protected ``patch`` (#101655): the V4A patch as sent, or the
+    find/replace as the edit engine's own matcher will apply it to the file."""
+    def build() -> tuple[str, dict | None]:
+        if patch is not None:
+            targets = ", ".join(dict.fromkeys(_resolve_or_none(p, task_id) or p for p in paths))
+            return _write_guards._protected_instruction_preview(
+                "patch", targets, patch, body=patch, patch=True, payload_label="full patch")
+        target = _resolve_or_none(path or "", task_id) or path or ""
+        old, new = old_string or "", new_string or ""
+        current = _current_text(target, task_id)
+        if current:
+            edited, found, _, error = fuzzy_find_and_replace(current, old, new, replace_all, path=target,
+                                                            keep_line_endings=True)
+            if found and not error:  # else the edit will be refused: the two strings are all there is to show
+                old, new = current, edited
+        return _write_guards._protected_instruction_preview(
+            "patch (replace all occurrences)" if replace_all else "patch (replace)", target,
+            new_string or "", old=old, new=new, payload_label="replacement text",
+            context=_preview_context(target))
+    return build
 
 
 def _edit_warnings(
@@ -1013,11 +1148,13 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     cross-PROFILE guard it was named for no longer exists).
     """
     # write_file checks the binary-document guard before the mirror guard.
+    preview = _write_file_preview(path, content, task_id)
     err = (_check_sensitive_path(path, task_id)
            or _check_binary_document_write(path, task_id)
-           or _check_protected_instruction_write([path], task_id)
-           or _check_approval_required_write([path], task_id)
-           or (None if cross_profile else _check_cross_profile_path(path, task_id)))
+           or _check_protected_instruction_write([path], task_id, preview))
+    if not err and (refusal := _approval_required_write_refusal([path], task_id, preview)):
+        return tool_error(refusal["message"], **policy_stop_fields(refusal))
+    err = err or (None if cross_profile else _check_cross_profile_path(path, task_id))
     if not err and _is_internal_file_tool_content(content):
         err = ("Refusing to write internal read_file display text as file content. "
                "Strip read_file line-number prefixes or reconstruct the intended "
@@ -1133,9 +1270,11 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         _paths_to_check += collected[0]
         _content_write_paths += collected[1]
         _entry_paths = collected[2]
-    precheck_err = _write_precheck_error(_paths_to_check, _content_write_paths, task_id, cross_profile)
-    if precheck_err:
-        return tool_error(precheck_err)
+    if precheck := _write_precheck_refusal(
+            _paths_to_check, _content_write_paths, task_id, cross_profile,
+            _patch_preview(path, old_string, new_string, patch if shape is PatchShape.V4A else None,
+                           _paths_to_check, task_id, replace_all)):
+        return tool_error(precheck["message"], **policy_stop_fields(precheck))
     try:
         # Lock paths in sorted, deduplicated order so concurrent callers with
         # overlapping multi-file patches can't deadlock (every caller locks in
@@ -1270,12 +1409,15 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         result = _get_file_ops(task_id).search(
             pattern=pattern, path=path, target=target, file_glob=file_glob,
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
-        omitted = _filter_read_blocked_search_results(result, task_id)
+        paths = ResultPaths(task_id)
+        omitted = _filter_read_blocked_search_results(result, paths)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
-                m.content = redact_sensitive_text(
-                    m.content, file_read=True,
-                    secret_file=_is_secret_file_arg(_resolved_match_path(m.path, task_id)))
+                hide = partial(redact_sensitive_text, file_read=True,
+                               secret_file=_is_secret_file_arg(paths.resolved(m.path)))
+                if isinstance(m, PreviewMatch):
+                    m.seal(hide)
+                m.content = hide(m.content)
         # The path-grouped text block saves the model tokens; a cell also gets the match dicts, always
         # present for a content search (an empty list when nothing matched) so code can iterate them,
         # beside the grouped keys existing cells already read.
@@ -1344,7 +1486,7 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
     if everywhere is None:
         note += ". Hidden and gitignored files were not verified."
     else:
-        if any(get_read_block_error(_resolved_match_path(p, task_id)) for p in everywhere):
+        if any(map(ResultPaths(task_id).blocked, everywhere)):
             return  # same policy as the primary rows: an omitted match means no completeness claim
         skipped = sorted(p for p in everywhere if p not in visible)
         note += (" (hidden and gitignored files checked too, except dependency/build trees such as "

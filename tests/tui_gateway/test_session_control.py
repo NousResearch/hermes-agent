@@ -386,6 +386,51 @@ class TestManagerOnlyMutations:
         assert "error" not in cleared
         assert load_goal(key).subgoals == []
 
+    def test_subgoal_add_refuses_a_goal_replaced_since_the_dialog_opened(self, server, session, monkeypatch):
+        """A card's Add criterion names the goal it was opened against; a replaced goal gets nothing."""
+        from hermes_cli.goals import load_goal
+
+        sid, key, _ = session
+        _save_goal(key, goal="Replacement goal", subgoals=["Kept"])
+        _forbid_dispatch(server, monkeypatch)
+
+        stale = {"text": "For the old goal", "expected_title": "Finish the desktop control card"}
+        assert "error" in _call(server, "session.control", session_id=sid, action="subgoal.add", args=stale)
+        assert load_goal(key).subgoals == ["Kept"]
+
+        current = {"text": "For this goal", "expected_title": "Replacement goal"}
+        assert "error" not in _call(server, "session.control", session_id=sid, action="subgoal.add", args=current)
+        assert load_goal(key).subgoals == ["Kept", "For this goal"]
+
+    def test_goal_round_refuses_a_same_title_replacement_and_older_clients_still_work(self, server, session, monkeypatch):
+        """``expected_created_at`` tells a same-text replacement apart; clients without it are unchanged."""
+        from hermes_cli.goals import load_goal
+
+        sid, key, _ = session
+        _save_goal(key, goal="Ship it", subgoals=[])
+        _forbid_dispatch(server, monkeypatch)
+        created = load_goal(key).created_at
+
+        stale = {"text": "late", "expected_title": "Ship it", "expected_created_at": created - 1}
+        assert "error" in _call(server, "session.control", session_id=sid, action="subgoal.add", args=stale)
+        assert "error" in _call(server, "session.control", session_id=sid, action="goal.edit",
+                                args={**stale, "text": "Ship it again"})
+        assert load_goal(key).subgoals == [] and load_goal(key).goal == "Ship it"
+
+        # Through real dispatch (contract admission included), not only the handler table.
+        def wire(action, args):
+            frame = {"jsonrpc": "2.0", "id": 7, "method": "session.control",
+                     "params": {"session_id": sid, "action": action, "args": args}}
+            return server.dispatch(frame)
+
+        same = {"text": "now", "expected_title": "Ship it", "expected_created_at": created}
+        assert "error" not in wire("subgoal.add", same)
+        assert "error" not in wire("goal.edit", {**same, "text": "Ship it"})
+        assert wire("subgoal.add", {**same, "expected_created_by": 1})["error"]["code"] == 4000
+        older = {"text": "older client", "expected_title": "Ship it"}
+        assert "error" not in _call(server, "session.control", session_id=sid, action="subgoal.add", args=older)
+        assert load_goal(key).subgoals == ["now", "older client"] and load_goal(key).created_at == created
+
     def test_subgoal_requires_a_goal_and_valid_arguments_without_dispatch(self, server, session, monkeypatch):
         sid, key, _ = session
         _forbid_dispatch(server, monkeypatch)

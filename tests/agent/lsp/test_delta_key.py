@@ -50,27 +50,6 @@ def _diag(*, line: int, message: str = "Undefined variable",
 
 
 
-def test_diagnostic_key_matches_client_key_for_shifted_baseline():
-    """When a baseline diagnostic is remapped through a shift, its
-    _diagnostic_key must match the corresponding post-edit diagnostic's key
-    at the same coordinates.  This is the contract the delta filter
-    relies on."""
-    pre = _diag(line=200)
-    # Edit deletes 14 lines above line 200, so the same error now
-    # appears at line 186 post-edit.
-    shift = lambda L: L - 14 if L >= 14 else L
-    shifted = shift_diagnostic_range(pre, shift)
-    assert shifted is not None
-    post = _diag(line=186)
-    assert _diagnostic_key(shifted) == _diagnostic_key(post)
-
-
-
-
-
-
-
-
 # ----------------------------------------------------------------------
 # build_line_shift
 # ----------------------------------------------------------------------

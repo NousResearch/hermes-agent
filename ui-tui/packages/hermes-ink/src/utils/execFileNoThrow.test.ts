@@ -138,4 +138,21 @@ describe.skipIf(onWindows)('execFileNoThrow with daemon-style children', () => {
     // call from the timer registers code=124 first. Either way: 124.
     expect(result.code).toBe(124)
   })
+
+  it('keeps the broken pipe of a helper killed mid-write to itself', async () => {
+    const escaped: unknown[] = []
+    const onUncaught = (err: unknown) => escaped.push(err)
+    process.on('uncaughtException', onUncaught)
+
+    try {
+      // Larger than a pipe buffer: the write is still pending when the timeout kills the reader.
+      const result = await execFileNoThrow('sleep', ['30'], { input: 'x'.repeat(1_000_000), timeout: 200 })
+
+      expect(result.code).toBe(124)
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(escaped).toEqual([])
+    } finally {
+      process.off('uncaughtException', onUncaught)
+    }
+  })
 })

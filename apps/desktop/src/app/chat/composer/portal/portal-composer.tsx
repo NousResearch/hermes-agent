@@ -23,7 +23,7 @@ import { PortalDictationTranscript } from './portal-dictation-transcript'
 import { PortalMicButton } from './portal-mic-button'
 import { PortalLiveWords } from './portal-mic-waveform'
 import { PortalMoreMenu } from './portal-more-menu'
-import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
+import { PortalCyclingPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip, useAgentName } from './portal-voice-strip'
 import type { PortalComposerProps } from './types'
@@ -59,7 +59,6 @@ function composerView(state: {
   composing: boolean
   dictating: boolean
   hasTypedChar: boolean
-  queued: boolean
 }) {
   return {
     // Dictation keeps the whole card: chips, the queued line and every control stay put.
@@ -69,8 +68,7 @@ function composerView(state: {
     // emptied draft, keep it. An IME keeps its preedit in the editor before committing it to
     // composer state, so the text stays empty the whole time; the cycling headline must not
     // paint over that text either (#164399).
-    showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing,
-    showQueued: state.queued
+    showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing
   }
 }
 
@@ -199,22 +197,10 @@ export function PortalComposer(props: PortalComposerProps) {
     voiceStatus: dictation.status
   })
 
-  const queued = queuedPrompts[0]
-  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar, queued: Boolean(queued) })
-  const placeholder = useCyclingPlaceholder({
-    agent,
-    scopeKey,
-    stopped: placeholderStopped({
-      attachments: attachments.length,
-      busy,
-      conversationActive: conversation.active,
-      dictating,
-      empty,
-      messagesEmpty,
-      scopeKey,
-      touched
-    })
-  })
+  // Automatic wake-ups (a blocked Kanban card, a background result) are the queue panel's to
+  // label; the card's line previews only what the user queued themselves (HADESK-1478).
+  const queued = queuedPrompts.find(entry => !entry.automatic)
+  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar })
 
   if (conversation.active) {
     return (
@@ -240,7 +226,7 @@ export function PortalComposer(props: PortalComposerProps) {
       data-expanded={grown || dictating ? '' : undefined}
       data-slot="portal-composer-body"
     >
-      {view.showQueued && !queuedOverlapsDrawer && (
+      {queued && !queuedOverlapsDrawer && (
         <div className="portal-composer-queued" data-slot="portal-composer-queued">
           <span className="portal-composer-queued-label">{c.queuedForRun}</span>
           <span className="truncate">{queued.displayText || queued.text}</span>
@@ -269,7 +255,21 @@ export function PortalComposer(props: PortalComposerProps) {
         onPointerDownCapture={() => setTouched(true)}
       >
         {input}
-        {view.showPlaceholder && <PortalPlaceholder {...placeholder} />}
+        <PortalCyclingPlaceholder
+          agent={agent}
+          scopeKey={scopeKey}
+          stopped={placeholderStopped({
+            attachments: attachments.length,
+            busy,
+            conversationActive: conversation.active,
+            dictating,
+            empty,
+            messagesEmpty,
+            scopeKey,
+            touched
+          })}
+          visible={view.showPlaceholder}
+        />
       </div>
       {/* Dictation on: the words stream in under the draft as they are spoken, and stay until the
           transcript takes their place in it (dictation off). Every control stays where it was. */}

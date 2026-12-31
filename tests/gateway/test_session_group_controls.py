@@ -40,6 +40,7 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
             capabilities = await rpc(ws, 'groups.capabilities')
             assert 'result' in capabilities, capabilities
             assert 'groups.create' in capabilities['result']['methods']
+            assert 'groups.workspace.set' in capabilities['result']['methods']
             members = [{'member_id': 'one', 'profile': 'default', 'handle': 'one'},
                        {'member_id': 'two', 'profile': 'helper', 'handle': 'two'}]
             created = await rpc(ws, 'groups.create', room_id='room-fixture', name='First', members=members)
@@ -47,11 +48,17 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
             room = created['result']['room']
             retry = (await rpc(ws, 'groups.create', room_id='room-fixture', name='First', members=members))['result']['room']
             assert retry['room_id'] == room['room_id'] and retry['idempotent']
+            # New room, no member session yet: the picker still has a durable target.
+            folder = str(user.resolve())
+            saved = await rpc(ws, 'groups.workspace.set', room_id=room['room_id'], event_id='pick', cwd=folder)
+            assert saved['result']['workspace'] == folder
+            assert (await rpc(ws, 'session.list'))['result']['sessions'] == []
             renamed = await rpc(ws, 'groups.rename', room_id='room-fixture', event_id='rename-fixture', name='Renamed')
             assert renamed['result']['room']['name'] == 'Renamed', renamed
             listed = await rpc(ws, 'groups.list')
             assert [r['name'] for r in listed['result']['rooms']] == ['Renamed'], listed
             state = await rpc(ws, 'groups.state', room_id='room-fixture')
+            assert state['result']['workspace'] == folder
             log = await rpc(ws, 'groups.log', room_id='room-fixture')
             assert state['result']['room']['latest_seq'] == log['result']['cursor']
             prior_room = state['result']['room']
@@ -138,6 +145,9 @@ def test_profile_discovery_and_group_controls_enforce_actor_scope(tmp_path, monk
                     result = await call(method, **identity)
                     assert result['error']['message'] in {'permission_denied', 'profile_mismatch'}, result
             denied = await call('groups.create', capabilities=['session:read'])
+            assert denied['error']['message'] == 'permission_denied', denied
+            denied = await call('groups.workspace.set', {'room_id': 'room', 'event_id': 'pick', 'cwd': str(home)},
+                                capabilities=['session:read'])
             assert denied['error']['message'] == 'permission_denied', denied
             result = await call('profiles.list', capabilities=['session:read'])
             assert 'result' in result, result

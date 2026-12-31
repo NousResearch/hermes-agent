@@ -18,7 +18,7 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
-import { $registryVersion, registry } from '@/contrib/registry'
+import { $registryVersion, contributionById, registry } from '@/contrib/registry'
 import { ROUTE_TILE_PREFIX } from '@/store/route-tiles'
 import { $portalShell } from '@/store/shell-variant'
 
@@ -105,13 +105,13 @@ const NO_CONVERSATION_ZONES: PortalConversationZones = Object.freeze({
 
 /** Visible conversation zones in the tree, classified exactly like `classifyConversation`:
  *  minimized zones, side panels, pages and header-veto panes are not conversations. */
-function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] {
+export function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] {
   if (!tree) {
     return []
   }
 
   const panes = registry.getArea('panes')
-  const paneFor = (id: string) => panes.find(c => c.id === id)
+  const paneFor = (id: string) => contributionById(panes, id)
   const hiddenPanes = $hiddenTreePanes.get()
   const narrow = $narrowViewport.get()
   const routeCollapsed = $routeCollapsedPanes.get()

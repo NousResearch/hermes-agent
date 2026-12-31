@@ -9,7 +9,6 @@ import {
 import {
   $liveWorkRoster,
   $liveWorkRosterRoutes,
-  noteEventFed,
   setLiveWorkRosterRoutes,
   setLiveWorkRosterSource
 } from './live-work-roster'
@@ -257,25 +256,6 @@ describe('backend roster feeds rows no mounted tile speaks for', () => {
       // Subsequent unchanged idle polls skip again.
       setLiveWorkRosterSource('primary', [], 90_000, ['s1', 's2'])
       expect(mutations).toHaveBeenCalledTimes(1)
-    } finally {
-      off()
-    }
-  })
-
-  it('keeps noteEventFed pure so reading projections never forces a later idle roster write', () => {
-    setLiveWorkRosterSource('primary', [], 1_000, ['s1'])
-
-    const mutations = vi.fn()
-    const off = $liveWorkRoster.listen(mutations)
-
-    try {
-      const localMap = new Map<string, number>()
-      noteEventFed(localMap, ['s1'], 5_000)
-      expect(localMap.get('s1')).toBe(5_000)
-
-      // No store write happened, so an unchanged idle poll must still be skipped.
-      setLiveWorkRosterSource('primary', [], 10_000, ['s1'])
-      expect(mutations).toHaveBeenCalledTimes(0)
     } finally {
       off()
     }

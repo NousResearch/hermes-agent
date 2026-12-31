@@ -21,6 +21,8 @@ import re
 import shlex
 from typing import Iterable
 
+from agent.skill_utils import get_all_skills_dirs, iter_installed_skill_mds
+
 # Verbs whose every path operand is written (or removed/renamed).
 _WRITES_EVERY_OPERAND = frozenset({
     "rm", "rmdir", "unlink", "truncate", "shred", "touch", "chmod", "chown", "chgrp", "chattr",
@@ -59,16 +61,15 @@ def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
     frontmatter is read."""
     if names is not None and not names:
         return []
-    from agent.skill_utils import get_all_skills_dirs, is_excluded_skill_path
     found: dict[str, str] = {}
     for base in get_all_skills_dirs():
         if not base.is_dir():
             continue
-        for skill_md in base.rglob("SKILL.md"):
+        for skill_md in iter_installed_skill_mds(base):
             name = skill_md.parent.name
             if names is not None and name not in names:
                 continue
-            if name in found or is_excluded_skill_path(skill_md, root=base):
+            if name in found:
                 continue
             found[name] = os.path.realpath(skill_md.parent)
     return sorted(found.items())
@@ -125,7 +126,6 @@ UNLOCK_REFUSAL = ("Only the user can unlock a skill. Ask them to run `hermes cur
 
 
 def _skills_roots() -> list[str]:
-    from agent.skill_utils import get_all_skills_dirs
     return [os.path.realpath(d) for d in get_all_skills_dirs()]
 
 

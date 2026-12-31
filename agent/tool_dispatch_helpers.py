@@ -21,13 +21,16 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
-from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
+from agent.compaction.stubs import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
+from agent.redaction.tool_results import mask_key_shapes
 from tools.builtin.files.v4a import PatchShape, patch_shape
-from tools.context import acting_for_tid
+from tools.context import acting_for_tid, bound_call_abandoned
+from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.registry import registry
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -124,7 +127,8 @@ def _pruned_arguments_block(tool_name: str, args: Any) -> dict[str, Any] | None:
     paths = _context_pruned_argument_paths(tool_name, args)
     if not paths:
         return None
-    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths}
+    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths,
+            "executed": False}
 
 
 class _TerminalPostClaim:
@@ -175,7 +179,8 @@ def _worker_abandoned() -> bool:
 def _bound_post_claim(claim: _TerminalPostClaim):
     token = _worker_post_claim.set(claim)
     try:
-        yield
+        with bound_call_abandoned(claim.abandoned):  # outlives _release_post_claim: the handler reads it
+            yield
     finally:
         _worker_post_claim.reset(token)
 
@@ -208,6 +213,15 @@ def _release_post_claim() -> bool:
         return False
     _worker_post_claim.set(None)
     return True
+
+
+def _refused_request_result(agent, ref: Any, refusal: Exception, begin_execution) -> str:
+    """The result of a call an SDK ``tool_request`` plugin could not inspect; it never reaches dispatch."""
+    if begin_execution is not None:
+        begin_execution(None)  # later calls in the batch wait for this one's turn
+    return _blocked_tool_result(
+        agent, ref, block_body={"error": str(refusal), "error_type": "invalid_arguments"},
+        block_error_type="invalid_arguments", guardrail_decision=None)
 
 
 def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
@@ -307,42 +321,83 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
         return tool_name, function_args
 
 
+# Trace-only reason codes for why the planner serialized a call (see ``_plan_tool_batch_segments``).
+SERIAL_INTERACTIVE_BARRIER = "interactive_barrier"
+SERIAL_UNPARSEABLE_ARGS = "unparseable_args"
+SERIAL_EXTENDED_DEADLINE = "extended_deadline"
+SERIAL_UNKNOWN_SCOPE = "unknown_scope"
+SERIAL_SERVER_OPT_OUT = "server_opt_out"
+SERIAL_NOT_PARALLEL_SAFE = "not_parallel_safe"
+SERIAL_OVERLAPPING_WRITER = "overlapping_writer"
+SERIAL_SINGLETON_RUN = "singleton_run"  # parallel-safe, but no neighbour could share its run
+
+
+class BatchAdmission(NamedTuple):
+    """Planner verdict for one call: ``barrier`` is a ``SERIAL_*`` code, or ``None`` when the
+    call may join a parallel run reserving ``paths`` (empty = unscoped parallel-safe)."""
+
+    name: str
+    paths: tuple[Path, ...] = ()
+    is_writer: bool = False
+    barrier: Optional[str] = None
+
+
 def _batch_admission(tool_call, execution_cwd: Optional[Path], *, agent=None) -> tuple[str, list[Path], bool] | None:
-    """Classify one call for the planner: ``None`` = sequential barrier, else
-    ``(effective_name, scoped_paths, is_writer)`` (empty paths = unscoped parallel-safe)."""
+    """Compatibility view of ``_classify_batch_admission``: ``None`` = sequential barrier, else
+    ``(effective_name, scoped_paths, is_writer)``."""
+    admission = _classify_batch_admission(tool_call, execution_cwd, agent=agent)
+    if admission.barrier is not None:
+        return None
+    return admission.name, list(admission.paths), admission.is_writer
+
+
+def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent=None) -> BatchAdmission:
+    """Classify one call for the batch planner (see ``BatchAdmission``)."""
     tool_name = tool_call.function.name
     if tool_name in _NEVER_PARALLEL_TOOLS:
-        return None
+        return BatchAdmission(tool_name, barrier=SERIAL_INTERACTIVE_BARRIER)
     try:
         function_args = json.loads(tool_call.function.arguments)
-    except Exception:
+    except (ValueError, TypeError, RecursionError):
         _raw = tool_call.function.arguments
         logging.debug(
             "Could not parse args for %s — treating as sequential barrier; raw=%s",
             tool_name, _raw[:200] if isinstance(_raw, str) else repr(_raw)[:200],
         )
-        return None
+        return BatchAdmission(tool_name, barrier=SERIAL_UNPARSEABLE_ARGS)
     if not isinstance(function_args, dict):
         logging.debug("Non-dict args for %s (%s) — treating as sequential barrier", tool_name, type(function_args).__name__)
-        return None
+        return BatchAdmission(tool_name, barrier=SERIAL_UNPARSEABLE_ARGS)
 
     name, args = _peel_bridge_call(tool_name, function_args)
-    # A registry name's parallel safety does not transfer to a context engine
-    # that supplied its own schema. Only sequential dispatch passes live history.
-    from agent.inline_tool_executors import is_context_engine_tool
-    if is_context_engine_tool(agent, name):
-        return None
-    if name in _NEVER_PARALLEL_TOOLS or _requires_extended_tool_deadline(name):
-        return None
+    # A registry name's parallel safety does not transfer to a context engine or memory
+    # provider that serves the name on this agent (the same route both executors run).
+    from agent.inline_tool_executors import PROVIDER_ROUTES, tool_route
+    if tool_route(agent, name) in PROVIDER_ROUTES:
+        return BatchAdmission(name, barrier=SERIAL_NOT_PARALLEL_SAFE)
+    if name in _NEVER_PARALLEL_TOOLS:
+        return BatchAdmission(name, barrier=SERIAL_INTERACTIVE_BARRIER)
+    if _requires_extended_tool_deadline(name):
+        return BatchAdmission(name, barrier=SERIAL_EXTENDED_DEADLINE)
     if name in _PATH_SCOPED_TOOLS:
         scoped = _extract_parallel_scope_paths(name, args, execution_cwd=execution_cwd)
-        return (name, scoped, name in _PATH_SCOPED_WRITERS) if scoped else None
+        if not scoped:
+            return BatchAdmission(name, barrier=SERIAL_UNKNOWN_SCOPE)
+        return BatchAdmission(name, tuple(scoped), name in _PATH_SCOPED_WRITERS)
     if name in _PARALLEL_SAFE_TOOLS or name in _PARALLEL_SAFE_BRIDGE_LOOKUPS or _is_mcp_tool_parallel_safe(name):
-        return name, [], False
-    return None
+        return BatchAdmission(name)
+    reason = SERIAL_SERVER_OPT_OUT if name.startswith(MCP_TOOL_NAME_PREFIX) else SERIAL_NOT_PARALLEL_SAFE
+    return BatchAdmission(name, barrier=reason)
 
 
-def _plan_tool_batch_segments(tool_calls, *, agent=None, execution_cwd: Optional[Path] = None) -> list[tuple]:
+def _plan_tool_batch_segments(
+    tool_calls,
+    *,
+    agent=None,
+    execution_cwd: Optional[Path] = None,
+    trace: Optional[list[dict[str, Any]]] = None,
+    log_trace: bool = False,
+) -> list[tuple]:
     """Split a tool-call batch into ordered ``("parallel"|"sequential", calls)`` segments.
 
     Call order is preserved exactly (a later call never crosses an earlier barrier), so
@@ -352,10 +407,18 @@ def _plan_tool_batch_segments(tool_calls, *, agent=None, execution_cwd: Optional
     reader↔reader overlap stays parallel; any overlap involving a writer closes the run so
     the call starts a NEW run after the conflicting one lands. Runs shorter than two calls
     demote to sequential (it owns the richer inline dispatch); adjacent sequential merge.
+
+    *trace*, when given, receives one ``{"index", "reason"}`` entry per call that was serialized
+    or that split a run, in call order: the barrier's ``SERIAL_*`` code, ``overlapping_writer``
+    (plus ``"waits_for"``, the earlier call index), or ``singleton_run`` for a parallel-safe call
+    demoted because its run held only itself. Call positions and codes only, never arguments or
+    paths. It never changes the plan.
     """
     segments: list[tuple] = []
     current: list = []
-    reserved_paths: list[tuple[Path, bool]] = []  # (canonical_path, is_writer) for the current run
+    current_indices: list[int] = []
+    reserved_paths: list[tuple[Path, bool, int]] = []  # (canonical_path, is_writer, call index) for the current run
+    explained: dict[int, dict[str, Any]] = {}
 
     def _extend_sequential(calls: list) -> None:
         if segments and segments[-1][0] == "sequential":
@@ -364,30 +427,40 @@ def _plan_tool_batch_segments(tool_calls, *, agent=None, execution_cwd: Optional
             segments.append(("sequential", list(calls)))
 
     def _close_parallel() -> None:
-        nonlocal current, reserved_paths
+        nonlocal current, current_indices, reserved_paths
         if len(current) >= 2:
             segments.append(("parallel", current))
         elif current:
+            explained.setdefault(current_indices[0], {"index": current_indices[0], "reason": SERIAL_SINGLETON_RUN})
             _extend_sequential(current)
-        current, reserved_paths = [], []
+        current, current_indices, reserved_paths = [], [], []
 
-    for tool_call in tool_calls:
-        admission = _batch_admission(tool_call, execution_cwd, agent=agent)
-        if admission is None:
+    for index, tool_call in enumerate(tool_calls):
+        admission = _classify_batch_admission(tool_call, execution_cwd, agent=agent)
+        if admission.barrier is not None:
+            explained[index] = {"index": index, "reason": admission.barrier}
             _close_parallel()
             _extend_sequential([tool_call])
             continue
-        _name, scoped_paths, is_writer = admission
-        if any(
-            (is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
-            for scoped_path in scoped_paths
-            for existing, existing_is_writer in reserved_paths
-        ):
+        conflict = next((
+            existing_index
+            for scoped_path in admission.paths
+            for existing, existing_is_writer, existing_index in reserved_paths
+            if (admission.is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
+        ), None)
+        if conflict is not None:
+            explained[index] = {"index": index, "reason": SERIAL_OVERLAPPING_WRITER, "waits_for": conflict}
             _close_parallel()
-        reserved_paths.extend((p, is_writer) for p in scoped_paths)
+        reserved_paths.extend((p, admission.is_writer, index) for p in admission.paths)
         current.append(tool_call)
+        current_indices.append(index)
 
     _close_parallel()
+    ordered = [explained[i] for i in sorted(explained)] if (trace is not None or log_trace) else []
+    if trace is not None:
+        trace.extend(ordered)
+    if log_trace and ordered:  # call indices + reason codes only (no args or paths)
+        logger.debug("Tool batch serialized calls (%d): %s", len(tool_calls), ordered)
     return segments
 
 
@@ -511,24 +584,6 @@ def _extract_landed_file_mutation_paths(
     return landed or ([str(resolved)] if resolved else targets)
 
 
-def _extract_error_preview(result: Any, max_len: int = 180) -> str:
-    """One-line error summary of a tool result for footer display."""
-    text = _multimodal_text_summary(result) if result is not None else ""
-    # Handlers return {"success": false, "error": "..."}; the raw string wins if parse fails.
-    stripped = text.strip()
-    if stripped.startswith("{"):
-        try:
-            data = json.loads(stripped)
-            if isinstance(data, dict) and isinstance(data.get("error"), str):
-                text = data["error"]
-        except Exception:
-            pass
-    text = " ".join(text.split())
-    if len(text) > max_len:
-        text = text[: max_len - 1] + "…"
-    return text
-
-
 def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     """Shallow copy for trajectory saving: multimodal results become their text summary,
     image parts become ``[screenshot]``."""
@@ -545,15 +600,34 @@ def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     return msg
 
 
-def _redact_secret_source_content(content: Any) -> Any:
+def _redact_secret_source_content(content: Any, *, key_shapes: bool = False) -> Any:
     """Scrub applied secret-source values from a result's text before it becomes provider context:
-    not every tool runs its output through ``redact_sensitive_text`` (MCP, web, plugin tools)."""
+    not every tool runs its output through ``redact_sensitive_text`` (MCP, web, plugin tools).
+    ``key_shapes`` also masks known key formats there (``agent/redaction/tool_results.py``)."""
+    def scrub(text: str) -> str:
+        text = redact_secret_source_values(text)
+        return mask_key_shapes(text) if key_shapes else text
+
     if isinstance(content, str):
-        return redact_secret_source_values(content)
+        return scrub(content)
     if isinstance(content, list):
-        return [{**item, "text": redact_secret_source_values(item["text"])} if _is_text_item(item) else item
-                for item in content]
+        return [{**item, "text": scrub(item["text"])} if _is_text_item(item) else item for item in content]
     return content
+
+
+# Tools Hermes ships that hand back text from outside (chat messages, a terminal pane, a page in the preview, a
+# window's controls, what an image shows) without running the redactor. Its other tools mask their output themselves,
+# or return the agent's own words and skills, which it edits by quoting them and so has to see unchanged.
+_UNMASKED_SHIPPED_TOOLS = frozenset({
+    "computer_use", "desktop_preview", "discord", "discord_admin", "drive_preview", "read_terminal", "read_window_below",
+    "video_analyze", "vision_analyze"})
+
+
+def _needs_key_masking(name: str) -> bool:
+    """Whether a result of *name* is text no redactor has seen: from an MCP server's tool, a plugin's, a name the
+    registry does not know (a ``tool_call`` batch, a memory provider's tool) or ``_UNMASKED_SHIPPED_TOOLS``."""
+    entry = registry.get_entry(name) if name else None
+    return entry is None or name in _UNMASKED_SHIPPED_TOOLS or not registry.is_builtin(entry)
 
 
 def _normalize_tool_call_id(tool_call_id: Any) -> Any:
@@ -583,7 +657,7 @@ def make_tool_result_message(
     untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
-    content = _redact_secret_source_content(content)
+    content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
     wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",
@@ -620,7 +694,7 @@ def _is_untrusted_tool(name: Optional[str]) -> bool:
 def untrusted_bridge_entry(name: str, args: Any) -> Optional[str]:
     """First web/browser/mcp entry of a ``tool_call`` bridge batch (a parked MCP tool keeps the wrapper name), whose
     output the one batch result carries. Name-based only: connector entries are untrusted when the gateway tags them."""
-    from tools.deferral import TOOL_CALL_NAME, normalize_tool_call_entries
+    from session_rules.tool_call_entries import TOOL_CALL_NAME, normalize_tool_call_entries
 
     if name != TOOL_CALL_NAME or not isinstance(args, dict):
         return None
@@ -743,7 +817,6 @@ __all__ = [
     "_canonical_path",
     "_context_pruned_argument_paths",
     "_detect_upstream_elision",
-    "_extract_error_preview",
     "_extract_file_mutation_targets",
     "_extract_landed_file_mutation_paths",
     "_extract_parallel_scope_path",

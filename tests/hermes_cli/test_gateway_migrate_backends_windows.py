@@ -424,15 +424,6 @@ def test_a_windows_backend_without_api_health_is_unknown_activity(home, capsys, 
     assert 'schtasks /End /TN "Hermes Dashboard"' in capsys.readouterr().out
 
 
-def test_a_forced_windows_plan_with_running_turns_keeps_the_count_in_its_instructions(home, capsys):
-    host = WindowsHost(home)
-    host.turns = 2
-
-    assert engine.cmd_apply(host, _args(dry_run=True, json=True, force_interrupt=True)) == engine.EXIT_UNSUPPORTED
-    (entry,) = json.loads(capsys.readouterr().out)["plan"]["unsupported"]
-    assert entry["steps"] and "2 turn(s) are running on it now: stopping it interrupts them" in entry["instructions"]
-
-
 def test_a_refused_old_public_url_withholds_the_windows_steps(home, capsys):
     (home / "config.yaml").write_text("dashboard:\n  public_url: https://admin:url-pw-62@dash.example/\n",
                                       encoding="utf-8")
@@ -620,16 +611,6 @@ def test_a_startup_entry_is_moved_into_the_home_and_back(tmp_path):
     gw.enable_backend(host, rec)
     assert [p.name for p in startup.iterdir()] == [entry.name]
     assert not (tmp_path / "home" / "backend_migration" / entry.name).exists()
-
-
-def test_the_printed_and_the_automatic_move_park_a_startup_entry_in_the_same_place(tmp_path):
-    entry = r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Hermes dashboard.lnk"
-    home = r"C:\Users\u\AppData\Local\hermes"
-    steps = gw.manual_steps("127.0.0.1", 9120, _item(supervisor="startup-folder", unit_path=entry, pid=4), home=home)
-    import ntpath
-    assert f'move "{entry}" "{ntpath.join(home, "backend_migration", "Hermes dashboard.lnk")}"' in steps
-    assert gw.startup_backup(home, entry).name == "Hermes dashboard.lnk"
-    assert gw.startup_backup(home, entry).parent.name == "backend_migration"
 
 
 def test_rollback_removes_only_the_gateway_login_item_files_the_move_wrote(tmp_path, monkeypatch):

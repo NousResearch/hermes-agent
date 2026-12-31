@@ -1,16 +1,12 @@
-"""RoutingIndexState: the routing index's typed state, and SessionStore's ``_<field>`` view of it."""
+"""RoutingIndexState: the routing index's typed state."""
 
-import threading
 from types import SimpleNamespace
 
-import pytest
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_state_machine_as_test
 
-from gateway.session import SessionStore
-from gateway.session_routing_state import RoutingIndexState, SessionStoreHost, _StateField
-from persistence.core.io_guard import MemoryLock
+from gateway.session_routing_state import RoutingIndexState
 
 SIDS = ("s1", "s2", "s3")
 keys, sids = st.sampled_from("abcd"), st.sampled_from(SIDS)
@@ -101,16 +97,14 @@ def test_routing_index_state_machine():
         RoutingIndexMachine, settings=settings(max_examples=40, stateful_step_count=20, deadline=None))
 
 
-def test_a_bare_store_reads_default_state_and_writes_through():
-    store = object.__new__(SessionStore)
-    assert isinstance(store._lock, MemoryLock)
-    assert (store._entries, store._loaded, store._unparsed_routes, store._rows_pending) == ({}, False, {}, set())
-    store._lock = lock = threading.RLock()
-    store._routing_db_loaded = True
-    assert store._state.lock is lock and store._state.routing_db_loaded is True
-    assert store._state is store._state
-
-
-def test_a_forwarder_naming_no_state_field_fails_at_class_creation():
-    with pytest.raises(TypeError, match="names no RoutingIndexState field"):
-        type("Broken", (SessionStoreHost,), {"_no_such_field": _StateField[int]()})
+def test_each_full_save_drops_the_fences_it_covered_and_keeps_newer_ones():
+    """The machine above rarely draws this order: fences are pruned after every save, not only the first."""
+    state = RoutingIndexState()
+    first = state.fence_route_locked("a", "a1")
+    state.fence_route_locked("b", "b1")
+    state.persisted_routing_generation = first
+    state.fence_route_locked("c", "c1")
+    assert set(state.key_persistence_fences) == {"b", "c"}
+    state.persisted_routing_generation = state.next_full_snapshot_generation_locked()
+    state.fence_route_locked("d", "d1")
+    assert set(state.key_persistence_fences) == {"d"}

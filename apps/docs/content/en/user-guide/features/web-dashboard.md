@@ -31,7 +31,7 @@ For remote sign-in on new setups, use [Webapp Authentication](./webapp-auth.md) 
 hermes dashboard
 ```
 
-This starts a local web server and opens `http://127.0.0.1:9119` in your browser. The dashboard runs entirely on your machine — no data leaves localhost.
+This starts a local web server and opens `http://127.0.0.1:9119` in your browser. The dashboard itself is served from your machine; chats, the agent and its tools still contact the model providers and services you configured.
 
 On a loopback address the dashboard's pages never carry its session token, so another account on the machine (or a sandbox that can reach this port) cannot read it from `http://127.0.0.1:9119`. `hermes dashboard` instead prints a one-use link (valid for 60 seconds) and opens it in your browser; on macOS, the BSDs and WSL it opens the link through a page only you can read, or you open the printed link yourself. The link is printed only to a terminal: when the output goes to a log or a pipe (a service manager), the dashboard prints only a reminder to run `hermes dashboard` in a terminal. The link signs that browser tab in, and reloading the tab keeps working. A tab opened by typing the address, or a tab left open across a dashboard restart, asks you to run `hermes dashboard` again: with a dashboard already running, that command prints a new link for it (valid for 30 seconds). Scripts that read the token from the page must provision it instead with `HERMES_DASHBOARD_SESSION_TOKEN`, and `hermes serve` no longer serves a token page at `/`.
 
@@ -346,12 +346,12 @@ View agent, gateway, and error log files with filtering and live tailing.
 
 ### Analytics
 
-Usage and cost analytics computed from session history. Select a time period (7, 30, or 90 days) to see:
+Usage analytics computed from session history. Select a time period (7, 30, or 90 days) to see:
 
-- **Summary cards** — total tokens (input/output), cache hit percentage, total estimated or actual cost, and total session count with daily average
-- **Daily token chart** — stacked bar chart showing input and output token usage per day, with hover tooltips showing breakdowns and cost
-- **Daily breakdown table** — date, session count, input tokens, output tokens, cache hit rate, and cost for each day
-- **Per-model breakdown** — table showing each model used, its session count, token usage, and estimated cost
+- **Summary cards** — total tokens (input/output), cache hit percentage, and total session count with daily average
+- **Daily token chart** — stacked bar chart showing input and output token usage per day, with hover tooltips showing breakdowns
+- **Daily breakdown table** — date, session count, input tokens, output tokens, and cache hit rate for each day
+- **Per-model breakdown** — table showing each model used, its session count, and token usage
 
 ### Cron
 
@@ -430,8 +430,8 @@ onboards Telegram/Discord/etc. users to a paired gateway. Full parity with
 Connect Hermes to any messaging platform from the browser — full parity with
 `hermes setup gateway`. The page lists every supported channel (Telegram,
 Discord, Slack, Matrix, Mattermost, WhatsApp, Signal, BlueBubbles/iMessage,
-Email, SMS/Twilio, Feishu/Lark, plus
-the API server and webhook endpoints) with its live connection status; platforms from installed plugins (WeChat, QQ Bot, Yuanbao, DingTalk, WeCom, Home Assistant, ...) appear too.
+Email, Feishu/Lark, plus
+the API server and webhook endpoints) with its live connection status; platforms from installed plugins (WeChat, QQ Bot, Yuanbao, DingTalk, WeCom, SMS, Home Assistant, ...) appear too.
 
 - **Configure** — open a per-platform form with exactly the fields that channel needs (bot token, app token, server URL, allowlist, etc.). Secrets render as password inputs and are stored redacted; leaving a field blank keeps the existing value. Required fields are marked and validated. A "Setup guide" link points to the platform's credential docs.
 - **Enable / disable** — toggle a channel on or off. The credential stays on disk; only the active state changes.
@@ -466,7 +466,7 @@ Creating a shell hook (note the consent checkbox and the run-arbitrary-commands 
 ![New shell hook modal](/img/dashboard/admin-hook-create.png)
 
 :::warning[Security]
-The web dashboard reads and writes your `.env` file, which contains API keys and secrets. It binds to `127.0.0.1` by default — only accessible from your local machine, with no login required. Binding to any non-loopback address (including `0.0.0.0`) engages the [sign-in gate](./webapp-auth.md): the server refuses to start until an auth provider (Nous Portal OAuth, username/password, or OIDC) is configured.
+The web dashboard reads and writes your `.env` file, which contains API keys and secrets, and a signed-in browser can run commands as the OS user Hermes runs as. That holds even when `terminal.backend` sends the agent's own commands to a container or another host, because the dashboard can change that setting and create shell hooks, which run on the Hermes host. It binds to `127.0.0.1` by default — only accessible from your local machine, with no login required. Binding to any non-loopback address (including `0.0.0.0`) engages the [sign-in gate](./webapp-auth.md): the server refuses to start until an auth provider (Nous Portal OAuth, username/password, or OIDC) is configured. Signing in does not limit what a person can do afterwards, so never run a dashboard that other machines can reach as `root`.
 :::
 
 ## Reporting dashboard background services
@@ -945,7 +945,9 @@ Returns token usage, cost, and session analytics. Query parameter: `days` (defau
 
 ### GET /api/cron/jobs
 
-Returns all configured cron jobs with their state, schedule, and run history.
+Returns all configured cron jobs with their state, schedule, and run history. A job id held by two profiles is listed once; with `include_errors=true` the answer is `{"jobs": [...], "errors": [...]}`, lists it once per profile and names the profiles that could not be read.
+
+The calls below that change one job take `profile`, which is a hint: a job found only in another profile is still changed there. Add `exact_profile=true` to get a 404 instead.
 
 ### POST /api/cron/jobs
 
@@ -1006,7 +1008,7 @@ same auth gate as the rest of `/api/`.
 | `GET /api/credentials/pool` | List pooled rotation keys (redacted) |
 | `POST /api/credentials/pool` | Add a key. Body: `{provider, api_key, label?}` |
 | `DELETE /api/credentials/pool/{provider}/{index}` | Remove a key (1-based index) |
-| `GET /api/memory` | Active provider + available providers + built-in file sizes |
+| `GET /api/memory` | Active provider + installed providers + built-in file sizes. A provider that is not turned on has `not_loaded: true`: its readiness was not looked up |
 | `PUT /api/memory/provider` | Select a provider (empty = built-in only) |
 | `POST /api/memory/reset` | Reset built-in memory. Body: `{target: all\|memory\|user}` |
 | `POST /api/gateway/start` · `/stop` · `/restart` | Gateway lifecycle (backgrounded) |
@@ -1047,6 +1049,16 @@ Use `hermes webapp` to configure and serve authenticated remote access — do no
 - **Public URL (`webapp.public_url`), `dashboard.trusted_proxies`, custom `DashboardAuthProvider` plugins, bearer/drain auth, and `/api/peer` passes:** see [Webapp Authentication](./webapp-auth.md).
 
 For connecting Hermes Desktop to a remote machine, see [Desktop → Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend) and [Webapp Authentication](./webapp-auth.md).
+
+## Cookie writes behind a reverse proxy
+
+On a standalone `hermes dashboard` with sign-in enabled, browser writes (including sign-out)
+must match the dashboard's origin: scheme, host and port. Set `dashboard.public_url` to the
+browser-facing URL. Otherwise Hermes uses the first `X-Forwarded-Host` with the first
+`X-Forwarded-Proto` (or the request scheme), falling back to `Host` and the request scheme
+when `X-Forwarded-Host` is absent. Preserve `Origin` and overwrite forwarded headers at the
+proxy rather than passing client values through. A mismatch returns HTTP 403.
+
 ## CORS
 
 The web server grants CORS, and accepts browser WebSocket upgrades, only for its own origin: a
@@ -1078,6 +1090,13 @@ gateway it starts (that gateway outlives the dev session). Only a connection tha
 renderer's Origin to a backend Desktop did not start (for example a remote backend you start
 yourself and reach directly) needs that backend started with `HERMES_DESKTOP_DEV_SERVER` set to the
 build's renderer URL.
+
+## Showing the dashboard in a frame
+
+The dashboard's pages and its sign-in page load in an `<iframe>` only on their own origin (the same
+scheme, host and port). A proxy that serves the dashboard under a path of its own site, such as Home
+Assistant ingress, keeps working. A portal on another host or port cannot embed the dashboard: link
+to it instead, or serve both from one origin. The Webapp's page allows no frame at all.
 
 ## Development
 

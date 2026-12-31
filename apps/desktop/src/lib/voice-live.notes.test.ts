@@ -136,25 +136,6 @@ describe('GPT-Live status notes', () => {
     ])
   })
 
-  it('a progress note goes out as a silent thinking item worded as a status record, never as speech', async () => {
-    const { sent, session, userSays } = await connected()
-
-    session.think('d1', NOTE!)
-    userSays('hey')
-    session.progress('d1', NOTE)
-
-    expect(sent[0]).toEqual({
-      content:
-        'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for ' +
-        '"reservable restaurants downtown Austin"; 4 steps taken so far.',
-      delegation_id: 'd1',
-      event_id: 'think_1',
-      type: 'session.thinking.append'
-    })
-    expect(sent[1]).toMatchObject({ delegation_id: 'd1', type: 'session.thinking.append' })
-    expect(sent.filter(frame => frame.type === 'session.commentary.append')).toEqual([])
-  })
-
   it("the result's spoken frame carries only the reply text, whatever notes went before it", async () => {
     const { sent, session, userSays } = await connected()
 

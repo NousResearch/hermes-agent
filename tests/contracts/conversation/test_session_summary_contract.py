@@ -201,3 +201,32 @@ def test_summary_compact_rows_leave_the_prompt_unread(backend, scope_a):
     assert compact.session.message_count == full.session.message_count == 3 and compact.preview == full.preview
     [listed] = store_a.sessions.list_sessions(SessionQuery(), SessionWindow(limit=5), compact_rows=True)
     assert listed == compact
+
+
+@pytest.mark.parametrize("compact_rows", [False, True])
+def test_summaries_by_ids_matches_summary_and_handles_missing_duplicates_and_preview_flag(
+    backend, scope_a, compact_rows,
+):
+    import dataclasses
+
+    store_a = backend.open(scope_a)
+    assert store_a.sessions.summaries_by_ids([], compact_rows=compact_rows) == {}
+    _seed_rich(backend, scope_a, "b1")
+    _seed_rich(backend, scope_a, "b2")
+    s1, s2, missing = SessionId("b1"), SessionId("b2"), SessionId("missing-id")
+    exp1 = store_a.sessions.summary(s1, compact_rows=compact_rows)
+    exp2 = store_a.sessions.summary(s2, compact_rows=compact_rows)
+    assert exp1 is not None and exp2 is not None and exp1.preview
+
+    with_preview = store_a.sessions.summaries_by_ids(
+        [s1, missing, s1, s2], compact_rows=compact_rows, include_preview=True,
+    )
+    assert with_preview == {s1: exp1, s2: exp2}
+
+    without_preview = store_a.sessions.summaries_by_ids(
+        [s1, missing, s2, s2], compact_rows=compact_rows, include_preview=False,
+    )
+    assert without_preview == {
+        s1: dataclasses.replace(exp1, preview="", first_branch_message=None),
+        s2: dataclasses.replace(exp2, preview="", first_branch_message=None),
+    }

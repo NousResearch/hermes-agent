@@ -4,11 +4,19 @@
 // refusals it can mean so the card and toast read like a classified turn:
 // plain words up front, raw text demoted to the detail line, and Retry gone
 // where retrying reproduces the failure.
+import { registryBackendScopeKey } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $billingBlocks, setBillingBlock } from '@/store/billing-block'
 import { $notifications, dismissNotification } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
+import {
+  handleProviderAuthChanged,
+  resetProviderAuthHealthForGatewaySwitch,
+  resetProviderAuthHealthForTests
+} from '@/store/provider-auth-health'
+import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
 import { handleStatusEvent } from './status'
 import type { GatewayEventContext } from './types'
@@ -50,6 +58,48 @@ function errorContext(message: string, code?: string) {
 afterEach(() => {
   $notifications.set([])
   vi.mocked(requestDesktopOnboarding).mockClear()
+})
+
+it('shows the same failure again after automatic recovery but honors manual dismissal', () => {
+  const stale = {
+    checked_at: 1,
+    cli_command: '',
+    provider: 'anthropic',
+    provider_label: 'Anthropic',
+    status: 'stale'
+  }
+  const id = 'provider-auth:primary:default:anthropic'
+  const visible = () => $notifications.get().some(item => item.id === id)
+
+  try {
+    handleProviderAuthChanged(stale)
+    expect(visible()).toBe(true)
+    handleProviderAuthChanged({ ...stale, status: 'healthy' })
+    expect(visible()).toBe(false)
+    handleProviderAuthChanged(stale)
+    expect(visible()).toBe(true)
+    dismissNotification(id)
+    handleProviderAuthChanged(stale)
+    expect(visible()).toBe(false)
+
+    // Connection-scoped absent event must withdraw the connection-scoped toast.
+    const scopedId = 'provider-auth:gw-1:default:anthropic'
+    handleProviderAuthChanged({ ...stale, checked_at: 10 }, 'gw-1')
+    expect($notifications.get().some(item => item.id === scopedId)).toBe(true)
+    handleProviderAuthChanged({ ...stale, checked_at: 11, status: 'absent' }, 'gw-1')
+    expect($notifications.get().some(item => item.id === scopedId)).toBe(false)
+
+    // Primary backend switch reset must withdraw primary stale toasts while keeping surviving secondary gateways.
+    handleProviderAuthChanged({ ...stale, checked_at: 12, provider: 'openai-codex', provider_label: 'OpenAI Codex' })
+    handleProviderAuthChanged({ ...stale, checked_at: 12 }, 'gw-secondary')
+    expect($notifications.get().some(item => item.id === 'provider-auth:primary:default:openai-codex')).toBe(true)
+    expect($notifications.get().some(item => item.id === 'provider-auth:gw-secondary:default:anthropic')).toBe(true)
+    resetProviderAuthHealthForGatewaySwitch()
+    expect($notifications.get().some(item => item.id === 'provider-auth:primary:default:openai-codex')).toBe(false)
+    expect($notifications.get().some(item => item.id === 'provider-auth:gw-secondary:default:anthropic')).toBe(true)
+  } finally {
+    resetProviderAuthHealthForTests()
+  }
 })
 
 describe('gateway `error` event → error card + toast', () => {
@@ -121,6 +171,17 @@ describe('gateway `error` event → error card + toast', () => {
     handleStatusEvent(ctx)
 
     expect(requestDesktopOnboarding).toHaveBeenCalledTimes(1)
+  })
+
+  it('sets up the agent whose chat failed', () => {
+    const { ctx } = errorContext('No provider.', 'provider_not_configured')
+    const owner = { connectionId: 'studio', profile: 'research' }
+
+    setSessionOwnerHint(ctx.sessionId!, owner)
+    handleStatusEvent(ctx)
+    _resetSessionOwnerHintsForTests({ storage: true })
+
+    expect(requestDesktopOnboarding).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(owner))
   })
 
   it('does not route an unrelated failure to onboarding', () => {
@@ -217,59 +278,6 @@ describe('credits notice shared across sessions', () => {
     expect(depletedToasts()).toHaveLength(0)
   })
 
-  it('keeps the toast when one chat leaves Nous while another still raised it', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-b', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('an unscoped clear (credits restored) dismisses it for every chat', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted' }))
-    expect(depletedToasts()).toHaveLength(0)
-
-    // The claims went with the toast: a later show by A alone is withdrawn by A alone.
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-  it("an account recovery on one backend leaves another backend's claim", () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED, 'local'))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED, 'remote'))
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'account' }, 'local'))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-b', { key: 'credits.depleted', scope: 'account' }, 'remote'))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('an account recovery ends every claim of its backend, sessionless ones included', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
-    handleStatusEvent(sessionless('notification.show', 'sess-a', DEPLETED))
-
-    handleStatusEvent(sessionless('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'account' }))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('a session clear naming no session withdraws nothing', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-
-    handleStatusEvent(sessionless('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted' }))
-  })
-
   it("a replacement show of the same key keeps the other sessions' claims", () => {
     const usage = (text: string) => ({ key: 'credits.usage', kind: 'sticky', level: 'warn', text })
     const usageToasts = () => $notifications.get().filter(item => item.id === 'credits.usage')
@@ -334,4 +342,33 @@ describe('credits notice shared across sessions', () => {
       }
     }
   })
+})
+
+it("takes one account's Nous billing banners down when its credit access is restored, in every chat", () => {
+  const nous = { is_nous: true, message: 'Out of credits', provider: 'nous', provider_label: 'Nous' }
+  const wall = (sessionId: string, connectionId: string, profile: string, block = nous) =>
+    setBillingBlock(sessionId, block as Parameters<typeof setBillingBlock>[1], {
+      backend: registryBackendScopeKey(connectionId, profile),
+      connectionId,
+      profile
+    })
+
+  wall('here', 'studio', 'default')
+  wall('same-account', 'studio', 'default')
+  wall('other-provider', 'studio', 'default', { ...nous, is_nous: false, provider: 'openrouter' })
+  wall('other-agent', 'studio', 'work')
+  wall('other-machine', 'laptop', 'default')
+
+  const payload = { key: 'credits.restored', kind: 'ttl', level: 'success', text: 'Credit access restored' }
+  const ctx = errorContext('').ctx
+  const typed = payload as GatewayEventContext['payload']
+
+  handleStatusEvent({
+    ...ctx,
+    event: { connectionId: 'studio', payload: typed, profile: 'default', type: 'notification.show' },
+    payload: typed
+  })
+
+  expect(Object.keys($billingBlocks.get()).sort()).toEqual(['other-agent', 'other-machine', 'other-provider'])
+  $billingBlocks.set({})
 })

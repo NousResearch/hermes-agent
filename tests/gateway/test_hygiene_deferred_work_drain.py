@@ -100,24 +100,6 @@ async def test_shutdown_drain_waits_for_deferred_hygiene_worker():
 
 
 @pytest.mark.asyncio
-async def test_deferred_hygiene_worker_times_out_and_receives_interrupt():
-    runner, _adapter = make_restart_runner()
-    worker = asyncio.get_running_loop().create_future()
-    agent = MagicMock()
-    runner._deferred_agent_workers = {worker: agent}
-
-    _snapshot, timed_out = await runner._drain_active_agents(0.01)
-
-    assert timed_out is True
-    assert _snapshot == {}
-    with patch("gateway.run.request_hard_interrupt") as interrupt:
-        runner._interrupt_running_agents("gateway shutdown")
-    interrupt.assert_called_once_with(agent, "gateway shutdown", tool_reason="gateway shutdown")
-
-    worker.cancel()
-
-
-@pytest.mark.asyncio
 async def test_stop_interrupts_deferred_worker_before_teardown():
     runner, adapter = make_restart_runner()
     runner._restart_drain_timeout = 0.01

@@ -40,14 +40,18 @@ def owner_for_home(home):
     return None
 
 
-async def _admit_local_delivery(authority, chat_id, text, metadata):
+async def _admit_local_delivery(authority, chat_id, text, metadata) -> str | None:
     from gateway.config import Platform
     from gateway.session_authorities import owner_scope
     from gateway.session_automation import admit_route_wake
     from gateway.session_local_recovery import local_adapter_map, restore_local_session
+    from gateway.session_persistence import authority_persistence
     from gateway.session_route_recovery import mountable, restore_routed_session
     with owner_scope(authority):
         live = authority.sessions.get(chat_id)
+        if live is None:  # a job may name a segment its chat was compressed past: the owner takes it
+            chat_id = authority_persistence(authority).bindings.lineage_owner(chat_id)
+            live = authority.sessions.get(chat_id)
         if live is None and mountable(authority, chat_id):
             # A messaging conversation a reminder set from the app names (gateway/session_detached.py),
             # not mounted (a restart): it mounts off the chat, or on it when the chat names it again.
@@ -59,7 +63,8 @@ async def _admit_local_delivery(authority, chat_id, text, metadata):
         # conversation's own turn there.
         adapter = (local_adapter_map(authority)[Platform.LOCAL] if source.platform == Platform.LOCAL
                    else authority.runner._adapter_for_source(source))
-        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
+        admitted = await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
+        return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
 
 
 def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
@@ -72,12 +77,14 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
         return f"local chat {chat_id}: no gateway in this process owns its session"
     authority, loop = owner
     metadata = {'notification_category': 'diagnostic'} if diagnostic else {}
+    from gateway.session_local_recovery import LocalSessionGone
     try:
-        admitted = asyncio.run_coroutine_threadsafe(
+        return asyncio.run_coroutine_threadsafe(
             _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)
+    except LocalSessionGone:
+        return f"local chat {chat_id}: destination no longer exists. Update the cron job's delivery target."
     except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
-    return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
 
 
 def current_execution():
@@ -222,10 +229,15 @@ async def operation(authority, name, params, actor=None):
             ref = restore_local_session(authority, ref['session_id'])
         from gateway.session_authority import admission_row
         store = authority_persistence(authority)
-        receipt = await tracked_write(authority, lambda: admission_row(store.admissions.admit(
-            epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id, request_id=request_id,
-            payload={'text': params['extra_prompt'] or ''}, gate=authority.gate_refusal())[0]),
-            then=partial(authority._admitted, ref, None), ordered=True, after=partial(authority._schedule_admitted, ref))
+
+        def admit():
+            from gateway.session_queued_controls import read_launch_source
+            read_launch_source(authority, ref.session_id)
+            return admission_row(store.admissions.admit(
+                epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id, request_id=request_id,
+                payload={'text': params['extra_prompt'] or ''}, gate=authority.gate_refusal())[0])
+        receipt = await tracked_write(
+            authority, admit, then=partial(authority._admitted, ref, None), ordered=True, after=partial(authority._schedule_admitted, ref))
         return {'session_id': ref.session_id, 'admission_id': receipt.admission_id}
     if set(params) != {'session_id', 'admission_id'} or name not in {'status', 'cancel'}:
         raise AuthorityRefusal('invalid_params')

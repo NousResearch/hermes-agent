@@ -290,6 +290,18 @@ class TestRenderCommandTtsTemplate:
                 "'/tmp/out; rm -rf /'", "",
             )
 
+    @pytest.mark.parametrize("template", ['tts {voice} "{model}"', "tts '{voice}' \"{model}\"", 'tts "{model}" {voice}'])
+    def test_a_value_that_spells_another_placeholders_marker_stays_one_argument(self, template):
+        """Each value is quoted for the position its own placeholder holds. A value that names another
+        placeholder's internal marker must not pull that other value into its own position, where
+        the escaping no longer matches the quotes around it."""
+        values = {"voice": "__HERMES_CMD_PLACEHOLDER_1__ __HERMES_CMD_PLACEHOLDER_0__",
+                  "model": '"; touch pwned; #'}
+
+        argv = shlex.split(_render_command_tts_template(template, values, os_name="posix"))
+
+        assert sorted(argv) == sorted(["tts", values["voice"], values["model"]])
+
     def test_preserves_shell_quoting_style(self):
         placeholders = {
             "input_path": "/tmp/in.txt", "text_path": "/tmp/in.txt",

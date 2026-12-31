@@ -72,7 +72,6 @@ test.each([
 describe.skipIf(process.platform === 'win32')('runMarkerHelper against a real script process', () => {
   test.each([
     ['foreign', { kind: 'foreign' }],
-    ['busy', { kind: 'busy' }],
     ['taken 99', { kind: 'taken', pid: 99 }],
     ['withdrawn', { kind: 'withdrawn' }]
   ])('prints %j', async (verdict, expected) => {

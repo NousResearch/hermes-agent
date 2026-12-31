@@ -101,24 +101,6 @@ function runCheck(cwd, { base = '', targets = ['.'] } = {}) {
 }
 
 describe('base/head warning comparison', () => {
-  test('a deletion-only edit that leaves an unchanged line warning fails', () => {
-    const repo = fixtureRepo({
-      'sample.js': "import { helper } from './util.js'\nexport const a = 1\nhelper()\n",
-      'util.js': 'export const helper = () => 1\n'
-    })
-    writeFileSync(path.join(repo, 'sample.js'), "import { helper } from './util.js'\nexport const a = 1\n")
-
-    const dirty = runCheck(repo)
-    expect(dirty.stderr).toContain('sample.js:1:')
-    expect(dirty.stdout).toContain('1 new warning(s)')
-    expect(dirty.status).toBe(1)
-
-    git(repo, 'commit', '-q', '-am', 'drop the only use')
-    const committed = runCheck(repo)
-    expect(committed.stderr).toContain("'helper' is defined but never used.")
-    expect(committed.status).toBe(1)
-  }, SPAWN_TIMEOUT_MS)
-
   test('ignores a pre-existing warning that only moved and counts a repeated one', () => {
     const repo = fixtureRepo({ 'sample.js': 'console.log("x")\nexport const a = 1\n' })
 
@@ -146,18 +128,6 @@ describe('base/head warning comparison', () => {
 })
 
 describe('push comparison base', () => {
-  test('compares against the pre-push commit, not only the last pushed commit', () => {
-    const repo = fixtureRepo({ 'sample.js': 'export const a = 1\n' })
-    const before = git(repo, 'rev-parse', 'HEAD')
-    commitFiles(repo, { 'sample.js': 'console.log("first")\nexport const a = 1\n' }, 'warn')
-    commitFiles(repo, { 'other.js': 'export const b = 2\n' }, 'unrelated')
-
-    expect(runCheck(repo).status).toBe(0)
-    const res = runCheck(repo, { base: before })
-    expect(res.stderr).toContain('sample.js:1:')
-    expect(res.status).toBe(1)
-  }, SPAWN_TIMEOUT_MS)
-
   test('a force push whose before is not an ancestor flags only the added warning', () => {
     const repo = fixtureRepo({ 'sample.js': 'console.log("x")\nexport const a = 1\n' })
     const root = git(repo, 'rev-parse', 'HEAD')

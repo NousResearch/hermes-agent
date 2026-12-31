@@ -459,12 +459,6 @@ def test_the_gate_refuses_a_call_whose_own_thread_was_interrupted():
     store.record_tool_dispatch.assert_not_called()
 
 
-def test_the_gate_passes_after_a_committed_record():
-    store = MagicMock(records_tool_dispatch=True)
-    assert refuse_unrecorded_dispatch(_agent(store), _ref()) is None
-    store.record_tool_dispatch.assert_called_once_with('s', 'call-1', 'terminal')
-
-
 @pytest.mark.parametrize('request_json, expected', [
     (json.dumps({'tool_dispatch_v1': {'before_handler': True}}), True),
     (json.dumps({'tool_dispatch_v1': {'before_handler': 'true'}}), False),

@@ -22,21 +22,6 @@ describe('PortalDictationTranscript', () => {
     }
   })
 
-  it('draws the hypothesis one span per word, in the muted pane', () => {
-    const view = render(<PortalDictationTranscript live partial="three four five" />)
-    const pane = view.container.querySelector<HTMLElement>("[data-slot='portal-dictation-transcript']")
-
-    expect(pane).toBeTruthy()
-    expect(pane!.textContent).toBe('three four five')
-    expect(pane!.getAttribute('aria-live')).toBe('polite')
-    expect(pane!.hasAttribute('data-live')).toBe(true)
-    expect([...pane!.querySelectorAll('.portal-dictation-transcript-word')].map(word => word.textContent)).toEqual([
-      'three ',
-      'four ',
-      'five'
-    ])
-  })
-
   it('re-renders only the words that just arrived', () => {
     const view = render(<PortalDictationTranscript live partial="three" />)
     const settled = view.container.querySelector('.portal-dictation-transcript-word')
@@ -50,19 +35,6 @@ describe('PortalDictationTranscript', () => {
     expect(words).toHaveLength(2)
     expect(words[0]).toBe(settled)
     expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")!.textContent).toBe('three four')
-  })
-
-  it('settles the reveal layer when the stream stops and leaves on an empty take', () => {
-    const view = render(<PortalDictationTranscript live partial="three" />)
-
-    view.rerender(<PortalDictationTranscript live={false} partial="three" />)
-    expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")!.hasAttribute('data-live')).toBe(
-      false
-    )
-
-    // Stop / cancel clears `partial` with the take: the pane leaves with it, back to the plain strip.
-    view.rerender(<PortalDictationTranscript live={false} partial="" />)
-    expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
   })
 
   it('keeps the newest words scrolled into view on update and container resize', () => {

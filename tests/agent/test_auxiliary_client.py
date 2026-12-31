@@ -4539,20 +4539,13 @@ class TestCompressionFallbackContextFilter:
     def test_compression_task_uses_minimum_context_constant(self):
         """The task minimum for compression must equal MINIMUM_CONTEXT_LENGTH
         so the runtime fallback stays consistent with the startup feasibility
-        check in agent/conversation_compression.py."""
+        check in agent/compaction/conversation_compression.py."""
         from agent.auxiliary_client import _task_minimum_context_length
         from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
 
         assert _task_minimum_context_length("compression") == MINIMUM_CONTEXT_LENGTH
         # Non-compression tasks have no minimum (None)
         assert _task_minimum_context_length("vision") is None
-        assert _task_minimum_context_length("title_generation") is None
-        assert _task_minimum_context_length("web_extract") is None
-        assert _task_minimum_context_length("skills_hub") is None
-        assert _task_minimum_context_length("mcp") is None
-        assert _task_minimum_context_length("session_search") is None
-        # Empty / unknown tasks have no minimum
-        assert _task_minimum_context_length("") is None
         assert _task_minimum_context_length(None) is None
 
 

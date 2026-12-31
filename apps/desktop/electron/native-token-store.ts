@@ -18,7 +18,7 @@
  */
 
 import { NativeAuthChangedError } from './native-access-token'
-import { type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
+import { nativeLoginKey, type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
 import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
 /** One encrypted blob as written per gateway base URL. */
@@ -47,7 +47,7 @@ export interface NativeTokenStoreIo {
   /** Persist the store-file text (main.ts writes mode 0600 under userData). */
   writeStoreText: (text: string) => void
   /** Throws on conflict or unverifiable ownership. False means verified but not persisted. */
-  commitRefresh?: (url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) => boolean
+  commitRefresh?: (url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null, logout?: string) => boolean
   rememberLog?: (message: string) => void
 }
 
@@ -213,12 +213,12 @@ export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl:
   const predecessors = new WeakMap<NativeTokenSet, NativeTokenSet | null>()
   const commit = io.commitRefresh
 
-  function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) {
+  function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null, logout?: string) {
     const baseline = expected && predecessors.has(expected) ? predecessors.get(expected)! : expected
     let persisted: boolean
 
     try {
-      persisted = commit!(url, baseline, next)
+      persisted = commit!(url, baseline, next, logout)
     } catch (error) {
       if (error instanceof NativeAuthChangedError) {
         memory.delete(url)
@@ -227,7 +227,9 @@ export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl:
       throw error
     }
 
-    memory.delete(url)
+    if (logout === undefined || nativeLoginKey(memory.get(url)) === logout) {
+      memory.delete(url)
+    }
 
     if (next && next.provider !== CLOUD_AGENT_TOKEN_PROVIDER) {
       if (persisted) {

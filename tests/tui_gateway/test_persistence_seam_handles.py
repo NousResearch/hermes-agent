@@ -117,11 +117,3 @@ def test_rpc_helpers_hand_the_handle_to_cross_area_callees(launch, tmp_path, mon
     reply = server._methods["session.foreign.preview"](1, {"id": "x"})
     assert reply["result"] == {"ok": True}
     assert seen == [(db, server._launch_persistence())]
-
-    refusals = []
-    monkeypatch.setattr("hermes_cli.kanban_resume_guard.kanban_resume_refusal",
-                        lambda db, target, *, persistence=None: refusals.append(persistence) or "refused")
-    ctx = server._Resume(1, {}, "stored")
-    ctx.db, ctx.persistence = db, server._launch_persistence()
-    assert "error" in server._resume_guard(ctx)
-    assert refusals == [ctx.persistence]

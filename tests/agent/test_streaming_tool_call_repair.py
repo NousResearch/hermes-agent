@@ -13,8 +13,9 @@ unclosed brackets, Python None) don't kill the session.
 
 import json
 
+import pytest
+
 from agent.chat_completion_helpers import _StreamingCall
-from agent.message_sanitization import _repair_tool_call_arguments
 
 
 def _accumulated(arguments: str) -> dict:
@@ -33,47 +34,29 @@ def test_streamed_misnested_arguments_are_repaired_not_flagged_truncated():
     }
 
 
+@pytest.mark.parametrize("cut", [
+    '{"path": "a.py", "content": "line one\\n"',  # after a closed string
+    '{"path": "a.py", "edits": [{"old": "a", "new": "b"}',  # after a nested value: ends in "}"
+])
+def test_cut_arguments_are_closed_up_only_for_a_tool_that_changes_nothing(cut):
+    def assembled(name, arguments=cut):
+        acc = _accumulated(arguments)
+        acc[0]["function"]["name"] = name
+        return _StreamingCall._assemble_tool_calls(acc, "tool_calls")[0][0].function.arguments
+
+    # Undecodable, so validation refuses to run it. The last two read, but also install tools / promote tasks.
+    for name in ("write_file", "skill_view", "kanban_list"):
+        assert assembled(name) == cut
+        assert json.loads(assembled(name, '{"path": "a.py",}')) == {"path": "a.py"}  # closed by the model: repaired
+    assert json.loads(assembled("read_file"))["path"] == "a.py"
+
+
 def test_streamed_mid_string_cut_stays_unrepairable():
     # Control: content cut inside a string is unrecoverable and must still be flagged,
     # never guessed into a wrong tool call.
     calls, truncated = _StreamingCall._assemble_tool_calls(_accumulated('{"q": "unterminated string'), None)
     assert truncated is True
     assert calls[0].function.arguments == '{"q": "unterminated string'
-
-
-class TestStreamingAssemblyRepair:
-    """Verify that _repair_tool_call_arguments is applied to streaming tool
-    call arguments before they're assembled into mock_tool_calls.
-
-    These tests verify the REPAIR FUNCTION itself works correctly for the
-    cases that arise during streaming assembly.  Integration tests that
-    exercise the full streaming path are in run_agent.py's streaming tests.
-    """
-
-    # -- Truncation cases (most common streaming failure) --
-
-    def test_truncated_object_no_close_brace(self):
-        """Model stops mid-JSON, common with output length limits."""
-        raw = '{"command": "ls -la", "timeout": 30'
-        result = _repair_tool_call_arguments(raw, "terminal")
-        parsed = json.loads(result)
-        assert parsed["command"] == "ls -la"
-        assert parsed["timeout"] == 30
-
-
-
-    # -- Trailing comma cases (Ollama/GLM common) --
-
-
-
-    # -- Python None from model output --
-
-
-    # -- Empty arguments (some models emit empty string) --
-
-    def test_empty_string(self):
-        assert _repair_tool_call_arguments("", "test") == "{}"
-
 
     # -- Already-valid JSON passes through unchanged --
 
@@ -82,5 +65,3 @@ class TestStreamingAssemblyRepair:
 
 
     # -- Real-world GLM-5.1 truncation pattern --
-
-

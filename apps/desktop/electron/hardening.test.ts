@@ -17,9 +17,11 @@ import {
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,
+  openTextPreviewForIpc,
   readFileDataUrlForIpc,
   resolveDirectoryForIpc,
   resolvePersistedRemoteToken,
+  resolvePreviewFilePath,
   resolveReadableFileForIpc,
   resolveRemoteTokenPlainText,
   resolveRequestedPathForIpc,
@@ -881,6 +883,72 @@ test('sensitiveFileBlockReason blocks obvious secret file patterns', () => {
   assert.match(String(sensitiveFileBlockReason('/tmp/server-cert.pem')), /\.pem/)
 })
 
+test('sensitiveFileBlockReason sees through the spellings Windows opens as the same file', () => {
+  const refused = [
+    'C:\\certs\\server.pem.',
+    'C:\\certs\\server.pem::$DATA',
+    'C:\\Users\\me\\keys\\id_ed25519::$DATA',
+    'C:\\proj\\.env::$DATA',
+    'C:\\proj\\.env ',
+    'C:\\Users\\me\\.ssh.\\config',
+    'C:\\Users\\me\\.ssh::$INDEX_ALLOCATION\\config',
+    'C:\\Users\\me\\.aws\\credentials::$DATA',
+    'C:\\Users\\me\\.npmrc.',
+    '/home/me/.netrc. .'
+  ]
+
+  const allowed = [
+    'C:\\proj\\.env.example',
+    'C:\\proj\\.gitignore',
+    'C:\\proj\\notes.md:Zone.Identifier',
+    'C:\\proj\\...\\notes.md',
+    '/home/me/proj/notes.',
+    '/home/me/.npmrc/.',
+    '/home/me/.npmrc/..'
+  ]
+
+  for (const filePath of refused) {
+    assert.ok(sensitiveFileBlockReason(filePath, 'win32'), filePath)
+  }
+
+  for (const filePath of allowed) {
+    assert.equal(sensitiveFileBlockReason(filePath, 'win32'), null, filePath)
+  }
+
+  // A drive root keeps its colon, so a store under a Hermes home on a drive is still found.
+  const hermesHome = path.resolve('C:\\Users\\me\\.hermes')
+  setSensitiveHermesHome(hermesHome)
+
+  try {
+    assert.ok(sensitiveFileBlockReason(`${hermesHome}\\auth.json::$DATA`, 'win32'))
+    assert.equal(sensitiveFileBlockReason(`${hermesHome}\\notes.md::$DATA`, 'win32'), null)
+  } finally {
+    setSensitiveHermesHome(null)
+  }
+})
+
+test('sensitiveFileBlockReason keeps such names apart where they are files of their own', () => {
+  const hermesHome = path.resolve('/home/me/.hermes')
+  setSensitiveHermesHome(hermesHome)
+
+  try {
+    for (const platform of ['linux', 'darwin'] as const) {
+      for (const filePath of [
+        `${hermesHome}:demo/vault/notes.md`,
+        '/project/server.pem: renewal notes.md',
+        '/home/me/.ssh./notes.md',
+        '/home/me/.npmrc.'
+      ]) {
+        assert.equal(sensitiveFileBlockReason(filePath, platform), null, filePath)
+      }
+
+      assert.ok(sensitiveFileBlockReason('/home/me/.npmrc', platform))
+    }
+  } finally {
+    setSensitiveHermesHome(null)
+  }
+})
+
 test('path helpers reject blank non-string NUL and Windows device syntax', async () => {
   await rejectsWithCode(resolveReadableFileForIpc('', { purpose: 'File preview' }), 'invalid-path')
   await rejectsWithCode(resolveReadableFileForIpc('   ', { purpose: 'File preview' }), 'invalid-path')
@@ -1111,6 +1179,69 @@ function trySymlink(target: string, link: string, type?: 'dir' | 'file' | 'junct
     throw error
   }
 }
+
+test('automatic text previews respect a home-relative workspace', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-home-'))
+  const homeDir = vi.spyOn(os, 'homedir').mockReturnValue(home)
+  try {
+    const page = path.join(home, 'project', 'card.html')
+    fs.mkdirSync(path.dirname(page))
+    fs.writeFileSync(page, 'inside')
+    fs.writeFileSync(path.join(home, 'other.html'), 'outside')
+
+    const options = { workspaceRoot: '~/project' }
+    const file = await resolveReadableFileForIpc('~/project/card.html', options)
+    assert.equal(file.realPath, await fs.promises.realpath(page))
+    await rejectsWithCode(resolveReadableFileForIpc('~/other.html', options), 'EACCES')
+  } finally {
+    homeDir.mockRestore()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('automatic text previews follow links only within the resolved workspace', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-workspace-'))
+  const root = path.join(dir, 'work')
+  const sibling = path.join(dir, 'work-other')
+  const workspaceRoot = path.join(dir, 'alias')
+  const type = process.platform === 'win32' ? 'junction' : 'dir'
+
+  try {
+    fs.mkdirSync(root)
+    fs.mkdirSync(sibling)
+    fs.writeFileSync(path.join(root, 'card.html'), 'inside')
+    fs.writeFileSync(path.join(sibling, 'card.html'), 'outside')
+    fs.symlinkSync(root, workspaceRoot, type)
+    fs.symlinkSync(root, path.join(root, 'local'), type)
+    fs.symlinkSync(sibling, path.join(root, 'other'), type)
+
+    const outside = path.join(workspaceRoot, 'other', 'card.html')
+    await rejectsWithCode(resolveReadableFileForIpc(outside, { workspaceRoot }), 'EACCES')
+    await rejectsWithCode(openTextPreviewForIpc(outside, workspaceRoot), 'EACCES')
+    const local = path.join(workspaceRoot, 'local', 'card.html')
+    for (const [file, scope, expected] of [[outside, undefined, 'outside'], [local, workspaceRoot, 'inside']] as const) {
+      const { handle } = await openTextPreviewForIpc(file, scope)
+      try {
+        assert.equal(await handle.readFile('utf8'), expected)
+      } finally {
+        await handle.close()
+      }
+    }
+
+    const open = fs.promises.open
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async target => {
+      assert.equal(target, fs.realpathSync(path.join(root, 'card.html')))
+      return open(outside, 'r')
+    })
+    try {
+      await rejectsWithCode(openTextPreviewForIpc(local, workspaceRoot), 'EACCES')
+    } finally {
+      spy.mockRestore()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('resolveReadableFileForIpc blocks a link outside the home that resolves to a Hermes store', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-creds-link-'))
@@ -1410,6 +1541,40 @@ test('missingFileResult builds the structured missing-file IPC answer', () => {
   // match it back to the tab that probed it.
   const url = 'file:///tmp/gone.txt'
   assert.equal(missingFileResult(url, { code: 'ENOTDIR' }).path, url)
+})
+
+test.skipIf(path.sep !== '/')('decoded preview retries cannot add a second leading separator', () => {
+  const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
+    throw new Error('missing')
+  })
+
+  try {
+    const raw = '/%2Fnas/share/notes.txt'
+    resolvePreviewFilePath(raw, raw, '/', '/', '/', true)
+    assert.ok(stat.mock.calls.length > 0)
+    assert.ok(stat.mock.calls.every(([name]) => name === raw))
+  } finally {
+    stat.mockRestore()
+  }
+})
+
+test('a path:line link opens the file, unless a file really has that name', () => {
+  withTempDir(dir => {
+    const file = path.join(dir, 'main.py')
+    fs.writeFileSync(file, 'x')
+    const open = (raw: string) => resolvePreviewFilePath(raw, raw, dir, dir, dir, true)
+
+    for (const ref of [`${file}:42`, `${file}:42:3`, `${file}#L42-L58`, 'main.py:42']) {
+      assert.equal(open(ref), file, ref)
+    }
+
+    assert.equal(open(path.join(dir, 'gone.py:42')), path.join(dir, 'gone.py:42'))
+
+    // ':' is not legal in Windows file names, so the literal-name half is '#' only.
+    const literal = path.join(dir, 'main.py#L1')
+    fs.writeFileSync(literal, 'y')
+    assert.equal(open(literal), literal)
+  })
 })
 
 test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {

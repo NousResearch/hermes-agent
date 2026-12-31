@@ -52,6 +52,7 @@ import {
 import {
   ackComposerInsert,
   type ComposerInsertMode,
+  type ComposerTarget,
   focusComposerInput,
   getActiveComposer,
   markActiveComposer,
@@ -83,7 +84,11 @@ interface SavedDraft {
 }
 
 /** Placing a caret focuses the editor, and on a phone raises the keyboard: touch keeps it only if focused. */
-const canPlaceDraftCaret = (editor: HTMLElement) => !isTouchInteraction() || editor.contains(document.activeElement)
+const canPlaceDraftCaret = (editor: HTMLElement, visible: boolean, target: ComposerTarget) =>
+  visible &&
+  getActiveComposer('caret') === target &&
+  !isElementInHiddenPane(editor) &&
+  (!isTouchInteraction() || editor.contains(document.activeElement))
 
 const attachmentOccurrence = (attachment: ComposerAttachment) => attachment.occurrenceId ?? attachment.id
 
@@ -278,12 +283,7 @@ export function useComposerDraft({
 
           if (caretOffset !== null) {
             placeCaretAtOffset(editor, Math.min(caretOffset, composerPlainText(editor).length))
-          } else if (
-            visibleRef.current &&
-            getActiveComposer('caret') === target &&
-            !isElementInHiddenPane(editor) &&
-            canPlaceDraftCaret(editor)
-          ) {
+          } else if (canPlaceDraftCaret(editor, visibleRef.current, target)) {
             // Selection is document-global: a keep-alive composer in a hidden tab
             // may repaint when its background session updates, but moving its caret
             // here steals the selection from the visible composer without changing
@@ -552,12 +552,7 @@ export function useComposerDraft({
       renderComposerContents(editorRef.current, '')
 
       // Inside a send tap this must not bring back a keyboard the user put away.
-      if (
-        visibleRef.current &&
-        getActiveComposer('caret') === target &&
-        !isElementInHiddenPane(editorRef.current) &&
-        canPlaceDraftCaret(editorRef.current)
-      ) {
+      if (canPlaceDraftCaret(editorRef.current, visibleRef.current, target)) {
         placeCaretEnd(editorRef.current)
       }
     }

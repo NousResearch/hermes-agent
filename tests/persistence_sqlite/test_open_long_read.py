@@ -8,6 +8,8 @@ init error, and a closed handle gets no side reader."""
 from __future__ import annotations
 
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 import os
 import sqlite3
 import threading
@@ -17,6 +19,8 @@ import pytest
 
 import persistence_assembly
 import storage_user_copy
+from hermes_cli.sqlite_safe_read import has_live_connection
+from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence.core.errors import PersistenceError
 from persistence.sqlite import _registry
 from persistence.sqlite._state import readpool
@@ -334,3 +338,152 @@ def test_a_store_file_replaced_while_the_side_reader_opens_yields_the_store(stor
         side_readers[0].require_open()
     assert long_reads_held(store) == 0
     assert readpool._long_reads_opening == 0
+
+
+@pytest.mark.requires_wal
+def test_project_waiter_can_read_before_failed_leader_releases_its_slot(store):
+    started, release = threading.Event(), threading.Event()
+    query, window = SessionQuery(), SessionWindow(limit=10)
+    scans = []
+
+    def read(*, fail=False):
+        with open_long_read(store, patience_s=0.05) as reader:
+            assert reader is not store
+
+            def scan():
+                if fail:
+                    started.set()
+                    assert release.wait(30)
+                    raise ValueError("interrupted scan")
+                rows = reader.sessions.list_project_sessions(query, window, include_preview=False)
+                scans.append(rows)
+                return rows
+
+            return persistence_assembly.reuse_project_rows(reader, (query, window), scan)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader = pool.submit(copy_context().run, read, fail=True)
+        try:
+            assert started.wait(10)
+            result = pool.submit(copy_context().run, read).result(timeout=10)
+            assert [r["id"] for r in result] == ["s1"]
+            assert long_reads_held(store) == 1
+        finally:
+            release.set()
+        with pytest.raises(ValueError, match="interrupted scan"):
+            leader.result()
+    assert long_reads_held(store) == 0
+    # The timed-out reader did not publish over the leader. A fresh scan can now be shared.
+    assert read() == read() == result
+    assert len(scans) == 2
+
+
+def test_profile_observers_are_bounded_and_release_read_permits(tmp_path, request):
+    request.addfinalizer(lambda: persistence_assembly.close_stores_under(tmp_path))
+    query, window = SessionQuery(), SessionWindow(limit=10)
+
+    def read(home):
+        with persistence_assembly.open_persistence_reader(home / "state.db") as reader:
+            reader.ready()
+            holder = raw_holder(reader)
+            assert holder.read_only
+            rows = persistence_assembly.reuse_project_rows(
+                reader, (query, window),
+                lambda: reader.sessions.list_project_sessions(query, window, include_preview=False),
+            )
+            assert [r["id"] for r in rows] == [home.name]
+            return holder._read_budget
+
+    def available(budget):
+        permits = 0
+        try:
+            while budget.permits.acquire(blocking=False):
+                permits += 1
+            return permits
+        finally:
+            for _ in range(permits):
+                budget.permits.release()
+
+    homes = [tmp_path / f"reader-{i}" for i in range(6)]
+    budgets = []
+    for home in homes:
+        home.mkdir()
+        with open_persistence(profile_scope(home=home)) as db:
+            seed_session(db, home.name, "desktop")
+        budgets.append(read(home))
+    # Earlier profiles were evicted, recent profiles keep one observer each across RPCs.
+    capacity = readpool._READ_POOL_MAX
+    assert available(budgets[0]) == capacity
+    assert not has_live_connection(homes[0] / "state.db")
+    assert available(budgets[-1]) == capacity - 1
+    assert read(homes[-1]) is budgets[-1]
+    assert available(budgets[-1]) == capacity - 1
+    persistence_assembly.close_stores_under(homes[-1])
+    assert available(budgets[-1]) == capacity
+    assert available(budgets[-2]) == capacity - 1
+    assert not has_live_connection(homes[-1] / "state.db")
+    assert has_live_connection(homes[-2] / "state.db")
+    persistence_assembly.close_all_stores()
+    assert all(available(budget) == capacity for budget in budgets)
+    assert not any(has_live_connection(home / "state.db") for home in homes)
+
+
+def test_profile_observer_rejects_a_swap_restored_before_stat(tmp_path, request, monkeypatch):
+    request.addfinalizer(lambda: persistence_assembly.close_stores_under(tmp_path))
+    home, replacement = tmp_path / "original", tmp_path / "temporary"
+    for target in (home, replacement):
+        target.mkdir()
+        with open_persistence(profile_scope(home=target)) as db:
+            seed_session(db, target.name, "desktop")
+
+    query, window = SessionQuery(), SessionWindow(limit=10)
+    with persistence_assembly.open_persistence_reader(home / "state.db") as reader:
+        reader.ready()
+        holder = raw_holder(reader)
+        connect = holder._connect_read_only
+        opened = []
+
+        def open_during_swap(timeout):
+            # Only the observer open sees the replacement. Windows cannot rename an
+            # open database, so switch the lookup during the real SQLite open instead.
+            with monkeypatch.context() as swap:
+                swap.setattr(holder, "db_path", replacement / "state.db")
+                conn = connect(timeout=timeout)
+            opened.append(conn)
+            return conn
+
+        monkeypatch.setattr(holder, "_connect_read_only", open_during_swap)
+        rows = persistence_assembly.reuse_project_rows(
+            reader, (query, window),
+            lambda: reader.sessions.list_project_sessions(query, window, include_preview=False),
+        )
+        assert [row["id"] for row in rows] == ["original"]
+        assert opened
+        with pytest.raises(sqlite3.ProgrammingError):
+            opened[0].execute("SELECT 1")
+    assert not has_live_connection(replacement / "state.db")
+
+
+@pytest.mark.platforms("posix")
+def test_secondary_project_listing_does_not_follow_a_replaced_file(tmp_path, request):
+    """POSIX can replace an open database. An observer of the old inode cannot validate the new listing."""
+    request.addfinalizer(lambda: persistence_assembly.close_stores_under(tmp_path))
+    home, replacement = tmp_path / "first", tmp_path / "second"
+    for target in (home, replacement):
+        target.mkdir()
+        (target / "config.yaml").write_text("database:\n  journal_mode: delete\n", encoding="utf-8")
+        with open_persistence(profile_scope(home=target)) as db:
+            seed_session(db, target.name, "desktop")
+
+    def listing():
+        query, window = SessionQuery(), SessionWindow(limit=10)
+        with persistence_assembly.open_persistence_reader(home / "state.db") as reader:
+            reader.ready()
+            return persistence_assembly.reuse_project_rows(
+                reader, (query, window),
+                lambda: reader.sessions.list_project_sessions(query, window, include_preview=False),
+            )
+
+    assert [row["id"] for row in listing()] == ["first"]
+    os.replace(replacement / "state.db", home / "state.db")
+    assert [row["id"] for row in listing()] == ["second"]

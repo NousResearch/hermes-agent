@@ -800,10 +800,10 @@ class StoreHolder:
 
     @overload
     def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[True],
-                  pooled_wait: bool = False) -> AbstractContextManager[Optional[sqlite3.Connection]]: ...
+                  pooled_wait: bool = False, preferred: Optional[sqlite3.Connection] = None) -> AbstractContextManager[Optional[sqlite3.Connection]]: ...
 
     def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False,
-                  pooled_wait: bool = False) -> AbstractContextManager[Optional[sqlite3.Connection]]:
+                  pooled_wait: bool = False, preferred: Optional[sqlite3.Connection] = None) -> AbstractContextManager[Optional[sqlite3.Connection]]:
         """Yield a connection for read-only statements: a pooled read-only
         connection with NO lock under WAL; otherwise (non-WAL, open failure,
         ceiling reached) the writer connection under self._lock — deliberate
@@ -813,7 +813,7 @@ class StoreHolder:
         ``transcript_read_snapshot``: its connection, so every read there sees one generation.
         ``pooled_only``: None instead of the writer connection when no pooled reader is available; with
         ``pooled_wait`` it first waits for a returned slot like a plain read does."""
-        return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only, pooled_wait=pooled_wait)
+        return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only, pooled_wait=pooled_wait, preferred=preferred)
 
     def _release_thread_read_conn(self) -> None:
         depth = getattr(self._thread_read_conn, "depth", 0) - 1
@@ -843,7 +843,7 @@ class StoreHolder:
 
     @contextmanager
     def _read_ctx_gen(self, *, reopen: bool = True, pooled_only: bool = False,
-                      pooled_wait: bool = False) -> Generator[Optional[sqlite3.Connection], None, None]:
+                      pooled_wait: bool = False, preferred: Optional[sqlite3.Connection] = None) -> Generator[Optional[sqlite3.Connection], None, None]:
         check_storage_io("read")
         pinned = self._pinned_read_conn()
         if pinned is not None:
@@ -863,7 +863,7 @@ class StoreHolder:
         if pooled_only and not pooled_wait:
             self._thread_read_conn.no_wait = True
             try:
-                conn = self._checkout_read_conn()
+                conn = _readpool.checkout_preferred(self._read_pool, preferred, self._checkout_read_conn)
             finally:
                 self._thread_read_conn.no_wait = False
         else:

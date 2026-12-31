@@ -139,9 +139,9 @@ def distinct_session_cwds(holder: StoreHolder, include_archived: bool = False) -
     where = "cwd IS NOT NULL AND TRIM(cwd) != ''"
     if not include_archived:
         where += " AND archived = 0"
-    # Match the project's trusted timestamps before MAX: SQLite ranks text above numbers,
-    # so one damaged end time would otherwise shadow every valid row in that directory.
     rows = _read_rows(holder,
+        # Match the project's trusted timestamps before MAX: SQLite ranks text above numbers,
+        # so one damaged end time would otherwise shadow every valid row in that directory.
         "SELECT cwd, COUNT(*) AS sessions, "
         f"MAX(CASE WHEN ended_at {_SQL_IN_WINDOW} THEN ended_at "
         f"WHEN started_at {_SQL_IN_WINDOW} THEN started_at ELSE 0 END) AS last_active "

@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Generator, List, Optional, Tuple
 
 from persistence.core.errors import StoreReplaced
+from persistence.sqlite._project_rows import close_profiles
 from persistence.sqlite._state.common import path_is_under as _path_is_under
 from persistence.sqlite._state.common import stat_db_file_identity as _stat_db_file_identity
 
@@ -354,6 +355,7 @@ def _teardown_swept_generations(
 def close_all() -> int:
     """Close every shared StoreHolder regardless of refcount; returns the count. For gateway
     shutdown, after all agents and cron jobs finished. Idempotent."""
+    close_profiles()
     teardown_barriers: dict[Path, _TeardownBarrier] = {}
     with _lock:
         active_teardowns = list(_tearing_down.values())
@@ -384,6 +386,7 @@ def close_all_under(directory: str | Path) -> int:
         root = Path(directory).expanduser().resolve()
     except OSError:
         root = Path(directory).expanduser()
+    close_profiles(root)
     teardown_barriers: dict[Path, _TeardownBarrier] = {}
     with _lock:
         generations = [

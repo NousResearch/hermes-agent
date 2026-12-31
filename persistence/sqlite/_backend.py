@@ -38,7 +38,7 @@ from storage_errors import is_disk_full_error, is_fts_scoped_corruption_error, i
 from storage_space import release_reserve
 from storage_user_copy import reserve_release_notice
 
-from . import _registry
+from . import _project_rows, _registry
 from ._holder import StoreHolder
 
 logger = logging.getLogger("hermes_state")
@@ -328,17 +328,6 @@ class SQLiteBackend:
         self._release_holders()
 
 
-def _project_generation(owner: StoreHolder) -> tuple[sqlite3.Connection, int] | None:
-    """Check a pooled reader briefly. Never reserve a second reader for the scan or wait on the writer."""
-    try:
-        with owner._read_ctx(pooled_only=True) as conn:
-            if conn is not None and not conn.in_transaction:
-                return conn, conn.execute("PRAGMA main.data_version").fetchone()[0]
-    except sqlite3.Error:
-        logger.debug("Project generation unavailable, reading the side store", exc_info=True)
-    return None
-
-
 class SQLiteStore:
     """One store handle bound to one profile: its repositories, capability facts and awaitable view ``aio``."""
 
@@ -354,8 +343,7 @@ class SQLiteStore:
         self.executor = backend.executor
         self._backend = backend
         self._held: Optional[StoreHolder] = None
-        self._project_lock = threading.Lock()
-        self._project_index: tuple[object, tuple[ProjectSessionRow, ...]] | None = None
+        self._project_rows = _project_rows.ProjectRows()
         self.aio = AwaitableStore(self)
         for attribute in CAPABILITY_ATTRIBUTES:
             factory = _REPOSITORY_FACTORIES.get(attribute)
@@ -379,25 +367,20 @@ class SQLiteStore:
     def project_rows(
         self, reader: SQLiteStore, key: object, scan: Callable[[], tuple[ProjectSessionRow, ...]],
     ) -> tuple[ProjectSessionRow, ...]:
-        """One listing per owner. A side read never borrows the writer to check freshness."""
-        owner, side = self._held, reader._held
-        if (owner is None or side is None or self.store_path != reader.store_path
-                or owner._db_file_identity is None or owner._db_file_identity != side._db_file_identity
+        """Share only verified read-only snapshots. A side read never waits for the writer."""
+        side = reader._held
+        if (not reader.read_only or side is None or side._db_file_identity is None
                 or side._conn is None or side._conn.in_transaction):
             return scan()
-        # Each waiter rechecks freshness after the previous scan. A commit
-        # during that scan, or a different observer, prevents publication.
-        with self._project_lock:
-            version = _project_generation(owner)
-            if version is not None:
-                stamp = (version, key)
-                if self._project_index is not None and self._project_index[0] == stamp:
-                    return self._project_index[1]
-                rows = scan()
-                if version == _project_generation(owner):
-                    self._project_index = (stamp, rows)
-                return rows
-        return scan()
+        if self is reader:
+            return _project_rows.profile_rows(side, key, scan)
+        owner = self._held
+        if (owner is None or self.store_path != reader.store_path
+                or owner._db_file_identity != side._db_file_identity):
+            return scan()
+        return self._project_rows.read(
+            key, scan, side._read_busy_timeout_s, lambda preferred: _project_rows.generation(owner, preferred),
+        )
 
     def require_open(self) -> None:
         """Raise ``RuntimeError`` once the backend has closed, as a verb through ``holder`` does; touches no file."""

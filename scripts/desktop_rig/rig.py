@@ -108,21 +108,18 @@ def _describe(run: Run) -> str:
     return f"  {run.id}  age {age}m  owner {owner.get('cwd', '?')} (pid {owner.get('pid', '?')})  legs {legs or '-'}"
 
 
-def runs_to_down(run_id: str | None, every: bool) -> list[Run]:
-    """``down``'s target. The host is shared by parallel lanes, so a bare ``down`` stops a
-    run only when it is the single live one; anything else names the run or says ``--all``."""
-    if run_id and every:
-        raise SystemExit("pass --run <id> or --all, not both")
+def run_to_down(run_id: str | None) -> Run:
+    """``down``'s target. Parallel lanes share the host, so a bare ``down`` stops only the single
+    live run, and only when this checkout started it; anything else has to be named."""
     if run_id:
-        return [Run.load(run_id)]
+        return Run.load(run_id)
     live = live_runs()
-    if every or len(live) == 1:
-        return live
+    if len(live) == 1 and (live[0].state.get("owner") or {}).get("cwd") == os.getcwd():
+        return live[0]
     if not live:
         raise SystemExit("no live desktop-rig runs; pass --run <id> to clean up a stopped one")
     listing = "\n".join(_describe(run) for run in live)
-    raise SystemExit(f"{len(live)} desktop-rig runs are live on this host (other lanes may own them):\n"
-                     f"{listing}\npass --run <id> to stop yours, or --all to stop every run")
+    raise SystemExit(f"which run? Live on this host (other lanes may own them):\n{listing}\npass --run <id>")
 
 
 def _wait_listening(port: int, record: procs.ProcRecord, timeout: float) -> None:

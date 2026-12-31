@@ -206,14 +206,22 @@ def test_an_oversized_newest_result_gives_way_before_the_small_ones_it_crowds_ou
     assert len(bodies["c0"]) < 500, "older results still give way"
 
 
-def test_room_made_by_an_oversized_result_is_not_spent_on_a_long_paste():
-    """The kept tail grows back only over rows that fit: a paste no pass can shorten would push it over the
-    ceiling again and cost the recent results main kept whole."""
-    msgs = _transcript()[:-2] + [{"role": "user", "content": "log line " * 6_000}]
+@pytest.mark.parametrize("api_mode", ["", "codex_responses", "anthropic_messages"])
+@pytest.mark.parametrize("unshrinkable", ["paste", "stored reasoning"])
+def test_room_made_by_an_oversized_result_is_not_spent_on_rows_no_pass_can_shorten(unshrinkable, api_mode):
+    """The kept tail grows back only over rows that fit: a long paste, or stored reasoning a route leaves out of
+    its own prices, would push it over the ceiling again and cost the recent results it kept before."""
+    comp = _compressor()
+    comp.api_mode = api_mode
+    msgs = _transcript()[:-2]
+    if unshrinkable == "paste":
+        msgs.append({"role": "user", "content": "log line " * 6_000})
+    else:
+        msgs += [row for i in range(30, 34) for row in (_call(i) | {"reasoning_content": "think " * 3_000}, _result(i, 400))]
     msgs += [_call(20), _result(20, 80_000)]
     recent = [row for i in range(21, 24) for row in (_call(i, command=f"cat f{i}.py"), _result(i, body=f"F{i} " + "z" * 10_000))]
     msgs += recent + [{"role": "assistant", "content": "done"}, {"role": "user", "content": "next"}]
-    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=20, protect_tail_tokens=10_000)
+    pruned, _ = comp._prune_old_tool_results(msgs, protect_tail_count=20, protect_tail_tokens=10_000)
     bodies = {m["tool_call_id"]: m["content"] for m in pruned if m.get("role") == "tool"}
     assert len(bodies["c20"]) < 500
     assert {r["tool_call_id"]: r["content"] for r in recent if r["role"] == "tool"}.items() <= bodies.items()

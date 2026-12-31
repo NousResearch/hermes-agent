@@ -787,7 +787,7 @@ class TestConverseReasoningEffort:
         assert client.converse.call_args.kwargs["additionalModelRequestFields"] == {"reasoning": {"effort": "low"}}
 
     def test_transport_forwards_reasoning_config(self):
-        import agent.transports.bedrock  # noqa: F401
+        import agent.transports.bedrock
         from agent.transports import get_transport
         kw = get_transport("bedrock_converse").build_kwargs(
             model="us.openai.gpt-6-sol", messages=self.MSGS, reasoning_config={"enabled": True, "effort": "xhigh"})

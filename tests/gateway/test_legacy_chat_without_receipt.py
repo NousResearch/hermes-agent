@@ -1,6 +1,7 @@
 """An adopted pre-gateway chat whose creation receipt is gone keeps only its legacy binding (#155582).
 
-Nothing restores it: every open answers ``storage_unavailable`` and ``hermes sessions adopt`` does not offer it
+Nothing restores it: every open answers ``receipt_missing`` (the receipt row is gone — a corrupt
+one would answer ``storage_unavailable``) and ``hermes sessions adopt`` does not offer it
 (the row is bound). Its owner can still delete it from the client, so it stops being retried for good.
 """
 import json
@@ -32,7 +33,10 @@ async def test_the_owner_deletes_an_adopted_chat_whose_receipt_is_gone(tmp_path,
         assert conn.execute('SELECT 1 FROM state_meta WHERE key=?', ('gateway.local_legacy.v1:' + sid,)).fetchone()
 
     reopened = await desktop.dispatch({'id': 3, 'method': 'session.resume', 'params': {'session_id': sid}})
-    assert reopened['error']['data']['reason'] == 'storage_unavailable'
+    # The receipt row was deleted above, so the open names the absent-receipt reason: ``receipt_missing``
+    # (t_f4800267's rename of the row-is-None branch), terminal for that resume. The delete below is the
+    # way out and still answers for it (session_mutations' hatch accepts both absent and corrupt receipts).
+    assert reopened['error']['data']['reason'] == 'receipt_missing'
     deleted = await desktop.dispatch({'id': 4, 'method': 'session.mutate', 'params': {
         'session_id': sid, 'request_id': 'delete', 'expected_revision': db.sessions.get(sid).runtime_revision,
         'expected_generation': 0, 'operation': 'delete', 'payload': {}}})

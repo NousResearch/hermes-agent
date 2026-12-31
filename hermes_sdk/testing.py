@@ -501,6 +501,7 @@ class FakePolicy(_Guarded):
         denied_writes: set[str] | frozenset[str] = frozenset(),
         blocked_hosts: set[str] | frozenset[str] = frozenset(),
         connected_platforms: Sequence[str] = (),
+        runs_elsewhere: str | None = None,
     ) -> None:
         super().__init__()
         self._version = version
@@ -509,6 +510,7 @@ class FakePolicy(_Guarded):
         self._denied_writes = frozenset(denied_writes)
         self._blocked_hosts = frozenset(blocked_hosts)
         self._connected = tuple(sorted(connected_platforms))
+        self._runs_elsewhere = runs_elsewhere
 
     def version(self) -> str:
         """Return the configured version."""
@@ -571,6 +573,11 @@ class FakePolicy(_Guarded):
         """The configured platforms, sorted."""
         self._check()
         return self._connected
+
+    def check_runs_here(self) -> str | None:
+        """The configured `runs_elsewhere` refusal, `None` by default."""
+        self._check()
+        return self._runs_elsewhere
 
 
 class FakeLlm(_Guarded):
@@ -762,7 +769,8 @@ class _Offline:
 
     request = call = _offline
     list = transcript = usage = search = delete = lineage = last_messages = _offline
-    providers = models = efforts = known = route = account_usage = normalize_provider = service_tier = _offline
+    providers = models = efforts = known = route = endpoint = offer = _offline
+    account_usage = normalize_provider = service_tier = _offline
     selected = select = section = config = update_config = task_choices = _offline
     create = update = pause = resume = remove = _offline
     ensure_named = preview_next_run = delivery_platforms = _offline

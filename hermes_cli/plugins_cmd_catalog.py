@@ -708,6 +708,7 @@ _SURFACE_LABELS = {"capabilities": "host capabilities", "tools": "tools", "hooks
                    "middleware": "middleware", "model_providers": "model provider packages",
                    "python_dependencies": "Python dependencies", "desktop": "Desktop UI half",
                    "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for",
+                   "requires_model_endpoints": "your API key or sign-in token, handed to the plugin, for",
                    "requires_env": "required environment variables", "mcp_servers": "MCP servers it starts or calls"}
 
 
@@ -733,6 +734,7 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
         "middleware": _list("provides_middleware"),
         "model_providers": _list("provides_model_providers"),
         "python_dependencies": _list("python_dependencies"), "requires_auth": _list("requires_auth"),
+        "requires_model_endpoints": _list("requires_model_endpoints"),
         "oauth": oauth_surface(manifest),
         "desktop": _desktop_surface(tree),
         "requires_env": {str(e.get("name") if isinstance(e, dict) else e) for e in (env if isinstance(env, list) else ())},
@@ -896,6 +898,7 @@ def repin_catalog_plugin(
         warnings.append(f"Local edits to {len(modified)} tracked file(s) were not carried over; copies are under "
                         f"{backup} (the previous version's files, re-apply by hand).")
     if new_target != target and target.exists():
+        from hermes_cli.plugin_sdk.model_offer import rename_offer
         from hermes_cli.plugins_cmd import (
             _admit_and_save_plugin_sets, _get_disabled_set, _get_enabled_set, _remove_plugin_core)
         enabled, disabled = _get_enabled_set(), _get_disabled_set()
@@ -909,6 +912,7 @@ def repin_catalog_plugin(
             _admit_and_save_plugin_sets(
                 enabled, disabled, action=f"Rename plugin '{target.name}' to '{installed_name}'",
                 plugin=installed_name)
+        rename_offer(target.name, installed_name)
         _remove_plugin_core(target)
         warnings.append(f"Plugin renamed itself from '{target.name}' to '{installed_name}'; the old directory was removed.")
     return RepinResult(entry.sha, True, installed_name, warnings)

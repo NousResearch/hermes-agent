@@ -223,6 +223,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     Config bookkeeping (aliases, toolset) is gathered before the tree disappears. Raises
     ``PluginRunsProfile`` with nothing changed while the plugin runs a profile elsewhere, unless *force*.
     """
+    from hermes_cli.plugin_sdk.model_offer import withdrawing_models
     from hermes_cli.plugins_discovery import collect_directory_manifests
     link = plugins_dir / name.strip("/")
     manifests = collect_directory_manifests()
@@ -235,7 +236,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     if link.is_symlink():
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
-        link.unlink()
+        with withdrawing_models([(e[5], e[4]) for e in entries if _installed_in(e, link) and e[5] not in remaining]):
+            link.unlink()
         if link.name not in remaining:  # the tree the link pointed at stays installed with its own notice
             _clear_update_notice(link.name)
         return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
@@ -270,7 +272,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         logger.debug("Failed to inspect portable MCP server owners for removed plugin %s", key, exc_info=True)
     if toolset_key := _toolset_only_of(key, remaining):
         _pc()._toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
-    _remove_plugin_core(target)
+    with withdrawing_models([(key, installed)]):
+        _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
     _clear_update_notice(target.name)
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
@@ -289,7 +292,10 @@ def _forget_missing_plugin(name: str, *, force: bool = False) -> dict[str, Any] 
         catalog_name = _stored_catalog_name(record)
         _pc()._refuse_while_running_profiles(name, aliases | ({catalog_name} if catalog_name else set()), action="remove")
     from hermes_cli.plugin_oauth import forget_plugin_grants
+    from hermes_cli.plugin_sdk.model_offer import withdrawing_models
     forget_plugin_grants(name)
+    with withdrawing_models([(name, None)]):
+        pass  # its tree went earlier
     # An older name of this plugin can be another plugin's own: that entry stays.
     result = {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases - live_plugin_names(entries))}
     _pc()._update_install_record(name, lambda _current: None)

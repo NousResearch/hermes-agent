@@ -881,3 +881,29 @@ def test_picker_payload_omits_ids_the_validator_rejects_for_whitespace():
     assert "claude-opus-4.6" in by_slug["anthropic"]
     assert "Go reasoning" in by_slug["omniroute"]
     assert "Meta Llama 3.1 8B" in by_slug["lmstudio"]
+
+
+@pytest.mark.parametrize("base, answers, asked, resolved, other", [
+    ("https://h.example/v1/?tenant=a", 0, ["https://h.example/v1/models?tenant=a"],
+     "https://h.example/v1?tenant=a", "https://h.example?tenant=a"),
+    ("https://h.example?tenant=a", 1, ["https://h.example/models?tenant=a", "https://h.example/v1/models?tenant=a"],
+     "https://h.example/v1?tenant=a", "https://h.example?tenant=a"),
+    ("https://h.example/v1?tenant=a", None, ["https://h.example/v1/models?tenant=a", "https://h.example/models?tenant=a"],
+     "https://h.example/v1?tenant=a", "https://h.example?tenant=a"),
+    ("/v1?tenant=a", None, ["/v1/models?tenant=a"], "/v1?tenant=a", None),
+    ("?tenant=a", None, [], "", None)])
+def test_probe_keeps_the_query_behind_the_listing_path(monkeypatch, base, answers, asked, resolved, other):
+    """*answers* is the index of the request that gets a listing."""
+    seen = []
+
+    def listing(url, **_kwargs):
+        seen.append(url)
+        if len(seen) - 1 != answers:
+            raise OSError("not here")
+        return {"data": [{"id": "m"}]}
+
+    monkeypatch.setattr("hermes_cli.models._get_json", listing)
+    found = probe_api_models(None, base)
+    assert seen == asked and found["models"] == (None if answers is None else ["m"])
+    assert found["probed_url"] == (asked[answers or 0] if asked else None)
+    assert (found["resolved_base_url"], found["suggested_base_url"]) == (resolved, other)

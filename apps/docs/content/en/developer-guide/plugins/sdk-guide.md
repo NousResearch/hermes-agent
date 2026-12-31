@@ -276,9 +276,9 @@ plugin. Its `evaluate` method returns a `PageValue`.
 
 ## Outside the current SDK
 
-- **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.
+- **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback: a plugin can only [offer a model of its own](#offer-your-own-model).
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
-- **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
+- **Vault and routing:** Browser vault fills, credential stores and internal tier routing belong to the host. So do raw provider authorization headers, with one gated exception: a bundled, verified or official plugin can [call a model endpoint itself](#call-a-model-endpoint-yourself). A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
 
 If your plugin depends on one of these, or on anything else the SDK lacks, ask for a seam now. [Open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) that names the plugin, what it needs and the legacy API it uses today, and reach out on [Discord](https://discord.gg/NousResearch) early, well before the January 31, 2027 catalog deadline.
 
@@ -287,6 +287,20 @@ The SDK import check does not accept internal Hermes modules as substitutes.
 ### Ship a model provider with another plugin
 
 List the direct child directory under `provides_model_providers: [route]` in the parent manifest. Give `route/plugin.yaml` its own `kind: model-provider` and declare the `ProviderProfile` in `route/__init__.py`. Hermes loads it in place. Disabling or removing the parent withdraws the profile from new lookups and removes its cached extraction. Do not copy the folder into another plugin directory. The companion's data directory, login folder and `plugins.entries.<id>.settings` belong to `<plugin folder>/route`, not to the `name` in `route/plugin.yaml`.
+
+### Offer your own model
+
+A plugin that ships a local model provider can make one of its models the main model when the user sets it up:
+
+```python
+route = ctx.services.models.offer("kit/auto", provider="kit-route", base_url="http://127.0.0.1:4110/v1")
+```
+
+- `provider` must come from a package under your `provides_model_providers`. Without `base_url`, the address already saved for the provider stays, or else the one it declares applies. The address must be on this machine (`localhost`, `127.0.0.0/8` or `::1`).
+- Call it from a CLI or slash command, or from a dashboard route. A thread that route starts may call it after the reply. Inside a model's turn or tool call it raises `PermissionError`.
+- Only bundled plugins and catalog installs at tier `verified` or `official`, at the reviewed pin, can call it. A model the administrator pins is never changed.
+
+Hermes saves the route it replaces under `plugins.model_offers` in `config.yaml`, and offering again keeps that first record. When your plugin is disabled or removed, Hermes puts the route back, unless the user has picked another model since. With no record, for example when an older version of your plugin wrote the model itself, Hermes clears the route and the user picks a model with `hermes model`. Auxiliary tasks that point at your provider go back to `auto`. Do not write your own restore code.
 
 ## Add a CLI subcommand
 
@@ -315,6 +329,27 @@ Call `ctx.services.oauth.request("reader", "GET", "https://api.example.com/me")`
 
 The default store belongs to the plugin. For a migration from a profile's flat OAuth record, `store: provider` requires the client ID in the manifest to be the plugin's own name, not a built-in provider. A record without a fingerprint requires matching client ID, issuer and API origins. If they cannot be verified, ask the user to sign in again.
 
+## Call a model endpoint yourself
+
+Use `services.llm` when you need an answer from a model. A plugin that has to send the request itself, such as a router that streams raw replies, can ask for the endpoint and its headers:
+
+```python
+found = ctx.services.models.endpoint("openrouter", "anthropic/claude-sonnet-4.6")
+if found.sign_in_kind == "claude_subscription":
+    return "Pick a provider with an API key."
+if found.api_mode == "chat_completions":
+    send(f"{found.base_url}/chat/completions", headers=dict(found.headers), params=dict(found.query))
+```
+
+This hands your plugin a live credential, so Hermes limits it:
+
+- The plugin must be bundled with Hermes, or installed from the catalog at tier verified or official at the reviewed pin. No setting relaxes this.
+- `plugin.yaml` must list the provider: `requires_model_endpoints: [openrouter]`, or `["*"]` for any provider the user set up. `hermes plugins show` and the install output display it, and an update that adds a provider asks the user first.
+- A local server name such as `ollama` or `vllm` covers that server only: a `providers.<name>` entry, or the main model on it. Otherwise Hermes would use the user's custom endpoint, so the plugin must list `custom` too.
+- Hermes logs the plugin and provider on each call, never the credential. It does not prompt. `sign_in_kind` tells an API key (`api_key`) from an account sign-in (`oauth`) and a Claude subscription token (`claude_subscription`), so ask for consent yourself before you use a sign-in.
+
+Call it again before each batch of requests: Hermes resolves the provider and refreshes a sign-in every time. Send the headers only to `base_url`, never follow a redirect with them, and never store or log them. Any other plugin gets `PermissionError`. `LookupError` means the provider is unknown, signed out or not running. `ValueError` means it has no HTTP endpoint with reusable headers, as for AWS Bedrock.
+
 ## Bind speech providers to a profile
 
 Pass a provider class or factory to `plugin.speech(Voice)`. It receives the activation’s `Services` and returns a `TTSProvider` or `TranscriptionProvider`. Use `plugin.provider(instance)` for a provider that needs no services.
@@ -326,6 +361,8 @@ Pass a provider class or factory to `plugin.speech(Voice)`. It receives the acti
 Before opening a file, pass its absolute path to `services.policy.check_read(path)` or `check_write(path)`. A refusal returns a message. `None` means the host did not deny that path; required approvals still apply.
 
 For a local browser, call `check_navigation(url)` before navigation. On refusal, stop and return the decision's `error`. Otherwise use its normalized `url`. The check covers known secret patterns, metadata endpoints and the profile's website blocklist. It does not grant permission to fetch a URL from a server or authorize the next redirect.
+
+Before you create a credential or start a helper process for the profile, call `check_runs_here()`. It returns a message while another plugin runs this profile elsewhere, such as in a sandbox, and `None` when this host runs it.
 
 `cache_path(path)` translates a saved cache path for the active terminal backend. `ctx.services.redaction.redact_registered(text)` masks exact values registered for this profile. Use `ctx.services.redaction.redact(text)` for general output redaction.
 

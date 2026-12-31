@@ -695,6 +695,8 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
     *force*. *project* is the row of a project plugin: the folder chose its names, so an entry that names
     another plugin is never purged as one of them (:class:`PluginOperationError` when such an entry keeps it
     disabled), and no saved toolset list changes (sessions never load it)."""
+    from hermes_cli.plugin_sdk.model_offer import withdrawing_models
+
     enabled, disabled = _get_enabled_set(), _get_disabled_set()
     entries = _discover_all_plugins()
     aliases, blocked = _project_aliases(project, entries, disabled) if project else (_plugin_aliases(key, entries), "")
@@ -712,7 +714,9 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
         _refuse_while_running_profiles(key, _marker_names(key, entries), action="disable")
     # Loads the plugin, whose registration may write config: after the refusal, while it still loads.
     toolset_key = None if enable or project else _saved_list_toolset_key(key)
-    _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console, exact=project is not None)
+    entry = None if enable or project else _find_plugin_entry(key, entries=entries)
+    with withdrawing_models([(key, entry[4])] if entry else ()):
+        _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console, exact=project is not None)
     if not enable and not project:
         _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     return True

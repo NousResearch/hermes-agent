@@ -1610,8 +1610,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # substitutes it; a bare string is shorthand for append. `replace` wins over `append` if both
     # are given.
     "platform_hints": {},
-    # Plugin system. `enabled`/`disabled` (`hermes plugins enable|disable`) and `disabled_by_update` (pm.plugin_eviction:
-    # plugins an update turned off, retried by later updates) are omitted so an empty default never clobbers a user's lists.
+    # Plugin system. `enabled`/`disabled`, `disabled_by_update` (pm.plugin_eviction: plugins an update turned off) and
+    # `model_offers` (plugin_sdk.model_offer: replaced main models) are omitted so no empty default clobbers a user's lists.
     "plugins": {
         # Deadline (seconds) for one plugin Git clone, fetch or checkout (capped at 1h).
         "clone_timeout_seconds": 300,

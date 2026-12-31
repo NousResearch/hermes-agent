@@ -10,6 +10,7 @@ import pytest
 from agent import terminal_env_registry
 from hermes_cli import curses_ui, plugin_events, plugins, process_identity
 from hermes_cli.main import _attach_plugin_cli_command
+from hermes_cli.plugin_sdk.policy import HostPolicy
 from hermes_cli.plugin_validate import validate_plugin_dir
 from tools.calls import handle_function_call
 from tools.context import set_interrupt
@@ -105,6 +106,8 @@ def probe(ctx: ToolCall, what: str, arg: str = ''):
         return list(paths)
     if what == 'platforms':
         return list(s.policy.connected_platforms())
+    if what == 'here':
+        return s.policy.check_runs_here()
     if what == 'role':
         return s.process_role
     if what == 'emit':
@@ -296,6 +299,21 @@ def test_connected_platforms_of_a_served_profile(loaded, monkeypatch):
     monkeypatch.setattr(status, "multiplexer_liveness_for_profile", lambda home: (7, record))
     monkeypatch.setattr(status, "profile_name_for_home", lambda home: "work")
     assert loaded.probe("platforms") == ["matrix"]
+
+
+def test_a_plugin_learns_that_its_profile_runs_elsewhere(loaded, monkeypatch, tmp_path_factory):
+    from hermes_cli import profiles_run_elsewhere as elsewhere
+
+    assert loaded.probe("here") is None
+    elsewhere.mark_profile_run_elsewhere("default", "sandbox-plugin")
+    assert loaded.probe("here") == elsewhere.run_elsewhere_refusal(loaded.home)
+    assert "'sandbox-plugin'" in loaded.probe("here")
+    # The answer is about the plugin's own profile, whichever home the calling thread is on.
+    policy = HostPolicy(lambda: loaded.home)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path_factory.mktemp("other")))
+    assert elsewhere.run_elsewhere_refusal() is None and "'sandbox-plugin'" in (policy.check_runs_here() or "")
+    elsewhere.clear_profile_run_elsewhere("default", "sandbox-plugin", root=loaded.home)
+    assert policy.check_runs_here() is None
 
 
 def test_process_role_of_a_backend(loaded, monkeypatch):

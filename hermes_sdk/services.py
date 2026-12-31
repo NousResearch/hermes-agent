@@ -541,6 +541,15 @@ class PolicyService(Protocol):
         """Messaging platforms this profile's running gateway reports connected, sorted. Empty when none runs."""
         ...
 
+    def check_runs_here(self) -> str | None:
+        """Return why this host does not run the serving profile, or None when it does.
+
+        A plugin can run a profile's backend elsewhere, such as in a sandbox. Hermes then reads no secrets
+        from the profile's environment file on this host but can still write there, so ask before you create
+        a credential or start a process for the profile. Read fresh on each call.
+        """
+        ...
+
 
 class MediaService(Protocol):
     """Speech and generated media through the profile's selected routes and native policy."""

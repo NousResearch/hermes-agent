@@ -133,6 +133,8 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
     purged from the opposing list like ``hermes plugins enable/disable`` (#40190). An unticked plugin
     that runs a profile elsewhere raises ``PluginRunsProfile`` with nothing written, unless *force*.
     """
+    from hermes_cli.plugin_sdk.model_offer import withdrawing_models
+
     turned_on = [plugin_keys[i] for i in sorted(chosen - initial)]
     turned_off = [plugin_keys[i] for i in sorted(initial - chosen)]
     if not (turned_on or turned_off):
@@ -157,7 +159,9 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
             _pc()._refuse_while_running_profiles(key, _marker_names(key, entries, manifests), action="disable")
     # C13: the composite UI's candidate goes through the ONE admission authority — refusal raises
     # AdmissionRefused BEFORE any config write; the caller surfaces it and the selection stays unsaved.
-    _pc()._admit_and_save_plugin_sets(new_enabled, new_disabled, action="Save plugin selection", expected_config=expected_config)
+    with withdrawing_models([(entry[5], entry[4]) for entry in entries if entry[5] in turned_off]):
+        _pc()._admit_and_save_plugin_sets(
+            new_enabled, new_disabled, action="Save plugin selection", expected_config=expected_config)
     logger.info("plugins picker: enabled %s; disabled %s", turned_on or "none", turned_off or "none")
     return turned_on, turned_off
 

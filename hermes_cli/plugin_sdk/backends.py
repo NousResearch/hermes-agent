@@ -81,15 +81,16 @@ def reserved_names(section: str) -> frozenset[str]:
     return frozenset({*DEFAULT_CONFIG[section], *selection, "providers"} - {"camofox"})
 
 
-def _refuse_model_turn(family: str) -> None:
-    """Only the user's own command, CLI, dashboard or setup action may switch these providers."""
+def _refuse_model_turn(choice: str, *, background: bool = False) -> None:
+    """Only the user's own command, CLI, dashboard or setup action may switch these providers. *background* also
+    admits work that outlives the action which started it."""
     from agent.subagent_lifecycle import get_active_subagent_parent
     from tools.calls import in_tool_call
 
     if in_tool_call() or get_active_subagent_parent() is not None:
-        raise PermissionError(f"The {family} provider cannot be selected from a model's turn or tool call")
-    if no_caller.get():
-        raise PermissionError(f"The {family} provider can be selected only while the user's action is running, "
+        raise PermissionError(f"The {choice} cannot be selected from a model's turn or tool call")
+    if no_caller.get() and not background:
+        raise PermissionError(f"The {choice} can be selected only while the user's action is running, "
                               "not from a background thread or task")
 
 
@@ -193,6 +194,27 @@ def _choose(user_config: dict[str, Any], family: str, key: str, capabilities: tu
     user_config[spec.section] = after
 
 
+def edit_user_config(dotted: str, change: Callable[[dict[str, Any]], bool | None], *also: str) -> bool:
+    """Run *change* on the bound profile's config.yaml in one locked transaction; it returns False to save nothing.
+    A key Remote Config locks refuses the whole edit: a plain save would drop that key and keep the rest. *also*
+    names the other keys *change* may touch besides *dotted*'s section."""
+    from hermes_cli import config
+    from hermes_cli.config_backend import ConfigLockedError, refusing_locked_omissions
+
+    if config.is_managed():
+        raise PermissionError(config.format_managed_message(f"change {dotted}"))
+    config_path = config.get_config_path()
+    with config.user_config_edit(config_path) as user_config:
+        try:
+            if change(user_config) is False:
+                return False
+            with refusing_locked_omissions(dotted.partition(".")[0], *also):
+                config.atomic_config_replace(config_path, user_config)
+        except ConfigLockedError as exc:
+            raise PermissionError(str(exc)) from exc
+    return True
+
+
 class HostBackends:
     """`ctx.backends` for one plugin, bound to its profile. Settings edits are limited to the
     backends this plugin registered."""
@@ -217,23 +239,9 @@ class HostBackends:
         return spec, key
 
     def _edit(self, dotted: str, change: Callable[[dict[str, Any]], bool | None]) -> bool:
-        """Run *change* on the user's config.yaml in one locked transaction; it returns False to save nothing.
-        A key Remote Config locks refuses the whole edit: a plain save would drop that key and keep the rest."""
-        from hermes_cli import config
-        from hermes_cli.config_backend import ConfigLockedError, refusing_locked_omissions
-
         with self._scope():
-            if config.is_managed():
-                raise PermissionError(config.format_managed_message(f"change {dotted}"))
-            config_path = config.get_config_path()
-            with config.user_config_edit(config_path) as user_config:
-                if change(user_config) is False:
-                    return False
-                try:
-                    with refusing_locked_omissions(dotted.partition(".")[0]):
-                        config.atomic_config_replace(config_path, user_config)
-                except ConfigLockedError as exc:
-                    raise PermissionError(str(exc)) from exc
+            if not edit_user_config(dotted, change):
+                return False
             if dotted.startswith("browser."):
                 from browser.session_cloud import reset_caches
                 from hermes_constants import hermes_home_key
@@ -351,7 +359,7 @@ class HostBackends:
             if reason:
                 raise ValueError(reason)
             return ()
-        _refuse_model_turn(family)
+        _refuse_model_turn(f"{family} provider")
         with self._scope():
             ready = _ready(family, key)
             capabilities = _web_capabilities(key) if ready and family == "web" else ()

@@ -196,7 +196,9 @@ the same file. The README at the pinned commit renders there by default, and
    `services.http.request(..., auth=...)` in the SDK, or
    `credentialed_provider_request` on the legacy route: Hermes attaches the token
    itself, never hands the plugin its auth objects, and redacts that token from
-   what the response echoes back. An
+   what the response echoes back. A `verified` or `official` plugin that has to send
+   model calls itself lists the providers under `requires_model_endpoints` and asks
+   `services.models.endpoint` for each call; it never stores or logs the answer. An
    OAuth client for a third-party API (the user's own Google Cloud client, for
    example) is declared under `oauth:` in `plugin.yaml`, signed in with
    `hermes auth add <plugin>:<id>` and used through the same call on each route; Hermes

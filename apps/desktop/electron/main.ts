@@ -497,6 +497,7 @@ import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
+import { previewKindForFile } from './preview-kind'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -1718,8 +1719,6 @@ const MEDIA_MIME_TYPES = {
   '.webp': 'image/webp'
 }
 
-const PREVIEW_HTML_EXTENSIONS = new Set(['.html', '.htm'])
-const PREVIEW_PDF_EXTENSIONS = new Set(['.pdf'])
 const PREVIEW_WATCH_DEBOUNCE_MS = 120
 const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 
@@ -5294,10 +5293,7 @@ async function previewFileTarget(rawTarget: string, baseDir: string, automatic: 
 
   const mimeType = mimeTypeForPath(resolved)
   const metadata = previewFileMetadata(resolved, mimeType, automatic)
-  const isHtml = PREVIEW_HTML_EXTENSIONS.has(ext)
-  const isImage = mimeType.startsWith('image/')
-  const isPdf = PREVIEW_PDF_EXTENSIONS.has(ext) || mimeType === 'application/pdf'
-  const previewKind = isHtml ? 'html' : isImage ? 'image' : isPdf ? 'pdf' : metadata.binary ? 'binary' : 'text'
+  const previewKind = previewKindForFile({ binary: metadata.binary, extension: ext, mimeType })
 
   return {
     binary: metadata.binary,

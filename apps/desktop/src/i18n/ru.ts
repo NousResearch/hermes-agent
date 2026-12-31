@@ -4015,6 +4015,8 @@ export const ruOverrides = {
     unknownSize: 'размер неизвестен',
     binaryTitle: 'Похоже на бинарный файл',
     binaryBody: label => `Предпросмотр ${label} может показать нечитаемый текст.`,
+    audioUnavailable: 'Не удалось загрузить этот аудиофайл для воспроизведения.',
+    videoUnavailable: 'Не удалось загрузить этот видеофайл для воспроизведения.',
     largeTitle: 'Этот файл большой',
     largeBody: (label, size) => `${label} — ${size}. Загрузка больших файлов может занять некоторое время.`,
     previewAnyway: 'Предпросмотр всё равно',

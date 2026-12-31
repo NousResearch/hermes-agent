@@ -101,3 +101,9 @@ export function prunePreviewDrafts(keep: ReadonlySet<string>): void {
     }
   }
 }
+
+/** A tab with unsaved edits stays on the text editor when its file becomes audio or video: the draft
+ *  lives in the editor, and swapping in the player would drop it. */
+export function kindKeepingDraft<Kind extends string | undefined>(kind: Kind, dirty: boolean): 'text' | Kind {
+  return dirty && (kind === 'audio' || kind === 'video') ? 'text' : kind
+}

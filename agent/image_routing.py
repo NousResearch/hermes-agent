@@ -410,6 +410,41 @@ def _probe_ollama(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> O
     return query_ollama_supports_vision(model, base_url, api_key=api_key)
 
 
+# Open-weight vision families by name, for ids no catalog lists (local quants, HF repo ids on
+# vLLM/TGI/llama.cpp). Matched on the last path segment with any Ollama ``:tag`` dropped; the
+# capability tokens (``vl``/``vision``/``omni``) must be whole ``-_.`` words so ``devstral``
+# or ``envision-7b`` stay text.
+_VISION_NAME_RE = re.compile(
+    r"(?:^|[-_.])(?:vl|vision|omni)(?:$|[-_.])"
+    r"|^qwen\d*(?:\.\d+)?-?vl(?:$|[-_.])|^qvq(?:$|[-_.])"
+    r"|^llama-?4(?:$|[-_.])|^(?:bak)?llava|^pixtral|^mistral-small-?3\.[12](?:$|[-_.])"
+)
+
+
+# Vision-shaped ids whose server refused an image (llama.cpp started without its projector file).
+# Process-wide because routing has no agent; losing the guess only restores the text route.
+_REFUSED_NAME_GUESSES: set[str] = set()
+
+
+def retract_name_guess(model: str) -> bool:
+    """The server refused an image from ``model``: stop guessing vision from its name. True when that
+    changed the guess, so the retry describes the images as text instead of dropping them."""
+    if _probe_model_name("", model, None) is None:
+        return False
+    _REFUSED_NAME_GUESSES.add(model.strip())
+    return True
+
+
+def _probe_model_name(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
+    """Last resort when no catalog or server knows the model: True for a vision-shaped id, else
+    unknown. Never False, so a known text-only verdict above it always wins; a wrong True is
+    taken back by :func:`retract_name_guess` when the server refuses the image."""
+    if (model or "").strip() in _REFUSED_NAME_GUESSES:
+        return None
+    tail = (model or "").strip().lower().rsplit("/", 1)[-1].split(":", 1)[0]
+    return True if tail and _VISION_NAME_RE.search(tail) else None
+
+
 # Capability probes after the config override, in priority order; each returns
 # True/False or None (unknown → next probe). Exceptions are logged and treated as None.
 _VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
@@ -417,6 +452,7 @@ _VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
     ("caps lookup", _probe_models_dev),
     ("nous catalog lookup", _probe_nous_catalog),
     ("ollama vision probe", _probe_ollama),
+    ("model-name heuristic", _probe_model_name),
 )
 
 
@@ -457,11 +493,14 @@ def _lookup_supports_vision(
     cfg: Optional[dict[str, Any]] = None,
     *,
     requested_provider: str = "",
+    name_guess: bool = True,
 ) -> Optional[bool]:
     """Return True/False if vision capability can be resolved, None if unknown.
+    ``name_guess=False`` leaves out the model-name heuristic.
 
     Order: config ``supports_vision`` override → :data:`_VISION_PROBES`
-    (managed local runtime → models.dev catalog → Nous Portal catalog → Ollama probe). A plugin's
+    (managed local runtime → models.dev catalog → Nous Portal catalog → Ollama probe → model-name
+    heuristic). A plugin's
     per-model ``ProviderProfile.model_capabilities`` reaches this through the
     catalog probe. The provider-wide ``ProviderProfile.supports_vision`` flag is
     deliberately NOT consulted: it declares that tool-result messages may carry
@@ -491,6 +530,8 @@ def _lookup_supports_vision(
         return None
 
     for label, probe in _VISION_PROBES:
+        if probe is _probe_model_name and not name_guess:
+            continue
         try:
             verdict = probe(provider, model, cfg)
         except Exception as exc:  # pragma: no cover - defensive
@@ -516,7 +557,7 @@ def decide_image_input_mode(
     if _explicit_aux_vision_override(cfg):  # auto: an explicit auxiliary.vision backend wins
         return "text"
     # Keep the three-argument call contract for callers/tests that replace the lookup hook.
-    extra = {"requested_provider": requested_provider} if requested_provider else {}
+    extra: dict[str, Any] = {"requested_provider": requested_provider} if requested_provider else {}
     return "native" if _lookup_supports_vision(provider, model, cfg, **extra) is True else "text"
 
 

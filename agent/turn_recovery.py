@@ -312,12 +312,14 @@ def recover_before_classification(
     _model_key = _provider_model_key(agent)
     _rejected = agent._image_rejecting_models
     _corrupt = _looks_like_corrupt_image_rejection(_err_body)
-    if _status_ok and (_corrupt or (_model_key not in _rejected and _looks_like_image_content_rejection(_err_body))):
+    # llama.cpp reports "image input is not supported" as a 500; only this check accepts that status.
+    _refused = (_status_ok or _err_status == 500) and _model_key not in _rejected and _looks_like_image_content_rejection(_err_body)
+    if (_status_ok and _corrupt) or _refused:
         # Send-path only. A rejection says what THIS model accepts, not what the conversation
         # holds: stripping ``messages`` (canonical history) and forcing a flush deleted every
         # image — and every image-only message — from state.db for good, so a later switch to a
         # vision model found them gone. Same failure as the ASCII strip in #117802.
-        if _corrupt:
+        if _status_ok and _corrupt:
             # A bad payload says nothing about the model's capability: strip this attempt only
             # (like the image_corrupt branch below) and leave the model unmarked so a later good
             # image still reaches it. Retry only if something was stripped, or a text-only
@@ -329,6 +331,12 @@ def recover_before_classification(
             # api_messages and strip_images_for_rejecting_model strips them there.
             # A request with no image never marks: a 4xx body can echo the user's own text
             # ("X is not a multimodal model"), and a wrong mark blinds a vision model until /new.
+            # When only the model's name said it sees, take that back instead of marking: the retry
+            # and later turns then describe images as text, like any model not known to see.
+            from agent.image_routing import retract_name_guess
+            if retract_name_guess(agent.model) and not agent._model_supports_vision():
+                _vlines(agent, "⚠️  This server does not accept images for this model — describing them as text instead.")
+                return True, active_system_prompt
             _rejected.add(_model_key)
             _vlines(
                 agent,

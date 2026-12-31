@@ -614,7 +614,8 @@ def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[st
     if _supports_media_in_tool_results(provider, model):
         return True
     from agent.image_routing import _lookup_supports_vision
-    return _lookup_supports_vision(provider, model, cfg) is True
+    # A name says the model sees, not that its server takes images inside tool messages.
+    return _lookup_supports_vision(provider, model, cfg, name_guess=False) is True
 
 
 def _native_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:

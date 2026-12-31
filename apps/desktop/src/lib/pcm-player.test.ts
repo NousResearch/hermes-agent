@@ -105,7 +105,8 @@ describe('live voice on a jittery network', () => {
   const hear = (play: (chunk: Uint8Array) => void, lateMs: number) => {
     tone(1, 4_800).forEach((chunk, i) => {
       if (i > 0) {
-        RenderingAudioContext.latest.currentTime = i / 10 + (i === 5 ? lateMs / 1_000 : 0)
+        // The ones behind the late chunk cannot overtake it.
+        RenderingAudioContext.latest.currentTime = Math.max(i / 10, i < 5 ? 0 : 0.5 + lateMs / 1_000)
       }
 
       play(chunk)
@@ -174,6 +175,69 @@ describe('quiet parts of the speech', () => {
   it('refill the reserve once, in a pause between phrases', () => {
     const { pauses } = added([loud(0.5), quiet(0.6), loud(0.5)], 240, true)
     expect(pauses).toBeCloseTo(0.15, 2)
+  })
+
+  // Edge and other voices that do not stream send a sentence as one message, with the pause inside it.
+  it.each([
+    ['a whole sentence is its own reserve and joins', 0.51, 0],
+    ['a shorter chunk refills it', 0.49, 0.25]
+  ])('with 50 ms left in a pause, %s', (_name, seconds, waits) => {
+    const context = new RenderingAudioContext({ sampleRate: RATE })
+    const player = new PcmPlayer(context as unknown as AudioContext, context.destination as AudioNode)
+    const { end } = player.play(Float32Array.from([...loud(0.6), ...quiet(0.35)]), RATE)!
+    context.currentTime = end - 0.05
+    expect(player.play(Float32Array.from([...quiet(0.05), ...loud(seconds - 0.05)]), RATE)!.at - end).toBeCloseTo(waits, 3)
+  })
+})
+
+describe('a live reply after the previous one', () => {
+  const chunk = tone(0.1, 4_800)[0]
+  const audio = { inlineData: { data: base64FromBytes(chunk), mimeType: 'audio/pcm;rate=24000' } }
+
+  const engines: Array<[string, () => { finish: () => void; play: () => void }]> = [
+    [
+      'Gemini Live',
+      () => {
+        const session = new GeminiLiveSession({ onClosed: vi.fn(), onDelegation: vi.fn(), onError: vi.fn() }, null)
+
+        return {
+          finish: () => session['handleServerContent']({ turnComplete: true }),
+          play: () => session['handleServerContent']({ modelTurn: { parts: [audio] } })
+        }
+      }
+    ],
+    [
+      'the WebSocket engines',
+      () => {
+        const playback = new RealtimePlayback(() => undefined)
+        let item = 0
+
+        return { finish: () => (item += 1), play: () => playback.play(audio.inlineData.data, `item_${item}`, 0) }
+      }
+    ],
+    [
+      'the WebSocket engines without item ids',
+      () => {
+        const playback = new RealtimePlayback(() => undefined)
+
+        return { finish: () => playback.endReply(), play: () => playback.play(audio.inlineData.data, '', 0) }
+      }
+    ]
+  ]
+
+  // The first reply plays from 150 to 250 ms.
+  it.each(engines)('%s: has the full start reserve once that one has drained, and joins it before', (_name, open) => {
+    for (const [arrives, hole] of [
+      [0.3, 200],
+      [0.2, 0]
+    ]) {
+      const { finish, play } = open()
+      play()
+      finish()
+      RenderingAudioContext.latest.currentTime = arrives
+      play()
+      expect(Math.abs(longestHole(RenderingAudioContext.latest.render(1), RATE) - hole)).toBeLessThan(6)
+    }
   })
 })
 

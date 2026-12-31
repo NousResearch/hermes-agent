@@ -1086,6 +1086,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     if (content.turnComplete) {
+      this.player?.endReply()
       this.relayPlaying = this.relaying && Boolean(this.player?.active)
       this.completeModelTurn()
       this.relaying = false

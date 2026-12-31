@@ -7,7 +7,8 @@
  * - A short chunk starts START_LEAD late, so the ones behind it may arrive late without a hole.
  * - A chunk too late to join plays after RESTART_LEAD: a second START_LEAD would only widen the hole.
  * - In a pause of the speech the player waits, once, until PAUSE_LEAD is in hand again: a stream barely faster
- *   than real time never builds that up by itself, and a longer pause is not heard as a hole.
+ *   than real time never builds that up by itself, and a longer pause is not heard as a hole. A chunk of
+ *   LONG_CHUNK or more is itself the reserve and just joins.
  * - Where the sound does stop or restart, it fades over EDGE seconds instead of cutting the waveform.
  */
 
@@ -87,6 +88,8 @@ export class PcmPlayer {
   private position = 0
   /** Seconds of quiet at the end of what is scheduled. Counts from the first sound on, once per refill. */
   private quiet = -Infinity
+  /** The next chunk begins a reply: late or not, it gets the start lead. */
+  private startsReply = true
 
   constructor(context: AudioContext, output: AudioNode, onDrained: () => void = () => undefined) {
     this.context = context
@@ -104,10 +107,16 @@ export class PcmPlayer {
     return this.head / this.context.sampleRate
   }
 
+  /** What comes next is a new reply. It still joins this one if that is playing. */
+  endReply(): void {
+    this.startsReply = true
+  }
+
   /** Schedule samples after whatever is already scheduled; null when they are too few to play. */
   play(input: Float32Array, rate: number): null | PlayedChunk {
     const inPause = this.quietBefore(input, rate) >= PAUSE
-    const refill = inPause && this.end - this.context.currentTime < PAUSE_LEAD
+    const isShort = input.length / rate < LONG_CHUNK
+    const refill = inPause && isShort && this.end - this.context.currentTime < PAUSE_LEAD
     const joins = this.joins() && !refill
 
     if (!joins) {
@@ -162,6 +171,7 @@ export class PcmPlayer {
     }
 
     this.tail = null
+    this.startsReply = false
     const at = this.end
     const source = this.start(buffer, this.head)
     this.head += Math.round(buffer.duration * sampleRate)
@@ -197,6 +207,7 @@ export class PcmPlayer {
     this.tail = null
     this.head = 0
     this.quiet = -Infinity
+    this.startsReply = true
   }
 
   /** Stop, then close the context once the fade is out. */
@@ -221,7 +232,7 @@ export class PcmPlayer {
       return PAUSE_LEAD
     }
 
-    if (inPause || this.context.currentTime - this.end > NEW_REPLY_AFTER || !this.head) {
+    if (inPause || this.startsReply || this.context.currentTime - this.end > NEW_REPLY_AFTER) {
       return duration < LONG_CHUNK ? START_LEAD : LONG_CHUNK_LEAD
     }
 

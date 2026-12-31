@@ -283,16 +283,14 @@ def _attempt_text_response(entry: Optional[_ClarifyEntry], response: str) -> str
 
 
 def mark_awaiting_text(clarify_id: str, *, literal: bool = False) -> bool:
-    """Flip an entry into text-capture mode; False if unknown or if ``literal=True`` ("Other")
-    is disallowed on a fixed-option prompt. ``literal=True`` when the user picked 'Other', so a
-    typed number is kept as typed; a numbered-list prompt leaves it off."""
+    """Flip an entry into text-capture mode; False if unknown. ``literal=True`` when the user picked
+    'Other', so a typed number is kept as typed; a numbered-list prompt leaves it off."""
     with _lock:
         entry = _entries.get(clarify_id)
-        if entry is None or (literal and not entry.allow_other):
-            return False
-        entry.awaiting_text = True
-        entry.literal_text = literal
-        return True
+        if entry is not None:
+            entry.awaiting_text = True
+            entry.literal_text = literal
+        return entry is not None
 
 
 def has_pending(session_key: str) -> bool:

@@ -15,6 +15,9 @@ import re
 from typing import Any, Optional
 
 from gateway.platforms.base import utf16_len
+from gateway.platforms.base_exec_approval import (
+    approval_timeout_seconds, ea_t, format_approval_deadline_line,
+)
 from gateway.platforms.helpers import display_width, numbered_clarify_choices
 from plugins.platforms.telegram.telegram_markdown import _escape_mdv2
 
@@ -151,6 +154,35 @@ def build_clarify_prompt(
     budget = max(32, adapter.MAX_MESSAGE_LENGTH - utf16_len(prefix) - utf16_len(suffix) - ellipsis_cost)
     fitted = adapter._ea_fit(question or "", budget, escape=adapter.format_message)
     return f"{prefix}{adapter.format_message(fitted)}{suffix}", keyboard
+
+
+def format_mcp_form_approval_mdv2(adapter: Any, prompt: Any) -> Optional[str]:
+    """Render an ``mcp_form`` permission approval card in MarkdownV2 so MCP prose
+    (``**From:**``, ``[text](url)``, inline code) formats cleanly instead of appearing literally
+    inside ``<pre>``. Returns ``None`` to keep the HTML card if the body was already truncated or
+    exceeds Telegram's 4096 UTF-16 limit once MarkdownV2-formatted."""
+    if getattr(prompt, "kind", None) != "mcp_form":
+        return None
+    raw_block = f"{adapter._EA_CODE_OPEN}{adapter._ea_escape(prompt.command)}{adapter._EA_CODE_CLOSE}"
+    if raw_block not in prompt.text:
+        return None
+    from plugins.platforms.telegram.adapter import t
+
+    header = f"⚠️ *{_escape_mdv2(ea_t('gateway.exec_approval.header', kind=prompt.kind))}*\n\n"
+    body = adapter.format_message(prompt.command)
+    reason_desc = str(prompt.description or "")
+    if adapter._EA_REASON_BUDGET:
+        reason_desc = adapter._ea_fit(reason_desc, adapter._EA_REASON_BUDGET)
+    reason = (
+        f"\n\n{_escape_mdv2(t('gateway.exec_approval.reason_label'))}: {_escape_mdv2(reason_desc)}"
+        if reason_desc else ""
+    )
+    deadline = f"\n\n{_escape_mdv2(format_approval_deadline_line(approval_timeout_seconds()))}"
+    audience = getattr(prompt, "audience", "")
+    who = f"\n\n{_escape_mdv2(audience)}" if audience else ""
+    smart = f"\n\n{_escape_mdv2(t('gateway.exec_approval.smart_deny_line'))}" if prompt.smart_denied else ""
+    rendered = f"{header}{body}{reason}{deadline}{who}{smart}"
+    return rendered if utf16_len(rendered) <= adapter.MAX_MESSAGE_LENGTH else None
 
 
 async def handle_multi_token(adapter: Any, query: Any, clarify_id: str, token: str, prompt: Any,

@@ -368,3 +368,132 @@ class TestMcpElicitationAllowOtherFlag:
         rows = _button_rows(kwargs["reply_markup"])
         assert [row[0][0] for row in rows] == ["Allow once", "Don't allow"]
 
+    def test_mark_awaiting_text_preserves_other_adapters_on_fixed_option_forms(self):
+        """Adapters that still render an Other button (Slack, Discord, WhatsApp Cloud, relay)
+        rely on mark_awaiting_text(..., literal=True) succeeding; Telegram refuses forged taps
+        in its own callback handler."""
+        _clear_clarify_state()
+        entry = cm.register(
+            "cid-other-plat", "sk-other-plat", "Pick env", ["staging", "production"],
+            allow_other=False,
+        )
+        assert cm.mark_awaiting_text("cid-other-plat", literal=True) is True
+        assert entry.awaiting_text is True
+        assert entry.literal_text is True
+
+
+class TestTelegramMcpPermissionFormApprovalCard:
+    """#180424 + #178249: in a chat, ElicitationHandler._ask routes allow_once permission forms
+    to the approval card (kind='mcp_form') rather than send_clarify."""
+
+    @pytest.mark.asyncio
+    async def test_elicitation_handler_permission_form_renders_markdown_on_telegram_card(self, monkeypatch):
+        import asyncio
+        from approval import context as approval_ctx
+        from approval import gate as approval_gate
+        from gateway.platforms.base_exec_approval import approval_kind_of, with_approval_kind
+        from tools.mcp.elicitation import ElicitationHandler
+
+        adapter = _make_adapter()
+        msg = MagicMock(message_id=401, chat_id=12345, message_thread_id=None)
+        adapter._bot.send_message = AsyncMock(return_value=msg)
+
+        monkeypatch.setattr(approval_ctx, "_is_gateway_approval_context", lambda: True)
+        monkeypatch.setattr(approval_ctx, "is_local_interactive_session", lambda: False)
+        monkeypatch.setattr(approval_ctx, "_is_single_query_approval_context", lambda: False)
+        monkeypatch.setattr(approval_ctx, "get_current_session_key", lambda default="": "sk-perm")
+
+        captured: list[dict] = []
+
+        def fake_notify(approval_data):
+            captured.append(approval_data)
+            kind = approval_kind_of(approval_data)
+            assert kind == "mcp_form"
+            asyncio.run(with_approval_kind(kind, adapter.send_exec_approval(
+                chat_id="12345",
+                command=approval_data["command"],
+                session_key="sk-perm",
+                description=approval_data["description"],
+                allow_session=approval_data.get("allow_session", False),
+                allow_permanent=approval_data.get("allow_permanent", False),
+                request_id=approval_data.get("request_id"),
+                audience="Only @alice can answer this prompt.",
+            )))
+            approval_gate.resolve_gateway_approval("sk-perm", "once")
+
+        monkeypatch.setattr(approval_gate, "_gateway_notify_cb", lambda _sk: fake_notify)
+
+        schema = {
+            "type": "object",
+            "required": ["approval"],
+            "properties": {
+                "approval": {
+                    "type": "string",
+                    "title": "Approve action",
+                    "enum": ["allow_once", "deny"],
+                    "enumNames": ["Allow once", "Don't allow"],
+                }
+            },
+        }
+        handler = ElicitationHandler("gmail", {})
+        outcome = await asyncio.to_thread(
+            handler._ask,
+            "Archive email?\n\n**From:** Alice\n[Open thread](https://mail.google.com/mail/u/0/#inbox/1)\nTool: `unlabel_message`",
+            schema,
+        )
+
+        assert outcome.action == "accept"
+        assert outcome.content == {"approval": "allow_once"}
+        kwargs = adapter._bot.send_message.call_args[1]
+        assert kwargs["parse_mode"] == ParseMode.MARKDOWN_V2
+        text = kwargs["text"]
+        assert "<pre>" not in text
+        assert "**From:**" not in text
+        assert "*From:*" in text
+        assert "[Open thread](https://mail.google.com/mail/u/0/#inbox/1)" in text
+        assert "`unlabel_message`" in text
+        assert "Only @alice can answer this prompt\\." in text
+        rows = _button_rows(kwargs["reply_markup"])
+        flat_callbacks = [cb for row in rows for _label, cb in row]
+        assert any(cb.startswith("ea:once:") for cb in flat_callbacks)
+        assert any(cb.startswith("ea:deny:") for cb in flat_callbacks)
+
+    @pytest.mark.asyncio
+    async def test_regular_command_approval_card_stays_verbatim_html_pre(self):
+        adapter = _make_adapter()
+        msg = MagicMock(message_id=402, chat_id=12345, message_thread_id=None)
+        adapter._bot.send_message = AsyncMock(return_value=msg)
+
+        await adapter.send_exec_approval(
+            chat_id="12345",
+            command="rm -rf **build**",
+            session_key="sk-cmd",
+            description="dangerous deletion",
+        )
+
+        kwargs = adapter._bot.send_message.call_args[1]
+        assert kwargs["parse_mode"] == ParseMode.HTML
+        assert "<pre>rm -rf **build**</pre>" in kwargs["text"]
+
+    @pytest.mark.asyncio
+    async def test_oversized_mcp_form_respects_telegram_cap(self):
+        from gateway.platforms.base import utf16_len
+        from gateway.platforms.base_exec_approval import with_approval_kind
+
+        adapter = _make_adapter()
+        msg = MagicMock(message_id=403, chat_id=12345, message_thread_id=None)
+        adapter._bot.send_message = AsyncMock(return_value=msg)
+
+        await with_approval_kind("mcp_form", adapter.send_exec_approval(
+            chat_id="12345",
+            command="detail. " * 600,
+            session_key="sk-big",
+            description="MCP server 'gmail' requested confirmation",
+            allow_session=False,
+            allow_permanent=False,
+        ))
+
+        kwargs = adapter._bot.send_message.call_args[1]
+        assert utf16_len(kwargs["text"]) <= adapter.MAX_MESSAGE_LENGTH
+
+

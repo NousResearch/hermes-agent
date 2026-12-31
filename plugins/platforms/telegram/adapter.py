@@ -217,7 +217,8 @@ from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_pro
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
 from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 from plugins.platforms.telegram.telegram_clarify_multi import (
-    build_clarify_prompt, clarify_allows_other, handle_multi_token, resolve_clarify_choice,
+    build_clarify_prompt, clarify_allows_other, format_mcp_form_approval_mdv2,
+    handle_multi_token, resolve_clarify_choice,
 )
 from plugins.platforms.telegram.telegram_topic_transfer import TopicTransferFn, apply_root_dm_topic_transfer
 from gateway.approval_actor import picker_refusal, update_prompt_refusal
@@ -3864,6 +3865,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Inline-keyboard approval prompt; buttons call ``resolve_gateway_approval()`` like the
         text ``/approve`` flow."""
+        md_text = format_mcp_form_approval_mdv2(self, prompt)
+        card_text, parse_mode = (md_text, ParseMode.MARKDOWN_V2) if md_text is not None else (prompt.text, ParseMode.HTML)
+
         def build():
             # Short ids in callback_data map back to session_key; restart-unique (prompt_id_counter).
             counter = getattr(self, "_approval_counter", None)
@@ -3878,9 +3882,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 if prompt.request_id:
                     self._approval_request_ids[approval_id] = prompt.request_id
                 self._approval_kinds[approval_id] = prompt.kind
-            return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), on_sent
+            return card_text, InlineKeyboardMarkup(self._rows_of_two(buttons)), on_sent
         return await self._send_prompt(
-            "send_exec_approval", prompt.chat_id, prompt.metadata, build, parse_mode=ParseMode.HTML,
+            "send_exec_approval", prompt.chat_id, prompt.metadata, build, parse_mode=parse_mode,
             thread_id=self._metadata_thread_id(prompt.metadata), reply_to_mode=self._reply_to_mode)
 
     async def send_slash_confirm(

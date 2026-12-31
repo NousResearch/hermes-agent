@@ -9,22 +9,28 @@ step outside it. It is a tripwire for review, not a sandbox.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 from pathlib import Path
 from typing import List, Tuple
 
+# What a ``plugin.js`` may import: the loader's own map (``apps/desktop/src/sdk/runtime.ts::sdkImportMap``). It
+# refuses every other specifier, a file beside the entry included, and the plugin never loads.
+LOADABLE_IMPORTS = frozenset({
+    "@hermes/plugin-sdk", "@hermes/plugin-sdk/status", "react", "react/jsx-runtime", "react/jsx-dev-runtime",
+})
+
 # (rule, regex) applied to comment-stripped source; every hit fails the "desktop surface" check.
-_FORBIDDEN: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
-    ("prototype patching",
-     re.compile(r"\b[A-Za-z_$][\w$]*\.prototype\.[\w$]+\s*=[^=]")),
-    ("prototype patching",
-     re.compile(r"\bObject\.definePropert(?:y|ies)\(\s*[\w$.]+\.prototype\b")),
-    ("prototype patching",
-     re.compile(r"\b(?:Reflect|Object)\.setPrototypeOf\(|\.__proto__\s*=")),
+# Prototype writes are not linted: bundled libraries (three.js) set fields on their own classes, and
+# no regex could tell those from patching a renderer global without misfiring on minified names.
+# Catalog review reads them by hand.
+_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("dynamic code evaluation",
      re.compile(r"(?<![\w$.])eval\(|\bnew\s+Function\(")),
     ("dynamic import outside the SDK",
-     re.compile(r"\bimport\(\s*(?!['\"](?:@hermes/plugin-sdk|react)(?:/[\w/-]*)?['\"]\s*\))")),
+     re.compile(r"\bimport\(\s*(?!['\"](?:" + "|".join(map(re.escape, sorted(LOADABLE_IMPORTS))) + r")['\"]\s*\))")),
     # A static `import 'https://…'` / `import x from 'file:…'` is the same second stage as the
     # dynamic form above (the renderer would fetch and evaluate it); the loader refuses every
     # URL-scheme specifier too (runtime-loader.ts::unsupportedImports) — this keeps admission and
@@ -41,6 +47,24 @@ _FORBIDDEN: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
                 r"\[data-(?:slot|tour|sidebar|testid)\b")),
     ("app DOM reach",
      re.compile(r"\.observe\(\s*document\.body\s*,\s*\{[^}]*\b(?:childList|subtree)\b")),
+    # The preview Browser can hold pages the user is signed in to. Script reaches it only through
+    # ``ctx.preview.executeJavaScript``: a declared capability plus the user's per-origin consent.
+    # Grabbing the app's ``<webview>`` (or minting one on the preview partition) skips both.
+    ("preview guest reach",
+     re.compile(r"\b(?:querySelector(?:All)?|closest|getElementsByTagName|createElement)\(\s*[`'\"]webview\b")),
+)
+
+# Review cues, warned and never refused (catalog rule 8): the raw ``window.hermesDesktop`` native bridge
+# (files, git, REST, installs) has no folder or profile scoping — ``ctx.files`` / ``ctx.os`` /
+# ``host.request`` do — yet listed plugins still use it where the SDK has no verb (microphone access,
+# favicon lookup). And the app's markup selected from a CSS rule string, ``closest()`` or a template
+# (``[data-tree-tab=…]{display:none}``) is the reach the refused ``document.querySelector`` rule
+# names, in shapes no refusal regex can tell from a plugin styling SDK components it rendered itself.
+_REVIEW: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("raw bridge window.hermesDesktop",
+     re.compile(r"\b(?:window|globalThis|self)\s*(?:\?\.|\.)\s*hermesDesktop\b")),
+    ("app markup selector",
+     re.compile(r"\[data-(?:slot|tour|sidebar|testid|tree-[\w-]+|pane-host|titlebar-cluster)\b")),
 )
 
 # String literals are matched first and kept, so a ``/*`` or ``//`` INSIDE a string (a glob such as
@@ -49,7 +73,7 @@ _FORBIDDEN: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
 _COMMENT = re.compile(
     r"(\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)"
     r"|/\*.*?\*/|(?<![:\w])//[^\n]*",
-    re.S,
+    re.DOTALL,
 )
 
 
@@ -79,16 +103,24 @@ def _mask_regex_literals(source: str) -> str:
     return _REGEXP_CTOR_MATCHER.sub(lambda m: " " * len(m.group(0)), masked)
 
 
-def desktop_surface_findings(source: str) -> List[Tuple[str, int]]:
+def desktop_surface_findings(source: str) -> list[tuple[str, int]]:
     """Return ``[(rule, line)]`` for every forbidden construct in a plugin.js source."""
     stripped = _strip_comments(source)
     no_regex = _mask_regex_literals(stripped)
-    findings: List[Tuple[str, int]] = []
+    findings: list[tuple[str, int]] = []
     for rule, pattern in _FORBIDDEN:
         haystack = no_regex if rule in _MARKUP_RULES else stripped
         for match in pattern.finditer(haystack):
             findings.append((rule, haystack.count("\n", 0, match.start()) + 1))
     return sorted(findings, key=lambda f: f[1])
+
+
+def desktop_review_findings(source: str) -> list[tuple[str, int]]:
+    """``[(cue, line)]`` for every review cue in a plugin.js source, skipping lines a refusal covers."""
+    stripped = _strip_comments(source)
+    refused = {line for _rule, line in desktop_surface_findings(source)}
+    found = {(cue, stripped.count("\n", 0, m.start()) + 1) for cue, pattern in _REVIEW for m in pattern.finditer(stripped)}
+    return sorted((hit for hit in found if hit[1] not in refused), key=lambda h: (h[1], h[0]))
 
 
 # The Desktop installer's entry rules (apps/desktop/electron/desktop-plugin-install.ts
@@ -122,7 +154,7 @@ def is_desktop_surface(rel_path: str, root_entry: bool = False) -> bool:
     return parts[0] == _DESKTOP_DIR
 
 
-def _desktop_surface_files(plugin_dir: Path) -> List[Path]:
+def _desktop_surface_files(plugin_dir: Path) -> list[Path]:
     root_entry = _has_root_entry(plugin_dir)
     candidates = list(plugin_dir.glob("*.js"))
     desktop = plugin_dir / _DESKTOP_DIR
@@ -134,28 +166,94 @@ def _desktop_surface_files(plugin_dir: Path) -> List[Path]:
     )
 
 
-def desktop_surface_hits(plugin_dir: Path) -> List[str]:
-    """``["<rule> (<rel>:<line>)", ...]`` over the plugin's Desktop surface files only."""
+def desktop_surface_hits(plugin_dir: Path, findings=None) -> list[str]:
+    """``["<rule> (<rel>:<line>)", ...]`` over the plugin's Desktop surface files only. *findings* is
+    the per-source rule pass (``desktop_surface_findings`` refusals by default)."""
     plugin_dir = Path(plugin_dir)
-    hits: List[str] = []
+    hits: list[str] = []
     for js in _desktop_surface_files(plugin_dir):
         rel = js.relative_to(plugin_dir).as_posix()
         try:
             source = js.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue
-        hits.extend(f"{rule} ({rel}:{line})" for rule, line in desktop_surface_findings(source))
+        hits.extend(f"{rule} ({rel}:{line})" for rule, line in (findings or desktop_surface_findings)(source))
     return hits
 
 
+_PARSE_ONLY = ("--input-type=module", "--check")
+# Compiles the module, which links and runs nothing, and prints the specifiers it imports.
+_LIST_IMPORTS = ("--experimental-vm-modules", "--no-warnings", "--input-type=module", "--eval",
+                 "import { readFileSync } from 'node:fs'; import vm from 'node:vm';"
+                 "const parsed = new vm.SourceTextModule(readFileSync(0, 'utf8'));"
+                 "console.log(JSON.stringify(parsed.moduleRequests.map(request => request.specifier)))")
+
+
+def _run_node(node: str, args: tuple[str, ...], entry: Path) -> subprocess.CompletedProcess[bytes]:
+    # stdin avoids package.json module inference. Do not inherit NODE_OPTIONS preloads.
+    with entry.open("rb") as source:
+        return subprocess.run(
+            [node, *args], stdin=source, capture_output=True,
+            env={k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}, timeout=10, check=False,
+        )
+
+
+def _syntax_error(stderr: bytes, rel: str) -> str:
+    """Where and why Node refused the module. Not the source line it echoes: that can be a whole bundle."""
+    line = re.match(rb"\[stdin\]:(\d+)", stderr)
+    reason = re.findall(rb"^SyntaxError: (.+)$", stderr, re.MULTILINE)[-1].decode("utf-8", "replace").strip()
+    return f"{rel}{f':{line[1].decode()}' if line else ''} is not valid JavaScript, so the app cannot load it: {reason[:160]}"
+
+
+def _check_desktop_entry(report, plugin_dir: Path) -> None:
+    """Refuse an entry the app's loader could never load. Neither the plugin nor its imports run."""
+    from hermes_constants import find_node_executable
+
+    entry = plugin_dir / _ROOT_ENTRY if _has_root_entry(plugin_dir) else plugin_dir / _DESKTOP_DIR / _ROOT_ENTRY
+    rel = entry.relative_to(plugin_dir).as_posix()
+    try:
+        if not entry.is_file():
+            return
+        node = find_node_executable("node")
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):  # e.g. no Node is made for this machine
+        report.warn(f"desktop syntax skipped for {rel}: could not look up Hermes Node")
+        return
+    if not node:
+        report.warn(f"desktop syntax skipped for {rel}: Hermes Node is not installed")
+        return
+    try:
+        parsed = _run_node(node, _PARSE_ONLY, entry)
+        if re.search(rb"^SyntaxError: .", parsed.stderr, re.MULTILINE):
+            report.add("desktop syntax", False, _syntax_error(parsed.stderr, rel))
+            return
+        listed = _run_node(node, _LIST_IMPORTS, entry)
+        imports = json.loads(listed.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        report.warn(f"desktop syntax skipped for {rel}: could not run Node's syntax check")
+        return
+    report.add("desktop syntax", True, f"{rel} parses as an ES module")
+    refused = sorted(set(imports) - LOADABLE_IMPORTS)
+    if refused:
+        report.add(
+            "desktop imports", False,
+            f"{rel} imports {', '.join(refused)}, which the app refuses to load: bundle it into the file "
+            f"(only {', '.join(sorted(LOADABLE_IMPORTS))} can be imported)")
+
+
 def check_desktop_surface(report, plugin_dir: Path) -> None:
-    """Fail the report when the Desktop surface steps outside the SDK; silent when there is none."""
+    """Fail the report when the app cannot load the Desktop entry or it steps outside the SDK; silent when
+    there is none."""
     plugin_dir = Path(plugin_dir)
     if not ((plugin_dir / _DESKTOP_DIR).is_dir() or _has_root_entry(plugin_dir)):
         return
+    _check_desktop_entry(report, plugin_dir)
     hits = desktop_surface_hits(plugin_dir)
     report.add(
         "desktop surface", not hits,
         "; ".join(hits[:8]) + (f" (+{len(hits) - 8} more)" if len(hits) > 8 else "")
         if hits else "stays inside the plugin SDK surface",
     )
+    if cues := desktop_surface_hits(plugin_dir, desktop_review_findings):
+        report.warn("desktop surface review (catalog rule 8: SDK surface only): " + "; ".join(cues[:8])
+                    + (f" (+{len(cues) - 8} more)" if len(cues) > 8 else "")
+                    + ". Use ctx.files / ctx.os / host.request and SDK slots, or open an issue for the hook you need.")

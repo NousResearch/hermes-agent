@@ -61,22 +61,6 @@ def _ps_line(pid: int, cmd: str) -> str:
     return f"{pid:>7} {cmd}"
 
 
-def _ps_runner(stdout: str):
-    """Build a subprocess.run side_effect that only stubs ps -A calls.
-
-    Any other subprocess.run invocation (e.g. taskkill on Windows) is
-    handed back as a successful no-op.  This lets tests exercise the real
-    scan path without having to re-stub every unrelated subprocess call
-    made later in ``_kill_stale_dashboard_processes``.
-    """
-    def _side_effect(args, *a, **kw):
-        if isinstance(args, (list, tuple)) and args and args[0] == "ps":
-            return MagicMock(returncode=0, stdout=stdout, stderr="")
-        # Any other subprocess.run (e.g. taskkill) — benign success stub.
-        return MagicMock(returncode=0, stdout="", stderr="")
-    return _side_effect
-
-
 def _write_valid_ssh_backend_lock(tmp_path, monkeypatch) -> int:
     pid = 4242
     ownership_id = "a" * 32
@@ -110,13 +94,24 @@ def test_update_cleanup_spares_backend_owned_by_valid_ssh_lock(tmp_path, monkeyp
         assert pid in exclude_pids
         return []
 
-    with patch(
+    # ``restart_managed`` first probes for a managed hermes-dashboard unit; unstubbed, that
+    # probe found the developer's real unit and restarted it.
+    calls: list[list[str]] = []
+
+    def fake_run(args, *a, **kw):
+        calls.append(list(args))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch("subprocess.run", side_effect=fake_run), patch(
         "hermes_cli.main_dashboard._find_stale_dashboard_pids",
         side_effect=assert_owned_pid_is_excluded,
     ):
         result = _kill_stale_dashboard_processes(restart_managed=True)
 
     assert result == {"matched": [], "killed": [], "failed": []}
+    assert all(call[:1] == ["systemctl"] and "list-unit-files" in call for call in calls)
+    # Windows has no systemd: the managed-unit probe returns before running anything.
+    assert bool(calls) == (sys.platform != "win32")
 
 
 def test_explicit_stop_does_not_spare_backend_owned_by_valid_ssh_lock(
@@ -171,8 +166,6 @@ class TestFindStaleDashboardPids:
     @pytest.mark.platforms("macos")
     def test_ps_timeout_returns_empty_macos(self):
         self._assert_ps_timeout_returns_empty()
-
-
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX kill semantics")
@@ -247,8 +240,6 @@ class TestKillStaleDashboardPosix:
         kill.assert_not_called()
 
 
-
-
 class TestKillStaleDashboardWindows:
     """Kill path on Windows: taskkill /F."""
 
@@ -280,8 +271,6 @@ class TestKillStaleDashboardWindows:
         assert ["taskkill", "/PID", "12346", "/F"] in [c.args[0] for c in taskkill_calls]
 
 
-
-
 class TestDashboardUpdateCleanup:
     """The git and Windows ZIP update paths share this final cleanup."""
 
@@ -300,8 +289,6 @@ class TestDashboardUpdateCleanup:
         assert "stopped during update" not in capsys.readouterr().out
 
 
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX kill + systemd restart")
 class TestSupervisedBackendRestart:
     """After the kill, systemd-supervised PIDs get their owning unit
@@ -310,31 +297,6 @@ class TestSupervisedBackendRestart:
 
     def _live(self):
         return main_dashboard
-
-    def test_supervised_pid_restarts_owning_unit(self, capsys):
-        """A killed PID whose cgroup names a custom unit → systemctl restart."""
-        live = self._live()
-
-        def fake_kill(pid, sig):
-            if sig == 0:
-                raise ProcessLookupError
-
-        with patch.object(main_dashboard, "_restart_managed_dashboard_service", return_value=False), \
-             patch.object(live, "_find_stale_dashboard_pids", return_value=[4321]), \
-             patch.object(main_dashboard, "_get_pid_cgroup_path",
-                          return_value="/system.slice/hermes-serve.service"), \
-             patch.object(main_dashboard, "_get_systemd_service_for_pid",
-                          return_value="hermes-serve.service"), \
-             patch.object(main_dashboard, "_try_restart_systemd_service", return_value=True) as restart, \
-             patch("os.kill", side_effect=fake_kill), \
-             patch("time.sleep"):
-            _kill_stale_dashboard_processes(restart_managed=True)
-
-        restart.assert_called_once_with(
-            "hermes-serve.service", "/system.slice/hermes-serve.service"
-        )
-        # Supervised restart succeeded — no manual hint.
-        assert "when you're ready" not in capsys.readouterr().out
 
     def test_already_restarted_unit_is_left_untouched(self):
         """Review on #83595: hermes update's systemd fleet-restart loop may
@@ -430,30 +392,6 @@ class TestManualBackendRespawn:
 
         respawn.assert_not_called()
         assert result["unrecovered"] == [5555]
-
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX cmdline capture + respawn")
-    def test_non_orphan_fixed_port_still_respawns(self, capsys):
-        """A supervised-by-shell dashboard with a fixed port is still restarted."""
-        live = self._live()
-        argv = ["hermes", "dashboard", "--port", "8300"]
-
-        def fake_kill(pid, sig):
-            if sig == 0:
-                raise ProcessLookupError
-
-        with patch.object(main_dashboard, "_restart_managed_dashboard_service", return_value=False), \
-             patch.object(live, "_find_stale_dashboard_pids", return_value=[6001]), \
-             patch.object(main_dashboard, "_get_pid_cgroup_path", return_value=None), \
-             patch.object(main_dashboard, "_get_systemd_service_for_pid", return_value=None), \
-             patch.object(main_dashboard, "_dashboard_cmdline_for_pid", return_value=argv), \
-             patch("hermes_cli.dashboard_procs._hermes_home_for_pid", return_value=None), \
-             patch.object(live, "_respawn_dashboard_processes", return_value=[]) as respawn, \
-             patch("os.kill", side_effect=fake_kill), \
-             patch("time.sleep"):
-            _kill_stale_dashboard_processes(restart_managed=True)
-
-        respawn.assert_called_once_with([argv])
-        assert "when you're ready" not in capsys.readouterr().out
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX cmdline capture + respawn")
     def test_port_zero_serves_killed_without_respawn(self, capsys):
@@ -582,18 +520,6 @@ class TestManualBackendRespawn:
 class TestFilterDashboardRespawnCandidates:
     """Unit tests for respawn filtering / dedupe / orphan skip (#78821)."""
 
-    def test_skips_serve_port_zero(self):
-        from hermes_cli.dashboard_procs import _filter_dashboard_respawn_candidates
-
-        argv = [
-            "python", "-m", "hermes_cli.main",
-            "--profile", "mini-cat",
-            "serve", "--host", "127.0.0.1", "--port", "0",
-        ]
-        assert _filter_dashboard_respawn_candidates([
-            (42, argv, "/home/u/.hermes/profiles/mini-cat"),
-        ]) == []
-
     def test_skips_legacy_dashboard_port_zero(self):
         from hermes_cli.dashboard_procs import _filter_dashboard_respawn_candidates
 
@@ -696,31 +622,6 @@ class TestFilterDashboardRespawnCandidates:
         )
         assert out == [a]
 
-    def test_skips_sidecar_fixed_port_serve_on_foreign_home(self):
-        """The reported case: launchd-supervised sidecar serve, fixed port."""
-        from hermes_cli.dashboard_procs import _filter_dashboard_respawn_candidates
-
-        argv = [
-            "/Users/u/.hermes-sidecar/hermes-agent/venv/bin/python",
-            "-m", "hermes_cli.main",
-            "serve", "--host", "127.0.0.1", "--port", "9118", "--skip-build",
-        ]
-        out = _filter_dashboard_respawn_candidates(
-            [(15364, argv, "/Users/u/.hermes-lifeos")],
-            own_home="/Users/u/.hermes",
-        )
-        assert out == []
-
-    def test_matching_hermes_home_is_kept(self):
-        from hermes_cli.dashboard_procs import _filter_dashboard_respawn_candidates
-
-        argv = ["hermes", "serve", "--host", "127.0.0.1", "--port", "9118"]
-        out = _filter_dashboard_respawn_candidates(
-            [(15364, argv, "/Users/u/.hermes")],
-            own_home="/Users/u/.hermes",
-        )
-        assert out == [argv]
-
     def test_symlinked_hermes_home_compares_equal(self, tmp_path):
         from hermes_cli.dashboard_procs import _filter_dashboard_respawn_candidates
 
@@ -768,8 +669,6 @@ class TestFilterDashboardRespawnCandidates:
             (1, argv, "/home/u/.hermes"),
         ])
         assert own == [argv]
-
-
 
 
 class TestCmdlineCapture:

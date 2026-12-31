@@ -32,6 +32,7 @@ export const fromItemValue = (item: string): string | null =>
 
 interface ModelSelectProps {
   'aria-label'?: string
+  'aria-invalid'?: boolean
   className?: string
   /** The provider's catalog row when known: the typed id is remembered under
    *  it and made visible in the pickers. Absent (provider not in the catalog)
@@ -39,6 +40,8 @@ interface ModelSelectProps {
   provider?: ModelOptionProvider
   /** Provider slug the id belongs to. Empty while none is picked. */
   providerSlug: string
+  /** Catalog ID established by a picker that disambiguates saved aliases. */
+  resolvedSlug?: string
   models: readonly string[]
   onValueChange: (model: string) => void
   value: string
@@ -52,11 +55,13 @@ interface ModelSelectProps {
  */
 export function ModelSelect({
   'aria-label': ariaLabel,
+  'aria-invalid': ariaInvalid,
   className,
   models,
   onValueChange,
   provider,
   providerSlug,
+  resolvedSlug,
   value
 }: ModelSelectProps) {
   const { t } = useI18n()
@@ -88,16 +93,18 @@ export function ModelSelect({
     }
 
     if (!models.includes(slug)) {
-      addCustomModel(providerSlug, slug, provider)
+      addCustomModel(resolvedSlug ?? providerSlug, slug, provider)
     }
   }
 
   if (typing) {
     return (
       <Input
+        aria-invalid={ariaInvalid}
         aria-label={ariaLabel}
         className={cn(CONTROL_TEXT, 'font-mono')}
         containerClassName={className}
+        data-custom-model-input=""
         onBlur={remember}
         onChange={event => onValueChange(event.target.value)}
         onKeyDown={event => {
@@ -106,6 +113,12 @@ export function ModelSelect({
             setTyping(false)
           } else if (event.key === 'Escape') {
             setTyping(false)
+          }
+        }}
+        onKeyPress={event => {
+          // The Enter that chose "Custom model…" finishes in this input; it must not submit a surrounding form.
+          if (event.key === 'Enter') {
+            event.preventDefault()
           }
         }}
         placeholder={m.customModelPlaceholder}
@@ -140,7 +153,7 @@ export function ModelSelect({
       }}
       value={toItemValue(value)}
     >
-      <SelectTrigger aria-label={ariaLabel} className={cn(className, CONTROL_TEXT)}>
+      <SelectTrigger aria-invalid={ariaInvalid} aria-label={ariaLabel} className={cn(className, CONTROL_TEXT)}>
         <SelectValue placeholder={m.model} />
       </SelectTrigger>
       <SelectContent>

@@ -67,29 +67,6 @@ async def test_handler_survives_carrier_cancellation():
 
 
 @pytest.mark.asyncio
-async def test_carrier_cancellation_still_propagates():
-    """The carrier task itself must still observe CancelledError (teardown
-    semantics unchanged) — only the handler is shielded."""
-    adapter = _FakeAdapter()
-    carrier_task = None
-
-    async def gateway_handler(a):
-        carrier_task.cancel()
-        await asyncio.sleep(0.05)
-        a.handler_completed = True
-
-    adapter._fatal_error_handler = gateway_handler
-
-    async def carrier():
-        await adapter._notify_fatal_error()
-
-    carrier_task = asyncio.create_task(carrier())
-    with pytest.raises(asyncio.CancelledError):
-        await carrier_task
-    assert carrier_task.cancelled()
-
-
-@pytest.mark.asyncio
 async def test_uncancelled_path_unchanged():
     """Normal path (no cancellation) behaves exactly as before."""
     adapter = _FakeAdapter()

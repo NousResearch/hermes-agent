@@ -41,6 +41,11 @@ $pyPin = $lock.packages.python
 $pyVersion = if ($pyPin) { ($pyPin.version -split '\+')[0] -replace '^(\d+\.\d+).*', '$1' } else { '3.11' }
 
 $store = if ($env:HERMES_RUNTIME_DIR) { $env:HERMES_RUNTIME_DIR } else { Join-Path $HOME '.hermes/tools' }
+# [IO.Directory]::Move / [IO.File]::Move resolve relative paths against the OS
+# process cwd, not PowerShell's location, so make the store absolute before
+# deriving the paths that get renamed (a relative HERMES_RUNTIME_DIR would
+# otherwise stage into one directory and swap in another).
+$store = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($store)
 $entry = Join-Path $store "uv-$($uvPin.version)-$target"
 $uv = Join-Path $entry 'uv.exe'
 

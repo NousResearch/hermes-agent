@@ -433,18 +433,33 @@ async def transcribe_one_clip(path: str, transcribe_audio=None, transcribe_audio
         if fallback.get("success"):
             logger.info("Configured STT failed for %s; recovered with local STT", path)
             result = fallback
-    if not result["success"]:
+    if not result["success"] and not result.get("no_speech"):
         logger.info("Voice transcription failed for %s: %s", path, result.get("error", "unknown error"))
         return None, GatewayInboundTranscriptionMixin._untranscribed_audio_note(path)
     transcript = result["transcript"]
-    # STT may return success=True with an empty/whitespace transcript (silence, cut-off);
-    # empty quotes make the agent reply to nothing and can loop, so emit a sentinel note.
-    # See #41603.
+    # STT may answer with no words (silence, cut-off): ``success`` with empty text, or ``no_speech``. Empty quotes
+    # make the agent reply to nothing and can loop, so emit a sentinel note. See #41603.
     if not (transcript or "").strip():
-        return None, (
-            "[The user sent a voice message but it came through "
-            "empty or inaudible — speech-to-text returned no "
-            "words. Do not guess at the content; ask the user "
-            "to resend or type it out.]"
-        )
+        # health: allow PLC0415 -- the speech stack loads on the first voice note, not with the gateway
+        from speech.transcription.transcriber import second_opinion
+        if (transcript := await asyncio.to_thread(second_opinion, path, result)) is None:
+            return None, _no_words_note(path, result)
+        logger.info("Configured STT heard no words in %s; the local engine did", path)
     return transcript, transcript_note(transcript, path)
+
+
+def _no_words_note(path: str, result: dict) -> str:
+    """The note for a clip no engine heard words in. It names the file, as the failure note does. The warning says
+    what was sent, so a recording that did have speech can be told from a silent one afterwards."""
+    size = os.path.getsize(path) if os.path.exists(path) else 0
+    logger.warning("No words heard in voice message %s (%d bytes, speech-to-text: %s)", path, size,
+                   result.get("provider") or result.get("error") or "unknown")
+    note = (
+        "[The user sent a voice message but it came through "
+        "empty or inaudible — speech-to-text returned no "
+        "words. Do not guess at the content; ask the user "
+        "to resend or type it out.]"
+    )
+    visible = GatewayInboundTranscriptionMixin._agent_audio_path(path)
+    # On its own line, in a shape ``agent.image_replay`` shortens to the name the agent can open.
+    return f"{note}\n[The user sent that recording; it is saved at: {visible}]" if visible else note

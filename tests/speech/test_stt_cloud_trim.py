@@ -38,6 +38,7 @@ if "faster_whisper" not in sys.modules:
 
 from speech.transcription.audio import (
     _cloud_trim_settings,
+    _probe_audio_duration,
     _CLOUD_TRIM_KEEP_MS_DEFAULT,
     _CLOUD_TRIM_MIN_INPUT_SECONDS,
     _CLOUD_TRIM_THRESHOLD_DB_DEFAULT,
@@ -56,15 +57,16 @@ _HAS_FFMPEG = bool(shutil.which("ffmpeg")) and bool(shutil.which("ffprobe"))
 def _write_wav(path: Path, segments) -> str:
     """Write a 16 kHz mono WAV from (kind, seconds) segments.
 
-    kind is "tone" (audible square-ish wave) or "silence".
+    kind is "tone" (audible square-ish wave), "silence", or a sample amplitude for a quieter tone.
     """
     rate = 16000
     frames = bytearray()
     for kind, seconds in segments:
         n = int(rate * seconds)
-        if kind == "tone":
-            # 400 Hz square wave at strong amplitude — unambiguous speech-band energy.
-            samples = [12000 if (i // 20) % 2 == 0 else -12000 for i in range(n)]
+        if kind != "silence":
+            # 400 Hz square wave; the default amplitude is strong — unambiguous speech-band energy.
+            level = 12000 if kind == "tone" else kind
+            samples = [level if (i // 20) % 2 == 0 else -level for i in range(n)]
         else:
             samples = [0] * n
         frames.extend(struct.pack(f"<{n}h", *samples))
@@ -247,6 +249,17 @@ class TestTrimE2E:
             assert result > 3.5  # both speech chunks survived
         finally:
             shutil.rmtree(Path(trimmed).parent, ignore_errors=True)
+
+    def test_a_quiet_recording_loses_its_pauses_not_its_words(self, tmp_path):
+        """A soft voice lies partly under -40 dB. Those words were cut out as silence, and the engine then
+        answered with few words or none (#158158)."""
+        wav = _write_wav(tmp_path / "quiet.wav", [(400, 5), (200, 5), ("silence", 6), (200, 5)])
+        trimmed = _trim_silence_for_cloud_stt(wav, {})
+        assert trimmed is not None
+        try:
+            assert _probe_audio_duration(trimmed) == pytest.approx(15.3, abs=0.5)
+        finally:
+            shutil.rmtree(Path(trimmed).parent)
 
     def test_dense_speech_untouched(self, tmp_path):
         # Continuous tone (past the short-clip gate) — nothing to trim,

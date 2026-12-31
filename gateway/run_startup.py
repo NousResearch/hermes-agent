@@ -1562,6 +1562,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         # written first would get a lower row id than them for good.
         with _log_suppressed(logging.WARNING, "Pending-message recovery failed: %s"):
             recover_gateway_pending(self)
+        from gateway.early_attach import replayed
+        replayed(self)
         # Auto-resume restart-interrupted sessions (ledger-answered ones were cleared above); a failed
         # auto-resume stays visible on the next user message.
         self._schedule_resume_pending_sessions()
@@ -1706,6 +1708,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         startup_retryable_errors: list[str] = []
         self._startup_parked_platforms = False  # fresh boot: no platform has failed yet
         self._startup_ownership_conflict = self._startup_secondary_retry_queued = False
+        from gateway.early_attach import open_window
+        open_window(self)
         (
             _aborted, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
         ) = await self._start_prefilter_platforms()

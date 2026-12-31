@@ -23,6 +23,7 @@ def ensure_exit_code(result) -> int:
 
 def _verdict_payload(result) -> dict:
     payload = asdict(result)
+    del payload["early"]
     if result.endpoint:
         from hermes_cli.gateway_runtime import endpoint_payload
         payload["endpoint"] = endpoint_payload(result.endpoint)
@@ -46,8 +47,11 @@ def cmd_gateway_ensure(args) -> None:
     try:
         # Legacy imported utilities can print; protocol stdout belongs only to us.
         with redirect_stdout(sys.stderr):
+            replace = not getattr(args, "no_replace", False)
+            # Desktop asks by variable: an older Hermes would refuse an unknown flag. Not for a gateway we start.
+            early = os.environ.pop("HERMES_GATEWAY_EARLY_ATTACH", "") == "1" and replace
             result = ensure_gateway_runtime(get_hermes_home(), timeout=float(args.timeout),
-                                            replace_existing=not getattr(args, "no_replace", False))
+                                            replace_existing=replace, **({"early": True} if early else {}))
         payload, code = _verdict_payload(result), ensure_exit_code(result)
     except (ValueError, TypeError):
         payload, code = INVALID_INVOCATION, 2

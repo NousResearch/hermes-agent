@@ -869,6 +869,7 @@ gateway:
     compressing_history: "⏳ Der Gesprächsverlauf wird noch komprimiert. Diese Nachricht wurde nicht verarbeitet. Bitte sende sie gleich noch einmal."
     another_turn_running: "⏳ In dieser Sitzung läuft noch ein anderer Zug. Zum Schutz des Transkripts wurde diese Nachricht nicht verarbeitet. Warten Sie, bis der aktive Zug abgeschlossen ist, und senden Sie sie dann erneut."
     setup_timeout: "⏳ Die Einrichtung des Zugs hing ohne Agentenaktivität und wurde abgebrochen. Bitte sende deine Nachricht erneut."
+    still_starting: "⏳ Hermes startet noch. Deine Nachricht wartet und läuft von selbst, sobald es geht."
     setup_waiting: "⏳ Dieser Zug startet noch ({minutes} Min., noch keine Agentenaktivität). Deine Nachricht ist eingereiht. Mit /stop brichst du ihn und alles Eingereihte ab."
     behavior_queue_short: "reiht für nächsten Zug ein"
     behavior_queue_long: "Nachrichten werden für den nächsten Zug eingereiht, während Hermes beschäftigt ist."

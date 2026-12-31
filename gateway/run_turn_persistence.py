@@ -355,6 +355,10 @@ class GatewayTurnPersistenceMixin:
             "provider": agent_result.get("provider", ""),
         })
 
+        from gateway.early_attach import is_open
+        if is_open(self) and not self._running:  # they need the bots: the start runs them after the logins
+            return
+
         # Pending process watchers (check_interval on background processes)
         try:
             from terminal_backends.process_registry import process_registry

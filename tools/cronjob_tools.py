@@ -872,6 +872,11 @@ def _action_run(job: dict[str, Any], a: dict[str, Any]) -> str:
         scan_error = _scan_cron_prompt(extra_prompt)
         if scan_error:
             return tool_error(scan_error, success=False)
+    from cron.scheduler import _normalize_deliver_value
+    if _normalize_deliver_value(job.get("deliver", "local")) != "local":
+        from gateway.early_attach import still_connecting
+        if waiting := still_connecting():  # the run's result would have no bot to go through
+            return tool_error(waiting, success=False)
     # Primary-routed satellite delivery has no sender outside the gateway: hand the run to its ticker.
     handed_off = _hand_off_primary_routed_run(job, extra_prompt=extra_prompt)
     if handed_off is not None:

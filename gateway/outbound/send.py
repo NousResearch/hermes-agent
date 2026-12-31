@@ -554,6 +554,9 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
     except Exception:
         sender = None
     if sender is None:
+        from gateway.early_attach import still_connecting
+        if waiting := still_connecting(platform):
+            return {"error": waiting}
         return {"error": (f"No live adapter for platform '{platform_name}'. Is the gateway running with this platform "
                           f"connected? For out-of-process delivery (e.g. cron in a separate process), the platform "
                           f"plugin must register a standalone_sender_fn on its PlatformEntry.")}

@@ -392,13 +392,15 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None):
+async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None,
+                          early=False):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
     ``sessions_only``: a gateway this call has to start serves sessions only (no messaging platform,
     no cron ticker, no platform plugin recovery: ``gateway.run_sessions_only``), for a one-shot run
     that answers one prompt and exits. A running gateway is attached to as it is. None: this process
     is such a run (the ``-q`` path's ``HERMES_SINGLE_QUERY_SESSION`` marker).
+    ``early``: a person's chat; also attach while the chat platforms are still logging in.
     ``subject``: mint the ticket for this principal (the caller's authenticated dashboard user)
     rather than the socket identity; only a peer the owner already trusts may name one.
     ``max_size``: the largest frame accepted; a ``session.resume`` answer carries the whole history.
@@ -431,7 +433,7 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
         if sessions_only is None:
             sessions_only = os.environ.get("HERMES_SINGLE_QUERY_SESSION") == "1"
         result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True,
-                                                    sessions_only=sessions_only)
+                                                    sessions_only=sessions_only, **({"early": True} if early else {}))
         if not attachable(result) or (_REFUSE_RESTART_WAIT.get() and result.state != "ready"):
             detail = getattr(result, "detail", None)
             if result.reason_code == "runtime_exited" and detail:

@@ -89,7 +89,8 @@ def failure_message(receipt: GatewayDiscovery) -> str:
     return "\n".join([head, *(f"gateway {receipt.state}: {line}" for line in lines)])
 
 
-def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, timeout: float) -> GatewayAttach:
+def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, timeout: float,
+                   early: bool = False) -> GatewayAttach:
     """Attach a local client to the owner serving ``home`` (the caller's profile home).
 
     ``start`` ensures the owner (a client's first launch); otherwise this only discovers it, except
@@ -107,10 +108,11 @@ def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, time
         return GatewayAttach(refused)
     with lock_decision(home):  # decided for the home asked about, kept for its resolved owner
         home = gateway_profile_home(home)
-        receipt = (ensure_gateway_runtime(home, timeout=timeout, idle_exit=True) if start
+        flags = {"early": True} if early else {}  # see ensure_gateway_runtime
+        receipt = (ensure_gateway_runtime(home, timeout=timeout, idle_exit=True, **flags) if start
                    else discover_gateway_endpoint(home, timeout=min(timeout, DISCOVER_TIMEOUT)))
         if not start and recover and not attachable(receipt):
-            receipt = ensure_gateway_runtime(home, timeout=timeout, idle_exit=True)
+            receipt = ensure_gateway_runtime(home, timeout=timeout, idle_exit=True, **flags)
     if not attachable(receipt):
         return GatewayAttach(receipt)
     return GatewayAttach(receipt, mint_ticket(home, receipt.endpoint))

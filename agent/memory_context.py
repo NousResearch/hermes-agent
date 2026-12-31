@@ -9,6 +9,7 @@ leaves the agent. Pure text formatting: no provider calls, no profile state.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections import Counter
@@ -16,7 +17,7 @@ from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
-from session_rules.turns import sanitize_context
+from session_rules.turns import message_uid_or_none, sanitize_context, stamp_message_uid
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.message_metadata import RECALL_SPANS
 from agent.quoted_memory_block import QUOTED_NOTE_LEAD, relabel_imitated_memory_block
@@ -37,7 +38,7 @@ def provider_visible_messages(messages: Any) -> Any:
             "display_metadata": {
                 key: value
                 for key, value in row["display_metadata"].items()
-                if key not in {"display_text", "plugin_card", VOICE_TRANSCRIPT_METADATA_KEY}
+                if key not in {"display_text", "plugin_card", VOICE_TRANSCRIPT_METADATA_KEY, _RECALL_BOUNDARY, RECALL_ORIGIN}
             },
         }
         if (
@@ -521,14 +522,18 @@ def arm_recall_announcement(agent: Any, turn_recall: TurnRecall, recall: str, hi
     return first
 
 
-def persist_recall_origin(agent: Any, store: Any, row_id: int, digests: Optional[list[str]]) -> None:
+def persist_recall_origin(agent: Any, store: Any, row_id: int, digests: Optional[list[str]],
+                          projection: Optional[str] = None) -> None:
     """Merge a committed row's recall provenance into its ``display_metadata`` (caller holds the persist
     lock). Best effort: a row without it re-sends its recall after a reload, never suppresses it."""
     merge = getattr(store, "merge_message_display_metadata", None)
     if not callable(merge):
         return
     try:
-        merge(agent.session_id, row_id, display_kind=None, display_metadata={RECALL_ORIGIN: digests})
+        metadata: dict[str, Any] = {RECALL_ORIGIN: digests}
+        if projection:
+            metadata[_RECALL_BOUNDARY] = projection
+        merge(agent.session_id, row_id, display_kind=None, display_metadata=metadata)
     except Exception:
         logger.warning("recall provenance backfill failed for session=%s", agent.session_id or "none", exc_info=True)
 
@@ -549,6 +554,41 @@ def _owned_suffix(text: str, digests: Iterable[str]) -> Optional[re.Match[str]]:
     start = text.rfind(_RECALL_HEAD)
     owned = _RECALL_BLOCK_RE.fullmatch(text, start) if start >= 0 else None
     return owned if owned is not None and _recall_digest(owned.group(1)) in set(digests) else None
+
+
+_RECALL_BOUNDARY = "recall_boundary"
+
+
+def _projection_digest(uid: str, clean: str, wire: str) -> str:
+    data = json.dumps([uid, clean, wire], ensure_ascii=False)
+    return hashlib.blake2b(data.encode("utf-8", errors="surrogatepass"), digest_size=16).hexdigest()
+
+
+def stamp_recall_projection(row: dict[str, Any], clean: Any, wire: str) -> Optional[str]:
+    """Bind a projected prefix to the durable user row. The origin stamp owns the block itself."""
+    if not isinstance(clean, str) or not isinstance(row.get("content"), str):
+        return None
+    clean = sanitize_context(clean).strip()
+    if row["content"] == clean:
+        return None
+    digest = _projection_digest(stamp_message_uid(row), clean, wire)
+    row["display_metadata"] = {**(row.get("display_metadata") or {}), _RECALL_BOUNDARY: digest}
+    return digest
+
+
+def recalled_sidecar_text(message: dict[str, Any]) -> str:
+    """Only an attested suffix may supply evidence, even if a plugin pasted a complete fence."""
+    content, wire = message.get("content"), message.get("api_content")
+    if message.get("role") != "user" or not isinstance(content, str) or not isinstance(wire, str):
+        return ""
+    owned = _owned_suffix(wire, recall_origin_digests(message))
+    if owned is None:
+        return ""
+    if not wire.startswith(content + "\n\n"):
+        uid = message_uid_or_none(message)
+        if not uid or message["display_metadata"].get(_RECALL_BOUNDARY) != _projection_digest(uid, content, wire):
+            return ""
+    return owned.group(1).strip()
 
 
 def extend_owned_recall(message: Mapping[str, Any], api_content: str, recall: str, missing: str) -> tuple[str, str]:

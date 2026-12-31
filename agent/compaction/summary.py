@@ -81,6 +81,7 @@ from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
+from agent.memory_context import recalled_sidecar_text
 from agent.message_metadata import data_use_requirement, typed_ask_text
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_messages_tokens_rough
 from agent.redact import redact_sensitive_text
@@ -839,6 +840,35 @@ def render_tool_calls_for_summary(
     return "\n[Tool calls:\n" + "\n".join(rendered) + "\n]", call_count
 
 
+def summary_recall_text(row: dict[str, Any]) -> str:
+    """One source of truth for fresh summaries and prepared-window identity."""
+    if not row.get("api_content") or is_before_summary(row):
+        return ""
+    if not _turns._is_real_user_turn(row) or is_user_role_scaffolding(row):
+        return ""
+    return recalled_sidecar_text(row)
+
+
+def _recent_recall_evidence(turns: list[dict[str, Any]]) -> str:
+    """Keep recent distinct prefetch blocks in the provider budget, outside quoted user turns."""
+    from agent.context_engine import MEMORY_CONTEXT_MAX_CHARS
+
+    label = "Historical memory recall (newest first):"
+    remaining = MEMORY_CONTEXT_MAX_CHARS - len(label)
+    blocks: dict[str, None] = {}
+    for row in reversed(turns):
+        text = summary_recall_text(row)
+        if not text or text in blocks:
+            continue
+        remaining -= len(text) + 2
+        if remaining < 0 and blocks:
+            break
+        blocks[text] = None
+        if remaining <= 0:
+            break  # The provider-section sanitizer bounds even one oversized block.
+    return _redact_compaction_text("\n\n".join([label, *blocks])) if blocks else ""
+
+
 class SummaryGenerationMixin:
     """Summary LLM dispatch, prompt assembly, static fallback, and failure classification."""
 
@@ -1322,7 +1352,9 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         has_user_turn = self._summary_has_user_turn
         if has_user_turn is None:
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
-        messages = self._build_summary_prompt(content_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn)
+        # A provider's explicit checkpoint takes precedence over historical recall (#144449).
+        evidence = memory_context or _recent_recall_evidence(turns_to_summarize)
+        messages = self._build_summary_prompt(content_to_summarize, summary_budget, focus_topic, evidence, has_user_turn)
         messages[1:1] = typed_turns
         messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
         try:

@@ -1342,9 +1342,6 @@ def _stamp_api_content_sidecar(
     )
     if _api_content is None or _api_content == durable_content:
         return
-    _turn_user_msg["api_content"] = _api_content
-    _origin = memory_context.stamp_recall_origin(_turn_user_msg, ext_prefetch_cache)
-
     # When another writer materialized this turn's user row BEFORE the sidecar existed — in-place
     # preflight compaction, or a close/early flush that raced the prologue (#102194) — the crash
     # persist marker-skips the message and the stamp never reaches the DB, so the next turn replays
@@ -1358,6 +1355,9 @@ def _stamp_api_content_sidecar(
     # it, the stamp can land in between, see no id, return — and the flush then marks the message
     # persisted with ``api_content = NULL``, leaving no writer to correct the row.
     with _persist_lock(agent):
+        _turn_user_msg["api_content"] = _api_content
+        _origin = memory_context.stamp_recall_origin(_turn_user_msg, ext_prefetch_cache)
+        projection = memory_context.stamp_recall_projection(_turn_user_msg, durable_content, _api_content) if _origin else None
         _row_id = _turn_user_msg.get("_row_id")
         _in_place_compacted = preflight_compressed and bool(getattr(agent, "_last_compaction_in_place", False))
         _db = _turn_session_db(agent)
@@ -1367,9 +1367,12 @@ def _stamp_api_content_sidecar(
         _store = agent_interface(agent)
         _db = _store.messages if _store is not None else _db
         try:
+            if _origin and _row_id is None and _store is not None:
+                # Pin the in-place copy's sidecar and provenance writes to the same row.
+                _row_id = _db.latest_row_id(agent.session_id, require_text=False)
             if isinstance(_row_id, int):
-                _db.set_message_api_content(agent.session_id, _row_id, durable_content, _api_content)
-                memory_context.persist_recall_origin(agent, _db, _row_id, _origin)
+                if _db.set_message_api_content(agent.session_id, _row_id, durable_content, _api_content):
+                    memory_context.persist_recall_origin(agent, _db, _row_id, _origin, projection)
             else:
                 # No address for the provenance: the reloaded row's recall is re-sent once (conservative).
                 # Compacted copies carry no row id; positional is safe only because

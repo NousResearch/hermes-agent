@@ -10,6 +10,16 @@ const chatOf = (box: Element) =>
   box.closest<HTMLElement>('[data-floating-composer-target]')?.dataset.floatingComposerTarget ??
   box.closest<HTMLElement>('[data-composer-target]')?.dataset.composerTarget
 
+let holdKey: ((event: KeyboardEvent) => void) | undefined
+
+/** For the app's key dispatcher, which hears a key before the hold's own listener and would answer an old chat's
+ *  approval with it: whether the hold took this key. */
+export function heldFromOldChats(event: KeyboardEvent): boolean {
+  holdKey?.(event)
+
+  return event.defaultPrevented
+}
+
 /**
  * From the Enter that asks Hermes until its new chat is in front, the chats already open take no typing: the search
  * box or page closes first, and the keyboard would land in an old chat's message box, where a second Enter sends the
@@ -22,7 +32,14 @@ const chatOf = (box: Element) =>
 export function holdOldChats(): (newChat?: string) => void {
   const listening = new AbortController()
   let asked: string | undefined
-  const end = () => listening.abort()
+
+  const end = () => {
+    listening.abort()
+
+    if (holdKey === onKey) {
+      holdKey = undefined
+    }
+  }
 
   const oldBox = (target: EventTarget | null) => {
     const box = target instanceof Element ? target.closest<HTMLElement>(MESSAGE_BOX) : null
@@ -49,6 +66,7 @@ export function holdOldChats(): (newChat?: string) => void {
     }
   }
 
+  holdKey = onKey
   const options = { capture: true, signal: listening.signal }
   window.addEventListener('focusin', onFocus, options)
   window.addEventListener('keydown', onKey, options)

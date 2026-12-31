@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
+import { heldFromOldChats } from '@/app/contrib/hooks/hold-old-chats'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
@@ -801,7 +802,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      if (handleApprovalKey(event)) {
+      if (heldFromOldChats(event) || handleApprovalKey(event)) {
         return
       }
 

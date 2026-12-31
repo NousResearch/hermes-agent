@@ -52,6 +52,17 @@
   padding-inline: var(--page-content-inset);
 }
 
+/* A fold lines up with the card above it: its caret under the unread dot, its words under the name. */
+:where(:root[data-shell='portal']) .inbox-list .inbox-fold-toggle {
+  --tw-ring-inset: inset;
+
+  padding-inline-start: calc(var(--page-content-inset) - 0.125rem);
+}
+
+:where(:root[data-shell='portal']) .inbox-list .inbox-fold {
+  margin-inline-start: var(--page-content-inset);
+}
+
 /* The empty card sits under the header, as on Routines. */
 :where(:root[data-shell='portal']) .inbox-body > [data-page-surface] {
   place-items: start stretch;
@@ -99,6 +110,11 @@
   inset-block-start: 0.4375rem;
   inset-inline-end: 0.625rem;
   color: var(--ui-text-tertiary);
+}
+
+/* A folded row is lower: the button stays level with its time. */
+.inbox-fold .inbox-row-menu {
+  inset-block-start: 0.25rem;
 }
 
 @media (hover: hover) and (pointer: fine) {

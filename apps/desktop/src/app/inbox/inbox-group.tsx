@@ -119,7 +119,7 @@ function OlderResults({ foldKey, jobName, now, older, ...row }: OlderResultsProp
       </button>
       {open && (
         // Lighter than the card above: the same rows, without the card fill.
-        <div className="ml-4 border-l border-(--ui-stroke-tertiary) [--ui-bg-card:transparent]">
+        <div className="inbox-fold ml-4 border-l border-(--ui-stroke-tertiary) [--ui-bg-card:transparent]">
           <ul className="flex flex-col" id={listId} ref={listRef}>
             {shown.map(item => (
               <li data-inbox-key={item.key} key={item.key}>

@@ -1146,7 +1146,8 @@ export const zhHantSettings = {
         '遠端主機上未安裝 Hermes。請在遠端安裝（curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh）或設定 Hermes 路徑。',
       sshErrPlatform: '不支援的遠端平台。Hermes Desktop 的 SSH 模式支援 Linux、macOS 和 Windows 遠端主機。',
       sshRetryPaused: (seconds: number) => `重試已暫停，請在 ${seconds} 秒後再試。`,
-      sshErrTimeout: 'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。',
+      sshErrTimeout:
+        'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。如果使用 SSH 金鑰需要核准，請檢查是否有待處理的授權要求。',
       sshErrUpdateRequired: '使用 Desktop SSH 連線前，請更新遠端主機上的 Hermes。',
       sshErrInteractiveAuth:
         'Tailscale SSH 需要互動式瀏覽器驗證。請在終端機執行 `ssh <host> true` 完成驗證後重試——Hermes 以非互動方式執行 SSH。',

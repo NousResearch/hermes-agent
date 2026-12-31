@@ -1079,9 +1079,10 @@ export interface HermesTerminalSession {
   id: string
   shell: string
   /** No shell was started: the tab's gateway was removed (`missing`), has no
-   *  shell transport (`no-shell`), or runs a Hermes that predates remote host
-   *  terminals (`too-old`). */
-  unavailable?: 'missing' | 'no-shell' | 'too-old' | 'unresolved'
+   *  shell transport (`no-shell`), runs a Hermes that predates remote host
+   *  terminals (`too-old`), uses a surface that disables them
+   *  (`unsupported-surface`), or refused without saying which (`no-terminal`). */
+  unavailable?: 'missing' | 'no-shell' | 'no-terminal' | 'too-old' | 'unresolved' | 'unsupported-surface'
   /** Server-owned process and replay; do not restore renderer scrollback. */
   persistent?: boolean
 }

@@ -2079,7 +2079,8 @@ export const esOverrides = {
       sshErrPlatform:
         'Plataforma remota no compatible. El modo SSH de Hermes Desktop admite hosts remotos Linux, macOS y Windows.',
       sshRetryPaused: (seconds: number) => `Reintento en pausa durante ${seconds} s.`,
-      sshErrTimeout: 'La conexión SSH agotó el tiempo de espera. Es posible que el host no responda o esté en reposo.',
+      sshErrTimeout:
+        'La conexión SSH agotó el tiempo de espera. Es posible que el host no responda o esté en reposo. Si tu clave SSH requiere aprobación, comprueba si hay una solicitud pendiente.',
       sshErrUpdateRequired: 'Actualiza Hermes en el host remoto antes de conectarte con Desktop SSH.',
       sshErrInteractiveAuth:
         'Tailscale SSH requiere una comprobación interactiva del navegador. Ejecuta `ssh <host> true` en la terminal, completa la comprobación y vuelve a intentarlo; Hermes ejecuta SSH de forma no interactiva.',
@@ -5313,6 +5314,10 @@ export const esOverrides = {
     terminalGatewayNoShellBody:
       'Este gateway no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayTooOldBody: 'El Hermes de este gateway es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes se ejecuta allí como panel sin terminales. En ese equipo, ejecuta `hermes gateway migrate --backends --apply` y abre una terminal nueva.',
+    terminalGatewayNoTerminalBody:
+      'Esa dirección no abrió una terminal ni indicó el motivo: quizá no las ofrece o su Hermes es demasiado antiguo. Comprueba la dirección y actualiza Hermes allí.',
     terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus gateways guardados, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.',
     terminalPasteRefused:
       'El navegador bloqueó el pegado. Pulsa Mayús+Insert o permite pegar en los ajustes del navegador e inténtalo de nuevo.',

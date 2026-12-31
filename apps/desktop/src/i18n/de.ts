@@ -2083,7 +2083,8 @@ export const deOverrides = {
       sshErrPlatform:
         'Nicht unterstützte Remote-Plattform. Der Desktop-SSH-Modus von Hermes unterstützt Linux-, macOS- und Windows-Remote-Hosts.',
       sshRetryPaused: (seconds: number) => `Erneuter Versuch für ${seconds} Sek. pausiert.`,
-      sshErrTimeout: 'SSH-Verbindung ist ausgelaufen. Der Host ist möglicherweise nicht erreichbar oder schläft.',
+      sshErrTimeout:
+        'SSH-Verbindung ist ausgelaufen. Der Host ist möglicherweise nicht erreichbar oder schläft. Falls Ihr SSH-Schlüssel eine Freigabe erfordert, prüfen Sie, ob eine Anfrage aussteht.',
       sshErrUpdateRequired: 'Aktualisieren Sie Hermes auf dem Remote-Host, bevor Sie sich mit Desktop-SSH verbinden.',
       sshErrInteractiveAuth:
         'Tailscale SSH erfordert eine interaktive Browser-Prüfung. Führen Sie im Terminal `ssh <host> true` aus, schließen Sie die Prüfung ab und versuchen Sie es erneut – Hermes führt SSH nicht interaktiv aus.',
@@ -5329,6 +5330,10 @@ export const deOverrides = {
     terminalGatewayNoShellBody:
       'Dieser Gateway bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.',
     terminalGatewayTooOldBody: 'Das Hermes auf diesem Gateway ist zu alt für Remote-Terminals. Aktualisiere Hermes dort und öffne dann ein neues Terminal.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes läuft dort als Dashboard ohne Terminals. Führe auf dem Computer `hermes gateway migrate --backends --apply` aus und öffne dann ein neues Terminal.',
+    terminalGatewayNoTerminalBody:
+      'Diese Adresse hat kein Terminal geöffnet und keinen Grund genannt: Vielleicht bietet sie keine an, oder Hermes ist dort zu alt. Prüfe die Adresse und aktualisiere Hermes dort.',
     terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
     terminalPasteRefused:
       'Dein Browser hat das Einfügen blockiert. Drücke Umschalt+Einfg oder erlaube das Einfügen in den Browsereinstellungen und versuche es erneut.',

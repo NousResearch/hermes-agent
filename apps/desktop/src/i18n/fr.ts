@@ -2089,7 +2089,8 @@ export const frOverrides = {
       sshErrPlatform:
         'Plateforme distante non prise en charge. Le mode SSH de Hermes Desktop supporte les hôtes distants Linux, macOS et Windows.',
       sshRetryPaused: (seconds: number) => `Nouvelle tentative suspendue pendant ${seconds} s.`,
-      sshErrTimeout: "Expiration de la connexion SSH. L'hôte peut être inaccessible ou en veille.",
+      sshErrTimeout:
+        "Expiration de la connexion SSH. L'hôte peut être inaccessible ou en veille. Si votre clé SSH nécessite une approbation, vérifiez si une demande est en attente.",
       sshErrUpdateRequired: "Mettez à jour Hermes sur l'hôte distant avant de vous connecter avec Desktop SSH.",
       sshErrInteractiveAuth:
         'Tailscale SSH exige une vérification interactive dans le navigateur. Exécutez `ssh <host> true` dans le terminal, terminez la vérification, puis réessayez — Hermes exécute SSH de façon non interactive.',
@@ -5338,6 +5339,10 @@ export const frOverrides = {
     terminalGatewayNoShellBody:
       'Cette passerelle n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayTooOldBody: 'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes y fonctionne comme tableau de bord sans terminaux. Sur cet ordinateur, exécutez `hermes gateway migrate --backends --apply`, puis ouvrez un nouveau terminal.',
+    terminalGatewayNoTerminalBody:
+      'Cette adresse n’a ouvert aucun terminal, sans dire pourquoi : elle n’en propose peut-être pas, ou son Hermes est trop ancien. Vérifiez l’adresse et mettez Hermes à jour là-bas.',
     terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalPasteRefused:
       'Votre navigateur a bloqué le collage. Appuyez sur Maj+Inser, ou autorisez le collage dans les réglages du navigateur et réessayez.',

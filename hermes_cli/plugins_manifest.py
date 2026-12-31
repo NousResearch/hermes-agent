@@ -636,7 +636,7 @@ def _constraint_failure(dep_id: str, installed_version: str, constraint: str) ->
     """
     if not constraint or _satisfies_version(installed_version, constraint):
         return None
-    installed = installed_version or "unknown/unversioned"
+    installed = installed_version if _version_tuple(installed_version) is not None else "unknown/unversioned"
     return f"{dep_id} (installed {installed}, need {constraint})"
 
 

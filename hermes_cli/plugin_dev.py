@@ -394,7 +394,7 @@ def _check_manifest_v2(report: DoctorReport, manifest: Any, installed_manifests:
         available[getattr(manifest, "key", None) or manifest.name] = manifest
         for failure in _resolve_dependencies(available, manifest):
             report.warning(
-                f"requires plugin {failure} — dependency is missing, disabled, or "
+                f"requires plugin {failure} — dependency is not installed or "
                 "version-incompatible in the installed profile")
     else:
         for dep in declared_deps:

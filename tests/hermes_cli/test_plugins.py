@@ -2715,6 +2715,15 @@ class TestResolveDependenciesRecursive:
         }
         assert _resolve_dependencies(manifests, manifests["a"]) == []
 
+    def test_unparseable_dependency_version_reported_unknown_unversioned(self):
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b", "version_range": ">=2.0"}]),
+            "b": self._manifest("b", version="banana"),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("b" in m and "unknown/unversioned" in m and ">=2.0" in m for m in missing), missing
+        assert not any("banana" in m for m in missing), missing
+
     def test_cycle_closing_edge_still_validates_version_range(self):
         """A v1 -> B -> A >=2 reports the conflict on the cycle-closing edge."""
         manifests = {
@@ -2896,7 +2905,13 @@ class TestDoctorDependencyInspection:
         )
         report = doctor_plugin(plugin)
         messages = [finding.message for finding in report.findings]
-        assert any("ghost-plugin" in message and ">=1.0" in message for message in messages), messages
+        assert any(
+            "ghost-plugin" in message
+            and ">=1.0" in message
+            and "not installed or version-incompatible" in message
+            for message in messages
+        ), messages
+        assert all("disabled" not in message for message in messages), messages
 
 
 class TestOwnershipAwareHookTeardown:

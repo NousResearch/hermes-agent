@@ -38,11 +38,13 @@ _REPLY_TURN_FIELDS = frozenset({'clarify_batch', 'api_text', 'model_override'})
 @dataclass(frozen=True, slots=True)
 class ReplyClient:
     """What the gateway verified about the connection that typed a reply: its actor, the creation label
-    of its chats, and the launch proofs its own ``session.create`` passes (``session_controls``)."""
+    of its chats, the launch proofs its own ``session.create`` passes (``session_controls``), and the
+    connection itself, weakly (a closed one is gone by the claim)."""
     actor: object
     source: str
     client_local: bool
     desktop_local: bool
+    connection: weakref.ref
 
 
 def note_reply_client(connection, ref, request_id):
@@ -64,7 +66,7 @@ def note_reply_client(connection, ref, request_id):
     clients = _REPLY_CLIENTS.setdefault(authority, {})
     clients[(ref.session_id, request_id)] = ReplyClient(
         connection.actor, source, bool(getattr(connection, 'native_owner', False)),
-        bool(getattr(connection.transport, 'desktop_local', False)))
+        bool(getattr(connection.transport, 'desktop_local', False)), weakref.ref(connection))
     while len(clients) > _MAX_REPLY_CLIENTS:
         clients.pop(next(iter(clients)))
 
@@ -180,8 +182,23 @@ async def fork(authority, ref, row, data):
     forked = restore_local_session(authority, staged['session_id'])
     if _stopped(authority, ref, row):
         return STOPPED
+    await _open_for(client, forked)
     await authority.submit(client.actor, Submission(uuid.uuid4().hex, forked, payload, 'queue'))
     return forked
+
+
+async def _open_for(client, forked):
+    """Open the new chat on the connection that typed the reply before anything runs there, as that
+    client's own ``session.create`` does: a question the first turn asks then reaches its window
+    instead of finding no viewer. A connection that closed meanwhile opens nothing, and a failed open
+    costs only that; the reply runs either way."""
+    connection = client.connection()
+    if connection is None:
+        return
+    try:
+        await connection.resume(forked, {'omit_messages': True})
+    except Exception:  # health: allow BLE001 -- the reply still runs; only its first question may find no viewer
+        logger.warning('Could not open the continued chat %s for its client', forked.session_id, exc_info=True)
 
 
 def _note_pointer(authority, ref, row, text, forked):

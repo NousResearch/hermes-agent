@@ -15,6 +15,7 @@ import gateway.session_managed_worker
 from gateway.session_authority import SessionAuthority, admission_row
 from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_cron_fork import _REPLY_CLIENTS, reply_payload
+from gateway.owner_identity import principal_subject
 from gateway.session_inbox import INTERNAL_PROVIDER
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 from tests.fixtures.storage_read import session_row, transcript_rows
@@ -23,21 +24,25 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 _CARD = {'layer': 'gateway', 'code': 'cron_session_read_only', 'retryable': False}
 _BRIEF = [('user', 'summarize the inbox'), ('assistant', 'Inbox summary: nothing urgent.')]
 _JOB_CHAT = 'cron-session'
-_PERSON = 'desktop-user'
 # What the Desktop's ``prompt.submit`` carries for an ordinary typed reply, plus the owner's ``client`` stamp.
 _DESKTOP_TURN = {'surface': 'desktop', 'clarify_batch': True, 'client': {'name': 'hermes-desktop', 'kind': 'desktop'}}
-_CAPABILITIES = frozenset({'session:create', 'session:read', 'session:control', 'session:submit', 'session:operator'})
+_DESKTOP_TICKET = {'user_id': 'desktop-user', 'native_bootstrap': True}
+_PERSON = principal_subject(_DESKTOP_TICKET)
 
 
-def _desktop(owner, *, desktop_local=True, identity=None, capabilities=_CAPABILITIES):
-    """A connection as ``prompt.submit`` sees it: the local Desktop's native ticket by default."""
-    actor = SessionActor(_PERSON, owner.profile_id, capabilities, 'viewer')
-    transport = SimpleNamespace(desktop_local=desktop_local, auth_identity=identity or {'native_bootstrap': True})
-    return SimpleNamespace(authority=owner, actor=actor, transport=transport, native_owner=True)
+def _desktop(owner, *, desktop_local=True, identity=_DESKTOP_TICKET):
+    """The connection a reply is typed on, as ``prompt.submit`` sees it, with the job's chat open: the
+    local Desktop's native ticket by default."""
+    from gateway.session_controls import AuthorityConnection
+    transport = SimpleNamespace(desktop_local=desktop_local, auth_identity=identity, write=lambda frame: True,
+                                close=lambda: None)
+    connection = AuthorityConnection(owner, transport, identity, operator=True)
+    connection.subscriptions[_JOB_CHAT] = 'viewing'  # session.resume of the job's chat
+    return connection
 
 
 @pytest.fixture
-def job_chat(owner, monkeypatch, tmp_path):
+def job_chat(authority_cwd_in_tmp, owner, monkeypatch, tmp_path):
     """A finished job's chat holding ``_BRIEF``, on an owner that can mint ordinary chats."""
     from cron import scheduler
     from gateway.config import Platform
@@ -206,8 +211,8 @@ async def test_the_copied_brief_keeps_each_rows_display_kind(job_chat):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('identity', [
-    {'native_bootstrap': True},  # the CLI or TUI on this machine: a native ticket without ``desktop_local``
-    {'provider': INTERNAL_PROVIDER},  # the dashboard's embedded TUI
+    _DESKTOP_TICKET,  # the CLI or TUI on this machine: a native ticket without ``desktop_local``
+    {'user_id': 'desktop-user', 'provider': INTERNAL_PROVIDER},  # the dashboard's embedded TUI
 ], ids=['native-terminal', 'embedded-tui'])
 async def test_a_client_that_cannot_follow_the_reply_keeps_the_card(job_chat, identity):
     """The CLI and TUI cannot switch to the new chat, so the message would run where nobody watches
@@ -275,21 +280,24 @@ async def test_a_reply_no_client_was_recorded_for_keeps_the_card(job_chat):
 
 
 @pytest.mark.asyncio
-async def test_the_desktops_own_prompt_submit_records_its_reply(job_chat):
-    """Through the connection's real ``prompt.submit``: the Desktop's reply forks as this connection's."""
-    from gateway.session_controls import AuthorityConnection
-
+async def test_the_desktops_own_prompt_submit_records_its_reply(job_chat, monkeypatch):
+    """Through the connection's real ``prompt.submit``: the Desktop's reply forks as this connection's,
+    and the new chat is open on it before its first turn runs (a question it asks finds the window)."""
     owner, ref = job_chat.owner, SessionRef(job_chat.owner.profile_id, _JOB_CHAT)
-    transport = SimpleNamespace(desktop_local=True, write=lambda frame: True, close=lambda: None)
-    connection = AuthorityConnection(owner, transport, {'user_id': _PERSON, 'native_bootstrap': True},
-                                     operator=True)
-    connection.subscriptions[_JOB_CHAT] = 'viewing'  # the job's chat is open in this window (session.resume)
+    connection, open_at_submit, submit = _desktop(owner), {}, owner.submit
+
+    async def submitted(actor, submission, **kwargs):
+        open_at_submit[submission.ref.session_id] = submission.ref.session_id in connection.subscriptions
+        return await submit(actor, submission, **kwargs)
+
+    monkeypatch.setattr(owner, 'submit', submitted)
     await connection.submit(ref, {'text': 'approve', 'input_id': 'typed-1'})
     complete, forked = await _settle(job_chat)
 
     assert not _REPLY_CLIENTS.get(owner) and complete['status'] == 'complete'
     assert owner.sessions[forked].source.user_id == connection.actor.subject
     assert json.loads(job_chat.adapter.policies[forked].config_json)['desktop_local'] is True
+    assert open_at_submit[forked] is True
 
 
 def test_an_ordinary_chat_records_no_reply_client(owner):

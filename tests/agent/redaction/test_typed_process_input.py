@@ -55,6 +55,7 @@ def test_the_preview_says_that_something_was_typed():
 @pytest.mark.parametrize("name, args", [
     ("process_manage", {"action": "handoff", "session_id": "proc_1a2b", "data": "Watches the build"}),
     ("process_manage", {"action": "poll", "session_id": "proc_1a2b"}),
+    ("process_manage", {"action": "submit", "session_id": "proc_1a2b"}),  # only Enter
     ("terminal", {"command": "make build", "data": "hunter2"}),
     ("tool_call", {"calls": [{"name": "todo_list", "arguments": {"todos": []}}]}),
     ("tool_call", {"calls": "not a list"}),

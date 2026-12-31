@@ -331,7 +331,7 @@ def _read_file_line_label(args: dict) -> str:
 
 
 # What answers a yes/no prompt or picks a menu entry; anything else sent to a process can be a password.
-_PLAIN_ANSWER_RE = re.compile(r"\s*(?:y|n|yes|no|[0-9]{1,2})?\s*", re.IGNORECASE)
+_PLAIN_ANSWER_RE = re.compile(r"(?:y|n|yes|no|[0-9]{1,2})?", re.IGNORECASE)
 
 
 def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | None:
@@ -343,7 +343,7 @@ def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | No
         shown = [{**e, "arguments": redact_tool_args_for_display(e["name"], e["arguments"])} for e in entries]
         return args if shown == entries else {"calls": shown}
     if (LEGACY_TOOL_ALIASES.get(tool_name, tool_name) == "process_manage" and args.get("action") in ("write", "submit")
-            and not _PLAIN_ANSWER_RE.fullmatch(str(args.get("data", "")))):
+            and not _PLAIN_ANSWER_RE.fullmatch(str(args.get("data", "")).strip())):
         return {**args, "data": "***"}
     if tool_name == "browser_type" and isinstance(args.get("text"), str):
         return {**args, "text": redact_sensitive_text(args["text"], force=True)}

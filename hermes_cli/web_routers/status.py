@@ -75,15 +75,15 @@ _session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.
 _STATUS_ACTIVE_SESSIONS_TIMEOUT = 0.75
 # The count is a "sessions active in the last 5 min" garnish: a few seconds stale is invisible, while
 # recounting per poll rebuilds the local lineage index each time on a fresh read-only handle (#155093).
-_STATUS_ACTIVE_SESSIONS_TTL = 60.0
+_STATUS_ACTIVE_SESSIONS_TTL = 10.0
 _status_count_flights: dict[Path, threading.Lock] = {}  # one count in flight per state.db
 _status_counts: dict[Path, tuple[float, int]] = {}  # state.db path -> (monotonic time counted, count)
-_fts_rebuild_absent_signatures: dict[Path, tuple] = {}  # profile dir -> state.db file signatures when no rebuild pending
+_FTS_REBUILD_ABSENT_TTL = 60.0
+_fts_rebuild_absent_cache: dict[Path, tuple[tuple, float]] = {}  # profile dir -> (signature, expiry)
 _STATUS_LOCAL_READS_TTL = 60.0
 _STATUS_PRESSURE_TTL = 60.0
-_status_pressure_cache: dict[Path, tuple[float, dict, dict]] = {}  # home -> (monotonic, memory, disk)
+_status_pressure_cache: dict[Path, dict[str, tuple[float, dict[str, Any]]]] = {}  # home -> collector -> (monotonic, result)
 _status_local_reads_cache: dict[str, tuple] = {}  # home -> (key, monotonic expiry, result)
-_status_terminal_backend_cache: dict[str, tuple] = {}  # home -> (config signature, backend kind)
 _GATEWAY_HEALTH_ROUTE_TIMEOUT = 1.0
 _HEALTHY_PLATFORM_STATES = {"connected", "running", "ok"}
 
@@ -454,9 +454,9 @@ def _nous_session_validity() -> str:
 
 
 def _probe_state_db_cached(home: Path) -> dict[str, Any]:
-    """Read-only storage probe; the storage service caches successful probes per file signature."""
-    from gateway.readiness import _probe_state_db
-    return _probe_state_db(home)
+    """Read-only storage probe for the dashboard; live readiness stays uncached."""
+    from gateway.readiness import _probe_state_db_cached as probe_cached
+    return probe_cached(home)
 
 
 async def _component_health(gateway: dict[str, Any], storage_check: Optional[dict] = None) -> dict[str, Any]:
@@ -491,28 +491,30 @@ async def _component_health(gateway: dict[str, Any], storage_check: Optional[dic
     return components
 
 
+def _cached_pressure_probe(home: Path, key: str, mod_name: str, fn_name: str) -> dict[str, Any]:
+    """Run one advisory pressure collector, caching only successful results."""
+    cached = _status_pressure_cache.get(home, {}).get(key)
+    now = time.monotonic()
+    if cached is not None and now - cached[0] < _STATUS_PRESSURE_TTL:
+        return cached[1]
+    try:
+        result = getattr(importlib.import_module(mod_name), fn_name)(home)
+    except Exception:  # health: allow BLE001 -- pressure is advisory, never fail status
+        _log.debug("/api/status %s pressure probe failed", key, exc_info=True)
+        _status_pressure_cache.get(home, {}).pop(key, None)
+        return {"pressure": "unknown"}
+    _status_pressure_cache.setdefault(home, {})[key] = (now, result)
+    return result
+
+
 def _status_env_probes(home: Path) -> dict[str, Any]:
     """Run the status storage/memory/disk/FTS probes in one worker-thread call."""
     try:
         storage_check = _probe_state_db_cached(get_hermes_home())
     except Exception:  # health: allow BLE001 -- status route degrades to unknown storage
         storage_check = None
-    now = time.monotonic()
-    pressure = _status_pressure_cache.get(home)
-    if pressure is not None and now - pressure[0] < _STATUS_PRESSURE_TTL:
-        memory, disk = pressure[1], pressure[2]
-    else:
-        memory: dict[str, Any] = {"pressure": "unknown"}
-        try:
-            memory = importlib.import_module("gateway.memory_status").collect_memory_status(home)
-        except Exception:  # health: allow BLE001 -- pressure is advisory, never fail status
-            _log.debug("/api/status memory pressure probe failed", exc_info=True)
-        disk: dict[str, Any] = {"pressure": "unknown"}
-        try:
-            disk = importlib.import_module("gateway.disk_status").collect_disk_status(home)
-        except Exception:  # health: allow BLE001 -- pressure is advisory, never fail status
-            _log.debug("/api/status disk pressure probe failed", exc_info=True)
-        _status_pressure_cache[home] = (now, memory, disk)
+    memory = _cached_pressure_probe(home, "memory", "gateway.memory_status", "collect_memory_status")
+    disk = _cached_pressure_probe(home, "disk", "gateway.disk_status", "collect_disk_status")
     try:
         fts = _fts_rebuild_status()
     except Exception:  # health: allow BLE001 -- FTS progress is advisory, never fail status
@@ -562,19 +564,6 @@ def _home_config_signature(home: Path) -> tuple:
     return tuple(signature)
 
 
-def _status_terminal_backend(home: Optional[Path] = None, signature: Optional[tuple] = None) -> str:
-    """Terminal backend kind, cached while local config/env/auth files are unchanged."""
-    home = home or get_hermes_home()
-    signature = signature if signature is not None else _home_config_signature(home)
-    cached = _status_terminal_backend_cache.get(str(home))
-    if cached is not None and cached[0] == signature:
-        return cached[1]
-    terminal = load_config().get("terminal") or {}
-    backend = str(terminal.get("backend") or "local").strip().lower()
-    _status_terminal_backend_cache[str(home)] = (signature, backend)
-    return backend
-
-
 def _status_local_reads() -> dict[str, Any]:
     """The probe's synchronous local reads: the raw config.yaml stamp, the install method, the
     auth store and (first call only) git provenance. Run on a worker thread: on the event loop that
@@ -591,8 +580,7 @@ def _status_local_reads() -> dict[str, Any]:
     result = {"version": get_version_info().base_version, "config_version": current_ver,
               "latest_config_version": latest_ver,
               "can_update_hermes": not _dashboard_local_update_managed_externally(),
-              "nous_session_valid": _nous_session_validity(),
-              "terminal_backend": _status_terminal_backend(home, signature)}
+              "nous_session_valid": _nous_session_validity()}
     _status_local_reads_cache[str(home)] = (key, now + _STATUS_LOCAL_READS_TTL, result)
     return dict(result)
 
@@ -637,22 +625,31 @@ def _state_db_signature(profile_dir: Path) -> tuple:
     return tuple(signature)
 
 
+def _fts_rebuild_absent(profile_dir: Path, signature: tuple) -> bool:
+    cached = _fts_rebuild_absent_cache.get(profile_dir)
+    return cached is not None and cached[0] == signature and time.monotonic() < cached[1]
+
+
+def _note_fts_rebuild_absent(profile_dir: Path, signature: tuple) -> None:
+    _fts_rebuild_absent_cache[profile_dir] = (signature, time.monotonic() + _FTS_REBUILD_ABSENT_TTL)
+
+
 def _fts_rebuild_status() -> Optional[dict[str, Any]]:
     """Deferred FTS rebuild progress of this home's state.db (read-only open), or None."""
     from persistence_assembly import open_persistence_reader, profile_scope, store_exists
     scope = profile_scope()
     signature = _state_db_signature(scope.profile_dir)
-    if _fts_rebuild_absent_signatures.get(scope.profile_dir) == signature:
+    if _fts_rebuild_absent(scope.profile_dir, signature):
         return None
     if not store_exists(scope):
-        _fts_rebuild_absent_signatures[scope.profile_dir] = signature
+        _note_fts_rebuild_absent(scope.profile_dir, signature)
         return None
     with open_persistence_reader(scope.profile_dir) as _store:
         _rebuild = _store.search.search_index_rebuild_status()
     if _rebuild is None:
-        _fts_rebuild_absent_signatures[scope.profile_dir] = signature
+        _note_fts_rebuild_absent(scope.profile_dir, signature)
         return None
-    _fts_rebuild_absent_signatures.pop(scope.profile_dir, None)
+    _fts_rebuild_absent_cache.pop(scope.profile_dir, None)
     return {"pending": True, "total": _rebuild.total, "indexed": _rebuild.indexed,
             "percent": min(100, int(100 * _rebuild.indexed / _rebuild.total))}
 
@@ -794,7 +791,8 @@ async def get_status(profile: Optional[str] = None,
                 status["real_browser_profile_blocker"] = blocker
             # Server-backed File Browser rename (POST /api/fs/rename): clients check this before
             # enabling inline rename so older gateways and unsupported sandboxes keep the F2 guard.
-            backend_kind = local["terminal_backend"]
+            terminal_cfg = await run_in_threadpool(lambda: dict(load_config().get("terminal") or {}))
+            backend_kind = str(terminal_cfg.get("backend") or "local").strip().lower()
             if backend_kind == "local":
                 status["fs_rename"] = True
             elif backend_kind == "ssh":

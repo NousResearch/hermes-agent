@@ -14,7 +14,7 @@ import pytest
 import hermes_cli.sqlite_safe_read as safe_read
 from persistence.sqlite.admin import SQLiteStoreAdmin
 from persistence.sqlite.admin._backup import _query_ro_sqlite, _restore_db_pages
-from persistence.sqlite.services import probe_state_db
+from persistence.sqlite.services import probe_state_db, probe_state_db_cached
 
 
 @pytest.fixture
@@ -57,15 +57,65 @@ def test_readiness_probe_is_tracked(state_db, tracked):
     assert _key(state_db) in tracked
 
 
-def test_readiness_probe_caches_healthy_result_until_db_changes(state_db, tracked):
+def test_readiness_probe_opens_every_time(state_db, tracked):
     assert probe_state_db(state_db).status == "ok"
-    assert probe_state_db(state_db).status == "ok"  # first read-only open creates the WAL file
     opens = tracked.count(_key(state_db))
     assert probe_state_db(state_db).status == "ok"
+    assert tracked.count(_key(state_db)) > opens
+
+
+def test_dashboard_probe_caches_healthy_result_until_db_changes(state_db, tracked):
+    assert probe_state_db_cached(state_db).status == "ok"
+    assert probe_state_db_cached(state_db).status == "ok"  # first read-only open creates the WAL file
+    opens = tracked.count(_key(state_db))
+    assert probe_state_db_cached(state_db).status == "ok"
     assert tracked.count(_key(state_db)) == opens
     with sqlite3.connect(state_db) as conn:
         conn.execute("CREATE TABLE probe_change (id INTEGER)")
-    assert probe_state_db(state_db).status == "ok"
+    assert probe_state_db_cached(state_db).status == "ok"
+    assert tracked.count(_key(state_db)) > opens
+
+
+def test_dashboard_probe_cache_expires(state_db, tracked, monkeypatch):
+    from persistence.sqlite import services
+
+    assert probe_state_db_cached(state_db).status == "ok"
+    assert probe_state_db_cached(state_db).status == "ok"
+    opens = tracked.count(_key(state_db))
+    monkeypatch.setattr(services, "_PROBE_OK_TTL", 0.0)
+    assert probe_state_db_cached(state_db).status == "ok"
+    assert tracked.count(_key(state_db)) > opens
+
+
+def test_dashboard_probe_retries_failures(state_db, tracked, monkeypatch):
+    from persistence.sqlite import services
+
+    services._PROBE_OK_CACHE.pop(state_db, None)
+    real_connect = safe_read.connect_tracked
+    calls = []
+
+    def _flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(safe_read, "connect_tracked", _flaky)
+    assert probe_state_db_cached(state_db).status == "degraded"
+    assert probe_state_db_cached(state_db).status == "ok"
+    assert len(calls) == 2
+
+
+def test_dashboard_probe_cache_invalidates_on_wal_mtime_change(state_db, tracked):
+    import os
+
+    assert probe_state_db_cached(state_db).status == "ok"
+    assert probe_state_db_cached(state_db).status == "ok"
+    opens = tracked.count(_key(state_db))
+    wal = Path(str(state_db) + "-wal")
+    assert wal.exists()
+    os.utime(wal, (1, 1))
+    assert probe_state_db_cached(state_db).status == "ok"
     assert tracked.count(_key(state_db)) > opens
 
 

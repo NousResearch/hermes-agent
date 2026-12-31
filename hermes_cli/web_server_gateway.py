@@ -272,7 +272,7 @@ def _collect_profile_gateway_topology() -> dict[str, Any]:
 # _collect_profile_gateway_topology per case, and a swapped collector is a miss (no reset hook).
 _TOPOLOGY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None, "fn": None}
 _TOPOLOGY_CACHE_LOCK = threading.Lock()
-_TOPOLOGY_CACHE_TTL = 60.0
+_TOPOLOGY_CACHE_TTL = 10.0
 
 
 def _topology_cache_get(fn: Any) -> Optional[dict[str, Any]]:
@@ -300,7 +300,7 @@ def _collect_profile_gateway_topology_cached() -> dict[str, Any]:
 # swapped/monkeypatched loader change the key immediately.
 _GATEWAY_PLATFORMS_CACHE: dict[str, Any] = {"key": None, "ts": 0.0, "data": None}
 _GATEWAY_PLATFORMS_CACHE_LOCK = threading.Lock()
-_GATEWAY_PLATFORMS_CACHE_TTL = 60.0
+_GATEWAY_PLATFORMS_CACHE_TTL = 10.0
 
 
 def _configured_platforms_cache_key(load_fn: Any) -> tuple:

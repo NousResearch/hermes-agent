@@ -38,7 +38,6 @@ def test_status_local_reads_cache_tracks_config_file_changes(tmp_path, monkeypat
     from hermes_cli.web_routers import status as status_router
 
     status_router._status_local_reads_cache.clear()
-    status_router._status_terminal_backend_cache.clear()
     monkeypatch.setattr(config_mod, "get_hermes_home", lambda: tmp_path)
     calls = []
 
@@ -47,7 +46,6 @@ def test_status_local_reads_cache_tracks_config_file_changes(tmp_path, monkeypat
         return (60, 61)
 
     monkeypatch.setattr(config_mod, "check_config_version", _check_config_version)
-    monkeypatch.setattr(config_mod, "load_config", lambda: {"terminal": {"backend": "local"}})
     first = status_router._status_local_reads()
     assert status_router._status_local_reads() == first
     assert len(calls) == 1
@@ -87,7 +85,7 @@ def test_status_env_probes_cache_pressure_until_ttl(tmp_path, monkeypatch):
     from hermes_cli.web_routers import status as status_router
 
     status_router._status_pressure_cache.clear()
-    status_router._fts_rebuild_absent_signatures.clear()
+    status_router._fts_rebuild_absent_cache.clear()
     monkeypatch.setattr(config_mod, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(status_router, "_probe_state_db_cached", lambda _home: {"status": "ok"})
     memory_calls = []
@@ -104,3 +102,55 @@ def test_status_env_probes_cache_pressure_until_ttl(tmp_path, monkeypatch):
     status_router._status_env_probes(tmp_path)
     assert len(memory_calls) == 2
     assert len(disk_calls) == 2
+
+
+def test_status_env_probes_retry_failed_pressure_probe(tmp_path, monkeypatch):
+    import hermes_cli.config as config_mod
+    from gateway import disk_status, memory_status
+    from hermes_cli.web_routers import status as status_router
+
+    status_router._status_pressure_cache.clear()
+    status_router._fts_rebuild_absent_cache.clear()
+    monkeypatch.setattr(config_mod, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(status_router, "_probe_state_db_cached", lambda _home: {"status": "ok"})
+    memory_calls = []
+    disk_calls = []
+
+    def _memory(_home):
+        memory_calls.append(1)
+        if len(memory_calls) == 1:
+            raise RuntimeError("transient")
+        return {"pressure": "ok"}
+
+    monkeypatch.setattr(memory_status, "collect_memory_status", _memory)
+    monkeypatch.setattr(disk_status, "collect_disk_status",
+                        lambda _home: disk_calls.append(1) or {"pressure": "ok"})
+    assert status_router._status_env_probes(tmp_path)["memory"] == {"pressure": "unknown"}
+    assert status_router._status_env_probes(tmp_path)["memory"] == {"pressure": "ok"}
+    assert len(memory_calls) == 2
+    assert len(disk_calls) == 1
+
+
+def test_fts_rebuild_absent_cache_expires(tmp_path, monkeypatch):
+    import persistence_assembly
+    from hermes_cli.web_routers import status as status_router
+
+    status_router._fts_rebuild_absent_cache.clear()
+    calls = []
+
+    class _Scope:
+        profile_dir = tmp_path
+
+    def _store_exists(_scope):
+        calls.append(1)
+        return False
+
+    monkeypatch.setattr(persistence_assembly, "profile_scope", lambda: _Scope())
+    monkeypatch.setattr(persistence_assembly, "store_exists", _store_exists)
+    monkeypatch.setattr(status_router, "_state_db_signature", lambda _profile_dir: ("sig",))
+    assert status_router._fts_rebuild_status() is None
+    assert status_router._fts_rebuild_status() is None
+    assert len(calls) == 1
+    status_router._fts_rebuild_absent_cache[tmp_path] = (("sig",), 0.0)
+    assert status_router._fts_rebuild_status() is None
+    assert len(calls) == 2

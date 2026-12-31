@@ -148,6 +148,7 @@ describes the parent process even when your code runs in a plugin host.
 | Run with your backend's settings | `services.backends.config(name, family=..., effective=True)` | Includes values the administrator pins. `${VAR}` references are not expanded. |
 | Offer the user the subagent choices the model has | `services.backends.task_choices()` | The selected backend's per-task fields and values, never its settings. Empty when it offers none or is not loaded. |
 | Fetch data | `services.http.request` | The host checks destinations and applies declared authentication. |
+| Start the Chromium Hermes uses | `services.runtime_path("chromium")` | Read-only. `None` when there is none: tell the user to run `hermes pm install chromium`. Pass the path to a process you start, which has no `services`. |
 | Store plugin state | `services.state` ([`StateService`](./sdk/services.md#state-service)) | JSON key-value store separate from `data_dir` files. |
 
 For `services.state` and `services.settings`, pass `None` or another JSON value as a `get()` default — `object()` sentinel identity is not preserved in host mode. Use `services.skills()` for installed skill folders and `services.host_settings.get(key)` for

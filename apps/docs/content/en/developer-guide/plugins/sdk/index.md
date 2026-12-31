@@ -62,7 +62,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`PluginInventory`](./services.md#plugin-inventory),
 [`RegisteredPlatform`](./services.md#registered-platform),
 [`RegisteredPlugin`](./services.md#registered-plugin),
-[`RegisteredTool`](./services.md#registered-tool),
+[`RegisteredTool`](./services.md#registered-tool), [`RuntimeName`](./services.md#runtime-name),
 [`SessionStoreError`](./services.md#session-store-error),
 [`SpeechAudio`](./services.md#speech-audio), [`SpeechSettings`](./services.md#speech-settings),
 [`Transcript`](./services.md#transcript), [`TranscriptView`](./services.md#transcript-view),

@@ -77,6 +77,7 @@ __all__ = [
     "RegisteredPlatform",
     "RegisteredPlugin",
     "RegisteredTool",
+    "RuntimeName",
     "SecretsReader",
     "SecretsService",
     "Services",
@@ -117,6 +118,9 @@ class Profiles:
 
 ProcessRole = Literal["gateway", "tui", "cli", "worker", "serve"]
 """What the Hermes parent process is running as. `serve`: a `hermes serve` or `hermes dashboard` backend."""
+
+RuntimeName = Literal["chromium"]
+"""A program `Services.runtime_path` can find. Later releases may add names."""
 
 CuratedMemory = Literal["user", "memory"]
 """`user`: the profile's `USER.md`. `memory`: the agent's own notes in `MEMORY.md`."""
@@ -294,6 +298,10 @@ def _unavailable_directory() -> Path:
 
 def _unavailable_prefix() -> str:
     raise RuntimeError("the command prefix is unavailable")
+
+
+def _unavailable_runtime(name: RuntimeName) -> str | None:
+    raise RuntimeError("the runtime lookup is unavailable")
 
 
 def _unavailable_memory(target: CuratedMemory) -> str:
@@ -1521,6 +1529,7 @@ class Services:
     _legacy_directory: Callable[[], Path] = field(default=_unavailable_directory, repr=False)
     _curated_memory: Callable[[CuratedMemory], str] = field(default=_unavailable_memory, repr=False)
     _cli_prefix: Callable[[], str] = field(default=_unavailable_prefix, repr=False)
+    _runtime_path: Callable[[RuntimeName], str | None] = field(default=_unavailable_runtime, repr=False)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
 
     @property
@@ -1583,6 +1592,18 @@ class Services:
         if target not in get_args(CuratedMemory):
             raise ValueError(f"Unknown curated memory: {target}")
         return self._curated_memory(target)
+
+    def runtime_path(self, name: RuntimeName) -> str | None:
+        """The executable Hermes itself would run for `name` in the serving profile, or `None` without one.
+
+        For `chromium`: `browser.executable_path` when set, returned even if no file is there, else the
+        Chromium Hermes installed or its Docker image ships, else a system one where Hermes has no build.
+        Nothing is installed or downloaded; without one, tell the user to run `hermes pm install chromium`.
+        Read on every call. Any other name raises `ValueError`.
+        """
+        if name not in get_args(RuntimeName):
+            raise ValueError(f"Unknown runtime: {name}")
+        return self._runtime_path(name)
 
     @property
     def profile_home(self) -> Path:

@@ -30,7 +30,7 @@ from .plugin import Plugin
 from .projection import Json, thaw
 from .services import (
     Backends, ClientInfo, ClientPresence, Completion, CronService, CuratedMemory, HostSettings, HttpService, Image,
-    McpService, MediaKind, MediaService, PostedMessage, ProcessRole, Profiles,
+    McpService, MediaKind, MediaService, PostedMessage, ProcessRole, Profiles, RuntimeName,
     SessionOrigin, SessionReader, SkillInfo, ToolsService,
     NavigationDecision,
     OAuthError,
@@ -807,6 +807,7 @@ class FakeServices:
         inventory: Callable[[], PluginInventory] = _offline,
         skills: tuple[SkillInfo, ...] = (),
         curated_memory: Mapping[CuratedMemory, str] | None = None,
+        runtimes: Mapping[RuntimeName, str] | None = None,
     ) -> None:
         self._disposed = False
         self._tempdir = TemporaryDirectory(prefix="hermes-sdk-test-")
@@ -830,6 +831,7 @@ class FakeServices:
         self.oauth = oauth if oauth is not None else FakeOAuth()
         self.events = FakeEvents()
         self._memory = dict(curated_memory or {})
+        self._runtimes = dict(runtimes or {})
         for member in (
             self.settings,
             self.secrets,
@@ -876,6 +878,10 @@ class FakeServices:
             self._check()
             return self._memory.get(target, "")
 
+        def get_runtime_path(name: RuntimeName) -> str | None:
+            self._check()
+            return self._runtimes.get(name)
+
         def get_skills() -> tuple[SkillInfo, ...]:
             self._check()
             return skills
@@ -892,7 +898,7 @@ class FakeServices:
             mcp=guard(mcp), host_settings=guard(host_settings), _skills=get_skills,
             state=self.state, events=self.events,
             _legacy_directory=lambda: self.legacy_data_dir, _curated_memory=get_memory,
-            _cli_prefix=get_cli_prefix,
+            _cli_prefix=get_cli_prefix, _runtime_path=get_runtime_path,
         )
 
     def _check(self) -> None:

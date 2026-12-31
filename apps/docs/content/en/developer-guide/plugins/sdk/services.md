@@ -1335,6 +1335,21 @@ Services.curated_memory(target: CuratedMemory) -> str
 
 See [`CuratedMemory`](./services.md#curated-memory).
 
+### Services.runtime_path [#services-runtime-path]
+
+The executable Hermes itself would run for `name` in the serving profile, or `None` without one.
+
+For `chromium`: `browser.executable_path` when set, returned even if no file is there, else the
+Chromium Hermes installed or its Docker image ships, else a system one where Hermes has no build.
+Nothing is installed or downloaded; without one, tell the user to run `hermes pm install chromium`.
+Read on every call. Any other name raises `ValueError`.
+
+```python
+Services.runtime_path(name: RuntimeName) -> str | None
+```
+
+See [`RuntimeName`](./services.md#runtime-name).
+
 ### Services.profile_home [#services-profile-home]
 
 Resolve the serving profile for existing plugin files outside data_dir.
@@ -2171,6 +2186,16 @@ One registered tool and its toolset.
 
 ```python
 RegisteredTool(name: str, toolset: str, description: str)
+```
+
+## RuntimeName [#runtime-name]
+
+A program `Services.runtime_path` can find. Later releases may add names.
+
+`from hermes_sdk.services import RuntimeName`
+
+```python
+RuntimeName = Literal['chromium']
 ```
 
 ## SessionStoreError [#session-store-error]

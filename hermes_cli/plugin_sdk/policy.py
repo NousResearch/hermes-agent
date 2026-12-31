@@ -166,6 +166,16 @@ class HostPolicy:
             return ""
         return self._in_owner_home(lambda: MemoryStore._read_raw_checked(MemoryStore._path_for(target))[0])
 
+    def runtime_path(self, name: str) -> str | None:
+        """Where Hermes' own launcher finds runtime *name*. The owner's secrets are bound because the
+        configured path may hold a ``${VAR}``."""
+        from hermes_cli.browser_runtime import chromium_executable
+
+        find = {"chromium": chromium_executable}.get(name)
+        if find is None:
+            raise ValueError(f"Unknown runtime: {name}")
+        return self._in_owner_profile(find)
+
     def emit_event(self, event: str, payload: "Mapping[str, Json]") -> bool:
         """The plugin ID comes from the loaded context, never from the caller."""
         from hermes_cli import plugin_events

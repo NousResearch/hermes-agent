@@ -47,6 +47,12 @@ Loop a slash command just as easily:
 /loop 10m /recap
 ```
 
+## Attach files
+
+Attach an image or file and send it with the command, for example a mockup with `/loop 10m compare the staging page with this mockup and fix one difference`. Hermes keeps a copy for as long as the loop is active or paused, and every run tells the agent where to open it. A new `/loop` replaces the old loop's files too. This works in the desktop app, the TUI, the classic CLI, and as the caption of a photo or file on a messaging platform.
+
+A loop over a skill (`/loop 1h /my-skill`) takes files as well. Loops over other slash commands (`/loop 10m /recap`) and the controls (`/loop status`) have no use for them: the apps leave the file in the composer.
+
 ## The two cadence modes
 
 **Fixed interval — you set the clock.** Give an interval (`30s`, `5m`, `2h`, `1h30m`, or the single-unit spellings `90sec`, `10min`, `1.5h`, `2hours`, `1d`; an optional `every` in front reads the same) and the loop fires on that schedule. Use it when the thing you're watching changes on its own timeline:

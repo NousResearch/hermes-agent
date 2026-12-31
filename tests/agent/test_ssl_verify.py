@@ -279,6 +279,80 @@ with patch.object(truststore, 'inject_into_ssl', inject):
     assert child.returncode == 0, child.stdout + child.stderr
 
 
+@pytest.mark.parametrize("entry", ["launch", "worker", "desktop"])
+def test_isolated_entrypoints_install_truststore_before_dispatch(entry, tmp_path):
+    """Startup-first: the helper stays unloaded until the isolated launcher resolves it.
+
+    The child runs with ``-I`` from a directory outside the repository, so
+    neither the cwd nor PYTHONPATH exposes ``agent``; only the entrypoint's
+    own source-root insertion can make ``agent.ssl_verify`` importable. The
+    dispatch boundary (CLI dispatch, worker FD handoff, desktop worker
+    dispatch) checks the state the launcher left behind.
+    """
+    import subprocess
+    import sys
+
+    pytest.importorskip("truststore")
+    repo = Path(__file__).resolve().parents[2]
+    child = subprocess.run([sys.executable, "-I", "-c", """
+import importlib.util, os, runpy, ssl, sys, types
+from pathlib import Path
+from unittest.mock import patch
+
+entry, repo = sys.argv[1], Path(sys.argv[2])
+# A developer venv's editable install hooks ``agent`` from the main checkout
+# even under -I; the shipped launchers see no such finder, so drop it before
+# the isolation premise is checked.
+sys.meta_path[:] = [finder for finder in sys.meta_path
+                    if 'editable' not in getattr(finder, '__module__', '').lower()]
+sys.path[:] = [p for p in sys.path if os.path.isdir(p)]
+assert importlib.util.find_spec('agent') is None
+assert 'agent' not in sys.modules
+assert ssl.SSLContext.__module__ == 'ssl'
+
+class BoundaryReached(Exception):
+    pass
+
+def at_dispatch(label):
+    # The launcher must have resolved and initialized the helper itself.
+    from agent import ssl_verify as verify
+    assert sys.modules['agent.ssl_verify'] is verify
+    assert Path(verify.__file__).resolve().is_relative_to(repo), verify.__file__
+    assert verify._installed is True, (label, verify._installed)
+    assert ssl.SSLContext.__module__.startswith('truststore'), ssl.SSLContext.__module__
+    raise BoundaryReached
+
+try:
+    if entry == 'launch':
+        cli = types.ModuleType('pm.cli')
+        cli.main = lambda: at_dispatch('cli')
+        runtime = types.ModuleType('pm.runtime')
+        runtime.lease_current_runtime = lambda: None
+        sys.modules['pm.cli'] = cli
+        sys.modules['pm.runtime'] = runtime
+        runpy.run_path(str(repo / 'pm/launch.py'), run_name='__main__')
+    elif entry == 'worker':
+        # Stop before stdout redirection or any native FD mutation.
+        with patch.object(os, 'dup', lambda fd: at_dispatch('worker')):
+            runpy.run_path(str(repo / 'pm/worker.py'), run_name='__main__')
+    else:
+        toolchain = str(repo / 'scripts/bundles/desktop_toolchain.py')
+        sys.argv = [toolchain, 'desktop-worker.py', '--worker']
+        real_run_path = runpy.run_path
+        def dispatch(path, *, run_name):
+            assert path == 'desktop-worker.py' and run_name == '__main__'
+            at_dispatch('desktop')
+        runpy.run_path = dispatch
+        real_run_path(toolchain, run_name='__main__')
+except BoundaryReached:
+    pass
+else:
+    raise AssertionError('dispatch boundary not reached')
+""", entry, str(repo)], cwd=tmp_path,
+        capture_output=True, text=True, timeout=30, check=False)
+    assert child.returncode == 0, child.stdout + child.stderr
+
+
 @contextmanager
 def _private_https_server(tmp_path: Path) -> Iterator[tuple[Any, Path]]:
     """A TLS server no public certificate store has ever seen.

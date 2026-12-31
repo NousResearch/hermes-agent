@@ -893,6 +893,7 @@ class ShellFileOperations(FileOperations):
             'm="$(stat -c%a "$t" 2>/dev/null || stat -f%Lp "$t" 2>/dev/null || true)"; '
             '[ -n "$m" ] && chmod "$m" "$tmp" 2>/dev/null || true; '
             "fi; "
+            f"{_native_io.READ_ONLY_SHELL_CHECK}"
             'cat > "$tmp"; '
             # A dropped connection looks like the end of the content to `cat`: swap only the whole of it.
             f'[ "$(wc -c < "$tmp")" -eq {size} ] '
@@ -1948,7 +1949,7 @@ class ShellFileOperations(FileOperations):
         from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
-            content, old_string, new_string, replace_all, correction_notes=correction_notes,
+            content, old_string, new_string, replace_all, path=path, correction_notes=correction_notes,
             keep_line_endings=True)
         if error or match_count == 0:
             return self._no_match_result(path, content, old_string, new_string, match_count, error)

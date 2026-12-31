@@ -63,6 +63,9 @@ const PAGE_KEYS: ReadonlyMap<string, string> = new Map([
   ['providers', 'providers']
 ])
 
+/** Whether a reply names the main model itself, not another setting (or a guess at one) on its page. */
+export const namesMainModel = (key: string): boolean => PAGE_KEYS.get(key) === 'model'
+
 export interface SettingPlace {
   /** The Settings section that holds it (`config:<section>`), or `providers` for API keys. */
   section: string

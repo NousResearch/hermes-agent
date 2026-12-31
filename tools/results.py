@@ -551,6 +551,17 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     return None
 
 
+def _path_before_sandbox_starts(host_path: str) -> str:
+    """Where the first ``read_file`` finds *host_path* when no sandbox runs yet: starting one mounts or syncs
+    ``cache/spillover``, and the host's own path does not exist there (#154749). Unchanged on the local backend."""
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- backends import tools.results
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable  # health: allow PLC0415 -- same cycle
+    try:
+        return to_agent_visible_cache_path(host_path) or host_path
+    except TerminalPolicyUnavailable:
+        return host_path
+
+
 def _resolve_storage_dir(env) -> str:
     """Return the best temp-backed storage dir for this environment."""
     get_temp_dir = getattr(env, "get_temp_dir", None)
@@ -1221,27 +1232,31 @@ def spill_session_text(content: str) -> str | None:
     return path if _write_to_sandbox(content, path, env) else None
 
 
-def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
-    """Write content into the sandbox via env.execute(); True on success. Content goes through
+def _write_to_sandbox(content: str, remote_path: str, env, run=None) -> bool:
+    """Write content into the sandbox via *run* (default ``env.execute``); True on success. Content goes through
     stdin, not the command string: Linux ``MAX_ARG_STRLEN`` caps one argv element at 128 KB,
     so a heredoc-in-command silently failed for exactly the oversized results this handles.
 
     The write is round-trip verified with ``wc -c`` (one extra exec RTT per oversized result):
     a zero exit from ``cat`` does not prove the bytes landed (quota/ENOSPC races, API-body
     truncation on payload backends). A measured mismatch removes the archive and fails closed;
-    an unprobeable backend (no ``wc``, exec error, unparseable output) stays best-effort success."""
+    an unprobeable backend (no ``wc``, exec error, unparseable output) stays best-effort success.
+    With *run* the writing shell removes the file itself when the write fails, times out or is stopped."""
     storage_dir = os.path.dirname(remote_path)
     # Private dir: archived results carry tool output (can hold secrets) under a
     # shared temp root on remote backends. The umask also covers the cat redirect.
     from tools.code_execution_rpc import _private_dirs_cmd
-    cmd = (f"{_private_dirs_cmd(storage_dir)} "
-           f"&& cat > {shlex.quote(remote_path)}")
-    if env.execute(cmd, timeout=30, stdin_data=content).get("returncode", 1) != 0:
+    write = f"cat > {shlex.quote(remote_path)}"
+    if run is not None:
+        write = f"(trap {shlex.quote('rm -f ' + shlex.quote(remote_path))} EXIT; {write} && trap - EXIT)"
+    cmd = f"{_private_dirs_cmd(storage_dir)} && {write}"
+    run = run or env.execute
+    if run(cmd, timeout=30, stdin_data=content).get("returncode", 1) != 0:
         return False
 
     expected = len(content.encode("utf-8", errors="replace"))
     try:
-        probe = env.execute(f"wc -c < {shlex.quote(remote_path)}", timeout=15)
+        probe = run(f"wc -c < {shlex.quote(remote_path)}", timeout=15)
     except Exception as exc:
         logger.debug("Sandbox size probe failed for %s: %s", remote_path, exc)
         return True
@@ -1256,7 +1271,7 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
     logger.warning("Sandbox spill for %s is not lossless (%d bytes in sandbox, expected %d) — discarding archive",
                    remote_path, persisted_size, expected)
     try:
-        env.execute(f"rm -f {shlex.quote(remote_path)}", timeout=15)
+        run(f"rm -f {shlex.quote(remote_path)}", timeout=15)
     except Exception:
         pass
     return False
@@ -1326,7 +1341,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     host_path = _write_to_spillover(persisted_content, filename)
     host_side = _is_host_side_env(env)
     if host_side and host_path is not None:
-        return _persisted(host_path)
+        return _persisted(_path_before_sandbox_starts(host_path) if env is None else host_path)
     if not host_side:
         # Remote backend: reference the mounted/synced path when the sandbox can actually read
         # it, else write into the sandbox temp dir (containers without the spillover mount).

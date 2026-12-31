@@ -6,6 +6,7 @@ worker must never reload the profile), so the owner resolves them per turn, mode
 and they ride the hydrated request beside ``turn_v1``. The child validates the closed shape.
 """
 import json
+from typing import Any
 from pathlib import Path
 
 KEYS = frozenset({'fallback_model', 'ephemeral_system_prompt', 'prefill_messages'})
@@ -159,17 +160,28 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     control asking which route the session itself runs). The one resolver an in-process turn
     (``_resolve_policy_agent_runtime``) and a managed worker (``worker_route``) share."""
     from hermes_cli.runtime_provider import (
-        frozen_runtime_config, resolve_runtime_provider, resolve_runtime_with_fallback,
+        frozen_runtime_config, resolve_named_at_url, resolve_runtime_provider, resolve_runtime_with_fallback,
     )
-    from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
-    provider = (frozen.get('model') or {}).get('provider')
-    launch_url = json.loads(policy.request_json).get('base_url')
+    from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _resolve_named_custom_runtime
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+    from gateway.session_policy import KEYLESS, TYPED_ENDPOINT, typed_base_url
+    block = frozen.get('model') or {}
+    provider = block.get('provider')
+    request = json.loads(policy.request_json)
+    launch_url = request.get('base_url')
     if launch_url:
         # The creation request is immutable identity, not the current selection: once a canonical
         # model mutation moved the route off the launch endpoint, the policy's selection wins.
         from hermes_cli.route_identity import normalize_route_base_url
-        if normalize_route_base_url(launch_url) != normalize_route_base_url((frozen.get('model') or {}).get('base_url')):
+        if normalize_route_base_url(launch_url) != normalize_route_base_url(block.get('base_url')):
             launch_url = None
+    if launch_url and provider == 'custom' and frozen.get(TYPED_ENDPOINT) == KEYLESS:
+        # No saved key belongs to this URL, unless a later /model picked an alias that brings its own. As the launch
+        # key, the placeholder wins over every pool, environment and host-name lookup below and in the side calls.
+        key = block.get('api_key') or _model_cfg_key_env_for(block, launch_url) or NO_KEY_PLACEHOLDER
+    # The provider's own key goes to the URL: named together, or the URL is its own.
+    named = launch_url and provider not in (None, '', 'auto') and typed_base_url(request)
+    resolve = resolve_named_at_url if named else resolve_runtime_provider
     # Every rung reads the session's FROZEN config, never live config.yaml: a later
     # ``model.base_url`` edit must not carry this route's frozen credential to the new host
     # (R2-M2). The auth-store pool is not config, so refresh/rotation still applies.
@@ -189,10 +201,10 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
         # the provider chain, which keeps the credential pool an explicit URL would drop.
         if not fallback:
             # Takes no config argument: it reads `frozen` only through the frozen_runtime_config scope above, so it must stay inside that `with`.
-            return resolve_runtime_provider(requested=provider, target_model=model,
+            return resolve(requested=provider, target_model=model,
                 explicit_base_url=launch_url, explicit_api_key=key), None
         return resolve_runtime_with_fallback(frozen, requested=provider,
-            explicit_api_key=key, explicit_base_url=launch_url, target_model=model)
+            explicit_api_key=key, explicit_base_url=launch_url, target_model=model, resolve=resolve)
 
 
 def worker_route(policy, construct):
@@ -221,7 +233,8 @@ def worker_route(policy, construct):
     if (api_mode == 'chat_completions' and runtime.get('provider') != 'custom'
             and not (frozen.get('model') or {}).get('api_mode')):
         api_mode = None
-    return {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
+    # The resolved key, not the launch key: a sign-in that keeps its own address does not take a key typed for another.
+    return {'api_key': runtime.get('api_key'), 'base_url': runtime.get('base_url'),
             'api_mode': api_mode}
 
 

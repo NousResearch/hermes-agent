@@ -108,7 +108,10 @@ def _write_raw_config_leaf(config_path: Path, keys: tuple, value) -> None:
     atomic_config_write(config_path, raw)
 
 
-def _preview(text: str, limit: int = 60) -> str:
+def _preview(platform, text: str, limit: int = 60) -> str:
+    """Quote of a /bg or /btw prompt. Scrubbed before it is cut: half a key matches no pattern."""
+    from gateway.run import _sanitize_gateway_final_response
+    text = _sanitize_gateway_final_response(platform, text, replace_errors=False)
     return text[:limit] + ("..." if len(text) > limit else "")
 
 
@@ -1234,7 +1237,7 @@ class GatewaySlashCommandsMixin(
             # Forward image/audio attachments so the background agent can see them.
             media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
         record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        return t("gateway.background.started", preview=_preview(prompt), task_id=task_id)
+        return t("gateway.background.started", preview=_preview(event.source.platform, prompt), task_id=task_id)
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
         """Handle /btw <question> — one-shot auxiliary LLM call on a transcript snapshot; live history
@@ -1272,10 +1275,11 @@ class GatewaySlashCommandsMixin(
             parent_agent = None
         _thread_metadata = self._reply_metadata(event)
         adapter = self._delivery_adapter_for(source)
-        preview = _preview(question)
+        preview = _preview(source.platform, question)
 
         async def _run_side_question() -> None:
             from agent.side_question import answer_side_question
+            from gateway.run import _sanitize_gateway_final_response
             try:
                 answer = await asyncio.to_thread(
                     answer_side_question, question, history_snapshot,
@@ -1283,9 +1287,12 @@ class GatewaySlashCommandsMixin(
                 reply = t("gateway.btw.answer", preview=preview, answer=answer or "")
             except Exception as e:
                 logger.warning("/btw side question failed: %s", e)
-                reply = t("gateway.btw.failed", preview=preview, error=str(e))
+                # Before the header goes on: a provider error is recognised by how its text starts.
+                reply = t("gateway.btw.failed", preview=preview,
+                          error=_sanitize_gateway_final_response(source.platform, str(e)))
             if adapter is not None:
-                await adapter.send(source.chat_id, reply, metadata=_thread_metadata)
+                await adapter.send(source.chat_id, _sanitize_gateway_final_response(source.platform, reply),
+                                   metadata=_thread_metadata)
 
         task = self._track_background_task(_run_side_question())
         record_job(task, session_entry.session_key)
@@ -1362,6 +1369,7 @@ class GatewaySlashCommandsMixin(
         persisted on the routing entry so it survives a gateway restart."""
         from approval.gate import is_session_yolo_enabled
         from approval.yolo import toggle_session_yolo
+        from gateway.session_approval_mode import publish_session_yolo
         from gateway.slash_access import policy_for_runner_source
         session_key = self._session_key_for_source(event.source)
         persisted, persist = False, None
@@ -1387,6 +1395,7 @@ class GatewaySlashCommandsMixin(
                 return EphemeralReply(t("gateway.yolo.shared_refused"))
         # Off the loop: the persist is a routing-store write (thread-safe, like AsyncSessionStore's calls).
         await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)
+        await asyncio.to_thread(publish_session_yolo, self, session_key)
         return EphemeralReply(t("gateway.yolo.enabled" if enable else "gateway.yolo.disabled"))
 
     async def _handle_verbose_command(self, event: MessageEvent) -> str:

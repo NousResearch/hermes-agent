@@ -6,6 +6,8 @@ import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import type { ClientSessionState } from '@/app/types'
 import { getGlobalModelInfo } from '@/hermes'
 import { modelOptionsQueryKey } from '@/lib/model-options'
+import { getComposerReasoningEffort, setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
@@ -680,14 +682,20 @@ describe('useModelControls', () => {
   })
 
   it('drops a sticky manual pick back to the Settings default on request (#107410)', async () => {
+    // Picks are kept per owner; without one, setting them does nothing.
+    setComposerSelectionOwner('local', 'default')
     vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'deepseek-v4-flash', provider: 'custom:relay' })
     setCurrentModel('claude-sonnet-4-6')
     setCurrentProvider('anthropic')
     setCurrentModelSource('manual')
+    setComposerReasoningEffort('high')
+    composerSpeed.set('ultrafast')
+    expect([getComposerReasoningEffort(), composerSpeed.get()]).toEqual(['high', 'ultrafast'])
 
     const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: vi.fn() }))
 
     result.current.followDefaultModel()
+    expect([getComposerReasoningEffort(), composerSpeed.get()]).toEqual(['', ''])
 
     await waitFor(() => expect($currentModel.get()).toBe('deepseek-v4-flash'))
     expect($currentProvider.get()).toBe('custom:relay')

@@ -181,6 +181,20 @@ describe('getSession dial priority', () => {
   })
 })
 
+describe('getSession flags', () => {
+  it('answers the 0/1 flags of a by-id read as the booleans every list carries', async () => {
+    hermesApi.mockResolvedValue({ archived: 1, id: 'sess-6', pinned: 0 } as never)
+
+    await expect(getSession('sess-6')).resolves.toMatchObject({ archived: true, pinned: false })
+  })
+
+  it('leaves out a flag the gateway does not know', async () => {
+    hermesApi.mockResolvedValue({ id: 'sess-7' } as never)
+
+    expect(await getSession('sess-7')).not.toHaveProperty('pinned')
+  })
+})
+
 describe('setSessionArchived profile scoping', () => {
   it('carries the owning profile in the PATCH body', async () => {
     // Same class as the unscoped DELETE: the PATCH handler reads its target DB

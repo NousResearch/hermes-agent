@@ -39,7 +39,7 @@ import {
   type InlineRefInput,
   insertInlineRefsIntoEditor
 } from '@/app/chat/composer/inline-refs'
-import { chipTypedPathOnSpace, pathifyRefs } from '@/app/chat/composer/path-refs'
+import { chipPastedRefs, chipTypedPathOnSpace } from '@/app/chat/composer/path-refs'
 import {
   beginComposerComposition,
   composerPlainText,
@@ -55,7 +55,7 @@ import { detectTrigger, openDirectiveScope, textBeforeCaret, type TriggerState }
 import { composerTextEntryProps, touchTapFocusHandlers } from '@/app/chat/composer/touch-text-entry'
 import { ComposerTriggerPopover } from '@/app/chat/composer/trigger-popover'
 import { isRedoShortcut, isUndoShortcut } from '@/app/chat/composer/undo-history'
-import { chipTypedUrlOnSpace, linkifyUrls } from '@/app/chat/composer/url-refs'
+import { chipTypedUrlOnSpace } from '@/app/chat/composer/url-refs'
 import { type DropFailure, dropWarning } from '@/app/chat/hooks/drop-warning'
 import {
   extractDroppedFiles,
@@ -703,7 +703,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     // in front of the chip.
     insertComposerContentsAtCaret(
       event.currentTarget,
-      pathifyRefs(linkifyUrls(pastedText)),
+      chipPastedRefs(pastedText, event.currentTarget),
       openDirectiveScope(event.currentTarget)
     )
     syncDraftFromEditor(event.currentTarget)

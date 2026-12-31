@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $connection } from '@/store/session'
 
+import { PreviewReachRegistry } from '../../electron/preview-reach'
+
+import { originalPageUrl } from './preview-origin'
 import { reachablePreviewUrl } from './preview-reach'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
@@ -37,6 +40,37 @@ describe('reachablePreviewUrl', () => {
 
     expect(await reachablePreviewUrl('http://localhost:5173/')).toBe('http://127.0.0.1:45173/')
     expect(bridge).toHaveBeenCalledWith('http://localhost:5173/')
+  })
+
+  // The live port is temporary: kept and asked for again, it named port 39177 of the remote.
+  it('forwards the remote port again when a kept page is reopened, on a live and on a renewed forward', async () => {
+    const forward = vi.fn(async (_localPort: number, _remotePort: number) => {})
+    const ports = [39_177, 44_681]
+
+    const deps = {
+      cancel: async () => {},
+      forward,
+      isCurrent: () => true,
+      pickLocalPort: async () => ports.shift() ?? 0
+    }
+
+    let registry = new PreviewReachRegistry()
+
+    $connection.set({ mode: 'remote' } as never)
+    installBridge((url: string) => registry.resolve(url, deps))
+
+    const live = await reachablePreviewUrl('http://localhost:3000/notes')
+    expect(live).toBe('http://127.0.0.1:39177/notes')
+
+    const kept = originalPageUrl('http://127.0.0.1:39177/moved?a=1#/b')
+    expect(kept).toBe('http://localhost:3000/moved?a=1#/b')
+    expect(await reachablePreviewUrl(kept)).toBe('http://127.0.0.1:39177/moved?a=1#/b')
+    // Enter on the live address the field shows.
+    expect(await reachablePreviewUrl(live)).toBe(live)
+
+    registry = new PreviewReachRegistry()
+    expect(await reachablePreviewUrl(kept)).toBe('http://127.0.0.1:44681/moved?a=1#/b')
+    expect(forward.mock.calls.map(([, remote]) => remote)).toEqual([3000, 3000])
   })
 
   it('falls back to the original when the bridge throws', async () => {

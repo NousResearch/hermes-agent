@@ -3,12 +3,13 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { useTranscriptOwner } from '@/app/chat/use-transcript-owner'
+import { useTranscriptChat, useTranscriptOwner } from '@/app/chat/use-transcript-owner'
 import { useHermesConfigRecord } from '@/app/hooks/use-config-record'
 import { PageCard } from '@/app/redesign/page-section'
 import {
   chatMayChangeSetting,
   fitsChat,
+  namesMainModel,
   settingFromReply,
   settingHref,
   type SettingPlace
@@ -29,6 +30,7 @@ import { requestRoute } from '@/store/recovery-requests'
 import { setSettingsScope } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { ChatModelButton } from './chat-model-button'
 import { settingDirectiveCopy } from './setting-directive-copy'
 import type { TranscriptOwner } from './transcript-owner-context'
 import { useSettingSave } from './use-setting-save'
@@ -41,13 +43,28 @@ import { useSettingSave } from './use-setting-save'
  */
 export function SettingDirective({ attrs }: { attrs: Readonly<Record<string, string>> }) {
   const { key, place } = settingFromReply((attrs.key ?? '').trim())
+  const { locale } = useI18n()
   const owner = useTranscriptOwner()
+  const chat = useTranscriptChat()
   // The live row belongs to the redesigned shell; classic gets the link, never the raw directive.
   const portal = usePortalShell()
 
   if (!place) {
     // Settings has no such row: a config-shaped name stays readable text, anything else draws nothing.
     return /^[a-z][\w.]{0,80}$/i.test(key) ? <p>{key}</p> : null
+  }
+
+  // The main model has no row to edit: its page keeps the default, the button changes the chat it is in.
+  if (namesMainModel(key) && portal && chat) {
+    return (
+      <ChatModelButton
+        chat={chat}
+        defaultLink={
+          <SettingLink bare label={settingDirectiveCopy(locale).newChatsDefault} owner={owner} place={place} />
+        }
+        key={JSON.stringify(chat)}
+      />
+    )
   }
 
   if (!owner || !portal || !chatMayChangeSetting(key)) {
@@ -62,9 +79,11 @@ interface SettingLinkProps {
   place: SettingPlace
   /** The row beside it already names the setting. */
   bare?: boolean
+  /** Replaces "Open in Settings" on a bare link. */
+  label?: string
 }
 
-function SettingLink({ owner, place, bare = false }: SettingLinkProps) {
+function SettingLink({ owner, place, bare = false, label: bareLabel }: SettingLinkProps) {
   const { locale, t } = useI18n()
   const portal = usePortalShell()
   const open = settingDirectiveCopy(locale).openInSettings
@@ -93,7 +112,7 @@ function SettingLink({ owner, place, bare = false }: SettingLinkProps) {
 
   const link = (
     <Button data-slot="setting-link" onClick={openPage} size="inline" variant="link">
-      {bare ? open : `${open}: ${label}`}
+      {bare ? (bareLabel ?? open) : `${open}: ${label}`}
     </Button>
   )
 

@@ -667,7 +667,8 @@ export const deOverrides = {
       profiles: 'Profile',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'Ansicht'
+      view: 'Ansicht',
+      editor: 'Dateieditor (feste Tasten)'
     },
     actions: {
       'keybinds.openPanel': 'Tastaturkürzel öffnen',
@@ -734,6 +735,7 @@ export const deOverrides = {
       'view.findInPage': 'Auf Seite suchen',
       'view.findNext': 'Nächsten Treffer suchen',
       'view.findPrevious': 'Vorherigen Treffer suchen',
+      'view.editPreview': 'Datei in der Vorschau bearbeiten',
       'view.tabSlot.1': 'Zu Tab 1 wechseln',
       'view.tabSlot.2': 'Zu Tab 2 wechseln',
       'view.tabSlot.3': 'Zu Tab 3 wechseln',
@@ -777,7 +779,16 @@ export const deOverrides = {
       'composer.slash': 'Slash-Befehlspalette',
       'composer.help': 'Schnellhilfe',
       'composer.history': 'Popover / Verlauf durchblättern',
-      'composer.cancel': 'Popover schließen · Lauf abbrechen'
+      'composer.cancel': 'Popover schließen · Lauf abbrechen',
+      'editor.save': 'Datei speichern',
+      'editor.comment': 'Zeilen ein-/auskommentieren',
+      'editor.indent': 'Zeilen einrücken',
+      'editor.outdent': 'Zeilen ausrücken',
+      'editor.moveLine': 'Zeile nach oben / unten verschieben',
+      'editor.deleteLine': 'Zeile löschen',
+      'editor.undo': 'Rückgängig',
+      'editor.redo': 'Wiederholen',
+      'editor.cancel': 'Bearbeitung abbrechen'
     }
   },
   findInPage: {
@@ -3622,6 +3633,7 @@ export const deOverrides = {
     importProfile: 'Profil importieren…',
     exportProfile: 'Profil exportieren…',
     imported: 'Profil importiert',
+    importLeftOut: 'Nicht aus der geteilten config.yaml übernommen (bei Bedarf selbst setzen)',
     exported: 'Profil exportiert',
     failedImport: 'Profil konnte nicht importiert werden',
     failedExport: 'Profil konnte nicht exportiert werden',
@@ -5109,7 +5121,14 @@ export const deOverrides = {
       off: 'Aus',
       offDescription: 'Ohne Genehmigungs-Abfragen ausführen',
       unread: 'Unbekannt',
-      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.'
+      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.',
+      managedDescription: 'Von deinem Administrator oder dem Paketmanager festgelegt, der Hermes installiert hat, und kann hier nicht geändert werden.',
+      notSaved: 'Der neue Modus konnte nicht in den Einstellungen dieses Agenten gespeichert werden.',
+      yoloDescription:
+        'YOLO ist für diesen Chat an, er läuft also ohne Genehmigungsabfragen. Gib /yolo im Chat ein, um es auszuschalten. Der Modus unten gilt für die anderen Chats dieses Agenten.',
+      unchangedTitle: 'Genehmigungsmodus unverändert',
+      unchangedMessage: mode => `Der Genehmigungsmodus bleibt ${mode}; die angeforderte Änderung wurde nicht übernommen.`,
+      updateFailed: mode => `Der Genehmigungsmodus bleibt ${mode}`
     },
     statusbar: {
       unknown: 'unbekannt',
@@ -5327,6 +5346,9 @@ export const deOverrides = {
     diskChangedTitle: 'Datei auf der Festplatte geändert',
     diskChangedBody:
       'Diese Datei wurde geändert, seit Sie sie geöffnet haben. Mit Ihrer Version überschreiben oder Ihre Änderungen verwerfen und neu laden?',
+    diskChangedKeepBoth:
+      'Hermes oder ein anderes Programm hat diese Datei geändert, während Sie sie bearbeitet haben. Die Änderungen liegen an verschiedenen Stellen, daher können beide behalten werden.',
+    keepBoth: 'Beide behalten',
     overwrite: 'Überschreiben',
     discardReload: 'Verwerfen & neu laden',
     console: {
@@ -5464,6 +5486,7 @@ export const deOverrides = {
       stillThinking: 'Denkt weiter nach',
       reviewingToolOutput: 'Tool-Ausgabe wird geprüft',
       continuingWithModel: model => `Weiter mit ${model}`,
+      finishingUp: 'Wird abgeschlossen',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Wird fortgesetzt, wenn die Hintergrundaufgabe endet'
@@ -5817,6 +5840,16 @@ export const deOverrides = {
       copyPath: 'Pfad kopieren',
       failedCalls: count => `${count} Tool-Aufruf${count === 1 ? '' : 'e'} fehlgeschlagen`,
       notRecordedCalls: (count: number) => `${count} weitere${count === 1 ? 'r' : ''} Tool-Aufruf${count === 1 ? '' : 'e'} nicht aufgezeichnet`,
+      drafting: {
+        browser: 'Browseraktion wird vorbereitet…',
+        command: 'Befehl wird geschrieben…',
+        delegate: 'Aufgabe wird vorbereitet…',
+        edit: 'Bearbeitung wird vorbereitet…',
+        lookup: 'Dateisuche wird vorbereitet…',
+        other: 'Tool-Aufruf wird vorbereitet…',
+        page: 'Öffnen der Seite wird vorbereitet…',
+        search: 'Suche wird vorbereitet…'
+      },
       skillActivity: {
         loading: 'Skill wird geladen',
         loaded: 'Skill geladen',
@@ -5992,6 +6025,7 @@ export const deOverrides = {
         },
         image_generate: {
           done: 'Bild generiert',
+          failed: 'Bild konnte nicht erzeugt werden',
           pending: 'Generiert Bild',
           pendingAction: 'Generiert'
         },

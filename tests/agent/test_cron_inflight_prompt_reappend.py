@@ -414,3 +414,51 @@ def test_replay_replaces_surviving_user_row_with_same_message_uid():
         if msg.get("tool_calls"):
             ids = [c["id"] for c in msg["tool_calls"]]
             assert [m.get("tool_call_id") for m in compressed[i + 1 : i + 1 + len(ids)]] == ids, i
+
+
+def test_captionless_image_after_the_summary_does_not_suppress_the_restatement():
+    """An image-only user row after the summary carries no words, so it cannot stand in for the unfinished text
+    request (kept before the summary, e.g. in a protected head): the request is restated and the image kept."""
+    from agent.compaction.context_compressor import (
+        _INFLIGHT_TASK_REPLAY_HEADER,
+        COMPRESSED_SUMMARY_METADATA_KEY,
+    )
+
+    carrier = {
+        "role": "assistant",
+        "content": SUMMARY_PREFIX + "\n## Summary\nran steps.\n\n" + _SUMMARY_END_MARKER,
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+    }
+    image = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}
+    compressed = [
+        {"role": "system", "content": "You are Hermes."},
+        {"role": "user", "content": JOB_SENTINEL},
+        carrier,
+        image,
+        {"role": "assistant", "content": "Looking at the screenshot."},
+    ]
+    out = _make_compressor()._reappend_inflight_user_task(compressed, {"role": "user", "content": JOB_SENTINEL})
+    after = out[out.index(carrier):]
+    assert any(_INFLIGHT_TASK_REPLAY_HEADER in _text(m) and JOB_SENTINEL in _text(m) for m in after)
+    assert image in out
+
+
+def test_a_text_request_after_the_summary_still_suppresses_the_restatement():
+    from agent.compaction.context_compressor import (
+        _INFLIGHT_TASK_REPLAY_HEADER,
+        COMPRESSED_SUMMARY_METADATA_KEY,
+    )
+
+    carrier = {
+        "role": "assistant",
+        "content": SUMMARY_PREFIX + "\n## Summary\nran steps.\n\n" + _SUMMARY_END_MARKER,
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+    }
+    compressed = [
+        {"role": "system", "content": "You are Hermes."},
+        carrier,
+        {"role": "user", "content": "also check the logs"},
+        {"role": "assistant", "content": "On it."},
+    ]
+    out = _make_compressor()._reappend_inflight_user_task(compressed, {"role": "user", "content": JOB_SENTINEL})
+    assert not any(_INFLIGHT_TASK_REPLAY_HEADER in _text(m) for m in out)

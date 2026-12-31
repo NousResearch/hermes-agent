@@ -327,7 +327,8 @@ export const ruOverrides = {
       profiles: 'Профили',
       session: 'Сеанс',
       navigation: 'Навигация',
-      view: 'Вид'
+      view: 'Вид',
+      editor: 'Редактор файлов (клавиши не меняются)'
     },
     actions: {
       'keybinds.openPanel': 'Открыть горячие клавиши',
@@ -395,6 +396,7 @@ export const ruOverrides = {
       'view.findInPage': 'Найти на странице',
       'view.findNext': 'Следующее вхождение',
       'view.findPrevious': 'Предыдущее вхождение',
+      'view.editPreview': 'Редактировать файл в предпросмотре',
       'appearance.toggleMode': 'Сменить светлую / тёмную тему',
       'profile.default': 'Переключить на профиль по умолчанию',
       'profile.switch.1': 'Переключить на профиль 1',
@@ -429,7 +431,16 @@ export const ruOverrides = {
       'composer.slash': 'Палитра slash-команд',
       'composer.help': 'Быстрая справка',
       'composer.history': 'Переключить поповер / историю',
-      'composer.cancel': 'Закрыть поповер · отменить запуск'
+      'composer.cancel': 'Закрыть поповер · отменить запуск',
+      'editor.save': 'Сохранить файл',
+      'editor.comment': 'Закомментировать / раскомментировать строки',
+      'editor.indent': 'Увеличить отступ',
+      'editor.outdent': 'Уменьшить отступ',
+      'editor.moveLine': 'Переместить строку вверх / вниз',
+      'editor.deleteLine': 'Удалить строку',
+      'editor.undo': 'Отменить действие',
+      'editor.redo': 'Повторить действие',
+      'editor.cancel': 'Отменить редактирование'
     }
   },
   findInPage: {
@@ -2491,6 +2502,7 @@ export const ruOverrides = {
     importProfile: 'Импортировать профиль…',
     exportProfile: 'Экспортировать профиль…',
     imported: 'Профиль импортирован',
+    importLeftOut: 'Не скопировано из общего config.yaml (при необходимости задайте сами)',
     exported: 'Профиль экспортирован',
     failedImport: 'Не удалось импортировать профиль',
     failedExport: 'Не удалось экспортировать профиль',
@@ -3783,7 +3795,14 @@ export const ruOverrides = {
       off: 'Выкл',
       offDescription: 'Выполнять без запросов подтверждения',
       unread: 'Неизвестно',
-      unreadDescription: 'Этот агент сейчас не подключён, поэтому его режим подтверждения пока не прочитать.'
+      unreadDescription: 'Этот агент сейчас не подключён, поэтому его режим подтверждения пока не прочитать.',
+      managedDescription: 'Задано администратором или менеджером пакетов, который установил Hermes, поэтому здесь изменить нельзя.',
+      notSaved: 'Не удалось сохранить новый режим в настройках этого агента.',
+      yoloDescription:
+        'Для этого чата включён YOLO, поэтому он работает без запросов подтверждения. Чтобы выключить, введите /yolo в чате. Режим ниже действует для других чатов этого агента.',
+      unchangedTitle: 'Режим подтверждения не изменился',
+      unchangedMessage: mode => `Режим подтверждения остаётся «${mode}»; запрошенное изменение не вступило в силу.`,
+      updateFailed: mode => `Режим подтверждения остаётся «${mode}»`
     },
     statusbar: {
       unknown: 'неизвестно',
@@ -3992,6 +4011,9 @@ export const ruOverrides = {
     diskChangedTitle: 'Файл изменился на диске',
     diskChangedBody:
       'Этот файл изменился с момента открытия. Перезаписать его вашей версией или сбросить правки и перезагрузить?',
+    diskChangedKeepBoth:
+      'Hermes или другая программа изменила этот файл, пока вы его редактировали. Правки сделаны в разных местах, поэтому можно сохранить и те и другие.',
+    keepBoth: 'Оставить обе версии',
     overwrite: 'Перезаписать',
     discardReload: 'Сбросить и перезагрузить',
     console: {
@@ -4156,6 +4178,7 @@ export const ruOverrides = {
       stillThinking: 'Всё ещё думает',
       reviewingToolOutput: 'Обработка вывода инструмента',
       continuingWithModel: model => `Продолжение с ${model}`,
+      finishingUp: 'Завершение',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Продолжится, когда фоновая задача завершится'
@@ -4285,6 +4308,16 @@ export const ruOverrides = {
       copyPath: 'Копировать путь',
       failedCalls: (count: number) => `Вызовов с ошибкой: ${count}`,
       notRecordedCalls: (count: number) => `Ещё вызовов без записи: ${count}`,
+      drafting: {
+        browser: 'Подготовка действия в браузере…',
+        command: 'Составление команды…',
+        delegate: 'Подготовка задачи…',
+        edit: 'Подготовка правки…',
+        lookup: 'Подготовка просмотра файлов…',
+        other: 'Подготовка вызова инструмента…',
+        page: 'Подготовка к открытию страницы…',
+        search: 'Подготовка поиска…'
+      },
       skillActivity: {
         loading: 'Загружается скилл',
         loaded: 'Загружен скилл',
@@ -4433,6 +4466,7 @@ export const ruOverrides = {
         execute_code: { done: 'Код выполнен', pending: 'Скриптинг', pendingAction: 'Скриптинг' },
         image_generate: {
           done: 'Изображение сгенерировано',
+          failed: 'Не удалось сгенерировать изображение',
           pending: 'Генерирую изображение',
           pendingAction: 'Генерирую'
         },

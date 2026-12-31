@@ -10,7 +10,7 @@ export const jaNotices = {
   },
   previewDraft: {
     discardTitle: '保存していない変更を破棄しますか？',
-    discardBody: label => `${label} には保存していない変更があります。タブを閉じると失われます。`,
+    discardBody: label => `${label} には保存していない変更があります。破棄すると元に戻せません。`,
     discardConfirm: '変更を破棄'
   },
   butterbar: {

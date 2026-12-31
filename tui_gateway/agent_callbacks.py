@@ -7,7 +7,10 @@ from __future__ import annotations
 import json
 
 import contextlib
+import os
 import threading
+
+from utils import is_truthy_value
 
 from .method_ctx import bind_module
 
@@ -269,7 +272,7 @@ def _wire_callbacks(sid: str):
         return {**save_env_value_secure(env_var, val), "skipped": False, "message": "ok"}
 
     set_sudo_password_callback(lambda: _ask(
-        "sudo", sid, {"command": _redact_approval_command(get_sudo_prompt_command())}, timeout=120))
+        "sudo", sid, {"command": _redact_approval_command(get_sudo_prompt_command(), is_command=True)}, timeout=120))
     set_project_workspace_callback(_apply_project_workspace)
     set_secret_capture_callback(secret_cb)
     # External password-manager unlock: the renderer shows a masked master-password card; the
@@ -461,6 +464,10 @@ def _background_agent_kwargs(agent, task_id: str) -> dict:
         # The side agent persists into the PARENT's store: a named-profile chat's ``bg_*`` rows
         # belong to that profile's state.db, not the launch handle.
         "platform": "tui", "session_db": getattr(agent, "_session_db", None) or _get_db(), "fallback_model": fallback,
+        # A chat started with --ignore-rules keeps saved memory out of its side runs too, also before its agent
+        # is built: then the launch flag decides, as in ``_make_agent``.
+        **dict.fromkeys(("skip_memory", "skip_memory_prompt"),
+                        g("skip_memory_prompt", is_truthy_value(os.environ.get("HERMES_IGNORE_RULES")))),
         "side_agent": True}
 
 
@@ -616,6 +623,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
             # their old owner, and the reapers' notify keepalive (and close's kill set) match on it.
             if inherited := set(getattr(old_agent, "_process_owner_task_ids", ())):
                 agent._process_owner_task_ids = {*inherited, *getattr(agent, "_process_owner_task_ids", ())}
+                agent._process_owner_home = getattr(old_agent, "_process_owner_home", "")
             session.update(agent=agent, config_model_seen=config_model_seen)
             owned = opened or bool(getattr(old_agent, "_owns_session_db", False))
             if owned and _transfer_db_to_agent(agent, session_db):

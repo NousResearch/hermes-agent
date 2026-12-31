@@ -518,7 +518,7 @@ def _session_workspace(runner, source):
     reads the caller's checkout instead of the gateway process's configured directory."""
     import json
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-    from gateway.session_policy import policy_for_source
+    from gateway.session_policy import policy_for_source, route_scope
     from agent.runtime_scope import bind_terminal_policy
     from terminal_backends.terminal_scope import reset_terminal_scope
     policy = policy_for_source(runner, source)
@@ -530,7 +530,8 @@ def _session_workspace(runner, source):
     owner = getattr(active_authority(runner), 'profile_id', None)
     terminal_token = bind_terminal_policy(json.loads(policy.terminal_json), profile_home=owner)
     try:
-        yield
+        with route_scope(policy):
+            yield
     finally:
         reset_terminal_scope(terminal_token)
         reset_session_cwd(cwd_token)

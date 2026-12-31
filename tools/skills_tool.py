@@ -38,6 +38,7 @@ from tools.skills_tool_plugin import (
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
+from tools.skill_manager_guards import background_review_digest
 from tools.skill_provenance import is_background_review
 from hermes_cli.profile_env import load_env_file
 from utils.path_safety import validate_within_dir
@@ -1050,6 +1051,7 @@ def skill_view(
         if error is not None:
             return error
         try:  # read once — reused for platform check and main content
+            read_digest = background_review_digest(skill_md)
             content = _read_skill_text(skill_md)
         except Exception as e:
             return _fail(f"Failed to read skill '{name}': {e}")
@@ -1119,7 +1121,7 @@ def skill_view(
             **readiness_extras}
         if deps_note:
             result["deps_note"] = deps_note
-        _mark_background_review_read(skill_md)
+        _mark_background_review_read(skill_md, read_digest)
         if frontmatter.get("compatibility"):  # agentskills.io optional fields
             result["compatibility"] = frontmatter["compatibility"]
         if isinstance(metadata, dict):
@@ -1186,7 +1188,9 @@ def _skill_view_with_bump(args, **kw):
         if isinstance(parsed, dict) and parsed.get("success"):
             if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
                 return stub
-            if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
+            # A review opens a skill to judge or patch it. Counting that as use would keep unused skills
+            # fresh for the curator and make every edit look like the skill had been used again.
+            if not is_background_review() and (resolved := parsed.get("name") or name):  # canonical name
                 from tools.skill_usage import bump_use  # health: allow PLC0415 -- optional telemetry stays inside best-effort boundary
                 # Viewing is actively loading the skill to act on it — that counts as use
                 # (the curator's stale timer keys off last_used_at).

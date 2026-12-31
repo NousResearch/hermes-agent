@@ -26,7 +26,7 @@ import type { useAgentSidebar } from '../use-agent-sidebar'
 import { agentOwner, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { AGENT_CHAT_STEP, computeShowMoreStep } from './agent-chat-cap'
-import { arrangeAgentChats, orderProjectPage } from './agent-chat-order'
+import { arrangeAgentChats, orderProjectChats } from './agent-chat-order'
 import { bucketAgentSessions } from './agent-session-buckets'
 import { PortalAgentProjects } from './portal-agent-projects'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
@@ -226,7 +226,7 @@ export const AgentSessions = memo(function AgentSessions({
         removedIds: removedIds,
         searching
       })
-      const projectRows = orderProjectPage(view.sessions, allAgentSessionsById, turnActivity)
+      const projectRows = orderProjectChats(view.sessions, turnActivity)
       const sortedProjectSessions = sortPortalSessions(projectRows, ordering, dotStates, chatOrder, turnActivity)
       sessionsByProject.set(project.id, [...(draftsByProject.get(project.id) ?? []), ...sortedProjectSessions])
       projectCounts.set(project.id, view.count)

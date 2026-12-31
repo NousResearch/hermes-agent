@@ -312,6 +312,19 @@ export const $routeOverlayOpen = atom(false)
  *  what kind of page it is; an async open compares this to tell one page from another. */
 export const $routePagePath = atom('')
 
+/** The main pane's last chat address, machine and profile included: what a page opened over it hides. */
+let chatAddress = NEW_CHAT_ROUTE
+
+export function noteChatAddress(pathname: string, search: string): void {
+  if (appViewForPath(pathname) === 'chat') {
+    chatAddress = pathname + search
+  }
+}
+
+/** The way back from a page to the main pane's chat (null: a new chat) as it was addressed. */
+export const chatAddressFor = (sessionId: null | string): string =>
+  routeSessionId(chatAddress) === sessionId ? chatAddress : sessionId ? sessionRoute(sessionId) : NEW_CHAT_ROUTE
+
 /** Page-owned controls (kanban's board switcher) projected into the workspace
  *  panel's tab-header space while `$workspaceIsPage` holds — the page's title
  *  row, not the native band. Distinct from `titleBar.*`, whose slots stay

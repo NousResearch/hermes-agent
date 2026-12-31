@@ -18,8 +18,9 @@ from typing import Any, Literal, Optional, Union
 from agent.i18n import t
 from approval import preapproved
 from agent.compaction.modes.prepared import hand_over
+from agent.redact_phone_policy import redact_for_chat_egress
 from agent.session_activity import compaction_persists_session_activity
-from agent.turn_context import extract_api_content_sidecar
+from session_rules.api_content import extract_api_content_sidecar
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
@@ -103,7 +104,7 @@ def _manual_compression_reply_lines(summary: dict, compression_state, focus_topi
     if facts.aborted:
         lines.append(t("gateway.compress.aborted", error=(summary_err or t("gateway.shared.unknown_error"))))
     elif facts.aux_fallback_model:
-        aux_err = facts.aux_fallback_error or t("gateway.shared.unknown_error")
+        aux_err = redact_for_chat_egress(facts.aux_fallback_error or t("gateway.shared.unknown_error"))
         lines.append(t("gateway.compress.aux_failed", model=facts.aux_fallback_model, error=aux_err))
     return lines
 
@@ -244,7 +245,7 @@ async def _compress_codex_app_server_outcome(
             lambda: agent._compress_context([], "", force=True, task_id=session_id or "default", trigger=trigger))
     except Exception as exc:
         logger.warning("Codex app-server /compress failed: %s", exc, exc_info=True)
-        return ManualCompressionOutcome(t("gateway.compress.failed", error=exc), "failed")
+        return ManualCompressionOutcome(t("gateway.compress.failed", error=redact_for_chat_egress(str(exc))), "failed")
     if (engine_outcome(compressor).compression_count or 0) > count_before:
         return ManualCompressionOutcome(t("gateway.compress.codex_compacted"), "compressed")
     return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
@@ -817,7 +818,7 @@ class GatewaySessionCommandsMixin:
         def committed():
             from agent.tool_guardrails import _reset_read_dedup_caches
             _reset_read_dedup_caches(session_id, session_id=session_id)
-            self.session_store._clear_dirty_transcript(session_id)
+            self.session_store._clear_dirty_transcript(session_id, session_entry.session_key)
             session_entry.last_prompt_tokens = 0  # transcript was truncated
             self._record_model_friction("retry", event.source, session_id)
         rewrite = retry_admission.RetryRewrite(store=store, rewrite=planned, source=event.source, on_commit=committed)
@@ -966,7 +967,7 @@ class GatewaySessionCommandsMixin:
             return await self._run_manual_compression(source, session_entry, history, request)
         except Exception as e:
             logger.warning("Manual compress failed: %s", e)
-            return t("gateway.compress.failed", error=e)
+            return t("gateway.compress.failed", error=redact_for_chat_egress(str(e)))
 
     async def _run_manual_compression(self, source, session_entry, history: list, request, *,
                                       trigger: Optional[str] = None, session_agent=None) -> str:

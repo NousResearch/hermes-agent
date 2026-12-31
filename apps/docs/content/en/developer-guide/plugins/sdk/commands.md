@@ -329,7 +329,8 @@ See [`ImportTarget`](./commands.md#import-target).
 
 Create a profile as a clone of the serving one, without its messaging channels.
 
-Raises `FileExistsError` when the name is taken and `ValueError` when it is not allowed.
+Raises `FileExistsError` when the name is taken and `ValueError` when it is not allowed. Raises
+`RuntimeError` when Hermes is set to use a gateway that does not serve this machine's profiles.
 
 ```python
 ImportService.create(name: str) -> ImportTarget

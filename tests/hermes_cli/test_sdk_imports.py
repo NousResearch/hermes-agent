@@ -13,6 +13,7 @@ from hermes_cli import main, plugins
 from hermes_cli.default_soul import DEFAULT_SOUL_MD
 from hermes_sdk import Plugin
 from hermes_sdk.testing import TestHost
+from tests.hermes_cli.test_profile_provision_gateway import _creating, _gateway
 
 pytestmark = pytest.mark.platforms("posix")  # the host is a real child process, and the tests make links
 
@@ -151,11 +152,37 @@ def test_targets_name_the_serving_an_existing_and_a_planned_profile(world):
     assert not (world.root / "profiles" / "gamma").exists()
 
 
+def test_unset_working_folder_is_not_an_explicit_dot(world):
+    world.open(_record())
+    world.profile("beta")
+    world.profile("gamma", terminal={"cwd": "."})
+    folder = _call("working_folder")
+    assert world.run(folder, name="beta")["answers"] == [""]
+    assert world.run(folder, name="gamma")["answers"] == ["."]
+
+
 def test_the_handle_ends_with_its_command(world):
     world.open(_record())
     world.run()
     late = world.run(late=True)
     assert "error" in late and late["text"]
+
+
+def test_a_remote_clone_cannot_select_a_local_namesake(world, monkeypatch):
+    world.open(_record())
+    local = world.profile("work")
+    other = world.tmp / "elsewhere" / "profiles" / "work"
+    monkeypatch.setenv("HERMES_TUI_GATEWAY_URL", "wss://gw.invalid/api/ws")
+    sent = _gateway(monkeypatch, _creating(other), instance="elsewhere")
+    result = world.run(_call("set_persona", "For the new clone"), create="work")
+    assert (result.get("error"), (local / "SOUL.md").exists()) == ("FileExistsError", False)
+    assert not sent
+    assert world.run(create="newone")["error"] == "RuntimeError"
+    assert not sent
+    _gateway(monkeypatch, _creating(world.root / "profiles" / "newone"))  # this home's own gateway, by URL
+    assert world.run(create="newone")["exists"]
+    _gateway(monkeypatch, _creating(world.root / "profiles" / "third", reported=other))
+    assert world.run(create="third")["error"] == "RuntimeError"  # a local namesake, but not the one it made
 
 
 def test_create_clones_the_serving_profile(world):
@@ -260,6 +287,21 @@ def test_a_caution_verdict_installs_and_is_reported(world):
     assert preview == real and real["status"] == "added"
     assert "caution" in real["reason"] and "scripts/up.sh" in real["reason"]
     assert _tree(home / "skills" / "demo" / "tidy") == _tree(staged)
+
+
+def test_a_damaged_hub_record_stops_replacement(world):
+    world.open(_record())
+    skills = world.profile("beta") / "skills"
+    (skills / ".hub").mkdir(parents=True)
+    (skills / ".hub" / "lock.json").write_text('{"installed":{"tidy":')
+    (skills / "tidy").mkdir()
+    (skills / "tidy" / "SKILL.md").write_text("theirs")
+    install = _call("install_skill", "", "tidy", str(world.stage()), replace=True)
+    before = _tree(skills.parent)
+    answers = [world.run(install, name="beta", dry_run=dry)["answers"][0] for dry in (True, False)]
+    assert [a.get("error", a.get("status")) for a in answers] == ["RuntimeError", "RuntimeError"]
+    after = _tree(skills.parent)
+    assert {path: after[path] for path in before} == before and not (skills.parent / "backups").exists()
 
 
 def test_a_skill_the_skills_hub_manages_is_not_replaced(world):

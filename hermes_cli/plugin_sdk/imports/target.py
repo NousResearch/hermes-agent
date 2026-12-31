@@ -56,7 +56,7 @@ class Target:
 
         try:
             return ConfigStore.for_home(self.source).read(
-                ConfigLayer.MERGED, on_error=OnReadError.RAISE, readonly=True, backup=False)
+                ConfigLayer.EFFECTIVE, on_error=OnReadError.RAISE, readonly=True, backup=False)
         except (Exception, ConfigBackendUnavailable) as exc:
             raise RuntimeError(f"Could not read the config.yaml of profile {self.name!r}: {exc}") from exc
 

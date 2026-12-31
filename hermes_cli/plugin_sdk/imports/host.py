@@ -94,14 +94,19 @@ class HostImports:
         from hermes_cli.plugin_sdk.policy import owner_profile_scope
         from hermes_cli.profile_provision import ProfileCreateReceipt, ProfileCreateRequest, provision_profile
         from hermes_cli.profile_provision_gateway import create_through_gateway
-        from hermes_cli.profiles import profile_exists
+        from hermes_cli.profiles import (
+            _profile_exists_error, normalize_profile_name, profile_exists, profile_matches_home,
+        )
 
         request = ProfileCreateRequest(name=name, clone_config=True, alias=False)
         with owner_profile_scope(self._ctx._manager.owner_home):
-            made = create_through_gateway(request) or ProfileCreateReceipt.of(request, provision_profile(request))
+            if profile_exists(name):
+                raise _profile_exists_error(normalize_profile_name(name))
+            made = create_through_gateway(request, require_local=True) or ProfileCreateReceipt.of(
+                request, provision_profile(request))
             for warning in made.warnings:
                 logger.warning("Creating profile %s: %s", name, warning)
-            if not profile_exists(name):
+            if not profile_exists(name) or not profile_matches_home(name, Path(made.path)):
                 raise RuntimeError(f"The gateway created profile {name!r} at {made.path} on its own machine, "
                                    "where this command cannot write; run the import there")
         return self._target(name, False, False)

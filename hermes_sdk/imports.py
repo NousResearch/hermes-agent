@@ -141,6 +141,7 @@ class ImportService(Protocol):
     def create(self, name: str) -> ImportTarget:
         """Create a profile as a clone of the serving one, without its messaging channels.
 
-        Raises `FileExistsError` when the name is taken and `ValueError` when it is not allowed.
+        Raises `FileExistsError` when the name is taken and `ValueError` when it is not allowed. Raises
+        `RuntimeError` when Hermes is set to use a gateway that does not serve this machine's profiles.
         """
         ...

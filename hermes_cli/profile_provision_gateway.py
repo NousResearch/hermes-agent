@@ -109,7 +109,9 @@ async def _described_instance(client) -> Optional[str]:
     return instance if isinstance(instance, str) and instance else None
 
 
-def create_through_gateway(request: ProfileCreateRequest) -> Optional[ProfileCreateReceipt]:
+def create_through_gateway(
+    request: ProfileCreateRequest, *, require_local: bool = False,
+) -> Optional[ProfileCreateReceipt]:
     """The receipt of the gateway's create for *request*, or None to create here.
 
     ``HERMES_TUI_GATEWAY_URL`` set: that gateway makes the profile, in this terminal's profile, and anything
@@ -118,6 +120,8 @@ def create_through_gateway(request: ProfileCreateRequest) -> Optional[ProfileCre
     the fields this sends, the caller creates locally. A refused create raises the gateway's own
     ``ValueError`` / ``FileExistsError`` / ``FileNotFoundError``. When this create made the profile in this
     machine's profiles directory, the terminal's ``~/.local/bin`` wrapper is written here.
+    ``require_local`` is for a caller that goes on to write to the profile on disk: a URL's gateway that is not
+    this home's owner is a :class:`GatewayCreateError` before the create is sent.
     """
     from hermes_cli.sessions_owner import live_owner
     remote = os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip()
@@ -132,7 +136,7 @@ def create_through_gateway(request: ProfileCreateRequest) -> Optional[ProfileCre
         if not profile:
             raise GatewayCreateError(f"this terminal's HERMES_HOME is not a named profile, so {where} cannot "
                                      "create from it; nothing was created")
-    if not remote or request.alias:
+    if not remote or request.alias or require_local:
         try:
             endpoint = live_owner()
         except Exception:
@@ -157,6 +161,9 @@ def create_through_gateway(request: ProfileCreateRequest) -> Optional[ProfileCre
             attached = True
             if owner_here is not None:
                 ours = await _described_instance(client) == owner_here
+            if require_local and not ours:
+                raise GatewayCreateError(f"{where} does not confirm that it serves this home; run this on its "
+                                         "machine; nothing was created")
             return await client.rpc("profiles.create", _timeout=CREATE_RPC_TIMEOUT, **_wire(request, profile))
 
     try:
@@ -165,6 +172,8 @@ def create_through_gateway(request: ProfileCreateRequest) -> Optional[ProfileCre
         if not attached:
             raise
         raise GatewayCreateError(f"interrupted; {unknown}") from None
+    except GatewayCreateError:
+        raise
     except GatewayRPCError as exc:
         draining = _refusal_key(exc) == _DRAINING
         unknown_method = exc.unknown_method and exc.code in (None, -32601)

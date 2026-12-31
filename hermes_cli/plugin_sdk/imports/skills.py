@@ -158,7 +158,10 @@ def _install(target: Target, bundle: "SkillBundle", category: str, replace: bool
         installed = {name: digest for name, digest in _digests(destination).items() if not _is_bytecode_path(name)}
         if installed == {name: _sha256(data) for name, data in bundle.files.items()}:
             return outcome("unchanged")
-        tracked = HubLockFile().get_installed(destination.name)
+        lock = HubLockFile()
+        if damage := lock.damage():
+            raise RuntimeError(damage)
+        tracked = lock.get_installed(destination.name)
         if tracked and tracked.get("install_path") == destination.relative_to(_skills_dir().resolve()).as_posix():
             return outcome("conflict", "The Skills Hub installed the skill in this folder")
         if not replace:

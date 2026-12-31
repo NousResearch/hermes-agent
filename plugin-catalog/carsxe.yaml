@@ -1,0 +1,19 @@
+name: carsxe
+title: CarsXE
+repo: https://github.com/carsxe/carsxe-mcp-server
+sha: 779c81811fcd715944eb5523b7728b779c9c4916
+subdir: hermes
+version: "1.0.0"
+description: "Vehicle data from CarsXE through its hosted MCP server (Streamable HTTP at https://mcp.carsxe.com/mcp): VIN decoding, international VIN, license plate decoding, market value, vehicle history, recalls (by VIN, by year/make/model, and bulk), vehicle images, OBD-II codes, VIN and plate OCR, lien and theft checks, and year/make/model lookups. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call, with its arguments, goes to mcp.carsxe.com and needs a CarsXE API key (https://carsxe.com/dashboard/developer) in CARSXE_API_KEY, sent as the X-API-Key header. Calls count against the user's CarsXE plan. All tools are read-only except submit_recalls_batch, which starts a bulk recall job. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: CarsXE
+tier: community
+category: tools
+docs_url: https://github.com/carsxe/carsxe-mcp-server/tree/main/hermes
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [CARSXE_API_KEY]

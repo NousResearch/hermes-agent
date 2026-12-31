@@ -1,9 +1,10 @@
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
+import { forgetRemovedChat } from '@/store/removed-chat-copies'
 import {
   $cronSessions,
   $messagingSessions,
@@ -14,6 +15,7 @@ import {
   setMessagingSessions,
   setSessions
 } from '@/store/session'
+import { applySessionsChangeDelta } from '@/store/session-delta-patch'
 import {
   $removedSessionIds,
   takeSessionRemovalOwners,
@@ -48,6 +50,8 @@ let answer: {
   uncovered?: string[]
 }
 const requests: string[] = []
+// What `GET /api/sessions/{id}` answers for a change notice; without a row the chat is gone.
+let details: (connectionId: string) => ReturnType<typeof row> | undefined = () => undefined
 
 beforeEach(() => {
   requests.length = 0
@@ -67,6 +71,16 @@ beforeEach(() => {
           messaging: { sessions: pick(true), ...uncovered },
           recents: { sessions: pick(false), ...errors, ...uncovered }
         }
+      }
+
+      if (!request.method && /^\/api\/sessions\/[^/?]+(\?|$)/.test(request.path)) {
+        const detail = details(request.connectionId ?? 'local')
+
+        if (!detail) {
+          throw new Error('404: not found')
+        }
+
+        return detail
       }
 
       if (request.path.includes('/mutation-snapshot')) {
@@ -391,4 +405,140 @@ it("an archived chat does not come back from the copies kept of its device's lis
   await act(() => archive.current.unarchiveSession('notes', twins[0]))
   await act(() => result.current.refreshSessions())
   expect(listed()).toEqual(['office:notes', 'studio:notes'])
+})
+
+type Lists = [recents: string[], cron: string[], messaging: string[]]
+
+const lists = (): Lists => {
+  const owners = (rows: { connection_id?: string; id: string }[]) => rows.map(r => `${r.connection_id}:${r.id}`).sort()
+
+  return [owners($sessions.get()), owners($cronSessions.get()), owners($messagingSessions.get())]
+}
+
+/** One change notice of Office, as another client's archive, restore or delete sends it. */
+const officeNotice = (detail: ReturnType<typeof row> | undefined, deleted = false) => {
+  details = connectionId => (connectionId === 'office' ? detail : undefined)
+
+  return act(() =>
+    applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'office',
+          deletedIds: new Set(deleted ? ['notes'] : []),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(deleted ? [] : ['notes']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+  )
+}
+
+const answerOf = (rows: ReturnType<typeof row>[], uncovered: string[]) => ({
+  cron: rows.filter(r => r.source === 'cron'),
+  rows: rows.filter(r => r.source !== 'cron'),
+  uncovered
+})
+
+describe.each([
+  ['Recents', 'desktop', 0],
+  ['routine runs', 'cron', 1],
+  ['Telegram', 'telegram', 2]
+] as const)('a chat of a device that goes away, in %s', (_name, source, slice) => {
+  const office = row('notes', 'office', source)
+  const studio = row('notes', 'studio', source)
+  const both = ['office:notes', 'studio:notes']
+
+  const start = async () => {
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+    const refresh = () => act(() => result.current.refreshSessions())
+    answer = answerOf([office, studio], [])
+    await refresh()
+    expect(lists()[slice]).toEqual(both)
+
+    return {
+      offline: async () => {
+        answer = answerOf([studio], ['office'])
+        await refresh()
+        await refresh()
+
+        return lists()[slice]
+      },
+      online: async (rows: ReturnType<typeof row>[]) => {
+        answer = answerOf(rows, [])
+        await refresh()
+
+        return lists()[slice]
+      }
+    }
+  }
+
+  it('stays listed after another client archived and restored it', async () => {
+    const device = await start()
+    await officeNotice({ ...office, archived: true })
+    expect(lists()[slice]).toEqual(['studio:notes'])
+    await officeNotice(office)
+    expect(lists()[slice]).toEqual(both)
+
+    expect(await device.offline()).toEqual(both)
+    expect(await device.online([office, studio])).toEqual(both)
+  })
+
+  it('stays gone after an archive, also when it was restored in between', async () => {
+    const device = await start()
+    await officeNotice({ ...office, archived: true })
+    expect(await device.offline()).toEqual(['studio:notes'])
+
+    await officeNotice(office)
+    await officeNotice({ ...office, archived: true })
+    expect(await device.offline()).toEqual(['studio:notes'])
+    expect(await device.online([studio])).toEqual(['studio:notes'])
+  })
+
+  it('does not come back from a restore notice that is late for a delete made here', async () => {
+    const device = await start()
+    let answerRead = (_row: ReturnType<typeof row>) => undefined as void
+    const read = new Promise<ReturnType<typeof row>>(resolve => (answerRead = resolve))
+    const api = window.hermesDesktop!.api
+    window.hermesDesktop!.api = ((request: HermesApiRequest) =>
+      request.path.startsWith('/api/sessions/notes') ? read : api(request)) as typeof api
+    const late = officeNotice(office)
+
+    dropListedSession('notes', office)
+    tombstoneSessions(['notes'], office)
+    forgetRemovedChat(office, ['notes'])
+    answerRead(office)
+    await late
+    window.hermesDesktop!.api = api
+    takeSessionRemovalOwners(['notes'])
+    $removedSessionIds.set(new Set())
+
+    expect(await device.offline()).toEqual(['studio:notes'])
+    untombstoneSessions(['notes'], office)
+  })
+})
+
+it('a chat that moved to another list is remembered only there, and in no saved page of Recents', async () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+  const twins = [row('notes', 'office'), row('notes', 'studio')]
+  const studioPage = sidebarSnapshotScopeKey('registry:studio:http%3A%2F%2Fstudio.test', 'all')
+  const saved = () => readSidebarSnapshot(studioPage)?.map(r => r.connection_id).sort()
+  answer = answerOf(twins, [])
+  await act(() => result.current.refreshSessions())
+  saveSidebarSnapshot(studioPage, twins)
+
+  // Archived and restored elsewhere: back in the page the switch to Studio paints first.
+  await officeNotice({ ...twins[0], archived: true })
+  expect(saved()).toEqual(['studio'])
+  await officeNotice(twins[0])
+  expect(saved()).toEqual(['office', 'studio'])
+
+  await officeNotice(row('notes', 'office', 'telegram'))
+  answer = answerOf([twins[1]], ['office'])
+  await act(() => result.current.refreshSessions())
+  await act(() => result.current.refreshSessions())
+  expect(lists()).toEqual([['studio:notes'], [], ['office:notes']])
+  expect(saved()).toEqual(['studio'])
 })

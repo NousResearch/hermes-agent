@@ -509,6 +509,8 @@ function routeNonSidebarLocalSource(
     removeFromSlice(setMessagingSessions, owner, row.id)
   }
 
+  forgetRemovedChat(owner, [row.id])
+
   return patchProjectCaches(owner, row, allow, activeConnectionId)
 }
 

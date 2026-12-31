@@ -577,6 +577,9 @@ function pageConnection(scopeKey: string): string | undefined {
   return kind === 'registry' && id ? decodeURIComponent(id) : undefined
 }
 
+// Which saved pages a removed chat was taken from, by chat id, and how each named its machine.
+const takenFromPages = new Map<string, Map<string, SessionInfo>>()
+
 /** Take a chat out of every saved page. Only the scope on screen is rewritten as its list changes, so
  *  the next launch or machine switch would paint a removed chat from another scope's page. */
 export function dropSidebarSnapshotRows(ids: readonly string[], removed: (row: SessionInfo) => boolean): void {
@@ -589,10 +592,32 @@ export function dropSidebarSnapshotRows(ids: readonly string[], removed: (row: S
 
     const rows = decodeSidebarSnapshot(raw) ?? []
     const connection = pageConnection(key)
-    const kept = rows.filter(row => !removed(row.connection_id ? row : { ...row, connection_id: connection }))
+    const dropped = new Set(
+      rows.filter(row => removed(row.connection_id ? row : { ...row, connection_id: connection }))
+    )
 
-    if (kept.length !== rows.length) {
-      saveSidebarSnapshot(key, kept)
+    for (const row of dropped) {
+      takenFromPages.set(row.id, (takenFromPages.get(row.id) ?? new Map()).set(key, row))
+    }
+
+    if (dropped.size) {
+      saveSidebarSnapshot(key, rows.filter(row => !dropped.has(row)))
+    }
+  }
+}
+
+/** A removed chat is listed again: put it back into the saved pages it was taken from. */
+export function returnSidebarSnapshotRow(row: SessionInfo, same: (row: SessionInfo) => boolean): void {
+  const pages = takenFromPages.get(row.id)
+
+  for (const [key, old] of pages ?? []) {
+    const connection = pageConnection(key)
+    const isSame = (other: SessionInfo) => same(other.connection_id ? other : { ...other, connection_id: connection })
+
+    if (isSame(old)) {
+      const rows = readSidebarSnapshot(key) ?? []
+      pages?.delete(key)
+      saveSidebarSnapshot(key, [{ ...row, connection_id: old.connection_id }, ...rows.filter(other => !isSame(other))])
     }
   }
 }
@@ -747,6 +772,7 @@ export function clearAllSidebarSnapshots(): void {
   clearClosedErrors()
   cancelSnapshotPersist()
   lastSavedRowsByScope.clear()
+  takenFromPages.clear()
   painted = { key: null, source: 'none' }
   $sidebarSnapshotRefreshing.set(false)
   const keys = new Set(readIndex().map(entry => entry.key))
@@ -878,6 +904,7 @@ export function installSidebarSnapshotBoot(): void {
 
 /** Test-only: reset module bookkeeping without touching storage. */
 export function _resetSidebarSnapshotForTests(): void {
+  takenFromPages.clear()
   cancelSnapshotPersist()
   lastSavedRowsByScope.clear()
 

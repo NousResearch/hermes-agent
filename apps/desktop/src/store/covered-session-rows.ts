@@ -34,22 +34,38 @@ export function latestCoveredRows(
   return uncovered.flatMap(id => known.get(id) ?? onScreen.filter(row => ownerOf(row) === id))
 }
 
-/** Forget a chat that was archived or deleted since the last answer: its gateway can leave before the next one. */
-export function dropCoveredRows(removed: (row: SessionInfo) => boolean): void {
-  for (const pages of latest.values()) {
-    for (const [id, rows] of pages) {
-      pages.set(id, rows.filter(row => !removed(row)))
+/** Forget chats that were archived or deleted since the last answer: their gateway can leave before the
+ *  next one. `keep` spares one slice, for a chat that moved there. Returns the slices that held one. */
+export function dropCoveredRows(removed: (row: SessionInfo) => boolean, keep?: string): string[] {
+  const held = new Set<string>()
+
+  for (const [slice, pages] of latest) {
+    for (const [id, rows] of slice === keep ? [] : pages) {
+      const kept = rows.filter(row => !removed(row))
+
+      if (kept.length !== rows.length) {
+        pages.set(id, kept)
+        held.add(slice)
+      }
     }
   }
+
+  return [...held]
 }
 
-/** A chat put back in a sidebar list (undo) is remembered again. */
-export function restoreCoveredRow(slice: string, row: SessionInfo): void {
+/** Remember a listed row for `connectionId`, once: `same` finds the older copy it replaces. A gateway no
+ *  answer has covered yet stays unknown, so its rows on screen are still the ones carried. */
+export function putCoveredRow(
+  slice: string,
+  connectionId: string,
+  row: SessionInfo,
+  same: (row: SessionInfo) => boolean
+): void {
   const pages = latest.get(slice)
-  const rows = pages?.get(ownerOf(row))
+  const rows = pages?.get(connectionId)
 
-  if (rows) {
-    pages?.set(ownerOf(row), [row, ...rows.filter(({ id, profile }) => id !== row.id || profile !== row.profile)])
+  if (rows && !rows.includes(row)) {
+    pages?.set(connectionId, [row, ...rows.filter(other => !same(other))])
   }
 }
 

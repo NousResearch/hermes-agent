@@ -83,6 +83,32 @@ def _clarify_window(authority):
         return get_clarify_timeout()
 
 
+def _rbac_approval_data(live, data):
+    """*data* with the permanent (Always) tier stripped while an active ``toolset_rbac`` policy
+    refuses this session's ACP subject the owner role (design §3/§7).
+
+    Only an ACP session is capped here: its source carries the connection's verified
+    ``SessionActor.subject``, and the ACP bridge downstream of this owner-side prompt cannot see
+    that actor. Gating off leaves *data* untouched (Req 2); fail-closed, an unreadable or invalid
+    policy caps too. The one WARN comes from the policy loader or from ``is_owner``, never here.
+    """
+    subject = getattr(getattr(live, 'source', None), 'rbac_subject', None)
+    if getattr(subject, 'surface', None) != 'acp':
+        return data
+    from gateway.toolset_access import is_owner, load_policy_from_config
+    try:
+        from hermes_cli.config import load_config
+        policy = load_policy_from_config(load_config() or {})
+    except Exception:  # health: allow BLE001 -- an unreadable policy caps the tier
+        logger.warning('toolset_rbac policy unavailable; capping the ACP approval tier', exc_info=True)
+        return {**data, 'allow_permanent': False}
+    if policy is None:
+        return data
+    if policy.invalid:
+        return {**data, 'allow_permanent': False}  # the loader already logged the rejection
+    return data if is_owner(policy, subject) else {**data, 'allow_permanent': False}
+
+
 def open_approval(authority, session_id, generation, route, data, *, timeout_s=None):
     """Publishes first, then records (see the module docstring for durability)."""
     from approval.gate import observe_gateway_settle
@@ -94,10 +120,12 @@ def open_approval(authority, session_id, generation, route, data, *, timeout_s=N
     created_at = time.time()
     deadline_at = _deadline(created_at, timeout_s if timeout_s is not None else data.get('timeout_s'))
     apps_only = getattr(live.source, 'platform', None) == Platform.LOCAL
+    # A copy: the agent-side entry stays as it was raised (gate 3 on the ACP surface).
+    prompt_data = _rbac_approval_data(live, data)
     shown = {}
 
     def register():
-        shown.update(live.controls.register(session_id, route, generation, data, timeout_s=timeout_s,
+        shown.update(live.controls.register(session_id, route, generation, prompt_data, timeout_s=timeout_s,
                                             created_at=created_at, deadline_at=deadline_at, apps_only=apps_only))
         control_opened(authority, session_id, live.controls, data['request_id'])
 

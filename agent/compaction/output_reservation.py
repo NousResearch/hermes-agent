@@ -90,11 +90,13 @@ def _chat_completions_sent_cap(agent: Any) -> int | None:
     """The cap ``_build_chat_completions_kwargs`` puts on the request: the same profile, compat and overrides
     it reads, through the transport's ``sent_output_cap`` (one-shot truncation-retry caps excluded)."""
     from agent.fast_mode import effective_request_overrides
+    from agent.reasoning_carriers import resolve_agent_provider_profile
     from agent.request_compat import request_compat_inputs, resolve_request_compat
     from agent.transports.chat_completions import sent_output_cap
-    from providers import get_provider_profile
 
-    profile = get_provider_profile(agent.provider)
+    # Same route-aware profile the dispatch path resolves, so a named-custom
+    # route's dedicated profile (not the generic billing class) sizes the cap.
+    profile = resolve_agent_provider_profile(agent)
     compat = resolve_request_compat(**request_compat_inputs(agent, profile=profile))
     params = {"max_tokens": agent.max_tokens, "max_tokens_param_fn": agent._max_tokens_param,
               "request_overrides": effective_request_overrides(agent)}

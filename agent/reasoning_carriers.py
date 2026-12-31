@@ -313,14 +313,47 @@ def _shape(msg: Any, route: _WireRoute) -> Any:
     return out
 
 
+def resolve_agent_provider_profile(agent):
+    """Route-aware provider-profile resolution for an agent's runtime route.
+
+    Named custom providers configured in ``config.yaml`` run on the bare
+    billing class ``custom`` (``_custom_runtime()`` rewrites the runtime label),
+    so a plain ``get_provider_profile(agent.provider)`` lands on the bundled
+    generic profile and a named route's dedicated registered profile
+    (``custom:<slug>`` or an exact/aliased registration) is silently lost on
+    every chat completion. When the effective route IS the custom billing
+    class — established by registry identity, not by a class-name heuristic —
+    retry once with the persistent config slug in ``agent.requested_provider``;
+    the registry resolves aliases as well as exact names. Registered non-custom
+    runtimes and agents without a requested slug keep today's profile.
+    """
+    from providers import get_provider_profile
+
+    provider = str(getattr(agent, "provider", "") or "").strip()
+    profile = get_provider_profile(provider)
+    if profile is None:
+        return None
+    if profile is not get_provider_profile("custom"):
+        # A registered non-custom runtime, or a name that already holds a
+        # dedicated profile, keeps its own profile; never override it.
+        return profile
+    requested = str(getattr(agent, "requested_provider", "") or "").strip()
+    if not requested or requested.lower() in {"custom", provider.lower()}:
+        return profile
+    for candidate in (requested, f"custom:{requested}"):
+        named = get_provider_profile(candidate)
+        if named is not None and named is not profile:
+            return named
+    return profile
+
+
 def chat_wire_messages(agent, api_messages):
     """Resolve the same carrier profile for projection and dispatch."""
     import contextlib
 
     _profile = None
     with contextlib.suppress(Exception):
-        from providers import get_provider_profile
-        _profile = get_provider_profile(agent.provider)
+        _profile = resolve_agent_provider_profile(agent)
 
     api_messages = shape_wire_carriers(api_messages, model=agent.model, base_url=agent.base_url,
         provider=getattr(_profile, "name", None) or agent.provider, scope=agent)

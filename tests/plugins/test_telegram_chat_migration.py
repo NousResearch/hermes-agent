@@ -18,14 +18,16 @@ from telegram.error import TelegramError
 from telegram.request import HTTPXRequest
 
 from approval import clarify_gateway
-from gateway import mirror
+from gateway import mirror, rich_sent_store
 from gateway.config import ChannelOverride, GatewayConfig, Platform, PlatformConfig
+from gateway.inbound_reply_context import CRON_DELIVERY_PREFIX, record_cron_delivery
 from gateway.profile_routing import match_profile_route, parse_profile_routes
 from gateway.run import GatewayRunner, _get_channel_override
 from gateway.session import SessionSource, build_session_key
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 from gateway.telegram_identity import conversation_key, migrated_chats
 from plugins.platforms.telegram.adapter import TelegramAdapter
+from plugins.platforms.telegram.standalone import _send_telegram
 from plugins.platforms.telegram.telegram_chat_migration import learn_chat_migration
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
 from plugins.platforms.telegram.telegram_network import build_ptb_requests
@@ -222,3 +224,16 @@ def test_two_processes_saving_different_groups_keep_both():
 async def test_a_tap_on_a_prompt_sent_through_the_old_id_is_accepted():
     prompt = ClarifyPrompt.from_sent("session", SimpleNamespace(chat_id=NEW, message_id=7))
     assert await tap_matches_prompt(_update(NEW, tap=True).callback_query, "x", prompt, "denied")
+
+
+@pytest.mark.asyncio
+async def test_every_part_of_a_scheduled_report_is_known_in_the_new_chat():
+    """A reply to any part is then read as a reply to a past report, not as new instructions."""
+    async with _connected() as (st, _):
+        st.upgrade()
+        text = f"{CRON_DELIVERY_PREFIX}daily\n" + "word " * 1200
+        result = await _send_telegram(st.token, str(OLD), text, extra={"base_url": st.api_base, "rich_messages": False})
+        ids = result["delivered_message_ids"]
+        record_cron_delivery("telegram", str(OLD), text, result)
+        assert len(ids) == 2
+        assert all(rich_sent_store.lookup_marker(f"telegram:{NEW}", i, "cron_delivery") for i in ids)

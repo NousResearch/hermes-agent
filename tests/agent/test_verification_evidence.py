@@ -42,13 +42,37 @@ def test_venv_pytest_records_suite_evidence(tmp_path, monkeypatch, command):
     mark_workspace_edited(session_id="venv", cwd=tmp_path, paths=[str(tmp_path / "app.py")])
     event = record_terminal_result(command=command, cwd=tmp_path, session_id="venv", exit_code=0, output="15 passed")
     assert event is not None
+    assert event["canonical_command"] == "pytest"
+    assert event["kind"] == "test"
+    assert event["scope"] == "full"
     assert verification_status(session_id="venv", cwd=tmp_path)["status"] == "passed"
 
 
+def test_venv_pytest_records_targeted_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _python_project(tmp_path)
+    mark_workspace_edited(session_id="venv", cwd=tmp_path, paths=[str(tmp_path / "app.py")])
+    event = record_terminal_result(
+        command="/project/.venv/bin/pytest tests/agent/ -q",
+        cwd=tmp_path, session_id="venv", exit_code=0, output="15 passed",
+    )
+    assert event is not None
+    assert event["canonical_command"] == "pytest"
+    assert event["kind"] == "test"
+    assert event["scope"] == "targeted"
 
 
-
-
+@pytest.mark.parametrize("command", [
+    ".venv/bin/pytest-helper -q",
+    "echo /project/.venv/bin/pytest -q",
+])
+def test_venv_pytest_does_not_match_other_executables_or_arguments(tmp_path, monkeypatch, command):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _python_project(tmp_path)
+    mark_workspace_edited(session_id="venv", cwd=tmp_path, paths=[str(tmp_path / "app.py")])
+    assert record_terminal_result(
+        command=command, cwd=tmp_path, session_id="venv", exit_code=0, output="15 passed",
+    ) is None
 
 
 def test_lint_and_typecheck_are_not_reported_as_full_tests(tmp_path, monkeypatch):

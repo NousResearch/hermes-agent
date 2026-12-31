@@ -1,109 +1,106 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { afterEach, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { assistantTextPart, type ChatMessage, toChatMessages } from '@/lib/chat-messages'
-import { clearSpokenRepliesForTests, spokenReplyOf } from '@/lib/spoken-reply'
-import { playSpeechText } from '@/lib/voice-playback'
-import { setVoicePlaybackState } from '@/store/voice-playback'
+import { clearHeldTurnForTests } from '@/lib/speech-delivery/sink'
+import type * as VoicePlayback from '@/lib/voice-playback'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
-import { createAmbientClaimArbiter } from '../../../../../electron/event-dedupe'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
-import { voiceReplyReaders } from './live-voice-admissions'
-import { clearOwnedSpeechTurnsForTests, useAutoSpeakReplies } from './use-auto-speak-replies'
+import { useAutoSpeakReplies } from './use-auto-speak-replies'
 
-vi.mock('@/lib/voice-playback', () => ({ playSpeechText: vi.fn() }))
+const CLIP_MS = 1_000
+const playback = vi.hoisted(() => ({ calls: [] as string[] }))
 
-const idle = { audioElement: null, messageId: null, sequence: 0, source: null, status: 'idle' as const }
+vi.mock('@/lib/voice-playback', async importOriginal => ({
+  ...(await importOriginal<typeof VoicePlayback>()),
+  playSpeechText: vi.fn(async (text: string) => {
+    playback.calls.push(text)
+    await new Promise(resolve => setTimeout(resolve, CLIP_MS))
+
+    return true
+  }),
+  prefetchSpeechSpan: vi.fn()
+}))
+
+let $messages = atom<ChatMessage[]>([])
+const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+const spoken = () => playback.calls.map(text => text.trim())
+
+const show = async (messages: ChatMessage[], settleMs = 10_000) => {
+  act(() => $messages.set(messages))
+  await wait(settleMs)
+}
+
+// Each test has its own session and its own words: the in-memory ledger is shared, as it is in one app run.
+const openWindow = (sessionId: string, messages: ChatMessage[] = []) => {
+  cleanup()
+  $messages = atom<ChatMessage[]>(messages)
+  const scope = { ...MAIN_COMPOSER_SCOPE, $messages }
+
+  renderHook(() => useAutoSpeakReplies({ conversationActive: false, sessionId }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <ComposerScopeProvider value={scope}>{children}</ComposerScopeProvider>
+    )
+  })
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  $autoSpeakReplies.set(true)
+})
 
 afterEach(() => {
   cleanup()
-  clearSpokenRepliesForTests()
-  clearOwnedSpeechTurnsForTests()
+  vi.useRealTimers()
+  clearHeldTurnForTests()
   $autoSpeakReplies.set(false)
-  setVoicePlaybackState({ ...idle })
-  Reflect.deleteProperty(window, 'hermesDesktop')
-  vi.clearAllMocks()
+  playback.calls.length = 0
 })
 
-const storedTurn = (id: number, turn: string) =>
+const storedTurn = (id: number, turn: string, answer: string) =>
   toChatMessages([
-    { id, role: 'user', content: 'Check it', display_metadata: JSON.stringify({ submission_id: turn }) },
-    { id: id + 1, role: 'assistant', content: 'Done.', message_uid: `reply-${turn}` }
+    {
+      id,
+      role: 'user',
+      content: 'Check it',
+      display_metadata: JSON.stringify({ submission_id: turn }),
+      message_uid: `prompt-${turn}`
+    },
+    { id: id + 1, role: 'assistant', content: answer, message_uid: `reply-${turn}` }
   ])
 
 // #175373: an in-place compaction reinserts the retained tail under fresh row ids.
-// Exercise the reader and the cross-window claims, with only audio playback stubbed.
-it.each(['after an idle hour', 'during playback'])('does not repeat the last reply when compacted %s', async timing => {
-  let now = 0
-  const owns = createAmbientClaimArbiter()
-  const claimAmbientCue = vi.fn(async (key: string) => owns(key, now))
-  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { claimAmbientCue } })
-  vi.mocked(playSpeechText).mockImplementation(async () => {
-    setVoicePlaybackState({ ...idle, source: 'read-aloud', status: 'speaking' })
+it.each([
+  ['after an idle hour', 'Fourteen swans crossed the reservoir at dawn.'],
+  ['during playback', 'The violin case was left on the night train.']
+])('does not repeat the last reply when compacted %s', async (timing, answer) => {
+  const during = timing === 'during playback'
+  const base = during ? 2000 : 1000
+  const first = storedTurn(base + 1, `first-${base}`, `Opening remark ${base} about river tides.`)
+  openWindow(`compacted-${base}`, first)
+  await wait(10_000)
+  playback.calls.length = 0
 
-    return true
-  })
+  const tail = storedTurn(base + 7, `kept-${base}`, answer)
 
-  const $messages = atom<ChatMessage[]>(storedTurn(1, 'first'))
-  const { pendingResponse, consumePendingResponse } = voiceReplyReaders(
-    () => $messages.get(),
-    's',
-    () => false
-  )
-  $autoSpeakReplies.set(true)
-  renderHook(
-    () =>
-      useAutoSpeakReplies({
-        conversationActive: false,
-        failureLabel: 'failed',
-        markSpoken: consumePendingResponse,
-        pendingReply: pendingResponse,
-        sessionId: 's'
-      }),
-    {
-      wrapper: ({ children }) => (
-        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, $messages }}>{children}</ComposerScopeProvider>
-      )
-    }
-  )
-
-  const tail = storedTurn(7, 'kept')
-  if (timing === 'during playback') {
-    // A streamed reply can be spoken before the first history refresh assigns its uid. Its
-    // completion names its stored row, written after the compaction that moved its turn.
-    const part = { ...assistantTextPart('Done.'), sourceRowId: 11 }
+  if (during) {
+    // A streamed reply can be spoken before the first history refresh assigns its uid.
+    const part = { ...assistantTextPart(answer), sourceRowId: base + 11 }
     tail[1] = { id: 'assistant-stream-1', role: 'assistant', parts: [part] }
   }
 
-  await act(async () => {
-    $messages.set([...storedTurn(1, 'first'), ...tail])
-  })
-  expect(playSpeechText).toHaveBeenCalledTimes(1)
+  await show([...first, ...tail], during ? CLIP_MS / 2 : 60 * 60_000)
+  expect(spoken()).toEqual([answer])
 
-  if (timing === 'after an idle hour') {
-    setVoicePlaybackState({ ...idle })
-    now += 60 * 60_000
-  }
+  const compacted = storedTurn(base + 10, `kept-${base}`, answer)
+  await show(compacted)
+  expect(spoken()).toEqual([answer])
 
-  claimAmbientCue.mockClear()
-  const compacted = storedTurn(10, 'kept')
-  await act(async () => {
-    $messages.set(compacted)
-    setVoicePlaybackState({ ...idle })
-  })
-  expect(playSpeechText).toHaveBeenCalledTimes(1)
-  expect(claimAmbientCue).not.toHaveBeenCalled()
-  expect(spokenReplyOf('s')).toMatchObject({ id: compacted[1].id, messageUid: 'reply-kept', turnIndex: 0 })
-
-  // A later answer can have exactly the same words, once the first one's speech claim ran out.
-  now += 60 * 60_000
-  const next = storedTurn(12, 'another')
-  await act(async () => {
-    $messages.set([...compacted, ...next])
-  })
-  expect(playSpeechText).toHaveBeenCalledTimes(2)
-  expect(playSpeechText).toHaveBeenLastCalledWith('Done.', expect.objectContaining({ messageId: next[1].id }))
+  // A later answer can have exactly the same words.
+  await show([...compacted, ...storedTurn(base + 12, `another-${base}`, answer)])
+  expect(spoken()).toEqual([answer, answer])
 })

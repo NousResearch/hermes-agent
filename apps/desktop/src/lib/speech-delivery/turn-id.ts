@@ -141,6 +141,9 @@ export function createTurnIdResolver(ledger: Pick<SpeechLedger, 'bind'>, now: ()
   /** The provisional (`live-`) TurnId a not-yet-persisted turn spoke under, by session and owner
    *  position: when that position's row lands, the provisional cursor is bound to it. */
   const provisionalAt = new Map<string, { turnId: TurnId; since: number }>()
+  /** The TurnId each stored reply was last resolved under, by session, scope and the reply's own row. A
+   *  regenerated answer runs under the prompt's old row until a refresh shows the new one. */
+  const replyTurn = new Map<string, TurnId>()
 
   return {
     async resolve(
@@ -179,6 +182,20 @@ export function createTurnIdResolver(ledger: Pick<SpeechLedger, 'bind'>, now: ()
         provisionalAt.delete(position)
         await ledger.bind(provisional.turnId, durable)
         carriedFrom.push(provisional.turnId)
+      }
+
+      const replyRow = messages.find(message => message.id === assistantId)?.rowId
+
+      if (typeof replyRow === 'number') {
+        const reply = `${sessionId}@${scope}#${replyRow}`
+        const before = replyTurn.get(reply)
+
+        if (before !== undefined && before !== durable && !carriedFrom.includes(before)) {
+          await ledger.bind(before, durable)
+          carriedFrom.push(before)
+        }
+
+        replyTurn.set(reply, durable)
       }
 
       const carried = carriedFrom.length ? { carriedFrom } : {}

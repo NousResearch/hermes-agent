@@ -7,6 +7,8 @@ import { hasHttpUrlHost } from '@/app/chat/composer/url-refs'
 import { referenceRe, unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { CodeCard, CodeCardBody } from '@/components/chat/code-card'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
+import { RunFenceButton } from '@/components/chat/run-fence-button'
+import { isRunnableShellFence } from '@/components/chat/shell-fence'
 // The cache scope lives in shiki-config (dependency-free) so this module
 // computes the same cache key as the lazy chunk without importing the
 // highlighter.
@@ -52,6 +54,8 @@ interface HermesSyntaxHighlighterProps extends SyntaxHighlighterProps {
    *  keep `defer` true for the whole reply while clearing `streaming` as soon
    *  as a code fence closes so settled blocks drop their animated glow layer. */
   streaming?: boolean
+  /** The fence is an agent's reply in a chat, so a shell one can run in that chat's folder. */
+  inChatReply?: boolean
 }
 
 const MAX_HIGHLIGHT_CHARS = 150_000
@@ -232,7 +236,8 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   language,
   code,
   defer = false,
-  streaming = defer
+  streaming = defer,
+  inChatReply = false
 }) => {
   const { t } = useI18n()
   // Preserve the parser payload for both display and copy, including whitespace.
@@ -249,17 +254,24 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   }
 
   const plain = defer || exceedsHighlightBudget(content)
+  // A fence still streaming is not the command yet; text outside a chat, or a host without a terminal,
+  // has nowhere to run it.
+  const runnable =
+    inChatReply && !defer && Boolean(window.hermesDesktop?.terminal) && isRunnableShellFence(language, content)
 
   return (
     <CodeCard data-streaming={streaming ? 'true' : undefined} dir="ltr">
-      <CopyButton
-        appearance="inline"
-        className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100"
-        iconClassName="size-3"
-        label={t.assistant.tool.copyCode}
-        showLabel={false}
-        text={() => copyableCodeText(content)}
-      />
+      <div className="absolute right-4 top-1.5 z-10 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/code:opacity-100 focus-within:opacity-100">
+        {runnable && <RunFenceButton className="h-5 rounded-md px-1" code={copyableCodeText(content)} />}
+        <CopyButton
+          appearance="inline"
+          className="h-5 gap-0 rounded-md px-1"
+          iconClassName="size-3"
+          label={t.assistant.tool.copyCode}
+          showLabel={false}
+          text={() => copyableCodeText(content)}
+        />
+      </div>
       <CodeCardBody className="[&_pre]:px-3 [&_pre]:py-2.5">
         <ExpandableBlock>
           {/* In the browser host the fence is sized to its longest line, so

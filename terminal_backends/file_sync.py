@@ -23,7 +23,7 @@ try:
 except ImportError:
     fcntl = None  # Windows — file locking skipped
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable
 
 import psutil
@@ -598,17 +598,21 @@ class FileSyncManager:
         """Infer an entry for a new remote file by matching path prefixes: an existing entry whose
         remote parent directory prefixes *remote_path* gets the same substitution
         (``/root/.hermes/skills/b.md`` -> ``~/.hermes/skills/b.md``), and a skill entry's
-        ``skill_path`` the same relative tail."""
+        ``skill_path`` the same relative tail. An upload-only entry stands for its whole skill root, so
+        that a skill folder created remotely is reported instead of having no host path."""
         upload_only_host_paths = upload_only_host_paths or set()
         for entry in file_mapping or []:
             if self._is_upload_only_host_path(entry.host_path, upload_only_host_paths):
                 continue
-            remote_dir = posixpath.dirname(entry.remote_path)  # remote paths are POSIX even on a Windows host
+            depth = entry.skill_path.count("/") if entry.upload_only and entry.skill_path else 0
+            # Remote paths are POSIX even on a Windows host.
+            remote_dir = str(PurePosixPath(entry.remote_path).parents[depth])
             if remote_path.startswith(remote_dir + "/"):
                 relative = remote_path[len(remote_dir) + 1:]
                 skill_path = (None if entry.skill_path is None
-                              else posixpath.join(posixpath.dirname(entry.skill_path), relative))
-                return SyncEntry(str(Path(entry.host_path).parent / relative), remote_path, skill_path, entry.upload_only)
+                              else str(PurePosixPath(entry.skill_path).parents[depth] / relative))
+                return SyncEntry(str(Path(entry.host_path).parents[depth] / relative), remote_path, skill_path,
+                                 entry.upload_only)
         return None
 
     @staticmethod

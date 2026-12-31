@@ -348,20 +348,26 @@ class TestSyncBackNewRemoteFile:
         mapping = iter_sync_files("/root/.hermes")
         skills = {"skills/own": own, "external_skills/0/x": shared, "project_skills/0/y": vendored}
         assert {f"/root/.hermes/{name}/SKILL.md" for name in skills} <= {e.remote_path for e in mapping}
-        manager = _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=_make_download_fn(
-            {f"root/.hermes/{name}/{file}": b"remote" for name in skills
-             for file in ("SKILL.md", "new.md", "node_modules/dep.js")}))
+        remote = {f"root/.hermes/{name}/{file}": b"remote" for name in skills
+                  for file in ("SKILL.md", "new.md", "node_modules/dep.js")}
+        # New skill folders: no file next to them was uploaded.
+        remote |= {f"root/.hermes/{name}": b"remote" for name in (
+            "external_skills/0/fresh/SKILL.md", "external_skills/0/fresh/node_modules/dep.js",
+            "project_skills/0/category/fresh/SKILL.md")}
+        manager = _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=_make_download_fn(remote))
         shared.write_bytes(b"pulled on the host")
 
         manager.sync_back(hermes_home=home)
 
         assert own.read_bytes() == b"remote" and own.with_name("new.md").exists()
         assert (shared.read_bytes(), vendored.read_bytes()) == (b"pulled on the host", b"pushed")
-        assert not shared.with_name("new.md").exists() and not vendored.with_name("new.md").exists()
+        fresh = (external / "fresh" / "SKILL.md", vendored.parents[1] / "category" / "fresh" / "SKILL.md")
+        added = (shared.with_name("new.md"), vendored.with_name("new.md"), *fresh)
+        assert not any(path.exists() for path in added)
         # One warning per skipped file, with the host path; a dependency tree adds none.
         skipped = [r.getMessage() for r in caplog.records if "is not copied back" in r.getMessage()]
-        assert len(skipped) == 4
-        assert all(any(str(path) in m for m in skipped) for path in (shared, vendored))
+        assert len(skipped) == 6
+        assert all(any(f" {path} " in m for m in skipped) for path in (shared, vendored, *added))
 
     def test_cache_path_shaped_like_a_skill_mount_stays_a_cache_mapping(self, tmp_path, monkeypatch):
         """A cache dir may contain ``external_skills/0`` as ordinary names; when that dir is also the

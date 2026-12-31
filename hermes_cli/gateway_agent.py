@@ -1144,9 +1144,16 @@ class GatewayAgent:
         if state.gaps != state.attached_gaps:  # a replay gap between turns retired the subscription
             self.connection.reattach(turn.session_id, abandon=self._stop(turn))
         self.connection.start()
+        self._answer_snapshot_approvals(turn)
         self._sync_show_reasoning()
         notice = self._lost_turn_notice()
         return f"Your message was not sent.\n{notice}" if notice else ""
+
+    def _answer_snapshot_approvals(self, turn):
+        from tools.terminal_tool import _get_approval_callback
+        stop = self._stop(turn)
+        if not stop() and self._state().snapshot_approvals:
+            answer_snapshot_approvals(self.connection, turn.session_id, _get_approval_callback(), stop)
 
     def _lost_turn_notice(self):
         from hermes_cli.gateway_chat_view import pending_lines
@@ -1218,6 +1225,11 @@ class GatewayAgent:
                 return lost  # its completion was the one the hole lost: no other is owed
             turn.gapped |= row.get("status") != "queued"  # one still queued lost nothing
             self._restore_connection_card(snapshot.get("pending_connection"))
+            if row.get("status") == "queued":
+                # Another viewer owns the running generation. Its approval blocks our start,
+                # but its clarify and other controls still belong to that viewer.
+                self._answer_snapshot_approvals(turn)
+                return None
             for prompt in snapshot.get("prompts") or []:
                 if row.get("status") == "started" and prompt.get("execution_generation") == row.get("execution_generation") \
                         and prompt.get("prompt_id") not in turn.answered and not stop():
@@ -1782,6 +1794,14 @@ class GatewayAgent:
             if receipt_usage.get(key) or stored.get(key):
                 usage[key] = receipt_usage.get(key) or stored.get(key)
         self.apply_session_usage(usage)
+
+
+def answer_snapshot_approvals(connection, session_id, callback, stop):
+    """Consume only the latest attach's prompts, once, on the idle or submitting worker."""
+    state = connection.state(session_id)
+    prompts = state.snapshot_approvals
+    while prompts and prompts is state.snapshot_approvals and not stop():
+        answer_approval(connection, session_id, prompts.popleft(), callback)
 
 
 def answer_approval(connection, session_id, payload, callback, *, generation=None):

@@ -52,6 +52,9 @@ def queue_admitted_turn(cli, store) -> None:
     state = connection.state(session_id)
     if _adoption_waiting(cli, state):
         return  # an adopted /queue turn is waiting for the input loop: its frames stay queued for its pump
+    if state.snapshot_approvals:
+        from hermes_cli.gateway_agent import answer_snapshot_approvals
+        answer_snapshot_approvals(connection, session_id, cli._approval_callback, lambda: cli.session_id != session_id)
     state.admitted_turn = None  # a header queued earlier whose turn never ran is stale now
     events = connection.events
     while True:

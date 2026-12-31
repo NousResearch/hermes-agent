@@ -184,4 +184,25 @@ describe('rehydrateLiveSessionStatuses — reaping vanished runtimes', () => {
 
     expect($sessionStates.get()['runtime-await'].awaitingResponse).toBe(false)
   })
+
+  it('clears a vanished session holding only the turnLive claim and its clock (#160581)', () => {
+    rehydrateLiveSessionStatuses({
+      sessions: [{ id: 'runtime-live', session_key: 'stored-live', status: 'working' }]
+    })
+
+    // busy was settled but the backend-confirmed turnLive claim and its clock
+    // were left behind; the row still paints as running.
+    publishSessionState('runtime-live', {
+      ...$sessionStates.get()['runtime-live'],
+      awaitingResponse: false,
+      busy: false,
+      turnLive: true,
+      turnStartedAt: 1_000
+    })
+
+    rehydrateLiveSessionStatuses({ sessions: [] })
+
+    expect($sessionStates.get()['runtime-live'].turnLive).toBe(false)
+    expect($sessionStates.get()['runtime-live'].turnStartedAt).toBeNull()
+  })
 })

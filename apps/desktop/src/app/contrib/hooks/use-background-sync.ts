@@ -74,6 +74,7 @@ import {
   $sessionStates,
   $sessionTiles,
   confirmReconnectSettlesExcept,
+  hasTurnClaim,
   matchesParkedReconnect,
   noteSessionEvent,
   type ParkedReconnect,
@@ -1027,7 +1028,7 @@ function reapVanishedRuntimes(
       continue
     }
 
-    if (existing.busy || existing.needsInput || existing.awaitingResponse) {
+    if (existing.needsInput || hasTurnClaim(existing)) {
       writeSessionState(
         runtimeSessionId,
         state => ({

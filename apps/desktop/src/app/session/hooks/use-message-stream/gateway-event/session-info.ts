@@ -737,7 +737,10 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
           const busy = Boolean(payload!.running)
           const state = payTurnEndReport(prior, busy)
 
-          if (state.busy === busy && (busy || !state.awaitingResponse)) {
+          // A state left with only the turnLive tail (busy/awaitingResponse
+          // already false) is not idle: the settle below clears it, so the
+          // no-op guard must not return it unchanged (#160581).
+          if (state.busy === busy && (busy || (!state.awaitingResponse && !state.turnLive))) {
             return state
           }
 

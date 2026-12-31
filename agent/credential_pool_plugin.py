@@ -127,6 +127,7 @@ def _revive_in_background(provider: str) -> None:
 
 def revive_signed_back_in(pool: CredentialPool, provider: str) -> bool:
     """Put back in rotation every signed-out (DEAD) row the provider says is signed in again; True when one rejoined.
+    A login signed out on request is left alone.
 
     A DEAD row of an ``external_process`` provider only names a login the agent CLI keeps (a config directory), so
     the user can fix it outside Hermes (``claude auth login``). Without this, the row stayed out until a manual
@@ -137,6 +138,7 @@ def revive_signed_back_in(pool: CredentialPool, provider: str) -> bool:
     reset (persisted) before the lock is released, so that caller's reload of the pool sees the result.
     """
     from agent.credential_pool import STATUS_DEAD
+    from agent.credential_pool.entries import _signed_out_on_request
     from hermes_constants import hermes_home_key
     from providers import get_provider_profile
 
@@ -147,7 +149,7 @@ def revive_signed_back_in(pool: CredentialPool, provider: str) -> bool:
     revived = False
     home = hermes_home_key()
     for entry in pool.entries():
-        if entry.last_status != STATUS_DEAD:
+        if entry.last_status != STATUS_DEAD or _signed_out_on_request(entry):
             continue
         key = (home, provider, entry.id)
         with _recheck_lock(key):
@@ -346,6 +348,22 @@ def is_terminal_plugin_refresh_error(exc: BaseException) -> bool:
     return bool(exc.relogin_required) or (exc.code or "") in _OAUTH_GRANT_DEAD_CODES
 
 
+def stored_sign_out(pool: CredentialPool, entry: PooledCredential) -> Optional[PooledCredential]:
+    """*entry*'s stored row when it was signed out on request, perhaps while its refresh ran; else None."""
+    from agent.credential_pool import PooledCredential
+    from agent.credential_pool.entries import _signed_out_on_request
+    from agent.credential_pool_selection import persisted_row
+    from hermes_cli.auth import read_credential_pool
+
+    try:
+        row = persisted_row(read_credential_pool(pool.provider), entry.id)
+    except OSError as exc:  # the caller still has a rotated pair to save
+        logger.debug("%s: could not re-read login %s after its refresh: %s", pool.provider, entry.id, exc)
+        return None
+    stored = PooledCredential.from_dict(pool.provider, row) if row else None
+    return stored if stored is not None and _signed_out_on_request(stored) else None
+
+
 def recover_failed_plugin_refresh(
     pool: CredentialPool, entry: PooledCredential, exc: Exception,
 ) -> tuple[bool, Optional[PooledCredential]]:
@@ -356,8 +374,11 @@ def recover_failed_plugin_refresh(
     sync and the hook's POST — adopt that pair before classifying the failure.
     """
     from agent.credential_pool import _MARK_OK
+    from agent.credential_pool.entries import _signed_out_on_request
 
     synced = pool._sync_entry_from_pool_store(entry)
+    if _signed_out_on_request(synced):
+        return True, None
     if synced.refresh_token != entry.refresh_token and (synced.access_token or "").strip():
         logger.debug("%s refresh failed but the pool store has newer tokens — adopting", pool.provider)
         return True, pool._adopt(synced, **_MARK_OK)

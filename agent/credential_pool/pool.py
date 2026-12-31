@@ -52,6 +52,7 @@ from agent.credential_pool_plugin import (
     apply_plugin_refresh_result,
     plugin_row_is_expiring,
     recover_failed_plugin_refresh,
+    stored_sign_out,
 )
 from agent.credential_pool_selection import (
     CredentialPoolSelectionMixin,
@@ -987,7 +988,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     synced = recheck(synced)
                 elif claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                if synced is None:
+                if synced is None or _signed_out_on_request(synced):
                     return None
                 if failed_key and synced is entry:  # no newer row was read (unchanged, unreadable, or borrowed)
                     adopt = self._replaces_failed_key(entry, failed_key)
@@ -1185,6 +1186,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     # ``None``/empty = the plugin could not rotate: bench like a failed refresh POST, never
                     # report the stale row as refreshed (the loop would replay the dead bearer).
                     raise RuntimeError("provider refresh_credential returned no rotated fields")
+                if (signed_out := stored_sign_out(self, entry)) is not None:  # keep the new pair, not the login
+                    self._commit_rotation(entry, apply_plugin_refresh_result(signed_out, rotated), clear_status=False)
+                    return None
                 updated = apply_plugin_refresh_result(entry, rotated)
             elif self.provider == "nous":
                 # The bearer the request SENT, not this row's (maybe older) copy: adopting it replays the 401.

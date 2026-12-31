@@ -13,9 +13,11 @@ import pytest
 
 import hermes_yaml as yaml
 import providers
+from agent import credential_pool_plugin
 from agent.credential_pool import PooledCredential, load_pool
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli import plugins
+from hermes_cli.auth_constants import AuthError
 from hermes_cli.auth_plugin_providers import plugin_auth_handler
 from hermes_cli.plugin_host_wire import PluginHostError
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
@@ -317,6 +319,85 @@ def test_a_running_chat_moves_on_when_its_login_is_signed_out(homes: Homes, stra
         assert chat.select().id == first
         assert homes.call("sign_out", first, "paused")
         assert [chat.select().id, chat.select().id] == [second, second]
+
+
+@pytest.fixture
+def refreshing(homes: Homes, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[dict[str, Any], Any, list[str]]]:
+    """A saved login, a chat that selected it, and the refresh tokens its provider was asked to spend."""
+    login = homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1"})
+    spent: list[str] = []
+
+    def refresh(entry: PooledCredential) -> dict[str, str]:
+        spent.append(str(entry.refresh_token))
+        return {"access_token": "at-2", "refresh_token": "rt-2"}
+
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        monkeypatch.setattr(providers.get_provider_profile("acme-plan"), "refresh_credential", refresh)
+        chat = load_pool("acme-plan")
+        assert chat.select().id == login["id"]
+        yield login, chat, spent
+
+
+def _stored(homes: Homes) -> tuple[Any, ...]:
+    [row] = homes.rows(homes.root)
+    return row["last_status"], row.get("failure_reason"), row["access_token"], row["refresh_token"]
+
+
+def test_a_late_401_does_not_refresh_a_signed_out_login(homes: Homes, refreshing: tuple[Any, Any, list[str]]) -> None:
+    login, chat, spent = refreshing
+    assert homes.call("sign_out", login["id"], "paused")
+    assert chat.try_refresh_matching(credential_id=login["id"], api_key_hint="at-1") is None
+    assert (spent, _stored(homes)) == ([], ("dead", "explicit_sign_out", "at-1", "rt-1"))
+    assert homes.call("reinstate", login["id"])
+    assert chat.select().id == login["id"]
+    assert chat.try_refresh_matching(credential_id=login["id"], api_key_hint="at-1").access_token == "at-2"
+    assert (spent, _stored(homes)) == (["rt-1"], ("ok", None, "at-2", "rt-2"))
+
+
+@pytest.mark.parametrize("outcome", ["rotated", "unavailable", "refused", "rotated elsewhere"])
+def test_a_sign_out_during_a_refresh_stands(
+    homes: Homes, refreshing: tuple[Any, Any, list[str]], monkeypatch: pytest.MonkeyPatch, outcome: str,
+) -> None:
+    login, chat, _ = refreshing
+
+    def refresh(entry: PooledCredential) -> dict[str, str]:
+        if outcome == "rotated elsewhere":
+            peer = load_pool("acme-plan")
+            peer._adopt(peer.entries()[0], access_token="at-2", refresh_token="rt-2")
+        assert homes.call("sign_out", login["id"], "paused")
+        if outcome == "refused":
+            raise AuthError("refused", provider="acme-plan", relogin_required=True)
+        if outcome != "rotated":
+            raise RuntimeError("the token endpoint is down")
+        return {"access_token": "at-2", "refresh_token": "rt-2"}
+
+    monkeypatch.setattr(providers.get_provider_profile("acme-plan"), "refresh_credential", refresh)
+    assert chat.try_refresh_matching(credential_id=login["id"], api_key_hint="at-1") is None
+    tokens = ("at-2", "rt-2") if outcome.startswith("rotated") else ("at-1", "rt-1")
+    assert _stored(homes) == ("dead", "explicit_sign_out", *tokens)
+    assert chat.select() is None
+    assert homes.call("reinstate", login["id"])
+    assert chat.select().access_token == tokens[0]
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_the_signed_in_check_brings_back_only_a_login_that_failed(
+    homes: Homes, monkeypatch: pytest.MonkeyPatch, explicit: bool,
+) -> None:
+    cli = {"via": "acme-cli", "opener": "external_logins"}
+    login = homes.call("add", "dir:/x", kwargs={"label": "x"}, **cli)
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        monkeypatch.setattr(credential_pool_plugin, "_LAST_RECHECK", {})
+        monkeypatch.setattr(providers.get_provider_profile("acme-cli"), "recheck_signed_out", lambda entry: True, raising=False)
+        if explicit:
+            assert homes.call("sign_out", login["id"], "paused", **cli)
+            with pytest.raises(AuthError, match="signed out"):
+                credential_pool_plugin.external_process_login("acme-cli", mode="select")
+            assert homes.call("reinstate", login["id"], **cli)
+        else:
+            load_pool("acme-cli").mark_exhausted_and_rotate(
+                status_code=401, credential_id=login["id"], error_context={"reason": "invalid_token"})
+        assert credential_pool_plugin.external_process_login("acme-cli", mode="select").api_key == "dir:/x"
 
 
 def test_a_package_reaches_no_provider_it_did_not_publish(homes: Homes) -> None:

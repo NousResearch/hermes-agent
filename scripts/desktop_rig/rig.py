@@ -75,7 +75,7 @@ def all_runs() -> list[Run]:
 
 
 def latest_run_id() -> str:
-    runs = all_runs()
+    runs = [run for run in all_runs() if run.state["legs"]]  # not one whose `up` is still checking out
     if not runs:
         raise SystemExit("no desktop-rig runs found")
     return runs[-1].id
@@ -304,6 +304,7 @@ def up(legs: list[Named], machines: list[Named], machine_python: str | None) -> 
     started = time.monotonic()
     with ExitStack() as claims:
         try:
+            run.save()  # another lane's bare `down` has to see it from the first slow step on
             _claim_slots(claims, legs, machines)
             _checkout_all(run, legs, machines)
             run.state["timings"]["checkout_s"] = round(time.monotonic() - started, 1)

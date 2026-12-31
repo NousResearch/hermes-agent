@@ -62,7 +62,7 @@ def test_a_run_owns_its_tree_and_slots_until_down(tmp_path: Path):
 
 @pytest.mark.platforms("linux")
 @pytest.mark.live_system_guard_bypass  # real signals to the test's own spawned tree are the contract
-def test_bare_down_stops_only_this_checkouts_single_live_run(tmp_path: Path):
+def test_bare_down_stops_only_this_checkouts_single_live_run(tmp_path: Path, monkeypatch):
     """Lanes share the host: a bare `down` never stops another lane's run, not even the only live one
     or one still building in `up` with no recorded root yet; it asks which run is meant."""
     mine = rig.Run("m1", {"run": "m1", "created": 1, "procs": [], "legs": [], "machines": [], "ports": [],
@@ -88,6 +88,16 @@ def test_bare_down_stops_only_this_checkouts_single_live_run(tmp_path: Path):
 
         builder.kill()
         builder.wait()
+
+        def checking_out(*_args):  # `up`'s first slow step: the older run is not the only live one any more
+            with pytest.raises(SystemExit, match="which run"):
+                cli.main(["down"])
+            raise SystemExit("checkout failed")
+        monkeypatch.setattr(rig, "_claim_slots", checking_out)
+        with pytest.raises(SystemExit, match="checkout failed"):
+            rig.up([rig.Named("head", ".")], [], None)
+        assert procs.is_alive(root)
+
         cli.main(["down"])
         assert not procs.is_alive(root)
     finally:

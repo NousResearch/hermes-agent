@@ -6,7 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tools import delegate_tool
+from agent.subagents import config as delegate_config
+from agent.subagents import spawn as delegate_tool
+from tools import delegate_task_tool
 from tools.registry import registry
 
 
@@ -50,7 +52,7 @@ def test_dispatched_child_prompt_matches_depth_capability(
     if legacy_role is not None:
         args["role"] = legacy_role
     with (
-        patch.object(delegate_tool, "_load_config", return_value=config),
+        patch("agent.subagents.config._load_config", return_value=config),
         patch.object(delegate_tool, "_resolve_workspace_hint", return_value=str(tmp_path)),
         patch("run_agent.AIAgent", return_value=child) as agent_class,
     ):
@@ -62,8 +64,9 @@ def test_dispatched_child_prompt_matches_depth_capability(
     prompt = kwargs["ephemeral_system_prompt"]
     depth = parent_depth + 1
     can_delegate = enabled and depth < max_depth
-    assert child._delegate_depth == depth
-    assert child._delegate_role == ("orchestrator" if can_delegate else "leaf")
+    identity = kwargs["child_identity"]  # bound at construction
+    assert identity.depth == depth
+    assert identity.role == ("orchestrator" if can_delegate else "leaf")
     assert ("delegation" in kwargs["enabled_toolsets"]) == can_delegate
     assert ("CAN spawn your own subagents" in prompt) == can_delegate
     # Neither sibling note may teach a nonexistent model-controlled role knob.
@@ -95,15 +98,15 @@ def test_dispatched_child_prompt_matches_depth_capability(
 )
 def test_orchestrator_enabled_falsy_scalars_disable_the_kill_switch(value, expected):
     """delegation.orchestrator_enabled: 0 must not silently enable child spawning."""
-    with patch.object(delegate_tool, "_load_config", return_value={"orchestrator_enabled": value}):
-        assert delegate_tool._get_orchestrator_enabled() is expected
+    with patch.object(delegate_config, "_load_config", return_value={"orchestrator_enabled": value}):
+        assert delegate_config._get_orchestrator_enabled() is expected
 
 
 @pytest.mark.parametrize("value,expected", [("false", False), ("0", False), ("off", False), (1, True), (True, True)])
 def test_worktree_isolation_string_values_coerce_like_the_other_booleans(value, expected):
     """delegation.worktree_isolation: "false" (quoted YAML) must not enable isolation."""
-    with patch.object(delegate_tool, "_load_config", return_value={"worktree_isolation": value}):
-        assert delegate_tool._get_worktree_isolation() is expected
+    with patch.object(delegate_config, "_load_config", return_value={"worktree_isolation": value}):
+        assert delegate_config._get_worktree_isolation() is expected
 
 
 @pytest.mark.parametrize("value,expected_delegating", [(0, False), ("false", False), (True, True)])
@@ -111,21 +114,21 @@ def test_tool_description_matches_the_kill_switch(value, expected_delegating):
     """The delegate_task schema text must not advertise nested delegation when the
     operator switched orchestration off, whatever scalar type they used."""
     with patch.object(
-        delegate_tool, "_load_config",
+        delegate_config, "_load_config",
         return_value={"max_spawn_depth": 5, "orchestrator_enabled": value},
     ):
-        description = delegate_tool._build_top_level_description()
+        description = delegate_task_tool._build_top_level_description()
     assert ("Children can themselves delegate" in description) is expected_delegating
 
 
 @pytest.mark.parametrize("value,expected_open", [("false", False), ("0", False), (True, True)])
 def test_worktree_isolation_gate_reads_the_config_value(value, expected_open):
     """_create_isolated_worktree must not open its gate for a quoted "false"."""
-    from tools import subagent_worktree
-    from tools.delegate_tool_child_run import _create_isolated_worktree
+    from agent.subagents import worktree as subagent_worktree
+    from agent.subagents.child_run import _create_isolated_worktree
 
     with (
-        patch.object(delegate_tool, "_load_config", return_value={"worktree_isolation": value}),
+        patch.object(delegate_config, "_load_config", return_value={"worktree_isolation": value}),
         patch.object(subagent_worktree, "local_backend_active", return_value=False) as backend_probe,
     ):
         assert _create_isolated_worktree(MagicMock(), "task-1", "sa-1") is None

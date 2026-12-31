@@ -160,36 +160,86 @@ def restore_configs_locked(rollback: list[tuple[Path, bytes | None, str | None]]
             _atomic_bytes(config, previous)
 
 
-def recover_publication(project: Path) -> None:
-    """Recover while holding runtime_lock, before activation or another write."""
-    journal = install_state_dir(project) / "publication.json"
+def _read_publication(journal: Path, *, required: bool) -> dict | None:
     try:
         data = _bytes(journal)
     except OSError as exc:
         raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
     if data is None:
-        return
+        if required:
+            raise RuntimeError(f"cannot recover dependency publication: {journal}: publication journal is missing")
+        return None
     try:
         row = json.loads(data)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
     if not isinstance(row, dict):
         raise RuntimeError(f"cannot recover dependency publication: {journal}: publication record must be a JSON object")
+    return row
+
+
+def _validate_publication_record(row: dict) -> None:
+    if "facts_before" not in row:
+        raise ValueError("publication record is missing facts_before")
+    if "committed" in row and not isinstance(row["committed"], bool):
+        raise ValueError("publication committed marker must be a boolean")
+
+    if row.get("kind") == "plugin":
+        target, backup, metadata = (Path(row[key]) for key in ("target", "backup", "metadata"))
+        home = dependency_home_root().resolve()
+        if (not target.resolve().is_relative_to(home) or target.parent.name != "plugins"
+                or backup.parent != target.parent or not backup.name.startswith(".previous-")
+                or metadata != target.parent / ".install-metadata.json"):
+            raise ValueError("plugin publication paths escape their home")
+        if not isinstance(row["target_existed"], bool):
+            raise ValueError("plugin target_existed must be a boolean")
+        if row["metadata_before"] is not None:
+            base64.b64decode(row["metadata_before"], validate=True)
+        base64.b64decode(row["metadata_after"], validate=True)
+        return
+
+    entries = row["configs"] if "configs" in row else [row]
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("publication configs must be a non-empty list")
+    home = dependency_home_root().resolve()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("publication entry must be an object")
+        config = Path(entry["config"])
+        if config.name != "config.yaml" or not config.resolve().is_relative_to(home):
+            raise ValueError("config path is outside Hermes state")
+        previous = entry["previous"]
+        if previous is not None:
+            base64.b64decode(previous, validate=True)
+        if not isinstance(entry["config_after"], str):
+            raise ValueError("publication entry is missing config_after")
+
+
+def recover_publication_after_failure(project: Path, error: BaseException) -> None:
+    """Keep the publication failure primary while surfacing any failed recovery."""
     try:
+        recover_publication(project)
+    except BaseException as recovery_error:
+        error.add_note(f"publication recovery also failed: {recovery_error}")
+        raise error from recovery_error
+
+
+def recover_publication(project: Path) -> None:
+    """Recover while holding runtime_lock, before activation or another write."""
+    journal = install_state_dir(project) / "publication.json"
+    row = _read_publication(journal, required=False)
+    if row is None:
+        return
+    try:
+        _validate_publication_record(row)
         if row.get("kind") == "plugin":
             _recover_plugin_publication(project, row, journal)
             return
         # One row may carry several configs (a plugin eviction edits every home that enables it).
         entries = row["configs"] if "configs" in row else [row]
-        if not isinstance(entries, list):
-            raise ValueError("publication configs must be a list")
         configs = []
         for entry in entries:
-            if not isinstance(entry, dict):
-                raise ValueError("publication entry must be an object")
             config = Path(entry["config"])
-            if config.name != "config.yaml" or not config.resolve().is_relative_to(dependency_home_root().resolve()):
-                raise ValueError("config path is outside Hermes state")
             previous = base64.b64decode(entry["previous"], validate=True) if entry["previous"] is not None else None
             configs.append((config, previous, entry.get("config_after")))
         if not row.get("committed") and _digest(runtime_facts_path(project)) == row["facts_before"]:
@@ -202,33 +252,10 @@ def recover_publication(project: Path) -> None:
 def finish_publication(project: Path) -> None:
     """Persist a commit even when code/config changed without a new generation."""
     journal = install_state_dir(project) / "publication.json"
+    row = _read_publication(journal, required=True)
     try:
-        data = _bytes(journal)
-    except OSError as exc:
-        raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
-    if data is None:
-        raise RuntimeError(f"cannot recover dependency publication: {journal}: publication journal is missing")
-    try:
-        row = json.loads(data)
-    except (ValueError, TypeError) as exc:
-        raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
-    if not isinstance(row, dict):
-        raise RuntimeError(f"cannot recover dependency publication: {journal}: publication record must be a JSON object")
-    # Validate the record shape before durably marking it committed.
-    try:
-        if row.get("kind") == "plugin":
-            for key in ("target", "backup", "metadata"):
-                Path(row[key])
-        else:
-            entries = row["configs"] if "configs" in row else [row]
-            if not isinstance(entries, list):
-                raise ValueError("publication configs must be a list")
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    raise ValueError("publication entry must be an object")
-                Path(entry["config"])
-                _ = entry["previous"]
-    except (ValueError, KeyError, TypeError) as exc:
+        _validate_publication_record(row)
+    except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
         raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
     try:
         row["committed"] = True

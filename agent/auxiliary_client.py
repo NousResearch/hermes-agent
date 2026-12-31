@@ -5240,19 +5240,35 @@ def _deepinfra_strict_vision_backend(model: Optional[str]) -> tuple[Optional[Any
 # Strict (explicitly requested) vision backends by normalized provider name. nous MUST go
 # through resolve_provider_client so anthropic/* picks wrap onto /v1/messages (a bare _try_nous
 # client 404s). openai-codex has no safe default model; callers set auxiliary.<task>.model.
-_STRICT_VISION_BACKENDS: dict[str, Callable[[Optional[str]], tuple[Optional[Any], Optional[str]]]] = {
-    "openrouter": lambda model: _try_openrouter(model=model),
-    "nous": lambda model: resolve_provider_client("nous", model, is_vision=True),
-    "openai-codex": lambda model: resolve_provider_client("openai-codex", model, is_vision=True),
-    "anthropic": lambda model: _try_anthropic(requested_model=model),
-    "deepinfra": _deepinfra_strict_vision_backend,
-    "custom": lambda model: _try_custom_endpoint(),
+# Every backend accepts an optional ``explicit_api_key`` so a task-level resolved credential
+# (AUXILIARY_VISION_API_KEY, a credential-pool key, ...) reaches OpenRouter instead of silently
+# falling back to OPENROUTER_API_KEY.
+_STRICT_VISION_BACKENDS: dict[str, Callable[..., tuple[Optional[Any], Optional[str]]]] = {
+    "openrouter": lambda model, explicit_api_key=None: _try_openrouter(model=model, explicit_api_key=explicit_api_key),
+    "nous": lambda model, explicit_api_key=None: resolve_provider_client("nous", model, is_vision=True),
+    "openai-codex": lambda model, explicit_api_key=None: resolve_provider_client("openai-codex", model, is_vision=True),
+    "anthropic": lambda model, explicit_api_key=None: _try_anthropic(requested_model=model),
+    "deepinfra": lambda model, explicit_api_key=None: _deepinfra_strict_vision_backend(model),
+    "custom": lambda model, explicit_api_key=None: _try_custom_endpoint(),
 }
 
 
-def _resolve_strict_vision_backend(provider: str, model: Optional[str] = None) -> tuple[Optional[Any], Optional[str]]:
-    backend = _STRICT_VISION_BACKENDS.get(_normalize_vision_provider(provider))
-    return backend(model) if backend is not None else (None, None)
+def _resolve_strict_vision_backend(
+    provider: str,
+    model: Optional[str] = None,
+    explicit_api_key: Optional[str] = None,
+) -> tuple[Optional[Any], Optional[str]]:
+    normalized = _normalize_vision_provider(provider)
+    backend = _STRICT_VISION_BACKENDS.get(normalized)
+    if backend is None:
+        logger.debug("Strict vision: no backend for provider %r", provider)
+        return None, None
+    if normalized == "openrouter" and explicit_api_key:
+        logger.debug(
+            "Strict vision: forwarding resolved key to OpenRouter (len=%d)",
+            len(explicit_api_key),
+        )
+    return backend(model, explicit_api_key=explicit_api_key)
 
 
 def get_available_vision_backends() -> list[str]:
@@ -5397,7 +5413,11 @@ def resolve_vision_provider_client(
     if requested == "auto":
         return _vision_auto_route(runtime, resolved_model, resolved_api_mode, async_mode)
     if requested in _VISION_AUTO_PROVIDER_ORDER:
-        sync_client, default_model = _resolve_strict_vision_backend(requested, resolved_model)
+        # Pinned provider: the requested provider owns the task-level resolved credential, so
+        # forward it to the strict backend (OpenRouter uses it ahead of pool/env fallbacks).
+        sync_client, default_model = _resolve_strict_vision_backend(
+            requested, resolved_model, explicit_api_key=resolved_api_key,
+        )
         return _finalize_vision_client(requested, sync_client, default_model, resolved_model, async_mode)
     if requested == "zai":
         for _zai_url in _ZAI_OPENAI_VISION_URLS:

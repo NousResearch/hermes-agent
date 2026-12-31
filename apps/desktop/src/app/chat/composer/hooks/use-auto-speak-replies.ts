@@ -1,8 +1,9 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 
-import { releaseUnplayedSpokenReply, spokenReplyOf, spokenSegmentKey } from '@/lib/spoken-reply'
-import { playSpeechText } from '@/lib/voice-playback'
+import type { ChatMessage } from '@/lib/chat-messages'
+import { isLiveTailReplyId, releaseUnplayedSpokenReply, spokenReplyOf, spokenSegmentKey } from '@/lib/spoken-reply'
+import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
 import { ownsAmbientCue } from '@/store/ambient'
 import { notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
@@ -27,17 +28,41 @@ interface AutoSpeakReply {
 // start the final reply over the first window's progress update.
 const OWNED_TURNS_MAX = 64
 const ownedTurns = new Set<string>()
+const pendingTurnClaims = new Map<string, Promise<boolean>>()
 
 async function claimSpeech(turnKey: string | undefined, claimKey: string): Promise<boolean> {
   if (turnKey && !ownedTurns.has(turnKey)) {
-    if (!(await ownsAmbientCue(`speak:turn:${turnKey}`))) {
-      return false
+    let claim = pendingTurnClaims.get(turnKey)
+
+    if (!claim) {
+      // An interim and final can arrive before the first IPC claim settles.
+      // They share this window's turn claim, but still claim each message separately.
+      claim = ownsAmbientCue(`speak:turn:${turnKey}`)
+        .then(owns => {
+          if (pendingTurnClaims.get(turnKey) !== claim) {
+            return false
+          }
+
+          if (owns) {
+            ownedTurns.add(turnKey)
+
+            if (ownedTurns.size > OWNED_TURNS_MAX) {
+              ownedTurns.delete(ownedTurns.values().next().value!)
+            }
+          }
+
+          return owns
+        })
+        .finally(() => {
+          if (pendingTurnClaims.get(turnKey) === claim) {
+            pendingTurnClaims.delete(turnKey)
+          }
+        })
+      pendingTurnClaims.set(turnKey, claim)
     }
 
-    ownedTurns.add(turnKey)
-
-    if (ownedTurns.size > OWNED_TURNS_MAX) {
-      ownedTurns.delete(ownedTurns.values().next().value!)
+    if (!(await claim)) {
+      return false
     }
   }
 
@@ -46,6 +71,7 @@ async function claimSpeech(turnKey: string | undefined, claimKey: string): Promi
 
 export function clearOwnedSpeechTurnsForTests(): void {
   ownedTurns.clear()
+  pendingTurnClaims.clear()
 }
 
 interface UseAutoSpeakReplies {
@@ -58,6 +84,11 @@ interface UseAutoSpeakReplies {
   /** Re-arm on session switch so opening a chat never reads its existing last reply. */
   sessionId: string | null | undefined
 }
+
+// Replies auto-speak started reading. Turning read-aloud off (here or in another
+// window) silences one of these mid-clip; a reply the user started by hand from
+// the message's own button keeps playing.
+const autoStartedReplies = new Set<string>()
 
 /**
  * Pure-TTS auto-speak: when `voice.auto_tts` is on, read each completed assistant
@@ -79,9 +110,21 @@ export function useAutoSpeakReplies({
   const { $messages, connectionId, profile } = useComposerScope()
   const latest = useRef({ connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile })
   latest.current = { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile }
-
   useEffect(() => {
     if (!enabled) {
+      const playback = $voicePlayback.get()
+
+      if (
+        playback.status !== 'idle' &&
+        playback.source === 'read-aloud' &&
+        playback.messageId !== null &&
+        autoStartedReplies.has(playback.messageId)
+      ) {
+        stopVoicePlayback()
+      }
+
+      autoStartedReplies.clear()
+
       return undefined
     }
 
@@ -90,6 +133,24 @@ export function useAutoSpeakReplies({
     latest.current.markSpoken()
 
     let attemptSeq = 0
+    let loaded = $messages.get().length > 0
+
+    // The chat's rows can land after this view arms (launch, a second window, a slow gateway). A
+    // stored reply in what it first loads is history, consumed like the reply above. A live one, or
+    // any reply that shows up later, is new.
+    const onTranscript = (messages: readonly ChatMessage[]) => {
+      if (!loaded && messages.length > 0) {
+        loaded = true
+
+        const last = messages.findLast(message => message.role === 'assistant' && !message.hidden)
+
+        if (last?.rowId !== undefined && !last.pending && !isLiveTailReplyId(last.id)) {
+          latest.current.markSpoken()
+        }
+      }
+
+      speakLatest()
+    }
 
     const speakLatest = () => {
       const { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile } = latest.current
@@ -129,6 +190,8 @@ export function useAutoSpeakReplies({
           return
         }
 
+        autoStartedReplies.add(reply.id)
+
         void playSpeechText(reply.text, {
           connectionId,
           messageId: reply.id,
@@ -153,7 +216,7 @@ export function useAutoSpeakReplies({
 
     // Re-check on a reply completing ($messages) and on the prior clip ending
     // ($voicePlayback → idle), which frees us to read the next held reply.
-    const stops = [$messages.subscribe(speakLatest), $voicePlayback.listen(speakLatest)]
+    const stops = [$messages.subscribe(onTranscript), $voicePlayback.listen(speakLatest)]
 
     return () => {
       attemptSeq += 1

@@ -1,18 +1,17 @@
-"""Kimi / Moonshot provider profiles (chat_completions path; sk-kimi-* keys are
-redirected to api.kimi.com/coding by core)."""
-
 from typing import Any
 from urllib.parse import urlparse
 
 from agent.reasoning_effort import KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, thinking_toggle_extras
-from hermes_cli.version_info import get_version_info
+from hermes_cli.version_info import hermes_user_agent
 from providers import register_provider
-from providers.base import OMIT_TEMPERATURE, ProviderProfile
+from providers.base import OMIT_TEMPERATURE, LazyHeaders, ProviderProfile
+
+KIMI_CODE_BASE_URL = "https://api.kimi.com/coding"
 
 _HEADERS = {
     "HTTP-Referer": "https://hermes-agent.nousresearch.com",
     "X-Title": "Hermes Agent",
-    "User-Agent": f"HermesAgent/{get_version_info().base_version}",
+    "User-Agent": lambda: hermes_user_agent("HermesAgent"),
     # Exclude brotli: httpx's brotlicffi backend has a streaming decode bug on
     # Moonshot's content-encoding: br SSE responses (#28043, #48428, #59556).
     # gzip sidesteps it while still compressing the transfer.
@@ -36,6 +35,13 @@ def _is_confirmed_kimi_coding_url(base_url: str) -> bool:
 
 class KimiProfile(ProviderProfile):
     """Kimi/Moonshot — temperature omitted, thinking xor reasoning_effort."""
+
+    def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str:
+        if env_url:
+            return env_url
+        if api_key and api_key.startswith("sk-kimi-"):
+            return KIMI_CODE_BASE_URL
+        return default
 
     def fetch_models(
         self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0
@@ -69,7 +75,7 @@ def _kimi(name: str, aliases: tuple, env_vars: tuple, base_url: str) -> KimiProf
     return KimiProfile(
         name=name, aliases=aliases, env_vars=env_vars, base_url=base_url,
         fixed_temperature=OMIT_TEMPERATURE, default_max_tokens=32000,
-        default_headers=dict(_HEADERS), default_aux_model="kimi-k2-turbo-preview",
+        default_headers=LazyHeaders(_HEADERS), default_aux_model="kimi-k2-turbo-preview",
     )
 
 

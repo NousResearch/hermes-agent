@@ -10,14 +10,18 @@
  * a registered reader answers with the live page's text;
  * a tab with no reader (a file peek, an artifact) still answers with its
  * identity and a note pointing the agent at the tool that reads that content
- * directly (read_file / the conversation's artifact).
+ * directly (read_file / the conversation's artifact). A browser-hosted
+ * Desktop renders URLs in a sandboxed iframe it can never read, so its URL
+ * tabs answer `surface: 'iframe'` with a note naming web_extract instead.
  */
 
+import { hostHas } from '@/lib/host-capabilities'
 import { type PreviewTab, previewTabsFor } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
-import { resolveActivePreviewTab } from './preview-active-tab'
+import { activePreviewTabFor } from './preview-active-tab'
 import { nudgeOverlay } from './preview-nudge'
+import { type PlacedView, placeView, type PreviewView } from './preview-view'
 
 export interface PreviewReadOptions {
   /** Characters to return from `start` (capped at PREVIEW_READ_MAX_CHARS). */
@@ -33,7 +37,7 @@ export interface PreviewReadTabSummary {
   url: string
 }
 
-export interface PreviewReadResult {
+export interface PreviewReadResult extends PlacedView {
   /** Set when more than one preview is mounted — the tab this read used. */
   active_tab_id?: string
   end: number
@@ -41,6 +45,9 @@ export interface PreviewReadResult {
   note?: string
   path?: string
   start: number
+  /** Set to 'iframe' when the page renders in the browser-hosted Desktop's
+   *  sandboxed iframe, whose text this renderer cannot read. */
+  surface?: 'iframe'
   /** Open preview tabs, set when more than one is mounted. */
   tabs?: PreviewReadTabSummary[]
   text: string
@@ -54,9 +61,16 @@ interface PreviewPage {
   text: string
   title: string
   url: string
+  /** What the user has on screen and selected; absent when the page did not say. */
+  view?: null | PreviewView
 }
 
 type PageReader = () => Promise<PreviewPage>
+
+/** A browser host mounts URL previews in a sandboxed (opaque-origin) iframe:
+ *  no page reader can ever register, so waiting would never help. */
+const IFRAME_UNREADABLE_NOTE =
+  "Page text isn't readable in browser-hosted Desktop: the page renders in a sandboxed cross-origin iframe. Read this URL with web_extract or browser_exec instead."
 
 /** Default + hard cap on one read — a page's innerText can be megabytes, and
  *  this crosses the gateway into model context. Page with start/count. */
@@ -78,14 +92,22 @@ export function registerPreviewPageReader(tabId: string, reader: PageReader): ()
 function windowText(
   base: Omit<PreviewReadResult, 'end' | 'start' | 'text' | 'total_chars'>,
   text: string,
-  opts: PreviewReadOptions
+  opts: PreviewReadOptions,
+  view?: null | PreviewView
 ): PreviewReadResult {
   const total = text.length
   const from = Math.max(0, Math.min(opts.start ?? 0, total))
   const want = Math.min(Math.max(1, opts.count ?? PREVIEW_READ_MAX_CHARS), PREVIEW_READ_MAX_CHARS)
   const to = Math.max(from, Math.min(from + want, total))
 
-  return { ...base, end: to, start: from, text: text.slice(from, to), total_chars: total }
+  return {
+    ...base,
+    ...placeView(text, from, to, view),
+    end: to,
+    start: from,
+    text: text.slice(from, to),
+    total_chars: total
+  }
 }
 
 function tabSummary(tab: PreviewTab): PreviewReadTabSummary {
@@ -118,7 +140,7 @@ export async function readActivePreview(
   sessionId?: PreviewOwner
 ): Promise<null | PreviewReadResult> {
   const tabs = previewTabsFor(sessionId)
-  const tab = resolveActivePreviewTab(tabs)
+  const tab = activePreviewTabFor(sessionId)
 
   if (!tab) {
     return null
@@ -150,7 +172,8 @@ export async function readActivePreview(
           url: page.url || target.url
         },
         page.text,
-        opts
+        opts,
+        page.view
       )
     } catch {
       // Webview not ready (still booting / just navigated) — fall through to
@@ -158,15 +181,19 @@ export async function readActivePreview(
     }
   }
 
-  // No live webview behind the tab (a file peek, an artifact, or a page still
-  // booting): answer with the tab's identity so the agent knows what's on
-  // screen and which of its own tools reads the content directly.
+  // No live webview behind the tab (a file peek, an artifact, a page still
+  // booting, or a browser host's iframe): answer with the tab's identity so the
+  // agent knows what's on screen and which of its own tools reads the content.
+  const iframe = target.kind === 'url' && !hostHas('webviewPreview')
+
   const identity =
     target.kind === 'file'
       ? 'File preview — read the file itself with read_file.'
       : target.kind === 'artifact'
         ? 'Generated artifact — its content is in the conversation that produced it.'
-        : 'The page has not finished loading — retry in a moment.'
+        : iframe
+          ? IFRAME_UNREADABLE_NOTE
+          : 'The page has not finished loading — retry in a moment.'
 
   return windowText(
     {
@@ -174,6 +201,7 @@ export async function readActivePreview(
       kind: target.kind,
       note: withMultiNote(identity, multi),
       path: target.path,
+      ...(iframe ? { surface: 'iframe' as const } : {}),
       title: target.label,
       url: target.url
     },

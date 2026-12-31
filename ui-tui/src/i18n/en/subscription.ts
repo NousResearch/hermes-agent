@@ -1,4 +1,4 @@
-// Subscription overlay (`/subscription`: plans, scheduled changes, remote spending).
+// Subscription overlay (`/billing upgrade`: plans, scheduled changes, remote spending).
 // Owned namespace: `subscription`. Leaves are strings or `(...args) => string`; packs
 // supply `{0}`, `{1}` positional placeholders, so keep argument order stable and
 // comment it when >1 arg.
@@ -23,7 +23,7 @@ export const subscriptionEn = {
     result: {
       genericError: 'Something went wrong. Try again, or manage on the portal.',
       upgradeUnconfirmed:
-        'Couldn’t confirm the upgrade — your card may or may not have been charged. Re-run /subscription to check your plan before trying again.',
+        'Couldn’t confirm the upgrade — your card may or may not have been charged. Re-run /billing upgrade to check your plan before trying again.',
       verifyCard: 'Please verify your card in the portal to finish this upgrade.',
       cardDeclinedTryDifferent: 'Your card was declined — try a different card on the portal.',
       alreadyOn: (plan: string) => `You are already on ${plan}.`,
@@ -117,7 +117,7 @@ export const subscriptionEn = {
       titleDone: 'Done',
       titleFailed: 'Could not complete',
       stillApplying: 'Your upgrade succeeded and is still applying — refresh in a moment.',
-      rerunHint: 'Re-run /subscription anytime to review it.',
+      rerunHint: 'Re-run /billing upgrade anytime to review it.',
       openPortalToFinish: 'Open the portal to finish',
       hint: '↑/↓ select · Enter · Esc close'
     },
@@ -139,7 +139,7 @@ export const subscriptionEn = {
       title: 'Team subscription',
       orgFallback: 'a team org',
       body: (org: string) =>
-        `This terminal is connected to ${org}. Teams run on a shared balance · use /topup to add funds.`,
+        `This terminal is connected to ${org}. Teams run on a shared balance · use /billing topup to add funds.`,
       personalNote: 'Personal subscriptions live on your personal account.',
       hint: 'Enter/Esc close'
     }

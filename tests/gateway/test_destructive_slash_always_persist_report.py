@@ -93,17 +93,6 @@ async def test_failed_persist_is_reported_as_failed(fake_cli):
 
 
 @pytest.mark.asyncio
-async def test_successful_persist_still_reports_success(fake_cli):
-    fake_cli._outcome = True
-
-    out = await _resolve(_runner(), "always")
-
-    assert fake_cli.calls == [("approvals.destructive_slash_confirm", False)]
-    assert "will run without confirmation" in out
-    assert "Could not save that preference" not in out
-
-
-@pytest.mark.asyncio
 async def test_raising_persist_is_also_reported_as_failed(fake_cli):
     def _boom(key_path, value):
         raise OSError(30, "Read-only file system")

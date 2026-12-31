@@ -30,6 +30,7 @@ export const jaDesktopCommands = {
   historyYou: 'あなた',
   historyHermes: 'Hermes',
   saveUsage: '使い方: /save [json|md|html] [filename] [redact]',
+  backupUsage: '使い方: /backup export [profile] | /backup import — /backup snapshot はターミナルで実行します',
   saveLegacyRefused:
     '保存されませんでした: このゲートウェイは秘匿化・ファイル名指定・JSON 以外のコピーを書き出せません。ゲートウェイを更新するか、オプションなしで /save を実行してゲートウェイのホストに生の JSON を書き込んでください。',
   savedOnHost: (path: string) => `ゲートウェイのホストに保存しました: ${path}`,

@@ -45,6 +45,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from agent.deadline import poll_until
+
 logger = logging.getLogger(__name__)
 
 #: How long a caller waits for the owner's control socket after seeing its record (see module doc).
@@ -205,14 +207,13 @@ def _probe_host_gateway(wait_for_channel: float) -> Optional[HostGateway]:
     if not hr.record_names_live_owner(record):
         return None
     home = record_home(record)
-    deadline = time.monotonic() + max(0.0, wait_for_channel)
-    while True:
+    def _matching_identity():
         identity = _identify(home)
-        if _identity_matches(identity, record, home):
-            return HostGateway(record.pid, home, _served_from_identity(identity))
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(_CHANNEL_POLL_S)
+        return identity if _identity_matches(identity, record, home) else None
+
+    identity = poll_until(_matching_identity, max(0.0, wait_for_channel), _CHANNEL_POLL_S)
+    if identity is not None:
+        return HostGateway(record.pid, home, _served_from_identity(identity))
     # An owner exists and has not answered: the served set is UNKNOWN, never the record's word.
     return HostGateway(record.pid, home, (), served_known=False)
 
@@ -314,6 +315,11 @@ def standalone_rescan_message(profile: str) -> str:
         "to the host gateway before starting this profile's gateway.")
 
 
+def _matching_peer_identity(peer: HostGateway, home: Path) -> Optional[dict]:
+    identity = _identify(home)
+    return identity if isinstance(identity, dict) and _identity_matches(identity, peer, home) else None
+
+
 def _coexisting_gateways(owner: Optional[HostGateway]):
     """A standalone lock owner can hide a multiplexer launched beside it.
 
@@ -327,14 +333,21 @@ def _coexisting_gateways(owner: Optional[HostGateway]):
     if owner is not None:
         seen.add(owner.pid)
         yield owner
-    for _name, home in profiles_to_serve(True, include_standalone=True, include_parked=True):
+    # Every installed home, even one a plugin runs elsewhere: this only looks for live gateways.
+    for _name, home in profiles_to_serve(True, include_standalone=True, include_parked=True,
+                                         include_run_elsewhere=True):
         pid = live_gateway_pid_for_home(home)
         if pid is None or pid in seen:
             continue
         seen.add(pid)
         peer = HostGateway(pid, home, (), served_known=False)
-        identity = _identify(home)
-        if isinstance(identity, dict) and _identity_matches(identity, peer, home):
+        # A peer that just started (the multiplexer won the host lock a moment ago) has a live
+        # pid before its control socket binds: give it the same bounded window as the owner.
+        identity = poll_until(lambda: live_gateway_pid_for_home(home) != pid or _matching_peer_identity(peer, home),
+                              ATTACH_CHANNEL_WAIT_S, _CHANNEL_POLL_S)
+        if identity is True:  # it exited while we waited
+            continue
+        if identity is not None:
             peer = HostGateway(pid, home, _served_from_identity(identity),
                                standalone=identity.get("multiplex") is False)
         yield peer

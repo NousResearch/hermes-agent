@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
+import { usePortalShell } from '@/store/shell-variant'
 
 interface ConfirmDialogProps {
   open: boolean
@@ -27,6 +28,8 @@ interface ConfirmDialogProps {
   doneLabel?: string
   cancelLabel?: string
   destructive?: boolean
+  /** Open on Cancel, and let Enter press the focused button, in the classic shell too. */
+  safeDefault?: boolean
   /** Close as soon as onConfirm resolves — for optimistic actions that finish in the background. */
   dismissOnConfirm?: boolean
   /** A third, non-destructive way out, shown between Cancel and Confirm (e.g.
@@ -42,7 +45,9 @@ interface ConfirmSecondaryAction {
 // Shared confirmation dialog: opens focused on Confirm, Enter confirms (from
 // anywhere in the dialog), Esc/Cancel/backdrop dismiss. Owns the pending → done
 // → close beat and inline error, so callers pass only an async onConfirm that
-// does the work.
+// does the work. The redesign has one confirm anatomy: no corner X, a bordered
+// Cancel beside the solid action, and a destructive confirm opens on Cancel,
+// where Enter answers the focused button, so a stray Enter never destroys.
 export function ConfirmDialog({
   open,
   onClose,
@@ -56,11 +61,16 @@ export function ConfirmDialog({
   cancelLabel,
   destructive = false,
   dismissOnConfirm = false,
+  safeDefault: safeInClassic = false,
   secondaryAction
 }: ConfirmDialogProps) {
   const { t } = useI18n()
+  const portal = usePortalShell()
+  const safeDefault = safeInClassic || (portal && destructive)
   const confirmRef = useRef<HTMLButtonElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
   const closeTimerRef = useRef<null | number>(null)
+  const unmountedRef = useRef(false)
   const [status, setStatus] = useState<'done' | 'idle' | 'saving'>('idle')
   const [error, setError] = useState<null | string>(null)
   const busy = status === 'saving' || status === 'done'
@@ -84,9 +94,15 @@ export function ConfirmDialog({
   // ReferenceError.
   // The write below is a timer handle, and not a mirror of a reactive value.
   // It happens on unmount only, and it clears the handle this component owns.
-  // eslint-disable-next-line no-restricted-syntax
+  // An onConfirm that unmounts the caller (disband leaves the room) resolves
+  // after cleanup ran, so the timer must not be armed once unmounted.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
   useEffect(() => {
+    unmountedRef.current = false
+
     return () => {
+      unmountedRef.current = true
+
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current)
         closeTimerRef.current = null
@@ -116,6 +132,11 @@ export function ConfirmDialog({
 
     try {
       await onConfirm()
+
+      if (unmountedRef.current) {
+        return
+      }
+
       setStatus('done')
       closeTimerRef.current = window.setTimeout(() => {
         closeTimerRef.current = null
@@ -132,9 +153,12 @@ export function ConfirmDialog({
       <DialogContent
         className="max-w-md"
         onKeyDown={event => {
+          // React events bubble through portals: a dialog behind this one must not act on its keys.
+          event.stopPropagation()
+
           // Enter/Space confirm regardless of which button holds focus
           // (preventDefault stops a focused Cancel from swallowing it).
-          if ((event.key === 'Enter' || event.key === ' ') && !busy) {
+          if ((event.key === 'Enter' || event.key === ' ') && !busy && !safeDefault) {
             event.preventDefault()
             void run()
           }
@@ -145,8 +169,10 @@ export function ConfirmDialog({
           // sidebar row) and Enter re-triggers that instead. Radix's default
           // would take the X — confirm is the button Enter maps to.
           event.preventDefault()
-          confirmRef.current?.focus()
+          const target = safeDefault ? cancelRef : confirmRef
+          target.current?.focus()
         }}
+        showCloseButton={!portal}
       >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
@@ -164,7 +190,13 @@ export function ConfirmDialog({
         )}
 
         <DialogFooter>
-          <Button disabled={busy} onClick={onClose} type="button" variant="ghost">
+          <Button
+            disabled={busy}
+            onClick={onClose}
+            ref={cancelRef}
+            type="button"
+            variant={portal ? 'secondary' : 'ghost'}
+          >
             {resolvedCancelLabel}
           </Button>
           {secondaryAction && (

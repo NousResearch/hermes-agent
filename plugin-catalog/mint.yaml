@@ -1,0 +1,21 @@
+name: mint
+title: Mint
+repo: https://github.com/mintdotgg/mint-agent-skills
+sha: fee04c9b2af1c8fd321a0fa9ca356c2582a92147
+version: "0.1.3"
+description: "Mint's hosted MCP server (Streamable HTTP at https://mcp.mint.gg/mcp, OAuth sign-in with a Mint account, no keys in config): generate 3D models with Mint Modeler (GLB), Gaussian-splat worlds, asset packs, PBR materials, images, video and audio from text or reference images, follow and approve generation operations, read account, Credits, Projects and owned assets, and fetch downloadable artifacts. Also two skills (mint-generate, mint-read). Package is configuration and skills only (plugin.json + mcp.json + skills/); Hermes runs no code from the repository. Disclosure: submitted by Mint (mint.gg), which operates the server. Hosted-only connector; every tool call goes to mcp.mint.gg and acts on the signed-in Mint account. Generation tools spend that account's Mint Credits; read tools do not. Prompts, uploaded reference images and generated assets are stored in the user's Mint account, and tool results reach the user's model provider. Hermes stores and refreshes the OAuth tokens; the package stores no credentials. The package marks the server untrusted, so Hermes asks before every write-capable call and refuses them in unattended runs. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Mint
+tier: community
+category: tools
+docs_url: https://docs.mint.gg/integrations/mcp
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login mint"
+  - "Before Hermes v1.0.0, the mcp_servers.mint entry that hermes mcp login or hermes mcp add writes replaces the package's ask-before-writing setting. Add trust: untrusted to that entry so Credit-spending calls still ask first; Hermes v1.0.0 keeps it automatically."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

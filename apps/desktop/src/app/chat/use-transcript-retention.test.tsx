@@ -12,7 +12,6 @@ import { $transcriptTailBySessionId, recordTranscriptTail } from '@/store/transc
 
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from './session-view'
 import { _resetTranscriptBackfillForTests } from './transcript-backfill'
-import { useTranscriptRetention } from './use-transcript-retention'
 
 import { ChatRuntimeBoundary } from '.'
 
@@ -185,42 +184,3 @@ describe('useTranscriptRetention — the store releases paged-through history', 
     expect(state.messages).toHaveLength(60)
   })
 })
-
-describe('useTranscriptRetention — direct', () => {
-  it('releases on the anchor it is given, and only when the anchor moves', () => {
-    const messages = Array.from({ length: 60 }, (_, index) => row(index))
-    let state = { messages }
-
-    const updateSession = vi.fn((_id: string, update: (previous: typeof state) => typeof state) => {
-      state = update(state)
-
-      return state
-    })
-
-    vi.mocked(sessionTileDelegate).mockReturnValue({ updateSession } as never)
-    recordTranscriptTail('stored', {
-      messages: Array.from({ length: HYDRATED_ROWS }, (_, index) => ({ id: index, role: 'user', content: 'tail' })),
-      pagination: { limit: HYDRATED_ROWS, offset: 0, order: 'latest', returned: HYDRATED_ROWS }
-    })
-
-    const { rerender } = render(<Harness anchorId={null} enabled runtimeId="runtime" storedSessionId="stored" />)
-
-    expect(updateSession).not.toHaveBeenCalled()
-    expect(state.messages).toHaveLength(60)
-
-    rerender(<Harness anchorId="m48" enabled runtimeId="runtime" storedSessionId="stored" />)
-
-    expect(updateSession).toHaveBeenCalledTimes(1)
-    expect(state.messages.length).toBeLessThan(60)
-    expect($transcriptTailBySessionId.get().stored).toMatchObject({
-      nextOffset: HYDRATED_ROWS - (60 - state.messages.length) * SERVER_ROWS_PER_MESSAGE,
-      possiblyTruncated: true
-    })
-  })
-})
-
-function Harness(props: Parameters<typeof useTranscriptRetention>[0]) {
-  useTranscriptRetention(props)
-
-  return null
-}

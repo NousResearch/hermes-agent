@@ -4,7 +4,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { makeSessionInfo } from '../test/session-info'
 
-import { flattenSessionsWithBranches, forkParentId } from './session-branch-tree'
+import { flattenSessionsWithBranches } from './session-branch-tree'
 
 const session = (id: string, overrides: Partial<SessionInfo> = {}): SessionInfo =>
   makeSessionInfo({ id, message_count: 1, source: 'cli', title: id, ...overrides })
@@ -14,20 +14,6 @@ const fork = (id: string, parentId: string, overrides: Partial<SessionInfo> = {}
 
 const reset = (id: string, parentId: string, overrides: Partial<SessionInfo> = {}): SessionInfo =>
   session(id, { _reset_from: parentId, parent_session_id: parentId, ...overrides })
-
-describe('forkParentId', () => {
-  it('returns undefined for /new and idle/daily reset lineage', () => {
-    expect(forkParentId(reset('next', 'prev'))).toBeUndefined()
-  })
-
-  it('returns the branch parent for a genuine /branch fork', () => {
-    expect(forkParentId(fork('branch', 'parent'))).toBe('parent')
-  })
-
-  it('falls back to parent_session_id for legacy/optimistic forks without the marker', () => {
-    expect(forkParentId(session('branch', { parent_session_id: 'parent' }))).toBe('parent')
-  })
-})
 
 describe('flattenSessionsWithBranches', () => {
   it('nests branch rows under their parent with tree stems', () => {

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 
 import { renderSync, Text } from '@hermes/ink'
+import { canonicalEvent, canonicalResult } from '@hermes/shared/gateway-canonical'
 import { useStore } from '@nanostores/react'
 import React from 'react'
 import { expect, it, vi } from 'vitest'
@@ -13,7 +14,6 @@ import { captureDestination } from '../app/submissionDestination.js'
 import { turnController } from '../app/turnController.js'
 import { $uiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { useSubmission } from '../app/useSubmission.js'
-import { canonicalEvent, canonicalResult } from '../canonicalGateway.js'
 import { useQueue } from '../hooks/useQueue.js'
 import { loadPendingInputs } from '../lib/pendingInputs.js'
 
@@ -69,7 +69,7 @@ function mount(busyInputMode: 'queue' | 'interrupt' | 'steer' = 'queue', cancel:
   // The wire shape the gateway fans out; the client translates it exactly once.
   const fanout = (pending: any[]) => onEvent(canonicalEvent({ type: 'session.info', session_id: 'owner',
     payload: { stored_session_id: 'stored-owner', pending, running: true, execution_generation: 1, revision: 3,
-      execution_epoch: '1' } } as any) as any)
+      execution_epoch: '1', queue_held: false } } as any) as any)
 
   function Harness() {
     const ui = useStore($uiState)
@@ -125,6 +125,19 @@ it('renders the queue from the session.info pending fanout, excluding the starte
     await expect.poll(() => h.queue.queuedDisplay).toEqual(['second in line'])
     h.fanout([row('adm-1', 'in-1', 'currently running', 'started')])
     await expect.poll(() => h.queue.queuedDisplay).toEqual([])
+  } finally { h.cleanup() }
+})
+
+it.each([true, false])('double Enter advances a queued server row without signalling Stop (queued=%s)', async queued => {
+  const h = mount()
+
+  try {
+    h.fanout(queued ? [row('adm-2', 'in-2', 'next')] : [])
+    void h.submission.submit('')
+    await h.submission.submit('')
+    expect(h.request).toHaveBeenCalledWith('session.interrupt', {
+      session_id: 'owner', execution_generation: 1, ...(queued ? {} : { hold_queue: false })
+    })
   } finally { h.cleanup() }
 })
 

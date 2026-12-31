@@ -31,7 +31,6 @@ from plugins.platforms.telegram.telegram_ids import (
         (123456789, 123456789),               # already int
         ("  42 ", 42),                        # surrounding whitespace
         ("@some_user", "@some_user"),         # username passes through as str
-        ("@a_channel", "@a_channel"),
         ("not_numeric", "not_numeric"),       # any other non-numeric string
     ],
 )

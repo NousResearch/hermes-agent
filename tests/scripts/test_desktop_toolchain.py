@@ -31,12 +31,13 @@ def test_bootstrap_environment_isolates_owned_paths_without_mutating_caller(tmp_
         "HERMES_NODE": str(original_home / "node"),
         "HERMES_PROFILE": "live", "HERMES_REAL_HOME": str(original_home),
         "HERMES_BUNDLED_SKILLS": str(original_home / "skills"),
-        "HERMES_OPTIONAL_MCPS": str(original_home / "mcps"),
         "VIRTUAL_ENV": str(original_home / "venv"),
         "PYTHONHOME": str(original_home / "python-home"),
         "PYTHONPATH": str(original_home / "site"),
         "UV_CACHE_DIR": str(original_home / "uv-cache"),
         "npm_config_cache": str(original_home / "npm-cache"),
+        "pnpm_config_store_dir": str(original_home / "pnpm-store"),
+        "PNPM_CONFIG_STATE_DIR": str(original_home / "pnpm-state"),
         "npm_execpath": str(original_home / "foreign-npm.js"),
         "NPM_CONFIG_USERCONFIG": str(original_home / "credentials.npmrc"),
         "CARGO_HOME": str(original_home / "custom-cargo"),
@@ -55,7 +56,9 @@ def test_bootstrap_environment_isolates_owned_paths_without_mutating_caller(tmp_
         assert Path(environment[key]).is_relative_to(work)
     assert Path(environment["HERMES_RUNTIME_DIR"]) == cache / "tools"
     assert Path(environment["UV_CACHE_DIR"]) == cache / "python/runtime"
-    assert Path(environment["npm_config_cache"]) == cache / "npm"
+    assert Path(environment["pnpm_config_store_dir"]) == cache / "pnpm/store"
+    assert "PNPM_CONFIG_STATE_DIR" not in environment
+    assert "npm_config_cache" not in environment
     assert "npm_execpath" not in environment
     assert "NPM_CONFIG_USERCONFIG" not in environment
     assert environment["npm_config_userconfig"] == os.devnull
@@ -63,7 +66,7 @@ def test_bootstrap_environment_isolates_owned_paths_without_mutating_caller(tmp_
     assert environment["HERMES_PYTHON_SRC_ROOT"] == str(source)
     for key in ("HERMES_INSTALL_ROOT", "HERMES_PAYLOAD_ROOT", "HERMES_PAYLOAD_TAG",
                 "HERMES_BUILD_COMMIT", "HERMES_SITE", "HERMES_PROFILE", "HERMES_REAL_HOME",
-                "HERMES_PYTHON", "HERMES_NODE", "HERMES_BUNDLED_SKILLS", "HERMES_OPTIONAL_MCPS",
+                "HERMES_PYTHON", "HERMES_NODE", "HERMES_BUNDLED_SKILLS",
                 "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"):
         assert key not in environment
     assert environment["SIGNING_TOKEN"] == inherited["SIGNING_TOKEN"]
@@ -79,10 +82,12 @@ def test_bootstrap_environment_isolates_owned_paths_without_mutating_caller(tmp_
         "Home": str(original_home), "UserProfile": str(original_home), "LocalAppData": "live-local",
         "Hermes_Home": "live-profile", "Hermes_Runtime_Dir": "live-store", "Cargo_Home": "custom-cargo",
         "Rustup_Home": "custom-rustup", "NPM_CONFIG_CACHE": "live-npm", "Path": os.defpath,
+        "PNPM_CONFIG_STORE_DIR": "live-pnpm-store",
     })
     assert mixed["CARGO_HOME"] == "custom-cargo" and mixed["RUSTUP_HOME"] == "custom-rustup"
     assert len([key for key in mixed if key.upper() == "HOME"]) == 1
     assert len([key for key in mixed if key.upper() == "HERMES_RUNTIME_DIR"]) == 1
+    assert [key for key in mixed if key.upper() == "PNPM_CONFIG_STORE_DIR"] == ["pnpm_config_store_dir"]
 
 
 def test_rust_sdists_build_outside_the_nested_uv_cache(tmp_path):
@@ -231,7 +236,7 @@ def test_prepare_tools_uses_pm_native_pins_and_separate_cache(tmp_path, monkeypa
                         raising=False)
     before = dict(os.environ)
     python, node, prepared = desktop_toolchain.prepare_tools(source, work, cache, env)
-    assert acquired == ["uv", "npm"]
+    assert acquired == ["uv", "pnpm"]
     assert python == bins["python"] and node == bins["node"]
     assert prepared["HERMES_PYTHON"] == str(python)
     assert prepared["HERMES_NODE"] == str(node)
@@ -368,3 +373,76 @@ def test_native_cache_is_stable_without_a_developer_environment(tmp_path, monkey
     assert desktop_toolchain.native_cache_path(cache, env) == first
     version_file.write_text("14.45.0\n", encoding="utf-8")
     assert desktop_toolchain.native_cache_path(cache, env) != first
+
+
+@pytest.mark.platforms("posix")
+def test_native_cache_resolves_probes_from_child_path_not_parent_environ(tmp_path, monkeypatch):
+    from scripts.bundles import desktop_toolchain
+
+    child_bin = tmp_path / "child-bin"
+    child_bin.mkdir()
+    for name in ("rustc", "cc", "c++"):
+        stub = child_bin / name
+        stub.write_text("#!/bin/sh\necho stub-1.0\n", encoding="utf-8")
+        stub.chmod(0o755)
+    openssl = tmp_path / "openssl"
+    for rel in ("include/openssl/opensslv.h", "lib/libcrypto.a"):
+        p = openssl / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"openssl")
+
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-parent-path"))
+    desktop_toolchain.platform.platform()
+    seen_commands: list[list[str]] = []
+
+    def probe(command, **kwargs):
+        seen_commands.append(list(command))
+        return SimpleNamespace(returncode=0, stdout="stub-1.0", stderr="")
+
+    monkeypatch.setattr(desktop_toolchain.subprocess, "run", probe)
+    cache = tmp_path / "cache"
+    env = {"Path": str(child_bin), "OPENSSL_DIR": str(openssl)}
+    first = desktop_toolchain.native_cache_path(cache, env)
+    second = desktop_toolchain.native_cache_path(cache, env)
+    assert first == second
+    assert seen_commands
+    resolved_rustc = [cmd[0] for cmd in seen_commands if Path(cmd[0]).name == "rustc"]
+    assert resolved_rustc and Path(resolved_rustc[0]).resolve() == (child_bin / "rustc").resolve()
+
+
+@pytest.mark.platforms("windows")
+def test_native_cache_resolves_probes_from_child_path_on_windows(tmp_path, monkeypatch):
+    from scripts.bundles import desktop_toolchain
+
+    child_bin = tmp_path / "child-bin"
+    child_bin.mkdir()
+    (child_bin / "rustc.cmd").write_text("@echo off\r\necho rustc 1.98.0\r\n", encoding="utf-8")
+    openssl = tmp_path / "openssl"
+    for rel in ("include/openssl/opensslv.h", "lib/libcrypto.lib"):
+        p = openssl / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"openssl")
+
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-parent-path"))
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    desktop_toolchain.platform.platform()
+    seen_commands: list[list[str]] = []
+
+    def probe(command, **kwargs):
+        seen_commands.append(list(command))
+        return SimpleNamespace(returncode=0, stdout="rustc 1.98.0", stderr="")
+
+    monkeypatch.setattr(desktop_toolchain.subprocess, "run", probe)
+    cache = tmp_path / "cache"
+    env = {
+        "Path": str(child_bin),
+        "WindowsSDKVersion": "10.0.22621.0",
+        "VCToolsVersion": "14.44.35207",
+        "OPENSSL_DIR": str(openssl),
+    }
+    first = desktop_toolchain.native_cache_path(cache, env)
+    second = desktop_toolchain.native_cache_path(cache, env)
+    assert first == second
+    resolved_rustc = [cmd[0] for cmd in seen_commands if Path(cmd[0]).stem.lower() == "rustc"]
+    assert resolved_rustc and Path(resolved_rustc[0]).resolve() == (child_bin / "rustc.cmd").resolve()
+

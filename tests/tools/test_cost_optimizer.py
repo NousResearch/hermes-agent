@@ -274,8 +274,15 @@ class TestCostTierPricingAndDiscovery:
 
     def test_discovered_via_normal_registry_and_opt_in_toolset(self):
         from tools.registry import discover_builtin_tools, registry
-        from tools.toolsets import resolve_toolset, _get_platform_tools
+        from tools.toolsets import (
+            CONFIGURABLE_TOOLSETS,
+            _DEFAULT_OFF_TOOLSETS,
+            _get_platform_tools,
+            resolve_toolset,
+        )
 
+        assert any(key == "cost" for key, _label, _desc in CONFIGURABLE_TOOLSETS)
+        assert "cost" in _DEFAULT_OFF_TOOLSETS
         discover_builtin_tools()
         entry = registry.get_entry("cost_optimizer")
         assert entry is not None and entry.toolset == "cost"

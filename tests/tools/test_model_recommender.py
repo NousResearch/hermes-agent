@@ -113,6 +113,37 @@ class TestModelRecommenderSchema:
         enum = MODEL_RECOMMEND_SCHEMA["parameters"]["properties"]["preferred_provider"]["enum"]
         assert "openrouter" not in enum
 
+    def test_task_type_description_matches_classifier_outputs(self):
+        from tools.model_recommender import (
+            MODEL_RECOMMEND_SCHEMA,
+            _SUPPORTED_TASK_TYPES,
+            _classify_task,
+        )
+        expected = {
+            "debug", "code-gen", "code-review", "test-write",
+            "config", "search", "documentation", "explain",
+        }
+        assert set(_SUPPORTED_TASK_TYPES) == expected
+        paragraphs = MODEL_RECOMMEND_SCHEMA["description"].split("\n\n")
+        task_paragraph = paragraphs[1]
+        for task_type in expected:
+            assert task_type in task_paragraph
+        # Stale labels that the classifier never emits must not be advertised.
+        assert "refactor" not in MODEL_RECOMMEND_SCHEMA["description"]
+        assert "docs" not in task_paragraph
+        samples = {
+            "fix this bug crash": "debug",
+            "write a function": "code-gen",
+            "review this code audit": "code-review",
+            "write a pytest unit test": "test-write",
+            "update yaml config setting": "config",
+            "search lookup find": "search",
+            "update readme documentation": "documentation",
+        }
+        for prompt, expected_type in samples.items():
+            assert _classify_task(prompt)[0] == expected_type
+        assert _classify_task("hello world")[0] == "explain"
+
 
 class TestModelRecommenderRankingAndDowngrade:
     def test_auto_downgrade_compares_explicit_current_model(self):

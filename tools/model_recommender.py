@@ -65,6 +65,7 @@ _TASK_WEIGHTS: dict[str, tuple[float, float, float]] = {
     "documentation": (0.45, 0.30, 0.25),
     "explain": (0.40, 0.30, 0.30),
 }
+_SUPPORTED_TASK_TYPES = tuple(_TASK_WEIGHTS)
 
 
 def _ranking_weights(task_type: str, complexity: float, prefer_speed: bool) -> tuple[float, float, float]:
@@ -205,8 +206,8 @@ MODEL_RECOMMEND_SCHEMA = {
     "name": "model_recommend",
     "description": (
         "Recommend the most cost-effective model for a given task.\n\n"
-        "Analyzes task type (code-gen, debug, explain, refactor, test, config, search, docs)\n"
-        "and complexity to suggest the optimal model balancing cost, speed, and quality.\n"
+        f"Analyzes task type ({', '.join(_SUPPORTED_TASK_TYPES)}) and complexity to suggest the optimal\n"
+        "model balancing cost, speed, and quality.\n"
         "Supports auto-downgrade suggestions for simple tasks when current_model is provided.\n\n"
         "Candidates and pricing come from the agent's usage_pricing catalog; quality and speed\n"
         "are price-derived heuristics, so treat them as estimates and check provider docs.\n\n"

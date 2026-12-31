@@ -277,18 +277,23 @@ def recurrent_spill_blocks(profile: ModelProfile, spill_bytes: int | None = None
     return chosen
 
 
-def spill_overrides(profile: ModelProfile, spill_bytes: int | None = None) -> list[str]:
+def spill_overrides(profile: ModelProfile, spill_bytes: int | None = None,
+                    *, gpu_count: int = 0) -> list[str]:
     """-ot placement for spilled configs: expert/FFN weights to host so attention + KV stay
     GPU-resident. MoE gets the expert pattern; hybrids push the FFNs of just enough recurrent
     blocks to cover ``spill_bytes`` (their n_head_kv==0 layers carry no KV worth protecting, and
-    full-attention FFNs stay on the GPU)."""
+    full-attention FFNs stay on the GPU).
+
+    On a multi-GPU host a small spill (under 10% of the weights) is not worth evicting every
+    expert: llama.cpp splits layers across cards on its own, so no override is added. That
+    exception is topology-scoped: on a single card the deliberate expert-only placement still
+    applies for any positive spill, since host-resident experts can't be time-sliced across
+    cards the way they can on a multi-GPU box. Large spills always pin the experts to the host.
+    """
     if profile.moe:
         if spill_bytes is None or spill_bytes <= 0:
             return ["-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
-        # On multi-GPU, don't blanket-evict all experts when only a small spill is needed;
-        # let llama.cpp place layers across cards. Only force experts to CPU when the spill
-        # is large enough to warrant it (>=10% of model weights).
-        if spill_bytes < profile.weights_bytes * 0.10:
+        if gpu_count > 1 and spill_bytes < profile.weights_bytes * 0.10:
             return []
         return ["-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
     blocks = recurrent_spill_blocks(profile, spill_bytes)
@@ -299,7 +304,7 @@ def spill_overrides(profile: ModelProfile, spill_bytes: int | None = None) -> li
 
 def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attention: bool = True,
                 mtp_capable: bool = False, mtp_draft_depth: int = 3, uma: bool = False,
-                mtp_prefill: bool = False) -> list[str]:
+                mtp_prefill: bool = False, gpu_count: int = 0) -> list[str]:
     """Per-model launch flags from a window decision. Explicit -c puts fit into
     spill-weights-and-hold-ctx; q8 KV cache wherever flash attention exists; -ot placement on
     spilled configs — DISCRETE cards only."""
@@ -316,7 +321,7 @@ def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attent
         kv_type = "q8_0" if profile.kv_q8_ok else "f16"
         args += ["-ctk", kv_type, "-ctv", kv_type, "-fa", "on"]
     if decision.spilled and not uma:
-        args += spill_overrides(profile, decision.spill_bytes)
+        args += spill_overrides(profile, decision.spill_bytes, gpu_count=gpu_count)
     return args
 
 

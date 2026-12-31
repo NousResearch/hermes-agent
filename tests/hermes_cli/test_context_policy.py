@@ -436,3 +436,50 @@ def test_kv_scale_prices_mtp_draft_context():
     # The safety direction: the estimate must never be BELOW measured.
     # (Calibration receipts: predicted-measured was +233..+1400 MiB.)
     assert scaled > base
+
+
+def test_moe_small_spill_single_card_still_pins_experts():
+    """Main's deliberate expert-only placement applies on a single card for any
+    positive spill: the small-spill exception is multi-GPU only."""
+    p = moe()
+    small = int(0.05 * p.weights_bytes)  # 5% of weights, under the 10% threshold
+    assert spill_overrides(p, None, gpu_count=1) == [
+        "-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
+    assert spill_overrides(p, 0, gpu_count=1) == [
+        "-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
+    assert spill_overrides(p, small, gpu_count=1) == [
+        "-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
+
+
+def test_moe_small_spill_multi_card_lets_llama_split_layers():
+    """On multi-GPU a small spill (under 10% of weights) adds no override, so
+    llama.cpp splits layers across cards naturally instead of evicting every expert."""
+    p = moe()
+    small = int(0.05 * p.weights_bytes)
+    assert spill_overrides(p, small, gpu_count=2) == []
+    assert spill_overrides(p, small, gpu_count=8) == []
+
+
+def test_moe_large_spill_multi_card_still_pins_experts():
+    """A large spill (>=10% of weights) pins every expert to host even on multi-GPU;
+    exactly 10% is not below the threshold."""
+    p = moe()
+    threshold = p.weights_bytes * 0.10
+    boundary = int(threshold) + 1  # just over 10%: the int floor sits *below* the exact threshold
+    assert spill_overrides(p, boundary, gpu_count=2) == [
+        "-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
+    assert spill_overrides(p, p.weights_bytes, gpu_count=2) == [
+        "-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
+
+
+def test_launch_args_moe_spill_placement_scoped_by_gpu_count():
+    p = moe()
+    small = WindowDecision(window=FLOOR, spill_bytes=int(0.05 * GIB), kv_on_gpu=True)
+    assert "-ot" not in launch_args(p, small, gpu_count=2)
+    assert "-ot" in launch_args(p, small, gpu_count=1)
+    # Unknown topology defends like a single card.
+    assert "-ot" in launch_args(p, small)
+
+    large = WindowDecision(window=FLOOR, spill_bytes=int(0.5 * p.weights_bytes), kv_on_gpu=True)
+    assert "-ot" in launch_args(p, large, gpu_count=2)
+    assert "-ot" not in launch_args(p, large, uma=True, gpu_count=2)

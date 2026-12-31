@@ -10,14 +10,48 @@ They pin the two review points:
    collapse to ``(×N)``: dedup keys on RAW tool identity, and the diff-aware
    renderer reveals the differing tail of a shared-prefix follow-up.
 2. A TRUE repeat (identical raw command) still collapses to ``(×N)``.
-"""
 
-import time
+Agents pace between emits with delivery-based synchronization (``_wait_render_advance``,
+per tests/AGENTS.md / HX013) rather than fixed sleeps: they block until the in-flight
+run's adapter has actually rendered the previous emit.
+"""
 
 import pytest
 
 from gateway.config import Platform
-from tests.gateway.test_run_progress_topics import ProgressCaptureAdapter, _run_with_agent
+from tests.gateway.test_run_progress_topics import (
+    _ACTIVE_ADAPTER,
+    ProgressCaptureAdapter,
+    _run_with_agent,
+)
+from tests.waiting import wait_until
+
+
+def _all_progress_text(adapter) -> str:
+    """Every byte of progress the adapter ever rendered (sends + edits)."""
+    parts = [call["content"] for call in adapter.sent]
+    parts += [edit["content"] for edit in adapter.edits]
+    return "\n".join(parts)
+
+
+def _progress_renders(adapter) -> list:
+    """Each rendered progress chunk (every send and every edit), newest last."""
+    return [call["content"] for call in adapter.sent] + [edit["content"] for edit in adapter.edits]
+
+
+def _render_count(adapter) -> int:
+    return len(adapter.sent) + len(adapter.edits)
+
+
+def _wait_render_advance(prev: int) -> int:
+    """Delivery-based pacing (HX013, tests/AGENTS.md): block until the in-flight run's adapter has
+    emitted another send/edit, instead of a fixed ``time.sleep``. Every tool emit yields at least
+    one render (a new bubble, or the ``(×N)`` edit), so this both flushes the previous bubble before
+    the next emit and lets the final render land before the turn ends. Returns the new count."""
+    adapter = _ACTIVE_ADAPTER.get("adapter")
+    wait_until(lambda: adapter is not None and _render_count(adapter) > prev,
+               what="the next tool-progress render")
+    return _render_count(adapter)
 
 
 class CodeBlockProgressCaptureAdapter(ProgressCaptureAdapter):
@@ -42,10 +76,11 @@ class DistinctTerminalPrefixAgent:
     def run_conversation(self, message, conversation_history=None, task_id=None, **kwargs):
         cb = self.tool_progress_callback
         assert cb is not None
+        n = 0
         cb("tool.started", "terminal", None, {"command": _SHARED_PREFIX + "alpha"})
-        time.sleep(0.35)  # health: allow HX013 -- inter-emit gap flushes the first progress bubble under test
+        n = _wait_render_advance(n)
         cb("tool.started", "terminal", None, {"command": _SHARED_PREFIX + "beta"})
-        time.sleep(0.35)  # health: allow HX013 -- let the second bubble render before the turn ends
+        _wait_render_advance(n)
         return {"final_response": "done", "messages": [], "api_calls": 1}
 
 
@@ -61,10 +96,11 @@ class RepeatTerminalAgent:
     def run_conversation(self, message, conversation_history=None, task_id=None, **kwargs):
         cb = self.tool_progress_callback
         assert cb is not None
+        n = 0
         cb("tool.started", "terminal", self.CMD, {"command": self.CMD})
-        time.sleep(0.35)  # health: allow HX013 -- inter-emit gap flushes the first progress bubble under test
+        n = _wait_render_advance(n)
         cb("tool.started", "terminal", self.CMD, {"command": self.CMD})
-        time.sleep(0.35)  # health: allow HX013 -- let the repeat-count bubble render before the turn ends
+        _wait_render_advance(n)
         return {"final_response": "done", "messages": [], "api_calls": 1}
 
 
@@ -82,10 +118,11 @@ class DistinctPreviewAgent:
     def run_conversation(self, message, conversation_history=None, task_id=None, **kwargs):
         cb = self.tool_progress_callback
         assert cb is not None
+        n = 0
         cb("tool.started", "web_search", _QUERY_PREFIX + "one", {"query": _QUERY_PREFIX + "one"})
-        time.sleep(0.35)  # health: allow HX013 -- inter-emit gap flushes the first progress bubble under test
+        n = _wait_render_advance(n)
         cb("tool.started", "web_search", _QUERY_PREFIX + "two", {"query": _QUERY_PREFIX + "two"})
-        time.sleep(0.35)  # health: allow HX013 -- let the second bubble render before the turn ends
+        _wait_render_advance(n)
         return {"final_response": "done", "messages": [], "api_calls": 1}
 
 
@@ -101,10 +138,11 @@ class SamePreviewDistinctArgsAgent:
     def run_conversation(self, message, conversation_history=None, task_id=None, **kwargs):
         cb = self.tool_progress_callback
         assert cb is not None
+        n = 0
         cb("tool.started", "web_search", "Searching", {"query": "cats"})
-        time.sleep(0.35)  # health: allow HX013 -- inter-emit gap flushes the two progress bubbles under test
+        n = _wait_render_advance(n)
         cb("tool.started", "web_search", "Searching", {"query": "dogs"})
-        time.sleep(0.35)  # health: allow HX013 -- let the second bubble render before the turn ends
+        _wait_render_advance(n)
         return {"final_response": "done", "messages": [], "api_calls": 1}
 
 
@@ -118,18 +156,12 @@ class SamePreviewSameArgsAgent:
     def run_conversation(self, message, conversation_history=None, task_id=None, **kwargs):
         cb = self.tool_progress_callback
         assert cb is not None
+        n = 0
         cb("tool.started", "web_search", "Searching", {"query": "cats"})
-        time.sleep(0.35)  # health: allow HX013 -- inter-emit gap flushes the two progress bubbles under test
+        n = _wait_render_advance(n)
         cb("tool.started", "web_search", "Searching", {"query": "cats"})
-        time.sleep(0.35)  # health: allow HX013 -- let the repeat-count bubble render before the turn ends
+        _wait_render_advance(n)
         return {"final_response": "done", "messages": [], "api_calls": 1}
-
-
-def _all_progress_text(adapter) -> str:
-    """Every byte of progress the adapter ever rendered (sends + edits)."""
-    parts = [call["content"] for call in adapter.sent]
-    parts += [edit["content"] for edit in adapter.edits]
-    return "\n".join(parts)
 
 
 @pytest.mark.asyncio
@@ -201,6 +233,32 @@ async def test_true_repeat_terminal_command_collapses_code_block(monkeypatch, tm
 
 
 @pytest.mark.asyncio
+async def test_repeat_count_preserves_original_header(monkeypatch, tmp_path):
+    """A genuine repeat of the FIRST terminal command (code-block path) must keep the original
+    rendering's header in the ``(×2)`` line. The count applies to the saved original render, not a
+    re-render — consecutive-terminal header suppression strips the header from a re-render, which
+    would erase the ``terminal`` header the count sits on (hermes-sweeper review, point 3)."""
+    adapter, result = await _run_with_agent(
+        monkeypatch,
+        tmp_path,
+        RepeatTerminalAgent,
+        session_id="sess-diff-repeat-header",
+        config_data={"display": {"tool_progress": "all", "tool_preview_length": 40}},
+        platform=Platform.SLACK,
+        chat_id="C1",
+        chat_type="group",
+        thread_id="thread-1",
+        adapter_cls=CodeBlockProgressCaptureAdapter,
+    )
+
+    assert result["final_response"] == "done"
+    # The chunk carrying the repeat count must still carry the "terminal" header from the original
+    # render; a header-suppressed re-render would drop it.
+    assert any("(×2)" in chunk and "terminal" in chunk for chunk in _progress_renders(adapter)), \
+        f"repeat count lost the original header: {_progress_renders(adapter)!r}"
+
+
+@pytest.mark.asyncio
 async def test_distinct_nonterminal_previews_do_not_collapse(monkeypatch, tmp_path):
     """Non-terminal preview path: distinct shared-prefix previews stay distinct (no (×N))
     and the second reveals its differing tail via the threaded prev."""
@@ -263,3 +321,24 @@ async def test_true_repeat_nonterminal_same_args_collapses(monkeypatch, tmp_path
     assert result["final_response"] == "done"
     text = _all_progress_text(adapter)
     assert "(×2)" in text, f"true non-terminal repeat did not collapse: {text!r}"
+
+
+def test_last_preview_raw_records_uncapped_text():
+    """``_progress_build_message`` must record the UNCAPPED preview as ``last_preview_raw`` (threaded
+    as ``prev`` next call), not the already-capped render — else the diff-aware divergence anchors at
+    the old 40-char cut (hermes-sweeper review, point 1)."""
+    from types import SimpleNamespace
+
+    from gateway.run_turn_runner import TurnRunner
+
+    long_query = "supercalifragilistic-" + "x" * 200
+    capped_preview = long_query[:40]  # what tool_executor passes in: already cut to the preview cap
+    ctx = SimpleNamespace(source=None, progress_mode="all", last_was_terminal_block=[False],
+                          last_preview_raw=[None])
+    runner = SimpleNamespace(_delivery_adapter_for=lambda source: None)
+    # Incoming preview is already capped, but the full args rebuild the uncapped text.
+    TurnRunner(runner, ctx)._progress_build_message("web_search", capped_preview, {"query": long_query})
+
+    stored = ctx.last_preview_raw[0]
+    assert stored is not None and len(stored) > 40, f"preview was stored capped: {stored!r}"
+    assert long_query in stored, f"stored preview is the capped render, not the uncapped text: {stored!r}"

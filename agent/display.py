@@ -295,6 +295,10 @@ class ToolPreview:
     text: str
     truncated: bool = False
     url: str | None = None
+    # The uncapped, display-safe preview the capped ``text`` was cut from. Threaded back as
+    # ``prev`` on the next call so diff-aware truncation compares against the FULL previous
+    # command, not an already-capped string (which would anchor the divergence at the old cut).
+    full_text: str = ""
 
 
 # ── Shell command summarisation ──────────────────────────────────────────
@@ -626,7 +630,7 @@ def prepare_tool_preview(tool_name: str, args: dict | None, *, fallback: str, ma
     text = truncate_middle(full_text, max_len, prev=prev)
     truncated = text != full_text
     url = _http_url(_display_url(full_text)) if truncated else None
-    return ToolPreview(text=text, truncated=truncated, url=url)
+    return ToolPreview(text=text, truncated=truncated, url=url, full_text=full_text)
 
 
 # ── Friendly tool labels: "web_search <q>" -> "Searching the web for <q>" ──

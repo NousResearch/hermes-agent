@@ -452,7 +452,10 @@ class GatewayTurnProgressMixin:
         prepared = prepare_tool_preview(
             tool_name, args, fallback=preview, max_len=self._preview_cap(), prev=ctx.last_preview_raw[0],
         )
-        ctx.last_preview_raw[0] = preview
+        # Record the UNCAPPED display-safe preview (not the already-capped incoming `preview`):
+        # the next call threads this as `prev`, and comparing against a capped string would move
+        # the apparent divergence to the old truncation point (hermes-sweeper review).
+        ctx.last_preview_raw[0] = prepared.full_text
         preview = adapter.format_tool_preview(prepared) if adapter is not None else prepared.text
         # Friendly labels: human-phrased line for built-in tools ("🔍 Searching the web for ...")
         # by prefixing the verb onto the computed preview, so the command/url/query is kept.
@@ -482,10 +485,15 @@ class GatewayTurnProgressMixin:
         is_repeat = raw_key == ctx.last_raw_key[0] if raw_key is not None else msg == ctx.last_progress_msg[0]
         if is_repeat:
             ctx.repeat_count[0] += 1
+            # Count onto the ORIGINAL rendering (last_progress_msg), never the freshly rendered
+            # `msg`: consecutive-terminal header suppression and the last-line-replace path can make
+            # a re-render drop the header or change the preview, so a genuine repeat would otherwise
+            # erase the original line it is counting (hermes-sweeper review).
+            original = ctx.last_progress_msg[0] if ctx.last_progress_msg[0] is not None else msg
             if native:
-                sc.on_tool_progress(_append_progress_repeat_count(msg, ctx.repeat_count[0] + 1))
+                sc.on_tool_progress(_append_progress_repeat_count(original, ctx.repeat_count[0] + 1))
             else:
-                ctx.progress_queue.put(("__dedup__", msg, ctx.repeat_count[0]))
+                ctx.progress_queue.put(("__dedup__", original, ctx.repeat_count[0]))
             return
         ctx.last_progress_msg[0], ctx.repeat_count[0] = msg, 0
         ctx.last_raw_key[0] = raw_key

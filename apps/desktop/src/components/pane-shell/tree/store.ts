@@ -22,6 +22,7 @@ import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../worksp
 
 import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
 import { settlePaneChange } from './dock-weights'
+import { zoneKeepingFront } from './kept-front'
 import {
   allPaneIds,
   anchorsFirst,
@@ -59,7 +60,6 @@ import {
   runTabPaneClose
 } from './pane-handlers'
 import { isTreePaneParked } from './parked-panes'
-import { zoneKeepingFront } from './preset-tree'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripPinnedForZone, tabStripVisibleForZone } from './renderer/strip-visibility'
 import { showsInSheet } from './shows-in-sheet'
@@ -1525,7 +1525,7 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
   clearAllPaneSizeOverrides()
   $userPlacedPanes.set(new Set())
   const next = previous ? adoptMissingPanes(tree, previous, undefined, presetId === 'demo') : tree
-  const kept = zoneKeepingFront(tree, next, front)
+  const kept = zoneKeepingFront(next, front, resting, $hiddenTreePanes.get())
   commit(kept && front ? setActivePaneOp(next, kept, front) : next)
   markActivePreset(presetId)
 

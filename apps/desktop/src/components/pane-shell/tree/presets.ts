@@ -13,7 +13,7 @@ import { readJson, writeJson, writeKey } from '@/lib/storage'
 import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { asLayoutIntent, type Tiered } from '@/store/interface-mode'
 import { $paneStates, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
-import { $frontContentPane } from '@/store/session-focus'
+import { $frontContentPane, isApprovalContentPane } from '@/store/session-focus'
 
 import { allPaneIds, findGroupOfPane, isLayoutNode, type LayoutNode } from './model'
 import { paneIntent } from './pane-handlers'
@@ -320,7 +320,8 @@ export function applyLayoutPreset(id: string, tree: LayoutNode) {
 
   const spec = specs.get(id)
   // The first-run demo shows the main chat alone; every other pick keeps the chat the user is in.
-  const front = id === 'demo' ? null : $frontContentPane.get()
+  const inFront = id === 'demo' ? null : $frontContentPane.get()
+  const front = inFront && (isApprovalContentPane(inFront) || !allPaneIds(geometry).includes(inFront)) ? inFront : null
 
   asPanelRestore(() =>
     asLayoutIntent(() => {

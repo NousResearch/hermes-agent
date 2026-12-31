@@ -899,7 +899,7 @@ export function TreeGroup({
   // panes drop out of the header; the active pane falls back to the first
   // shown one (render-side — the tree keeps `active`).
   // Edit mode (in Advanced) forces toggle-hidden panes visible so they can be
-  // rearranged (mirrors tree-split's paneGone) — restores itself on exit.
+  // rearranged (mirrors tree-split's paneGone); such a pane is not remembered as the tab in front.
   const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
   const { activeId, shown } = resolveDisplayedGroupPanes(node, { hiddenPanes, memoryKey, narrow, paneFor, revealsHidden })
 
@@ -939,10 +939,10 @@ export function TreeGroup({
     null
 
   useEffect(() => {
-    if (activeId) {
+    if (activeId && !hiddenPanes.has(activeId)) {
       rememberActivePane(memoryKey, activeId)
     }
-  }, [activeId, memoryKey])
+  }, [activeId, hiddenPanes, memoryKey])
 
   // BOUNDED KEEP-ALIVE: the active pane is visible, a small per-zone LRU stays
   // hot-hidden, and older panes park (unmount). This preserves fast tab

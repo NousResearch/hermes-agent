@@ -110,3 +110,122 @@ describe('createKeepAwakeController: the offer after a sleep mid-turn', () => {
     expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({ mode: 'while-working', offered: true })
   })
 })
+
+describe('createKeepAwakeController: suspend and resume', () => {
+  function setup(saved?: object, initialWorking = true) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keep-awake-'))
+    const configPath = path.join(dir, 'keep-awake.json')
+
+    if (saved) {
+      fs.writeFileSync(configPath, JSON.stringify(saved), 'utf8')
+    }
+
+    let working = initialWorking
+    const { blocker, started } = fakeBlocker()
+    const offer = vi.fn(() => true)
+
+    const ctl = createKeepAwakeController({
+      blocker,
+      configPath,
+      isWorking: () => working,
+      log: () => {},
+      offer
+    })
+
+    ctl.restore()
+
+    return {
+      blocker,
+      configPath,
+      ctl,
+      offer,
+      setWorking(next: boolean) {
+        working = next
+      },
+      started
+    }
+  }
+
+  it('stops the active blocker on suspend and restores it on resume in while-working mode', () => {
+    const { blocker, ctl, started } = setup({ mode: 'while-working' }, true)
+
+    expect(started.size).toBe(1)
+
+    ctl.noteSuspend(2)
+    expect(blocker.stop).toHaveBeenCalledTimes(1)
+    expect(started.size).toBe(0)
+
+    ctl.noteResume()
+    expect(blocker.start).toHaveBeenCalledTimes(2)
+    expect(started.size).toBe(1)
+  })
+
+  it('stops the active blocker on suspend and restores it on resume in always mode', () => {
+    const { blocker, ctl, started } = setup({ mode: 'always' }, false)
+
+    expect(started.size).toBe(1)
+
+    ctl.noteSuspend(2)
+    expect(blocker.stop).toHaveBeenCalledTimes(1)
+    expect(started.size).toBe(0)
+
+    ctl.noteResume()
+    expect(blocker.start).toHaveBeenCalledTimes(2)
+    expect(started.size).toBe(1)
+  })
+
+  it('does not re-acquire the blocker from apply(true) while suspended', () => {
+    const { blocker, ctl, started } = setup({ mode: 'while-working' }, true)
+
+    ctl.noteSuspend(2)
+    expect(started.size).toBe(0)
+
+    ctl.apply(true)
+    expect(blocker.start).toHaveBeenCalledTimes(1)
+    expect(started.size).toBe(0)
+
+    ctl.noteResume()
+    expect(blocker.start).toHaveBeenCalledTimes(2)
+    expect(started.size).toBe(1)
+  })
+
+  it('persists mode changes while suspended without acquiring the blocker until resume', () => {
+    const { blocker, configPath, ctl, started } = setup({ mode: 'off' }, false)
+
+    ctl.noteSuspend(2)
+    ctl.setMode('always')
+    expect(blocker.start).not.toHaveBeenCalled()
+    expect(started.size).toBe(0)
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({ mode: 'always', offered: false })
+
+    ctl.noteResume()
+    expect(blocker.start).toHaveBeenCalledTimes(1)
+    expect(started.size).toBe(1)
+  })
+
+  it('does not start the blocker on resume if mode changed to off while suspended', () => {
+    const { blocker, configPath, ctl, started } = setup({ mode: 'always' }, true)
+
+    ctl.noteSuspend(2)
+    expect(started.size).toBe(0)
+
+    ctl.setMode('off')
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({ mode: 'off', offered: false })
+
+    ctl.noteResume()
+    expect(blocker.start).toHaveBeenCalledTimes(1)
+    expect(started.size).toBe(0)
+  })
+
+  it('does not start the blocker on resume if work ended before resume', () => {
+    const { blocker, ctl, setWorking, started } = setup({ mode: 'while-working' }, true)
+
+    ctl.noteSuspend(2)
+    expect(started.size).toBe(0)
+
+    setWorking(false)
+    ctl.noteResume()
+    expect(blocker.start).toHaveBeenCalledTimes(1)
+    expect(started.size).toBe(0)
+  })
+})

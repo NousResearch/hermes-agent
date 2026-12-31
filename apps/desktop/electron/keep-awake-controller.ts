@@ -55,6 +55,7 @@ export function createKeepAwakeController(deps: KeepAwakeControllerDeps): KeepAw
   let mode: KeepAwakeMode = 'off'
   let offered = false
   let sleptMidTurn = false
+  let suspended = false
 
   const persist = () => {
     try {
@@ -66,7 +67,7 @@ export function createKeepAwakeController(deps: KeepAwakeControllerDeps): KeepAw
   }
 
   const apply = (working = deps.isWorking()) => {
-    keepAwake.set(keepAwakeWanted(mode, working))
+    keepAwake.set(!suspended && keepAwakeWanted(mode, working))
   }
 
   return {
@@ -96,15 +97,23 @@ export function createKeepAwakeController(deps: KeepAwakeControllerDeps): KeepAw
       persist()
     },
     noteSuspend(idleSeconds) {
+      // Release any active power assertion before sleep: on macOS, holding
+      // NoIdleSleepAssertion into a clamshell/forced sleep transition can wedge
+      // powerd/coreaudiod (#174252).
+      suspended = true
+      keepAwake.set(false)
       sleptMidTurn = mode === 'off' && deps.isWorking() && idleSeconds >= IDLE_SLEEP_MIN_SECONDS
     },
     noteResume() {
+      suspended = false
+
       if (sleptMidTurn && !offered && deps.offer()) {
         offered = true
         persist()
       }
 
       sleptMidTurn = false
+      apply()
     }
   }
 }

@@ -32,6 +32,16 @@ TARGET_WINDOW = 144 * 1024
 # past this constant). Callers add mmproj bytes on top.
 RUNTIME_OVERHEAD_BYTES = int(1.5 * (1 << 30))
 
+# llama.cpp compute buffers are per-device. They do not split with the weights.
+# Measured on two 16 GiB RTX 5060 Ti cards, llama.cpp b12969, Qwen3.8-27B UD-Q4,
+# ubatch 2048: the aggregate budget said 144K + DFlash was resident, then cudaMalloc of a
+# 3360 MiB buffer on device 1 failed (and 2196 MiB still failed after the
+# pipeline-parallelism retry). One card must keep room for that buffer on top
+# of its layer share. Charged once per extra device so a single card keeps the
+# measured 1.5 GiB overhead and a summed multi-GPU budget cannot spend the
+# slack that only exists on the other card.
+_PER_DEVICE_COMPUTE_RESERVE = 4 << 30
+
 # llama.cpp's default microbatch, and the larger one launch_args passes for faster prefill.
 DEFAULT_UBATCH = 512
 PREFILL_UBATCH = 2048
@@ -129,6 +139,14 @@ def posture_profile(profile: ModelProfile, *, mtp_capable: bool, mtp_prefill: bo
     return replace(profile, window_compute_per_token=profile.window_compute_bytes * ubatch * contexts)
 
 
+def _unsplittable_compute_reserve(budget: HardwareBudget) -> int:
+    """Bytes a multi-GPU launch must leave on one card for compute buffers."""
+    count = getattr(budget, "gpu_count", 0) or 0
+    if budget.uma or count <= 1:
+        return 0
+    return (count - 1) * _PER_DEVICE_COMPUTE_RESERVE
+
+
 def plan_launch(profile: ModelProfile, budget: HardwareBudget, *, mtp_capable: bool = False,
                 fixed_overhead: int = RUNTIME_OVERHEAD_BYTES,
                 requested_window: int | None = None) -> LaunchPlan:
@@ -137,6 +155,7 @@ def plan_launch(profile: ModelProfile, budget: HardwareBudget, *, mtp_capable: b
     A restored window may fit only under lean MTP. Evaluate it before discarding it because
     stacked exceeds memory, and keep deliberate spill when neither posture is resident.
     """
+    fixed_overhead += _unsplittable_compute_reserve(budget)
     if mtp_capable and profile.kv_scale == 1.0:
         profile = replace(profile, kv_scale=1.2)
 

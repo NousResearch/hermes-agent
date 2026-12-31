@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import time
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -835,6 +836,33 @@ def _context_length_from_model_payload(payload: dict[str, Any]) -> Optional[int]
     return int(raw) if isinstance(raw, (int, float)) and int(raw) > 0 else None
 
 
+def _llamacpp_launch_ctx(model: dict[str, Any]) -> Optional[int]:
+    """Allocated ``--ctx-size`` from a llama.cpp ``/models`` ``status.args`` list.
+
+    The same object lists the GGUF training max as ``context_length`` (262144 for
+    Qwen3.8). The router slot is the preset's ``--ctx-size`` (often 65536). Using
+    the training max as the compression window fills that slot; the model then
+    repetition-loops in the thinking channel (a wall of ``/``) until decode fails.
+    """
+    status = model.get("status") if isinstance(model, dict) else None
+    raw = status.get("args") if isinstance(status, dict) else None
+    if not isinstance(raw, list):
+        return None
+    args = [str(item) for item in raw]
+    for flag, value in pairwise(args):
+        if flag in ("--ctx-size", "-c") and value.isdigit() and int(value) > 0:
+            return int(value)
+    return None
+
+
+def _listed_model_context_length(model: dict[str, Any]) -> Optional[int]:
+    """Runtime allocation when the server published one, else the listed window."""
+    launch = _llamacpp_launch_ctx(model)
+    if launch is not None:
+        return launch
+    return _extract_first_int(model, _CONTEXT_LENGTH_KEYS)
+
+
 # Generic ``/models`` pricing: an explicit ``unit`` beside the rates wins; without one, a token rate
 # at or above $0.001/token ($1,000/MTok — no real model charges that) can only be a per-million quote.
 _PRICING_UNIT_DIVISORS = {
@@ -985,9 +1013,16 @@ def _lmstudio_native_models(normalized: str, headers: dict[str, str]) -> dict[st
 
 
 def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: str, headers: dict[str, str], verify) -> None:
-    """Overwrite ``context_length`` with llama.cpp's allocated ``n_ctx`` from /props (``/v1/props``, then
-    ``/props`` for older builds). In router mode the bare endpoint 400s, so each LOADED child is read
-    via ``/props?model=``; unloaded children are skipped — probing could autoload them."""
+    """Overwrite ``context_length`` with llama.cpp's allocated ``n_ctx``.
+
+    A single-model server's bare ``/props`` carries that ``n_ctx``. A router (b12969)
+    answers the same URL with HTTP 200, ``role=router`` and ``n_ctx=0`` instead of
+    400, so that body must not short-circuit the per-model read. Loaded children
+    are read via ``/props?model=&autoload=false``; every child also falls back to
+    the ``--ctx-size`` in its launch args, which is the slot the preset allocates
+    even before the model is loaded. The GGUF training max listed as
+    ``context_length`` is never the compression window.
+    """
     base = request_candidate.rstrip("/").replace("/v1", "")
     def _props(params=None):
         resp = model_metadata_http.get(base + "/v1/props", params=params, headers=headers, timeout=5, verify=verify)
@@ -996,24 +1031,40 @@ def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: s
         return resp
     def _n_ctx(props: dict[str, Any]) -> Any:
         return (props.get("default_generation_settings") or {}).get("n_ctx")
+    def _body(resp) -> dict[str, Any]:
+        try:
+            parsed = resp.json()
+        except Exception:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
     props_resp = _props()
     if not props_resp.is_error:
-        props = props_resp.json()
+        props = _body(props_resp)
         n_ctx, model_alias = _n_ctx(props), props.get("model_alias", "")
-        if n_ctx and model_alias and model_alias in cache:
+        # Router discovery is not a loaded model's allocation.
+        router = props.get("role") == "router" or not n_ctx
+        if n_ctx and model_alias and model_alias in cache and not router:
             cache[model_alias]["context_length"] = n_ctx
-        return
+            return
+        if not router:
+            return
     native = model_metadata_http.get(base + "/models", headers=headers, timeout=5, verify=verify)
     if native.is_error:
         return
-    for child in (native.json() or {}).get("data", [])[:16]:
-        child_id = child.get("id") if isinstance(child, dict) else None
-        if not child_id or child_id not in cache or (child.get("status") or {}).get("value") not in ("loaded", "ready"):
+    for child in (_body(native).get("data") or [])[:16]:
+        if not isinstance(child, dict):
             continue
-        pr = _props({"model": child_id, "autoload": "false"})  # it may have unloaded since /models
-        child_ctx = _n_ctx(pr.json()) if not pr.is_error else None
-        if child_ctx:
-            cache[child_id]["context_length"] = child_ctx
+        child_id = child.get("id")
+        if not child_id or child_id not in cache:
+            continue
+        loaded = (child.get("status") or {}).get("value") in ("loaded", "ready")
+        child_ctx = None
+        if loaded:
+            pr = _props({"model": child_id, "autoload": "false"})
+            child_ctx = _n_ctx(_body(pr)) if not pr.is_error else None
+        runtime = child_ctx or _llamacpp_launch_ctx(child)
+        if runtime:
+            cache[child_id]["context_length"] = runtime
 
 
 def _parse_models_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -1021,7 +1072,7 @@ def _parse_models_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     for model in payload.get("data", []):
         model_id = model.get("id") if isinstance(model, dict) else None
         if model_id:
-            _add_model_aliases(cache, model_id, _endpoint_model_entry(model, model_id, _extract_first_int(model, _CONTEXT_LENGTH_KEYS)))
+            _add_model_aliases(cache, model_id, _endpoint_model_entry(model, model_id, _listed_model_context_length(model)))
     return cache
 
 
@@ -1581,13 +1632,20 @@ def _openai_models_list_context(client, server_url: str, model: str) -> Optional
         matched = models_list[0]
     if matched is None:
         return None
-    # Runtime n_ctx (llama.cpp nests it under meta) beats n_ctx_train, which can exceed what the server allocates.
+    # Allocated --ctx-size beats the GGUF training max the router publishes as context_length.
+    # meta.n_ctx, when present, is the live slot and wins over both.
     sources = [s for s in (matched, matched.get("meta") or {}) if isinstance(s, dict)]
-    for reader in (lambda src: _positive_int(src.get("n_ctx")), _context_length_from_model_payload):
-        for source in sources:
-            ctx = reader(source)
-            if ctx is not None:
-                return ctx
+    for source in sources:
+        ctx = _positive_int(source.get("n_ctx"))
+        if ctx is not None:
+            return ctx
+    launch = _llamacpp_launch_ctx(matched)
+    if launch is not None:
+        return launch
+    for source in sources:
+        ctx = _context_length_from_model_payload(source)
+        if ctx is not None:
+            return ctx
     return None
 
 

@@ -483,3 +483,20 @@ def test_launch_args_moe_spill_placement_scoped_by_gpu_count():
     large = WindowDecision(window=FLOOR, spill_bytes=int(0.5 * p.weights_bytes), kv_on_gpu=True)
     assert "-ot" in launch_args(p, large, gpu_count=2)
     assert "-ot" not in launch_args(p, large, uma=True, gpu_count=2)
+
+
+def test_multi_gpu_sum_reserves_an_unsplittable_compute_buffer():
+    """A summed two-card budget must not spend the other card's slack on compute buffers.
+
+    llama.cpp allocates those buffers on one device. Treating the sum as one pool
+    plans a window that cudaMalloc-fails on the fuller card.
+    """
+    from hermes_cli.local_runtime.context_policy import plan_launch
+
+    profile = dense(weights_gib=16, native=256 * 1024)
+    solo = plan_launch(profile, card(28))
+    split = plan_launch(profile, replace(card(28), gpu_count=2))
+    assert isinstance(solo.decision, WindowDecision)
+    assert isinstance(split.decision, WindowDecision)
+    assert split.decision.window <= solo.decision.window
+    assert split.overhead_bytes >= solo.overhead_bytes + 4 * GIB

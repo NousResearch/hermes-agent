@@ -26,6 +26,10 @@ WHISPER_HALLUCINATIONS = {
     "продолжение следует", "sous-titres", "sous-titres réalisés par la communauté d'amara.org",
     "sottotitoli creati dalla comunità amara.org", "untertitel von stephanie geiges",
     "amara.org", "www.mooji.org", "ご視聴ありがとうございました",
+    # «Субтитры сделал DimaTorzok» is a real subtitler's sign-off that got into Whisper's
+    # training data; the model hallucinates it on silence/noise. See
+    # strip_transcript_hallucination_suffix below for the trailing-tail case.
+    "субтитры сделал dimatorzok", "субтитры создал dimatorzok", "субтитры подогнал dimatorzok",
 }
 
 # Repetitive hallucinations (e.g. "Thank you. Thank you. Thank you.")
@@ -38,6 +42,38 @@ def is_whisper_hallucination(transcript: str) -> bool:
     cleaned = transcript.strip().lower()
     return (not cleaned or cleaned.rstrip('.!') in WHISPER_HALLUCINATIONS
             or bool(_HALLUCINATION_REPEAT_RE.match(cleaned)))
+
+
+# The «Субтитры сделал DimaTorzok» credit sign-off: a real subtitler's credit that got into
+# Whisper's training data, so the model hallucinates it on silence/noise — usually as a
+# TRAILING fragment of an otherwise real transcript, which a whole-match filter never catches.
+# Two guards keep genuine speech intact: a tail is removed ONLY with the «субтитры
+# сделал/создал/…» prefix present, and a transcript that is ONLY the signature (with or
+# without the prefix) is emptied. A genuine sentence ending with the person's name («кто
+# такой Дима Торжок») matches neither and passes through unchanged.
+_CREDIT_NAME = r"(?:dima[\s_-]*torzok|дима[\s_-]*торжок)"
+_CREDIT_TAIL_RE = re.compile(
+    r"\s*субтитры\s*(?:сделал|создал|подготовил|подогнал|выполнил)\s*" + _CREDIT_NAME
+    + r"[\s.!…\-—]*$", flags=re.IGNORECASE)
+_CREDIT_ONLY_RE = re.compile(
+    r"^[\s,.:;!?…«»\"'()\-\—]*"
+    r"(?:субтитры\s*(?:сделал|создал|подготовил|подогнал|выполнил)\s*)?" + _CREDIT_NAME
+    + r"[\s.!…\-—]*$", flags=re.IGNORECASE)
+
+
+def strip_transcript_hallucination_suffix(text: str) -> str:
+    """Drop trailing «Субтитры сделал DimaTorzok»-style credit hallucinations from a transcript."""
+    if not text:
+        return text
+    cleaned = text
+    for _ in range(3):
+        stripped = _CREDIT_TAIL_RE.sub("", cleaned)
+        if _CREDIT_ONLY_RE.match(stripped.strip()):
+            return ""
+        if stripped == cleaned:
+            break
+        cleaned = stripped
+    return cleaned
 
 
 DEFAULT_VOICE_STOP_PHRASES = ("stop",)

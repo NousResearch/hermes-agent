@@ -553,6 +553,7 @@ def test_saving_a_result_from_another_profile_prunes_where_it_wrote(reg, monkeyp
         jobs = [reg.spawn_local("true", task_id="main", session_key="main") for _ in range(2)]
         for sess in jobs:
             reg.wait(sess.id, timeout=30)
+            _reader_done(sess)
     assert len(list(alice.glob("logs/process-results/*"))) == 2
     monkeypatch.setattr(results, "MAX_RETAINED_RESULTS", 1)
     with two_profiles("bob"):

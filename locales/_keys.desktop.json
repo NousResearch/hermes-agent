@@ -2872,6 +2872,7 @@
     "notifications.native.turnDoneBody",
     "notifications.native.turnDoneTitle",
     "notifications.native.turnErrorTitle",
+    "notifications.providerAuth.signInExpired",
     "notifications.region",
     "notifications.seeWhatsNew",
     "notifications.show",

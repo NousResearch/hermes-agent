@@ -1459,6 +1459,9 @@ class TestRpcBoundsE2E(unittest.TestCase):
             out = _run(code)
             self.assertEqual(out["status"], "error", out)
             self.assertIn("ValueError", out.get("error", ""))
+            # Each clipped field is bounded in UTF-8 bytes, not characters: the inline
+            # stdout stays at the 1,000,000-byte capture cap instead of 4,000,000.
+            self.assertLessEqual(out["stdout_bytes_total"], 1_000_000)
             second = _run("print('STILL-ALIVE')")
             self.assertEqual(second["status"], "success", second)
             self.assertIn("STILL-ALIVE", second["output"])

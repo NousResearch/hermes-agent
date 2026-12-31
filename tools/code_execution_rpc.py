@@ -272,6 +272,80 @@ def _size_limit_error() -> str:
                        "shrink the arguments and retry")
 
 
+def _answer_rpc_line(line: bytes, *, allowed_tools: frozenset, tool_call_counter: list,
+                      max_tool_calls: int, dispatch, tool_call_log: list, rpc_token: str) -> str:
+    """Parse and authorize one request line, then dispatch it."""
+    call_start = time.monotonic()
+    try:
+        request = json.loads(line.decode())
+    except (ValueError, RecursionError) as exc:  # also a number too long to convert, nesting too deep
+        return tool_error(f"Invalid RPC request: {exc}")
+    if not isinstance(request, dict):
+        return tool_error("Invalid RPC request")
+    if not _rpc_token_ok(request, rpc_token):
+        return tool_error("Unauthorized RPC request")
+    return _handle_rpc_request(
+        request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
+        max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
+        call_start=call_start, where="sandbox",
+    )
+
+
+def _serve_rpc_connection(conn: socket.socket, *, allowed_tools: frozenset, tool_call_counter: list,
+                           max_tool_calls: int, dispatch, tool_call_log: list,
+                           stop_event: threading.Event, rpc_token: str) -> None:
+    """Serve one accepted connection: newline-delimited requests until disconnect, idle
+    expiry, or stop_event."""
+    # Short recv poll so stop_event teardown is prompt. The idle contract is _RPC_IDLE_S
+    # without received bytes: the deadline is armed once and only resets on received bytes.
+    # Arming it on every loop iteration would let the short recv polls re-arm it forever, so
+    # a silent peer would hold the server past the contract.
+    conn.settimeout(_RPC_RECV_POLL_S)
+    buf = b""
+    idle_deadline = time.monotonic() + _RPC_IDLE_S
+    while not stop_event.is_set():
+        try:
+            chunk = conn.recv(65536)
+        except TimeoutError:
+            if time.monotonic() >= idle_deadline:
+                return
+            continue
+        if not chunk:
+            return
+        idle_deadline = time.monotonic() + _RPC_IDLE_S
+        # buf entering here has no newline (the inner loop consumes every complete line), so
+        # only the appended bytes can hold the next one: scanning from the append point keeps
+        # the dribble case linear.
+        search_from = len(buf)
+        buf += chunk
+        newline = buf.find(b"\n", search_from)
+        while newline >= 0 or len(buf) > MAX_RPC_REQUEST_BYTES:
+            if newline < 0:
+                # Partial line over cap: drain to its newline (bounded) so the error reply
+                # reaches a client still streaming it.
+                tail = _drain_oversized_line(conn)
+                if not _send_line(conn, _size_limit_error()) or tail is None:
+                    return
+                buf = tail
+            elif newline > MAX_RPC_REQUEST_BYTES:
+                buf = buf[newline + 1:]
+                if not _send_line(conn, _size_limit_error()):
+                    return
+            else:
+                line, buf = buf[:newline].strip(), buf[newline + 1:]
+                if line:
+                    resp = _answer_rpc_line(
+                        line, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
+                        max_tool_calls=max_tool_calls, dispatch=dispatch,
+                        tool_call_log=tool_call_log, rpc_token=rpc_token)
+                    if not _send_line(conn, resp):
+                        return
+            newline = buf.find(b"\n")
+        # Serving the request consumed wall-clock time; a long dispatch must not eat the
+        # client's idle window.
+        idle_deadline = time.monotonic() + _RPC_IDLE_S
+
+
 def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: list,
                      tool_call_counter: list, max_tool_calls: int, allowed_tools: frozenset,
                      stop_event: threading.Event, rpc_token: str, dispatch=None):
@@ -295,72 +369,10 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                 continue
         if conn is None:
             return
-        # Short recv poll so stop_event teardown is prompt. The idle contract is _RPC_IDLE_S
-        # without received bytes: the deadline is armed once and only resets on received bytes.
-        # Arming it on every loop iteration would let the short recv polls re-arm it forever, so
-        # a silent peer would hold the server past the contract.
-        conn.settimeout(_RPC_RECV_POLL_S)
-        buf = b""
-        conn_dead = False
-        idle_deadline = time.monotonic() + _RPC_IDLE_S
-        while not (conn_dead or stop_event.is_set()):
-            try:
-                chunk = conn.recv(65536)
-            except TimeoutError:
-                if time.monotonic() >= idle_deadline:
-                    break
-                continue
-            if not chunk:
-                break
-            idle_deadline = time.monotonic() + _RPC_IDLE_S
-            # buf entering here has no newline (the inner loop consumes every complete line), so
-            # only the appended bytes can hold the next one: scanning from the append point keeps
-            # the dribble case linear.
-            search_from = len(buf)
-            buf += chunk
-            newline = buf.find(b"\n", search_from)
-            while newline >= 0 or len(buf) > MAX_RPC_REQUEST_BYTES:
-                if newline < 0:
-                    # Partial line over cap: drain to its newline (bounded) so the error reply
-                    # reaches a client still streaming it.
-                    tail = _drain_oversized_line(conn)
-                    if not _send_line(conn, _size_limit_error()) or tail is None:
-                        conn_dead = True
-                        break
-                    buf = tail
-                elif newline > MAX_RPC_REQUEST_BYTES:
-                    buf = buf[newline + 1:]
-                    if not _send_line(conn, _size_limit_error()):
-                        conn_dead = True
-                        break
-                else:
-                    line, buf = buf[:newline].strip(), buf[newline + 1:]
-                    if line:
-                        call_start = time.monotonic()
-                        try:
-                            request = json.loads(line.decode())
-                        except (ValueError, RecursionError) as exc:  # also a number too long to convert, nesting too deep
-                            resp = tool_error(f"Invalid RPC request: {exc}")
-                        else:
-                            if not isinstance(request, dict):
-                                resp = tool_error("Invalid RPC request")
-                            elif not _rpc_token_ok(request, rpc_token):
-                                resp = tool_error("Unauthorized RPC request")
-                            else:
-                                resp = _handle_rpc_request(
-                                    request, allowed_tools=allowed_tools,
-                                    tool_call_counter=tool_call_counter,
-                                    max_tool_calls=max_tool_calls, dispatch=dispatch,
-                                    tool_call_log=tool_call_log, call_start=call_start,
-                                    where="sandbox",
-                                )
-                        if not _send_line(conn, resp):
-                            conn_dead = True
-                            break
-                newline = buf.find(b"\n")
-            # Serving the request consumed wall-clock time; a long dispatch must not eat the
-            # client's idle window.
-            idle_deadline = time.monotonic() + _RPC_IDLE_S
+        _serve_rpc_connection(
+            conn, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
+            max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
+            stop_event=stop_event, rpc_token=rpc_token)
     except TimeoutError:
         logger.debug("RPC listener socket timeout")
     except OSError as e:

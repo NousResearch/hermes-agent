@@ -42,7 +42,9 @@ from agent.delegation_context import current_delegation_id, is_delegated_child_c
 from agent.redaction.cut import CONTEXT_CHARS, seal
 from hermes_cli._subprocess_compat import agent_job_prefix
 from hermes_constants import hermes_home_key
-from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
+from tools.code_execution_rpc import (
+    MAX_KERNEL_FRAME_BYTES, RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since,
+)
 from tools.context import propagate_context_to_thread, script_stop_scope
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
@@ -817,7 +819,6 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
 
 def _stdout_reader(kernel: SessionKernel) -> None:
     """Split the child's stdout into protocol frames and raw passthrough."""
-    from tools.code_execution_rpc import MAX_KERNEL_FRAME_BYTES
     assert kernel.proc is not None and kernel.proc.stdout is not None
     stream = kernel.proc.stdout
     read1 = getattr(stream, "read1", stream.read)

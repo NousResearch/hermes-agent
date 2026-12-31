@@ -488,7 +488,7 @@ class TestRpcServerConnectionBounds(unittest.TestCase):
 
     def test_terminated_oversized_line_resyncs_and_connection_survives(self):
         with patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 256):
-            cli, stop_event, thread, dispatched, close = self._start_raw_server()
+            cli, _, thread, dispatched, close = self._start_raw_server()
             try:
                 cli.sendall(b"x" * 257 + b"\n")
                 resp = self._read_line(cli)
@@ -505,7 +505,7 @@ class TestRpcServerConnectionBounds(unittest.TestCase):
     def test_request_at_exact_cap_boundary(self):
         """A line of exactly the cap is processed; one byte over gets the size error."""
         with patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 128):
-            cli, stop_event, thread, dispatched, close = self._start_raw_server()
+            cli, _, thread, dispatched, close = self._start_raw_server()
             try:
                 cli.sendall(b"x" * 128 + b"\n")
                 resp = self._read_line(cli)
@@ -521,7 +521,7 @@ class TestRpcServerConnectionBounds(unittest.TestCase):
     def test_unterminated_oversized_request_is_answered_and_dropped(self):
         with patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 4096), \
              patch("tools.code_execution_rpc._RPC_DRAIN_S", 0.2):
-            cli, stop_event, thread, dispatched, close = self._start_raw_server()
+            cli, _, thread, dispatched, close = self._start_raw_server()
             try:
                 cli.sendall(b"x" * 8192)
                 resp = self._read_line(cli)
@@ -534,7 +534,7 @@ class TestRpcServerConnectionBounds(unittest.TestCase):
                 close()
 
     def test_non_dict_request_rejected_and_connection_survives(self):
-        cli, stop_event, thread, dispatched, close = self._start_raw_server()
+        cli, _, thread, dispatched, close = self._start_raw_server()
         try:
             cli.sendall(b"[1]\n")
             resp = self._read_line(cli)
@@ -548,7 +548,7 @@ class TestRpcServerConnectionBounds(unittest.TestCase):
 
     def test_stop_event_releases_held_connection(self):
         """A connected peer that stops sending must not pin the server past teardown."""
-        cli, stop_event, thread, dispatched, close = self._start_raw_server()
+        cli, stop_event, thread, _, close = self._start_raw_server()
         try:
             cli.sendall(self._valid_request())
             self._read_line(cli)
@@ -565,7 +565,7 @@ class TestRpcServerConnectionBounds(unittest.TestCase):
         reaped at the deadline, with no help from stop_event."""
         with patch("tools.code_execution_rpc._RPC_IDLE_S", 3.0), \
              patch("tools.code_execution_rpc._RPC_RECV_POLL_S", 0.1):
-            cli, stop_event, thread, dispatched, close = self._start_raw_server()
+            cli, _, thread, _, close = self._start_raw_server()
             try:
                 thread.join(timeout=15)
                 self.assertFalse(thread.is_alive())
@@ -577,7 +577,7 @@ class TestRpcServerConnectionBounds(unittest.TestCase):
         """Activity keeps the connection alive past the idle window."""
         with patch("tools.code_execution_rpc._RPC_IDLE_S", 3.0), \
              patch("tools.code_execution_rpc._RPC_RECV_POLL_S", 0.1):
-            cli, stop_event, thread, dispatched, close = self._start_raw_server()
+            cli, _, thread, dispatched, close = self._start_raw_server()
             try:
                 for _ in range(6):
                     cli.sendall(self._valid_request())

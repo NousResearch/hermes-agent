@@ -94,6 +94,15 @@ const withoutReasoning = (msg: Msg): Msg | null => {
   return rest.text || hasDetails(rest) ? rest : null
 }
 
+// Reasoning to attach to the finalized reply: live/payload reasoning first, else what was
+// split out of `<think>` tags. Nothing when display.show_reasoning is off.
+const completionReasoning = (show: boolean, live: string, wire: unknown, split: string): string =>
+  show ? live.trim() || String(wire ?? '').trim() || split : ''
+
+// The sealed partial had reasoning stripped, so the persisted text must too before comparing.
+const comparablePayload = (payload: MessageCompletePayload, show: boolean): MessageCompletePayload =>
+  show || typeof payload.text !== 'string' ? payload : { ...payload, text: splitReasoning(payload.text).text }
+
 const isTodoStatus = (status: unknown): status is TodoItem['status'] =>
   status === 'pending' || status === 'in_progress' || status === 'completed' || status === 'cancelled'
 
@@ -750,6 +759,29 @@ class TurnController {
     this.flushPendingNotice()
   }
 
+  // Reasoning captured while show_reasoning was still on lives in committed trail
+  // segments, so the setting applies to them at completion too.
+  private dropReasoningSegments() {
+    // Dropping segments renumbers the array, so the interim boundary (where
+    // message.complete slices from) shifts by the removals ahead of it.
+    const boundary = this.interimBoundaryIndex
+    let droppedBeforeBoundary = 0
+
+    this.segmentMessages = this.segmentMessages.flatMap((msg, i) => {
+      const kept = withoutReasoning(msg)
+
+      if (!kept && boundary !== null && i < boundary) {
+        droppedBeforeBoundary += 1
+      }
+
+      return kept ?? []
+    })
+
+    if (boundary !== null) {
+      this.interimBoundaryIndex = boundary - droppedBeforeBoundary
+    }
+  }
+
   recordMessageComplete(payload: MessageCompletePayload) {
     this.closeReasoningSegment()
 
@@ -758,27 +790,8 @@ class TurnController {
     // visible text is still split out of `<think>` tags below. See #22894.
     const showReasoning = getUiState().showReasoning
 
-    // Reasoning captured while show_reasoning was still on lives in committed trail
-    // segments (closed/synced just above), so the setting applies to them here too.
     if (!showReasoning) {
-      // Dropping segments renumbers the array, so the interim boundary (where
-      // message.complete slices from) shifts by the removals ahead of it.
-      const boundary = this.interimBoundaryIndex
-      let droppedBeforeBoundary = 0
-
-      this.segmentMessages = this.segmentMessages.flatMap((msg, i) => {
-        const kept = withoutReasoning(msg)
-
-        if (!kept && boundary !== null && i < boundary) {
-          droppedBeforeBoundary += 1
-        }
-
-        return kept ?? []
-      })
-
-      if (boundary !== null) {
-        this.interimBoundaryIndex = boundary - droppedBeforeBoundary
-      }
+      this.dropReasoningSegments()
     }
 
     // Ink renders markdown via <Md>; the gateway's Rich-rendered ANSI
@@ -809,11 +822,7 @@ class TurnController {
     const dedupeStart = payload.response_previewed ? 0 : (this.interimBoundaryIndex ?? 0)
     const finalText = finalTail(split.text, this.segmentMessages.slice(dedupeStart))
 
-    const existingReasoning = showReasoning ? this.reasoningText.trim() || String(payload.reasoning ?? '').trim() : ''
-
-    const savedReasoning = showReasoning
-      ? [existingReasoning, existingReasoning ? '' : split.reasoning].filter(Boolean).join('\n\n')
-      : ''
+    const savedReasoning = completionReasoning(showReasoning, this.reasoningText, payload.reasoning, split.reasoning)
 
     const savedToolTokens = this.toolTokenAcc
     let tools = this.pendingSegmentTools
@@ -869,13 +878,9 @@ class TurnController {
     }
 
     const wasInterrupted = this.interrupted
-    // The sealed partial had reasoning stripped, so the persisted text must too before comparing.
-    const latePayload =
-      showReasoning || typeof payload.text !== 'string'
-        ? payload
-        : { ...payload, text: splitReasoning(payload.text).text }
-
-    const interruptedReply = wasInterrupted ? lateInterruptedReply(this.sealedInterrupt, latePayload) : null
+    const interruptedReply = wasInterrupted
+      ? lateInterruptedReply(this.sealedInterrupt, comparablePayload(payload, showReasoning))
+      : null
 
     // Archive the turn's spawn tree to history BEFORE idle() drops subagents
     // from turnState.  Lets /replay and the overlay's history nav pull up

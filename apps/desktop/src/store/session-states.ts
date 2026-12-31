@@ -38,7 +38,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
 import { stableArray } from '@/lib/stable-array'
 import { readJson, writeJson } from '@/lib/storage'
-import { readWindowJson, writeOwnWindowJson, writeWindowJson } from '@/lib/window-storage'
+import { writeOwnWindowJson, writeWindowJson } from '@/lib/window-storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
@@ -135,13 +135,12 @@ import {
   runtimeSessionOwner,
   sessionEventScopeFor
 } from './session-runtime-owners'
+import { loadTilesByProfile, TILES_KEY } from './session-states/saved-tiles'
 import {
   ownerProfileKey,
-  parseTileList,
   sameSessionOwner,
   type SessionTile,
   type SessionTileWorkspaceScope,
-  type StoredTile,
   type TileDock,
   tileWorkspaceMode,
   toStoredTile
@@ -1142,74 +1141,6 @@ export const $draftSessionIds = computed([$runtimeStatus, $sessions], (states, s
 // visible set. The redesign lists every backend's chats in one sidebar, so its
 // tabs belong to the window: each tile resumes on its own owner, and opening
 // another machine's chat (which moves the active gateway) keeps the strip.
-const TILES_KEY = 'hermes.desktop.sessionTiles.v2'
-const LEGACY_TILES_KEY = 'hermes.desktop.sessionTiles.v1'
-
-function loadTilesByProfile(parsed = readWindowJson<unknown>(TILES_KEY)): Record<string, StoredTile[]> {
-  const byProfile: Record<string, StoredTile[]> = Object.create(null)
-
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-    for (const [profile, list] of Object.entries(parsed as Record<string, unknown>)) {
-      const tiles = parseTileList(list)
-      // Existing profile-only buckets belong to the local connection. New
-      // remote buckets carry the same backend scope key as the socket pool;
-      // never collapse them back into a same-named local profile on reload.
-      const separator = profile.lastIndexOf('::')
-      const isScopedBucket = profile.startsWith('conn:') && separator > 'conn:'.length
-
-      const key =
-        profile === BOTS_TILE_BUCKET || profile === WINDOW_TILE_BUCKET
-          ? profile
-          : isScopedBucket
-            ? backendScopeKey(
-                profile.slice('conn:'.length, separator),
-                normalizeProfileKey(profile.slice(separator + 2))
-              )
-            : normalizeProfileKey(profile)
-
-      if (tiles.length > 0) {
-        const sessionTiles = tiles.filter(tile => tile.workspaceMode !== 'bots')
-        const botTiles = tiles.filter(tile => tile.workspaceMode === 'bots')
-
-        for (const tile of sessionTiles) {
-          // Old profile-only buckets can contain remote tiles whose owner was
-          // already recorded. Preserve those tabs on upgrade; unknown owners
-          // stay local rather than being guessed onto another backend.
-          const scope =
-            isScopedBucket || key === WINDOW_TILE_BUCKET ? key : backendScopeKey(tile.ownerRoute?.connectionId, key)
-          byProfile[scope] = [...(byProfile[scope] ?? []), tile]
-        }
-
-        if (botTiles.length > 0) {
-          byProfile[BOTS_TILE_BUCKET] = [...(byProfile[BOTS_TILE_BUCKET] ?? []), ...botTiles]
-        }
-      }
-    }
-  }
-
-  // Migrate a v1 flat list into the default profile, then retire the key.
-  const legacy = parseTileList(readJson<unknown>(LEGACY_TILES_KEY))
-
-  if (legacy.length > 0) {
-    const key = normalizeProfileKey('default')
-    const sessionTiles = legacy.filter(tile => tile.workspaceMode !== 'bots')
-    const botTiles = legacy.filter(tile => tile.workspaceMode === 'bots')
-
-    byProfile[key] = [...(byProfile[key] ?? []), ...sessionTiles]
-    byProfile[BOTS_TILE_BUCKET] = [...(byProfile[BOTS_TILE_BUCKET] ?? []), ...botTiles]
-  }
-
-  if (byProfile[BOTS_TILE_BUCKET]?.length) {
-    byProfile[BOTS_TILE_BUCKET] = [
-      ...new Map(byProfile[BOTS_TILE_BUCKET].map(tile => [tile.storedSessionId, tile])).values()
-    ]
-  }
-
-  writeJson(LEGACY_TILES_KEY, null)
-
-  return byProfile
-}
-
 const tilesByProfile = loadTilesByProfile()
 // Rail switches move the gateway profile; $activeProfile stays on the primary backend.
 const profileKey = () => normalizeProfileKey($activeGatewayProfile.get())

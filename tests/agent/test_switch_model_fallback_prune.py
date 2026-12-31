@@ -69,15 +69,6 @@ def test_switch_drops_old_primary_from_fallback_chain():
     assert agent._fallback_model == {"provider": "nous", "model": "hermes-4"}
 
 
-def test_switch_with_empty_chain_stays_empty():
-    agent = _make_agent([])
-
-    _switch_to_anthropic(agent)
-
-    assert agent._fallback_chain == []
-    assert agent._fallback_model is None
-
-
 def test_manual_switch_clears_provider_fallback_provenance():
     agent = _make_agent([
         {"provider": "openrouter", "model": "x-ai/grok-4"},

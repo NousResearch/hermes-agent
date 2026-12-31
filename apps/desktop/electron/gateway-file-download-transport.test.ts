@@ -124,12 +124,19 @@ test.each(authCases)(
       'session-token',
       context,
       {
-        showSaveDialog: async (settings: { defaultPath: string; filters?: unknown; title: string }): Promise<GatewaySaveDialogResult> => {
+        showSaveDialog: async (settings: {
+          defaultPath: string
+          filters?: unknown
+          title: string
+        }): Promise<GatewaySaveDialogResult> => {
           // #92480: the dialog must carry the download's file type so Windows has
           // a default extension to append; the resolved name reaches it intact.
           expect(settings.defaultPath).toBe('server.bin')
           expect(settings.title).toBe('Save File')
-          expect(settings.filters).toEqual([{ name: 'BIN File', extensions: ['bin'] }, { name: 'All Files', extensions: ['*'] }])
+          expect(settings.filters).toEqual([
+            { name: 'BIN File', extensions: ['bin'] },
+            { name: 'All Files', extensions: ['*'] }
+          ])
           dialogEntered.resolve()
 
           return decision.promise
@@ -161,6 +168,53 @@ test.each(authCases)(
     expect(await pending).toEqual({ saved: true, path: destination })
     expect(await fs.promises.readFile(destination, 'utf8')).toBe('first chunk last chunk')
     expect(await fs.promises.readdir(directory)).toEqual(['existing.bin'])
+  }
+)
+
+test.each(authCases)(
+  '$name transport sends the remote connection headers under its credential',
+  async ({ options, header, value }: AuthCase): Promise<void> => {
+    // #155024: a gateway behind an access proxy needs the connection's own headers on the download too.
+    const received: Deferred<http.IncomingHttpHeaders> = deferred<http.IncomingHttpHeaders>()
+
+    const baseUrl: string = await serve((request: http.IncomingMessage, response: http.ServerResponse): void => {
+      received.resolve(request.headers)
+      response.end('payload')
+    })
+
+    const destination: string = path.join(directory, 'report.pdf')
+
+    expect(
+      await downloadViaTokenToFile(`${baseUrl}/download`, 'session-token', context, saveDialog(destination), {
+        ...options,
+        remoteHeaders: { 'CF-Access-Client-Id': 'service-token', [header]: 'not-the-credential' }
+      })
+    ).toEqual({ saved: true, path: destination })
+
+    const headers: http.IncomingHttpHeaders = await received.promise
+    expect(headers['cf-access-client-id']).toBe('service-token')
+    expect(headers[header]).toBe(value)
+  }
+)
+
+test.each(authCases)(
+  '$name transport refuses a redirect instead of saving its body as the file',
+  async ({ options }: AuthCase): Promise<void> => {
+    const baseUrl: string = await serve((_request: http.IncomingMessage, response: http.ServerResponse): void => {
+      response.writeHead(302, { Location: 'https://access.example/login' })
+      response.end('<html>302 Found</html>')
+    })
+
+    const showSaveDialog = vi.fn(async (): Promise<GatewaySaveDialogResult> => ({
+      canceled: false,
+      filePath: path.join(directory, 'report.pdf')
+    }))
+
+    await expect(
+      downloadViaTokenToFile(`${baseUrl}/download`, 'session-token', context, { showSaveDialog }, options)
+    ).rejects.toThrow('Unexpected download redirect (302)')
+    expect(showSaveDialog).not.toHaveBeenCalled()
+    expect(await fs.promises.readdir(directory)).toEqual([])
   }
 )
 
@@ -198,7 +252,7 @@ test('cookie transport preserves the session, waits for the dialog without a dea
         url: 'https://gateway.example/file',
         session,
         useSessionCookies: true,
-        redirect: 'follow'
+        redirect: 'manual'
       })
       expect(options.session).toBe(session)
 
@@ -224,6 +278,28 @@ test('cookie transport preserves the session, waits for the dialog without a dea
   expect(request.aborted).toBe(true)
   expect(await fs.promises.readdir(directory)).toEqual([])
   response.destroy()
+})
+
+test('cookie transport refuses a redirect instead of saving the sign-in page it leads to', async (): Promise<void> => {
+  const request: CookieRequest = new CookieRequest()
+  const showSaveDialog = vi.fn(async (): Promise<GatewaySaveDialogResult> => ({ canceled: true }))
+
+  const pending: Promise<GatewayFileSaveResult> = downloadViaOauthSessionToFile(
+    'https://gateway.example/file',
+    context,
+    {
+      getSession: (): FixtureSession => ({ partition: 'persist:gateway-test' }),
+      request: (): GatewayOauthDownloadRequest => request,
+      showSaveDialog
+    },
+    { timeoutMs: 2000 }
+  )
+
+  request.emit('redirect', 302, 'GET', 'https://access.example/login')
+  await expect(pending).rejects.toThrow('Unexpected download redirect (302)')
+  expect(request.aborted).toBe(true)
+  expect(showSaveDialog).not.toHaveBeenCalled()
+  expect(await fs.promises.readdir(directory)).toEqual([])
 })
 
 test('cookie connection timeout aborts before headers and never opens a dialog', async (): Promise<void> => {
@@ -284,6 +360,61 @@ test('cookie transport streams bytes after approval and preserves HTTP status on
     expect(await fs.promises.readdir(directory)).toEqual(['cookie.bin'])
   }
 })
+
+test('a token or cookie body that stalls mid-read is destroyed after the idle deadline, never the dialog', async (): Promise<void> => {
+  // R4 for the non-native transports: headers drop the connect timeout, so without a body
+  // deadline a stalled stream hung the save forever. The open dialog (150 ms > 50 ms) is the
+  // user's time and is not counted.
+  const slowDialog = (destination: string): GatewayFileSaveDeps => ({
+    showSaveDialog: async (): Promise<GatewaySaveDialogResult> => {
+      await new Promise(resolve => setTimeout(resolve, 150))
+
+      return { canceled: false, filePath: destination }
+    }
+  })
+
+  const baseUrl: string = await serve((request: http.IncomingMessage, response: http.ServerResponse): void => {
+    response.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+
+    if (request.url === '/whole') {
+      response.end('bytes')
+
+      return
+    }
+
+    response.write('head-')
+  })
+
+  const whole: string = path.join(directory, 'whole.bin')
+  await expect(
+    downloadViaTokenToFile(`${baseUrl}/whole`, 'tok', context, slowDialog(whole), { bodyIdleTimeoutMs: 50 })
+  ).resolves.toEqual({ saved: true, path: whole })
+  await expect(
+    downloadViaTokenToFile(`${baseUrl}/stall`, 'tok', context, slowDialog(path.join(directory, 'stall.bin')), {
+      bodyIdleTimeoutMs: 50
+    })
+  ).rejects.toThrow('stalled')
+
+  const request: CookieRequest = new CookieRequest()
+  const response = Object.assign(new PassThrough(), { statusCode: 200, headers: {} })
+
+  const pending: Promise<GatewayFileSaveResult> = downloadViaOauthSessionToFile(
+    'https://gateway.example/file',
+    context,
+    {
+      ...slowDialog(path.join(directory, 'cookie.bin')),
+      getSession: (): FixtureSession => ({ partition: 'persist:gateway-test' }),
+      request: (): GatewayOauthDownloadRequest => request
+    },
+    { bodyIdleTimeoutMs: 50 }
+  )
+
+  request.emit('response', response)
+  response.write('head-')
+  await expect(pending).rejects.toThrow('stalled')
+  expect(request.aborted).toBe(true)
+  expect((await fs.promises.readdir(directory)).sort()).toEqual(['whole.bin'])
+}, 5_000)
 
 test.each([404, 401, 403, 500])(
   'HTTP %i preserves status and permits only the scoped 404 fallback',
@@ -408,7 +539,10 @@ test('the data-url save dialog carries a file type too', async (): Promise<void>
         throw Object.assign(new Error('not found'), { statusCode: 404 })
       },
       readDataUrl: async (): Promise<string> => 'data:application/octet-stream,hello',
-      showSaveDialog: async (settings: { defaultPath: string; filters?: unknown }): Promise<GatewaySaveDialogResult> => {
+      showSaveDialog: async (settings: {
+        defaultPath: string
+        filters?: unknown
+      }): Promise<GatewaySaveDialogResult> => {
         seen.push(settings)
 
         return { canceled: false, filePath: destination }
@@ -420,7 +554,10 @@ test('the data-url save dialog carries a file type too', async (): Promise<void>
   expect(seen).toEqual([
     {
       defaultPath: suggested,
-      filters: [{ name: 'BIN File', extensions: ['bin'] }, { name: 'All Files', extensions: ['*'] }],
+      filters: [
+        { name: 'BIN File', extensions: ['bin'] },
+        { name: 'All Files', extensions: ['*'] }
+      ],
       title: 'Save File'
     }
   ])

@@ -2,7 +2,8 @@ import type {
   FilesystemPermissionRequest,
   MediaAccessPermissionRequest,
   OpenExternalPermissionRequest,
-  PermissionRequest
+  PermissionRequest,
+  SystemPreferences
 } from 'electron'
 
 /**
@@ -18,12 +19,7 @@ import type {
  * instead of scattering casts.
  */
 export type MediaCapturePermissionString =
-  | 'media'
-  | 'audioCapture'
-  | 'videoCapture'
-  | 'fullscreen'
-  | 'automatic-fullscreen'
-  | (string & Record<never, never>)
+  'media' | 'audioCapture' | 'videoCapture' | 'fullscreen' | 'automatic-fullscreen' | (string & Record<never, never>)
 
 /**
  * The metadata a media permission request may carry.
@@ -79,7 +75,7 @@ const carriesMediaTypes = (details: unknown): details is MediaCapturePermissionD
 // the same predicate is what keeps the two paths from drifting apart again.
 export function isMediaCapturePermission(
   permission: MediaCapturePermissionString,
-  details: MediaPermissionRequestDetails | undefined,
+  details: MediaPermissionRequestDetails | undefined
 ): boolean {
   // HTML5 video/audio fullscreen asks the request handler for 'fullscreen'
   // and the check handler for 'automatic-fullscreen'. Both must be allowed
@@ -105,4 +101,13 @@ export function isMediaCapturePermission(
   }
 
   return mediaTypes.includes('audio') || mediaTypes.includes('video')
+}
+
+/** macOS asks the user once per device for the whole app; elsewhere there is nothing to ask. */
+export async function askSystemForCapture(
+  kind: 'camera' | 'microphone',
+  system: Partial<Pick<SystemPreferences, 'askForMediaAccess'>>,
+  platform: string = process.platform
+): Promise<boolean> {
+  return platform === 'darwin' && system.askForMediaAccess ? system.askForMediaAccess(kind) : true
 }

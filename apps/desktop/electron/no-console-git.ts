@@ -12,6 +12,10 @@ import { type ChildProcess, execFile, execFileSync, spawn, type SpawnOptions } f
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
+
+import { fileExists } from './fs-probes'
+import type { PayloadInfo } from './payload-backend'
 
 export const CREATE_NO_WINDOW = 0x08000000
 
@@ -48,10 +52,38 @@ export interface NoConsoleGitHost {
   scriptPath: string
 }
 
-let configuredRoots: string[] = []
+type GitPayload = Pick<PayloadInfo, 'toolsDir' | 'storePython'>
 
-export function setNoConsoleGitRoots(roots: Array<string | null | undefined | false>) {
+let configuredRoots: string[] = []
+let configuredPayload: GitPayload | null = null
+
+export function setNoConsoleGitRoots(
+  roots: Array<string | null | undefined | false>,
+  payload: GitPayload | null = null
+) {
   configuredRoots = roots.filter((root): root is string => Boolean(root))
+  configuredPayload = payload
+}
+
+// An external venv can see MSIX Git but fail to start it (WinError 5). Only the stamped
+// interpreter for this payload may bypass the generic WindowsApps alias filter.
+function bundledGitPython(gitBin: string | undefined): string | null {
+  if (!configuredPayload || !gitBin || !path.win32.isAbsolute(gitBin)) {
+    return null
+  }
+
+  const { toolsDir, storePython } = configuredPayload
+  const relative = path.win32.relative(toolsDir, gitBin)
+
+  if (!relative || relative === '..' || relative.startsWith(`..${path.win32.sep}`) || path.win32.isAbsolute(relative)) {
+    return null
+  }
+
+  return path.win32.isAbsolute(storePython) &&
+    path.win32.basename(storePython).toLowerCase() === 'python.exe' &&
+    fileExists(storePython)
+    ? storePython
+    : null
 }
 
 function isPythonW(candidate: string) {
@@ -129,12 +161,15 @@ export function ensureNoConsoleGitScript(dir = os.tmpdir()) {
   return scriptPath
 }
 
-export function windowsGitHost(isWindows = process.platform === 'win32'): NoConsoleGitHost | null {
+export function windowsGitHost(
+  gitBin: string | undefined,
+  isWindows = process.platform === 'win32'
+): NoConsoleGitHost | null {
   if (!isWindows) {
     return null
   }
 
-  const pythonBin = resolveNoConsolePython({ isWindows: true })
+  const pythonBin = bundledGitPython(gitBin) ?? resolveNoConsolePython({ isWindows: true })
 
   if (!pythonBin) {
     return null
@@ -218,7 +253,7 @@ export function hiddenGitSpawnSpec(
   options: SpawnOptions & { isWindows?: boolean } = {}
 ) {
   const isWindows = options.isWindows ?? process.platform === 'win32'
-  const host = isWindows ? windowsGitHost(true) : null
+  const host = windowsGitHost(gitBin, isWindows)
 
   const plan = planNoConsoleGitSpawn({
     gitBin,
@@ -299,14 +334,16 @@ export function killTimedGitChildren(): void {
 export function execGit(
   gitBin: string,
   args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; maxOutputBytes?: number } = {}
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const bounded = Boolean(options.timeoutMs || options.maxOutputBytes)
+
   const spec = hiddenGitSpawnSpec(gitBin, args, {
     cwd: options.cwd,
     env: options.env,
-    // Timed commands own a POSIX group so a promisor fetch cannot outlive
+    // Bounded commands own a POSIX group so a promisor fetch cannot outlive
     // the git process. On Windows taskkill follows the Python host's tree.
-    detached: Boolean(options.timeoutMs) && process.platform !== 'win32',
+    detached: bounded && process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe']
   })
 
@@ -314,6 +351,7 @@ export function execGit(
     const child = spawn(spec.command, spec.args, spec.options)
     let stdout = ''
     let stderr = ''
+    let outputBytes = 0
     let settled = false
     let timeoutError: (NodeJS.ErrnoException & { stderr?: string }) | undefined
 
@@ -337,44 +375,69 @@ export function execGit(
       resolve({ code, stdout, stderr })
     }
 
+    // Kill the command's tree and fail with *error* (a timeout or an output overflow).
+    const abort = (error: NodeJS.ErrnoException & { stderr?: string }) => {
+      if (timeoutError) {
+        return
+      }
+
+      timeoutError = error
+
+      const done = () => {
+        // Pipes held by descendants must not keep Electron alive after a
+        // failed tree kill. The timeout remains a failure, never exit 0.
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+        timedChildren.delete(child)
+        finish(timeoutError)
+      }
+
+      if (!hasTreeToKill(child)) {
+        done()
+      } else if (process.platform === 'win32') {
+        execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], TASKKILL_OPTIONS, error => {
+          if (error) {
+            child.kill('SIGKILL')
+          }
+
+          done()
+        })
+      } else {
+        killGroup(child)
+        done()
+      }
+    }
+
     const timer = options.timeoutMs
-      ? setTimeout(() => {
-          timeoutError = Object.assign(new Error('git timed out'), { code: 'ETIMEDOUT', stderr })
-
-          const done = () => {
-            // Pipes held by descendants must not keep Electron alive after a
-            // failed tree kill. The timeout remains a failure, never exit 0.
-            child.stdout?.destroy()
-            child.stderr?.destroy()
-            timedChildren.delete(child)
-            finish(timeoutError)
-          }
-
-          if (!hasTreeToKill(child)) {
-            done()
-          } else if (process.platform === 'win32') {
-            execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], TASKKILL_OPTIONS, error => {
-              if (error) {
-                child.kill('SIGKILL')
-              }
-
-              done()
-            })
-          } else {
-            killGroup(child)
-            done()
-          }
-        }, options.timeoutMs)
+      ? setTimeout(
+          () => abort(Object.assign(new Error('git timed out'), { code: 'ETIMEDOUT', stderr })),
+          options.timeoutMs
+        )
       : null
 
+    // Counted in bytes as they arrive, so an oversized output is cut off rather than buffered. One
+    // streaming decoder per stream: a character split across two chunks still decodes whole.
+    const capture = (chunk: Buffer, decoder: StringDecoder) => {
+      outputBytes += chunk.length
+
+      if (options.maxOutputBytes && outputBytes > options.maxOutputBytes) {
+        abort(Object.assign(new Error('git output too large'), { code: 'EMAXBUFFER', stderr }))
+      }
+
+      return timeoutError ? '' : decoder.write(chunk)
+    }
+
+    const stdoutDecoder = new StringDecoder('utf8')
+    const stderrDecoder = new StringDecoder('utf8')
+
     child.stdout?.on('data', chunk => {
-      stdout += chunk.toString()
+      stdout += capture(chunk, stdoutDecoder)
     })
     child.stderr?.on('data', chunk => {
-      stderr += chunk.toString()
+      stderr += capture(chunk, stderrDecoder)
     })
 
-    if (timer) {
+    if (bounded) {
       timedChildren.add(child)
       child.once('close', () => timedChildren.delete(child))
     }
@@ -386,6 +449,8 @@ export function execGit(
     child.once('close', code => {
       // On Windows wait for taskkill's completion, not just the root's exit.
       if (!timeoutError) {
+        stdout += stdoutDecoder.end()
+        stderr += stderrDecoder.end()
         finish(undefined, code)
       }
     })

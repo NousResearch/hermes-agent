@@ -1,0 +1,18 @@
+name: ads-uploader
+repo: https://github.com/adsuploader/meta-ads-mcp
+sha: 815056950665839a17fcc1a45d25e4f0158b9157
+description: "Report, edit and bulk launch Meta (Facebook and Instagram) ads through Ads Uploader's hosted MCP server (Streamable HTTP, OAuth sign-in), with eleven skills. You set the rules in your own skills; Ads Uploader carries out the changes and adds no AI of its own. Portable Agent Plugins v1 package with no executable code; needs an Ads Uploader account (7-day free trial, no card). Disclosure — every tool call is an HTTPS request to adsuploader.com, and the tools create and edit real Meta ads that can spend the advertiser's own budget; the package marks its server untrusted, so Hermes asks before each write call unless approvals are turned off; edits are previewed first and can be undone, and per-account approval mode can hold agent launches and edits in the Ads Uploader Agent Inbox. The tool set is served by the remote server at runtime and is not covered by the pinned sha. No local processes, no telemetry, no self-update."
+maintainer: Ads Uploader
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://adsuploader.com/meta-ads-mcp/hermes-agent?utm_source=hermes&utm_medium=listing
+version: "1.2.5"
+title: Ads Uploader for Meta Ads
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

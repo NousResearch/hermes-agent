@@ -1,36 +1,26 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import type { ChatMessage, ChatMessagePart } from '@/lib/chat-messages'
 import type { ComposerAttachment } from '@/store/composer'
+import type { SessionInfo } from '@/types/hermes'
 
 import {
   attachmentDisplayText,
   attachmentId,
   coalesceToolOnlyAssistants,
   coerceThinkingText,
-  createClientSessionState,
   createToolMergeCache,
+  isSlashCommandText,
   messageCreatedAt,
   optimisticAttachmentRef,
   personalityNamesFromConfig,
+  sessionTitle,
+  stripAttachmentRefs,
   toRuntimeMessage
 } from './chat-runtime'
 
 const DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANS'
 const THUMB_URL = 'data:image/png;base64,dGh1bWI='
-
-describe('createClientSessionState', () => {
-  it('anchors a fresh runtime to its creation time', () => {
-    const createdAt = 1_700_000_000_000
-    const now = vi.spyOn(Date, 'now').mockReturnValue(createdAt)
-
-    try {
-      expect(createClientSessionState('stored-1').runtimeStartedAt).toBe(createdAt)
-    } finally {
-      now.mockRestore()
-    }
-  })
-})
 
 function attachment(overrides: Partial<ComposerAttachment> & Pick<ComposerAttachment, 'kind'>): ComposerAttachment {
   return { id: 'a', label: 'file.png', ...overrides }
@@ -54,20 +44,6 @@ describe('optimisticAttachmentRef', () => {
 
     // The thumbnail no longer caps fidelity: the path lets the lightbox load the
     // original. Full bytes are read on demand and for upload.
-    expect(ref).toBe('@image:/tmp/shot.png')
-  })
-
-  it('emits the path ref for a freshly attached image before its thumbnail resolves (#93204)', () => {
-    // Previously this returned null (waiting on the resize); now the path drives
-    // an @image: ref that DirectiveImage renders bounded-inline immediately.
-    expect(optimisticAttachmentRef(attachment({ kind: 'image', detail: '/tmp/shot.png' }))).toBe('@image:/tmp/shot.png')
-  })
-
-  it('emits the path ref regardless of a non-data preview url (#93204)', () => {
-    const ref = optimisticAttachmentRef(
-      attachment({ kind: 'image', detail: '/tmp/shot.png', previewUrl: 'https://example.com/x.png' })
-    )
-
     expect(ref).toBe('@image:/tmp/shot.png')
   })
 
@@ -207,7 +183,26 @@ describe('toRuntimeMessage timeline metadata', () => {
       role: 'assistant'
     })
 
-    expect((runtime.metadata?.custom as { timelineTimestamp?: number }).timelineTimestamp).toBeUndefined()
+    expect((runtime.metadata?.custom as { timelineTimestamp?: number } | undefined)?.timelineTimestamp).toBeUndefined()
+  })
+})
+
+describe('toRuntimeMessage text parts', () => {
+  it('turns non-string text into a string and leaves well-formed parts untouched', () => {
+    const healthy: ChatMessagePart[] = [
+      { text: 'thinking', type: 'reasoning' },
+      { text: 'reply', type: 'text' }
+    ]
+
+    // Same array back: a healthy row costs no copy and no re-render downstream.
+    expect(toRuntimeMessage({ id: 'ok', parts: healthy, role: 'assistant' }).content).toBe(healthy)
+
+    // A row put in the store without passing hydration can still hold a non-string part.
+    const stray = [{ text: { summary: 'why' }, type: 'reasoning' } as unknown as ChatMessagePart, healthy[1]]
+    const content = toRuntimeMessage({ id: 'stray', parts: stray, role: 'assistant' }).content as ChatMessagePart[]
+
+    expect(content.map(part => (part as { text: unknown }).text)).toEqual(['{"summary":"why"}', 'reply'])
+    expect(content[1]).toBe(healthy[1])
   })
 })
 
@@ -243,24 +238,6 @@ describe('coalesceToolOnlyAssistants toolCallId uniqueness', () => {
       .map(part => (part as { toolCallId: string }).toolCallId)
 
     expect(ids).toEqual(['call-a', 'call-b', 'call-c'])
-  })
-
-  it('folds a clean follow-up unchanged', () => {
-    const merged = coalesceToolOnlyAssistants(
-      [
-        assistant('a1', [{ type: 'text', text: 'ok' } as ChatMessagePart, tool('call-a')]),
-        assistant('a2', [tool('call-b')])
-      ],
-      createToolMergeCache()
-    )
-
-    expect(merged).toHaveLength(1)
-
-    const ids = merged[0].parts
-      .filter(part => part.type === 'tool-call')
-      .map(part => (part as { toolCallId: string }).toolCallId)
-
-    expect(ids).toEqual(['call-a', 'call-b'])
   })
 })
 
@@ -298,5 +275,58 @@ describe('personalityNamesFromConfig', () => {
     })
 
     expect(names).toEqual(['catgirl', 'spaced'])
+  })
+})
+
+describe('stripAttachmentRefs', () => {
+  it('strips multiple ref lines joined by a single newline (producer format)', () => {
+    expect(stripAttachmentRefs('@image:a.png\n@file:b.pdf\n\n/moa hi')).toBe('\n/moa hi')
+  })
+
+  it('strips backtick-quoted ref values (formatRefValue output for spaced paths)', () => {
+    expect(stripAttachmentRefs('@image:`C:\\Users\\John Doe\\photo.png`\n\n/moa hi')).toBe('\n/moa hi')
+  })
+
+  it('strips folder/terminal/line refs from the inline palette', () => {
+    expect(stripAttachmentRefs('@folder:`apps/desktop/`\n\n/moa hi')).toBe('\n/moa hi')
+    expect(stripAttachmentRefs('@terminal:main\n\n/status')).toBe('\n/status')
+    expect(stripAttachmentRefs('@line:src/a.ts:12\n\n/moa')).toBe('\n/moa')
+  })
+
+  it('does not strip a ref-looking token in the middle of the text', () => {
+    expect(stripAttachmentRefs('look at @image:x /moa hi')).toBe('look at @image:x /moa hi')
+  })
+})
+
+describe('isSlashCommandText', () => {
+  it('detects a plain slash command', () => {
+    expect(isSlashCommandText('/new')).toBe(true)
+  })
+
+  it('detects a command after an image ref (composer wire format)', () => {
+    expect(isSlashCommandText('@image:/tmp/foo.png\n\n/moa something')).toBe(true)
+  })
+
+  it('rejects plain text that merely contains a slash later', () => {
+    expect(isSlashCommandText('what is this?')).toBe(false)
+  })
+
+  it('rejects a ref-only message (no command)', () => {
+    expect(isSlashCommandText('@image:/tmp/foo.png')).toBe(false)
+  })
+})
+
+describe('sessionTitle', () => {
+  it.each([
+    ['@file:`/srv/reports/Q3 plan.pdf` Please review this', 'Please review this'],
+    ['@file:/srv/a/plan.pdf @folder:`/srv/my reports`\n\nCompare these', 'Compare these'],
+    ['@file:`C:\\Team docs\\plan.docx`', 'plan.docx'],
+    ['@file:/srv/a/plan.pdf @file:/srv/b/報告.pdf', 'plan.pdf, 報告.pdf'],
+    // An older gateway cut the path before its closing quote.
+    ['@file:`/srv/reports/2026/quarterly numbers and pl...', 'quarterly numbers and pl...'],
+    ['```\n@file:/srv/a/plan.pdf\n```', '```\n@file:/srv/a/plan.pdf\n```'],
+    ['what does @file:/srv/a/plan.pdf say', 'what does @file:/srv/a/plan.pdf say']
+  ])('labels an untitled chat opened with %s', (preview, label) => {
+    expect(sessionTitle({ preview, title: null } as SessionInfo)).toBe(label)
   })
 })

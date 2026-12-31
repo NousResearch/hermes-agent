@@ -1243,7 +1243,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `stt.local.initial_prompt` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.language` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.logprob_threshold` | `-1.0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `stt.local.model` | `"base"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `stt.local.model` | `"tinyasr"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.no_speech_prob_threshold` | `0.6` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.unload_after_idle_seconds` | `0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.vad` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

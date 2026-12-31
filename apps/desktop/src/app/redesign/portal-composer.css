@@ -1657,14 +1657,14 @@
   animation-duration: var(--portal-motion-morph-talking), var(--portal-motion-breath-talking);
 }
 
-/* Muted: still, grayscale, halo gone. */
-:root[data-shell='portal'] [data-portal-composer] .portal-voice-strip[data-muted] .portal-voice-avatar > .portal-agent-orb {
+/* Muted and not talking: still, grayscale, halo gone. */
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-strip[data-muted]:not([data-speaking]) .portal-voice-avatar > .portal-agent-orb {
   filter: grayscale(1);
   opacity: 0.55;
   animation: none;
 }
 
-:root[data-shell='portal'] [data-portal-composer] .portal-voice-strip[data-muted] .portal-voice-avatar::before {
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-strip[data-muted]:not([data-speaking]) .portal-voice-avatar::before {
   opacity: 0;
   animation: none;
 }

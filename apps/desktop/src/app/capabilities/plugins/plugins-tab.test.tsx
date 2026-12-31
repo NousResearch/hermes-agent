@@ -784,7 +784,7 @@ describe('PluginsTab catalog UX', () => {
     expect(fetchCatalog).toHaveBeenCalledTimes(2)
   })
 
-  it('hides an installed default and its feed card but offers it again after removal', async () => {
+  it('keeps an installed default out of discovery but shows its update until removal', async () => {
     seedCatalog([weatherEntry, { ...weatherEntry, name: 'other-plugin', repo: 'https://github.com/example/other-plugin' }])
     $agentPlugins.set([
       {
@@ -795,6 +795,7 @@ describe('PluginsTab catalog UX', () => {
         name: 'local-weather',
         source: 'git',
         status: 'disabled',
+        update_available: true,
         version: '1.0.0'
       }
     ])
@@ -803,8 +804,18 @@ describe('PluginsTab catalog UX', () => {
     expect(screen.queryByText(weatherEntry.name)).toBeNull()
     expect(screen.queryByText('local-weather')).toBeNull()
 
+    const updates = EN_CATALOG.catalog.updatesAvailable(1)
+    fireEvent.click(screen.getByRole('button', { name: updates }))
+    expect(await screen.findByRole('heading', { name: weatherEntry.name })).toBeTruthy()
+    expect(screen.queryByText('other-plugin')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: updates }))
+    expect(await screen.findByRole('heading', { name: 'other-plugin' })).toBeTruthy()
+    expect(screen.queryByText(weatherEntry.name)).toBeNull()
+
     act(() => $agentPlugins.set([]))
     expect((await screen.findAllByRole('button', { name: weatherEntry.name })).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: updates })).toBeNull()
   })
 
   it('re-pins through plugins.manage update when the chip is clicked', async () => {

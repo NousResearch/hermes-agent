@@ -1635,7 +1635,8 @@ session's `view.$busy`) — never from `gateway`, and never from a process-globa
 busy flag.
 
 ```ts
-host.notify({ kind, message, title?, detail?, action? })  // toast; returns id
+host.notify({ kind, message, title?, detail?, action?, durationMs? })  // toast; returns id. An error or warning without a
+                                          // button closes after a while and is kept in Notifications; durationMs: 0 keeps it up
 host.notifyError(error, fallbackMessage)                   // toast an error
 ctx.os.notify({ title, body?, silent?, icon?, activate?, onActivate?, actions? })
                                            // native OS notification (attributed to your plugin)
@@ -1667,6 +1668,8 @@ host.publishWorkspaceAgent(paneId, { connectionId, profile })
                                            //   `plugin-workspace:<id>` is in front; returns the
                                            //   function that withdraws it. Publish only while the
                                            //   view is on screen (see host.paneVisibility)
+host.paneNeedsUser(paneId)                 // a card in this pane now waits for the user: a page
+                                           //   expanded over it gives the layout back
 host.paneVisibility(paneId)                // ReadableAtom<boolean> — is a contributed pane
                                            //   actually on screen (its zone's active tab)?
 host.onEvent(type, fn)                     // gateway event stream ('*' = all); returns disposer.
@@ -2499,13 +2502,15 @@ is never overwritten.
 
 #### Developing a unified package
 
-The app loads the **copy** in `desktop-plugins/<id>/`, not your package. An
-installed package (catalog, Git URL, `file://` path) is refreshed only when any
-file of its desktop half differs from the copy, or its `plugin.yaml` version
-changed, and something asks — **Rescan** in
-**Capabilities → Plugins**, an install/update through the app, or a restart —
-so editing `~/.hermes/plugins/<id>/desktop/plugin.js` in place does nothing
-on screen until then. Develop from a checkout linked into `plugins/` instead:
+The app loads the **copy** in `desktop-plugins/<id>/`, not your package. The copy
+of an installed package (catalog, Git URL, `file://` path) is replaced when a
+file of its desktop half differs from it, or its `plugin.yaml` version changed.
+The app looks when the package's `plugin.js` or manifest is replaced (an open
+window follows within about ten seconds, and waits for unsent text), when it
+connects, and on **Rescan** in **Capabilities → Plugins**. Files your plugin
+saves in that folder stay only until the copy is replaced, so keep data that
+must survive an update elsewhere. To see each save at once, develop from a
+checkout linked into `plugins/` instead:
 
 ```bash
 ln -s ~/src/my-plugin ~/.hermes/plugins/my-plugin

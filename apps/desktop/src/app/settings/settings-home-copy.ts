@@ -6,6 +6,10 @@ export type SettingsHomeRowId =
   | 'billing'
   | 'usage'
   | 'chat'
+  | 'voice'
+  | 'safety'
+  | 'memory'
+  | 'browser'
   | 'sessions'
   | 'models'
   | 'backup'
@@ -38,6 +42,8 @@ export interface SettingsHomeCopy {
   }
   sections: {
     account: { title: string; description: string }
+    /** Named after the agent in use. */
+    agent: { title: (agent: string) => string; description: string }
     models: { title: string; description: string }
     look: { title: string; description: string }
     computers: { title: string; description: string }
@@ -50,14 +56,12 @@ export interface SettingsHomeCopy {
 const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   en: {
     description: {
-      firstVisit:
-        'How Hermes works for you, across every agent. Settings for a single agent live on that agent’s page.',
-      dismissed:
-        'These settings apply to all your agents. Each agent has its own settings for the model it uses and the providers it connects to.'
+      firstVisit: 'How Hermes works for you, and for the agent you are using.',
+      dismissed: 'Most settings here apply to all your agents. The group named after an agent is for that agent only.'
     },
     agentSettingsLink: 'Go to agent settings',
     banner: {
-      title: 'These settings apply to every agent',
+      title: 'Most settings here apply to every agent',
       body: 'Each agent also has its own settings: its AI model, instructions, tools, and when it asks you first. Change those on the agent’s page.',
       dismiss: 'Got it',
       agentSettings: 'Go to agent settings'
@@ -66,6 +70,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       account: {
         title: 'Your account and data',
         description: 'Who is signed in, your plan, what you have used, and your past chats.'
+      },
+      agent: {
+        title: agent => `Settings for ${agent}`,
+        description: 'These belong to this agent only. Your other agents keep their own.'
       },
       models: {
         title: 'Models',
@@ -89,6 +97,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Your Nous account, plan and billing',
       usage: 'How much AI you have used, by model and by agent',
       chat: 'Personality, time zone, reasoning blocks and attachments',
+      voice: 'Voice calls, voice input, and reading replies aloud',
+      safety: 'When it asks you first, how long it waits, checkpoints, and private web addresses',
+      memory: 'What it remembers, how much, and how it handles long chats',
+      browser: 'Saved logins, using your own browser, and private web addresses',
       sessions: 'Manage archived chats and set the starting folder for new chats',
       models: 'Main model, fallback chain, subagent delegation, and auxiliary models',
       backup: 'Back up your settings, or move them to another computer',
@@ -106,14 +118,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   fr: {
     description: {
-      firstVisit:
-        'Comment Hermes fonctionne pour vous, pour tous vos agents. Les réglages d’un seul agent se trouvent sur sa page.',
+      firstVisit: 'Comment Hermes fonctionne pour vous et pour l’agent que vous utilisez.',
       dismissed:
-        'Ces réglages s’appliquent à tous vos agents. Chaque agent a ses propres réglages pour le modèle qu’il utilise et les fournisseurs auxquels il se connecte.'
+        'La plupart de ces réglages s’appliquent à tous vos agents. Le groupe qui porte le nom d’un agent ne concerne que lui.'
     },
     agentSettingsLink: 'Aller aux réglages de l’agent',
     banner: {
-      title: 'Ces réglages s’appliquent à tous les agents',
+      title: 'La plupart de ces réglages s’appliquent à tous les agents',
       body: 'Chaque agent a aussi ses propres réglages : son modèle d’IA, ses instructions, ses outils et quand il vous demande confirmation. Modifiez-les sur la page de l’agent.',
       dismiss: 'Compris',
       agentSettings: 'Aller aux réglages de l’agent'
@@ -122,6 +133,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       account: {
         title: 'Votre compte et vos données',
         description: 'Qui est connecté, votre forfait, ce que vous avez utilisé et vos conversations passées.'
+      },
+      agent: {
+        title: agent => `Réglages de ${agent}`,
+        description: 'Ils ne concernent que cet agent. Vos autres agents gardent les leurs.'
       },
       models: {
         title: 'Modèles',
@@ -146,6 +161,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Votre compte Nous, votre forfait et votre facturation',
       usage: 'La quantité d’IA utilisée, par modèle et par agent',
       chat: 'Personnalité, fuseau horaire, blocs de raisonnement et pièces jointes',
+      voice: 'Appels vocaux, saisie vocale et lecture des réponses à voix haute',
+      safety: 'Quand il vous demande d’abord, combien de temps il attend, points de contrôle et adresses web privées',
+      memory: 'Ce qu’il retient, en quelle quantité, et comment il gère les longues discussions',
+      browser: 'Identifiants enregistrés, votre propre navigateur et adresses web privées',
       sessions: 'Gérer les discussions archivées et choisir le dossier de départ des nouvelles discussions',
       models: 'Modèle principal, chaîne de secours, délégation et modèles auxiliaires',
       backup: 'Sauvegardez vos réglages ou transférez-les vers un autre ordinateur',
@@ -163,14 +182,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   de: {
     description: {
-      firstVisit:
-        'Wie Hermes für dich arbeitet – über alle Agenten hinweg. Einstellungen für einen einzelnen Agenten findest du auf dessen Seite.',
+      firstVisit: 'Wie Hermes für dich und für den Agenten arbeitet, den du gerade nutzt.',
       dismissed:
-        'Diese Einstellungen gelten für alle deine Agenten. Jeder Agent hat eigene Einstellungen für sein Modell und die Anbieter, mit denen er verbunden ist.'
+        'Die meisten Einstellungen hier gelten für alle deine Agenten. Die Gruppe mit dem Namen eines Agenten gilt nur für diesen.'
     },
     agentSettingsLink: 'Zu den Agent-Einstellungen',
     banner: {
-      title: 'Diese Einstellungen gelten für alle Agenten',
+      title: 'Die meisten Einstellungen hier gelten für alle Agenten',
       body: 'Jeder Agent hat auch eigene Einstellungen: sein KI-Modell, seine Anweisungen, seine Werkzeuge und ob er vorher nachfragt. Ändere sie auf der Seite des Agenten.',
       dismiss: 'Verstanden',
       agentSettings: 'Zu den Agent-Einstellungen'
@@ -179,6 +197,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       account: {
         title: 'Dein Konto und deine Daten',
         description: 'Wer angemeldet ist, dein Tarif, deine Nutzung und deine bisherigen Chats.'
+      },
+      agent: {
+        title: agent => `Einstellungen für ${agent}`,
+        description: 'Sie gelten nur für diesen Agenten. Deine anderen Agenten behalten ihre eigenen.'
       },
       models: {
         title: 'Modelle',
@@ -202,6 +224,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Dein Nous-Konto, Tarif und Abrechnung',
       usage: 'Wie viel KI du genutzt hast, nach Modell und Agent',
       chat: 'Persönlichkeit, Zeitzone, Denkblöcke und Anhänge',
+      voice: 'Sprachanrufe, Spracheingabe und Vorlesen von Antworten',
+      safety: 'Wann er zuerst fragt, wie lange er wartet, Checkpoints und private Webadressen',
+      memory: 'Was er sich merkt, wie viel, und wie er mit langen Chats umgeht',
+      browser: 'Gespeicherte Logins, dein eigener Browser und private Webadressen',
       sessions: 'Archivierte Chats verwalten und den Startordner für neue Chats festlegen',
       models: 'Hauptmodell, Fallback-Kette, Subagenten-Delegation und Hilfsmodelle',
       backup: 'Sichere deine Einstellungen oder übertrage sie auf einen anderen Computer',
@@ -220,14 +246,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   es: {
     description: {
-      firstVisit:
-        'Cómo funciona Hermes para ti, con todos tus agentes. Los ajustes de un agente individual están en su página.',
+      firstVisit: 'Cómo funciona Hermes para ti y para el agente que estás usando.',
       dismissed:
-        'Estos ajustes se aplican a todos tus agentes. Cada agente tiene sus propios ajustes para el modelo que usa y los proveedores a los que se conecta.'
+        'La mayoría de estos ajustes se aplican a todos tus agentes. El grupo con el nombre de un agente es solo para ese agente.'
     },
     agentSettingsLink: 'Ir a los ajustes del agente',
     banner: {
-      title: 'Estos ajustes se aplican a todos los agentes',
+      title: 'La mayoría de estos ajustes se aplican a todos los agentes',
       body: 'Cada agente también tiene sus propios ajustes: su modelo de IA, sus instrucciones, sus herramientas y cuándo te pregunta primero. Cámbialos en la página del agente.',
       dismiss: 'Entendido',
       agentSettings: 'Ir a los ajustes del agente'
@@ -236,6 +261,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       account: {
         title: 'Tu cuenta y tus datos',
         description: 'Quién ha iniciado sesión, tu plan, lo que has usado y tus chats anteriores.'
+      },
+      agent: {
+        title: agent => `Ajustes de ${agent}`,
+        description: 'Solo afectan a este agente. Tus otros agentes conservan los suyos.'
       },
       models: {
         title: 'Modelos',
@@ -260,6 +289,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Tu cuenta Nous, tu plan y tu facturación',
       usage: 'Cuánta IA has usado, por modelo y por agente',
       chat: 'Personalidad, zona horaria, bloques de razonamiento y archivos adjuntos',
+      voice: 'Llamadas de voz, entrada por voz y lectura de respuestas en voz alta',
+      safety: 'Cuándo te pregunta primero, cuánto espera, puntos de control y direcciones web privadas',
+      memory: 'Qué recuerda, cuánto y cómo maneja los chats largos',
+      browser: 'Inicios de sesión guardados, tu propio navegador y direcciones web privadas',
       sessions: 'Gestionar los chats archivados y elegir la carpeta inicial de los nuevos chats',
       models: 'Modelo principal, cadena de respaldo, delegación y modelos auxiliares',
       backup: 'Haz copia de seguridad de tus ajustes o muévelos a otro ordenador',
@@ -277,14 +310,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   ja: {
     description: {
-      firstVisit:
-        'すべてのエージェントに共通する Hermes の動作です。個々のエージェントの設定は、そのエージェントのページにあります。',
+      firstVisit: 'Hermes の動作と、使用中のエージェントの設定です。',
       dismissed:
-        'これらの設定はすべてのエージェントに適用されます。各エージェントには、使用するモデルや接続するプロバイダーの個別設定があります。'
+        'ここの設定のほとんどは、すべてのエージェントに適用されます。エージェント名の付いたグループは、そのエージェントだけの設定です。'
     },
     agentSettingsLink: 'エージェント設定へ',
     banner: {
-      title: 'これらの設定はすべてのエージェントに適用されます',
+      title: 'ここの設定のほとんどは、すべてのエージェントに適用されます',
       body: '各エージェントにも独自の設定があります。AI モデル、指示、ツール、確認を求めるタイミングなどです。エージェントのページで変更できます。',
       dismiss: '了解',
       agentSettings: 'エージェント設定へ'
@@ -293,6 +325,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       account: {
         title: 'アカウントとデータ',
         description: 'サインインしているユーザー、プラン、使用量、過去のチャット。'
+      },
+      agent: {
+        title: agent => `${agent} の設定`,
+        description: 'このエージェントだけの設定です。ほかのエージェントにはそれぞれの設定があります。'
       },
       models: {
         title: 'モデル',
@@ -316,6 +352,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Nous アカウント、プラン、請求',
       usage: 'モデル別・エージェント別の AI 使用量',
       chat: 'パーソナリティ、タイムゾーン、推論ブロック、添付ファイル',
+      voice: '音声通話、音声入力、返信の読み上げ',
+      safety: '先に確認するタイミング、待ち時間、チェックポイント、プライベートな Web アドレス',
+      memory: '記憶する内容と量、長いチャットの扱い方',
+      browser: '保存したログイン、自分のブラウザーの使用、プライベートな Web アドレス',
       sessions: 'アーカイブしたチャットの管理と新しいチャットの開始フォルダーの設定',
       models: 'メインモデル、フォールバック順序、サブエージェント、補助モデル',
       backup: '設定をバックアップしたり、別のコンピューターに移行できます',
@@ -333,12 +373,12 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   zh: {
     description: {
-      firstVisit: 'Hermes 如何为你服务，适用于所有智能体。单个智能体的设置位于该智能体页面。',
-      dismissed: '这些设置适用于你的所有智能体。每个智能体都有自己的设置，用于其使用的模型和连接的提供商。'
+      firstVisit: 'Hermes 如何为你服务，以及你正在使用的智能体的设置。',
+      dismissed: '这里的大多数设置适用于你的所有智能体。以智能体命名的分组仅适用于该智能体。'
     },
     agentSettingsLink: '前往智能体设置',
     banner: {
-      title: '这些设置适用于所有智能体',
+      title: '这里的大多数设置适用于所有智能体',
       body: '每个智能体也有自己的设置：AI 模型、指令、工具，以及何时先询问你。请在该智能体页面中更改。',
       dismiss: '知道了',
       agentSettings: '前往智能体设置'
@@ -347,6 +387,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       account: {
         title: '你的账户与数据',
         description: '谁已登录、你的套餐、你的用量，以及过去的对话。'
+      },
+      agent: {
+        title: agent => `${agent} 的设置`,
+        description: '仅适用于此智能体。其他智能体保留各自的设置。'
       },
       models: {
         title: '模型',
@@ -370,6 +414,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: '你的 Nous 账户、套餐和账单',
       usage: '你已使用的 AI 用量，按模型和智能体划分',
       chat: '个性、时区、推理过程和附件',
+      voice: '语音通话、语音输入和朗读回复',
+      safety: '何时先询问你、等待多久、检查点和私有网址',
+      memory: '记住什么、记住多少，以及如何处理长对话',
+      browser: '已保存的登录信息、使用你自己的浏览器和私有网址',
       sessions: '管理已归档的对话，设置新对话的起始文件夹',
       models: '主模型、回退链、子智能体委派与辅助模型',
       backup: '备份你的设置，或将其迁移到另一台计算机',
@@ -387,12 +435,12 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   'zh-hant': {
     description: {
-      firstVisit: 'Hermes 如何為你服務，適用於所有智慧體。單一智慧體的設定位於該智慧體頁面。',
-      dismissed: '這些設定適用於你的所有智慧體。每個智慧體都有自己的設定，用於其使用的模型和連線的供應商。'
+      firstVisit: 'Hermes 如何為你服務，以及你正在使用的智慧體的設定。',
+      dismissed: '這裡的大多數設定適用於你的所有智慧體。以智慧體命名的群組僅適用於該智慧體。'
     },
     agentSettingsLink: '前往智慧體設定',
     banner: {
-      title: '這些設定適用於所有智慧體',
+      title: '這裡的大多數設定適用於所有智慧體',
       body: '每個智慧體也有自己的設定：AI 模型、指示、工具，以及何時先詢問你。請在該智慧體頁面中變更。',
       dismiss: '知道了',
       agentSettings: '前往智慧體設定'
@@ -401,6 +449,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       account: {
         title: '你的帳戶與資料',
         description: '誰已登入、你的方案、你的用量，以及過去的對話。'
+      },
+      agent: {
+        title: agent => `${agent} 的設定`,
+        description: '僅適用於此智慧體。其他智慧體保留各自的設定。'
       },
       models: {
         title: '模型',
@@ -424,6 +476,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: '你的 Nous 帳戶、方案和帳單',
       usage: '你已使用的 AI 用量，依模型和智慧體劃分',
       chat: '個性、時區、推理過程和附件',
+      voice: '語音通話、語音輸入和朗讀回覆',
+      safety: '何時先詢問你、等待多久、檢查點和私人網址',
+      memory: '記住什麼、記住多少，以及如何處理長對話',
+      browser: '已儲存的登入資訊、使用你自己的瀏覽器和私人網址',
       sessions: '管理已封存的對話，設定新對話的起始資料夾',
       models: '主模型、回退鏈、子智慧體委派與輔助模型',
       backup: '備份你的設定，或將其移轉到另一台電腦',
@@ -441,14 +497,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   ru: {
     description: {
-      firstVisit:
-        'Как Hermes работает для вас — со всеми агентами. Настройки отдельного агента находятся на его странице.',
+      firstVisit: 'Как Hermes работает для вас и для агента, которым вы пользуетесь.',
       dismissed:
-        'Эти настройки применяются ко всем вашим агентам. У каждого агента есть свои настройки для используемой модели и подключённых провайдеров.'
+        'Большинство настроек здесь действует для всех ваших агентов. Группа с именем агента относится только к нему.'
     },
     agentSettingsLink: 'Перейти к настройкам агента',
     banner: {
-      title: 'Эти настройки применяются ко всем агентам',
+      title: 'Большинство настроек здесь действует для всех агентов',
       body: 'У каждого агента также есть свои настройки: модель ИИ, инструкции, инструменты и когда он сначала спрашивает вас. Измените их на странице агента.',
       dismiss: 'Понятно',
       agentSettings: 'Перейти к настройкам агента'
@@ -457,6 +512,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       account: {
         title: 'Аккаунт и данные',
         description: 'Кто вошёл, ваш тариф, что вы использовали и прошлые чаты.'
+      },
+      agent: {
+        title: agent => `Настройки: ${agent}`,
+        description: 'Относятся только к этому агенту. У остальных агентов свои настройки.'
       },
       models: {
         title: 'Модели',
@@ -481,6 +540,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Ваш аккаунт Nous, тариф и оплата',
       usage: 'Сколько ИИ вы использовали, по моделям и агентам',
       chat: 'Личность, часовой пояс, блоки рассуждений и вложения',
+      voice: 'Голосовые звонки, голосовой ввод и чтение ответов вслух',
+      safety: 'Когда он сначала спрашивает, сколько ждёт, контрольные точки и частные веб-адреса',
+      memory: 'Что и сколько он запоминает и как ведёт длинные чаты',
+      browser: 'Сохранённые логины, ваш собственный браузер и частные веб-адреса',
       sessions: 'Управление архивом чатов и выбор начальной папки для новых чатов',
       models: 'Основная модель, цепочка резервов, делегирование и вспомогательные модели',
       backup: 'Создайте резервную копию настроек или перенесите их на другой компьютер',
@@ -498,13 +561,12 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   ar: {
     description: {
-      firstVisit: 'كيف يعمل Hermes من أجلك، عبر كل الوكلاء. توجد إعدادات الوكيل الواحد في صفحة ذلك الوكيل.',
-      dismissed:
-        'تنطبق هذه الإعدادات على كل وكلائك. لكل وكيل إعداداته الخاصة للنموذج الذي يستخدمه والمزوّدين الذين يتصل بهم.'
+      firstVisit: 'كيف يعمل Hermes من أجلك ومن أجل الوكيل الذي تستخدمه.',
+      dismissed: 'تنطبق معظم الإعدادات هنا على كل وكلائك. أما المجموعة التي تحمل اسم وكيل فتخص ذلك الوكيل وحده.'
     },
     agentSettingsLink: 'الانتقال إلى إعدادات الوكيل',
     banner: {
-      title: 'تنطبق هذه الإعدادات على كل وكيل',
+      title: 'تنطبق معظم الإعدادات هنا على كل وكيل',
       body: 'لكل وكيل أيضًا إعداداته الخاصة: نموذج الذكاء الاصطناعي والتعليمات والأدوات ومتى يسألك أولًا. غيّرها في صفحة الوكيل.',
       dismiss: 'حسنًا',
       agentSettings: 'الانتقال إلى إعدادات الوكيل'
@@ -513,6 +575,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       account: {
         title: 'حسابك وبياناتك',
         description: 'من سجّل الدخول، وخطتك، وما استخدمته، ومحادثاتك السابقة.'
+      },
+      agent: {
+        title: agent => `إعدادات ${agent}`,
+        description: 'تخص هذا الوكيل فقط. يحتفظ وكلاؤك الآخرون بإعداداتهم.'
       },
       models: {
         title: 'النماذج',
@@ -528,8 +594,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       },
       help: {
         title: 'المساعدة والخيارات المتقدمة',
-        description:
-          'التحديثات والأدلة والخيارات للمستخدمين المتقدمين. معظم الناس لا يحتاجون إلى الخيارات المتقدمة أبدًا.'
+        description: 'التحديثات والأدلة والخيارات للمستخدمين المتقدمين. معظم الناس لا يحتاجون إلى الخيارات المتقدمة أبدًا.'
       }
     },
     modelsRowLabel: 'النماذج والبدائل',
@@ -537,6 +602,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'حساب Nous وخطتك وفوترتك',
       usage: 'مقدار الذكاء الاصطناعي الذي استخدمته، حسب النموذج والوكيل',
       chat: 'الشخصية والمنطقة الزمنية وكتل الاستدلال والمرفقات',
+      voice: 'المكالمات الصوتية والإدخال الصوتي وقراءة الردود بصوت عالٍ',
+      safety: 'متى يسألك أولًا، وكم ينتظر، ونقاط الحفظ، وعناوين الويب الخاصة',
+      memory: 'ما الذي يتذكره، وكم، وكيف يتعامل مع المحادثات الطويلة',
+      browser: 'بيانات الدخول المحفوظة، واستخدام متصفحك، وعناوين الويب الخاصة',
       sessions: 'إدارة المحادثات المؤرشفة وتحديد مجلد البدء للمحادثات الجديدة',
       models: 'النموذج الرئيسي وسلسلة البدائل وتفويض الوكلاء الفرعيين والنماذج المساعدة',
       backup: 'احتفظ بنسخة احتياطية من إعداداتك أو انقلها إلى حاسوب آخر',

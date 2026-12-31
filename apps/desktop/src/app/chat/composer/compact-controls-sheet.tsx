@@ -261,7 +261,10 @@ function resolveEffortSummaryLabel({
     return null
   }
 
-  return reasoningEffortLabel(reasoningEffort || defaultEffort || DEFAULT_REASONING_EFFORT, reasoningEffortWire)
+  return reasoningEffortLabel(
+    reasoningEffort || model.configuredEffort || defaultEffort || DEFAULT_REASONING_EFFORT,
+    reasoningEffortWire
+  )
 }
 
 function useCompactControlsSummary({
@@ -286,7 +289,7 @@ function useCompactControlsSummary({
   const runtimeId = useStore(view.$runtimeId)
   const viewCwd = useStore(view.$cwd)
   const globalCwd = useStore($currentCwd)
-  const approvalMode = useComposerApprovalMode(profile).mode
+  const { mode: approvalMode, yolo } = useComposerApprovalMode(profile)
   const effectiveCwd = (cwd || viewCwd || globalCwd || '').trim()
   // Subscribed: the project tree loads, and projects get renamed, after the composer mounts.
   const projectName = useStoreSelector($projectTree, () => projectNameForCwd(effectiveCwd))
@@ -306,7 +309,7 @@ function useCompactControlsSummary({
   })
 
   return {
-    approvalLabel: approvalMode ? approvalLabels[approvalMode] : t.shell.approvalMode.unread,
+    approvalLabel: yolo ? 'YOLO' : approvalMode ? approvalLabels[approvalMode] : t.shell.approvalMode.unread,
     approvalMode,
     effortLabel: resolveEffortSummaryLabel({
       defaultEffort,
@@ -324,7 +327,7 @@ function useCompactControlsSummary({
       runtimeId,
       serviceTier
     }),
-    nonDefaultApproval: approvalMode !== 'smart',
+    nonDefaultApproval: yolo || approvalMode !== 'smart',
     pinnedOverride: view.kind === 'primary' && !runtimeId && modelSource === 'manual' && Boolean(currentModel.trim()),
     projectLabel: effectiveCwd ? projectName || pathLeaf(effectiveCwd) : null
   }
@@ -434,16 +437,16 @@ export function ComposerCompactKeyboardControlsButton({
   profile?: null | string
 }) {
   const { t } = useI18n()
-  const approvalMode = useComposerApprovalMode(profile).mode
+  const { mode: approvalMode, yolo } = useComposerApprovalMode(profile)
   const press = usePressCapturedOpen(onOpen)
 
   if (!active) {
     return null
   }
 
-  const nonDefaultApproval = approvalMode !== 'smart'
+  const nonDefaultApproval = yolo || approvalMode !== 'smart'
 
-  const approvalLabel = approvalMode ? t.shell.approvalMode[approvalMode] : t.shell.approvalMode.unread
+  const approvalLabel = yolo ? 'YOLO' : approvalMode ? t.shell.approvalMode[approvalMode] : t.shell.approvalMode.unread
 
   const ariaLabel = nonDefaultApproval
     ? `${t.composer.sessionControls} · ${t.shell.approvalMode.title}: ${approvalLabel}`

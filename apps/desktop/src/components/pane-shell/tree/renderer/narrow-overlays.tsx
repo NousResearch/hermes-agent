@@ -30,6 +30,7 @@ import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
 import { $narrowOverlayPaneIds, $shownOverlayPane } from '../../narrow-overlay-state'
 import { NO_PANE_GROUP } from '../../pane-visibility'
+import { $expandedPane } from '../expanded-pane'
 import { allPaneIds, findGroupOfPane, group, type GroupNode, type LayoutNode } from '../model'
 import {
   $hiddenTreePanes,
@@ -67,6 +68,8 @@ export function narrowOverlayWidth(ctx: TrackContext, tree: LayoutNode | null, r
 }
 
 interface OverlayStyleInput {
+  /** The page in it fills the window (tree/expanded-pane.ts). */
+  expanded?: boolean
   /** The revealed zone is the chat sidebar's (it holds the core `sessions` pane). */
   chatSidebar: boolean
   overlayWidth: string | null
@@ -83,14 +86,18 @@ interface OverlayStyleInput {
  *  redesign's left overlay is a sheet (portal-shell.css places it past the rail): the chat sidebar
  *  takes the sheet token; any other pane (a plugin's) keeps the width it declared, within the room
  *  a sheet may take. */
-export function overlayStyle({
+export function overlayStyle({ expanded, ...input }: OverlayStyleInput): CSSProperties {
+  return { ...sheetStyle(input), ...(expanded && { maxWidth: '100%', width: '100%' }) }
+}
+
+function sheetStyle({
   chatSidebar,
   overlayWidth,
   portal,
   side,
   titlebarHeight,
   wcOverlap
-}: OverlayStyleInput): CSSProperties {
+}: Omit<OverlayStyleInput, 'expanded'>): CSSProperties {
   const underBand = portal || hostHas('narrowOverlayChrome')
   const controlsTop = wcOverlap ? wcOverlap.y + wcOverlap.height : undefined
 
@@ -223,6 +230,7 @@ export function NarrowOverlays() {
   const stableHosts = useStablePaneHosts()
   const hiddenPanes = useStore($hiddenTreePanes)
   const routeCollapsed = useStore($routeCollapsedPanes)
+  const expandedPane = useStore($expandedPane)
   const [reveal, setReveal] = useState<{ id: string; pinned: boolean } | null>(null)
 
   // A chat opened from this drawer is an explicit open intent: dismiss the
@@ -499,6 +507,7 @@ export function NarrowOverlays() {
           ref={overlayRef}
           style={overlayStyle({
             chatSidebar: zonePanes.some(pane => pane.id === 'sessions'),
+            expanded: expandedPane === revealed.id,
             overlayWidth,
             portal,
             side: sideOf(revealed),

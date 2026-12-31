@@ -136,7 +136,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
               // The agent's loopback is the GATEWAY's loopback. Give the pane a
               // URL this machine can load, keeping the original as the label so
               // the user still sees the address the agent named.
-              const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url) : resolved.url
+              const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url, event.session_id) : resolved.url
               const reached = url === resolved.url ? resolved : { ...resolved, label: resolved.label || target, url }
 
               const runtimeOwner = event.session_id ? runtimeSessionOwner(event.session_id) : undefined
@@ -173,7 +173,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
         const owner = previewCloserForEvent(event.session_id)
 
         if (!target) {
-          closeAgentPreview(owner, [])
+          void closeAgentPreview(owner, [])
 
           return
         }
@@ -186,11 +186,11 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
               candidates.push(resolved.source, resolved.url)
 
               if (resolved.kind === 'url') {
-                candidates.push(await reachablePreviewUrl(resolved.url))
+                candidates.push(await reachablePreviewUrl(resolved.url, event.session_id))
               }
             }
 
-            closeAgentPreview(owner, candidates)
+            void closeAgentPreview(owner, candidates)
           }
         )
 

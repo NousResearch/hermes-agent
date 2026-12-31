@@ -661,9 +661,9 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 }
 
 /** A new sign-in took: dial again every agent of that machine that was parked for the old one. */
-function redialSignedIn(connectionId: null | string): void {
+export function redialSignedIn(connectionId: null | string): void {
   for (const entry of g.secondaries.values()) {
-    if (entry.connectionId === connectionId && g.reauthFailures.has(entry.scope)) {
+    if (entry.connectionId === connectionId && (g.reauthFailures.has(entry.scope) || entry.gateway.signedOut)) {
       rearmSecondary(entry)
       void reconnectSecondary(entry, true)
     }

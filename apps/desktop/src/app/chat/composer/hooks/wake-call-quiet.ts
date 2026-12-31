@@ -40,6 +40,28 @@ export interface QuietCount {
   since: null | number
 }
 
+interface QuietCountOptions extends Omit<QuietCount, 'since'> {
+  busy: boolean
+  /** The call listens and hears nobody. */
+  waits: () => boolean
+}
+
+/** Keeps the quiet count of a call that listens in takes. Hermes' work is not quiet: the count stops with it
+ *  and starts over when it is done, if the call `waits` for the user then. */
+export function useQuietCount(
+  count: RefObject<QuietCount>,
+  { busy, limitMs, onEnd, waits }: QuietCountOptions
+): void {
+  count.current.limitMs = limitMs
+  count.current.onEnd = onEnd
+  const waitsRef = useRef(waits)
+  waitsRef.current = waits
+
+  useEffect(() => {
+    count.current.since = !busy && waitsRef.current() ? Date.now() : null
+  }, [busy, count])
+}
+
 /** Nobody has spoken for the call's limit: judged when a take ends with nothing said. */
 export function quietOver({ limitMs, since }: QuietCount, now: number): boolean {
   return limitMs !== null && since !== null && now - since >= limitMs

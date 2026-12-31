@@ -67,6 +67,21 @@ jobs:
           NOUS_API_KEY: ''
           ANTHROPIC_API_KEY: ''
 
+      # The window messages a Windows shutdown sends, to the real app (#173074).
+      - name: Session-end spec on the dev tree
+        if: always() && steps.dev.outcome != 'skipped'
+        working-directory: apps/desktop
+        shell: bash
+        timeout-minutes: 10
+        run: pnpm exec playwright test -c e2e/core/playwright.config.ts windows-session-end.spec.ts
+        env:
+          CI: 'true'
+          HERMES_E2E_PYTHON: ${{ steps.pm.outputs.python-path }}
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+          ANTHROPIC_API_KEY: ''
+
       # The Windows app the way electron-builder lays it out (no msix, unsigned): the packaged
       # main bundle, asar and preload, attaching through the same ensure + pipe-ticket path.
       - name: Package the desktop app (electron-builder --dir)

@@ -17,6 +17,7 @@ import { AddServerDialog } from './add-dialog'
 import { AgentConnectors } from './agent-connectors'
 import { ConnectorsDirectory } from './connectors-directory'
 import { $abandonedConnects } from './data/account-operations'
+import { useCatalogOffline } from './data/catalog-offline'
 import { claimRouteLink } from './data/deep-link'
 import { useHostedActions } from './data/hosted-actions'
 import { joinLocalServers } from './data/join'
@@ -187,6 +188,7 @@ export function ConnectorsTab({
   const busyKey = busySlug === null ? null : hostedCardKey(busySlug)
 
   const loading = (hosted.phase === 'loading' || mcp.configLoading) && cards.length === 0
+  const offline = useCatalogOffline(providerApps.owner)
   const notices = <HostedNotice hasGuest={freeTier?.has_guest === true} phase={hosted.phase} />
 
   const onServerToggle = agentControls
@@ -282,8 +284,9 @@ export function ConnectorsTab({
           controller={mcp}
           hosted={hosted}
           hostedFailed={hosted.phase === 'failed'}
-          loading={loading}
+          loading={hosted.phase === 'loading' || mcp.configLoading || providerApps.pending}
           notices={notices}
+          offline={offline}
           onAddServer={() => setAddOpen(true)}
           onCloseCard={() => setOpenKey(null)}
           onConnect={(card, alias) =>

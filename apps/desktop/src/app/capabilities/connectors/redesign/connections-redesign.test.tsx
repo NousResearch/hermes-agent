@@ -264,6 +264,32 @@ describe('ConnectionsView directory', () => {
     expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
   })
 
+  it.each([
+    ['signedOut', false, 'Sign in to see your apps', 'Sign in'],
+    ['unavailable', false, 'No apps available yet', 'Add MCP server'],
+    ['failed', false, 'Connections could not load', 'Try again'],
+    ['failed', true, 'Hermes is offline', 'Try again']
+  ] as const)('says why a %s catalog (offline: %s) has no apps, with its next step', (phase, offline, title, step) => {
+    render(
+      <I18nProvider>
+        <ConnectionsView
+          {...baseViewProps({
+            cards: [],
+            hosted: hostedView({ phase }),
+            hostedFailed: phase === 'failed',
+            offline,
+            onAddServer: vi.fn(),
+            onRetryHosted: vi.fn()
+          })}
+        />
+      </I18nProvider>
+    )
+
+    expect(screen.getByText(title)).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: step }).length).toBeGreaterThan(0)
+    expect(screen.queryByText('No connections match')).toBeNull()
+  })
+
   it('does not blame filters when the last app leaves an open category', () => {
     const view = renderDirectory()
     fireEvent.click(within(sectionFor('Work & productivity')).getByRole('button', { name: 'See all 3' }))

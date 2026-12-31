@@ -1,4 +1,4 @@
-import { QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -44,6 +44,7 @@ const asked = (request: ReturnType<typeof gateway>, method: string) =>
 
 afterEach(() => {
   cleanup()
+  onlineManager.setOnline(true)
   queryClient.clear()
 })
 
@@ -52,6 +53,14 @@ it('asks for sign-in when the gateway answers an empty list because nobody is si
   const { result } = mount()
 
   await waitFor(() => expect(result.current.phase).toBe('signedOut'))
+})
+
+it('still asks this computer’s gateway while the computer has no internet', async () => {
+  onlineManager.setOnline(false)
+  gateway([])
+  const { result } = mount()
+
+  await waitFor(() => expect(result.current.phase).toBe('ready'))
 })
 
 describe('connector rules on the Connectors page', () => {

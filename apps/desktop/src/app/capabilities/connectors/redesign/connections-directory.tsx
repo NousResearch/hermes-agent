@@ -8,11 +8,12 @@ import { ConnectorLogo } from '@/components/ui/connector-logo'
 import { useI18n } from '@/i18n'
 import { connectorIconUrl } from '@/lib/connector-tools'
 import { cn } from '@/lib/utils'
+import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 
 import { PageStickyControls } from '../../../page-search-shell'
 import { PageCard, PageSection } from '../../../redesign/page-section'
 import { cardKey } from '../derive'
-import type { ConnectorCardModel, ConnectorState } from '../types'
+import type { ConnectorCardModel, ConnectorState, HostedPhase } from '../types'
 
 import { type ConnectionsCopy, useConnectionsCopy } from './connections-copy'
 import { ConnectionsToolbar } from './connections-filter'
@@ -162,17 +163,44 @@ function DirectorySkeleton() {
   )
 }
 
-export function DirectoryEmpty({
-  filter,
-  hostedFailed,
-  onFilterChange
-}: Pick<ConnectionsDirectoryRedesignProps, 'filter' | 'hostedFailed' | 'onFilterChange'>) {
+type DirectoryEmptyProps = Pick<
+  ConnectionsDirectoryRedesignProps,
+  'addDisabled' | 'filter' | 'onAddServer' | 'onFilterChange' | 'phase'
+>
+
+/** No rows: the filters are the reason only when one is set, else what the catalog itself answered. */
+export function DirectoryEmpty({ addDisabled, filter, onAddServer, onFilterChange, phase }: DirectoryEmptyProps) {
   const copy = useConnectionsCopy()
 
   if (!isConnectionsFilterActive(filter)) {
-    return hostedFailed ? null : (
+    // The banner above says what failed and has the retry.
+    if (phase === 'failed') {
+      return null
+    }
+
+    if (phase === 'signedOut') {
+      return (
+        <PageCard className="conn-empty">
+          <p className="conn-empty-title">{copy.empty.signedOutTitle}</p>
+          <p className="conn-empty-body">{copy.empty.signedOutBody}</p>
+          <Button onClick={() => openFreeTierSignIn()} type="button" variant="secondary">
+            {copy.empty.signIn}
+          </Button>
+        </PageCard>
+      )
+    }
+
+    return (
       <PageCard className="conn-empty">
         <p className="conn-empty-title">{copy.page.emptyTitle}</p>
+        {onAddServer ? (
+          <>
+            <p className="conn-empty-body">{copy.empty.addBody}</p>
+            <Button disabled={addDisabled} onClick={onAddServer} type="button" variant="secondary">
+              {copy.filters.addMcpServer}
+            </Button>
+          </>
+        ) : null}
       </PageCard>
     )
   }
@@ -202,6 +230,7 @@ export interface ConnectionsDirectoryRedesignProps {
   loading?: boolean
   mode: ConnectionInterfaceMode
   notices?: ReactNode
+  offline?: boolean
   onAddServer?: () => void
   onCtaClick: (card: ConnectorCardModel) => void
   onFilterChange: (next: ConnectionsFilterState) => void
@@ -209,6 +238,7 @@ export interface ConnectionsDirectoryRedesignProps {
   onPrefetch?: (card: ConnectorCardModel) => void
   onRetryHosted?: () => void
   onSelectCategory: (category: ConnectionCategoryId) => void
+  phase: HostedPhase
 }
 
 /**
@@ -226,20 +256,25 @@ export function ConnectionsDirectoryRedesign({
   loading = false,
   mode,
   notices,
+  offline = false,
   onAddServer,
   onCtaClick,
   onFilterChange,
   onOpenCard,
   onPrefetch,
   onRetryHosted,
-  onSelectCategory
+  onSelectCategory,
+  phase
 }: ConnectionsDirectoryRedesignProps) {
   const copy = useConnectionsCopy()
   const { categories, status } = filter
   const query = useDeferredValue(filter.query)
   const resultFilter = useMemo(() => ({ categories, query, status }), [categories, query, status])
   const sections = useMemo(() => groupCardsForMainPage(cards, mode, resultFilter), [cards, mode, resultFilter])
-  const showSkeleton = loading && cards.length === 0
+  const showSkeleton = loading && sections.length === 0
+  // The signed-out empty state carries the note's sign-in itself.
+  const emptyAsksSignIn =
+    phase === 'signedOut' && !showSkeleton && sections.length === 0 && !isConnectionsFilterActive(resultFilter)
   const addAction =
     onAddServer === undefined ? undefined : (
       <Button className="conn-add-btn" disabled={addDisabled} onClick={onAddServer} type="button" variant="secondary">
@@ -257,13 +292,13 @@ export function ConnectionsDirectoryRedesign({
         </header>
       )}
 
-      {notices ? <div className="conn-notices">{notices}</div> : null}
+      {notices && !emptyAsksSignIn ? <div className="conn-notices">{notices}</div> : null}
 
       {hostedFailed ? (
         <div className="conn-banner conn-banner-error" role="alert">
           <span className="conn-banner-text">
-            <strong>{copy.errors.loadTitle}</strong>
-            <span>{copy.errors.loadBody}</span>
+            <strong>{offline ? copy.empty.offlineTitle : copy.errors.loadTitle}</strong>
+            <span>{offline ? copy.empty.offlineBody : copy.errors.loadBody}</span>
           </span>
           {onRetryHosted ? (
             <button className="conn-retry" onClick={onRetryHosted} type="button">
@@ -287,7 +322,13 @@ export function ConnectionsDirectoryRedesign({
       {showSkeleton ? (
         <DirectorySkeleton />
       ) : sections.length === 0 ? (
-        <DirectoryEmpty filter={resultFilter} hostedFailed={hostedFailed} onFilterChange={onFilterChange} />
+        <DirectoryEmpty
+          addDisabled={addDisabled}
+          filter={resultFilter}
+          onAddServer={onAddServer}
+          onFilterChange={onFilterChange}
+          phase={phase}
+        />
       ) : (
         <div className="conn-sections">
           {sections.map(section => {

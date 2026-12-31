@@ -194,6 +194,10 @@ async def test_unreadable_chat_labels_are_retried_on_the_next_interaction(tmp_pa
     store = SessionStore(tmp_path, GatewayConfig())
     adapter, _stub = _adapter(platform="discord")
     adapter.set_session_store(store)
+    # Introduce the sender in another chat so ch1 still has to read its stored labels.
+    adapter.handle_message = AsyncMock()
+    await adapter._on_inbound(_message({"chat_id": "ch2", "chat_type": "group"}))
+
     chat = (Platform.DISCORD, "g1", "ch1")
     store._routing_persistence.state_meta.set(store._chat_labels_meta_key(*chat), raw)
     with pytest.raises(LookupError):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any, Dict, Optional
 
 from agent.azure_identity_adapter import is_token_provider
@@ -594,9 +595,9 @@ def _stored_rows(route: str, model: Optional[str] = None) -> list[Any]:
 
 
 def stored_pool(route: str) -> Any:
-    """``load_pool`` for :func:`runtime_provider.stored_logins_only`: the rows whose credential can go out as it is,
-    in a pool that is never saved."""
-    from agent.credential_pool import CredentialPool
+    """``load_pool`` for :func:`runtime_provider.stored_logins_only`, never saved. Empty unless every login a turn may
+    pick can go out as it is: a sign-in needs a recorded expiry that has not passed."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH, CredentialPool
     from agent.credential_pool.pool import oauth_entry_needs_refresh
 
     rp = _rp()
@@ -604,8 +605,13 @@ def stored_pool(route: str) -> Any:
     def ready(entry: Any) -> bool:
         if route == "nous":
             return rp._nous_entry_key_usable(entry, rp._nous_min_key_ttl())
-        return rp.has_usable_secret(rp._pool_entry_api_key(entry)) and not oauth_entry_needs_refresh(route, entry)
-    return CredentialPool(route, [entry for entry in _stored_rows(route) if ready(entry)])
+        if entry.auth_type == AUTH_TYPE_OAUTH:
+            expires = (entry.expires_at_ms or 0) / 1000 or rp.auth_mod._decode_jwt_claims(entry.access_token).get("exp")
+            if not isinstance(expires, (int, float)) or expires <= time.time() or oauth_entry_needs_refresh(route, entry):
+                return False
+        return rp.has_usable_secret(rp._pool_entry_api_key(entry))
+    rows = _stored_rows(route)
+    return CredentialPool(route, rows if all(map(ready, rows)) else [])
 
 
 def pickable_login_urls(rp, route: str, model: Optional[str], model_cfg: dict[str, Any]) -> set[Optional[str]]:

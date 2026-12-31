@@ -51,7 +51,8 @@ import {
   dismissReadinessNotices,
   isLocalRuntimeUnavailable,
   notifyLocalRuntimeDown,
-  notifyOtherProvider
+  notifyOtherProvider,
+  settleReadinessNotices
 } from '@/store/readiness-notices'
 import { $connection } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
@@ -1019,6 +1020,7 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
     return false
   }
 
+  settleReadinessNotices(runtime)
   const reason = runtime.reason || state.reason || DEFAULT_ONBOARDING_REASON
 
   if (isLocalRuntimeDown(runtime, state)) {
@@ -1044,6 +1046,7 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
     return false
   }
 
+  dismissReadinessNotices()
   writeCachedConfigured(false)
   patch({ configured: false, reason })
 

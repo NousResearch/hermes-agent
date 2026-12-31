@@ -87,7 +87,8 @@ _STORED_LOGINS_ONLY: ContextVar[bool] = ContextVar("_STORED_LOGINS_ONLY", defaul
 def stored_logins_only():
     """Answer "would a turn on this provider start now?" from the stored credentials alone: the pool is
     built and chosen from in memory (nothing is counted, rotated, renewed or saved), and a provider with no
-    login ready to send raises where the ladder would renew or exchange one. No network."""
+    login ready to send raises where the ladder would renew, exchange or borrow one. No network. For the listed
+    providers with a pool of their own, not for the user's named endpoints."""
     token = _STORED_LOGINS_ONLY.set(True)
     try:
         yield
@@ -1541,7 +1542,7 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
                                     explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url,
                                     target_model=target_model)
     yield _resolve_from_pool(provider, requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)
-    if _STORED_LOGINS_ONLY.get() and provider not in ("openrouter", "custom"):
+    if _STORED_LOGINS_ONLY.get():
         raise AuthError(f"No stored login for '{provider}' is ready to use.", provider=provider, code="missing_credentials")
     swallowed_auth_error = None
     if provider in _OAUTH_RUNTIME_PROVIDERS:

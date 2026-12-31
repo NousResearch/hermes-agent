@@ -2,7 +2,7 @@ import { translateNow } from '@/i18n'
 import { providerDisplayName } from '@/lib/model-status-label'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { $localModelsEnabled } from '@/store/local-models-flag'
-import { dismissNotification, notify } from '@/store/notifications'
+import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { setModelPickerOpen } from '@/store/session'
 
@@ -22,7 +22,25 @@ export function isLocalRuntimeUnavailable(runtime: RuntimeReadinessResult | null
   return runtime?.ready === false && runtime.errorCode === LOCAL_RUNTIME_UNAVAILABLE
 }
 
-/** The route works again, so a notice raised while it did not goes. */
+const shownOtherProvider = () => $notifications.get().find(item => item.id === OTHER_PROVIDER_NOTICE_ID)
+
+/** Drops what the latest answered check no longer supports. An "other provider" notice still on view follows it. */
+export function settleReadinessNotices(runtime: RuntimeReadinessResult) {
+  const other = isLocalRuntimeUnavailable(runtime) || runtime.ready ? undefined : runtime.otherProvider
+  const shown = shownOtherProvider()
+
+  if (!isLocalRuntimeUnavailable(runtime)) {
+    dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
+  }
+
+  if (!other) {
+    dismissNotification(OTHER_PROVIDER_NOTICE_ID)
+  } else if (shown) {
+    notifyOtherProvider(runtime, other)
+  }
+}
+
+/** None of them holds any more: the route works, setup opens, or another profile is in front. */
 export function dismissReadinessNotices() {
   dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
   dismissNotification(OTHER_PROVIDER_NOTICE_ID)
@@ -53,11 +71,19 @@ export function notifyLocalRuntimeDown() {
 
 /** The chosen provider lost its login while another connected one works: say so and offer its models. */
 export function notifyOtherProvider(runtime: RuntimeReadinessResult, other: string) {
+  const message = translateNow('onboarding.otherProvider.message', other)
+  const title = translateNow('onboarding.otherProvider.title', providerDisplayName(runtime.provider ?? ''))
+  const shown = shownOtherProvider()
+
+  if (shown?.message === message && shown.title === title) {
+    return
+  }
+
   notify({
     action: { label: translateNow('onboarding.otherProvider.chooseModel'), onClick: () => setModelPickerOpen(true) },
     id: OTHER_PROVIDER_NOTICE_ID,
     kind: 'warning',
-    message: translateNow('onboarding.otherProvider.message', other),
-    title: translateNow('onboarding.otherProvider.title', providerDisplayName(runtime.provider ?? ''))
+    message,
+    title
   })
 }

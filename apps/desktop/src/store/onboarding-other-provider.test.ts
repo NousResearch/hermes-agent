@@ -31,6 +31,7 @@ const check = (runtimeCheck: Record<string, unknown>) =>
   })
 
 beforeEach(() => {
+  notifications.clearNotifications()
   window.localStorage.clear()
   $desktopOnboarding.set(setUp())
   Object.defineProperty(window, 'hermesDesktop', {
@@ -64,4 +65,29 @@ it('still opens setup when no other provider works, or when a message just faile
   $desktopOnboarding.set(setUp({ requested: true }))
   await check({ ...DEAD_NOUS, other_provider: 'openrouter', other_provider_label: 'OpenRouter' })
   expect($desktopOnboarding.get().configured).toBe(false)
+})
+
+const shown = () =>
+  notifications.$notifications
+    .get()
+    .filter(item => /local-runtime-unavailable|chosen-provider-unavailable/.test(item.id))
+    .map(item => `${item.title} ${item.message}`)
+
+const WITH = (label: string) => ({ ...DEAD_NOUS, other_provider: label.toLowerCase(), other_provider_label: label })
+const LOCAL_DOWN = { ok: false, error: 'not running', error_code: 'local_runtime_unavailable' }
+
+it('shows one readiness notice, and only while the latest check supports it', async () => {
+  await check(WITH('DeepSeek'))
+  expect(shown()).toEqual([expect.stringMatching(/DeepSeek/)])
+  await check(WITH('OpenRouter'))
+  expect(shown()).toEqual([expect.stringMatching(/OpenRouter/)])
+  await check(LOCAL_DOWN)
+  expect(shown()).toEqual([expect.stringMatching(/Local model/)])
+  await check(WITH('DeepSeek'))
+  expect(shown()).toEqual([expect.stringMatching(/DeepSeek/)])
+
+  // The other key was removed: setup opens, and nothing claims beside it that a provider is connected.
+  await check(DEAD_NOUS)
+  expect($desktopOnboarding.get().configured).toBe(false)
+  expect(shown()).toEqual([])
 })

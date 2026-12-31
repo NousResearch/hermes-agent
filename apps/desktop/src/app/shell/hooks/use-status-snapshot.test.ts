@@ -441,6 +441,38 @@ describe('useStatusSnapshot', () => {
     expect(notice()).toBeUndefined()
   })
 
+  it('drops the "other provider" notice when a check stops naming one, and on a profile switch', async () => {
+    const dead = { error: 'No access token found.', ok: false, provider: 'nous' }
+    const beside = { ...dead, other_provider: 'deepseek', other_provider_label: 'DeepSeek' }
+    let answer: Record<string, unknown> = beside
+
+    const requestGateway = vi.fn(async (method: string) =>
+      method === 'setup.runtime_check' ? answer : { provider_configured: true }
+    ) as unknown as GatewayRequester
+
+    const notice = () => $notifications.get().find(item => item.id === 'chosen-provider-unavailable')
+    markOnboardingDecided()
+
+    const { rerender } = renderHook(({ scope }) => useStatusSnapshot('open', requestGateway, scope), {
+      initialProps: { scope: 'local\0work' }
+    })
+
+    await flushAsync()
+    await refreshOnboarding({ requestGateway })
+    expect(notice()).toBeTruthy()
+
+    answer = dead
+    await act(async () => notifySetupReady())
+    await flushAsync()
+    expect(notice()).toBeUndefined()
+
+    answer = beside
+    await refreshOnboarding({ requestGateway })
+    expect(notice()).toBeTruthy()
+    rerender({ scope: 'local\0home' })
+    expect(notice()).toBeUndefined()
+  })
+
   it('backs off re-checking a local model server that stays down, and resets on a model switch', async () => {
     // Enabled but unable to boot (no staged model): every check kicks a boot and blocks for seconds.
     const requestGatewayMock = vi.fn(

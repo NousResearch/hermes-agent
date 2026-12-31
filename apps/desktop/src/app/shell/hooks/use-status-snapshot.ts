@@ -6,7 +6,7 @@ import { isSignedOutStatus } from '@/lib/signed-out-status'
 import { refreshFreeTierStatus, resetFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
 import { $setupReadyTick } from '@/store/live-sync'
 import { $desktopOnboarding } from '@/store/onboarding'
-import { dismissReadinessNotices, isLocalRuntimeUnavailable } from '@/store/readiness-notices'
+import { dismissReadinessNotices, isLocalRuntimeUnavailable, settleReadinessNotices } from '@/store/readiness-notices'
 import { $currentModel } from '@/store/session'
 import { hasMessagingGatewayPlatform, setMessagingGatewayPlatformsEnabled } from '@/store/sidebar-messaging'
 import type { StatusResponse } from '@/types/hermes'
@@ -92,6 +92,7 @@ export function useStatusSnapshot(
     // only: a flap on the same scope keeps the last answer (refreshFreeTierStatus).
     if (freeTierScope !== undefined && freeTierScope !== gatewayScope) {
       resetFreeTierStatus()
+      dismissReadinessNotices()
     }
 
     freeTierScope = gatewayScope
@@ -179,10 +180,8 @@ export function useStatusSnapshot(
         // of flashing "Inference not ready" during a gateway flap.
         publishInferenceStatus(inference)
 
-        // Keeping the app open skips onboarding, so no onboarding round clears its notice on recovery.
-        if (inference.ready) {
-          dismissReadinessNotices()
-        }
+        // Keeping the app open skips onboarding, so no onboarding round clears its notice.
+        settleReadinessNotices(inference)
 
         setFreeTierRoute(inference.freeTier)
       }

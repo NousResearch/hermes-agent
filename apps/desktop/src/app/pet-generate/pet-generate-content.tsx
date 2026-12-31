@@ -270,13 +270,7 @@ export function PetGenerateContent() {
           </div>
         )}
 
-        {/* Hatch failed or was refused but the drafts are still here — show why above the grid so
-            the user can re-pick and retry without losing their options. */}
-        {(status === 'error' || (generating && error)) && hasDrafts && (
-          <Alert variant="destructive">
-            <AlertDescription>{error || copy.genericError}</AlertDescription>
-          </Alert>
-        )}
+        {hasDrafts && <DraftsAlert />}
 
         {unavailable ? (
           <GenerateUnavailable onSetup={setupImageGen} />
@@ -327,5 +321,23 @@ export function PetGenerateContent() {
         title={copy.remixConfirmTitle}
       />
     </>
+  )
+}
+
+/** Hatch failed or was refused but the drafts are still here: show why above the grid so the user can re-pick
+ *  and retry without losing their options. */
+function DraftsAlert() {
+  const { t } = useI18n()
+  const status = useStore($petGenStatus)
+  const error = useStore($petGenError)
+
+  if (status !== 'error' && !(status === 'generating' && error)) {
+    return null
+  }
+
+  return (
+    <Alert variant="destructive">
+      <AlertDescription>{error || t.commandCenter.generatePet.genericError}</AlertDescription>
+    </Alert>
   )
 }

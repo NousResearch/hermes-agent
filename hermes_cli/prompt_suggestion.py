@@ -117,6 +117,8 @@ def painted_suggestion(cli, buffer=None) -> str | None:
     if buffer is None:
         area = getattr(cli, "_input_area", None)
         buffer = getattr(area, "buffer", None)
+        if buffer is None:
+            return None
     text = getattr(buffer, "text", "")
     has_draft = bool(text or getattr(cli, "_attached_images", None))
     return offered_prompt_suggestion(state.prompt_suggestion, has_draft=has_draft, busy=_busy(cli),

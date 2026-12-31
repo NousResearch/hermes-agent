@@ -1123,7 +1123,7 @@ def _cmd_tree(args, *, persistence=None):
         record = persistence.sessions.get(root)
     children: dict = {}
     archived = set()
-    limit, offset = 500, 0
+    limit, offset = _TREE_PAGE_SIZE, 0
     while True:                                   # paged: no single window sized to the whole store
         page = persistence.sessions.list_sessions(
             SessionQuery(order=SessionOrder.LAST_ACTIVE, include_children=True, include_archived=True),
@@ -1673,6 +1673,7 @@ _PRE_DB_HANDLERS = {
     "discard": _cmd_discard,  # a gateway control (prompt.resolve_unknown), never a direct store write
     "adopt": _cmd_adopt,  # native resumes on the owner; reads its own store read-only
 }
+_TREE_PAGE_SIZE = 500                                   # the tree's listing page: one window per page, never the whole store
 _OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned", "tree"})   # tree reads records only
 _DB_HANDLERS = {
     "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "fork": _cmd_fork,

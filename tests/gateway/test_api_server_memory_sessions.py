@@ -16,8 +16,8 @@ class _Manager:
         self.shut_down = True
 
 
-def _agent(manager, session_id="sess-1"):
-    return SimpleNamespace(_memory_manager=manager, session_id=session_id)
+def _agent(manager, session_id="sess-1", user_id=""):
+    return SimpleNamespace(_memory_manager=manager, session_id=session_id, _user_id=user_id)
 
 
 def test_manager_survives_across_requests_and_is_exclusive_per_home(monkeypatch):
@@ -41,6 +41,18 @@ def test_manager_survives_across_requests_and_is_exclusive_per_home(monkeypatch)
     assert registry.checkout("sess-1") is None
     home[0] = "home-a"
     assert registry.checkout("sess-1") is loser
+
+
+def test_two_users_do_not_share_a_session_manager(monkeypatch):
+    registry = ApiServerMemorySessions(max_size=8, idle_ttl_secs=3600.0)
+    monkeypatch.setattr(ApiServerMemorySessions, "_owner_home", staticmethod(lambda: ("home", None)))
+    monkeypatch.setattr(registry, "_shutdown_async", registry._shutdown)
+    first, second = _Manager(), _Manager()
+    registry.checkin(_agent(first, user_id="person-a"))
+    registry.checkin(_agent(second, user_id="person-b"))
+    assert registry.checkout("sess-1", user_id="person-a") is first
+    assert registry.checkout("sess-1", user_id="person-b") is second
+    assert not first.shut_down and not second.shut_down
 
 
 def test_a_manager_parked_past_the_retry_horizon_is_not_handed_to_a_reused_id(monkeypatch):

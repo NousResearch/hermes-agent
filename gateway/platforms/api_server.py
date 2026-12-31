@@ -862,16 +862,20 @@ def _names_launch_profile(profile: str) -> bool:
 
 
 def _derive_chat_session_id(system_prompt: Optional[str], first_user_message: str,
-                            profile: Optional[str] = None) -> str:
+                            profile: Optional[str] = None, user_id: Optional[str] = None) -> str:
     """Stable session id from the system prompt + first user message (constant across all
     turns of an Open WebUI-style conversation), so one Hermes session/sandbox is reused.
     A routed ``/p/<profile>/`` prefix namespaces the seed: the id keys process-wide state
     (session store, per-session sandbox), so two profiles opening with identical text must not
     collide (#123989). Default/standalone ids are unchanged so live conversations survive, and
-    the launch profile addressed through its own ``/p/<launch>/`` prefix keeps the un-prefixed id."""
+    the launch profile addressed through its own ``/p/<launch>/`` prefix keeps the un-prefixed id.
+    An accepted user id namespaces the seed the same way, so two people opening with the same
+    text do not share a session. An absent header keeps the old id."""
     seed = f"{system_prompt or ''}\n{first_user_message}"
     if profile and profile != "default" and not _names_launch_profile(profile):
         seed = f"{profile}\0{seed}"
+    if user_id:
+        seed = f"{user_id}\0{seed}"
     digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
     return f"api-{digest}"
 
@@ -1659,19 +1663,18 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         self, request: web.Request) -> tuple[Optional[str], Optional[web.Response]]:
         """Validate ``X-Hermes-User-Id`` -> ``(id_or_None, None)`` or ``(None, error)``.
 
-        Same opt-in as ``X-Hermes-Session-Key``: a caller-supplied memory scope
-        requires API-key auth, so an open local listener cannot inject one.
+        Same opt-in as ``X-Hermes-Session-Key``: the request must have presented
+        the profile's API key. A configured key, or a narrower RoomLink grant, is
+        not enough.
         """
         raw = request.headers.get("X-Hermes-User-Id", "").strip()
         if not raw:
             return None, None
-        if not self._api_key:
-            logger.warning(
-                "X-Hermes-User-Id rejected: no API key configured. "
-                "Set API_SERVER_KEY to enable per-user memory scoping.")
+        bearer = bearer_token(request.headers.get("Authorization", ""))
+        if not secrets_match(bearer, self._expected_api_key()):
+            logger.warning("X-Hermes-User-Id rejected: request not authenticated with API_SERVER_KEY")
             return None, _error_response(
-                "X-Hermes-User-Id requires API key authentication. "
-                "Configure API_SERVER_KEY to enable this feature.", 403)
+                "X-Hermes-User-Id requires API key authentication (API_SERVER_KEY).", 403)
         if re.search(r'[\r\n\x00]', raw):
             return None, _invalid_request("Invalid user id")
         if len(raw) > self._MAX_SESSION_HEADER_LEN:
@@ -1693,29 +1696,39 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return None, None, uid_err
         return gateway_session_key, header_user_id, None
 
-    def _stored_session_user_id(self, session_id: Optional[str]) -> Optional[str]:
-        """User id already stored for this session, if any. Empty on lookup failure."""
+    async def _stored_session_user_id(
+        self, session_id: Optional[str]) -> tuple[Optional[str], Optional[web.Response]]:
+        """``(stored user id or None, None)``, or ``(None, error)`` when the lookup fails.
+
+        A missing row is not a failure. A store that cannot be read is, so a stored
+        identity is never silently replaced by the header.
+        """
         sid = str(session_id or "").strip()
         if not sid:
-            return None
-        db = self._ensure_store()
-        if db is None:
-            return None
+            return None, None
+        store = self._store_beside(await self._ensure_store_async())
+        if store is None:
+            return None, self._session_db_unavailable()
         try:
-            row = db.get_session(sid) or {}
+            session = await store.aio.sessions.get(sid)
         except Exception:
-            logger.debug("[%s] user-id lookup failed for %s", self.name, sid, exc_info=True)
-            return None
-        uid = row.get("user_id")
-        return str(uid).strip() if isinstance(uid, str) and uid.strip() else None
+            logger.warning("[%s] user-id lookup failed for %s", self.name, sid, exc_info=True)
+            return None, self._session_db_unavailable()
+        if session is None:
+            return None, None
+        uid = getattr(session, "user_id", None)
+        return (str(uid).strip() if isinstance(uid, str) and uid.strip() else None), None
 
-    def _memory_user_id(
-        self, header_user_id: Optional[str], session_id: Optional[str]) -> Optional[str]:
+    async def _memory_user_id(
+        self, header_user_id: Optional[str], session_id: Optional[str],
+    ) -> tuple[Optional[str], Optional[web.Response]]:
         """Header scopes memory only when it does not replace a stronger stored id."""
         if not header_user_id:
-            return None
-        return resolve_memory_user_id(
-            header_user_id, self._stored_session_user_id(session_id))
+            return None, None
+        stored, err = await self._stored_session_user_id(session_id)
+        if err is not None:
+            return None, err
+        return resolve_memory_user_id(header_user_id, stored), None
 
     @staticmethod
     def _echo_user_id(
@@ -2287,9 +2300,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "gateway_session_key": gateway_session_key,
             # The session's provider from the previous request, so its queued recall reaches this turn
             # (#120116); checked back in by the turn's finally.
-            "memory_manager": self._memory_sessions.checkout(session_id)}
-        # Opt-in X-Hermes-User-Id. An id already chosen above is stronger and wins.
-        if user_id and not agent_kwargs.get("user_id"):
+            "memory_manager": self._memory_sessions.checkout(session_id, user_id=user_id)}
+        if user_id:
             agent_kwargs["user_id"] = user_id
         if request_service_tier is not _REQUEST_OPTION_MISSING:
             agent_kwargs["service_tier"] = request_service_tier
@@ -2869,12 +2881,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             requested_runtime=runtime_request.get("requested") or {},
             route_source=runtime_request.get("route_source") or "global",
             confirmed_runtime_lock=lock_active, turn_author=turn_author,
-            user_id=self._memory_user_id(header_user_id, session_id),
             # #98619: the client addresses this session by construction — the id is in the
             # request path (/api/sessions/{session_id}/chat) — so a wake self-post lands where
             # the client will read it. The audited native-session opt-in.
             session_history_delivery="1", **agent_overrides)
-        echo_user_id = self._echo_user_id(header_user_id, run_kwargs.get("user_id"))
+        memory_user_id, uid_err = await self._memory_user_id(header_user_id, session_id)
+        if uid_err is not None:
+            return None, uid_err
+        if memory_user_id:
+            run_kwargs["user_id"] = memory_user_id
+        echo_user_id = self._echo_user_id(header_user_id, memory_user_id)
         return {
             "gateway_session_key": gateway_session_key, "session_id": session_id, "body": body,
             "user_message": user_message, "runtime_request": runtime_request,

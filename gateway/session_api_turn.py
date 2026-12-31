@@ -29,7 +29,7 @@ _TOOL_SINKS = {'tool_start_callback', 'tool_complete_callback'}
 _SETTING_KEYS = ('ephemeral_system_prompt', 'requested_model', 'requested_provider',
                  'model_options', 'route', 'session_model', 'confirmed_runtime_lock',
                  'requested_runtime', 'route_source', 'room_dispatch', 'room_execution_policy',
-                 'session_history_delivery', 'user_id')
+                 'session_history_delivery', 'user_id', 'echo_user_id')
 _OWNER_SCOPE_RE = re.compile(r'[0-9a-f]{64}')
 
 
@@ -183,6 +183,8 @@ def admit_api_steps(adapter, **kwargs):
     # Omit an absent header so admissions recorded before this field still match.
     if not settings.get("user_id"):
         settings.pop("user_id", None)
+    if not settings.get("echo_user_id"):
+        settings.pop("echo_user_id", None)
     # Route credentials remain in the server's configuration, never admission JSON.
     route = settings.get('route')
     if route and route.get('api_key'):

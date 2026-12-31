@@ -33,7 +33,7 @@ class ApiServerMemorySessions:
 
     def __init__(self, *, max_size: Optional[int] = None, idle_ttl_secs: Optional[float] = None) -> None:
         # (manager, owning home, last check-in on the monotonic clock, the same on the wall clock)
-        self._entries: OrderedDict[tuple[str, str], tuple[Any, Optional[Path], float, float]] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, str, str], tuple[Any, Optional[Path], float, float]] = OrderedDict()
         self._lock = threading.Lock()
         self._max_size = max_size
         self._idle_ttl_secs = idle_ttl_secs
@@ -65,18 +65,19 @@ class ApiServerMemorySessions:
 
     # -- check-out / check-in ----------------------------------------------------------------
 
-    def checkout(self, session_id: Optional[str]) -> Optional[Any]:
+    def checkout(self, session_id: Optional[str], user_id: Optional[str] = None) -> Optional[Any]:
         """The manager a previous request on ``session_id`` checked in, or None (build a new one).
-        One checked in before the retry horizon is shut down instead: a housekeeping sweep's fence
-        on an id ages out at that horizon, so the id may now name a new session, which must not
-        get its previous session's recall."""
+        The key includes the accepted user id, so two people opening the same session id do not
+        share a provider. One checked in before the retry horizon is shut down instead: a
+        housekeeping sweep's fence on an id ages out at that horizon, so the id may now name a
+        new session, which must not get its previous session's recall."""
         if not session_id:
             return None
         home_key, _home = self._owner_home()
         with self._lock:
             if self._closed:
                 return None
-            entry = self._entries.pop((home_key, session_id), None)
+            entry = self._entries.pop((home_key, session_id, str(user_id or "")), None)
         if entry is None:
             return None
         from persistence.authority.vocabulary import RETRY_HORIZON_S
@@ -90,6 +91,7 @@ class ApiServerMemorySessions:
         mid-turn compression rotation) and shut down whatever this displaces or has gone idle."""
         manager = getattr(agent, "_memory_manager", None)
         session_id = str(getattr(agent, "session_id", "") or "")
+        user_id = str(getattr(agent, "_user_id", "") or "")
         if manager is None or not session_id:
             return
         home_key, home = self._owner_home()
@@ -98,16 +100,17 @@ class ApiServerMemorySessions:
         doomed: list[tuple[Any, Optional[Path]]] = []
         with self._lock:
             sealed = self._closed
-            displaced = None if sealed else self._entries.pop((home_key, session_id), None)
+            key = (home_key, session_id, user_id)
+            displaced = None if sealed else self._entries.pop(key, None)
             if displaced is not None and displaced[0] is not manager:
                 doomed.append((displaced[0], displaced[1]))
             if not sealed:
-                self._entries[(home_key, session_id)] = (manager, home, now, time.time())
-            for key, (mgr, owner, last_used, _wall) in list(self._entries.items()):
+                self._entries[key] = (manager, home, now, time.time())
+            for entry_key, (mgr, owner, last_used, _wall) in list(self._entries.items()):
                 if mgr is manager:
                     continue
                 if now - last_used > idle_ttl or len(self._entries) > max_size:
-                    del self._entries[key]
+                    del self._entries[entry_key]
                     doomed.append((mgr, owner))
         if sealed:
             # Adapter shutdown already drained the registry and no later close would reach a parked

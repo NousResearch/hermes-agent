@@ -374,7 +374,8 @@ def _set_run_status(self, run_id: str, status: str, **fields: Any) -> dict[str, 
         status != previous_status
         or status in TERMINAL_STATUSES
         or bool(field_names & {
-            "output", "error", "usage", "pending_steer", "session_id", "shutdown_requested_at", "delivery"}))
+            "output", "error", "usage", "pending_steer", "session_id", "shutdown_requested_at", "delivery",
+            "echo_user_id"}))
     if run_id in self._run_idempotency_ids and should_persist:
         try:
             self._run_idempotency_store.update_status(run_id, current)
@@ -635,12 +636,12 @@ async def _pending_if_busy_gate(owner, run_id: str, active: bool):
 
 
 async def _replay_or_conflict(
-    self, request, outcome, record, gateway_session_key, _openai_error, *,
-    user_id: Optional[str] = None) -> web.Response:
+    self, request, outcome, record, gateway_session_key, _openai_error) -> web.Response:
     """409 for a fingerprint conflict, else a 202 replay of the already-admitted run.
     When the original request's admission / ``if_busy`` decision is still in flight, waits for it to
     settle: if admission was refused (and the reservation deleted), mirrors the refusal instead of
-    falling back to the stale pre-wait record."""
+    falling back to the stale pre-wait record. Echoes the original accepted user-id decision, never
+    the retry's raw header."""
     if outcome == "conflict":
         return _json_error(
             _openai_error, "Idempotency-Key was already used with a different request payload",
@@ -665,7 +666,8 @@ async def _replay_or_conflict(
         status = record["status"]
     return _accepted_response(
         original_id, status.get("status", "queued"), gateway_session_key, replayed=True,
-        delivery=status.get("delivery", record["status"].get("delivery")), user_id=user_id)
+        delivery=status.get("delivery", record["status"].get("delivery")),
+        user_id=status.get("echo_user_id", record["status"].get("echo_user_id")))
 
 
 @dataclass(slots=True)
@@ -934,8 +936,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             retention_until=_room_retention_until(request))
         if outcome == "conflict" or (outcome == "reused" and record is not None):
             return await _replay_or_conflict(
-                self, request, outcome, record, gateway_session_key, _openai_error,
-                user_id=header_user_id)
+                self, request, outcome, record, gateway_session_key, _openai_error)
     # Enforce concurrency only for a genuinely new run.
     limited = self._concurrency_limited_response()
     if limited is not None:
@@ -966,11 +967,16 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     session_history_delivery = not previous_response_id and not conversation_history
     if not conversation_history and selected_session_id and not previous_response_id:
         conversation_history = await self._conversation_history_for_session(str(selected_session_id))
+    memory_user_id, uid_err = await self._memory_user_id(header_user_id, session_id)
+    if uid_err is not None:
+        return uid_err
+    echo_user_id = self._echo_user_id(header_user_id, memory_user_id)
     q = self._run_streams[run_id] = _RunStream()
     created_at = self._run_streams_created[run_id] = time.time()
     self._run_approval_sessions[run_id] = run_id  # approval session key (see _RunLaunch)
     initial_status = self._set_run_status(
-        run_id, "queued", created_at=created_at, session_id=session_id, model=body.get("model", self._model_name))
+        run_id, "queued", created_at=created_at, session_id=session_id,
+        model=body.get("model", self._model_name), echo_user_id=echo_user_id)
     if idempotency_key:
         outcome, record = self._run_idempotency_store.reserve(
             idempotency_scope, idempotency_key, idempotency_fingerprint, run_id, initial_status,
@@ -981,11 +987,8 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
                 self, run_id, self._run_streams, self._run_streams_created, self._run_approval_sessions,
                 self._run_statuses, self._run_owners)
             return await _replay_or_conflict(
-                self, request, outcome, record, gateway_session_key, _openai_error,
-                user_id=header_user_id)
+                self, request, outcome, record, gateway_session_key, _openai_error)
         self._run_idempotency_ids.add(run_id)
-    memory_user_id = self._memory_user_id(header_user_id, session_id)
-    echo_user_id = self._echo_user_id(header_user_id, memory_user_id)
     async with _pending_if_busy_gate(self, run_id, bool(idempotency_key and if_busy is not None)) as _busy_gate:
         launch = _RunLaunch(
             self, run_id, q, session_id, gateway_session_key, _declared_selected, user_message,

@@ -871,6 +871,15 @@ class TestDeriveChatSessionId:
         assert _derive_chat_session_id("sys", "hello", "work") == _derive_chat_session_id("sys", "hello")
         assert _derive_chat_session_id("sys", "hello", "research") != _derive_chat_session_id("sys", "hello")
 
+    def test_accepted_user_id_namespaces_implicit_chat_id(self):
+        """Two people opening with identical text must not share a derived session."""
+        shared = _derive_chat_session_id("sys", "hello")
+        person_a = _derive_chat_session_id("sys", "hello", user_id="person-a")
+        person_b = _derive_chat_session_id("sys", "hello", user_id="person-b")
+        assert person_a != shared
+        assert person_a != person_b
+        assert person_a == _derive_chat_session_id("sys", "hello", user_id="person-a")
+
 
 # ---------------------------------------------------------------------------
 # /v1/responses endpoint
@@ -2026,9 +2035,32 @@ class TestUserIdHeader:
         assert resp.status == 403
         mock_run.assert_not_called()
 
+    def test_restricted_credential_cannot_set_user_id(self, auth_adapter):
+        class _Req:
+            headers = {"X-Hermes-User-Id": "person-42", "Authorization": "HermesRoom sk-secret"}
+
+        _id, err = auth_adapter._parse_user_id_header(_Req())
+        assert _id is None
+        assert err.status == 403
+
+    @pytest.mark.asyncio
+    async def test_lookup_failure_does_not_accept_the_header(self, auth_adapter):
+        app = _create_app(auth_adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(auth_adapter, "_stored_session_user_id", new_callable=AsyncMock) as lookup, \
+                    patch.object(auth_adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                lookup.return_value = (None, auth_adapter._session_db_unavailable())
+                resp = await cli.post(
+                    "/v1/chat/completions",
+                    headers={"X-Hermes-User-Id": "person-42", "Authorization": "Bearer sk-secret"},
+                    json={"model": "hermes-agent", "messages": [{"role": "user", "content": "hi"}]},
+                )
+        assert resp.status == 503
+        mock_run.assert_not_called()
+
     def test_parser_rejects_control_characters(self, auth_adapter):
         class _Req:
-            headers = {"X-Hermes-User-Id": "bad\nid"}
+            headers = {"X-Hermes-User-Id": "bad\nid", "Authorization": "Bearer sk-secret"}
 
         _id, err = auth_adapter._parse_user_id_header(_Req())
         assert _id is None
@@ -2144,7 +2176,7 @@ class TestUserIdHeader:
     async def test_stored_identity_wins_over_header(self, auth_adapter):
         app = _create_app(auth_adapter)
         async with TestClient(TestServer(app)) as cli:
-            with patch.object(auth_adapter, "_stored_session_user_id", return_value="oauth-user"), \
+            with patch.object(auth_adapter, "_stored_session_user_id", new_callable=AsyncMock, return_value=("oauth-user", None)), \
                     patch.object(auth_adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
                 mock_run.return_value = (
                     {"final_response": "ok", "messages": []},
@@ -2158,6 +2190,89 @@ class TestUserIdHeader:
         assert resp.status == 200
         assert resp.headers.get("X-Hermes-User-Id") is None
         assert mock_run.call_args.kwargs.get("user_id") == "oauth-user"
+
+    @pytest.mark.asyncio
+    async def test_two_users_same_message_do_not_share_parked_provider(self, auth_adapter):
+        captured = []
+
+        def _fake_create_agent(**kwargs):
+            captured.append(kwargs)
+            mock_agent = MagicMock()
+            mock_agent.run_conversation.return_value = {"final_response": "ok", "messages": []}
+            mock_agent.session_prompt_tokens = 0
+            mock_agent.session_completion_tokens = 0
+            mock_agent.session_total_tokens = 0
+            mock_agent.session_id = kwargs.get("session_id")
+            mock_agent._user_id = kwargs.get("user_id")
+            mock_agent._memory_manager = object()
+            return mock_agent
+
+        body = {"model": "hermes-agent", "messages": [{"role": "user", "content": "same opening"}]}
+        app = _create_app(auth_adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(auth_adapter, "_create_agent", side_effect=_fake_create_agent):
+                first = await cli.post(
+                    "/v1/chat/completions", json=body,
+                    headers={"X-Hermes-User-Id": "person-a", "Authorization": "Bearer ***"},
+                )
+                second = await cli.post(
+                    "/v1/chat/completions", json=body,
+                    headers={"X-Hermes-User-Id": "person-b", "Authorization": "Bearer ***"},
+                )
+        assert first.status == second.status == 200
+        assert captured[0]["user_id"] == "person-a"
+        assert captured[1]["user_id"] == "person-b"
+        assert captured[0]["session_id"] != captured[1]["session_id"]
+        assert captured[0].get("memory_manager") is None
+        assert captured[1].get("memory_manager") is None
+
+    @pytest.mark.asyncio
+    async def test_keyed_responses_replay_keeps_accepted_echo(self, auth_adapter):
+        app = _create_app(auth_adapter)
+        body = {"model": "hermes-agent", "input": "hello", "store": False}
+        headers = {
+            "X-Hermes-User-Id": "person-7",
+            "Authorization": "Bearer ***",
+            "Idempotency-Key": "echo-keep",
+        }
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(auth_adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (
+                    {"final_response": "ok", "messages": [], "api_calls": 1},
+                    {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+                )
+                first = await cli.post("/v1/responses", headers=headers, json=body)
+                replay = await cli.post("/v1/responses", headers=headers, json=body)
+        assert first.status == replay.status == 200
+        assert first.headers.get("X-Hermes-User-Id") == "person-7"
+        assert replay.headers.get("X-Hermes-User-Id") == "person-7"
+        assert mock_run.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_keyed_responses_replay_keeps_suppressed_echo(self, auth_adapter):
+        app = _create_app(auth_adapter)
+        body = {"model": "hermes-agent", "input": "hello", "store": False}
+        headers = {
+            "X-Hermes-User-Id": "person-42",
+            "Authorization": "Bearer ***",
+            "Idempotency-Key": "echo-suppress",
+        }
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(
+                auth_adapter, "_stored_session_user_id", new_callable=AsyncMock,
+                return_value=("oauth-user", None),
+            ), patch.object(auth_adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (
+                    {"final_response": "ok", "messages": [], "api_calls": 1},
+                    {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+                )
+                first = await cli.post("/v1/responses", headers=headers, json=body)
+                replay = await cli.post("/v1/responses", headers=headers, json=body)
+        assert first.status == replay.status == 200
+        assert first.headers.get("X-Hermes-User-Id") is None
+        assert replay.headers.get("X-Hermes-User-Id") is None
+        assert mock_run.call_args.kwargs.get("user_id") == "oauth-user"
+        assert mock_run.call_count == 1
 
 
 # ---------------------------------------------------------------------------

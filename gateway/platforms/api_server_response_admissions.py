@@ -87,7 +87,8 @@ def admitted_context(admitted, *, replay=False):
     return dict(session_id=ref.session_id, user_message=rehydrate_api_images(payload.get('text', ''), data.get('media')),
                 conversation_history=data.get('history') or [],
                 instructions=data.get('settings', {}).get('ephemeral_system_prompt'),
-                run_kwargs={}, run_agent=partial(observe_api_turn, admitted),
+                run_kwargs={'echo_user_id': data.get('settings', {}).get('echo_user_id')},
+                run_agent=partial(observe_api_turn, admitted),
                 terminal_replay=replay or row['status'] == 'terminal')
 
 
@@ -212,11 +213,17 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
             overrides=overrides, session_key=gateway_session_key or session_id, to_thread=gate.to_thread)) is not None:
         return None, refused  # today's refusal: this model does not take audio
     from gateway.platforms.api_server import _request_relay_metadata
-    header_user_id = adapter._parse_user_id_header(request)[0]
-    memory_user_id = adapter._memory_user_id(header_user_id, session_id)
+    header_user_id, uid_err = adapter._parse_user_id_header(request)
+    if uid_err is not None:
+        return None, uid_err
+    memory_user_id, uid_err = await adapter._memory_user_id(header_user_id, session_id)
+    if uid_err is not None:
+        return None, uid_err
+    echo_user_id = adapter._echo_user_id(header_user_id, memory_user_id)
     run_kwargs = dict(user_message=user_message, conversation_history=history,
         ephemeral_system_prompt=instructions, session_id=session_id,
         gateway_session_key=gateway_session_key, bind_declared_conversation=declared_selected,
+        echo_user_id=echo_user_id,
         **overrides, route=route, relay_metadata=_request_relay_metadata(body))
     if memory_user_id:
         run_kwargs["user_id"] = memory_user_id

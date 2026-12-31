@@ -951,7 +951,8 @@ class OpenAICompatRoutesMixin:
             # one Hermes session; namespaced by the routed profile (#123989).
             first_user = next(
                 (cm.get("content", "") for cm in conversation_messages if cm.get("role") == "user"), "")
-            session_id = _derive_chat_session_id(system_prompt, first_user, _api_request_profile.get())
+            session_id = _derive_chat_session_id(
+                system_prompt, first_user, _api_request_profile.get(), header_user_id)
             session_id, lookup_error = await self._implicit_chat_session(request, session_id)
             if lookup_error is not None:
                 return lookup_error
@@ -967,7 +968,9 @@ class OpenAICompatRoutesMixin:
         if (refused := await audio_refusal(self, conversation_messages, lambda: _parse_chat_messages(messages)[2],
                 route=route, overrides=agent_overrides, session_key=gateway_session_key or session_id)) is not None:
             return refused  # today's refusal: this model does not take audio
-        memory_user_id = self._memory_user_id(header_user_id, session_id)
+        memory_user_id, uid_err = await self._memory_user_id(header_user_id, session_id)
+        if uid_err is not None:
+            return uid_err
         echo_user_id = self._echo_user_id(header_user_id, memory_user_id)
         run_kwargs = dict(
             user_message=user_message, conversation_history=history,
@@ -1456,8 +1459,7 @@ class OpenAICompatRoutesMixin:
         session_id, user_message = context['session_id'], context['user_message']
         conversation_history, instructions = context['conversation_history'], context['instructions']
         run_kwargs, run_agent = context['run_kwargs'], context['run_agent']
-        memory_user_id = run_kwargs.get("user_id")
-        echo_user_id = self._echo_user_id(header_user_id, memory_user_id)
+        echo_user_id = run_kwargs.get("echo_user_id")
         response_store = self._current_response_store()
         response_id, created_at = await _response_identity(response_store, durable_key)
         response_model = body.get('model', self._model_name)

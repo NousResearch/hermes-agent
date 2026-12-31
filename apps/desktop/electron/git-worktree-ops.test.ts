@@ -119,6 +119,8 @@ test.skipIf(process.platform === 'win32')('a failing post-checkout hook does not
 
     assert.match((await switchBranch(dir, 'other', 'git')).hookError ?? '', /setup broke/)
     assert.equal(branchAt(dir), 'other')
+    // A new chat on the branch that is already checked out switches to it again.
+    assert.deepEqual(await switchBranch(dir, 'other', 'git'), { branch: 'other' })
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

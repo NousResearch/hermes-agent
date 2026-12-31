@@ -2,7 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
-import { type ChatMessage, type ChatMessagePart, chatMessageText, textPart, toChatMessages, upsertToolPart } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  type ChatMessagePart,
+  chatMessageText,
+  textPart,
+  toChatMessages,
+  upsertToolPart
+} from '@/lib/chat-messages'
 import { $desktopOnboarding, consumePendingCredentialWarning } from '@/store/onboarding'
 import {
   $currentBranch,
@@ -19,6 +26,8 @@ import {
   workspaceCwdBelongsToSelectedSession
 } from '@/store/session'
 import type { SessionInfo, SessionMessage, SessionResumeResult } from '@/types/hermes'
+
+import { reconcileAuthoritativeChatMessages } from './resume-reconcile'
 
 import {
   appendLiveSessionProjection,
@@ -2405,6 +2414,121 @@ describe('applyStoredSessionPreviewRuntimeInfo does not persist the preview', ()
 })
 
 describe('Published #121990 regression cases on current main', () => {
+  it('keeps the steer inside a shifted folded page through the source-row resume route', () => {
+    const rows: SessionMessage[] = [
+      {
+        id: 30,
+        timestamp: 30,
+        role: 'assistant',
+        content: 'Before',
+        tool_calls: [{ id: 'before', function: { name: 'read_file', arguments: '{}' } }]
+      },
+      { id: 31, timestamp: 31, role: 'tool', content: 'ok', tool_call_id: 'before' },
+      { id: 40, timestamp: 40, role: 'assistant', content: 'Bridge' },
+      {
+        id: 50,
+        timestamp: 50,
+        role: 'assistant',
+        content: 'After',
+        tool_calls: [{ id: 'after', function: { name: 'patch', arguments: '{}' } }]
+      },
+      { id: 51, timestamp: 51, role: 'tool', content: 'ok', tool_call_id: 'after' }
+    ]
+    const previous = [
+      msg('user-original', 'user', 'Inspect', { rowId: 10 }),
+      streamingMsg('assistant-stream-before', '', {
+        rowId: 30,
+        timestamp: 30,
+        parts: [{ type: 'tool-call', toolCallId: 'before', toolName: 'read_file' }],
+        pending: false,
+        interim: true
+      }),
+      msg('user-correction', 'user', 'redirect'),
+      streamingMsg('stored-bridge', 'Bridge', { rowId: 40, timestamp: 40, pending: false }),
+      streamingMsg('assistant-stream-after', '', {
+        parts: [{ type: 'tool-call', toolCallId: 'after', toolName: 'patch' }]
+      })
+    ]
+    const projection = {
+      session_id: 'rt',
+      turn_started_at: 10,
+      inflight: {
+        user: 'Inspect',
+        assistant: 'BeforeBridgeAfter tail',
+        streaming: true,
+        corrections: ['redirect'],
+        correction_offsets: [6]
+      }
+    }
+    const page = toChatMessages(rows)
+    const result = reconcileAuthoritativeChatMessages(page, previous, projection, rows)
+    const steer = result.findIndex(message => chatMessageText(message) === 'redirect')
+    const before = result.findIndex(message =>
+      message.parts.some(part => part.type === 'tool-call' && part.toolCallId === 'before')
+    )
+    const after = result.findIndex(message =>
+      message.parts.some(part => part.type === 'tool-call' && part.toolCallId === 'after')
+    )
+    expect(before).toBeLessThan(steer)
+    expect(steer).toBeLessThan(after)
+    expect(result.filter(message => chatMessageText(message) === 'redirect')).toHaveLength(1)
+    expect(
+      result.flatMap(message => message.parts).filter(part => part.type === 'tool-call' && part.toolCallId === 'after')
+    ).toHaveLength(1)
+  })
+
+  it('keeps stopped reply terminal metadata only on the last fragment and never copies a foreign UID', () => {
+    const rows: SessionMessage[] = [
+      {
+        id: 30,
+        message_uid: 'first-uid',
+        role: 'assistant',
+        content: 'Before',
+        tool_calls: [{ id: 'before', function: { name: 'read_file', arguments: '{}' } }]
+      },
+      { id: 31, role: 'tool', content: 'ok', tool_call_id: 'before' },
+      {
+        id: 50,
+        message_uid: 'second-uid',
+        role: 'assistant',
+        content: 'After',
+        tool_calls: [{ id: 'after', function: { name: 'patch', arguments: '{}' } }]
+      },
+      { id: 51, role: 'tool', content: 'ok', tool_call_id: 'after' },
+      {
+        id: 52,
+        message_uid: 'terminal-uid',
+        role: 'assistant',
+        content: 'Stopped',
+        display_metadata: JSON.stringify({ interrupted: true, runtime_footer: 'terminal footer' })
+      }
+    ]
+    const stored = toChatMessages(rows)
+    expect(stored).toHaveLength(1)
+    expect(stored[0].interrupted).toBe(true)
+    expect(stored[0].runtimeFooter).toBe('terminal footer')
+    const previous = [
+      streamingMsg('assistant-stream-before', '', {
+        parts: [{ type: 'tool-call', toolCallId: 'before', toolName: 'read_file' }],
+        pending: false,
+        interim: true
+      }),
+      msg('user-correction', 'user', 'redirect'),
+      streamingMsg('assistant-stream-after', '', {
+        parts: [{ type: 'tool-call', toolCallId: 'after', toolName: 'patch' }]
+      })
+    ]
+    const fragments = reconcileDurableHistory(stored, previous).filter(message => message.role === 'assistant')
+    expect(fragments).toHaveLength(2)
+    expect(fragments[0].interrupted).toBeUndefined()
+    expect(fragments[0].runtimeFooter).toBeUndefined()
+    expect(fragments[0].durableComplete).toBeUndefined()
+    expect(fragments[0].messageUid).toBe('first-uid')
+    expect(fragments[1].interrupted).toBe(true)
+    expect(fragments[1].runtimeFooter).toBe('terminal footer')
+    expect(fragments[1].messageUid).not.toBe('first-uid')
+  })
+
   it('keeps an unpersisted mid-turn correction ahead of later tool work on a shifted history page', () => {
     const prompt = msg('stored-prompt', 'user', 'Investigate', { rowId: 10 })
 

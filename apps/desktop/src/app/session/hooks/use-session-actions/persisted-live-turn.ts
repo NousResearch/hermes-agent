@@ -382,14 +382,20 @@ function reconcileTruncatedTurn(
     return null
   }
 
-  const history = reconcileDurableHistory(messages, previous.slice(0, lastStored + 1))
+  // Keep the full turn available as correction-anchor evidence. Only the
+  // bound prefix is reconciled here; the unsaved tail below is still subject
+  // to the existing snapshot subtraction and tool deduplication.
+  const history = reconcileDurableHistory(messages, previous.slice(0, lastStored + 1), previous)
   const local = withoutStoredLiveSteps([...history, ...shown], previous).slice(history.length)
   const projected = appendLiveSessionProjection([], remainder)
 
   // Without local bubbles the projection keeps its own order of replies and corrections.
   const tail = local.length
     ? [
-        ...mergeLiveAssistantRun(projected.filter(message => message.role === 'assistant'), local),
+        ...mergeLiveAssistantRun(
+          projected.filter(message => message.role === 'assistant'),
+          local
+        ),
         ...projected.filter(message => message.role !== 'assistant')
       ]
     : projected

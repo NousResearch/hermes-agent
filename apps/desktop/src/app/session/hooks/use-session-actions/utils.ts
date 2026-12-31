@@ -219,9 +219,13 @@ export function preserveEquivalentTranscript(current: ChatMessage[], next: ChatM
 
 /** Durable history against the local view: role-ordinal pairing, then the
  *  local pending turn and local assistant errors the DB cannot know about. */
-export function reconcileDurableHistory(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+export function reconcileDurableHistory(
+  messages: ChatMessage[],
+  previous: ChatMessage[],
+  correctionAnchors = previous
+): ChatMessage[] {
   const reconciled = reconcileResumeMessages(messages, previous)
-  const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous)
+  const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous, correctionAnchors)
 
   return preserveLocalAssistantErrors(withPendingTurn, previous)
 }
@@ -601,7 +605,8 @@ function durableFoldCoversLiveResponse(folds: ChatMessage[], live: ChatMessage):
 
 export function preserveLocalPendingTurnMessages(
   nextMessages: ChatMessage[],
-  previousMessages: ChatMessage[]
+  previousMessages: ChatMessage[],
+  correctionAnchors = previousMessages
 ): ChatMessage[] {
   if (!previousMessages.length) {
     return nextMessages
@@ -899,23 +904,32 @@ export function preserveLocalPendingTurnMessages(
   // The acknowledged boundary may itself land on a post-correction tool
   // bubble on a subsequent refresh. Inspect the cached user occurrence even
   // then; no durable user row has acknowledged that correction yet.
-  for (const [localIndex, message] of previousMessages.entries()) {
+  for (const [localIndex, message] of correctionAnchors.entries()) {
     if (
       message.role !== 'user' ||
+      (correctionAnchors !== previousMessages && !previousMessages.includes(message)) ||
       !message.id.startsWith('user-') ||
       message.rowId !== undefined ||
       nextIds.has(message.id) ||
       message.id.startsWith('user-queued-') ||
-      acknowledgedUserCandidates.some(candidate => isCommittedPrompt(candidate) && candidate.rowId !== undefined && optimisticUserMatchesCommitted(message, candidate)) ||
-      contentRefusedCounterparts.some(candidate => textWithoutReferenceLines(chatMessageText(candidate)) === textWithoutReferenceLines(chatMessageText(message)))
+      acknowledgedUserCandidates.some(
+        candidate =>
+          isCommittedPrompt(candidate) &&
+          candidate.rowId !== undefined &&
+          optimisticUserMatchesCommitted(message, candidate)
+      ) ||
+      contentRefusedCounterparts.some(
+        candidate =>
+          textWithoutReferenceLines(chatMessageText(candidate)) === textWithoutReferenceLines(chatMessageText(message))
+      )
     ) {
       continue
     }
 
-    const precedingUser = previousMessages.findLastIndex((row, index) => index < localIndex && isPrompt(row))
-    const nextUser = previousMessages.findIndex((row, index) => index > localIndex && isPrompt(row))
-    const before = previousMessages.slice(precedingUser + 1, localIndex)
-    const after = previousMessages.slice(localIndex + 1, nextUser < 0 ? undefined : nextUser)
+    const precedingUser = correctionAnchors.findLastIndex((row, index) => index < localIndex && isPrompt(row))
+    const nextUser = correctionAnchors.findIndex((row, index) => index > localIndex && isPrompt(row))
+    const before = correctionAnchors.slice(precedingUser + 1, localIndex)
+    const after = correctionAnchors.slice(localIndex + 1, nextUser < 0 ? undefined : nextUser)
     const beforeIndex = Math.max(-1, ...before.map(storedToolIndex))
     const afterIndex = after.map(storedToolIndex).find(index => index >= 0) ?? -1
 
@@ -1072,6 +1086,19 @@ export function preserveLocalPendingTurnMessages(
       // must not inherit them.
       if (rowId !== fold.rowId) {
         delete fragment.reactions
+        delete fragment.messageUid
+      }
+
+      // The folded terminal state belongs only to its final fragment, not
+      // the earlier tool round separated by a local correction.
+      if (zeroSpan) {
+        delete fragment.durableComplete
+        delete fragment.interrupted
+        delete fragment.runtimeFooter
+        delete fragment.completedAt
+        delete fragment.durationS
+        delete fragment.persistedTurn
+        fragment.interim = true
       }
 
       return fragment

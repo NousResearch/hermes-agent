@@ -1419,7 +1419,7 @@ export const zhOverrides = {
       deleteFailed: '删除失败',
       title: '自定义端点',
       deleteEndpoint: '删除端点',
-      emptyDescription: '在下方添加兼容 OpenAI 的端点。',
+      emptyDescription: '每个智能体都有自己的自定义端点。在下方添加兼容 OpenAI 的端点。',
       emptyTitle: '暂无自定义端点',
       namePlaceholder: '我的代理',
       contextPlaceholder: '自动'
@@ -3108,6 +3108,7 @@ export const zhOverrides = {
     importProfile: '导入配置档案…',
     exportProfile: '导出配置档案…',
     imported: '配置档案已导入',
+    importLeftOut: '未从共享的 config.yaml 复制（如有需要请自行设置）',
     exported: '配置档案已导出',
     failedImport: '导入配置档案失败',
     failedExport: '导出配置档案失败',
@@ -4325,7 +4326,7 @@ export const zhOverrides = {
   pageDescriptions: {
     library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
     agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
-    providers: '你的智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
+    providers: '此智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
     toolsKeys: '让你的智能体使用外部工具（如网页搜索或语音）的密钥。',
     mainModel: '新对话开始使用的模型，以及它的思考强度。',
     behavior: '你的智能体如何与你交流，以及在对话中显示什么。',
@@ -4515,7 +4516,14 @@ export const zhOverrides = {
       off: '关闭',
       offDescription: '不显示审批提示，直接运行',
       unread: '未知',
-      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。'
+      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。',
+      managedDescription: '由管理员或安装 Hermes 的软件包管理器设定，无法在此处更改。',
+      notSaved: '无法将新模式保存到此智能体的设置中。',
+      yoloDescription:
+        '此对话已开启 YOLO，运行时不会请求审批。在对话中输入 /yolo 即可关闭。下方的模式适用于此智能体的其他对话。',
+      unchangedTitle: '审批模式未更改',
+      unchangedMessage: mode => `审批模式仍为${mode}，所请求的更改未生效。`,
+      updateFailed: mode => `审批模式仍为${mode}`
     },
     statusbar: {
       unknown: '未知',

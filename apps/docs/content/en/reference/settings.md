@@ -35,7 +35,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 ## Sections
 
-1026 settings in 102 sections, plus [78 without a default](#settings-without-a-default).
+[Settings without a default](#settings-without-a-default) are listed last.
 
 [agent](#agent) · [approvals](#approvals) · [attachments](#attachments) · [auth](#auth) · [auxiliary](#auxiliary) · [bedrock](#bedrock) · [bot_desktop](#bot_desktop) · [bot_mode](#bot_mode) · [browser](#browser) · [checkpoints](#checkpoints) · [code_execution](#code_execution) · [command_allowlist](#command_allowlist) · [compression](#compression) · [computer_use](#computer_use) · [context](#context) · [context_file_max_chars](#context_file_max_chars) · [context_file_read_timeout](#context_file_read_timeout) · [credential_pool_strategies](#credential_pool_strategies) · [cron](#cron) · [curator](#curator) · [dashboard](#dashboard) · [database](#database) · [delegation](#delegation) · [desktop](#desktop) · [discord](#discord) · [display](#display) · [doctor](#doctor) · [fallback](#fallback) · [fallback_providers](#fallback_providers) · [file_read_max_chars](#file_read_max_chars) · [gateway](#gateway) · [goals](#goals) · [hooks](#hooks) · [hooks_auto_accept](#hooks_auto_accept) · [hosted_rooms](#hosted_rooms) · [human_delay](#human_delay) · [kanban](#kanban) · [local_runtime](#local_runtime) · [logging](#logging) · [loops](#loops) · [lsp](#lsp) · [matrix](#matrix) · [mattermost](#mattermost) · [max_concurrent_sessions](#max_concurrent_sessions) · [max_live_sessions](#max_live_sessions) · [mcp](#mcp) · [mcp_discovery_timeout](#mcp_discovery_timeout) · [mcp_single_query_discovery_timeout](#mcp_single_query_discovery_timeout) · [memory](#memory) · [moa](#moa) · [model](#model) · [model_catalog](#model_catalog) · [model_overrides](#model_overrides) · [models_dev](#models_dev) · [monitoring](#monitoring) · [network](#network) · [nous](#nous) · [onboarding](#onboarding) · [openrouter](#openrouter) · [paste_collapse_char_threshold](#paste_collapse_char_threshold) · [paste_collapse_threshold](#paste_collapse_threshold) · [paste_collapse_threshold_fallback](#paste_collapse_threshold_fallback) · [personalities](#personalities) · [platform_hints](#platform_hints) · [plugins](#plugins) · [prefill_messages_file](#prefill_messages_file) · [privacy](#privacy) · [prompt_caching](#prompt_caching) · [providers](#providers) · [proxy](#proxy) · [quick_commands](#quick_commands) · [runtime](#runtime) · [secrets](#secrets) · [security](#security) · [session](#session) · [session_search](#session_search) · [sessions](#sessions) · [skills](#skills) · [slack](#slack) · [streaming](#streaming) · [stt](#stt) · [telegram](#telegram) · [telemetry](#telemetry) · [terminal](#terminal) · [timezone](#timezone) · [tool_loop_guardrails](#tool_loop_guardrails) · [tool_output](#tool_output) · [tools](#tools) · [toolsets](#toolsets) · [tts](#tts) · [updates](#updates) · [vault](#vault) · [vertex](#vertex) · [vision](#vision) · [voice](#voice) · [wake_word](#wake_word) · [web](#web) · [webapp](#webapp) · [whatsapp](#whatsapp) · [worktree_min_free_gb](#worktree_min_free_gb) · [worktrees](#worktrees) · [x_search](#x_search)
 
@@ -136,6 +136,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 |---|---|---|---|---|
 | `auth.adopt_external_logins` | `true` |  |  | [Credential Pools](../user-guide/features/credential-pools.md) |
 | `auth.codex_login_flow` | `"device_code"` |  |  | [Credential Pools](../user-guide/features/credential-pools.md) |
+| `auth.inherit_default_logins` | `true` |  |  | [Agents: Running Multiple Agents (#profiles-running-multiple-agents)](../user-guide/profiles.md) |
 
 ## auxiliary [#auxiliary]
 
@@ -1242,7 +1243,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `stt.local.initial_prompt` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.language` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.logprob_threshold` | `-1.0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `stt.local.model` | `"base"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `stt.local.model` | `"tinyasr"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.no_speech_prob_threshold` | `0.6` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.unload_after_idle_seconds` | `0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `stt.local.vad` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

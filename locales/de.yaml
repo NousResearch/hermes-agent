@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "Verwendung: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Profil '{name}' unter {path} importiert"
+      left_out: "Nicht aus der geteilten config.yaml übernommen (bei Bedarf selbst setzen): {settings}"
       wrapper_created: "Wrapper erstellt: {path}"
       use_it: "Verwenden mit: hermes -p {name}"
     stop:
@@ -3895,7 +3896,7 @@ tips:
   t149: "Beginnt eine Cron-Antwort mit [SILENT], wird die Zustellung unterdrückt — nützlich für reine Überwachungs-Jobs."
   t150: "Cron unterstützt relative Verzögerungen (30m), Intervalle (every 2h), Cron-Ausdrücke und ISO-Zeitstempel."
   t151: "Cron-Jobs laufen in völlig frischen Agenten-Sitzungen — die Prompts müssen in sich geschlossen sein."
-  t152: "Der Sprachmodus funktioniert ganz ohne API-Schlüssel, wenn faster-whisper installiert ist (kostenlose lokale Spracherkennung)."
+  t152: "Der Sprachmodus funktioniert ganz ohne API-Schlüssel: Die Spracherkennung läuft kostenlos auf diesem Rechner."
   t153: "Fünf TTS-Anbieter verfügbar: Edge TTS (kostenlos), ElevenLabs, OpenAI, NeuTTS (kostenlos, lokal), MiniMax."
   t154: "/voice on aktiviert den Sprachmodus in der CLI. Ctrl+B schaltet die Push-to-Talk-Aufnahme um."
   t155: "Streaming-TTS spielt Sätze ab, sobald sie generiert werden — Sie müssen nicht auf die vollständige Antwort warten."

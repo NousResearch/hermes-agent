@@ -268,9 +268,9 @@ export function createSshLineChannel(options: SshLineChannelOptions): SshLineCha
       clearTimeout(helloTimer)
       const reason = stderr.split(/\r?\n/).filter(Boolean).pop()
 
-      const error = channelError(
-        `The remote command ended (exit ${code ?? 'unknown'})${reason ? `: ${reason}` : '.'}`,
-        'line-channel-closed'
+      const error = Object.assign(
+        channelError(`The remote command ended (exit ${code ?? 'unknown'})${reason ? `: ${reason}` : '.'}`),
+        { exitCode: code }
       )
 
       helloReject(error)

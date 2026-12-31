@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useId, useState } from 'react'
 
+import { captureLibraryRecords } from '@/app/session/hooks/use-session-actions/deletion-owner'
 import { restoreListedSession } from '@/app/session/hooks/use-session-actions/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -157,9 +158,12 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
       const rowKey = archivedSessionKey(session)
       setBusyKey(rowKey)
+      const owner = sessionOwnerRouteFromRow(session) ?? session.profile
+      const forgetLibraryRecords = captureLibraryRecords(owner, session)
 
       try {
-        await deleteSession(session.id, sessionOwnerRouteFromRow(session) ?? session.profile)
+        await deleteSession(session.id, owner)
+        forgetLibraryRecords([session.id, session._lineage_root_id, ...(session._lineage_ids ?? [])])
         forgetArchivedSession(session.id, session)
         // Permanent delete bypasses removeSession, so retire the persisted
         // unread state here too rather than leaving it to rot.

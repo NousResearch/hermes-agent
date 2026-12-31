@@ -5,6 +5,7 @@ import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
+import { labelWithoutLeadingRefs } from '@/components/assistant-ui/reference-kinds'
 import {
   branchRowSessions,
   type ChatMessage,
@@ -72,7 +73,7 @@ export function markReasoningEffortPending(state: ClientSessionState): ClientSes
 }
 
 export function sessionTitle(session: SessionInfo): string {
-  return session.title?.trim() || session.preview?.trim() || 'Untitled session'
+  return session.title?.trim() || labelWithoutLeadingRefs(session.preview?.trim() ?? '') || 'Untitled session'
 }
 
 /** What a session is called before it has been sent — and before its composer

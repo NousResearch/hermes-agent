@@ -19,7 +19,6 @@ import { ExternalOpenFailedDialog } from '@/components/external-open-failed-dial
 import { FindBar } from '@/components/find-bar'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
 import { PendingMemoryDialog } from '@/components/memory/pending-memory-dialog'
-import { NotificationStack } from '@/components/notifications'
 import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
@@ -134,6 +133,7 @@ import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
 import {
   CRON_ROUTE,
+  noteChatAddress,
   routeSessionId,
   sessionRoute,
   SETTINGS_ROUTE,
@@ -164,6 +164,7 @@ import { startWorkspaceSession } from '../session/workspace-session-target'
 import { commandCenterRedirectTarget } from '../settings/command-center-redirect'
 import { settingsEntryRoute } from '../settings/last-page'
 import { PluginInstallModal } from '../settings/plugin-install-modal'
+import { providerSettingsRoute } from '../settings/provider-settings-route'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
@@ -185,6 +186,7 @@ import { UpdatesOverlay } from '../updates-overlay'
 
 import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
+import { ErrorToasts } from './error-toasts'
 import { submitToFrontChat } from './front-chat'
 import { useAskHermesRun } from './hooks/use-ask-hermes-run'
 import {
@@ -543,6 +545,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useEffect(() => {
     syncWorkspaceRoute(location.pathname)
   }, [location.pathname])
+  useEffect(() => noteChatAddress(location.pathname, location.search), [location.pathname, location.search])
   useSessionHistoryReplay(navigate)
 
   const {
@@ -630,8 +633,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     queryClient,
     requestGateway
   })
-
-  const openProviderSettings = useCallback(() => navigate(`${SETTINGS_ROUTE}?tab=providers`), [navigate])
 
   useOpenKeybindsListener(navigate)
   useCreditsNoticeDemo()
@@ -1231,8 +1232,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       togglePin(id, session, knownOwnerForSession(id))
     },
     onTranscribeAudio: transcribeVoiceAudio,
-    onTriggerCronJob: jobId =>
-      triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope)
+    onTriggerCronJob: (jobId, ownerProfile) =>
+      triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope, ownerProfile)
         .then(() => undefined)
         .catch(() => undefined),
     followDefaultModel,
@@ -1383,7 +1384,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <SessionPickerOverlay onResume={(id, row) => openSessionFromPicker(id, navigate, 'in-place', row)} />
         <ModelVisibilityOverlay
           gateway={gateway || undefined}
-          onOpenProviders={openProviderSettings}
+          onOpenProviders={owner => void navigate(providerSettingsRoute(owner))}
           ownerConnectionId={activeConnectionId || undefined}
           profile={activeGatewayProfile}
         />
@@ -1470,7 +1471,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         )}
 
         {/* Toasts above everything. */}
-        <NotificationStack />
+        <ErrorToasts />
 
         {/* Shell modal hosts: confirm()'s question + the install gate's connect-to-existing step. */}
         <ShellModalHosts />

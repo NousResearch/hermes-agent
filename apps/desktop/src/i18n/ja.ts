@@ -1409,6 +1409,9 @@ export const jaOverrides = {
       searchAll: 'すべての設定を検索',
       agentPrefix: 'エージェント'
     },
+    customEndpoints: {
+      emptyDescription: 'エージェントごとに独自のカスタムエンドポイントがあります。下で OpenAI 互換のエンドポイントを追加してください。'
+    },
     profileScope: {
       appliesTo: '適用対象',
       editsProfile: profile => `このページの変更は「${profile}」プロファイルに適用されます。`
@@ -2251,6 +2254,7 @@ export const jaOverrides = {
     importProfile: 'プロファイルをインポート…',
     exportProfile: 'プロファイルをエクスポート…',
     imported: 'プロファイルをインポートしました',
+    importLeftOut: '共有された config.yaml からコピーしなかった設定（必要なら自分で設定してください）',
     exported: 'プロファイルをエクスポートしました',
     failedImport: 'プロファイルのインポートに失敗しました',
     failedExport: 'プロファイルのエクスポートに失敗しました',
@@ -3587,7 +3591,14 @@ export const jaOverrides = {
       off: 'オフ',
       offDescription: '承認プロンプトなしで実行します',
       unread: '不明',
-      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。'
+      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。',
+      managedDescription: '管理者、または Hermes をインストールしたパッケージマネージャーが設定しているため、ここでは変更できません。',
+      notSaved: '新しいモードをこのエージェントの設定に保存できませんでした。',
+      yoloDescription:
+        'このチャットは YOLO がオンのため、承認を求めずに実行されます。オフにするにはチャットで /yolo と入力してください。下のモードはこのエージェントの他のチャットに適用されます。',
+      unchangedTitle: '承認モードは変更されていません',
+      unchangedMessage: mode => `承認モードは${mode}のままです。要求した変更は反映されませんでした。`,
+      updateFailed: mode => `承認モードは${mode}のままです`
     },
     statusbar: {
       unknown: '不明',
@@ -4588,7 +4599,7 @@ export const jaOverrides = {
   pageDescriptions: {
     library: 'エージェントが作成または保存した画像・ファイル・リンクを、ひとつの場所にまとめます。',
     agent: 'このエージェントにできること、知っていること、そして自律的に動くタイミング。',
-    providers: 'エージェントが利用する AI サービスです。アカウントでサインインするか、キーを追加してください。',
+    providers: 'このエージェントが利用する AI サービスです。アカウントでサインインするか、キーを追加してください。',
     toolsKeys: 'ウェブ検索や音声など、外部ツールをエージェントが使うためのキーです。',
     mainModel: '新しいチャットが使うモデルと、その思考の深さ。',
     behavior: 'エージェントの話し方と、チャットでの表示内容。',

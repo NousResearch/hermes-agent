@@ -366,6 +366,28 @@ describe('AssistantMessage branch button visibility (bug #2 fix)', () => {
     await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1))
   })
 
+  it.each([false, true])('announces deferred compression as a status (toolsMayHaveRun=%s)', async toolsMayHaveRun => {
+    const failed = failedMessage({
+      code: 'compression_deferred',
+      layer: 'gateway',
+      message: 'Context compression is already running for this session.',
+      retryable: !toolsMayHaveRun,
+      toolsMayHaveRun
+    })
+
+    render(<Harness assistant={failed} />)
+
+    const deferred = codes.compression_deferred
+    const title = await screen.findByText(copy(deferred.title))
+    const body = toolsMayHaveRun ? deferred.bodyNoRetry : deferred.body
+
+    expect(title.closest('[role="status"]')).toBeTruthy()
+    expect(body && screen.getByText(copy(body))).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorDetails })).toBeNull()
+    expect(Boolean(screen.queryByRole('button', { name: en.assistant.thread.errorRetry }))).toBe(!toolsMayHaveRun)
+  })
+
   it('offers no Retry on the error card of a turn a delivered result started', async () => {
     const failed = failedMessage({ code: 'stream_drop', layer: 'streaming', retryable: true })
     const prompted = render(<Harness assistant={failed} />)
@@ -914,6 +936,18 @@ describe('used-up free allowance', () => {
     await waitFor(() => expect(screen.getByTestId('location').textContent).toMatch(/\?tab=providers$/))
     expect($settingsScopeProfile.get()).toBe('work')
   })
+
+  it('signs in on the machine of the chat when the window is on another one', async () => {
+    const owner = { connectionId: 'studio', profile: 'work' }
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, ...owner }}>
+        <Harness assistant={failedMessage({ code: 'free_tier_rate_limited', layer: 'provider', retryable: true })} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: en.assistant.thread.errorSignInFreeTier })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', owner)
+  })
 })
 
 describe('switch provider on a live session (#95066)', () => {
@@ -1037,6 +1071,20 @@ describe('expired OAuth grant recovery', () => {
 
     ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: 'bot-b' })
+  })
+
+  it.each([
+    ['default', 'default'],
+    [null, null]
+  ])('keeps an agent named %s apart from an unnamed one', async (profile, sent) => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: sent })
   })
 })
 

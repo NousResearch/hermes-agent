@@ -1873,7 +1873,7 @@ def register(ctx):
     ctx.register_hook("pre_transcription", add_vocab)
 ```
 
-Not every backend accepts a prompt. `local` maps it to faster-whisper's `initial_prompt`; `openai`, `groq`, `mistral`, and `deepinfra` send it as `prompt`; `xai`, `elevenlabs`, `local_command`, and `type: command` providers log at DEBUG and transcribe without it. See the [provider support table](../configuration.mdx#transcription-prompt-vocabulary-hints) for the full matrix and the privacy boundary. Hook-plumbing errors are fail-open: the dispatch continues with the unmodified request.
+Not every backend accepts a prompt. `local` uses it as names and terms to expect (Whisper's `initial_prompt`); `openai`, `groq`, `mistral`, and `deepinfra` send it as `prompt`; `xai`, `elevenlabs`, `local_command`, and `type: command` providers log at DEBUG and transcribe without it. See the [provider support table](../configuration.mdx#transcription-prompt-vocabulary-hints) for the full matrix and the privacy boundary. Hook-plumbing errors are fail-open: the dispatch continues with the unmodified request.
 
 ---
 
@@ -2565,5 +2565,6 @@ Because `delivery_id` and `timestamp` live **inside the signed body**, a verifie
 - **Redirects are never followed.** A 3xx response is treated as a misconfiguration and logged — following a redirected POST would silently drop the signed payload. Point the `url` at the final endpoint.
 - **Bounded queue.** If the queue backs up (dead endpoint, event storm), new events are dropped with a warning rather than consuming unbounded memory.
 - **No consent prompt.** Outbound targets execute no code on your machine — they receive data at a URL you configured. `HERMES_SAFE_MODE=1` still skips registration, same as plugins and shell hooks. Note that payloads include tool inputs and event metadata, so only point targets at endpoints you trust, and prefer `https://`.
+- **Credentials are masked.** API keys, tokens, `KEY=value` secrets and URL credentials in `tool_input` and `extra` are masked before the body is signed, even with `security.redact_secrets: false`. A secret with no recognizable shape is not detected, so the advice about trusted endpoints still applies. `on_stream_delta` events are masked one fragment at a time: a secret split over several fragments can be put together again by the receiver, so subscribe to `post_llm_call` instead when the full text is enough.
 
 `hermes hooks list` shows configured outbound targets alongside shell hooks, including whether each target is signed.

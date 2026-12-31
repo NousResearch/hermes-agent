@@ -3010,6 +3010,7 @@ cli:
     import:
       usage: "Használat: /backup import <archive.tar.gz> [--name <név>]"
       imported: "✓ A(z) '{name}' profil importálva ide: {path}"
+      left_out: "Nem lett átvéve a megosztott config.yaml fájlból (szükség esetén állítsd be magad): {settings}"
       wrapper_created: "Indítószkript létrehozva: {path}"
       use_it: "Használat: hermes -p {name}"
     stop:
@@ -3912,7 +3913,7 @@ tips:
   t149: "Ha egy cron válasz [SILENT] jelöléssel kezdődik, a kézbesítés elmarad – hasznos a csak figyelő feladatoknál."
   t150: "A cron támogatja a relatív késleltetést (30m), az intervallumokat (every 2h), a cron kifejezéseket és az ISO időbélyegeket."
   t151: "A cron feladatok teljesen új ügynök-munkamenetben futnak – a promptoknak önállóan érthetőnek kell lenniük."
-  t152: "A hangmód API-kulcs nélkül is működik, ha a faster-whisper telepítve van (ingyenes helyi beszédfelismerés)."
+  t152: "A hangmód API-kulcs nélkül is működik: a beszédfelismerés ingyen fut ezen a gépen."
   t153: "Öt TTS-szolgáltató érhető el: Edge TTS (ingyenes), ElevenLabs, OpenAI, NeuTTS (ingyenes, helyi), MiniMax."
   t154: "A /voice on bekapcsolja a hangmódot a CLI-ben. A Ctrl+B a push-to-talk felvételt kapcsolja be és ki."
   t155: "A streamelt TTS mondatonként játssza le a szöveget, ahogy elkészül – nem kell a teljes válaszra várnod."

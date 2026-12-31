@@ -628,7 +628,7 @@ def _format_connect_error(exc: BaseException) -> str:
             text = "" if getattr(current, "exceptions", None) else str(current).strip()
             if text:
                 messages.append(text)
-            elif not _exc_children(current):
+            elif isinstance(current, TimeoutError) or not _exc_children(current):
                 messages.append(current.__class__.__name__)
         return messages or [exc.__class__.__name__]
 

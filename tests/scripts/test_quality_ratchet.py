@@ -269,6 +269,16 @@ def test_the_maintainers_switch_on_the_base_makes_a_diff_advisory(repo):
     assert code == 0 and {(f["file"], f["severity"]) for f in added} == {("pkg/c.py", "warning")}
 
 
+def test_a_file_in_a_declared_encoding_is_measured(repo):
+    path = repo / "pkg/latin.py"
+    path.write_bytes("# coding: latin-1\nX = 'caf\xe9'\n".encode("latin-1"))
+    base = _commit(repo, {"pkg/b.py": "B = 1\n"})
+    path.write_bytes(path.read_bytes() + b"# a note\n")
+    assert _report(repo, "--base", base) == (0, [])
+    path.write_bytes(path.read_bytes() + b"D = {1: 1, 1: 2}\n")
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", base)[1]] == [("F601", 4)]
+
+
 def test_generated_files_are_not_judged(repo):
     block = gitio.GENERATED_BLOCK[0] + "/pkg/a.py linguist-generated\n" + gitio.GENERATED_BLOCK[1]
     _commit(repo, {".gitattributes": block, "pkg/b.py": _SWALLOW, "pkg/gone.py": "G = 1\n"})
@@ -310,7 +320,7 @@ def test_a_planted_case_fails_the_diff_only_when_its_rule_blocks(repo, path, sou
 def test_prose_about_a_suppression_is_not_one(repo):
     prose = ("# pyright: ignore\n"
              "R = 1  # noqa : F401\nQ = 1  # ty: ignore [misc]\nP = 1  # noqa-like\n"  # they name a code, or are a word
-             "O = 1  # ruff: noqa\nN = 1  # TYPE: IGNORE\n"  # no tool honours these
+             "O = 1  # ruff: noqa\nN = 1  # TYPE: IGNORE\nM = 1  # ty: ignore# why\n"  # no tool honours these
              "# Import it instead of adding # noqa here.\n"
              "# mypy wanted # type: ignore\n"
              "# noqa is validated by the linter\n# type: ignore comments are too\n"
@@ -323,7 +333,7 @@ def test_prose_about_a_suppression_is_not_one(repo):
     (repo / "pkg/b.py").write_text(prose, encoding="utf-8")
     assert _report(repo, "--base", "HEAD") == (0, [])
     (repo / "pkg/b.py").write_text(prose + "Y = 1  # noqa # why\nZ = 1  # noqa: E501 # type: ignore\n", encoding="utf-8")
-    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 19), ("PGH003", 20)]
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 20), ("PGH003", 21)]
 
 
 def test_prose_added_to_an_old_suppression_is_not_a_second_one(repo):

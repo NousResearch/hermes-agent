@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Python quality report: standing debt, or the new findings of a diff. Read-only.
+"""Python quality report: standing debt, or the new findings of a diff. Never changes the checkout.
 
     python3 scripts/quality_ratchet.py --json              # every finding in the tree; exit 0
     python3 scripts/quality_ratchet.py --base SHA --json   # new findings only; exit 1 on a new error
@@ -9,9 +9,10 @@
     {"files": 1234, "findings": [{"file", "line", "rule", "severity", "remediation", ...}]}
 
 ``severity`` is ``error`` (a new one fails) or ``warning`` (advisory). ``remediation`` is
-``mechanical`` when a tool may set ``line`` to the finding's ``replacement`` unattended, else ``review``. Exit 2 means the scan itself
-failed and there is no report. ``--base`` compares from the merge-base of that revision and HEAD, so a
-branch behind main is judged on its own changes; in CI the merge commit's first parent is that base.
+``mechanical`` when a tool may set ``line`` to the finding's ``replacement`` unattended, else ``review``.
+Exit 2 means the scan itself failed and there is no report. ``--base`` compares from the merge-base of that
+revision and HEAD, so a branch behind main is judged on its own changes; in CI the merge commit's first
+parent is that base. A diff scan caches what it measured of the base under the git directory.
 
 Rules, scopes and waivers are the code-health ratchet's (``scripts/code_health/config.py``), and CI
 already enforces them on pull requests through ``scripts/check --only health``.

@@ -124,9 +124,9 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
 
 # Each rule's own directive, naming no code: beside code, and the forms that cover a whole file from a line
 # of their own. The other way round (`# noqa` alone on a line, `# ruff: noqa` beside code) suppresses nothing.
-_NO_CODE = r"(?=\s*(?:#|$)|\s+[^\s:\[#])"  # `noqa : F401` and `ignore [rule]` name one, `noqa-like` is a word
+_NO_CODE = r"(?=\s*$|\s+[^\s:\[])"  # `noqa : F401` and `ignore [rule]` name one, `noqa-like` is a word
 _BLANKET = {"PGH003": r"#\s*(?:type|pyright|ty):\s*ignore" + _NO_CODE, "PGH004": r"#\s*(?i:noqa)" + _NO_CODE}
-_BLANKET_FILE = {"PGH003": r"#\s*type:\s*ignore(?:\s*(?:#|$)|\s+-)", "PGH004": r"#\s*(?:ruff|flake8):\s*(?i:noqa)" + _NO_CODE}
+_BLANKET_FILE = {"PGH003": r"#\s*type:\s*ignore(?:\s*$|\s+[#-])", "PGH004": r"#\s*(?:ruff|flake8):\s*(?i:noqa)" + _NO_CODE}
 # What may stand before it: the other kind of suppression, with nothing else said. A second one of the same kind
 # is prose, because the tool has already taken the first.
 _BEFORE = {"PGH003": r"(?:#\s*(?i:noqa)(?:\s*:\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*)?",
@@ -147,6 +147,11 @@ def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
 _OTHER_ENCODING = re.compile(r"coding[:=]\s*(?!utf-?8)", re.IGNORECASE)
 
 
+def _declares_encoding(text: str) -> bool:
+    """Whether the first two lines name an encoding other than UTF-8."""
+    return any(map(_OTHER_ENCODING.search, text.split("\n", 2)[:2]))
+
+
 def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
     """(line, rule) of each one-rule allow comment whose rule judges this file and has no hit in it.
 
@@ -156,7 +161,7 @@ def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
     several rules, a file that declares another encoding, a reason that reads as a directive once it stands alone (``noqa``), a size metric, and
     HX002, whose verdict depends on the base revision's names.
     """
-    if any(map(_OTHER_ENCODING.search, fm.lines[:2])):
+    if _declares_encoding("\n".join(fm.lines[:2])):
         return []
     hit_rules = {hit.rule for hit in fm.hits}
     named = ((line, waived_rules(comment)[0]) for line, comment in fm.comments.items())
@@ -188,8 +193,15 @@ class Measurer:
                 text = read_file(self.repo, tree, path)
                 if text is not None:
                     contents[path] = text
-        if tree is None:
-            return self._measure_in(self.repo, contents, applies)
+        if tree is not None:
+            return self._measure_copies(contents, applies)
+        # Ruff reads UTF-8 only. A file that declares another encoding is valid Python, so it gets a decoded copy;
+        # one that declares none and still does not decode is broken, and ruff says so.
+        recoded = {path: text for path, text in contents.items() if "\ufffd" in text and _declares_encoding(text)}
+        in_place = {path: text for path, text in contents.items() if path not in recoded}
+        return {**self._measure_in(self.repo, in_place, applies), **self._measure_copies(recoded, applies)}
+
+    def _measure_copies(self, contents: dict[str, str], applies) -> dict[str, FileMeasure]:
         with tempfile.TemporaryDirectory(prefix="code-health-") as tmp:
             root = Path(tmp)
             for path, text in contents.items():

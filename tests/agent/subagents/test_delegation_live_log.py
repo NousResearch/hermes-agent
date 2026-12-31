@@ -14,9 +14,13 @@ import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+from agent.subagents import background
+from agent.subagents import batch as batch_mod
 from agent.subagents import live_log as dll
+from agent.subagents.batch import _Batch
 from agent.subagents.live_log import (
     LiveTranscriptWriter,
     create_live_transcripts,
@@ -423,3 +427,164 @@ def test_benign_transcript_content_is_untouched():
     assert "src/parser.py" in body
     assert "def parse(x)" in body
     assert "refactor the parser" in body
+
+
+# ---------------------------------------------------------------------------
+# Index alignment: writers (aligned) vs paths (compressed) when a writer init fails
+#
+# create_live_transcripts drops a task whose writer failed to initialize from the returned
+# ``paths`` list, but ``writers`` keeps a None in that slot. Every task-indexed consumer
+# (manifest, result entries, early failure notices, a group's transcript list) must read
+# ``writers``: indexing the compressed list names a sibling's log or nothing.
+# ---------------------------------------------------------------------------
+
+
+def test_manifest_logs_stay_index_aligned_when_a_writer_fails(monkeypatch, tmp_path):
+    """With task 0's writer dead, task 0 gets no log and tasks 1/2 keep their OWN logs — not
+    shifted-by-one labels. The manifest is host-owned, so it is written regardless of whether
+    the parent's terminal can read the files."""
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    orig_init = LiveTranscriptWriter.__init__
+
+    def flaky_init(self, delegation_id, task_index, goal, context=None, root=None):
+        if task_index == 0:
+            root = blocker / "d"  # a file sits here: mkdir fails -> path=None
+        orig_init(self, delegation_id, task_index, goal, context=context, root=root)
+
+    monkeypatch.setattr(LiveTranscriptWriter, "__init__", flaky_init)
+    delegation_id, writers, paths = create_live_transcripts(
+        [{"goal": "a"}, {"goal": "b"}, {"goal": "c"}]
+    )
+
+    assert delegation_id is not None
+    assert writers[0] is None and all(w is not None for w in writers[1:])
+    assert len(paths) == 2  # compressed: fine for display-only consumers
+
+    manifest = json.loads(
+        (live_transcript_root() / delegation_id / "manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    logs = [t["log"] for t in manifest["tasks"]]
+    assert logs[0] is None
+    assert Path(logs[1]).name == "task-1.log"
+    assert Path(logs[2]).name == "task-2.log"
+
+
+def _parent():
+    return SimpleNamespace(
+        session_id="parent",
+        _current_task_id=None,
+        _active_children=[],
+        _active_children_lock=threading.Lock(),
+        _touch_activity=lambda _desc: None,
+        _interrupt_requested=False,
+    )
+
+
+def _aligned_batch(children, *, live_paths=None):
+    """Three-task call whose task-0 writer failed: writers aligned, paths compressed."""
+    delegation_id = "deleg_align_dispatch"
+    writers = [None,
+               LiveTranscriptWriter(delegation_id, 1, "g1"),
+               LiveTranscriptWriter(delegation_id, 2, "g2")]
+    tasks = [{"goal": "a"}, {"goal": "b"}, {"goal": "c"}]
+    if live_paths is None:
+        live_paths = [str(w.path) for w in writers if w is not None]  # compressed, as produced
+    return _Batch(
+        task_list=tasks, children=children,
+        parent_agent=_parent(), creds={"model": "test"}, context=None, top_role="leaf",
+        max_children=3, live_deleg_id=None, live_writers=writers, live_paths=live_paths,
+        origin_wake_sid="", origin_ui_session_id="", origin_owner_transport=None,
+        origin_owner_session_record=None, origin_session_history_delivery=False,
+        overall_start=time.monotonic(),
+    )
+
+
+def _completed(i, task, child):
+    return {"task_index": i, "status": "completed", "summary": "done",
+            "error": None, "api_calls": 0, "duration_seconds": 0}
+
+
+def test_dispatch_labels_transcripts_from_aligned_writers(monkeypatch):
+    """Per-entry ``live_transcript`` labels and the combined ``live_transcripts`` list come from
+    the aligned ``live_writers``: indexing the compressed ``live_paths`` shifts every label past
+    the first failure and silently drops the last task's transcript."""
+    children = [(i, {"goal": g}, SimpleNamespace(_delegate_role="leaf")) for i, g in enumerate("abc")]
+    batch = _aligned_batch(children)
+    batch.run_child = _completed
+    monkeypatch.setattr(batch_mod, "_finalize_child_results", lambda *a, **k: None)
+
+    combined = batch_mod._execute_and_aggregate(batch)
+
+    by_index = {r["task_index"]: r for r in combined["results"]}
+    assert by_index[0].get("live_transcript") is None
+    assert Path(by_index[1]["live_transcript"]).name == "task-1.log"
+    assert Path(by_index[2]["live_transcript"]).name == "task-2.log"
+    assert [Path(p).name for p in combined["live_transcripts"]] == ["task-1.log", "task-2.log"]
+
+
+def test_group_unit_holding_only_task_2_lists_exactly_its_own_log(monkeypatch):
+    """A per-group unit carries a subset of the call's children. With only task 2 selected, the
+    compressed lookup (``live_paths[2]``, out of range) drops the locator; the aligned one returns
+    exactly task-2.log."""
+    children = [(2, {"goal": "c"}, SimpleNamespace(_delegate_role="leaf"))]
+    batch = _aligned_batch(children)
+    batch.run_child = _completed
+    monkeypatch.setattr(batch_mod, "_finalize_child_results", lambda *a, **k: None)
+
+    combined = batch_mod._execute_and_aggregate(batch)
+
+    assert [Path(p).name for p in combined["live_transcripts"]] == ["task-2.log"]
+    assert Path(combined["results"][0]["live_transcript"]).name == "task-2.log"
+
+
+def test_detached_early_failure_notice_names_the_failed_tasks_own_log(monkeypatch):
+    """A child of a still-running detached unit reports its failure before the slowest sibling
+    finishes; its notice must point at ITS log. With task 0's writer dead the compressed lookup
+    hands task 1 its sibling's task-2.log."""
+    notices = []
+    release = threading.Event()
+
+    def run_child(i, task, child):
+        if i == 1:
+            return {"task_index": 1, "status": "error", "error": "boom", "duration_seconds": 0.0}
+        release.wait(5)
+        return _completed(i, task, child)
+
+    children = [(i, {"goal": g}, SimpleNamespace(_delegate_role="leaf")) for i, g in enumerate("abc")]
+    batch = _aligned_batch(children)
+    batch.unit_id = "deleg_align_dispatch-0"
+    batch.run_child = run_child
+    monkeypatch.setattr(batch_mod, "_record_finished_child", lambda *a, **k: "delivered")
+    monkeypatch.setattr(batch_mod, "_report_child_done", lambda *a, **k: None)
+    monkeypatch.setattr(
+        background, "push_task_failure_notice",
+        lambda unit_id, entry, *, n_tasks: notices.append(entry) or release.set(),
+    )
+
+    results: list = []
+    batch_mod._run_children_parallel(batch, results, honor_parent_interrupt=False)
+
+    assert len(notices) == 1 and notices[0]["task_index"] == 1
+    assert Path(notices[0]["live_transcript"]).name == "task-1.log"
+    assert [r["status"] for r in results] == ["completed", "error", "completed"]
+
+
+def test_visible_live_path_keeps_the_visibility_gate_and_the_alignment():
+    """``live_paths`` emptied up front is the visibility decision for a parent that cannot read the
+    host files (nonpersistent Docker, see test_delegate_combined_delegation_id): the writers stay
+    for finalize + manifest, but no path leaves the host. With paths visible, the lookup follows the
+    aligned writers: a dead writer yields None, never a sibling's log."""
+    children = [(i, {"goal": g}, SimpleNamespace(_delegate_role="leaf")) for i, g in enumerate("abc")]
+    gated = _aligned_batch(children, live_paths=[])
+    assert gated.live_writers[1] is not None  # host writers retained
+    assert [gated.visible_live_path(i) for i in range(3)] == [None, None, None]
+
+    batch = _aligned_batch(children)
+    assert batch.visible_live_path(0) is None
+    assert Path(batch.visible_live_path(1)).name == "task-1.log"
+    assert Path(batch.visible_live_path(2)).name == "task-2.log"
+    assert batch.visible_live_path(7) is None and batch.visible_live_path(-1) is None
+    assert batch.visible_live_path("1") is None

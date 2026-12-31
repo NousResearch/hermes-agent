@@ -3,7 +3,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { dismissRoutineFailure } from '@/app/routines/routine-dismissal'
-import { $routineSelection } from '@/app/routines/routines-store'
+import { $routineSelection, refOf } from '@/app/routines/routines-store'
 import { type BillingApi, BillingApiProvider } from '@/app/settings/billing/api'
 import type { SubscriptionStateResponse } from '@/app/settings/billing/types'
 import type { HermesConnection } from '@/global'
@@ -204,7 +204,7 @@ describe('the routine result in the notifications tray', () => {
 
     fireEvent.click(within(entry).getByRole('button', { name: copy.routineResult.action }))
     expect(screen.getByText('Routines page')).toBeTruthy()
-    expect($routineSelection.get()).toEqual({ id: 'daily-brief', profile: 'work' })
+    expect($routineSelection.get()).toEqual(refOf(failed))
   })
 
   it('dismisses only this failed delivery and announces the next one', () => {

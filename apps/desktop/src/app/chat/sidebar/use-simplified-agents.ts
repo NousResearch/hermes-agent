@@ -134,7 +134,7 @@ export function useSimplifiedOwner() {
  *  registry name, else the roster's label, except that a roster label which is just the serving
  *  host's address reads as the local host title. Settling here keeps labels stable while the roster
  *  loads instead of flipping from the host title to a raw address. */
-function useMachineLabel(owner: string | null) {
+export function useMachineLabel(owner: string | null) {
   const { t } = useI18n()
   const roster = useStore($fleetRoster)
   const registry = useStore($connectionsRegistry)

@@ -72,16 +72,29 @@ def _is_model_only(metadata: Any) -> bool:
     return isinstance(metadata, dict) and bool(metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
-def is_occurrence(row: Any) -> bool:
-    """Whether *row* is a display-visible occurrence of its uid (the Python twin of ``_OCCURRENCE``)."""
-    keys = row.keys()
-    if not (row["active"] or ("compacted" in keys and row["compacted"])):
+def is_occurrence(row: Any, *, has_compacted: Optional[bool] = None, has_uid: Optional[bool] = None) -> bool:
+    """Whether *row* is a display-visible occurrence of its uid (the Python twin of :func:`_occurrence_sql`).
+
+    *has_compacted*/*has_uid* state whether every row of a bulk read carries those columns, so a caller over
+    many rows checks them once instead of per row; None checks the row itself."""
+    if has_compacted is None or has_uid is None:
+        keys = row.keys()
+        if has_compacted is None:
+            has_compacted = "compacted" in keys
+        if has_uid is None:
+            has_uid = "message_uid" in keys
+    if not (row["active"] or (has_compacted and row["compacted"])):
         return False  # a removed row (rewound, or replaced) is no occurrence: read without its body
-    uid = row["message_uid"] if "message_uid" in keys else None
+    uid = row["message_uid"] if has_uid else None
     if not uid or row["_compressed_summary"]:
         return False
     metadata, content = row["display_metadata"], row["content"]
-    if _is_model_only(metadata) or (isinstance(metadata, str) and INFLIGHT_TASK_RESTATEMENT in metadata):
+    if isinstance(metadata, str):
+        # A stored JSON string holding the key's text is the only way it can decode to that key.
+        if INFLIGHT_TASK_RESTATEMENT in metadata or (
+                MODEL_ONLY_DISPLAY_METADATA_KEY in metadata and _is_model_only(metadata)):
+            return False
+    elif isinstance(metadata, dict) and metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY):
         return False
     return not (isinstance(content, str) and _FRAME_LEAD in content[:_FRAME_SCAN])
 
@@ -94,14 +107,39 @@ class UidGroups:
         self.groups: dict[tuple[Any, str], Group] = {}
         self.by_id: dict[int, Any] = {}
         self.slots: dict[tuple[Any, ...], Group] = {}
-        for row in rows:
-            if row["id"] in skipped or not is_occurrence(row):
-                continue
-            key = self.key(row)
-            group = self.groups.get(key)
-            if group is None:
-                group = self.groups[key] = Group(first_id=row["id"])
-            group.add(row["id"], row["timestamp"], bool(row["active"]))
+        self.occurrences: set[int] = set()
+        self.shared_timestamps: set[Any] = set()
+        self._has_sid = False
+        self._has_display_order = False
+        rows_list = rows if isinstance(rows, list) else list(rows)
+        if rows_list:
+            first_keys = set(rows_list[0].keys())
+            has_compacted = "compacted" in first_keys
+            has_uid = "message_uid" in first_keys
+            has_sid = self._has_sid = "session_id" in first_keys
+            self._has_display_order = "display_order" in first_keys
+            ts_first_sid: dict[Any, Any] = {}
+            shared_ts = self.shared_timestamps
+            occ_add = self.occurrences.add
+            groups = self.groups
+            for row in rows_list:
+                rid = row["id"]
+                if rid in skipped or not is_occurrence(row, has_compacted=has_compacted, has_uid=has_uid):
+                    continue
+                occ_add(rid)
+                sid = row["session_id"] if has_sid else None
+                key = (sid, row["message_uid"])
+                group = groups.get(key)
+                ts = row["timestamp"]
+                if group is None:
+                    group = groups[key] = Group(first_id=rid)
+                group.add(rid, ts, bool(row["active"]))
+                if has_sid:
+                    prev_sid = ts_first_sid.get(ts)
+                    if prev_sid is None:
+                        ts_first_sid[ts] = sid
+                    elif prev_sid != sid:
+                        shared_ts.add(ts)
         self.lineage = len({sid for sid, _uid in self.groups}) > 1
         self.legacy_slots: dict[int, int] = {}
         self.handoffs: dict[tuple[Any, ...], list[tuple[Any, ...]]] = {}
@@ -125,17 +163,19 @@ class UidGroups:
     def slot(self, row: Any, members: Optional[dict]) -> Optional[tuple[Any, ...]]:
         """None skips an extra occurrence. An empty tuple delegates to the lineage/carrier fold."""
         # A verified legacy copy is a display link even before UID backfill.
-        if not row["active"] and "display_order" in row.keys() and (row["display_order"] or 0) > row["id"]:
+        if not row["active"] and self._has_display_order and (row["display_order"] or 0) > row["id"]:
             self.legacy_slots.setdefault(row["display_order"], row["id"])
             return None
-        if not row["message_uid"]:
+        uid = row["message_uid"]
+        if not uid:
             return ("row", row["id"])
-        if not is_occurrence(row):
+        if row["id"] not in self.occurrences:
             return ()
-        group = self.groups[self.key(row)]
+        gk = (row["session_id"] if self._has_sid else None, uid)
+        group = self.groups[gk]
         if group.count == 1:
-            return ("uid", *self.key(row))
-        key = ("uid", *self.key(row))
+            return ("uid", *gk)
+        key = ("uid", *gk)
         self.by_id[row["id"]] = row
         takes, _shown = choose(group, row["id"])
         if not takes:

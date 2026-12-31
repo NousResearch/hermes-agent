@@ -15,6 +15,7 @@ import {
 } from '@/app/redesign/developer-tool-panel'
 import { $expandedPane, restoreExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '@/components/pane-shell/tree/model'
+import { showsInSheet } from '@/components/pane-shell/tree/shows-in-sheet'
 import {
   $dismissedPanes,
   $layoutTree,
@@ -85,7 +86,8 @@ function noteOpening(opening: null | { browser: boolean; tabId: string }): void 
   folded.delete(paneId)
   undismissTreePanes([paneId])
 
-  if (zone?.minimized) {
+  // A narrow window shows it in the sheet, and the column stays as folded as it is saved.
+  if (zone?.minimized && !showsInSheet(paneId)) {
     setTreeGroupMinimized(zone.id, false)
   }
 }

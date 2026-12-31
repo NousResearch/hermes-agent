@@ -8,6 +8,8 @@ import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { trackArea } from '@/store/desktop-metrics'
 
+import { releaseTerminalFocus } from './focus-hold'
+
 /** The terminal pane is shown and no expanded page lies over it. */
 export const $terminalOnScreen = computed(
   [$paneVisible('terminal'), $expandedPane],
@@ -65,6 +67,7 @@ export function toggleTerminalPane(): void {
   const revealed = !$terminalOnScreen.get()
 
   if (revealed) {
+    releaseTerminalFocus()
     restoreExpandedPane()
 
     if (!isPaneVisible('terminal')) {

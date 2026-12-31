@@ -13,6 +13,39 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: '密码',
   siteSignInRetry: '网站未接受该用户名和密码。请重试。',
   siteSignInSubmit: '登录',
+  siteSignInPopup: '请求来自此页面打开的窗口。',
+  leaveTitle: '离开此页面？',
+  leaveAsk: {
+    back: '后退可能会丢失你在此页面上输入的内容。',
+    close: '关闭此标签页可能会丢失你在此页面上输入的内容。',
+    forward: '前进可能会丢失你在此页面上输入的内容。',
+    open: address => `打开 ${address} 可能会丢失你在此页面上输入的内容。`,
+    reload: '重新加载可能会丢失你在此页面上输入的内容。'
+  },
+  leaveConfirm: '离开',
+  leaveGone: '你要前往的页面已不在此标签页的历史记录中。你仍在原页面。',
+  leaveStay: '留下',
+  permissionAsk: {
+    camera: '此网站想使用你的摄像头。',
+    microphone: '此网站想使用你的麦克风。',
+    both: '此网站想使用你的摄像头和麦克风。'
+  },
+  permissionAllow: '允许',
+  permissionBlock: '阻止',
+  permissionLasts: '允许仅对此网站有效，直到你退出应用。',
+  permissionSystemRefused: '这台电脑不允许 Hermes 使用摄像头或麦克风。请在系统的隐私设置中允许，然后重新加载页面。',
+  captureAway: {
+    camera: (site: string) => `${site} 可以使用你的摄像头`,
+    microphone: (site: string) => `${site} 可以使用你的麦克风`,
+    both: (site: string) => `${site} 可以使用你的摄像头和麦克风`
+  },
+  captureShow: '显示页面',
+  captureEnd: '停止',
+  captureStop: {
+    camera: '此页面可以使用你的摄像头。点击即可停止并重新加载页面。',
+    microphone: '此页面可以使用你的麦克风。点击即可停止并重新加载页面。',
+    both: '此页面可以使用你的摄像头和麦克风。点击即可停止并重新加载页面。'
+  },
   certificateTitle: '此网站的证书不受信任',
   certificateBody: '这台计算机上没有任何证书能证明此网站的身份，因此未打开该页面。',
   certificateLocalBody: '这台计算机上没有任何证书能为此证书担保。对于你自己电脑或网络上的服务器，这很常见。仅在你了解该服务器时才打开；此许可在退出应用前有效。',

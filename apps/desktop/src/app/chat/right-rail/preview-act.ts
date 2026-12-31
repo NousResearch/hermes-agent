@@ -29,6 +29,8 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
+import { PAGE_STAYED, takeHeldByPage } from '@/lib/preview-leave'
+import { noteAgentTouch } from '@/lib/preview-touch'
 import { isOffscreenRequest, previewAccess } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
@@ -109,10 +111,14 @@ const CLICKS: readonly string[] = ['click', 'type']
 const UNDONE = new Map([
   ['click', 'clicked'],
   ['hover', 'hovered'],
+  ['press', 'pressed'],
   ['type', 'typed']
 ])
 
 const NOTHING_OPEN = 'No page is open in the in-app browser. Open one with desktop_preview (action=open) first.'
+
+/** How long a page is given to say that it wants to stay. */
+const STAY_ANSWER_MS = 400
 
 const NAVIGATED =
   'The page stopped answering right after — it is probably navigating or still loading. Do not repeat the action; call elements to see where you landed.'
@@ -259,6 +265,38 @@ const FOCUSED_ELEMENT = `(function () {
     inner = tree ? tree.activeElement : null;
   }
   return at;
+})()`
+
+/** Wait for the keyboard focus that the host has just given the page to arrive.
+ *
+ *  Chromium does that in two steps: the frame that had the focus last gets it
+ *  back, then the top window takes it from that frame. A click between the two
+ *  focuses a field in a frame and the second step takes the focus off it again,
+ *  so the click has to come after both. With `keep` there is no click to come:
+ *  the target had the focus already, and gets it back if the transfer left
+ *  nothing focused. A control that the page passed the focus on to keeps it. */
+const buildFocusArrivalScript = (keep: boolean) => `(async function () {
+  // hermes-focus-arrival
+  var pause = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+  for (var left = 25; left > 0; left--) {
+    var at = document.activeElement;
+    while (at && at.shadowRoot && at.shadowRoot.activeElement) { at = at.shadowRoot.activeElement; }
+    if (document.hasFocus() && !(at && /^I?FRAME$/.test(at.tagName))) { break; }
+    await pause(20);
+  }
+  var aimed = ${keep} && window.__hermesActHolder && window.__hermesActHolder.aimed;
+  var idle = function (el) { return !el || /^(BODY|HTML|I?FRAME)$/.test(el.tagName); };
+  if (aimed) {
+    if (idle(${FOCUSED_ELEMENT})) {
+      // A frame remembers which of its controls had the focus.
+      var own = aimed.ownerDocument.activeElement;
+      while (own && own.shadowRoot && own.shadowRoot.activeElement) { own = own.shadowRoot.activeElement; }
+      (idle(own) ? aimed : own).focus({ preventScroll: true });
+    }
+    // A page that passes the focus on does so once it has drawn.
+    await pause(50);
+  }
+  return JSON.stringify({ success: true });
 })()`
 
 /** After the locate click: the located editable must itself be
@@ -724,13 +762,13 @@ function lineField(tag: string | undefined): 'rich' | 'text' | undefined {
   return tag === 'TEXTAREA' ? 'text' : tag && tag !== 'INPUT' ? 'rich' : undefined
 }
 
+const stopReason = (signal: AbortSignal) => (signal.reason === 'timeout' ? 'timed out' : 'was interrupted')
+
 /** The loop stopped because the tool timed out or the turn was interrupted.
  *  Say how much landed so the agent does not assume the whole string did. */
 function stoppedType(signal: AbortSignal, typed: number, total: number): PreviewActResult {
-  const reason = signal.reason === 'timeout' ? 'timed out' : 'was interrupted'
-
   return {
-    error: `Typing stopped after ${typed} of ${total} characters because the action ${reason}.`,
+    error: `Typing stopped after ${typed} of ${total} characters because the action ${stopReason(signal)}.`,
     success: false
   }
 }
@@ -772,7 +810,8 @@ async function typeInto(
   input: PreviewInputHandle,
   action: PreviewActAction,
   found: PreviewActResult,
-  takeFocus: () => void,
+  takeFocus: (keep: boolean) => Promise<void>,
+  halted: () => Promise<null | PreviewActResult>,
   signal?: AbortSignal
 ): Promise<null | PreviewActResult> {
   const field = lineField(found.tag)
@@ -785,36 +824,35 @@ async function typeInto(
     }
   }
 
-  if (signal?.aborted) {
-    return stoppedType(signal, 0, text.length)
-  }
-
-  takeFocus()
+  await takeFocus(!!found.blocked)
+  let halt = await halted()
 
   // A field the pointer cannot reach is typed into only when it has the focus
   // already, as after a click on a cover that hands it on.
-  if (!found.blocked) {
+  if (!halt && !found.blocked) {
     await clickAt(input)
+    halt = await halted()
   }
 
-  if (signal?.aborted) {
-    return stoppedType(signal, 0, text.length)
+  if (halt) {
+    return halt
   }
 
   // The click is what is supposed to move DOM focus. webContents focus is
   // not that — refuse unless the located editable is now activeElement,
   // before select-all or any character.
   const elsewhere = await focusedElsewhere(run)
+  halt = await halted()
+
+  if (halt) {
+    return halt
+  }
 
   if (elsewhere) {
     return {
       error: `target is not focused (${elsewhere}); nothing typed`,
       success: false
     }
-  }
-
-  if (signal?.aborted) {
-    return stoppedType(signal, 0, text.length)
   }
 
   // Select-and-replace the field's existing value. This is the one spot that
@@ -841,12 +879,40 @@ async function typeInto(
   return null
 }
 
+/** Press a key on the located target, which has the focus. Answers only when the
+ *  key was not sent. */
+async function pressOn(
+  input: PreviewInputHandle,
+  action: PreviewActAction,
+  found: PreviewActResult,
+  takeFocus: (keep: boolean) => Promise<void>,
+  halted: () => Promise<null | PreviewActResult>
+): Promise<null | PreviewActResult> {
+  const key = action.key || 'Enter'
+
+  if (isPrintableKey(key) && action.allowShortcut !== true && isPageRoot(found.tag)) {
+    return {
+      error: `Refused to press a printable key on ${found.tag || 'body'}. That would be a page shortcut; pass allowShortcut to opt in.`,
+      success: false
+    }
+  }
+
+  await takeFocus(true)
+  const halt = await halted()
+
+  if (!halt) {
+    await pressKey(input, key)
+  }
+
+  return halt
+}
+
 /** Look at the target, walk the pointer over, and act on it for real. */
 async function driveAction(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
   action: PreviewActAction,
-  takeFocus: () => void,
+  takeFocus: (keep: boolean) => Promise<void>,
   documentNow: DocumentNow,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {
@@ -883,19 +949,32 @@ async function driveAction(
   const pointed = action.kind !== 'press' && !picksOption
   const covered = !!found.blocked && pointed
 
+  const from = documentNow()?.generation
+
+  /** Why no input may be sent any more, asked after every wait before the first
+   *  one: the action was stopped, or the target went with its page. */
+  const halted = async (): Promise<null | PreviewActResult> => {
+    if (signal?.aborted) {
+      return action.kind === 'type'
+        ? stoppedType(signal, 0, (action.text ?? '').length)
+        : { error: `Nothing was ${UNDONE.get(action.kind)} because the action ${stopReason(signal)}.`, success: false }
+    }
+
+    return documentNow()?.generation === from ? null : pageChanged(run, documentNow)
+  }
+
   if (covered && (action.kind !== 'type' || (await focusedElsewhere(run)))) {
     return { error: `${target} ${found.blocked}, so nothing was ${UNDONE.get(action.kind)}.`, success: false }
   }
-
-  const from = documentNow()?.generation
 
   if (!covered) {
     await glideTo(input, found.point)
   }
 
-  // Where the target was says nothing about the page that took its place.
-  if (documentNow()?.generation !== from) {
-    return pageChanged(run, documentNow)
+  const halt = await halted()
+
+  if (halt) {
+    return halt
   }
 
   // Keys and clicks cannot reach a native dropdown's menu, so the engine picks
@@ -907,23 +986,17 @@ async function driveAction(
   if (action.kind === 'click') {
     await clickAt(input)
   } else if (action.kind === 'type') {
-    const refused = await typeInto(run, input, action, found, takeFocus, signal)
+    const refused = await typeInto(run, input, action, found, takeFocus, halted, signal)
 
     if (refused) {
       return refused
     }
   } else if (action.kind === 'press') {
-    const key = action.key || 'Enter'
+    const refused = await pressOn(input, action, found, takeFocus, halted)
 
-    if (isPrintableKey(key) && action.allowShortcut !== true && isPageRoot(found.tag)) {
-      return {
-        error: `Refused to press a printable key on ${found.tag || 'body'}. That would be a page shortcut; pass allowShortcut to opt in.`,
-        success: false
-      }
+    if (refused) {
+      return refused
     }
-
-    takeFocus()
-    await pressKey(input, key)
   }
   // hover is the glide and nothing else — the pointer is already sitting on the
   // target, which is the whole request.
@@ -1088,7 +1161,18 @@ export async function actOnActivePreview(
       return { error: NOTHING_OPEN, success: false }
     }
 
+    const pageId = activePreviewTabFor(owner)?.id
+    const before = pageId ? previewDocumentOf(pageId)?.generation : undefined
+
+    if (pageId) {
+      takeHeldByPage(pageId)
+    }
+
     handle[nav]()
+
+    if (pageId && before !== undefined && (await heldByPage(pageId, before))) {
+      return { error: PAGE_STAYED, success: false }
+    }
 
     // Navigation is fire-and-forget through the webview; the new document has
     // its own refs, so the agent has to re-inventory either way.
@@ -1136,13 +1220,26 @@ export async function actOnActivePreview(
   // the chat on screen is visible there, so a chat that is not in front must
   // not: the user's next keys would go into the page. Checked at the moment of
   // use, since the user can switch chats mid-action.
-  const takeFocus = () => {
-    if (!isOffscreenRequest(owner)) {
-      input?.focus()
+  const takeFocus = async (keep: boolean) => {
+    if (!isOffscreenRequest(owner) && input?.focus()) {
+      await runJson(run, buildFocusArrivalScript(keep))
     }
   }
 
-  const perform = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, documentNow, signal)
+  const perform = async () => {
+    const act = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, documentNow, signal)
+
+    // Looking at the page or marking it cannot send it anywhere.
+    if (!tabId || action.kind === 'elements' || ANNOTATION_SCRIPTS.has(action.kind)) {
+      return act()
+    }
+
+    noteAgentTouch(tabId)
+    takeHeldByPage(tabId)
+    const result = await act()
+
+    return takeHeldByPage(tabId) ? { ...result, note: PAGE_STAYED } : result
+  }
 
   // The first script's deadline has not started while wake acquisition waits.
   // Bound that wait too, without imposing a deadline on long typing actions.
@@ -1155,7 +1252,7 @@ export async function actOnActivePreview(
       return await perform()
     }
 
-    return await runner.withActivity(async () => {
+    return await runner.withActivity<PreviewActResult>(async () => {
       clearTimeout(timeout)
 
       return mayStart() ? perform() : { error: CHAT_CLOSED, success: false }
@@ -1167,11 +1264,26 @@ export async function actOnActivePreview(
   }
 }
 
+/** Whether the page refuses the navigation just asked of it, rather than starting it. */
+async function heldByPage(tabId: string, before: number): Promise<boolean> {
+  const until = Date.now() + STAY_ANSWER_MS
+
+  while (Date.now() < until && previewDocumentOf(tabId)?.generation === before) {
+    if (takeHeldByPage(tabId)) {
+      return true
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+
+  return takeHeldByPage(tabId)
+}
+
 async function actWithChannels(
   typed: PreviewActAction,
   run: PreviewScriptRunner,
   input: PreviewInputHandle | null,
-  takeFocus: () => void,
+  takeFocus: (keep: boolean) => Promise<void>,
   documentNow: DocumentNow,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {

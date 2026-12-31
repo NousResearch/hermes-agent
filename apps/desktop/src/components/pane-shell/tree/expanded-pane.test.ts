@@ -75,3 +75,15 @@ it('follows the tabs of a sheet in a narrow window, which the tree does not', as
   await landed()
   expect($expandedPane.get()).toBeNull()
 })
+
+it('follows a sheet to a page that stands in another zone of the side', async () => {
+  $expandedPane.set(null)
+  $layoutTree.set(split('row', [group(['workspace']), group(['page-1']), group(['page-2'])]))
+  $narrowViewport.set(true)
+  $narrowOverlayPaneIds.set(new Set(['page-1', 'page-2']))
+  toggleExpandedPane('page-1', isPage)
+
+  $narrowOverlayPaneIds.set(new Set(['page-2', 'page-1']))
+  await landed()
+  expect($expandedPane.get()).toBe('page-2')
+})

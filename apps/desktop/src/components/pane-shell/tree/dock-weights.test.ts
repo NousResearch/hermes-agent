@@ -5,6 +5,7 @@ import type { SplitNode } from './model'
 
 beforeEach(() => {
   window.localStorage.clear()
+  window.sessionStorage.clear()
   vi.resetModules()
 })
 

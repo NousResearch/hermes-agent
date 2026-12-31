@@ -991,7 +991,8 @@ def _patch_preview(path: str | None, old_string: str | None, new_string: str | N
         old, new = old_string or "", new_string or ""
         current = _current_text(target, task_id)
         if current:
-            edited, found, _, error = fuzzy_find_and_replace(current, old, new, replace_all, keep_line_endings=True)
+            edited, found, _, error = fuzzy_find_and_replace(current, old, new, replace_all, path=target,
+                                                            keep_line_endings=True)
             if found and not error:  # else the edit will be refused: the two strings are all there is to show
                 old, new = current, edited
         return _write_guards._protected_instruction_preview(

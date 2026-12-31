@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 import agent.auxiliary_client as aux
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, aux_interrupt_protection
+from agent.auxiliary_watchdog.progress import aux_progress_hook
 
 
 def _chunk(text, finish=None):
@@ -87,8 +89,8 @@ def test_hard_cancel_closes_the_streamed_summary_at_its_next_chunk(tmp_path, mon
     threading.Thread(target=lambda: sent_some.wait(10) and stop.set(), daemon=True).start()
 
     # The compression attempt's seams: a progress hook (streams the call) and the hard-cancel source.
-    with aux.aux_progress_hook(lambda: None), aux.aux_interrupt_protection(cancel_check=stop.is_set):
-        with pytest.raises(aux.AuxiliaryExplicitCancellation):
+    with aux_progress_hook(lambda: None), aux_interrupt_protection(cancel_check=stop.is_set):
+        with pytest.raises(AuxiliaryExplicitCancellation):
             aux.call_llm(task="compression", messages=[{"role": "user", "content": "Summarize."}], timeout=20)
 
     assert stop.is_set()

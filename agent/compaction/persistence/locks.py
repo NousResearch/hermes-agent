@@ -317,7 +317,7 @@ def compression_deadline_scope(fence: Optional[CompressionCommitFence]):
     """Share *fence*'s deadline with the summary stream, live, and push it back while the
     server reads the prompt. A stream checks the deadline as it reads, so a later summary
     call in the same attempt sees the extended deadline too."""
-    from agent.auxiliary_client import aux_stream_deadline
+    from agent.auxiliary_watchdog.progress import aux_stream_deadline
     from agent.local_prompt_progress import prompt_reading_hook
 
     if fence is None:

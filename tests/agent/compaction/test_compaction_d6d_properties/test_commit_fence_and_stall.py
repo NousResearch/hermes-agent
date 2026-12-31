@@ -69,7 +69,7 @@ from hypothesis import Phase, example, given, settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
 import agent.compaction.conversation_compression as cc
-from agent.auxiliary_client import AuxiliaryExplicitCancellation
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation
 from agent.compaction.attempt import _claim_compressor_attempt, _install_compression_cancelled_check
 from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.conversation_compression import (

@@ -11,6 +11,12 @@ from typing import Any, Callable
 import pytest
 
 from agent import auxiliary_client as aux
+from agent.auxiliary_watchdog.interrupt import (
+    AuxiliaryExplicitCancellation,
+    _aux_interrupt_protected,
+    aux_interrupt_protection,
+)
+from agent.auxiliary_watchdog.progress import _notify_aux_progress, aux_progress_hook
 
 
 class _BlockingStream:
@@ -136,7 +142,7 @@ def _cancel_silent_request(
 
     def _worker() -> None:
         try:
-            with aux.aux_interrupt_protection(cancel_event=cancel_event):
+            with aux_interrupt_protection(cancel_event=cancel_event):
                 invoke(client)
         except BaseException as exc:
             result["exc"] = exc
@@ -170,7 +176,7 @@ def test_protected_silent_provider_is_isolated_and_raises_frozen_explicit_cancel
 
     exc, elapsed = _cancel_silent_request(client, started, _invoke_generic)
 
-    assert isinstance(exc, aux.AuxiliaryExplicitCancellation)
+    assert isinstance(exc, AuxiliaryExplicitCancellation)
     assert exc.cause == "explicit_host_cancel"
     assert not client.closed.is_set()
     assert elapsed < 0.75
@@ -185,7 +191,7 @@ def test_codex_silent_stream_is_isolated_without_closing_shared_client() -> None
 
     exc, elapsed = _cancel_silent_request(client, started, _invoke_generic)
 
-    assert isinstance(exc, aux.AuxiliaryExplicitCancellation)
+    assert isinstance(exc, AuxiliaryExplicitCancellation)
     assert not real_client.closed.is_set()
     assert elapsed < 0.75
     stream.close()
@@ -260,7 +266,7 @@ def test_cancelled_codex_orphan_timeout_preserves_cached_shared_client() -> None
 
     def _run_owner() -> None:
         try:
-            with aux.aux_interrupt_protection(cancel_event=cancel_event):
+            with aux_interrupt_protection(cancel_event=cancel_event):
                 aux._relay_sync_completion(
                     wrapper,
                     {"model": "owner", "messages": [], "timeout": 0.12},
@@ -278,7 +284,7 @@ def test_cancelled_codex_orphan_timeout_preserves_cached_shared_client() -> None
         cancel_event.set()
         owner.join(timeout=1)
         assert not owner.is_alive()
-        assert isinstance(owner_outcome["exc"], aux.AuxiliaryExplicitCancellation)
+        assert isinstance(owner_outcome["exc"], AuxiliaryExplicitCancellation)
         # A real frontend clears the reusable host Event when the next turn
         # starts. The orphan must retain a frozen per-attempt cancellation cause.
         cancel_event.clear()
@@ -365,7 +371,7 @@ def test_codex_timeout_and_explicit_cancel_have_one_linearized_outcome(
 
     def _run_owner() -> None:
         try:
-            with aux.aux_interrupt_protection(cancel_event=_RacingCancelSource()):
+            with aux_interrupt_protection(cancel_event=_RacingCancelSource()):
                 aux._relay_sync_completion(
                     wrapper,
                     {"model": "owner", "messages": [], "timeout": 0.08},
@@ -388,9 +394,9 @@ def test_codex_timeout_and_explicit_cancel_have_one_linearized_outcome(
     if winner == "timeout":
         assert real_client.closed.is_set()
         assert isinstance(owner_outcome["exc"], TimeoutError)
-        assert not isinstance(owner_outcome["exc"], aux.AuxiliaryExplicitCancellation)
+        assert not isinstance(owner_outcome["exc"], AuxiliaryExplicitCancellation)
     else:
-        assert isinstance(owner_outcome["exc"], aux.AuxiliaryExplicitCancellation)
+        assert isinstance(owner_outcome["exc"], AuxiliaryExplicitCancellation)
         assert stream.closed.wait(timeout=1), "cancelled timer did not wake its stream"
         assert not real_client.closed.is_set()
 
@@ -408,7 +414,7 @@ def test_anthropic_silent_stream_is_isolated_without_closing_shared_client() -> 
 
     exc, elapsed = _cancel_silent_request(client, started, _invoke_generic)
 
-    assert isinstance(exc, aux.AuxiliaryExplicitCancellation)
+    assert isinstance(exc, AuxiliaryExplicitCancellation)
     assert not real_client.closed.is_set()
     assert elapsed < 0.75
     stream.close()
@@ -450,7 +456,7 @@ def test_cancelled_attempt_does_not_close_or_fail_concurrent_shared_client_call(
 
     def _session_a() -> None:
         try:
-            with aux.aux_interrupt_protection(cancel_event=cancel_event):
+            with aux_interrupt_protection(cancel_event=cancel_event):
                 aux._relay_sync_completion(
                     client, {"model": "session-a", "messages": [], "timeout": 30}
                 )
@@ -475,7 +481,7 @@ def test_cancelled_attempt_does_not_close_or_fail_concurrent_shared_client_call(
     a_thread.join(timeout=1)
     try:
         assert not a_thread.is_alive()
-        assert isinstance(outcomes["a"], aux.AuxiliaryExplicitCancellation)
+        assert isinstance(outcomes["a"], AuxiliaryExplicitCancellation)
         assert not closed.is_set()
         assert evictions == []
         b_release.set()
@@ -503,7 +509,7 @@ def test_bedrock_silent_nonstream_request_is_isolated_without_close_wakeup() -> 
         release.set()
         reset_client_cache()
 
-    assert isinstance(exc, aux.AuxiliaryExplicitCancellation)
+    assert isinstance(exc, AuxiliaryExplicitCancellation)
     assert not runtime_client.closed.is_set()
     assert elapsed < 0.75
 
@@ -535,14 +541,14 @@ def test_isolated_provider_worker_inherits_protection_and_progress_hook() -> Non
 
     def _create(**_kwargs: Any) -> Any:
         observed["thread"] = threading.get_ident()
-        observed["protected"] = aux._aux_interrupt_protected()
-        aux._notify_aux_progress()
+        observed["protected"] = _aux_interrupt_protected()
+        _notify_aux_progress()
         return SimpleNamespace(choices=[])
 
     client = SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=_create))
     )
-    with aux.aux_progress_hook(lambda: progress.append("tick")), aux.aux_interrupt_protection(
+    with aux_progress_hook(lambda: progress.append("tick")), aux_interrupt_protection(
         cancel_event=cancel_event
     ):
         aux._relay_sync_completion(client, {"model": "test", "messages": []})
@@ -575,7 +581,7 @@ def test_isolated_provider_worker_inherits_caller_contextvars() -> None:
         )
     )
     try:
-        with aux.aux_interrupt_protection(cancel_event=threading.Event()):
+        with aux_interrupt_protection(cancel_event=threading.Event()):
             aux._relay_sync_completion(client, {"model": "test", "messages": []})
     finally:
         reset_current_session_key(session_token)
@@ -597,8 +603,8 @@ def test_hard_cancel_wins_when_provider_result_is_published_in_same_race() -> No
     client = SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=_create))
     )
-    with aux.aux_interrupt_protection(cancel_event=cancel_event):
-        with pytest.raises(aux.AuxiliaryExplicitCancellation):
+    with aux_interrupt_protection(cancel_event=cancel_event):
+        with pytest.raises(AuxiliaryExplicitCancellation):
             aux._relay_sync_completion(client, {"model": "test", "messages": []})
 
 
@@ -614,8 +620,8 @@ def test_unrelated_interrupted_error_is_not_reclassified_as_explicit_cancel() ->
         close=lambda: None,
     )
 
-    with aux.aux_interrupt_protection(cancel_event=threading.Event()):
+    with aux_interrupt_protection(cancel_event=threading.Event()):
         with pytest.raises(InterruptedError, match="provider syscall interrupted") as caught:
             aux._relay_sync_completion(client, {"model": "test", "messages": []})
 
-    assert not isinstance(caught.value, aux.AuxiliaryExplicitCancellation)
+    assert not isinstance(caught.value, AuxiliaryExplicitCancellation)

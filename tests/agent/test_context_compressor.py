@@ -26,7 +26,7 @@ from agent.compaction.stubs import _COMPRESSION_MARKER_PREFIX
 from tests.fakes.fake_llm_provider import Error, Hang, Raw, Text
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
-from agent.auxiliary_client import CODEX_STREAM_STALL_MARKER
+from agent.auxiliary_watchdog.codex import CODEX_STREAM_STALL_MARKER
 import itertools
 
 _REQ = httpx.Request("POST", "http://x")
@@ -1232,7 +1232,7 @@ class TestStreamingClosedFailure:
 
     def test_codex_stall_is_ladder_timeout_not_terminal_network_failure(self, fake_clock):
         """#124077: a Codex stream-guard mid-stream stall is a retry-ladder timeout."""
-        from agent.auxiliary_client import _CodexStreamGuard
+        from agent.auxiliary_watchdog.codex import _CodexStreamGuard
         guard = _CodexStreamGuard(None, 300.0)
         guard.saw_content.set()  # mid-stream: content arrived, then the stream went quiet
         c = self._fail_on_main(TimeoutError(guard.timeout_message()), fake_clock)

@@ -40,13 +40,13 @@ class _StubCompressor(ContextCompressor):
             current_prompt_reading_hook()(self.read_seconds)  # a local server reading the prompt
             self.after_read()
         if worker and self.gate is not None:
-            from agent.auxiliary_client import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
+            from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
 
             wait_until(lambda: self.gate.is_set() or _aux_interrupt_cancel_requested(), what="pass released or cancelled")
             if not self.gate.is_set():
                 raise AuxiliaryExplicitCancellation()  # how the aux client ends a cancelled summary stream
         if worker and self.stream_progress:
-            from agent.auxiliary_client import _aux_progress
+            from agent.auxiliary_watchdog.progress import _aux_progress
 
             _aux_progress.hook()  # one streamed chunk
         self.calls.append({

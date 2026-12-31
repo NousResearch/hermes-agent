@@ -4785,7 +4785,7 @@ class TestNoProgressTimeoutTaskConfigGating:
         ``guard.no_progress_timeout``); other tasks keep the 60s default; a non-positive value
         is rejected with a warning and falls back to the default."""
         import hermes_yaml as yaml
-        from agent import auxiliary_client as aux
+        from agent.auxiliary_watchdog.codex import _CodexStreamGuard
 
         home = tmp_path / ".hermes"
         home.mkdir()
@@ -4807,8 +4807,8 @@ class TestNoProgressTimeoutTaskConfigGating:
             )
             client = CodexAuxiliaryClient(real_client, "gpt-5.6-sol")
             with (
-                patch.object(aux._CodexStreamGuard, "start", _start),
-                patch.object(aux, "_get_cached_client", lambda *a, **k: (client, "gpt-5.6-sol")),
+                patch.object(_CodexStreamGuard, "start", _start),
+                patch("agent.auxiliary_client._get_cached_client", lambda *a, **k: (client, "gpt-5.6-sol")),
             ):
                 try:
                     call_llm(task=task, provider="openai-codex", model="gpt-5.6-sol",

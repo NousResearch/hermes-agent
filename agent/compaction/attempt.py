@@ -1093,7 +1093,7 @@ def _raise_if_stale_attempt(compressor: Any) -> None:
     attempt has since begun summary work on *compressor*, so none of the shared-state writes that
     follow the call site can land."""
     if not _caller_attempt_is_current(compressor):
-        from agent.auxiliary_client import AuxiliaryExplicitCancellation
+        from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation
 
         raise AuxiliaryExplicitCancellation()
 

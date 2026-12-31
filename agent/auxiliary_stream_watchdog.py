@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any, Optional
 
 from agent.sleep_clock import awake_seconds
+from agent.auxiliary_watchdog import progress
 
 
 def _stream_socket(stream: Any) -> Any:
@@ -141,11 +142,10 @@ def chat_stream_windows(client: Any, kwargs: dict, task: Optional[str]) -> tuple
     ``providers.<id>.stale_timeout_seconds``, else context-scaled with the reasoning-model floor), so
     a model thinking silently on a large prompt is not cut; local servers keep their silent prefill
     on the request timeout (None). Both are capped at the request timeout."""
-    from agent.auxiliary_client import (
-        _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS, _RELAY_AUX_CALL_CONTEXT, _get_task_no_progress_timeout)
+    from agent.auxiliary_client import _RELAY_AUX_CALL_CONTEXT, _get_task_no_progress_timeout
     from agent.chat_completion_helpers import _cloud_stale_timeout_for
     from agent.process_transport import waits_like_local
-    window = _get_task_no_progress_timeout(task or "") or _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS
+    window = _get_task_no_progress_timeout(task or "") or progress._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS
     first = None
     provider = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("stream_provider") or ""
     if not waits_like_local(getattr(client, "base_url", ""), provider):

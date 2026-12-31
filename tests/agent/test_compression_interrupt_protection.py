@@ -16,38 +16,43 @@ from unittest.mock import patch
 
 import pytest
 
-import agent.auxiliary_client as aux
+from agent.auxiliary_watchdog.interrupt import (
+    AuxiliaryExplicitCancellation,
+    _aux_interrupt_cancel_requested,
+    _aux_interrupt_protected,
+    aux_interrupt_protection,
+)
 
 
 class TestAuxInterruptProtection:
 
 
     def test_context_manager_is_reentrant(self):
-        with aux.aux_interrupt_protection():
-            assert aux._aux_interrupt_protected() is True
-            with aux.aux_interrupt_protection():
-                assert aux._aux_interrupt_protected() is True
+        with aux_interrupt_protection():
+            assert _aux_interrupt_protected() is True
+            with aux_interrupt_protection():
+                assert _aux_interrupt_protected() is True
             # inner exit must NOT clear protection while still inside outer
-            assert aux._aux_interrupt_protected() is True
-        assert aux._aux_interrupt_protected() is False
+            assert _aux_interrupt_protected() is True
+        assert _aux_interrupt_protected() is False
 
     def test_restores_on_exception(self):
         try:
-            with aux.aux_interrupt_protection():
+            with aux_interrupt_protection():
                 raise ValueError("boom")
         except ValueError:
             pass
-        assert aux._aux_interrupt_protected() is False
+        assert _aux_interrupt_protected() is False
 
 
     def test_nested_protection_preserves_explicit_cancel_check(self):
         """A hard-cancel hook installed by the compression host survives the
         compressor's nested protection scope."""
-        with aux.aux_interrupt_protection(cancel_check=lambda: True):
-            with aux.aux_interrupt_protection():
-                assert aux._aux_interrupt_protected() is True
-                assert aux._aux_interrupt_cancel_requested() is True
-        assert aux._aux_interrupt_cancel_requested() is False
+        with aux_interrupt_protection(cancel_check=lambda: True):
+            with aux_interrupt_protection():
+                assert _aux_interrupt_protected() is True
+                assert _aux_interrupt_cancel_requested() is True
+        assert _aux_interrupt_cancel_requested() is False
 
 
 class TestCompressionProtectsSummaryCall:
@@ -70,7 +75,7 @@ class TestCompressionProtectsSummaryCall:
 
         def fake_call_llm(**kwargs):
             # Capture whether protection was active during the call.
-            seen["protected"] = aux._aux_interrupt_protected()
+            seen["protected"] = _aux_interrupt_protected()
             seen["task"] = kwargs.get("task")
             return _Resp()
 
@@ -92,7 +97,7 @@ class TestCompressionProtectsSummaryCall:
             "compression summary call must run under aux_interrupt_protection"
         )
         # Protection must be cleared after the call returns.
-        assert aux._aux_interrupt_protected() is False
+        assert _aux_interrupt_protected() is False
 
     def test_explicit_interrupt_is_not_degraded_into_summary_fallback(self):
         """Ctrl+C cancellation must escape summary fallback so the outer
@@ -108,13 +113,13 @@ class TestCompressionProtectsSummaryCall:
             {"role": "user", "content": "more"},
             {"role": "assistant", "content": "done"},
         ]
-        with aux.aux_interrupt_protection(cancel_check=lambda: True), patch(
+        with aux_interrupt_protection(cancel_check=lambda: True), patch(
             "agent.compaction.context_compressor.call_llm",
-            side_effect=aux.AuxiliaryExplicitCancellation(),
+            side_effect=AuxiliaryExplicitCancellation(),
         ):
             try:
                 c._generate_summary(msgs)
-            except aux.AuxiliaryExplicitCancellation as exc:
+            except AuxiliaryExplicitCancellation as exc:
                 assert exc.cause == "explicit_host_cancel"
             else:
                 raise AssertionError("compression swallowed an explicit interrupt")
@@ -166,9 +171,9 @@ class TestCompressionProtectsSummaryCall:
         with patch.object(
             c,
             "_generate_summary",
-            side_effect=aux.AuxiliaryExplicitCancellation(),
+            side_effect=AuxiliaryExplicitCancellation(),
         ):
-            with pytest.raises(aux.AuxiliaryExplicitCancellation):
+            with pytest.raises(AuxiliaryExplicitCancellation):
                 c.compress(msgs)
 
         assert c._previous_summary == "foreign-session-summary"

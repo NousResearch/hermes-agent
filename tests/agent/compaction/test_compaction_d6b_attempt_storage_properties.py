@@ -89,8 +89,29 @@ from openai import AsyncOpenAI, OpenAI
 from openai.types.chat import ChatCompletionChunk
 
 import agent.compaction.conversation_compression as _g3_cc_module
-from agent.auxiliary_client import AuxiliaryExplicitCancellation, _ChatStreamAccumulator, _aux_dispatch, _aux_provider_response, _aux_thread_local_hook, _call_fallback_candidate_async, _call_fallback_candidate_sync, _create_with_progress_once, _current_aux_stream_deadline, _get_task_extra_body, _notify_aux_dispatch, _notify_aux_provider_response, _relay_async_completion, _relay_aux_call_scope, _run_protected_sync_provider_call, aux_interrupt_protection, aux_progress_hook, call_llm, resolve_compression_fast_lane
+from agent.auxiliary_client import (
+    _ChatStreamAccumulator,
+    _call_fallback_candidate_async,
+    _call_fallback_candidate_sync,
+    _create_with_progress_once,
+    _get_task_extra_body,
+    _relay_async_completion,
+    _relay_aux_call_scope,
+    _run_protected_sync_provider_call,
+    call_llm,
+    resolve_compression_fast_lane,
+)
 from agent.auxiliary_task_config import session_auxiliary_scope
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, aux_interrupt_protection
+from agent.auxiliary_watchdog.progress import (
+    _aux_dispatch,
+    _aux_provider_response,
+    _aux_thread_local_hook,
+    _current_aux_stream_deadline,
+    _notify_aux_dispatch,
+    _notify_aux_provider_response,
+    aux_progress_hook,
+)
 from agent.compaction.attempt import _attempt_slots, _mark_compressor_working_attempt
 from agent.compaction.context_compressor import ContextCompressor, DETERMINISTIC_SUMMARY_ROUTE, SUMMARY_PREFIX, pin_summary_route, take_deterministic_summary_pin, take_pinned_summary_route
 from agent.compaction.conversation_compression import CompressionCommitFence, _COMPRESSOR_ATTEMPT_GENERATION, _await_worker_within_budget, _claim_compressor_attempt, _clear_compression_cancelled_check_if_owner, _install_compression_cancelled_check, _raise_if_stale_attempt, _restore_compressor_attempt_state, _run_summary_dispatch, _snapshot_compressor_attempt_state, run_compress_context_with_progress_timeout

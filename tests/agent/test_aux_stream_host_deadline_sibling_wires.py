@@ -24,6 +24,8 @@ from unittest.mock import patch
 import pytest
 
 from agent import auxiliary_client as aux
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, aux_interrupt_protection
+from agent.auxiliary_watchdog.progress import aux_progress_hook, aux_stream_deadline
 from agent.anthropic_adapter import create_anthropic_message
 
 
@@ -72,7 +74,7 @@ def test_codex_stream_stops_at_the_host_deadline_not_its_own_ceiling():
     start = time.monotonic()
     with (
         patch("agent.codex_runtime._consume_codex_event_stream", _consume_codex),
-        aux.aux_stream_deadline(time.monotonic() + 0.4),
+        aux_stream_deadline(time.monotonic() + 0.4),
         pytest.raises(TimeoutError, match="hard ceiling"),
     ):
         adapter.create(
@@ -140,8 +142,8 @@ def test_anthropic_stream_stops_at_the_host_deadline():
     stream = _AnthropicStream()
     ticks = []
     with (
-        aux.aux_progress_hook(lambda: ticks.append(1)),
-        aux.aux_stream_deadline(time.monotonic() + 0.3),
+        aux_progress_hook(lambda: ticks.append(1)),
+        aux_stream_deadline(time.monotonic() + 0.3),
     ):
         hook = aux._anthropic_aux_stream_event_hook()
         start = time.monotonic()
@@ -160,8 +162,8 @@ def test_anthropic_stream_honours_an_explicit_hard_cancel():
     stream = _AnthropicStream()
     cancelled = {"v": False}
     with (
-        aux.aux_progress_hook(lambda: None),
-        aux.aux_interrupt_protection(cancel_check=lambda: cancelled["v"]),
+        aux_progress_hook(lambda: None),
+        aux_interrupt_protection(cancel_check=lambda: cancelled["v"]),
     ):
         hook = aux._anthropic_aux_stream_event_hook()
 
@@ -169,7 +171,7 @@ def test_anthropic_stream_honours_an_explicit_hard_cancel():
             cancelled["v"] = True
             _inner(event)
 
-        with pytest.raises(aux.AuxiliaryExplicitCancellation):
+        with pytest.raises(AuxiliaryExplicitCancellation):
             create_anthropic_message(
                 _anthropic_client(stream), {"model": "m", "messages": []},
                 on_stream_event=_flip_after_first,
@@ -180,7 +182,7 @@ def test_anthropic_stream_honours_an_explicit_hard_cancel():
 
 def test_anthropic_stream_without_host_deadline_runs_to_completion():
     stream = _AnthropicStream(count=5, delay=0)
-    with aux.aux_progress_hook(lambda: None):
+    with aux_progress_hook(lambda: None):
         hook = aux._anthropic_aux_stream_event_hook()
         message = create_anthropic_message(
             _anthropic_client(stream), {"model": "m", "messages": []},

@@ -491,7 +491,7 @@ def _run_reference(
         # user's current turn, so mirror the main agent's user-initiated request headers.
         initiator_headers = _slot_request_headers(runtime, agent)
         if agent is not None:
-            from agent.auxiliary_client import aux_progress_hook
+            from agent.auxiliary_watchdog.progress import aux_progress_hook
 
             with aux_progress_hook(_reference_liveness_hook(agent, label)):
                 response = call_llm(

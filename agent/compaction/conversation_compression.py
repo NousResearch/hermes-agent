@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from agent.anthropic_thinking_replay import retire_thinking_at_compaction
-from agent.auxiliary_client import AuxiliaryExplicitCancellation
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation
 from agent.compaction.summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.context_engine.host import (
@@ -707,7 +707,8 @@ def _run_summary_dispatch(
     # Publish progress to the commit fence so hosts extend deadlines while tokens
     # flow. Any active hook (even no-op) selects the streamed path: the timeout is
     # inactivity-based and a byte-trickling provider hits the stream total ceiling.
-    from agent.auxiliary_client import aux_interrupt_protection, aux_progress_hook
+    from agent.auxiliary_watchdog.interrupt import aux_interrupt_protection
+    from agent.auxiliary_watchdog.progress import aux_progress_hook
     from agent.compaction.persistence.locks import compression_deadline_scope
     _progress_hook = commit_fence.touch_progress if commit_fence is not None else (lambda: None)
     # Return leg: cancel frees the owner but the provider daemon streams on to its own larger

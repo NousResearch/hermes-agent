@@ -24,14 +24,13 @@ from agent.compaction.stubs import (
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.auxiliary_client import (
-    CODEX_STREAM_STALL_MARKER,
-    AuxiliaryExplicitCancellation,
     _coerce_llm_message,
     _message_field,
-    aux_interrupt_protection,
     call_llm,
     extract_content_or_reasoning,
 )
+from agent.auxiliary_watchdog.codex import CODEX_STREAM_STALL_MARKER
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, aux_interrupt_protection
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.compaction.protocols import CooldownReader, class_provides
 from agent.compaction.attempt import (

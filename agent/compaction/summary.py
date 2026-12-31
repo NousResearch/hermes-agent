@@ -25,13 +25,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.auxiliary_client import (
-    CODEX_STREAM_STALL_MARKER,
-    AuxiliaryExplicitCancellation,
     _coerce_llm_message,
     _message_field,
-    aux_interrupt_protection,
     extract_content_or_reasoning,
 )
+from agent.auxiliary_watchdog.codex import CODEX_STREAM_STALL_MARKER
+from agent.auxiliary_watchdog.interrupt import AuxiliaryExplicitCancellation, aux_interrupt_protection
 from agent.compaction.anchors import gate_anchor_trailer
 from agent.compaction.host_views import agent_api_mode, agent_base_url, agent_provider
 from agent.compaction.protocols import live_main_credential

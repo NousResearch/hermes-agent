@@ -62,6 +62,7 @@ def test_every_host_reaching_tool_refuses(tmp_path, launch):
         "search_files": search_tool("host-file", path=str(tmp_path)),
         "execute_code": execute_code(f"open({str(marker)!r}, 'w').close()"),
         "terminal": terminal_tool.terminal_tool(command=f"touch {marker}"),
+        "write_file (binary type)": write_file_tool(str(tmp_path / "page.pdf"), "x"),
     }
 
     for name, result in results.items():
@@ -158,6 +159,41 @@ def test_the_first_relative_edit_after_a_repair_targets_the_sandbox(edit, tmp_pa
 
     written = [call.args[0] for call in (*ops.write_file.call_args_list, *ops.patch_replace.call_args_list)]
     assert written == ["/workspace/note.txt"]
+
+
+@pytest.mark.parametrize("binding", [
+    {"env_type": "device"}, {"env_type": "ssh", "ssh_host": "example.test", "ssh_user": "me"},
+], ids=["device", "ssh"])
+def test_a_task_bound_to_another_machine_is_not_refused(binding, monkeypatch):
+    from terminal_backends.terminal_scope import TerminalPolicyRefusal, reset_terminal_scope, set_terminal_scope
+
+    created = []
+
+    def create(config, env_type, **kwargs):
+        created.append(env_type)
+        raise RuntimeError("not started in this test")
+
+    monkeypatch.setattr(terminal_tool, "_create_configured_env", create)
+    _write_config(BROKEN)
+    calls = [lambda task: terminal_tool.terminal_tool(command="true", task_id=task),
+             lambda task: read_file_tool("/tmp/note.txt", task_id=task)]
+    terminal_tool.register_task_env_overrides("bound-task", dict(binding))
+    try:
+        for call in calls:
+            assert "terminal policy unavailable" not in call("bound-task")
+        assert set(created) == {binding["env_type"]}
+        created.clear()
+        for call in calls:
+            assert "terminal policy unavailable" in call("unbound-task")
+        token = set_terminal_scope(TerminalPolicyRefusal("unreadable profile"))
+        try:
+            for call in calls:
+                assert "unreadable profile" in call("bound-task")
+        finally:
+            reset_terminal_scope(token)
+        assert not created
+    finally:
+        terminal_tool.clear_task_env_overrides("bound-task")
 
 
 def test_a_tui_turn_after_a_repair_to_ssh_uses_the_remote_folder(tmp_path, monkeypatch):

@@ -151,18 +151,22 @@ def _refuse_lost_launch_config() -> None:
             f"{format_config_parse_failure(get_config_path(), error)} Details: {_yaml_error_details(error)}")
 
 
-def enforce_no_refusal() -> None:
+def enforce_no_refusal(overrides: Optional[dict[str, Any]] = None) -> None:
     """Raise when the active scope is a refusal scope (fail closed).
 
     Execution paths (terminal tool, execute_code) call this before spawning anything: under a refusal scope
     the profile's terminal policy could not be resolved, and running with the launch process's ambient
     policy is exactly the authority leak this module closes (#68559 requires refusal, not fallback).
     Policy-scoped contexts pass silently; a non-scoped one is refused only by
-    :func:`_refuse_lost_launch_config`.
+    :func:`_refuse_lost_launch_config`, and not when the task's *overrides* bind it to another machine
+    (the user's computer, a saved SSH machine): config.yaml does not choose that backend.
     """
     scope = get_terminal_scope()
-    if scope is None:
-        _refuse_lost_launch_config()
+    if scope is None and "TERMINAL_ENV" not in os.environ:
+        # health: allow PLC0415 -- backends imports this package's environments, which import this module
+        from terminal_backends.backends import bound_env_type
+        if bound_env_type(overrides or {}) is None:
+            _refuse_lost_launch_config()
     if isinstance(scope, TerminalPolicyRefusal):
         raise TerminalPolicyUnavailable(
             f"terminal policy unavailable for this profile: {scope.reason}")

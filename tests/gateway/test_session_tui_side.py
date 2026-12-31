@@ -244,6 +244,32 @@ def test_side_verbs_deliver_explicit_attachments_and_never_take_the_staged_queue
         asyncio.run(probe())
 
 
+@pytest.mark.platforms("linux")
+def test_preview_restart_respects_globally_disabled_toolsets(tmp_path):
+    """Preview restart must inherit the global disabled-toolset policy."""
+    with owner(tmp_path, config={"agent": {"disabled_toolsets": ["terminal"]}}) as (home, peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                sid = (await rpc(ws, "session.create", request_id="pv-deny", source="tui", toolsets=[]))["result"]["session_id"]
+                await rpc(ws, "prompt.submit", session_id=sid, input_id="warm", text="DEV_SERVER_TURN")
+                await settled(home)
+
+                reply, event = await call_and_await_event(
+                    ws, "preview.restart", "preview.restart.complete", session_id=sid,
+                    url="http://127.0.0.1:5173/", cwd=str(tmp_path), context="PREVIEW_CONSOLE",
+                )
+
+                task = reply.get("result", {}).get("task_id", "")
+                assert task.startswith("preview_"), reply
+                assert event["session_id"] == sid
+                assert event["payload"] == {"task_id": task, "text": "CONTROL_ACK"}, event
+
+                tools = {t["function"]["name"] for t in peer.requests[-1].get("tools") or []}
+                assert "terminal" not in tools, tools
+
+        asyncio.run(probe())
+
+
 def test_preview_restart_history_trims_a_plain_message_list():
     """TUI-12: the trimming helper takes a message snapshot, not a session-shaped dict, so the
     owner passes its stored transcript directly (the legacy sidecar snapshots under its lock)."""

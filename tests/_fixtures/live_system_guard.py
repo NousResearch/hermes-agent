@@ -429,6 +429,7 @@ def _live_system_guard(request, monkeypatch):
         if (
             not lookalike_ok
             and not in_container
+            and "gateway" in cmd_str.casefold()
             and gateway_spawn_intent_subcommand(cmd_str) in ("run", "start", "restart")
             and not _sandboxed_gateway_child(cmd_str, (kwargs or {}).get("env"))
         ):

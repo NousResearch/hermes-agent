@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from scripts.code_health.config import ALLOW_SYNTAX, METRIC_FIX, RULES_BY_ID, TARGETS
+from scripts.code_health.config import ALLOW_SYNTAX, METRIC_FIX, RULES_BY_ID, STRICT_TARGETS, TARGETS, strict_package
 from scripts.code_health.model import FileMeasure, Finding
 
 _ALLOW = re.compile(r"health:\s*allow\s+([A-Za-z0-9_,\- ]+?)\s*(?:--|—|:)\s*(\S.*)$")
@@ -73,28 +73,42 @@ def verdict(findings: list[Finding]) -> tuple[int, int]:
 
 def summarize_tree(measures: dict[str, FileMeasure]) -> str:
     """Burn-down view of a whole tree: units over target and hits per rule."""
-    over: Counter[str] = Counter()
-    worst: dict[str, tuple[int, str]] = {}
     hits: Counter[str] = Counter()
+    repo_wide: dict[str, FileMeasure] = {}
+    strict: dict[str, dict[str, FileMeasure]] = {package: {} for package in STRICT_TARGETS}
     for path, fm in measures.items():
-        if fm.metrics.get("FILE_LINES", 0) > TARGETS["FILE_LINES"]:
-            over["FILE_LINES"] += 1
-            _track(worst, "FILE_LINES", fm.metrics["FILE_LINES"], path)
-        for unit in fm.units.values():
-            for metric, value in unit.metrics.items():
-                if value > TARGETS[metric]:
-                    over[metric] += 1
-                    _track(worst, metric, value, f"{path}::{unit.qualname}")
+        package = strict_package(path)
+        (repo_wide if package is None else strict[package])[path] = fm
         for hit, count in fm.hits.items():
             hits[hit.rule] += count
     lines = ["Over target (units that are baselined at their current value):"]
-    for metric, target in TARGETS.items():
-        value, where = worst.get(metric, (0, "-"))
-        lines.append(f"  {metric:<11} target {target:<5} over: {over[metric]:<5} worst: {value} {where}")
+    lines += _over_target(repo_wide, TARGETS)
+    for package, files in strict.items():
+        lines.append(f"Over the strict target of {package}/ (not counted above):")
+        lines += _over_target(files, STRICT_TARGETS[package])
     lines.append("Pattern hits (existing ones are baselined; new ones fail):")
     for rule_id, count in sorted(hits.items(), key=lambda kv: -kv[1]):
         lines.append(f"  {rule_id:<9} {count:>6}  {RULES_BY_ID[rule_id].title}")
     return "\n".join(lines)
+
+
+def _over_target(measures: dict[str, FileMeasure], targets: dict[str, int]) -> list[str]:
+    over: Counter[str] = Counter()
+    worst: dict[str, tuple[int, str]] = {}
+    for path, fm in measures.items():
+        if fm.metrics.get("FILE_LINES", 0) > targets["FILE_LINES"]:
+            over["FILE_LINES"] += 1
+            _track(worst, "FILE_LINES", fm.metrics["FILE_LINES"], path)
+        for unit in fm.units.values():
+            for metric, value in unit.metrics.items():
+                if value > targets[metric]:
+                    over[metric] += 1
+                    _track(worst, metric, value, f"{path}::{unit.qualname}")
+    lines = []
+    for metric, target in targets.items():
+        value, where = worst.get(metric, (0, "-"))
+        lines.append(f"  {metric:<11} target {target:<5} over: {over[metric]:<5} worst: {value} {where}")
+    return lines
 
 
 def _track(worst: dict[str, tuple[int, str]], metric: str, value: int, where: str) -> None:

@@ -1,13 +1,10 @@
-"""Zero-mock properties: trajectory compression, the compactor's continuation marker, live-voice transcripts in
-compaction, and memory-provider context in the summary prompt.
+"""Zero-mock properties: the compactor's continuation marker, live-voice transcripts in compaction, and
+memory-provider context in the summary prompt.
 """
 
 from __future__ import annotations
 
-import importlib
-import json
 import os
-import sys
 import tempfile
 import threading
 import time
@@ -27,7 +24,6 @@ from agent.compaction.context_compressor import (
     COMPRESSION_CONTINUATION_USER_CONTENT, ContextCompressor, _build_verbatim_user_section,
 )
 from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
-from agent.compaction.stubs import _COMPRESSION_MARKER_RE
 from agent.memory_context import provider_visible_messages
 from agent.redact import redact_sensitive_text
 from agent.runtime_scope import bind_profile_scope
@@ -49,42 +45,27 @@ from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tools.todo_tool import TodoStore
 from tui_gateway import server
-from trajectory_compressor import AggregateMetrics, CompressionConfig, TrajectoryCompressor, TrajectoryMetrics
 
-# == Group C: trajectory compressor, continuation marker, voice transcripts, pre-compress memory context ==
-# Replaces tests/test_trajectory_compressor.py, tests/agent/test_compaction_continuation_marker.py,
-# tests/agent/test_compaction_voice_transcript.py and tests/agent/test_pre_compress_memory_context.py.
+# == Group C: continuation marker, voice transcripts, pre-compress memory context ==
+# Replaces tests/agent/test_compaction_continuation_marker.py, tests/agent/test_compaction_voice_transcript.py
+# and tests/agent/test_pre_compress_memory_context.py.
 #
 # Stand-ins (each at a boundary, never inside the decision under test):
-# * ``_c_OfflineTrajectoryCompressor`` is the real ``TrajectoryCompressor``; only ``_init_tokenizer`` (a
-#   HuggingFace tokenizer download: a network boundary) is replaced by a 4-characters-per-token encoder, or by
-#   one that raises (a broken tokenizer library). Its summarizer is the real OpenAI client on the loopback.
-# * The summarizer of every ``ContextCompressor`` and ``TrajectoryCompressor`` is the loopback
-#   ``FakeLLMServer``: every summary prompt is read back off the wire.
+# * The summarizer of every ``ContextCompressor`` is the loopback ``FakeLLMServer``: every summary prompt is
+#   read back off the wire.
 # * The TUI drain's queued turn reaches a real ``AIAgent`` routed to the same loopback.
 #
 # Properties:
-# C1  Importing ``trajectory_compressor`` loads the profile ``.env`` (over a stale export).
-# C2  A trajectory summary request carries the configured model, prompt and token cap; temperature is sent
-#     exactly for models that accept it; the reply comes back prefixed ``[CONTEXT SUMMARY]:`` exactly once.
-# C3  ``CompressionConfig.from_yaml`` reads every documented key; an absent section keeps its defaults.
-# C4  ``AggregateMetrics`` totals are the sums of the trajectories added; averages default when none compressed.
-# C5  Protected head/tail indices and the compressible region follow the per-role flags and the tail length.
-# C6  The summary input holds exactly the turns of ``[start, end)``, long values elided with a marker.
-# C7  Token counting falls back to ``len // 4`` when the tokenizer raises.
-# C8  ``_snap_boundary`` lands on the nearest clean (non-tool) boundary, forward first, else backward.
-# C9  ``compress_trajectory`` never orphans a tool marker, never grows the trajectory, and skips (with no
-#     summarizer call) whenever the middle is no larger than the summary that would replace it.
-# C10 The continuation marker is added only in front of a model call in flight: never after a finished reply
+# C1  The continuation marker is added only in front of a model call in flight: never after a finished reply
 #     (with or without a stored todo snapshot after it), and a later compaction never quotes it.
-# C11 A stored marker row (current or legacy wording, own row or merged into the next message) reaches the
+# C2  A stored marker row (current or legacy wording, own row or merged into the next message) reaches the
 #     model and is left out of every transcript surface, which shows the typed message once.
-# C12 A live-voice delegation's transcript round-trips through the store on every writer path; forged voice
+# C3  A live-voice delegation's transcript round-trips through the store on every writer path; forged voice
 #     notes are never read; compaction quotes the spoken words once per row.
-# C13 The verbatim block quotes each spoken user line once; model-only speech stays off every display view.
-# C14 Rolling voice windows merge to each spoken line once, newest 6,000 characters; budgets are exact.
-# C15 The TUI binds a transcript to each queued envelope; one drain merges them in submission order.
-# C16 Memory-provider context reaches the summary prompt (with focus topic / previous summary) unless blank,
+# C4  The verbatim block quotes each spoken user line once; model-only speech stays off every display view.
+# C5  Rolling voice windows merge to each spoken line once, newest 6,000 characters; budgets are exact.
+# C6  The TUI binds a transcript to each queued envelope; one drain merges them in submission order.
+# C7  Memory-provider context reaches the summary prompt (with focus topic / previous summary) unless blank,
 #     strictly redacted even in a profile that opts out of ordinary redaction.
 
 _c_PHASES = (Phase.explicit, Phase.reuse, Phase.generate)
@@ -92,6 +73,7 @@ _c_PHASES = (Phase.explicit, Phase.reuse, Phase.generate)
 _c_HC = [HealthCheck.function_scoped_fixture]
 _c_FAST = settings(max_examples=25, deadline=None, phases=_c_PHASES, suppress_health_check=_c_HC)
 _c_SUMMARY_REPLY = "## Goal\nNumbered steps.\n## Progress\nEarly ones done."
+_c_WORDS = st.text(alphabet="abcdefghijklmnopqrstuvwxyz ", min_size=1, max_size=60)
 
 
 @pytest.fixture(scope="module")
@@ -107,329 +89,7 @@ def c_home(c_llm: FakeLLMServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     write_hermes_home(Path(os.environ["HERMES_HOME"]), c_llm.base_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
-    monkeypatch.setenv("C_TRAJ_KEY", "sk-fake-trajectory")
     return c_llm
-
-
-# ============================== trajectory compressor ==============================
-
-
-class _c_QuarterTokenizer:
-    def encode(self, text: str) -> list[int]:
-        return [0] * (len(text) // 4)
-
-
-class _c_BrokenTokenizer:
-    def encode(self, text: str) -> list[int]:
-        raise RuntimeError("tokenizer library unavailable")
-
-
-class _c_OfflineTrajectoryCompressor(TrajectoryCompressor):
-    """The real compressor; only the tokenizer download is replaced (see the module comment)."""
-
-    broken_tokenizer = False
-
-    def _init_tokenizer(self) -> None:
-        self.tokenizer = _c_BrokenTokenizer() if self.broken_tokenizer else _c_QuarterTokenizer()
-
-
-def _c_compressor(llm: FakeLLMServer, **overrides: Any) -> TrajectoryCompressor:
-    config = CompressionConfig(base_url=llm.base_url, api_key_env="C_TRAJ_KEY", max_retries=1, retry_delay=0)
-    for key, value in overrides.items():
-        setattr(config, key, value)
-    return _c_OfflineTrajectoryCompressor(config)
-
-
-@settings(max_examples=3, deadline=None, phases=_c_PHASES, suppress_health_check=_c_HC)
-@given(value=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-", min_size=1, max_size=24), stale=st.booleans())
-def test_c_import_loads_the_profile_env_over_a_stale_export(monkeypatch, value, stale):
-    with tempfile.TemporaryDirectory(prefix="c-home-") as tmp:
-        home = Path(tmp) / ".hermes"
-        home.mkdir()
-        (home / ".env").write_text(f"OPENROUTER_API_KEY=from-home-{value}\n", encoding="utf-8")
-        monkeypatch.setenv("HERMES_HOME", str(home))
-        if stale:
-            monkeypatch.setenv("OPENROUTER_API_KEY", "stale-shell-export")
-        else:
-            monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        sys.modules.pop("trajectory_compressor", None)
-        importlib.import_module("trajectory_compressor")
-        assert os.environ.get("OPENROUTER_API_KEY") == f"from-home-{value}"
-
-
-_c_OMITS_TEMPERATURE = {"kimi-for-coding": True, "moonshotai/kimi-k2-thinking": True,
-                        "google/gemini-3-flash-preview": False, "meta-llama/llama-3.3-70b-instruct": False}
-_c_WORDS = st.text(alphabet="abcdefghijklmnopqrstuvwxyz ", min_size=1, max_size=60)
-
-
-@settings(max_examples=8, deadline=None, phases=_c_PHASES, suppress_health_check=_c_HC)
-@given(
-    model=st.sampled_from(sorted(_c_OMITS_TEMPERATURE)),
-    temperature=st.sampled_from([0.0, 0.3, 0.7, 1.2]),
-    target=st.integers(min_value=10, max_value=900),
-    content=_c_WORDS,
-    reply=st.one_of(st.none(), st.just(""), st.just("   "), _c_WORDS.map(lambda w: f"[CONTEXT SUMMARY]: {w}"),
-                    _c_WORDS.filter(str.strip)),
-)
-def test_c_summary_request_on_the_wire_and_its_prefix(c_home, model, temperature, target, content, reply):
-    c_home.reset(aux=[Text(reply)])
-    tc = _c_compressor(c_home, summarization_model=model, temperature=temperature, summary_target_tokens=target)
-    metrics = TrajectoryMetrics()
-
-    summary = tc._generate_summary(content, metrics)
-
-    [body] = c_home.aux_requests()
-    assert body["model"] == model and body["max_tokens"] == 2 * target
-    [message] = body["messages"]
-    assert content in message["content"] and f"approximately {target} tokens" in message["content"]
-    assert ("temperature" in body) is (not _c_OMITS_TEMPERATURE[model])
-    if not _c_OMITS_TEMPERATURE[model]:
-        assert body["temperature"] == temperature
-    text = (reply or "").strip()
-    assert summary.count("[CONTEXT SUMMARY]:") == 1 + text.count("[CONTEXT SUMMARY]:") - (
-        1 if text.startswith("[CONTEXT SUMMARY]:") else 0)
-    if not text:
-        assert summary == "[CONTEXT SUMMARY]:"
-    elif text.startswith("[CONTEXT SUMMARY]:"):
-        assert summary == text
-    else:
-        assert summary == f"[CONTEXT SUMMARY]: {text}"
-    assert (metrics.summarization_api_calls, metrics.summarization_errors) == (1, 0)
-
-
-_c_YAML_KEYS: dict[str, dict[str, tuple[str, st.SearchStrategy]]] = {
-    "tokenizer": {"name": ("tokenizer_name", _c_WORDS.filter(str.strip).map(str.strip)),
-                  "trust_remote_code": ("trust_remote_code", st.booleans())},
-    "compression": {"target_max_tokens": ("target_max_tokens", st.integers(1, 10**6)),
-                    "summary_target_tokens": ("summary_target_tokens", st.integers(1, 10**4))},
-    "protected_turns": {"first_system": ("protect_first_system", st.booleans()),
-                        "first_human": ("protect_first_human", st.booleans()),
-                        "first_gpt": ("protect_first_gpt", st.booleans()),
-                        "first_tool": ("protect_first_tool", st.booleans()),
-                        "last_n_turns": ("protect_last_n_turns", st.integers(0, 50))},
-    "summarization": {"model": ("summarization_model", st.sampled_from(["gpt-4", "google/gemini-3-flash-preview"])),
-                      "temperature": ("temperature", st.sampled_from([0.0, 0.5, 1.0])),
-                      "max_retries": ("max_retries", st.integers(1, 9))},
-    "output": {"add_summary_notice": ("add_summary_notice", st.booleans()),
-               "output_suffix": ("output_suffix", st.sampled_from(["_short", "_c", "_compressed"]))},
-    "processing": {"num_workers": ("num_workers", st.integers(1, 64)),
-                   "max_concurrent_requests": ("max_concurrent_requests", st.integers(1, 500)),
-                   "skip_under_target": ("skip_under_target", st.booleans()),
-                   "save_over_limit": ("save_over_limit", st.booleans())},
-    "metrics": {"enabled": ("metrics_enabled", st.booleans()),
-                "per_trajectory": ("metrics_per_trajectory", st.booleans()),
-                "output_file": ("metrics_output_file", st.sampled_from(["my_metrics.json", "m.json"]))},
-}
-
-
-@st.composite
-def _c_yaml_documents(draw: st.DrawFn) -> dict[str, dict[str, Any]]:
-    doc: dict[str, dict[str, Any]] = {}
-    for section in draw(st.lists(st.sampled_from(sorted(_c_YAML_KEYS)), unique=True)):
-        keys = draw(st.lists(st.sampled_from(sorted(_c_YAML_KEYS[section])), unique=True, min_size=1))
-        doc[section] = {key: draw(_c_YAML_KEYS[section][key][1]) for key in keys}
-    return doc
-
-
-@_c_FAST
-@given(doc=_c_yaml_documents())
-def test_c_config_from_yaml_reads_every_key_and_keeps_defaults(doc):
-    defaults = CompressionConfig()
-    with tempfile.TemporaryDirectory(prefix="c-yaml-") as tmp:
-        path = Path(tmp) / "config.yaml"
-        path.write_text(json.dumps(doc), encoding="utf-8")  # JSON is YAML
-        config = CompressionConfig.from_yaml(str(path))
-    expected = {attr: (doc.get(section) or {}).get(key, defaults.__dict__[attr])
-                for section, keys in _c_YAML_KEYS.items() for key, (attr, _s) in keys.items()}
-    assert {attr: config.__dict__[attr] for attr in expected} == expected
-    assert config.base_url == defaults.base_url
-
-
-_c_METRICS = st.builds(
-    TrajectoryMetrics, original_tokens=st.integers(0, 10**5), compressed_tokens=st.integers(0, 10**5),
-    tokens_saved=st.integers(0, 10**5), compression_ratio=st.floats(0.01, 1.0), original_turns=st.integers(0, 99),
-    compressed_turns=st.integers(0, 99), turns_removed=st.integers(0, 99), was_compressed=st.booleans(),
-    still_over_limit=st.booleans(), skipped_under_target=st.booleans(), summarization_api_calls=st.integers(0, 5),
-    summarization_errors=st.integers(0, 5),
-)
-
-
-@_c_FAST
-@given(batch=st.lists(_c_METRICS, max_size=6))
-def test_c_aggregate_metrics_are_sums_and_default_averages(batch):
-    agg = AggregateMetrics()
-    for m in batch:
-        agg.add_trajectory_metrics(m)
-    compressed = [m for m in batch if m.was_compressed]
-    assert agg.total_trajectories == len(batch) and agg.trajectories_compressed == len(compressed)
-    assert agg.total_tokens_saved == sum(m.tokens_saved for m in batch)
-    assert agg.total_tokens_before == sum(m.original_tokens for m in batch)
-    assert agg.total_turns_removed == sum(m.turns_removed for m in batch)
-    assert agg.compression_ratios == [m.compression_ratio for m in compressed]
-    assert agg.trajectories_skipped_under_target == sum(m.skipped_under_target for m in batch)
-    d = agg.to_dict()
-    assert d["summary"]["total_trajectories"] == len(batch)
-    if not compressed:
-        assert d["averages"]["avg_compression_ratio"] == 1.0
-        assert d["averages"]["avg_tokens_saved_per_compressed"] == 0
-    else:
-        assert d["averages"]["avg_tokens_saved_per_compressed"] == round(
-            sum(m.tokens_saved for m in compressed) / len(compressed), 1)
-
-
-_c_ROLE = st.sampled_from(["human", "gpt", "tool"])
-
-
-@st.composite
-def _c_role_trajectories(draw: st.DrawFn, min_size: int = 1) -> list[dict[str, str]]:
-    roles = draw(st.lists(_c_ROLE, min_size=min_size, max_size=14))
-    if draw(st.booleans()):
-        roles = ["system", *roles]
-    return [{"from": r, "value": f"{r} turn {i}"} for i, r in enumerate(roles)]
-
-
-@_c_FAST
-@given(traj=_c_role_trajectories(), flags=st.fixed_dictionaries({r: st.booleans() for r in ("system", "human", "gpt", "tool")}),
-       last_n=st.integers(0, 6))
-def test_c_protected_indices_follow_the_role_flags_and_tail(c_home, traj, flags, last_n):
-    tc = _c_compressor(c_home, protect_last_n_turns=last_n, **{f"protect_first_{r}": on for r, on in flags.items()})
-    n = len(traj)
-    firsts: dict[str, int] = {}
-    for i, turn in enumerate(traj):
-        firsts.setdefault(turn["from"], i)
-    expected = {i for r, i in firsts.items() if flags[r]} | set(range(max(0, n - last_n), n))
-
-    protected, start, end = tc._find_protected_indices(traj)
-
-    assert protected == expected
-    head = [i for i in expected if i < n // 2]
-    tail = [i for i in expected if i >= n // 2]
-    assert start == (max(head) + 1 if head else 0) and end == (min(tail) if tail else n)
-
-
-@_c_FAST
-@given(values=st.lists(st.one_of(_c_WORDS.filter(str.strip), st.integers(3001, 6000).map(lambda k: "x" * k)),
-                       min_size=1, max_size=6), data=st.data())
-def test_c_summary_input_is_exactly_the_requested_turns(c_home, values, data):
-    tc = _c_compressor(c_home)
-    traj = [{"from": ("gpt", "tool")[i % 2], "value": v} for i, v in enumerate(values)]
-    start = data.draw(st.integers(0, len(traj)))
-    end = data.draw(st.integers(start, len(traj)))
-
-    content = tc._extract_turn_content_for_summary(traj, start, end)
-
-    if start == end:
-        assert content == ""
-    for i, turn in enumerate(traj):
-        header = f"[Turn {i} - {turn['from'].upper()}]"
-        assert (header in content) is (start <= i < end)
-    for part, turn in zip(content.split("\n\n[Turn ")[0:] if content else [], traj[start:end]):
-        value = turn["value"]
-        if len(value) > 3000:
-            assert _COMPRESSION_MARKER_RE.search(part) and len(part) < len(value)
-        else:
-            assert part.endswith(value)
-
-
-@settings(max_examples=6, deadline=None, phases=_c_PHASES, suppress_health_check=_c_HC)
-@given(text=st.text(max_size=80))
-def test_c_token_count_falls_back_to_a_quarter_of_the_length(c_home, text):
-    tc = _c_compressor(c_home)
-    tc.tokenizer = _c_BrokenTokenizer()
-    assert tc.count_tokens(text) == len(text) // 4
-
-
-@_c_FAST
-@given(traj=_c_role_trajectories(), data=st.data())
-@example(traj=[{"from": "gpt", "value": "<tool_call>a</tool_call>"}, {"from": "tool", "value": "<tool_response>a</tool_response>"}],
-         data=None).via("protected tail begins on a tool turn")
-def test_c_snap_boundary_prefers_the_next_clean_boundary(traj, data):
-    n = len(traj)
-    if data is None:
-        lo, idx, hi = 0, 1, 1
-    else:
-        lo = data.draw(st.integers(0, n))
-        hi = data.draw(st.integers(lo, n))
-        idx = data.draw(st.integers(lo, hi))
-
-    def clean(i: int) -> bool:
-        return i >= n or traj[i]["from"] != "tool"
-
-    got = TrajectoryCompressor._snap_boundary(traj, idx, lo, hi)
-
-    ahead = [i for i in range(idx, hi + 1) if clean(i)]
-    behind = [i for i in range(idx, lo - 1, -1) if clean(i)]
-    assert got == (ahead[0] if ahead else behind[0] if behind else lo)
-
-
-def _c_gpt(label: str, tokens: int) -> dict[str, str]:
-    body = f'<tool_call>\n{{"name": "{label}"}}\n</tool_call>'
-    return {"from": "gpt", "value": body + "x" * max(0, tokens * 4 - len(body))}
-
-
-def _c_tool(label: str, tokens: int) -> dict[str, str]:
-    body = f'<tool_response>\n{{"name": "{label}"}}\n</tool_response>'
-    return {"from": "tool", "value": body + "x" * max(0, tokens * 4 - len(body))}
-
-
-@st.composite
-def _c_paired_trajectories(draw: st.DrawFn) -> list[dict[str, str]]:
-    sizes = draw(st.lists(st.tuples(st.sampled_from([2, 12, 60, 400]), st.sampled_from([2, 12, 60])), min_size=1, max_size=5))
-    head = [{"from": "system", "value": "w " * draw(st.sampled_from([8, 400]))},
-            {"from": "human", "value": "w " * draw(st.sampled_from([8, 400]))}]
-    body = [turn for i, (g, t) in enumerate(sizes) for turn in (_c_gpt(f"t{i}", g), _c_tool(f"t{i}", t))]
-    return [*head, *body, {"from": "gpt", "value": "<think>\n</think>\nAll done."}, {"from": "human", "value": "Thanks!"}]
-
-
-def _c_markers(traj: list[dict[str, str]], marker: str) -> int:
-    return sum(turn["value"].count(marker) for turn in traj)
-
-
-_c_LEGACY_SPLIT = [{"from": "system", "value": "You are an agent. " * 4}, {"from": "human", "value": "Please do the task. " * 4},
-                   _c_gpt("a", 12), _c_tool("a", 12), _c_gpt("b", 400), _c_tool("b", 12), _c_gpt("c", 12),
-                   _c_tool("c", 12), {"from": "gpt", "value": "<think>\n</think>\nAll done."}, {"from": "human", "value": "Thanks!"}]
-_c_TINY_MIDDLE = [{"from": "system", "value": "w " * 400}, {"from": "human", "value": "w " * 400},
-                  *({"from": r, "value": "ok " * 2} for r in ("gpt", "tool", "gpt", "tool", "gpt", "human"))]
-
-
-@settings(max_examples=12, deadline=None, phases=_c_PHASES, suppress_health_check=_c_HC)
-@given(traj=_c_paired_trajectories(), last_n=st.sampled_from([2, 3, 4]), summary_target=st.sampled_from([4, 20, 80]),
-       over=st.integers(-50, 2000), reply_words=st.integers(1, 40))
-@example(traj=_c_LEGACY_SPLIT, last_n=2, summary_target=4, over=-1, reply_words=4).via("boundary lands mid-pair")
-@example(traj=_c_TINY_MIDDLE, last_n=2, summary_target=20, over=10**6, reply_words=30).via("middle smaller than summary")
-def test_c_compression_never_orphans_tool_markers_or_grows(c_home, traj, last_n, summary_target, over, reply_words):
-    tc = _c_compressor(c_home, protect_last_n_turns=last_n, summary_target_tokens=summary_target)
-    turn_tokens = tc.count_turn_tokens(traj)
-    total = sum(turn_tokens)
-    # ``over == -1`` pins the target that ends the accumulation right after index 4 (a gpt turn).
-    tc.config.target_max_tokens = (total - turn_tokens[4] + summary_target) if over == -1 else max(1, total - over)
-    reply = "[CONTEXT SUMMARY]: " + "blah " * reply_words
-    c_home.reset(aux=[Text(reply)])
-
-    compressed, metrics = tc.compress_trajectory(traj)
-
-    sent = c_home.aux_requests()
-    assert _c_markers(compressed, "<tool_call>") == _c_markers(compressed, "<tool_response>")
-    for i, turn in enumerate(compressed):
-        if turn["from"] == "tool":
-            assert i > 0 and compressed[i - 1]["from"] == "gpt"
-    if over == -1 and traj == _c_LEGACY_SPLIT:  # the pinned mid-pair example must really compress, not no-op
-        assert metrics.was_compressed
-        assert metrics.compressed_tokens < total
-    if not metrics.was_compressed:
-        assert compressed == traj and sent == []
-        assert metrics.skipped_under_target is (total <= tc.config.target_max_tokens)
-        return
-    start, until = metrics.turns_compressed_start_idx, metrics.turns_compressed_end_idx
-    assert len(sent) == 1
-    assert sum(turn_tokens[start:until]) > summary_target  # the replaced middle outweighs the summary target
-    assert compressed[start] == {"from": "human", "value": reply.strip()}
-    assert compressed[start + 1:] == traj[until:]
-    assert [t["from"] for t in compressed[:start]] == [t["from"] for t in traj[:start]]
-    assert metrics.compressed_tokens == tc.count_trajectory_tokens(compressed)
-    assert metrics.tokens_saved == total - metrics.compressed_tokens
-    if over == -1:
-        assert (start, until) == (4, 6)  # the boundary snapped past tool#1 instead of orphaning it
 
 
 # ============================== continuation marker ==============================

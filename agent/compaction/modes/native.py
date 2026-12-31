@@ -1076,12 +1076,8 @@ def _codex_compaction_failed(result: TurnResult) -> bool:
 
 
 def _compact_owned_codex_thread(agent: Any, session: Any, heartbeat: Any) -> Optional[TurnResult]:
-    """Codex's answer, or None when *session* stopped being the agent's before or during the call.
-
-    Eviction, /new and agent close can detach it from another thread at any point. ``compact_thread()`` on a closed
-    session would start a second app-server nobody owns, and a late result must not retire the replacement."""
+    """Compact *session* while still owned by *agent*, or return None on detach/swap."""
     from agent.codex_runtime import _close_codex_session
-
     try:
         result = session.compact_thread() if agent._codex_session is session else None
     except BaseException:
@@ -1091,6 +1087,9 @@ def _compact_owned_codex_thread(agent: Any, session: Any, heartbeat: Any) -> Opt
         heartbeat.stop("context compression cancelled")
         return None
     heartbeat.stop("context compression failed" if _codex_compaction_failed(result) else "context compression completed")
+    # stop() joins the heartbeat and persists activity; teardown can replace the session during either.
+    if agent._codex_session is not session:
+        return None
     if result.should_retire:
         _close_codex_session(agent)
     return result

@@ -7,8 +7,8 @@ description: "How to build a model provider (inference backend) plugin for Herme
 # Building a Model Provider Plugin
 
 :::caution[Legacy native API]
-`register_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` or `plugin.model_provider(factory)` with [`ModelProvider`](./plugins/sdk/providers.md#model-provider) or [`ProviderProfile`](./plugins/sdk/provider-profile.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Existing plugins keep loading, and this page documents their API.
+`register_provider` is deprecated for Python plugins. Use `plugin.provider(...)` or `plugin.model_provider(factory)` with [`ModelProvider`](./plugins/sdk/providers.md#model-provider) or [`ProviderProfile`](./plugins/sdk/provider-profile.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin).
 :::
 
 Model provider plugins declare an inference backend — an OpenAI-compatible endpoint, an Anthropic Messages server, a Codex-style Responses API, or a Bedrock-native surface — that Hermes can route `AIAgent` calls through. Every built-in provider (OpenRouter, Anthropic, GMI, DeepSeek, Nvidia, …) ships as one of these plugins. Third parties can add their own by dropping a directory under `$HERMES_HOME/plugins/model-providers/` with zero changes to the repo.
@@ -298,6 +298,7 @@ meaning says otherwise.
 | `supports_model_listing` | `False`: `fetch_models()` returns `None` without a network call | `True` |
 | `auth_handler` | Provider-owned `hermes auth add\|status\|logout\|refresh <name>`; truthy return = handled | `None` |
 | `refresh_credential` | Rotates a pooled OAuth row and returns the rotated fields | `None` |
+| `recheck_signed_out` | For an `external_process` provider whose pooled rows name logins the CLI keeps: whether a signed-out row is signed in again. Asked before Hermes refuses a pool whose every login is out, at most once per row every 5 minutes; `True` puts the row back in rotation, `False` or an exception leaves it out. A lookup on the gateway's event loop does not wait: it refuses, and the check runs in a background thread for the next one. Give the check its own time limit | `None` |
 | `classify_api_error` | Error classification for this provider's failures, before the built-in pipeline | `None` |
 | `supports_vision` | API accepts images inside tool-result messages | `False` |
 | `supports_vision_tool_messages` | API accepts list-type (multipart) tool message content | `True` |
@@ -462,6 +463,7 @@ An agent CLI driven over stdio is not an HTTP endpoint. Set `auth_type="external
 | `process_args` | Default argv tail, e.g. `("--mode", "acp")` |
 | `process_command_env_vars` | Env vars that override the binary, checked in order |
 | `process_args_env_var` | Env var that overrides argv (shlex-split) |
+| `process_runs_own_tools` | Whether the CLI can execute tools itself. `True` (default) refuses next-prompt suggestions, `ctx.side_question` and unrouted plugin session forks, because Hermes cannot stop a tool the CLI runs. Set `False` only when the CLI is launched with its own tools disabled and Hermes executes every tool call, also for a binary set through `process_command_env_vars`. A user's `process_args_env_var` override makes Hermes treat it as `True`. `acp://` and `acp+tcp://` base URLs are refused regardless of this flag |
 | `login_args` | The CLI's own sign-in after the binary, e.g. `("auth", "login")`. Error replies, cron notices and the Desktop sign-in card show the binary plus these, also when the plugin ships an `auth_handler` (its `hermes auth add` fills a pool and does not renew the CLI's own login); empty keeps `hermes model`, or `hermes auth add` when an `auth_handler` exists. Read from the declaration only, never by running the CLI |
 | `login_dir_env_var` | The env var the CLI reads for a separate login directory, e.g. `"CLAUDE_CONFIG_DIR"`. Declaring it adds **Add another account** to the provider's Desktop Accounts row (below) |
 
@@ -881,4 +883,4 @@ See [Building a Hermes Plugin](./plugins/index.md#distribute-via-pip) for the fu
 - [Adding Providers](./adding-providers.md) — end-to-end checklist for new inference backends (covers both the fast plugin path and the full CLI/auth integration)
 - [Memory Provider Plugins](./memory-provider-plugin.md)
 - [Context Engine Plugins](./context-engine-plugin.md)
-- [Building a Hermes Plugin](./plugins/index.md) — general plugin authoring
+- [Write a Python plugin](./plugins/sdk-guide.md) — general plugin authoring

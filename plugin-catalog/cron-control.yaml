@@ -1,19 +1,19 @@
 name: cron-control
 repo: https://github.com/metamindedu/hermes-cron-control
-sha: e4c23996e358e66131f59806a3f8626b55f69a46
+sha: 9e110d1e63b060197e4b5928d9290ef38f4383a3
 subdir: ""
-description: "Windows Hermes Desktop dashboard for all same-user local profiles' cron results, operational issues, follow-up queue, explicit session-resolution/manual handled provenance, per-signal acknowledgement and native notification preferences. The UI is English-first with a Korean toggle; AI prompts and stored status/reason text follow the selected page language. Disclosure — reads cron jobs.json, executions.db, bounded saved Markdown run documents and Hermes state.db (read-only) through the local default Gateway. Basic job management opens Hermes Scheduled jobs. Explicit dashboard actions can change advanced settings, pause, resume, run or stop selected jobs and save cron.model / cron.model_provider across selected profiles. Follow-up triage is on by default: when global AI is on and the job is not opted out, bounded agent excerpts or structured summaries, including eligible successful self-attested no-agent stdout, are sent to the default profile's cron model route (cron.model / cron.model_provider, falling back to the main route when blank) and can incur provider costs; AI diagnosis uses the main/fallback route. It adds about 1,500 characters of guidance to new cron sessions where it is active, asking them to append a cron-control-followup JSON block to final responses. Restricted review chats start only on operator action; diagnosis changes require approval. No telemetry, credential-store access, new port or startup program. The dashboard links to Scheduled jobs for basic changes, but its local service still supports creating and deleting jobs. Saving cron model defaults across profiles can partially succeed and change which account pays for later runs."
+description: "Windows Hermes Desktop dashboard for all same-user local profiles' cron results, operational issues, follow-up queue, explicit session-resolution/manual handled provenance, per-signal acknowledgement and native notification preferences. The UI is English-first with a Korean toggle; AI prompts and stored status/reason text follow the selected page language. Disclosure — reads cron jobs.json, executions.db, bounded saved Markdown run documents and Hermes state.db (read-only) through the local default Gateway. Basic job management opens Hermes Scheduled jobs. Explicit dashboard actions can change advanced settings, pause, resume, run or stop selected jobs and save cron.model / cron.model_provider across selected profiles. Follow-up triage is on by default: when global AI is on and the job is not opted out, bounded agent excerpts or structured summaries, including eligible successful self-attested no-agent stdout, are sent to the default profile's cron model route (cron.model / cron.model_provider, falling back to the main route when blank) and can incur provider costs; AI diagnosis uses the main/fallback route. It adds about 1,500 characters of guidance to new cron sessions where it is active, asking them to append a cron-control-followup JSON block to final responses. Restricted review chats start only on operator action; diagnosis changes require approval. No telemetry, credential-store access, new port or startup program. The dashboard links to Scheduled jobs for basic changes, but its local service still supports creating and deleting jobs. Saving cron model defaults across profiles can partially succeed and change which account pays for later runs. Marking a result handled, or a session-confirmed followup_resolve, also records that exact run as read (a one-time backfill marks previously handled runs read); Undo handled keeps the current read state, and the result follow-up tab omits its separate read toggle while the snapshot advertises cron_result_handled_read_v1."
 maintainer: NewMetaW
 tier: community
 category: desktop
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/metamindedu/hermes-cron-control#readme
-version: "0.9.1"
+version: "0.9.2"
 title: "Cron Control"
 platforms: [windows]
 readme: true
 screenshots:
-- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/e4c23996e358e66131f59806a3f8626b55f69a46/docs/cron-control.png
+- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/9e110d1e63b060197e4b5928d9290ef38f4383a3/docs/cron-control.png
 capabilities:
   provides_tools:
   - cron_control_review
@@ -33,3 +33,4 @@ known_issues:
 - "Cron producer guidance adds about 1,500 characters (bounded to 4,000) to new cron sessions where the plugin is active, without a separate guidance switch. Final responses/deliveries may append a cron-control-followup JSON block unless SILENT or exact-output requirements take priority. Disabling the plugin removes its guidance."
 - Result review sessions can resolve only cases created with a stored evidence basis; pre-0.7.0 cases and changed evidence require the manual handled button. Session end is not a resolution signal.
 - Operational issue acknowledgement is a local review record; it never changes job health, delivery, jobs.json or result handled state. A new failure occurrence/count/category or overdue time reopens the signal.
+- "Marking handled and a session-confirmed followup_resolve also record the run as read; a one-time store migration backfills previously handled rows, and Undo handled keeps the current read state. A still-running Gateway that has not loaded 0.9.2 keeps the old read toggle and does not mark handled runs read."

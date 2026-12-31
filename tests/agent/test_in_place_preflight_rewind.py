@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.conversation_compression_manual import compress_now, parse_compress_args
+from agent.compaction.modes.manual import compress_now, parse_compress_args
 from persistence.conversation.messages import ConversationRequest
 from tests.fixtures.storage_read import conversation
 
@@ -35,13 +35,14 @@ def session(tmp_path, monkeypatch):
     from run_agent import AIAgent
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     monkeypatch.setattr("agent.title_generator.call_llm", _aux_llm)
     db = open_persistence(profile_scope(home=tmp_path))
     with patch("agent.process_bootstrap.OpenAI"):
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",
                         quiet_mode=True, persistence=db, session_id="sid", skip_context_files=True, skip_memory=True)
     agent.client, agent.tool_delay, agent.save_trajectories = MagicMock(), 0, False
+    agent._skill_nudge_interval = 0  # only the main model is faked: a review would dial out and outlive the test
     assert agent.compression_in_place is True
     yield db, agent
     db.close()
@@ -49,6 +50,11 @@ def session(tmp_path, monkeypatch):
 
 def _turn(db, agent, cli, surface, n, prompt_tokens):
     """One turn exactly as the classic CLI (staged dict, history[:-1]) or the gateway (transcript reload) runs it."""
+    # These rewind tests need compaction on this turn, not a valid deferral while the previous turn's
+    # prepared summary is still running.
+    pending = agent.context_compressor.prepared_compaction._pending
+    if pending is not None:
+        assert pending.done.wait(20)
     text = f"U{n} please continue with the next step"
     agent.client.chat.completions.create.side_effect = [_reply(f"A{n} " + "lorem ipsum dolor " * 300, prompt_tokens)]
     if surface == "gateway":

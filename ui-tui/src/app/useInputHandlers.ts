@@ -7,6 +7,7 @@ import { useEffect, useRef } from 'react'
 
 import { DASHBOARD_TUI_MODE, NATIVE_MODE } from '../config/env.js'
 import { DOUBLE_ESC_MS, TYPING_IDLE_MS } from '../config/timing.js'
+import { freshCompletionRow } from '../hooks/useCompletion.js'
 import { t } from '../i18n/runtime.js'
 import { isAction, isCopyShortcut, isMac, isMacActionFallback, isVoiceToggleKey } from '../lib/platform.js'
 import { computePrecisionWheelStep, initPrecisionWheel } from '../lib/precisionWheel.js'
@@ -14,7 +15,13 @@ import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
 import { closeWidget, dispatchWidgetInput } from '../sdk/host.js'
 
 import { $agentDockCollapsed } from './agentRoster.js'
-import { $backtrackPrime, $pendingRewind, cancelBacktrackPrime, cancelPendingRewind, primeBacktrack } from './backtrackStore.js'
+import {
+  $backtrackPrime,
+  $pendingRewind,
+  cancelBacktrackPrime,
+  cancelPendingRewind,
+  primeBacktrack
+} from './backtrackStore.js'
 import { getInputSelection } from './inputSelectionStore.js'
 import {
   type ComposerActions,
@@ -28,6 +35,7 @@ import {
   type UiState
 } from './interfaces.js'
 import {
+  $clarifyPages,
   $isBlocked,
   $overlayState,
   capturePromptResponseGuard,
@@ -257,6 +265,15 @@ export function handleEscBacktrack(
   return runBacktrackEsc(o)
 }
 
+/** The draft with the highlighted row applied, or null while the menu is behind the text. Letters and Tab can
+ *  share one stdin read, so the draft is read live: the last render may not have them yet. */
+function tabCompletion({ liveInputRef, state }: Pick<InputHandlerContext['composer'], 'liveInputRef' | 'state'>) {
+  const typed = liveInputRef?.current ?? state.input
+  const row = freshCompletionRow(state, typed)
+
+  return row?.text ? applyCompletion(typed, row.text, state.compReplace) : null
+}
+
 /** A painted next-prompt suggestion answers Tab/→ first (its Esc hides it and falls through), then
  * Esc backtrack. True when the key was consumed. */
 function handleLeadKeys(
@@ -295,21 +312,26 @@ export const browseScrollRow = (
   key: { ctrl: boolean; downArrow: boolean; meta: boolean; shift: boolean; upArrow: boolean }
 ) => (key.ctrl || key.meta || key.shift ? 0 : key.upArrow || ch === 'k' ? -1 : key.downArrow || ch === 'j' ? 1 : 0)
 
-export function shouldFallThroughForScroll(key: {
-  downArrow: boolean
-  pageDown: boolean
-  pageUp: boolean
-  shift: boolean
-  upArrow: boolean
-  wheelDown: boolean
-  wheelUp: boolean
-}): boolean {
+export function shouldFallThroughForScroll(
+  key: {
+    downArrow: boolean
+    meta?: boolean
+    pageDown: boolean
+    pageUp: boolean
+    shift: boolean
+    upArrow: boolean
+    wheelDown: boolean
+    wheelUp: boolean
+  },
+  questionPager = false
+): boolean {
   if (key.wheelUp || key.wheelDown) {
     return true
   }
 
+  // Alt+PgUp/PgDn page a long clarify question; only plain PgUp/PgDn scroll the transcript behind it.
   if (key.pageUp || key.pageDown) {
-    return true
+    return !(questionPager && key.meta)
   }
 
   if (key.shift && (key.upArrow || key.downArrow)) {
@@ -517,7 +539,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       // legacy server→client request resolves its response frame locally.
       if (overlay.approval.sharedControl) {
         return gateway
-          .rpc<SharedControlRespondResponse>('approval.respond', { choice: 'deny', ...sharedControlParams(overlay.approval) })
+          .rpc<SharedControlRespondResponse>('approval.respond', {
+            choice: 'deny',
+            ...sharedControlParams(overlay.approval)
+          })
           .then(r => r && fresh() && settle())
       }
 
@@ -772,7 +797,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       // answering felt like the prompt had locked the entire UI.  Explicitly
       // skip the prompt-overlay early-return for scroll keys so they fall
       // through to the wheel / PageUp / Shift+arrow handlers below.
-      const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key)
+      const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key, $clarifyPages.get() > 1)
 
       // Default-mode backtrack browses the real transcript: ↑↓/jk scroll it a row.
       const browseRow = $overlayState.get().rewind && !NATIVE_MODE ? browseScrollRow(ch, key) : 0
@@ -803,8 +828,6 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
       if (isCtrl(key, ch, 'c') || (key.escape && hasSensitivePrompt(overlay))) {
         cancelOverlayFromCtrlC()
-      } else if (key.escape && overlay.sessions) {
-        patchOverlayState({ sessions: false })
       }
 
       // When a prompt overlay is up and the user pressed a scroll key, fall
@@ -1063,10 +1086,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     }
 
     if (key.tab && cState.completions.length) {
-      const row = cState.completions[cState.compIdx]
+      const next = tabCompletion(composer)
 
-      if (row?.text) {
-        cActions.setInput(applyCompletion(cState.input, row.text, cState.compReplace))
+      if (next !== null) {
+        cActions.setInput(next)
       }
 
       return

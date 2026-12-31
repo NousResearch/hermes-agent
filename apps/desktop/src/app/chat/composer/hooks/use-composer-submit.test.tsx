@@ -279,7 +279,7 @@ describe('useComposerSubmit external request routing', () => {
       expect(requestComposerSubmit('Start without connections.', { target: 'main' })).toBe(true)
     })
 
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('Start without connections.')
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith('Start without connections.', 'interrupt')
     expect(onSubmit).not.toHaveBeenCalled()
     expect(clearDraft).not.toHaveBeenCalled()
     expect(getQueuedPrompts('stored-session').map(({ text, attachments }) => ({ text, attachments }))).toEqual(
@@ -365,6 +365,24 @@ describe('useComposerSubmit external request routing', () => {
         const [, options] = onSubmit.mock.calls[0] as unknown as [string, { submission_id: string }]
         expect(getQueuedPrompts('stored-session')[0]?.id).toBe(options.submission_id)
       }
+    }
+  )
+
+  // #176216: a message a plugin or button sends follows the same busy policy as a typed one.
+  it.each(['interrupt', 'steer', 'queue', null] as const)(
+    'applies busy_input_mode %s to an external request mid-turn',
+    async mode => {
+      const { onCancel, onSteer } = renderSubmitHook({ busy: true, busyInputMode: mode })
+
+      await act(async () => {
+        expect(requestComposerSubmit('ship it', { target: 'main' })).toBe(true)
+      })
+
+      const steered = mode === 'interrupt' || mode === 'steer'
+
+      expect(onSteer.mock.calls).toEqual(steered ? [['ship it', mode]] : [])
+      expect(getQueuedPrompts('stored-session').map(({ text }) => text)).toEqual(steered ? [] : ['ship it'])
+      expect(onCancel).not.toHaveBeenCalled()
     }
   )
 

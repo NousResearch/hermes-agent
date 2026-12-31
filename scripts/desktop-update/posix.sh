@@ -51,7 +51,7 @@ ORIGINAL_ARGS=("$@")
 INSTALL_ROOT="" BRANCH="main" CHANNEL="" DESKTOP_PID=0 RELAUNCH_TARGET=""
 BRANCH_EXPLICIT=0
 RELAUNCH_CWD="" SANDBOX_FALLBACK=0 RELAUNCH_ARGS=()
-NO_GATEWAY=0
+NO_GATEWAY=0 FORCE_FLAG=""
 NO_UI=0 NO_MARKER_CLEANUP=0 SELF_TEST_UI=0 SELF_TEST_GATE=0 SELF_TEST_MARKER=0
 SELF_TEST_TCC_HEAL=0 SELF_TEST_SWAP=0
 HANDOFF_DAEMONIZED=0 HANDOFF_RUN="" MARKER_OP=""
@@ -73,6 +73,8 @@ while [ $# -gt 0 ]; do
     --relaunch-cwd) RELAUNCH_CWD="$2"; shift 2 ;;
     --sandbox-fallback) SANDBOX_FALLBACK=1; shift ;;
     --no-gateway) NO_GATEWAY=1; shift ;;
+    # Stop running work instead of waiting for it. The Desktop looks for this line before passing it.
+    --force) FORCE_FLAG="--force"; shift ;;
     --no-ui) NO_UI=1; shift ;;
     --no-marker-cleanup) NO_MARKER_CLEANUP=1; shift ;;
     --self-test-ui) SELF_TEST_UI=1; shift ;;
@@ -102,7 +104,7 @@ MARKER="$HERMES_HOME/.hermes-update-in-progress"
 LOG_DIR="$HERMES_HOME/logs"; mkdir -p "$LOG_DIR" 2>/dev/null || true
 LOG="$LOG_DIR/desktop-update-handoff.log"
 RESULT="$HERMES_HOME/.hermes-update-result.json"
-STATUS="${TMPDIR:-/tmp}/hermes-update-status.$$"
+RUN_DIR="" STATUS=""  # set by open_run_dir once this process owns the run
 STARTED_AT="$(date +%s)"  # the shim's elapsed clock; see serve-ui.py
 # Separate identity from both heartbeat time and adopt-only HANDOFF_RUN.
 # Old Desktop / direct launches need an ID too, without changing claim rules.
@@ -368,7 +370,21 @@ notify_fallback() { # status message — renderer-free recovery surface.
   log "NOTICE: no notification surface accepted; outcome reaches the user via the result dialog on next launch: $2"
 }
 
+open_run_dir() {
+  # The status JSON the progress window renders and its .tmp/.port siblings live in a fresh
+  # mktemp -d (0700, unpredictable name), never at fixed names in a shared /tmp that another
+  # local user could pre-create or symlink. Children find it via HERMES_UPDATE_STATUS_FILE; the
+  # start-of-run sweep reaps a killed run's dir by the pid in its name. No dir means no UI,
+  # never a failed update.
+  if RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hermes-update-run-$$-XXXXXXXX" 2>/dev/null)"; then
+    STATUS="$RUN_DIR/status.json"
+  else
+    RUN_DIR="" STATUS=""; log "shim: could not allocate a private status dir; continuing without UI"
+  fi
+}
+
 write_status() { # status message -- atomic replace; the server reads per poll
+  [ -n "$STATUS" ] || return 0  # no private dir: no UI
   printf '{"status":"%s","message":"%s"}' "$(json_escape "$1")" "$(json_escape "$2")" > "$STATUS.tmp" \
     && mv -f "$STATUS.tmp" "$STATUS" 2>/dev/null || true
 }
@@ -448,7 +464,7 @@ start_status_panel() { # the macOS no-browser shim: osascript (JXA) panel.
 }
 
 start_ui() {
-  [ "$NO_UI" -eq 1 ] && return
+  { [ "$NO_UI" -eq 1 ] || [ -z "$STATUS" ]; } && return
   local html="$SCRIPT_DIR/ui.html" py browser port="" i
   py="${INSTALL_ROOT:+$INSTALL_ROOT/venv/bin/python3}"
   [ -x "${py:-/nonexistent}" ] || py="$(command -v python3 2>/dev/null)"
@@ -730,14 +746,16 @@ launch_app() { # attempted BEFORE the terminal event (launch acceptance is
     # spawn, then confirm the child is still alive shortly after — an
     # immediate exec failure (ENOENT, ELF mismatch, dead sandbox) dies
     # within the window and downgrades to manual instead of lying.
-    (cd "${RELAUNCH_CWD:-/}" 2>/dev/null || cd /
-     # The relaunched app must not inherit the hand-off's update env.
+    # $(...) carries the pid back without a file; the app's stdio is /dev/null, so the
+    # substitution returns as soon as the wrapper subshell exits. The relaunched app must not
+    # inherit the hand-off's update env. Keep comments OUT of the $(...) body: bash 3.2
+    # (macOS /bin/bash) mis-parses an apostrophe in a comment there as an open quote.
+    local lp
+    lp="$(cd "${RELAUNCH_CWD:-/}" 2>/dev/null || cd /
      restore_user_proxy_env
      env -u HERMES_UPDATE_STATUS_FILE -u HERMES_UPDATE_STARTED_AT -u HERMES_UPDATE_HANDOFF_PID -u PYTHONUNBUFFERED \
        setsid "$RELAUNCH_TARGET" ${RELAUNCH_ARGS[@]+"${RELAUNCH_ARGS[@]}"} >/dev/null 2>&1 &
-     echo $! > "$STATUS.launchpid") || { log "WARNING: relaunch spawn failed"; return 1; }
-    local lp
-    lp="$(cat "$STATUS.launchpid" 2>/dev/null)"; rm -f "$STATUS.launchpid" 2>/dev/null
+     echo $!)" || { log "WARNING: relaunch spawn failed"; return 1; }
     [ -n "$lp" ] || { log "WARNING: relaunch pid unknown"; return 1; }
     sleep 1.5
     kill -0 "$lp" 2>/dev/null || { log "WARNING: relaunched app exited immediately"; return 1; }
@@ -789,7 +807,7 @@ finish() {
   if [ "$FINAL_CODE" -ne 0 ]; then
     publish "error" "$FINAL_MSG"; stop_ui leave-window
     launch_app || true   # error path still tries to bring the app back
-    rm -f "$STATUS" "$STATUS.tmp" "$STATUS.port" 2>/dev/null || true
+    rm -rf "$RUN_DIR" 2>/dev/null || true
     return
   fi
 
@@ -816,7 +834,7 @@ finish() {
     write_result
     publish "manual" "$FINAL_MSG"; stop_ui leave-window
   fi
-  rm -f "$STATUS" "$STATUS.tmp" "$STATUS.port" 2>/dev/null || true
+  rm -rf "$RUN_DIR" 2>/dev/null || true
 }
 trap finish EXIT
 
@@ -987,6 +1005,7 @@ if [ "$SELF_TEST_GATE" -eq 1 ]; then
 fi
 
 if [ "$SELF_TEST_UI" -eq 1 ]; then
+  open_run_dir
   start_ui
   log "SELF-TEST: shim simulation (no update will run)"
   sleep "${HERMES_SELFTEST_HOLD_SECONDS:-6}"
@@ -1093,6 +1112,7 @@ if [ "$SELF_TEST_MARKER" -eq 1 ]; then
   trap - EXIT
   exit 0
 fi
+open_run_dir
 marker_refresher_start
 
 # Start-of-run recovery of litter only a dead hand-off can leave (we hold the
@@ -1101,7 +1121,8 @@ marker_refresher_start
 case "$RELAUNCH_TARGET" in *.app) mac_bundle_recover "$RELAUNCH_TARGET" ;; esac
 for _stale in "$INSTALL_ROOT"/venv/bin/*.tcc-heal-old.* "$INSTALL_ROOT"/venv/bin/*.tcc-heal-new.* \
     "${TMPDIR:-/tmp}"/hermes-update-status.[0-9]* "${TMPDIR:-/tmp}"/hermes-update-probe.[0-9]* \
-    "${TMPDIR:-/tmp}"/hermes-update-go.[0-9]* \
+    "${TMPDIR:-/tmp}"/hermes-update-go.[0-9]* "$HERMES_HOME"/.hermes-update-go.[0-9]* \
+    "${TMPDIR:-/tmp}"/hermes-update-run-[0-9]*-* \
     "${TMPDIR:-/tmp}"/hermes-update-ui-[0-9]*-*; do
   [ -e "$_stale" ] || [ -L "$_stale" ] || continue
   case "$_stale" in
@@ -1253,7 +1274,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   # but the marker names neither a live owner nor a live delegate. A
   # HUP/INT/QUIT that lands meanwhile is handled once it exits, exactly like a
   # foreground child.
-  local offset pid sig go="${TMPDIR:-/tmp}/hermes-update-go.$$"
+  local offset pid sig go="$HERMES_HOME/.hermes-update-go.$$"  # beside the marker it gates
   offset="$(wc -c < "$LOG" 2>/dev/null | tr -d '[:space:]')"
   PENDING_SIGNAL=""
   for sig in HUP INT QUIT; do trap "PENDING_SIGNAL=\${PENDING_SIGNAL:-$sig}" "$sig"; done
@@ -1261,7 +1282,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   ( trap - TERM
     while [ ! -e "$go" ]; do kill -0 $$ 2>/dev/null || exit 70; sleep 0.05; done
     [ -z "$UPDATE_DEVELOPER_DIR" ] || export DEVELOPER_DIR="$UPDATE_DEVELOPER_DIR"
-    exec "${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
+    exec "${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $FORCE_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
   pid=$!
   if marker_add_delegate "$pid"; then
     : > "$go"
@@ -1284,7 +1305,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   [ -z "$PENDING_SIGNAL" ] || on_signal "$PENDING_SIGNAL"
 }
 
-log "running: ${UPDATE_INVOKE[*]} update --yes $GATEWAY_FLAG $KEEP_STASH ${TARGET_ARGS[*]}"
+log "running: ${UPDATE_INVOKE[*]} update --yes $GATEWAY_FLAG $FORCE_FLAG $KEEP_STASH ${TARGET_ARGS[*]}"
 publish_stage "Updating code and dependencies"
 run_update
 log "hermes update exit code: $CODE"
@@ -1360,6 +1381,11 @@ else
   # original generic copy, byte-identical).
   FAIL_EXCERPT="$(update_output_tail | tr '\n' ' ' | sed 's/ *$//')"
   [ -z "$FAIL_EXCERPT" ] || FINAL_MSG="$FINAL_MSG Last output: $FAIL_EXCERPT"
+  # GitHub never answered (outage, timeout, no network): retrying later is the whole fix, so say
+  # that instead of an exit code (update_cmd_git.GITHUB_UNREACHABLE_NOTICE prints it).
+  if printf '%s\n' "$OUT" | grep -q "GitHub couldn't be reached"; then
+    FINAL_MSG="Update failed: GitHub couldn't be reached. There may be an outage, or your internet connection isn't working. Nothing was changed. Try again later."
+  fi
   # The bricked-venv class is fixable and must not read as a generic exit 1:
   # a dead interpreter with a failed/impossible heal means retrying can never
   # succeed — tell the user what is actually wrong (#95759).

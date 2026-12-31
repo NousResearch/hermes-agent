@@ -30,6 +30,7 @@ import importlib
 import inspect
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -298,7 +299,7 @@ def fetch_policy(home: Path) -> str:
     profile: a whole-profile bind at boot would freeze the launch environment before boot sets it up."""
     if os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").strip().lower() in ("1", "true", "yes"):
         return "denied"
-    from gateway.config_loader import read_yaml_layers
+    from hermes_cli.config_layers import read_yaml_layers
     try:
         security = read_yaml_layers(home).get("security")
     except Exception:  # health: allow BLE001 -- a malformed or unreadable config never grants a fetch
@@ -645,7 +646,7 @@ def _is_settled_for(root: Path, entries: list) -> bool:
     return saved_hash is not None and saved_id == _identity() and saved_hash == _defaults_hash(entries)
 
 
-def _fast_settled_hit(root: Path, allowed_homes: list[Path], *, max_age: Optional[float] = None) -> bool:
+def _fast_settled_hit(root: Path, allowed_homes: list[Path], max_age: Optional[float] = None) -> bool:
     """True when the settled marker proves the install identity, the live catalog cache (younger than
     *max_age*, default the TTL), and every allowed home's recorded defaults are unchanged — avoiding
     parsing all in-tree catalog YAML files."""
@@ -678,17 +679,27 @@ def _note_home_settled(root: Path, entries: list, live_sig: Optional[str]) -> No
         return  # optional fast-path hint: never block on another pass or fail a settled read
 
 
-def _settled_on_stale_cache(root: Path, allowed_homes: list[Path]) -> bool:
-    """True when the live catalog cache is past its TTL but within ``LIVE_CATALOG_MAX_STALE_SECONDS``
-    and the settled marker still covers the default set it names, in every allowed home. A start serves
-    that copy (every catalog reader already falls back to it when a refresh fails,
-    :func:`hermes_cli.plugin_catalog.fetch_live_catalog`) and refreshes it in the background
-    (:func:`refresh_in_background`) instead of downloading and parsing it on the start's critical path."""
-    from hermes_cli.plugin_catalog import LIVE_CATALOG_MAX_STALE_SECONDS
-    if _fast_settled_hit(root, allowed_homes, max_age=LIVE_CATALOG_MAX_STALE_SECONDS):
-        return True
-    entries = _cached_default_entries(LIVE_CATALOG_MAX_STALE_SECONDS)
-    return entries is not None and _is_settled_for(root, entries) and _all_recorded(allowed_homes, entries)
+def _pending_without_live_catalog(root: Path, allowed_homes: list[Path]) -> Optional[list[str]]:
+    """With the live catalog copy missing or past its TTL: the platform defaults still pending, when every home
+    in *allowed_homes* got its defaults before and nothing a start waits for (:func:`start_waits_for`) is
+    pending by the catalogs already on this machine; None when a start must wait for the installer.
+
+    Zero network I/O. Those catalogs are the last download, whatever its age (names only: its pins are never
+    installed from here), and the one this release ships, which names a default the update itself added. A
+    default promoted since is unknown to both, so nothing this home uses needs it yet: the background pass
+    (:func:`refresh_in_background`) installs it. A home that never got its defaults waits for the live list."""
+    from hermes_cli.plugin_catalog import load_catalog
+    if _fast_settled_hit(root, allowed_homes, math.inf):
+        return []
+    if not all(_recorded(home, own_only=True) for home in allowed_homes):
+        return None
+    downloaded = _cached_default_entries(math.inf)
+    known = {entry.name for entry in downloaded or ()}
+    entries = [*(downloaded or ()), *(e for e in _filter_defaults(load_catalog()) if e.name not in known)]
+    pending = _pending_names(allowed_homes, entries)
+    if any(start_waits_for(entry) for entry in entries if entry.name in pending):
+        return None
+    return pending
 
 
 def refresh_in_background() -> bool:
@@ -814,20 +825,37 @@ def install_and_record(*, say: Callable[[str], None] = print, wait: float = 900.
         return outcome
 
 
+def _home_policies() -> Optional[dict[Path, str]]:
+    """Every home's :func:`fetch_policy`, or None when any of them uses a remote config backend."""
+    from pm.plugins_state import dependency_homes
+    if _is_remote_config_backend():
+        return None
+    homes = list(dependency_homes())
+    return None if any(_is_remote_config_backend(home) for home in homes) else {home: fetch_policy(home) for home in homes}
+
+
+def recheck_settled() -> bool:
+    """Whether :func:`step_install_default_plugins` would find nothing to install, by the settled marker alone:
+    no catalog is parsed and nothing is written. False when that cannot tell (a missing or expired catalog
+    copy, a remote config backend, an unreadable config): the step decides."""
+    from pm.environments import dependency_home_root
+    policies = _home_policies()
+    if not policies or "unreadable" in policies.values():
+        return False
+    allowed_homes = [home for home, policy in policies.items() if policy == "allowed"]
+    return not allowed_homes or _fast_settled_hit(Path(dependency_home_root()), allowed_homes)
+
+
 def step_install_default_plugins() -> dict:
     """Boot-bootstrap step, never blocking startup on the network: owed until a pass reports every default
     settled for this revision AND recorded in every allowed home for the cached catalog's default set;
     when local files cannot prove settled (e.g. cache missing/expired), spawns the detached child."""
     from pm.environments import dependency_home_root
-    from pm.plugins_state import dependency_homes
     try:
-        if _is_remote_config_backend():
+        policies = _home_policies()
+        if policies is None:
             return {"ok": True, "skipped": "remote-config-backend"}
-        homes = list(dependency_homes())
-        if any(_is_remote_config_backend(home) for home in homes):
-            return {"ok": True, "skipped": "remote-config-backend"}
-        policies = {home: fetch_policy(home) for home in homes}
-        if homes and all(policy == "denied" for policy in policies.values()):
+        if policies and all(policy == "denied" for policy in policies.values()):
             return {"ok": True, "skipped": "lazy-installs-disabled"}
         root = Path(dependency_home_root())
         allowed_homes = [home for home, policy in policies.items() if policy == "allowed"]

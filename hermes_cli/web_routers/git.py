@@ -81,9 +81,13 @@ def _probe_gh_auth() -> dict:
     if not gh:
         return {"available": False, "authenticated": False}
     try:
-        # Exits 0 when at least one host is logged in; DEVNULL stdin guards against any prompt.
-        proc = bounded_probe_run([gh, "auth", "status"], timeout=10)
-        return {"available": True, "authenticated": bool(proc and proc.returncode == 0)}
+        # `auth status` exits 1 when ANY stored account is stale; `api user` then asks whether
+        # the login gh really uses works. DEVNULL stdin guards against any prompt.
+        for args in (["auth", "status"], ["api", "user", "--silent"]):
+            proc = bounded_probe_run([gh, *args], timeout=10)
+            if proc and proc.returncode == 0:
+                return {"available": True, "authenticated": True}
+        return {"available": True, "authenticated": False}
     except Exception:
         return {"available": True, "authenticated": False}
 

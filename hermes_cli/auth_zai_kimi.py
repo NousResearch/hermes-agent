@@ -144,13 +144,24 @@ def _zai_cached_endpoint(key_hash: str, default_url: str) -> tuple[str | None, s
     return None, fallback
 
 
+def zai_key_hash(api_key: str) -> str:
+    return hashlib.sha256(api_key.encode()).hexdigest()[:16]
+
+
+def cached_zai_base_url(api_key: str, default_url: str) -> str:
+    """What ``detect_cached_zai_base_url`` answers without a network answer: the endpoint it uses without probing,
+    else the fallback it takes when its probe finds nothing. Never probes or writes."""
+    endpoint, fallback = _zai_cached_endpoint(zai_key_hash(api_key), default_url)
+    return endpoint if endpoint is not None else fallback
+
+
 def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
     """Return the cached or detected endpoint, or the fallback on a failed or negatively cached probe.
 
     Successful detections are persisted by key hash when possible. A call that finds a probe for its
     key already running waits for it and reuses its outcome.
     """
-    key_hash = hashlib.sha256(api_key.encode()).hexdigest()[:16]
+    key_hash = zai_key_hash(api_key)
     asked = time.monotonic()
     endpoint, fallback = _zai_cached_endpoint(key_hash, default_url)
     if endpoint is not None:

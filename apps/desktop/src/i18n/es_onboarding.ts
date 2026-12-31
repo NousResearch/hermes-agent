@@ -82,6 +82,7 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: 'Pegar código de autorización o URL de callback',
   reopenAuthPage: 'Volver a abrir página de autorización',
   waitingAuthorize: 'Esperando tu autorización...',
+  runOnMachine: machine => `Ejecútalo en ${machine}, no en este equipo.`,
   externalPending: provider =>
     `${provider} inicia sesión con su propia CLI. Ejecuta este comando en una terminal y luego vuelve y elige "Ya inicié sesión":`,
   qwenOAuthDiscontinued:

@@ -10,8 +10,13 @@
 import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './artifact-utils'
 
 /** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
- *  discarded once and rebuilt. */
-export const ITEM_INDEX_VERSION = 2
+ *  discarded once and rebuilt.
+ *  v3: an item records whether it is on the user's computer (`d`); a v2 snapshot never looked.
+ *  v4: a producer tool's paths are read from its decoded report (#175973); a v3 snapshot can hold
+ *  a Windows path with every backslash doubled, so it is discarded once and rebuilt.
+ *  v5: a compaction summary's quoted files are not the chat's (#177442); a v4 snapshot can hold
+ *  them, so it is discarded once and rebuilt. */
+export const ITEM_INDEX_VERSION = 5
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */
@@ -81,6 +86,8 @@ export const sessionMarker = (row: { last_active?: number; message_count?: numbe
 const KINDS: readonly ArtifactKind[] = ['image', 'file', 'link']
 
 interface StoredItem {
+  /** On the user's computer, put there by an agent on another machine. */
+  d?: 1
   h: string
   k: ArtifactKind
   l: string
@@ -133,7 +140,8 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
     sessionId: chat.sessionId,
     profile: chat.profile,
     sessionTitle: chat.title,
-    timestamp: item.t
+    timestamp: item.t,
+    ...(item.d ? { onUserDevice: true } : {})
   }
 }
 
@@ -223,7 +231,14 @@ function encodeChat(chat: IndexedChat): StoredChat {
     a: chat.lastActive,
     c: chat.connectionId,
     ...(lossless && chat.needsFullRead ? { fr: 1 } : {}),
-    i: items.map(item => ({ h: item.href, k: item.kind, l: item.label, t: item.timestamp, v: item.value })),
+    i: items.map(item => ({
+      ...(item.onUserDevice ? { d: 1 as const } : {}),
+      h: item.href,
+      k: item.kind,
+      l: item.label,
+      t: item.timestamp,
+      v: item.value
+    })),
     ...(lossless && chat.incrementalReads ? { ir: chat.incrementalReads } : {}),
     // A chat that lost records on the way to storage must be read again after a restart.
     m: lossless ? chat.marker : null,

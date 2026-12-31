@@ -74,7 +74,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $bindings, bindingsFor } from '@/store/keybinds'
-import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } from '@/store/layout'
+import { $dismissedAutoProjectIds, filterVisibleProjects } from '@/store/layout'
 import { openPetGenerate } from '@/store/pet-generate'
 import { toggleBrowserTab } from '@/store/preview'
 import { $activeGatewayProfile, requestFreshSession } from '@/store/profile'
@@ -88,7 +88,6 @@ import {
   scanAndRecordRepos
 } from '@/store/projects'
 import { $cronSessions, $gatewayState, $messagingSessions, $sessions } from '@/store/session'
-import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
@@ -101,7 +100,8 @@ import { isUserTheme, resolveTheme } from '@/themes/user-themes'
 
 import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance'
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
-import { buildSessionByAnyId, resolvePinnedSessions } from '../chat/sidebar/session-index'
+import { buildSessionByAnyId } from '../chat/sidebar/session-index'
+import { useResolvedPins } from '../chat/sidebar/use-resolved-pins'
 import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
 import {
   AGENTS_ROUTE,
@@ -112,17 +112,20 @@ import {
   CRON_ROUTE,
   MESSAGING_ROUTE,
   navigateToWorkspacePage,
-  NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
   SETTINGS_ROUTE,
   STARMAP_ROUTE
 } from '../routes'
+import { runNewSessionCommand } from '../session/new-session-command'
 import { BACKUP_SETTINGS_HREF, backupPaletteEntries } from '../settings/backup-palette'
+import { settingsEntryRoute } from '../settings/last-page'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
+import { AfterOpeningFrame } from './after-opening-frame'
 import { useAgentSettingsItems } from './agent-settings-items'
+import { useWithAskHermes } from './ask-hermes'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
 import { interfaceModePaletteRow } from './interface-mode-rows'
@@ -130,6 +133,7 @@ import { MarketplaceThemePage } from './marketplace-theme-page'
 import { useOldNameRows } from './old-name-rows'
 import { PetInlineToggle, PetPalettePage } from './pet-palette-page'
 import { settingsDestinationItems } from './settings-destinations'
+import { useTopRow } from './use-top-row'
 import { useUpdateRowLabel } from './use-update-row-label'
 
 /** Portal has no project scope to enter: its sidebar never shows `$projectScope`, so a project row
@@ -171,6 +175,8 @@ interface PaletteItem {
   detail?: string
   /** `state` when the row will change what `detail` says (a toggle's on/off). */
   detailVariant?: keyof typeof HUD_NOTE_VARIANT
+  /** Listed, but not to be marked or chosen yet. */
+  disabled?: boolean
   icon: IconComponent
   id: string
   /** Keep the palette open after running (live-preview pickers like theme/mode). */
@@ -346,8 +352,6 @@ const rankGroups = (groups: PaletteGroup[], search: string): PaletteGroup[] => {
 // field and a session can share a title). The id suffix disambiguates.
 const paletteValue = (item: PaletteItem): string => `${item.label}\u0001${item.id}`
 
-const EMPTY_GROUPS: PaletteGroup[] = []
-
 // Backstop only. The palette normally retires on the content's real
 // `animationend`, so the CSS owns the close duration; this just guarantees the
 // body can't stay mounted forever somewhere animations never run (jsdom,
@@ -355,43 +359,64 @@ const EMPTY_GROUPS: PaletteGroup[] = []
 // races the real signal and truncates the fade.
 const EXIT_FALLBACK_MS = 1000
 
-/**
- * The palette's row list, split out so an OPENING palette paints before it
- * renders rows. This component mounts with the portal, so `useDeferredValue`'s
- * initial value applies per open: the first commit is the frame + input
- * (instant), and the several-hundred-row list arrives in an interruptible
- * follow-up render. Opening ⌘K must never wait on building the list.
- */
-const PaletteGroups = memo(function PaletteGroups({
-  bindings,
-  groups,
-  modHeld,
-  noResultsLabel,
-  onSelectItem,
-  onSelectMods,
-  search
-}: {
+interface PaletteGroupsProps {
   bindings: Record<string, string[]>
   groups: PaletteGroup[]
   modHeld: boolean
   noResultsLabel: string
+  /** Other rows are on screen, or another one is on top. */
+  onRows: (page: string | null, search: string) => void
   onSelectItem: (item: PaletteItem) => void
   onSelectMods: (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void
+  page: string | null
+  /** Enter is waiting: show the rows for the typed text at once. */
+  rowsNow: boolean
   search: string
-}) {
-  const deferred = useDeferredValue(groups, EMPTY_GROUPS)
+}
+
+/** The palette's row list, mounted one frame after the palette itself. */
+function PaletteGroups(props: PaletteGroupsProps) {
+  return (
+    <AfterOpeningFrame>
+      <PaletteGroupList {...props} />
+    </AfterOpeningFrame>
+  )
+}
+
+/** Changes to the rows are deferred, so typing stays ahead of them. `onRows` keeps
+ *  the top row marked (use-top-row.ts). */
+const PaletteGroupList = memo(function PaletteGroupList({
+  bindings,
+  groups,
+  modHeld,
+  noResultsLabel,
+  onRows,
+  onSelectItem,
+  onSelectMods,
+  page,
+  rowsNow,
+  search
+}: PaletteGroupsProps) {
+  const latest = useMemo(() => ({ groups, page, search }), [groups, page, search])
+  const following = useDeferredValue(latest)
+  const shown = rowsNow ? latest : following
+
+  const topId = shown.groups[0]?.items[0]?.id
+
+  useEffect(() => onRows(shown.page, shown.search), [onRows, shown.page, shown.search, topId])
+
   // While the rows are still catching up, an empty list means "not rendered
-  // yet", not "nothing matched" — don't flash the empty state on open.
-  const pending = deferred !== groups
+  // yet", not "nothing matched" — don't flash the empty state.
+  const pending = shown !== latest
 
   return (
     <>
       {/* Filtering happens in rankGroups, so cmdk's own CommandEmpty
           (keyed to its internal filter count) would never fire. */}
-      {deferred.length === 0 && !pending && (
+      {shown.groups.length === 0 && !pending && (
         <div className="py-6 text-center text-sm text-muted-foreground">{noResultsLabel}</div>
       )}
-      {deferred.map((group, index) => (
+      {shown.groups.map((group, index) => (
         <CommandGroup className={HUD_HEADING} heading={group.heading} key={group.heading ?? `palette-group-${index}`}>
           {group.items.map(item => (
             <PaletteRow
@@ -438,6 +463,7 @@ const PaletteRow = memo(function PaletteRow({
   return (
     <CommandItem
       className={cn(HUD_ITEM, HUD_TEXT)}
+      disabled={item.disabled}
       keywords={item.keywords}
       onMouseDown={onSelectMods}
       onSelect={() => onSelectItem(item)}
@@ -615,6 +641,18 @@ export function CommandPalette() {
   const open = useStore($commandPaletteOpen)
   const [mounted, setMounted] = useState(open)
   const [openCount, setOpenCount] = useState(0)
+  const [wasOpen, setWasOpen] = useState(open)
+
+  // During render, not in an effect: the body mounts in the same pass that opens the palette, so its
+  // box has focus before the shortcut's key event ends (see openForTyping).
+  if (open !== wasOpen) {
+    setWasOpen(open)
+
+    if (open) {
+      setOpenCount(count => count + 1)
+      setMounted(true)
+    }
+  }
 
   const retire = useCallback(() => {
     // Only retire the body if the palette is still closed — a reopen mid-fade
@@ -626,9 +664,6 @@ export function CommandPalette() {
 
   useEffect(() => {
     if (open) {
-      setOpenCount(count => count + 1)
-      setMounted(true)
-
       return
     }
 
@@ -699,13 +734,35 @@ export function useEnsurePaletteProjects(): void {
 }
 
 /** The palette's live inputs that outlast a selecting row: the mode row reads the mode, and a
- *  reopened page reads the stashed page/seed. */
+ *  reopened page reads the stashed page. */
 function usePaletteInputs() {
   return {
     interfaceMode: useStore($interfaceMode),
-    pendingPage: useStore($commandPalettePage),
-    pendingSeed: useStore($commandPaletteSeed)
+    pendingPage: useStore($commandPalettePage)
   }
+}
+
+/** The nested page on screen (`null` = the root list). Esc steps back through pages the user
+ *  entered, and closes from the page a deep link opened on, until Back leaves that page. */
+function usePalettePage(pendingPage: string | null) {
+  const [page, setPage] = useState(pendingPage)
+  const [openedOn, setOpenedOn] = useState(pendingPage)
+
+  // Deep-link into a nested page (e.g. `/pet list` → pets picker).
+  useEffect(() => {
+    if (pendingPage) {
+      setPage(pendingPage)
+      setOpenedOn(pendingPage)
+      $commandPalettePage.set(null)
+    }
+  }, [pendingPage])
+
+  const stepBack = useCallback(() => {
+    setPage(page ? (PAGE_PARENTS[page] ?? null) : null)
+    setOpenedOn(prev => (prev === page ? null : prev))
+  }, [page])
+
+  return { escCloses: page === null || page === openedOn, page, setPage, stepBack }
 }
 
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
@@ -713,7 +770,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const { t, locale } = useI18n()
   const portal = usePortalShell()
   const connections = useConnectionsPaletteTerms(portal)
-  const { interfaceMode, pendingPage, pendingSeed } = usePaletteInputs()
+  const { interfaceMode, pendingPage } = usePaletteInputs()
   const bindings = useStore($bindings)
   const worktrees = useStore($repoWorktrees)
   const projectTree = useStore($projectTree)
@@ -733,9 +790,12 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     [systemDark]
   )
 
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState<string | null>(null)
+  // The first render already has the page and the seed (the key typed on Settings that opened the
+  // palette): the next letters can arrive before an effect's update would.
+  const [search, setSearch] = useState(() => $commandPaletteSeed.get() ?? '')
+  const { escCloses, page, setPage, stepBack } = usePalettePage(pendingPage)
   const inputRef = useRef<HTMLInputElement>(null)
+  const { command, isUnasked, rows } = useTopRow(search, page)
 
   const updateVersionLabel = useUpdateRowLabel()
 
@@ -785,8 +845,6 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const liveSessions = useStore($sessions)
   const liveCronSessions = useStore($cronSessions)
   const liveMessagingSessions = useStore($messagingSessions)
-  const pinnedSessionIds = useStore($pinnedSessionIds)
-  const unconfirmedPinWrites = useStore($unconfirmedPinWrites)
   const removedSessionIds = useStore($removedSessionIds)
 
   // getServers is the shared choke point that also drops malformed (null/
@@ -813,11 +871,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   // Same resolution as the sidebar's Pinned section: local pin order first,
   // then server-flagged pins, minus our own in-flight unpins.
-  const pinnedSessions = useMemo(() => {
-    const byAnyId = buildSessionByAnyId(liveRows, [], [])
-
-    return resolvePinnedSessions(pinnedSessionIds, byAnyId, liveRows, unconfirmedPinWrites).map(toSessionEntry)
-  }, [liveRows, pinnedSessionIds, unconfirmedPinWrites])
+  const rowsByAnyId = useMemo(() => buildSessionByAnyId(liveRows, [], []), [liveRows])
+  const pinnedRows = useResolvedPins(rowsByAnyId, liveRows)
+  const pinnedSessions = useMemo(() => pinnedRows.map(toSessionEntry), [pinnedRows])
 
   const sessions = useMemo(() => {
     const pinned = new Set(pinnedSessions.map(session => session.id))
@@ -834,14 +890,6 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
 
-  // Deep-link into a nested page (e.g. `/pet list` → pets picker).
-  useEffect(() => {
-    if (pendingPage) {
-      setPage(pendingPage)
-      $commandPalettePage.set(null)
-    }
-  }, [pendingPage])
-
   // Landing on a page (deep-link open onto Settings, drilling into a submenu,
   // stepping back out) must leave the filter typeable immediately — the whole
   // point of the pill/⌘K hand-off is "just start typing". Radix only
@@ -851,14 +899,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     inputRef.current?.focus()
   }, [page])
 
-  // Type-to-search hand-off: the keystroke that opened the palette (typing on
-  // the Settings page) prefills the filter so the first character isn't lost.
-  useEffect(() => {
-    if (pendingSeed !== null) {
-      setSearch(pendingSeed)
-      $commandPaletteSeed.set(null)
-    }
-  }, [pendingSeed])
+  useEffect(() => $commandPaletteSeed.set(null), [])
 
   const go = useCallback((path: string) => () => navigateToWorkspacePage(navigate, path), [navigate])
 
@@ -880,8 +921,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // the parent page doesn't reopen mid-search.
   const goBack = useCallback(() => {
     setSearch('')
-    setPage(prev => (prev ? (PAGE_PARENTS[prev] ?? null) : null))
-  }, [])
+    stepBack()
+  }, [stepBack])
 
   // Running a keepOpen row (a toggle) changes state the rows themselves report,
   // so the groups have to rebuild without the palette closing. A counter keeps
@@ -967,7 +1008,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             id: 'nav-new',
             keywords: ['chat', 'create'],
             label: cc.nav.newChat.title,
-            run: go(NEW_CHAT_ROUTE)
+            run: () => runNewSessionCommand()
           },
           ...(canOpenNewWindow()
             ? [
@@ -986,7 +1027,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             icon: Settings,
             id: 'nav-settings',
             label: cc.nav.settings.title,
-            run: go(SETTINGS_ROUTE)
+            run: () => navigateToWorkspacePage(navigate, settingsEntryRoute())
           },
           ...(portal
             ? [
@@ -1664,9 +1705,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   )
 
   const activePage = page ? subPages[page] : null
-  const unrankedGroups = activePage ? activePage.groups : groups
-  const visibleGroups = useMemo(() => rankGroups(unrankedGroups, search), [unrankedGroups, search])
-  const placeholder = activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder
+  const matches = useMemo(() => rankGroups(activePage?.groups ?? groups, search), [activePage, groups, search])
+  const visibleGroups: PaletteGroup[] = useWithAskHermes(matches, search, page)
 
   // The HighlightWatcher inside <Command> reports the highlighted row (arrows
   // or hover) from the cmdk store. Resolve it back to its PaletteItem so
@@ -1688,13 +1728,13 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     (value: string) => {
       const item = itemByValue.get(value)
 
-      if (item?.onHighlight) {
+      if (!isUnasked(value) && item?.onHighlight) {
         item.onHighlight()
       } else {
         clearThemePreview()
       }
     },
-    [clearThemePreview, itemByValue]
+    [clearThemePreview, isUnasked, itemByValue]
   )
 
   // A preview lives only while its rows show. If the page changes, give the
@@ -1772,9 +1812,22 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             onExited()
           }
         }}
+        onEscapeKeyDown={event => {
+          // The dialog hears Esc before the input does, so stepping back is handled here.
+          if (!escCloses) {
+            event.preventDefault()
+            goBack()
+          }
+        }}
+        // Radix would select the box's text, and the next letter would replace a seed.
+        onOpenAutoFocus={event => {
+          event.preventDefault()
+          inputRef.current?.focus({ preventScroll: true })
+          inputRef.current?.setSelectionRange(search.length, search.length)
+        }}
       >
         <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
-        <Command className="bg-transparent" loop shouldFilter={false}>
+        <Command className="bg-transparent" loop shouldFilter={false} {...command}>
           <HighlightWatcher onValue={handleHighlight} />
           {activePage && (
             <button
@@ -1799,9 +1852,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                 return
               }
 
-              // In a submenu: Esc and empty-input Backspace step back out
-              // instead of closing the whole palette.
-              if (event.key === 'Escape' || (event.key === 'Backspace' && search === '')) {
+              // In a submenu, empty-input Backspace steps back out too.
+              if (event.key === 'Backspace' && search === '') {
                 event.preventDefault()
                 event.stopPropagation()
                 goBack()
@@ -1810,7 +1862,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
               }
             }}
             onValueChange={setSearch}
-            placeholder={placeholder}
+            placeholder={activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder}
             ref={inputRef}
             right={page === 'pets' ? <PetInlineToggle /> : undefined}
             value={search}
@@ -1835,7 +1887,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                 noResultsLabel={t.commandCenter.noResults}
                 onSelectItem={handleSelect}
                 onSelectMods={noteSelectMods}
-                search={search}
+                {...rows}
               />
             )}
           </CommandList>

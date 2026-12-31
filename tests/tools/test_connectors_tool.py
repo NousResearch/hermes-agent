@@ -135,14 +135,19 @@ def test_disconnect_is_refused_before_any_gateway_call():
     assert client.calls == []
 
 
-def test_gateway_failure_is_a_model_actionable_error():
+@pytest.mark.parametrize("code, lead", [
+    (None, "connector gateway request failed: gateway on fire"), ("GUEST_SETUP_FAILED", "gateway on fire")])
+def test_gateway_failure_is_a_model_actionable_error(code, lead):
     def exploding():
-        raise RuntimeError("gateway on fire")
+        error = RuntimeError("gateway on fire, sent {'x-api-key': 'opaquevalue12345'}")
+        error.code = code
+        raise error
 
     out = json.loads(
         manage_connections({"action": "status", "kind": "hosted"}, client_factory=exploding)
     )
-    assert "connector gateway request failed" in out["error"]
+    assert lead in out["error"]
+    assert "opaquevalue12345" not in out["error"]
 
 
 def test_mcp_actions_belong_to_mcp_targets_only():

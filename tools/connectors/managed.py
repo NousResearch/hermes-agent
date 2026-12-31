@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, 
 if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
 
+from agent.redaction.exception_text import mask_exception_text
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed
 from tools.connectors.effects import forget_accounts
 from tools.connectors.gateway.config import ensure_guest_identity, load_config, operation_session_key
@@ -492,9 +493,9 @@ def run_managed_action(
     except Exception as exc:
         logger.warning("manage_connections %s failed: %s", action, exc)
         if getattr(exc, "code", None) == GUEST_SETUP_FAILED:
-            return tool_error(str(exc))
+            return tool_error(mask_exception_text(str(exc)))
         return tool_error(
-            f"The connector gateway request failed: {exc}. "
+            f"The connector gateway request failed: {mask_exception_text(str(exc))}. "
             "If this persists, the user can manage connections in the Nous Portal."
         )
     finally:
